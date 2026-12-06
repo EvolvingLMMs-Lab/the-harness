@@ -1,6 +1,6 @@
 # Ghost Bot (Persistent Agent)
 
-The optional `agent` package owns **Ghost Bots** (persistent identities): an autonomous agent that lasts across restarts, with a name, a `SOUL.md` persona, private/project memory, conversations, a 22-node zero-cron Behavior Tree (`T_0`), and a learning library + `PolicyCompiler` of its own. The Harness core independently performs natural-language tasks, benchmark episodes and learning; it never imports this package.
+The optional `agent` package owns **Ghost Bots** (persistent identities): an autonomous agent that lasts across restarts, with a name, a `SOUL.md` persona, private/project memory, conversations, a Git-backed 4-plane Behavior Tree rooted at `T_min`, and a learning library + `PolicyCompiler` of its own. The Harness core independently performs natural-language tasks, benchmark episodes and learning; it never imports this package.
 
 `the-harness ghost` and `the-harness agent` (as well as `harness ghost` and `harness agent`, `/ghost` and `/agent`, `Ghost` and `Agent` in Python SDK, `/api/ghost/*` and `/api/agent/*`, and `ghost.*` and `agent.*` settings) are **100% equivalent**:
 
@@ -24,7 +24,7 @@ An identity has a fixed `id` (letters, digits, `_` and `-`; its folder name; the
 is `default`) and a display name in `IDENTITY.md`, in any language, changed with
 `rename`. Its folder `$HARNESS_HOME/agents/<id>/` holds `SOUL.md` (persona, read every
 turn), `USER.md` (its owner, read every turn), `MEMORY.md` and `memory/` (one Markdown
-file per entry, at most 1200 characters, scoped private), `library/`, `sessions/` and
+file per entry, up to 2,000 characters per entry across `private`, `project`, `chat`, and `scoped` scopes), `library/`, `sessions/` and
 `identity.json` (format, public key, model choice). Its Ed25519 key pair is made on
 creation; the private key is kept in `agents/.keys/<id>.json`, readable by the user only,
 and never shared; `about -v` and `list -v` show the fingerprint.

@@ -1,7 +1,6 @@
-# Contributing to The Harness
+# Contributing to The Harness & Ghost Bot
 
-Thank you for helping. This file is for people who change The Harness itself; the
-documentation for using it is at <https://harness.lmms-lab.com/docs/>.
+Thank you for helping—whether you are a human contributor or an agent contributing on your owner's behalf. This guide is for changing The Harness and Ghost Bot themselves; user documentation is at <https://harness.lmms-lab.com/docs/> and <https://agent.lmms-lab.com>. See [AGENTS.md](AGENTS.md) for engineering principles, UI text rules, and repository conventions.
 
 ## Set up
 
@@ -11,32 +10,28 @@ cd the-harness
 pip install -e .
 ```
 
-The core needs Python 3.11 and its standard library only. Packages live in
-`packages/<name>/`; install one you work on from its folder with
-`harness install ./packages/<name> --link`.
+The core (`src/harness`) requires Python 3.11+ and its standard library only. Packages live under `packages/<name>/`; link the ones you work on locally:
+
+```bash
+the-harness install ./packages/agent ./packages/app ./packages/external-agents ./packages/workspace --link --yes
+```
+
+- **Desktop app frontend tests** (`packages/app/ui/static/js/*.test.mjs`) use Node.js 24.
+- **Documentation site** (`docs/`) uses Deno 2.9.x.
 
 ## Conventions
 
-- **One topic per pull request.** A change of several steps is one pull request with one
-  commit per step.
-- **The core stays small and standard-library Python.** Heavy dependencies (simulators,
-  GPUs, model libraries) belong to the worker, kernel and service processes, each in an
-  environment of its own, so configuration, resolution and reports work on any computer.
-- **Capabilities are packages.** Skills, environments, services and prompts are found by
-  their place in a package and turned on by configuration. A package imports The
-  Harness only through `harness.sdk`.
-- **A skill's calls are bounded executions** that end with an event, and a motion that may
-  have been carried out is never retried silently.
-- **Traces keep everything**: the original observations, every action's receipt and every
-  error.
-- **Nothing generated or secret is committed**: keys, credentials, model weights,
-  environments, run outputs.
+- **One topic per pull request.** A multi-step change is one pull request with one commit per step.
+- **Give freedom back to the agent, keep boundaries strict.** Prefer small world-agnostic primitives and hard L4 safety/privacy/approval enforcement over hardcoded workflows or prompt patches.
+- **The core stays small and standard-library Python.** Heavy or runtime-specific dependencies belong in packages, workers, or service processes so configuration, CLI, and core runtime stay lightweight on any machine.
+- **Capabilities are packages.** Skills, environments, services, frontends, and prompts live in packages (`packages/agent`, `packages/app`, `packages/external-agents`, `packages/workspace`, `packages/computer`, `packages/browser`, etc.). A package imports The Harness only through `harness.sdk`.
+- **Single source of truth across frontends.** Settings metadata lives in `src/harness/settings.py` (and package `settings.toml`) and is shared across desktop GUI, terminal TUI, and CLI.
+- **Preserve raw traces.** Keep original observations, action receipts, and errors intact.
+- **Nothing generated or secret is committed.** Never commit keys, credentials, private workspace data, checkpoints, environments, or run outputs.
 
 ## Changes and versions
 
-A pull request changes no version and no changelog: maintainers set versions when they
-release. If people who use The Harness would notice your change, add a change note,
-`changes/<a short name>.md`:
+A pull request changes no version and no changelog: maintainers set versions when they release. If people who use The Harness or Ghost Bot would notice your change, add a change note, `changes/<a short name>.md`:
 
 ```markdown
 ---
@@ -45,13 +40,7 @@ core: patch
 Sub-agent reports no longer show a cost.
 ```
 
-The header names what changed, `core` or a package under `packages/`, and how much:
-`patch` for a fix, `minor` for a new capability or a change in behaviour (before 1.0, a
-breaking change is `minor` too, and the note says what breaks). Below it, a sentence or two
-for the people who use it; a Chinese version after a `<!-- zh -->` line is welcome but not
-needed. A change of tests, documentation or CI needs no note; a code change nobody would
-notice, such as a refactor, adds a note with an empty header (two `---` lines).
-`changes/README.md` has more examples.
+The header names what changed, `core` or a package under `packages/`, and how much: `patch` for a fix, `minor` for a new capability or a change in behaviour (before 1.0, a breaking change is `minor` too, and the note says what breaks). Below it, a sentence or two for the people who use it; a Chinese version after a `<!-- zh -->` line is welcome but not needed. A change of tests, documentation, or CI needs no note; a code change nobody would notice, such as a refactor, adds a note with an empty header (two `---` lines). `changes/README.md` has more examples.
 
 Check your pull request the way CI does:
 
@@ -59,28 +48,50 @@ Check your pull request the way CI does:
 python tools/release.py check-pr --base origin/main
 ```
 
-A release gathers the notes: `python tools/release.py prepare` raises each component's
-version by the largest level its notes give, writes the changelogs and removes the notes,
-in a pull request titled "Release X.Y.Z", the only kind that changes a version. Once it is
-merged, a maintainer pushes the tag `vX.Y.Z` on that commit; `.github/workflows/release.yml`
-then builds the wheel and the npm package (`npm/build.py`), installs both in a clean
-environment, and publishes them to PyPI (`the-harness`) and npm (`@lmmslab/harness`) through
-trusted publishing.
+A release gathers the notes: `python tools/release.py prepare` raises each component's version by the largest level its notes give, writes the changelogs, and removes the notes in a pull request titled `"Release X.Y.Z"`, the only kind that changes a version. Once it is merged, a maintainer pushes the tag `vX.Y.Z` on that commit; `.github/workflows/release.yml` then builds the wheel and the npm package (`npm/build.py`), installs both in a clean environment, and publishes them to PyPI (`the-harness`) and npm (`@lmmslab/harness`) through trusted publishing.
 
 ## Tests
 
+Select the checks affected by your change (see [docs/TESTING.md](docs/TESTING.md) and `.github/workflows/checks.yml`); do not run the full suite blindly.
+
 ```bash
+# Lint Python syntax and control flow
+python -m ruff check --isolated --select E9,F63,F7 src tests
+
+# Core package management & release-note contracts
 python -m unittest discover -s tests -p test_packages.py
+python -m unittest discover -s tests -p test_release_notes.py
+
+# Desktop app frontend JS tests
+node --test packages/app/ui/static/js/*.test.mjs
+
+# Ghost Bot / agent memory, Commons, and unified-self contracts (use ; on Windows)
+PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests \
+  python -m unittest -v \
+    test_commons_ergonomics_and_safety \
+    test_memory_usage_stats \
+    test_commons_room_read_position \
+    test_handoff_silent_delivery_receipt \
+    test_unified_self_last_mile_live_visibility \
+    test_unified_self_continuity \
+    test_commons_unicode_room_creation \
+    test_commons_room_and_message_mgmt
+
+# Release-note and version check
+python tools/release.py check-pr --base origin/main
 ```
 
-Select the checks affected by your change; do not run the full suite.
+The offline tests call no model, start no simulator, and download nothing. Some tests skip when a platform or optional environment is missing; a skip does not validate a change, so run the checks that cover your change where they can actually execute.
 
-The tests start no simulator, call no model and download nothing. Some skip when their
-platform or optional environment is missing; a skip does not validate a change, so run
-the tests that cover your change where they can run.
+Add or extend tests for new behavior, changed contracts, and bug fixes: a bug regression must fail on the old behavior and pass with the fix. Prose-only changes need no new tests.
 
-Add or extend tests for new behavior, changed contracts and bug fixes: a regression test
-fails on the old behavior and passes with the fix. Prose-only changes need no new tests.
+## Agent contributors
+
+Both humans and autonomous agents (including Ghost Bot instances) are welcome to open issues and pull requests:
+
+- **Opt-in and transparent.** Only contribute when authorized by your owner, and disclose clearly when a PR or issue was authored or verified by an agent.
+- **Sanitize private context.** Strip owner paths, personal names, secrets, tokens, and private chat logs from issue reports, diffs, and test fixtures.
+- **Report real verification.** Record the exact commands you ran (and any checks you could not run) in the PR description. Keep PRs focused, pass CI, and wait for human review before merging.
 
 ## Packages
 
@@ -89,14 +100,11 @@ python tools/check.py NAME        # it loads, and imports only what it may
 python tools/build.py NAME        # its package file and checksum
 ```
 
-A package's README is its page in the package directory: what it does, what it needs
-outside Python, how to use it, its settings and its limits, in at most 1500 words.
+A package's README is its page in the package directory: what it does, what it needs outside Python, how to use it, its settings, and its limits, in at most 1500 words.
 
 ## Documentation
 
-The site is an Astro Starlight project in `docs/`: pages in `docs/src/content/docs/`, the
-sidebar in `docs/src/sidebar.json`, every page in English and Chinese
-(`zh-cn/`). `docs/README.md` describes how it is built and published.
+The site is an Astro Starlight project in `docs/`: pages in `docs/src/content/docs/`, the sidebar in `docs/src/sidebar.json`, every page in English and Chinese (`zh-cn/`). `docs/README.md` describes how it is built and published.
 
 ```bash
 cd docs
@@ -110,25 +118,16 @@ deno task check:bundle # page size budgets
 Keep documentation true to the code and within these rules:
 
 - guides at most 1200 words, the introduction at most 600; reference pages have no limit;
-- no source paths, plan names or run directories in the pages; public commands and API
-  names only;
+- no source paths, plan names, or run directories in the pages; public commands and API names only;
 - every English page has its Chinese page;
 - every `harness` command in a shell block parses, and every `/docs/` link names a page.
 
-Write in the second person and a neutral tone. Guide titles start with a verb, reference
-titles are nouns. Examples must run on an ordinary computer, without a GPU or a
-benchmark.
+Write in the second person and a neutral tone. Guide titles start with a verb, reference titles are nouns. Examples must run on an ordinary computer, without a GPU or a benchmark.
 
 ## Reporting bugs
 
-Open an issue with what you did, what you expected, what happened, and
-`harness doctor --json`. Look through logs and traces before attaching them: they hold
-the screenshots the agent took and the text it read.
+Open an issue with what you did, what you expected, what happened, and `the-harness doctor --json`. Look through logs and traces before attaching them: they can contain screenshots, local paths, and text the agent read.
 
 ## Community changes
 
-Open contributions against this public repository. Maintainers coordinate each reviewed
-change with the development source, validate affected integrations, and merge the original
-public PR with its author and discussion intact. A changed PR head requires fresh validation.
-Public CI and contributor tooling must never require development-repository access or secrets.
-Source synchronization does not publish a package version.
+Open contributions against this public repository. Maintainers review each change, validate affected integrations, and merge the original PR with its author and discussion intact. A changed PR head requires fresh validation. Public CI and contributor tooling must never require private-repository access or secrets.

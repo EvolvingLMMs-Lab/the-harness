@@ -1,15 +1,38 @@
 # Local testing before a pull request
 
-The public repository runs `.github/workflows/checks.yml` on pull requests and pushes to `main`. Core checks use Python 3.11; terminal checks run on macOS and Linux with Python 3.12 and pinned UI dependencies. Tests do not require model keys, a simulator or a foreground desktop.
+The public repository runs `.github/workflows/checks.yml` on pull requests and pushes to `main`. The `lint-and-tests` job runs on Linux with Python 3.11 and Node.js 24; the `terminal` job runs on macOS and Linux with Python 3.12, Node.js 24, tmux, and pinned UI dependencies. Tests do not require model keys, a simulator, or a foreground desktop.
 
-Run the core checks from the repository root:
+Run the `lint-and-tests` checks from the repository root:
 
 ```bash
 python -m ruff check --isolated --select E9,F63,F7 src tests
 python -m unittest discover -s tests -p test_packages.py
 python -m unittest discover -s tests -p test_cli.py
 python -m unittest discover -s tests -p test_model_attribution.py
+python -m unittest discover -s tests -p test_configuration_recovery.py
+python -m unittest discover -s tests -p test_package_recovery.py
+python -m unittest discover -s tests -p test_package_dependency_recovery.py
+python -m unittest discover -s tests -p test_package_source_recovery.py
+python -m unittest discover -s tests -p test_environment_recovery.py
+python -m unittest discover -s tests -p test_session_recovery.py
+python -m unittest discover -s tests -p test_provider_feedback.py
+python -m unittest discover -s tests -p test_cli_prepare.py
+python -m unittest discover -s tests -p test_release_notes.py
+node --test packages/app/ui/static/js/*.test.mjs
+PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests \
+  python -m unittest -v \
+    test_commons_ergonomics_and_safety \
+    test_memory_usage_stats \
+    test_commons_room_read_position \
+    test_handoff_silent_delivery_receipt \
+    test_unified_self_last_mile_live_visibility \
+    test_unified_self_continuity \
+    test_commons_unicode_room_creation \
+    test_commons_room_and_message_mgmt
+python tools/release.py check-pr --base origin/main
 ```
+
+On Windows, separate `PYTHONPATH` entries with `;` instead of `:`.
 
 For the Windows-specific ConPTY checks, use Python 3.12 with
 `prompt-toolkit==3.0.52`, `rich` and `pywinpty==3.1.2`. On Windows, run:
@@ -25,9 +48,9 @@ The resize checks launch the actual Chat layout in ConPTY, resize the console an
 inspect its native character buffer. They verify separator counts, draft input,
 transcript preservation and wide-character prompts without a model or desktop UI.
 
-Lint checks syntax and invalid control flow; it does not enforce formatting, unused imports or undefined-name rules. Tests cover offline package resolution and installation, the CLI version entrypoint, and attribution headers using a local HTTP server. The four core commands above need no user namespaces and have no platform skips. The terminal job also verifies an installed wheel; the full suite, docs build and live integrations remain outside the minimal core job.
+Lint checks syntax and invalid control flow; it does not enforce formatting, unused imports, or undefined-name rules. The `lint-and-tests` job covers offline package management, the CLI entrypoint, model attribution headers, recovery and release-note contracts, desktop app frontend JS tests, and core Ghost Bot memory/Commons/unified-self contracts, plus PR change-note validation. The `terminal` job also verifies an installed wheel; the full suite, docs build, and live integrations remain outside CI.
 
-Authors and agents must still run the required checks for their change locally before opening a PR or pushing an update. Keep the actual results in the PR description; passing minimal CI does not validate contracts outside its coverage.
+Authors and agents must still run the required checks for their change locally before opening a PR or pushing an update. Keep the actual results in the PR description; passing CI does not validate contracts outside its coverage.
 
 ## Prepare the environment
 
