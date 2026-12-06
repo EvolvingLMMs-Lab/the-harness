@@ -2448,6 +2448,8 @@ class Tree:
                         rewritten.append({
                             "node": nname,
                             "enabled": bool(node.get("enabled", True)),
+                            "from_address": s,
+                            "to_address": target_addr,
                             "old_address": s,
                             "new_address": target_addr,
                         })

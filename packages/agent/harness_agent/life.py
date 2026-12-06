@@ -3276,9 +3276,11 @@ class Life:
         if assembled["memory"]:
             import logging
             from .state import (
+                MEMORY_RESOLUTION_PRIORITY,
                 _entry_public_text,
                 _entry_visible,
                 _memory_file,
+                _norm_memory_scope,
                 canonical_address_for_row,
                 format_memory_address,
                 parse_memory_address,
@@ -3362,26 +3364,33 @@ class Life:
                         )
                     ]
                     target_row = resolve_memory_ref(mem_ref, visible_active, place=place_id, chat=chat)
-                    if target_row is None:
-                        # Check whether a corrupt/unreadable file on disk matches this key.
-                        if read_error_by_file:
-                            for cand_file in _candidate_filenames_for_ref(mem_ref):
-                                if cand_file in read_error_by_file:
-                                    raise RuntimeError(f"failed to read memory entry ({read_error_by_file[cand_file]})")
-                        # Check whether the target is archived (reversible skip + accounting, never an error).
-                        matching_arch = [r for r in archived_rows if str(r.get("key") or "") == ref_key]
-                        visible_arch = [
-                            r for r in matching_arch
-                            if _entry_visible(
-                                r,
-                                chat=chat,
-                                place=place_id,
-                                private=not is_shared,
-                                allow_cross_project=True,
+                    # Check archived entries BEFORE falling through to lower-priority active scopes:
+                    # archiving a higher-priority entry (e.g. `scoped:k`) MUST skip & record
+                    # `archived_skip` rather than silently falling through to lower-priority `global:k`!
+                    matching_arch = [r for r in archived_rows if str(r.get("key") or "") == ref_key]
+                    visible_arch = [
+                        r for r in matching_arch
+                        if _entry_visible(
+                            r,
+                            chat=chat,
+                            place=place_id,
+                            private=not is_shared,
+                            allow_cross_project=True,
+                        )
+                    ]
+                    arch_row = resolve_memory_ref(mem_ref, visible_arch, place=place_id, chat=chat)
+                    if arch_row is not None:
+                        arch_prio = MEMORY_RESOLUTION_PRIORITY.get(
+                            _norm_memory_scope(arch_row.get("scope", "private")), 0
+                        )
+                        active_prio = (
+                            MEMORY_RESOLUTION_PRIORITY.get(
+                                _norm_memory_scope(target_row.get("scope", "private")), 0
                             )
-                        ]
-                        arch_row = resolve_memory_ref(mem_ref, visible_arch, place=place_id, chat=chat)
-                        if arch_row is not None:
+                            if target_row is not None
+                            else -1
+                        )
+                        if target_row is None or arch_prio > active_prio:
                             arch_addr = canonical_address_for_row(arch_row)
                             self._archived_skip_counts[arch_addr] = self._archived_skip_counts.get(arch_addr, 0) + 1
                             archived_skips.append({
@@ -3390,6 +3399,13 @@ class Life:
                                 "address": arch_addr,
                                 "count": self._archived_skip_counts[arch_addr],
                             })
+                            continue
+                    if target_row is None:
+                        # Check whether a corrupt/unreadable file on disk matches this key.
+                        if read_error_by_file:
+                            for cand_file in _candidate_filenames_for_ref(mem_ref):
+                                if cand_file in read_error_by_file:
+                                    raise RuntimeError(f"failed to read memory entry ({read_error_by_file[cand_file]})")
                         continue
 
                     # Promote deduplication: never inject a non-scoped entry twice when already in full hot slice.

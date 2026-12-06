@@ -2476,6 +2476,8 @@ class Session:
                 out["mounted_by_bt_nodes"] = list(write_res["mounted_by_bt_nodes"])
             if write_res.get("shadowed_bt_refs"):
                 out["shadowed_bt_refs"] = list(write_res["shadowed_bt_refs"])
+            if write_res.get("rebound_bt_refs"):
+                out["rebound_bt_refs"] = list(write_res["rebound_bt_refs"])
         warn = self._hot_budget_warning(eff_scope)
         if warn is not None:
             out["hot_budget_warning"] = warn
@@ -2554,6 +2556,8 @@ class Session:
         out["dangling_bt_refs"] = list(del_res.get("dangling_bt_refs") or ()) if isinstance(del_res, dict) else []
         if isinstance(del_res, dict) and del_res.get("retargeted_bt_refs"):
             out["retargeted_bt_refs"] = list(del_res["retargeted_bt_refs"])
+        if isinstance(del_res, dict) and del_res.get("rebound_bt_refs"):
+            out["rebound_bt_refs"] = list(del_res["rebound_bt_refs"])
         return out
 
     def _life_tools(self) -> dict:

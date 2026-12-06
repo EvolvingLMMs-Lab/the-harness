@@ -61,6 +61,7 @@ from harness_agent.state import (
     HOT_GLOBAL_CHARS,
     HOT_MEMORY_CHARS,
     HOT_OVERFLOW_NOTICE_LIMIT,
+    HOT_OVERFLOW_NOTICE_MAX,
     MEMORY_CHARS,
     AuthorityRefusalError,
     Identity,
@@ -219,8 +220,9 @@ class TestMemoryBlackboardPhase1a(unittest.TestCase):
 
     def test_03_non_silent_bounded_hot_overflow_warning_and_budget_math(self):
         ident, life = self._make_life("p1a-hot-overflow")
-        # Create 15 global hot entries (800 chars each, strictly increasing updated timestamps).
-        for i in range(15):
+        # Create 30 global hot entries (800 chars each -> 25+ evicted, strictly increasing timestamps).
+        self.assertEqual(HOT_OVERFLOW_NOTICE_MAX, HOT_OVERFLOW_NOTICE_LIMIT)
+        for i in range(30):
             ident.remember(
                 f"g_{i:02d}",
                 f"Global fact {i:02d}: " + ("G" * 780),
@@ -232,7 +234,7 @@ class TestMemoryBlackboardPhase1a(unittest.TestCase):
         ctx_main = ident.memory_context(chat=MAIN, place=None, private=True)
         kept_keys = set((ctx_main.get("global") or {}).keys())
         self.assertLessEqual(ctx_main["stats"]["hot_chars"], HOT_GLOBAL_CHARS)
-        self.assertGreater(ctx_main["stats"]["overflow"], HOT_OVERFLOW_NOTICE_LIMIT)
+        self.assertGreaterEqual(ctx_main["stats"]["overflow"], 25)
 
         # Strict oldest-updated evicted first: every kept entry is strictly newer than every evicted entry.
         rows_by_key = {r["key"]: r for r in ident._all_entries(archived=False)}
@@ -241,12 +243,13 @@ class TestMemoryBlackboardPhase1a(unittest.TestCase):
         max_evicted_ts = max(rows_by_key[k]["updated"] for k in evicted_all)
         self.assertGreater(min_kept_ts, max_evicted_ts, "strictly oldest-updated must be evicted first")
 
-        # Overflow listing is strictly bounded by HOT_OVERFLOW_NOTICE_LIMIT (never blows up context!).
-        self.assertEqual(len(ctx_main["evicted_keys"]), HOT_OVERFLOW_NOTICE_LIMIT)
-        self.assertLessEqual(len(ctx_main.get("more") or []), HOT_OVERFLOW_NOTICE_LIMIT)
-        self.assertEqual(ctx_main["stats"]["overflow_shown"], HOT_OVERFLOW_NOTICE_LIMIT)
-        self.assertEqual(ctx_main["stats"]["overflow_omitted"], len(evicted_all) - HOT_OVERFLOW_NOTICE_LIMIT)
-        self.assertIn(f"+{len(evicted_all) - HOT_OVERFLOW_NOTICE_LIMIT} more", ctx_main["overflow_notice"])
+        # Overflow listing is strictly bounded by HOT_OVERFLOW_NOTICE_MAX (never blows up context!).
+        self.assertEqual(len(ctx_main["evicted_keys"]), HOT_OVERFLOW_NOTICE_MAX)
+        self.assertLessEqual(len(ctx_main.get("more") or []), HOT_OVERFLOW_NOTICE_MAX)
+        self.assertEqual(ctx_main["stats"]["overflow_shown"], HOT_OVERFLOW_NOTICE_MAX)
+        self.assertEqual(ctx_main["stats"]["overflow_omitted"], len(evicted_all) - HOT_OVERFLOW_NOTICE_MAX)
+        self.assertIn(f"{len(evicted_all)} hot entries", ctx_main["overflow_notice"])
+        self.assertIn(f"+{len(evicted_all) - HOT_OVERFLOW_NOTICE_MAX} more", ctx_main["overflow_notice"])
 
         # Even when index_chars=0 (empty `more`), overflow_notice & evicted_keys are STILL emitted!
         ctx_zero_idx = ident.memory_context(chat=MAIN, place=None, private=True, index_chars=0)
@@ -409,6 +412,8 @@ class TestMemoryBlackboardPhase1a(unittest.TestCase):
         rewritten = move_res["rewritten_bt_nodes"]
         self.assertEqual(len(rewritten), 1)
         self.assertEqual(rewritten[0]["node"], "ctx_prefixed_deploy")
+        self.assertEqual(rewritten[0]["from_address"], "global:deploy_guard")
+        self.assertEqual(rewritten[0]["to_address"], "scoped:deploy_guard")
         self.assertEqual(rewritten[0]["old_address"], "global:deploy_guard")
         self.assertEqual(rewritten[0]["new_address"], "scoped:deploy_guard")
         self.assertEqual(life.tree.node("ctx_prefixed_deploy")["do"]["inject"]["memory"], ["scoped:deploy_guard"])
@@ -541,19 +546,90 @@ class TestMemoryBlackboardPhase1a(unittest.TestCase):
             "when": {"action": "shadow_act"},
             "do": {"inject": {"memory": ["shadow_k"]}},
         })
-        # Creating higher-priority `scoped:shadow_k` shadows `global:shadow_k` -> MUST report `shadowed_bt_refs`!
+        # Creating higher-priority `scoped:shadow_k` shadows `global:shadow_k` -> MUST report `rebound_bt_refs`!
         sh_res = sess.remember("shadow_k", "Higher scoped body", scope="scoped")
+        self.assertTrue(sh_res.get("rebound_bt_refs"), sh_res)
+        self.assertEqual(sh_res["rebound_bt_refs"][0]["node"], "ctx_shadow_watcher")
+        self.assertEqual(sh_res["rebound_bt_refs"][0]["key"], "shadow_k")
+        self.assertEqual(sh_res["rebound_bt_refs"][0]["from_address"], "global:shadow_k")
+        self.assertEqual(sh_res["rebound_bt_refs"][0]["to_address"], "scoped:shadow_k")
         self.assertTrue(sh_res.get("shadowed_bt_refs"), sh_res)
-        self.assertEqual(sh_res["shadowed_bt_refs"][0]["node"], "ctx_shadow_watcher")
-        self.assertEqual(sh_res["shadowed_bt_refs"][0]["old_target"], "global:shadow_k")
-        self.assertEqual(sh_res["shadowed_bt_refs"][0]["new_target"], "scoped:shadow_k")
 
-        # Deleting higher-priority `scoped:shadow_k` retargets back to `global:shadow_k` -> MUST report `retargeted_bt_refs`!
+        # Archiving higher-priority `scoped:shadow_k` while lower-priority `global:shadow_k` is active
+        # MUST skip & record `archived_skips` — NEVER silently fall through to `global:shadow_k`!
+        ident.archive_memory("shadow_k", expected=ident.memory_revision(), scope="scoped")
+        asm_no_fall = life.assemble_context(MAIN, {"name": "shadow_act", "verb": "shadow_act"})
+        self.assertNotIn("Lower global body", asm_no_fall["rendered"])
+        self.assertNotIn("Higher scoped body", asm_no_fall["rendered"])
+        self.assertTrue(asm_no_fall.get("archived_skips"), asm_no_fall)
+        self.assertEqual(asm_no_fall["archived_skips"][0]["address"], "scoped:shadow_k")
+
+        # Restore `scoped:shadow_k`, then delete it -> MUST report `rebound_bt_refs` back to `global:shadow_k`!
+        ident.restore_memory("shadow_k", expected=ident.memory_revision(), scope="scoped")
+        sess.memory = sess._load_memory()
         rt_res = sess.forget("shadow_k", scope="scoped")
+        self.assertTrue(rt_res.get("rebound_bt_refs"), rt_res)
+        self.assertEqual(rt_res["rebound_bt_refs"][0]["node"], "ctx_shadow_watcher")
+        self.assertEqual(rt_res["rebound_bt_refs"][0]["key"], "shadow_k")
+        self.assertEqual(rt_res["rebound_bt_refs"][0]["from_address"], "scoped:shadow_k")
+        self.assertEqual(rt_res["rebound_bt_refs"][0]["to_address"], "global:shadow_k")
         self.assertTrue(rt_res.get("retargeted_bt_refs"), rt_res)
-        self.assertEqual(rt_res["retargeted_bt_refs"][0]["node"], "ctx_shadow_watcher")
-        self.assertEqual(rt_res["retargeted_bt_refs"][0]["old_target"], "scoped:shadow_k")
-        self.assertEqual(rt_res["retargeted_bt_refs"][0]["new_target"], "global:shadow_k")
+
+    # ── 8. Promote deduplication checks FULL-TEXT rendered hot keys only (never folded stubs) ──
+
+    def test_08_promote_dedup_checks_full_text_hot_only_not_stubbed_overflow(self):
+        ident, life = self._make_life("p1a-dedup-fulltext")
+        life.levels[MAIN] = "owner"
+        # Oldest hot entry `stubbed_hot_rule` will be evicted into `more` stubs in 4k `main` view,
+        # but fits full-text in an 8k `place` view!
+        full_marker = "FULL_TEXT_STUBBED_HOT_RULE_9911"
+        ident.remember(
+            "stubbed_hot_rule",
+            full_marker + " " + ("H" * 800),
+            source=MAIN,
+            scope="global",
+            now=1000.0,
+        )
+        for i in range(5):
+            ident.remember(
+                f"newer_hot_{i}",
+                f"Newer hot entry {i} " + ("N" * 850),
+                source=MAIN,
+                scope="global",
+                now=2000.0 + i * 10.0,
+            )
+
+        life.tree_evolve(MAIN, {
+            "op": "add",
+            "name": "ctx_stubbed_hot",
+            "parent": "root",
+            "kind": "leaf",
+            "when": {"action": "check_stub_dedup"},
+            "do": {"inject": {"memory": ["stubbed_hot_rule"]}},
+        })
+
+        # In 4k `main` view: `stubbed_hot_rule` is NOT in full-text `global`, only stubbed in `more` ->
+        # BT inject MUST still deliver its full text (NOT deduplicate/drop it)!
+        ctx_4k = ident.memory_context(chat=MAIN, place=None, private=True)
+        self.assertNotIn("stubbed_hot_rule", ctx_4k.get("global") or {})
+        self.assertIn("stubbed_hot_rule", ctx_4k.get("evicted_keys") or [])
+        asm_4k = life.assemble_context(MAIN, {"name": "check_stub_dedup", "verb": "check_stub_dedup"})
+        self.assertIn(full_marker, asm_4k["rendered"])
+        self.assertNotIn("stubbed_hot_rule", asm_4k.get("deduped_hot_keys") or [])
+
+        # In 8k `place` view: `stubbed_hot_rule` IS rendered in full in `global` ->
+        # BT inject MUST deduplicate it so it appears ONCE in turn context!
+        place_chat = "place-hp"
+        life.chats.ensure(place_chat, kind="place", title="HP", place="harness-policy")
+        ctx_8k = ident.memory_context(chat=place_chat, place="harness-policy", private=True)
+        self.assertIn("stubbed_hot_rule", ctx_8k.get("global") or {})
+        asm_8k = life.assemble_context(place_chat, {"name": "check_stub_dedup", "verb": "check_stub_dedup"})
+        self.assertIn("stubbed_hot_rule", asm_8k.get("deduped_hot_keys") or [])
+        self.assertNotIn(full_marker, asm_8k["rendered"])
+        sess_8k = life._session(place_chat)
+        sess_8k._current_action = {"name": "check_stub_dedup", "verb": "check_stub_dedup"}
+        tc_8k = sess_8k._turn_context()
+        self.assertEqual(tc_8k.count(full_marker), 1)
 
     # ── 7. L4 negative security verification on >64KB blackboard ──
 

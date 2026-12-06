@@ -53,6 +53,7 @@ HOT_GLOBAL_CHARS, HOT_PROJECT_CHARS = 4000, 4000
 HOT_MEMORY_CHARS = HOT_GLOBAL_CHARS + HOT_PROJECT_CHARS
 HOT_INDEX_CHARS = 2000
 HOT_OVERFLOW_NOTICE_LIMIT = 8
+HOT_OVERFLOW_NOTICE_MAX = HOT_OVERFLOW_NOTICE_LIMIT
 # Documented bare-key resolution priority within current (chat, place) L4 visibility boundary:
 # scoped > project > global (private) > chat.
 MEMORY_RESOLUTION_PRIORITY = {"chat": 1, "private": 2, "project": 3, "scoped": 4}
@@ -1972,6 +1973,9 @@ class Identity:
                     for ref in bare_refs:
                         retargeted.append({
                             **ref,
+                            "key": deleted_row["key"],
+                            "from_address": old_addr,
+                            "to_address": new_addr,
                             "old_target": old_addr,
                             "new_target": new_addr,
                         })
@@ -1979,6 +1983,16 @@ class Identity:
                     res["dangling_bt_refs"] = dangling
                 if retargeted:
                     res["retargeted_bt_refs"] = retargeted
+                    res["rebound_bt_refs"] = [
+                        {
+                            "node": r["node"],
+                            "enabled": r["enabled"],
+                            "key": r["key"],
+                            "from_address": r["from_address"],
+                            "to_address": r["to_address"],
+                        }
+                        for r in retargeted
+                    ]
             elif not is_delete and written_row is not None and mount_index:
                 pref_refs, bare_refs = _bt_refs_for_entry(
                     mount_index,
@@ -1997,9 +2011,27 @@ class Identity:
                     old_prio = MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(before_bare_target.get("scope", "private")), 0)
                     new_prio = MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(written_row.get("scope", "private")), 0)
                     if new_addr != old_addr and new_prio >= old_prio:
-                        res["shadowed_bt_refs"] = [
-                            {**ref, "old_target": old_addr, "new_target": new_addr}
+                        shadowed = [
+                            {
+                                **ref,
+                                "key": written_row["key"],
+                                "from_address": old_addr,
+                                "to_address": new_addr,
+                                "old_target": old_addr,
+                                "new_target": new_addr,
+                            }
                             for ref in bare_refs
+                        ]
+                        res["shadowed_bt_refs"] = shadowed
+                        res["rebound_bt_refs"] = [
+                            {
+                                "node": r["node"],
+                                "enabled": r["enabled"],
+                                "key": r["key"],
+                                "from_address": r["from_address"],
+                                "to_address": r["to_address"],
+                            }
+                            for r in shadowed
                         ]
             return res
 
@@ -2668,10 +2700,27 @@ class Identity:
                         old_addr = canonical_address_for_row(deleted_row)
                         new_addr = canonical_address_for_row(fallback)
                         for ref in bare_refs:
-                            retargeted.append({**ref, "old_target": old_addr, "new_target": new_addr})
+                            retargeted.append({
+                                **ref,
+                                "key": deleted_row["key"],
+                                "from_address": old_addr,
+                                "to_address": new_addr,
+                                "old_target": old_addr,
+                                "new_target": new_addr,
+                            })
             res["dangling_bt_refs"] = dangling
             if retargeted:
                 res["retargeted_bt_refs"] = retargeted
+                res["rebound_bt_refs"] = [
+                    {
+                        "node": r["node"],
+                        "enabled": r["enabled"],
+                        "key": r["key"],
+                        "from_address": r["from_address"],
+                        "to_address": r["to_address"],
+                    }
+                    for r in retargeted
+                ]
             return res
 
     # Conversations.
