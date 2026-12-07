@@ -2492,6 +2492,120 @@ class Tree:
                     bucket.append({**ref, "address": k})
         return index
 
+    @staticmethod
+    def _is_effectively_enabled_in_map(name: str, by_name: dict[str, dict[str, Any]]) -> bool:
+        """True iff `name` and every ancestor up to `root` are enabled."""
+        cur = by_name.get(name)
+        seen: set[str] = set()
+        while cur is not None:
+            cname = str(cur.get("name") or "")
+            if not cname or cname in seen:
+                break
+            seen.add(cname)
+            if not bool(cur.get("enabled", True)):
+                return False
+            pname = cur.get("parent")
+            cur = by_name.get(pname) if pname else None
+        return bool(seen)
+
+    def enabled_memory_refs(self) -> dict[str, list[str]]:
+        """Map `{mem_ref: sorted_enabled_node_names}` for all effectively enabled BT nodes
+        mounting `do.inject.memory` (respects disabled ancestor composites)."""
+        out: dict[str, list[str]] = {}
+        with self._lock:
+            by_name = dict(self._by_name)
+        for name, node in by_name.items():
+            if not self._is_effectively_enabled_in_map(name, by_name):
+                continue
+            do = node.get("do")
+            if not isinstance(do, dict):
+                continue
+            inj = do.get("inject")
+            if not isinstance(inj, dict):
+                continue
+            mem_keys = inj.get("memory")
+            if not isinstance(mem_keys, list) or not mem_keys:
+                continue
+            for key in mem_keys:
+                k = str(key or "").strip()
+                if not k:
+                    continue
+                bucket = out.setdefault(k, [])
+                if name not in bucket:
+                    bucket.append(name)
+        return {k: sorted(v) for k, v in sorted(out.items())}
+
+    def memory_inject_nodes(self) -> list[dict[str, Any]]:
+        """Snapshot of all effectively enabled BT nodes declaring `do.inject.memory`,
+        with their telemetry `uses` count (SSOT for `tree_memory_ledger`)."""
+        rows: list[dict[str, Any]] = []
+        with self._lock:
+            by_name = dict(self._by_name)
+            stats_copy = {k: dict(v) for k, v in (self._stats or {}).items() if isinstance(v, dict)}
+        for name in sorted(by_name):
+            node = by_name[name]
+            if not self._is_effectively_enabled_in_map(name, by_name):
+                continue
+            do = node.get("do")
+            if not isinstance(do, dict):
+                continue
+            inj = do.get("inject")
+            if not isinstance(inj, dict):
+                continue
+            mem_keys = [str(k or "").strip() for k in (inj.get("memory") or ()) if str(k or "").strip()]
+            if not mem_keys:
+                continue
+            st = stats_copy.get(name) or {}
+            uses = max(int(node.get("uses") or 0), int(st.get("uses") or 0))
+            rows.append({
+                "name": name,
+                "parent": node.get("parent"),
+                "invariant": str(node.get("invariant") or "soft"),
+                "origin": dict(node.get("origin") or {}) if isinstance(node.get("origin"), dict) else {},
+                "about": str(node.get("about") or "")[:160],
+                "when": self._summarize_when(node.get("when"))[:120],
+                "memory": mem_keys,
+                "uses": uses,
+                "last": node.get("last") or st.get("last"),
+            })
+        return rows
+
+    def sibling_inject_nodes(
+        self,
+        parent_name: str,
+        *,
+        exclude: set[str] | frozenset[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Direct sibling nodes under `parent_name` (excluding `exclude`) that inject memory."""
+        if not parent_name:
+            return []
+        excl = set(exclude or ())
+        out: list[dict[str, Any]] = []
+        with self._lock:
+            kids = list(self._children.get(parent_name, ()))
+        for sib in kids:
+            sname = str(sib.get("name") or "")
+            if not sname or sname in excl:
+                continue
+            do = sib.get("do")
+            if not isinstance(do, dict):
+                continue
+            inj = do.get("inject")
+            if not isinstance(inj, dict):
+                continue
+            mem_keys = [str(k or "").strip() for k in (inj.get("memory") or ()) if str(k or "").strip()]
+            if not mem_keys:
+                continue
+            out.append({
+                "node": sname,
+                "parent": parent_name,
+                "enabled": bool(sib.get("enabled", True)),
+                "when": self._summarize_when(sib.get("when"))[:100],
+                "memory": mem_keys,
+                "about": str(sib.get("about") or "")[:120],
+            })
+        return out
+
     def _check_inject_memory_ambiguity(self, do: dict | None, *, private: bool = True) -> None:
         """Reject mounting an ambiguous bare `key` in `do.inject.memory` when >1 active memory
         entries exist across different `(scope, place/chat)` targets (and no canonical prefix

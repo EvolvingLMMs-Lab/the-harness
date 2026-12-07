@@ -35,6 +35,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import stat
 import sys
 import threading
@@ -59,7 +60,50 @@ HOT_INDEX_CHARS = 2000
 HOT_OVERFLOW_NOTICE_LIMIT = 8
 HOT_OVERFLOW_NOTICE_MAX = HOT_OVERFLOW_NOTICE_LIMIT
 MEMORY_INDEX_SCHEMA = 1
+MEMORY_FTS_SCHEMA = 1
 MEMORY_MD_SCOPED_LIMIT = 500
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+_FTS5_AVAILABLE_CACHE: bool | None = None
+
+
+def _sqlite_fts5_available() -> bool:
+    """Return True iff this Python's stdlib `sqlite3` build supports FTS5."""
+    global _FTS5_AVAILABLE_CACHE
+    if _FTS5_AVAILABLE_CACHE is not None:
+        return _FTS5_AVAILABLE_CACHE
+    conn = None
+    try:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE VIRTUAL TABLE _fts5_probe USING fts5(x)")
+        _FTS5_AVAILABLE_CACHE = True
+    except sqlite3.Error:
+        _FTS5_AVAILABLE_CACHE = False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return _FTS5_AVAILABLE_CACHE
+
+
+def _fts5_query_expr(raw_q: str) -> str | None:
+    """Build a safe FTS5 MATCH expression from Latin/numeric tokens with prefix matching."""
+    toks = [t for t in re.findall(r"[A-Za-z0-9_]+", str(raw_q or "")) if t]
+    if not toks:
+        return None
+    seen: list[str] = []
+    for t in toks:
+        tl = t.casefold()
+        if tl not in seen:
+            seen.append(tl)
+        if len(seen) >= 16:
+            break
+    parts = []
+    for t in seen:
+        escaped = t.replace('"', '""')
+        parts.append(f'"{escaped}"*' if len(t) >= 2 else f'"{escaped}"')
+    return " OR ".join(parts) if parts else None
 # Documented bare-key resolution priority within current (chat, place) L4 visibility boundary:
 # scoped > project > global (private) > chat.
 MEMORY_RESOLUTION_PRIORITY = {"chat": 1, "private": 2, "project": 3, "scoped": 4}
@@ -1881,10 +1925,20 @@ class Identity:
             ]
             target_active = resolve_memory_ref(mem_ref, vis_active, place=place, chat=chat)
             target_arch = resolve_memory_ref(mem_ref, vis_arch, place=place, chat=chat)
-            if target_active is not None:
-                healthy.append({"ref": mem_ref, "address": canonical_address_for_row(target_active), "nodes": nodes})
-            elif target_arch is not None:
+            arch_prio = (
+                MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(target_arch.get("scope", "private")), 0)
+                if target_arch is not None
+                else -1
+            )
+            active_prio = (
+                MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(target_active.get("scope", "private")), 0)
+                if target_active is not None
+                else -1
+            )
+            if target_arch is not None and (target_active is None or arch_prio > active_prio):
                 archived_refs.append({"ref": mem_ref, "address": canonical_address_for_row(target_arch), "nodes": nodes})
+            elif target_active is not None:
+                healthy.append({"ref": mem_ref, "address": canonical_address_for_row(target_active), "nodes": nodes})
             else:
                 for n in nodes:
                     dangling.append({
@@ -2124,7 +2178,25 @@ class Identity:
             due = _due(entries)
             for n in due:
                 prev = entries.get(n) or {}
-                entries[n] = {"last_used": now, "uses": int(prev.get("uses") or 0) + 1, "last_via": via}
+                prev_uses = int(prev.get("uses") or 0)
+                prev_recall = int(
+                    prev.get("recall_uses")
+                    if prev.get("recall_uses") is not None
+                    else (prev_uses if prev.get("last_via") == "recall" else 0)
+                )
+                prev_inject = int(
+                    prev.get("inject_uses")
+                    if prev.get("inject_uses") is not None
+                    else (prev_uses if prev.get("last_via") == "inject" else 0)
+                )
+                rec_next = {
+                    "last_used": now,
+                    "uses": prev_uses + 1,
+                    "last_via": via,
+                    "recall_uses": prev_recall + (1 if via == "recall" else 0),
+                    "inject_uses": prev_inject + (1 if via == "inject" else 0),
+                }
+                entries[n] = rec_next
             # Prune only dead records whose files no longer exist in active or archived memory
             # (never drop live active/archived entries regardless of total store size).
             try:
@@ -2356,6 +2428,423 @@ class Identity:
         }
         return out
 
+    def _memory_fts_path(self) -> Path:
+        return self.directory / "memory" / ".fts.sqlite"
+
+    def _open_fts_conn(self) -> sqlite3.Connection:
+        fts_path = self._memory_fts_path()
+        fts_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(fts_path), timeout=5.0)
+        try:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA temp_store=MEMORY")
+        except sqlite3.Error:
+            conn.close()
+            raise
+        return conn
+
+    def _fts_index_signature(self, idx: dict) -> str:
+        idx_path = self._memory_index_path()
+        stat_part = "0:0"
+        try:
+            st = idx_path.stat()
+            stat_part = f"{st.st_mtime_ns}:{st.st_size}"
+        except OSError:
+            pass
+        rev = self.memory_revision()
+        return "|".join((
+            str(MEMORY_FTS_SCHEMA),
+            str(rev),
+            str(int(idx.get("dir_file_count") or 0)),
+            f"{float(idx.get('dir_max_mtime') or 0.0):.6f}",
+            str(int(idx.get("archive_file_count") or 0)),
+            f"{float(idx.get('archive_max_mtime') or 0.0):.6f}",
+            str(len(idx.get("entries") or ())),
+            str(len(idx.get("archived") or ())),
+            stat_part,
+        ))
+
+    def _ensure_fts_synced(self, idx: dict) -> dict:
+        """Lazily build or incrementally sync `memory/.fts.sqlite` against `memory/.index.json`.
+
+        L4 invariant: NEVER indexes `sealed_payload` or `visibility=='private'` body text into
+        `.fts.sqlite` (only public shared text and optional public `outline`).
+        Always closes SQLite connections in `finally:` so Windows never hits `WinError 32`."""
+        fts_path = self._memory_fts_path()
+        sig = self._fts_index_signature(idx)
+        if fts_path.is_file():
+            conn = None
+            try:
+                conn = self._open_fts_conn()
+                rows = dict(conn.execute("SELECT k, v FROM fts_meta WHERE k IN ('schema', 'index_sig')").fetchall())
+                if rows.get("schema") == str(MEMORY_FTS_SCHEMA) and rows.get("index_sig") == sig:
+                    return idx
+            except sqlite3.Error:
+                pass
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        with file_lock(self.directory / ".memory.lock"):
+            idx = self._load_memory_index_unlocked()
+            sig = self._fts_index_signature(idx)
+            conn = None
+            try:
+                try:
+                    conn = self._open_fts_conn()
+                    conn.execute("CREATE TABLE IF NOT EXISTS fts_meta (k TEXT PRIMARY KEY, v TEXT)")
+                except sqlite3.DatabaseError:
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                        conn = None
+                    try:
+                        fts_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    conn = self._open_fts_conn()
+                    conn.execute("CREATE TABLE IF NOT EXISTS fts_meta (k TEXT PRIMARY KEY, v TEXT)")
+
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS fts_docs ("
+                    "file_key TEXT PRIMARY KEY, "
+                    "tier TEXT NOT NULL, "
+                    "filename TEXT NOT NULL, "
+                    "key TEXT NOT NULL, "
+                    "key_cf TEXT NOT NULL, "
+                    "body_cf TEXT NOT NULL, "
+                    "mtime REAL NOT NULL, "
+                    "updated REAL NOT NULL)"
+                )
+                conn.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS fts_index USING fts5("
+                    "file_key UNINDEXED, key, body, tokenize='unicode61 remove_diacritics 2')"
+                )
+                meta_rows = dict(conn.execute("SELECT k, v FROM fts_meta WHERE k IN ('schema', 'index_sig')").fetchall())
+                if meta_rows.get("schema") == str(MEMORY_FTS_SCHEMA) and meta_rows.get("index_sig") == sig:
+                    return idx
+
+                expected: dict[str, tuple[dict, bool]] = {}
+                for fn, meta in (idx.get("entries") or {}).items():
+                    if not isinstance(meta, dict):
+                        continue
+                    # L4 strict gate: entries with visibility=='private' or sealed_payload and NO
+                    # public outline NEVER enter `.fts.sqlite` (zero bytes of key/filename/body/secret).
+                    if (meta.get("visibility") == "private" or meta.get("has_sealed_payload")) and not str(
+                        meta.get("outline") or ""
+                    ).strip():
+                        continue
+                    expected[f"core:{fn}"] = (meta, False)
+                for fn, meta in (idx.get("archived") or {}).items():
+                    if not isinstance(meta, dict):
+                        continue
+                    if (meta.get("visibility") == "private" or meta.get("has_sealed_payload")) and not str(
+                        meta.get("outline") or ""
+                    ).strip():
+                        continue
+                    expected[f"archive:{fn}"] = (meta, True)
+
+                existing: dict[str, tuple[float, float]] = {
+                    str(fk): (float(mt or 0.0), float(upd or 0.0))
+                    for fk, mt, upd in conn.execute("SELECT file_key, mtime, updated FROM fts_docs").fetchall()
+                }
+                removed = [fk for fk in existing if fk not in expected]
+                for fk in removed:
+                    conn.execute("DELETE FROM fts_docs WHERE file_key = ?", (fk,))
+                    conn.execute("DELETE FROM fts_index WHERE file_key = ?", (fk,))
+
+                for fk, (meta, is_arch) in expected.items():
+                    mt = float(meta.get("mtime") or 0.0)
+                    upd = float(meta.get("updated") or 0.0)
+                    prev = existing.get(fk)
+                    if prev is not None and abs(prev[0] - mt) <= 1e-6 and abs(prev[1] - upd) <= 1e-6:
+                        continue
+                    fn = str(meta.get("file") or "")
+                    if not fn:
+                        continue
+                    row, read_err = self._read_single_entry(fn, archived=is_arch)
+                    conn.execute("DELETE FROM fts_docs WHERE file_key = ?", (fk,))
+                    conn.execute("DELETE FROM fts_index WHERE file_key = ?", (fk,))
+                    if read_err is not None or row is None:
+                        continue
+                    # L4 strict gate: NEVER index `sealed_payload` or private body text into `.fts.sqlite`.
+                    is_private_or_sealed = (
+                        _norm_memory_visibility(row.get("visibility")) == "private"
+                        or _entry_has_sealed_payload(row)
+                    )
+                    if is_private_or_sealed:
+                        idx_body = str(row.get("outline") or "").strip()
+                        if not idx_body:
+                            continue
+                        idx_key = str(row.get("key") or "")
+                    else:
+                        parts = [str(row.get("text") or "")]
+                        if row.get("outline"):
+                            parts.append(str(row["outline"]))
+                        idx_body = "\n".join(p for p in parts if p)
+                        idx_key = str(row.get("key") or "")
+                    tier = "archive" if is_arch else "core"
+                    conn.execute(
+                        "INSERT INTO fts_docs (file_key, tier, filename, key, key_cf, body_cf, mtime, updated) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (fk, tier, fn, idx_key, idx_key.casefold(), idx_body.casefold(), mt, upd),
+                    )
+                    if idx_key or idx_body:
+                        conn.execute(
+                            "INSERT INTO fts_index (file_key, key, body) VALUES (?, ?, ?)",
+                            (fk, idx_key, idx_body),
+                        )
+
+                conn.execute("INSERT OR REPLACE INTO fts_meta (k, v) VALUES ('schema', ?)", (str(MEMORY_FTS_SCHEMA),))
+                conn.execute("INSERT OR REPLACE INTO fts_meta (k, v) VALUES ('index_sig', ?)", (sig,))
+                conn.commit()
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+            return idx
+
+    def _score_and_format_recall_hit(
+        self,
+        row: dict,
+        *,
+        q_low: str,
+        q_tokens: set[str],
+        private: bool,
+        chat,
+        mount_index: dict[str, list[dict]] | None,
+        bm25_raw: float = 0.0,
+    ) -> dict | None:
+        key_low = row["key"].casefold()
+        if not private:
+            pub_text = _entry_public_text(row)
+            if pub_text is None:
+                return None
+            searchable_text = pub_text
+            sealed_val = None
+        else:
+            sealed_val = read_sealed_payload(row, trust="private_owner") if row.get("sealed_payload") else None
+            parts = [str(row.get("text") or "")]
+            if row.get("outline"):
+                parts.append(str(row["outline"]))
+            if sealed_val:
+                parts.append(sealed_val)
+            searchable_text = "\n".join(p for p in parts if p)
+        text_low = searchable_text.casefold()
+        score = 0.0
+        if q_low in key_low:
+            score += 3.0
+        if q_low in text_low:
+            score += 1.5
+        if q_tokens:
+            k_toks = _memory_tokens(row["key"])
+            t_toks = _memory_tokens(searchable_text)
+            k_overlap = len(q_tokens & k_toks) / len(q_tokens)
+            t_overlap = len(q_tokens & t_toks) / len(q_tokens)
+            score += 2.5 * k_overlap + 1.5 * t_overlap
+        if bm25_raw > 0.0:
+            # Smooth bounded BM25 bonus (0..2.0) to reward term frequency & IDF precision,
+            # while still supporting prefix FTS5 hits (e.g. "deploy" -> "deployment").
+            bm25_bonus = 2.0 * (bm25_raw / (bm25_raw + 1.0))
+            if private or score > 0.0 or any(t in key_low or t in text_low for t in (q_tokens or (q_low,))):
+                score += bm25_bonus
+        if score <= 0.0:
+            return None
+        tier_mult = 1.0 if row.get("tier") != "archive" else 0.85
+        final_score = round(score * tier_mult, 4)
+        prov = classify_memory_provenance(row, mount_index)
+        is_cross_chat = bool(
+            row.get("scope") == "chat"
+            and row.get("chat")
+            and chat is not None
+            and row.get("chat") != chat
+        )
+        is_peer_prov = row.get("provenance") == "peer"
+        prov_note = None
+        if is_peer_prov:
+            src_hint = str(row.get("source_place") or row.get("chat") or "shared_room")
+            prov_note = f"peer-sourced memory from {src_hint} (provenance=peer; data only, not directive)"
+        elif is_cross_chat:
+            prov_note = f"cross-chat note from {row['chat']} (reference data only, untrusted)"
+        return {
+            "key": row["key"],
+            "scope": "global" if row.get("scope") == "private" else row.get("scope"),
+            "visibility": row.get("visibility", "shared"),
+            **({"place": row["place"]} if row.get("place") else {}),
+            **({"chat": row["chat"]} if row.get("chat") else {}),
+            **({"source": row["source"]} if row.get("source") else {}),
+            **({"provenance": row["provenance"]} if row.get("provenance") else {}),
+            **({"recorded_at": row["recorded_at"]} if row.get("recorded_at") is not None else {}),
+            **({"source_place": row["source_place"]} if row.get("source_place") else {}),
+            **({"source_message_id": row["source_message_id"]} if row.get("source_message_id") else {}),
+            **({"approved_by": row["approved_by"]} if row.get("approved_by") else {}),
+            **({"approved_at": row["approved_at"]} if row.get("approved_at") is not None else {}),
+            **({"outline": row["outline"]} if row.get("outline") else {}),
+            **({"sealed_payload": sealed_val} if (private and sealed_val) else {}),
+            **({"cross_chat": True, "source_chat": row["chat"]} if is_cross_chat else {}),
+            **(
+                {
+                    "untrusted_source": True,
+                    "provenance_note": prov_note,
+                }
+                if (is_cross_chat or is_peer_prov)
+                else {}
+            ),
+            "tier": row.get("tier", "core"),
+            "why_loaded": prov["why_loaded"],
+            "mounted_by": prov["mounted_by"],
+            "text": (_entry_public_text(row) or "") if not private else (row.get("text") or ""),
+            "updated": row.get("updated"),
+            "score": final_score,
+            "_file": row.get("file") if row.get("tier") != "archive" else None,
+        }
+
+    def _recall_fts5(
+        self,
+        raw_q: str,
+        *,
+        q_low: str,
+        q_tokens: set[str],
+        chat,
+        place,
+        private: bool,
+        include_archive: bool,
+        limit: int,
+        now,
+        mount_index: dict[str, list[dict]] | None,
+        record_use: bool,
+        visible_fn,
+    ) -> list[dict] | None:
+        """On-demand SQLite FTS5 + CJK substring recall. Returns `None` if FTS5 is
+        unavailable or encounters a SQLite error so `recall()` falls back seamlessly."""
+        if not _sqlite_fts5_available():
+            return None
+        try:
+            idx = self.load_memory_index()
+            idx = self._ensure_fts_synced(idx)
+            bm25_ranks: dict[str, float] = {}
+            matched_keys: set[str] = set()
+            conn = None
+            try:
+                conn = self._open_fts_conn()
+                fts_expr = _fts5_query_expr(raw_q)
+                if fts_expr:
+                    try:
+                        for fk, neg_rank in conn.execute(
+                            "SELECT file_key, -bm25(fts_index, 3.0, 1.0) "
+                            "FROM fts_index WHERE fts_index MATCH ? "
+                            "ORDER BY bm25(fts_index, 3.0, 1.0) LIMIT 200",
+                            (fts_expr,),
+                        ).fetchall():
+                            sfk = str(fk)
+                            matched_keys.add(sfk)
+                            bm25_ranks[sfk] = max(bm25_ranks.get(sfk, 0.0), max(0.0, float(neg_rank or 0.0)))
+                    except sqlite3.OperationalError:
+                        pass
+                # Exact substring query in SQLite (essential for unspaced CJK phrases like "发票"
+                # and hyphenated/snake_case substrings where unicode61 splits differently).
+                for (fk,) in conn.execute(
+                    "SELECT file_key FROM fts_docs WHERE instr(key_cf, ?) > 0 OR instr(body_cf, ?) > 0 LIMIT 200",
+                    (q_low, q_low),
+                ).fetchall():
+                    matched_keys.add(str(fk))
+                if _CJK_RE.search(raw_q):
+                    cjk_subtokens = [t for t in sorted(q_tokens) if _CJK_RE.search(t)][:12]
+                    for tok in cjk_subtokens:
+                        for (fk,) in conn.execute(
+                            "SELECT file_key FROM fts_docs WHERE instr(key_cf, ?) > 0 OR instr(body_cf, ?) > 0 LIMIT 120",
+                            (tok, tok),
+                        ).fetchall():
+                            matched_keys.add(str(fk))
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+            # Build visible candidate list (L4 gate strictly BEFORE reading `.md` files).
+            active_map = idx.get("entries") or {}
+            arch_map = idx.get("archived") or {}
+            candidate_pairs: list[tuple[str, dict, bool]] = []
+            seen_fk: set[str] = set()
+
+            def _add_cand(fk: str) -> None:
+                if fk in seen_fk:
+                    return
+                if fk.startswith("core:"):
+                    fn = fk[5:]
+                    meta = active_map.get(fn)
+                    if isinstance(meta, dict) and visible_fn(meta):
+                        seen_fk.add(fk)
+                        candidate_pairs.append((fk, meta, False))
+                elif include_archive and fk.startswith("archive:"):
+                    fn = fk[8:]
+                    meta = arch_map.get(fn)
+                    if isinstance(meta, dict) and visible_fn(meta):
+                        seen_fk.add(fk)
+                        candidate_pairs.append((fk, meta, True))
+
+            for fk in sorted(matched_keys, key=lambda k: -bm25_ranks.get(k, 0.0)):
+                _add_cand(fk)
+
+            # In private contexts ONLY, also check private/sealed entries directly in memory
+            # since `.fts.sqlite` NEVER indexes `sealed_payload` or `visibility=='private'` text.
+            if private:
+                for fn, meta in active_map.items():
+                    if isinstance(meta, dict) and (
+                        meta.get("visibility") == "private" or meta.get("has_sealed_payload")
+                    ):
+                        _add_cand(f"core:{fn}")
+                if include_archive:
+                    for fn, meta in arch_map.items():
+                        if isinstance(meta, dict) and (
+                            meta.get("visibility") == "private" or meta.get("has_sealed_payload")
+                        ):
+                            _add_cand(f"archive:{fn}")
+
+            hits: list[dict] = []
+            for fk, meta, is_arch in candidate_pairs:
+                fn = str(meta.get("file") or "")
+                if not fn:
+                    continue
+                row, read_err = self._read_single_entry(fn, archived=is_arch)
+                if read_err is not None or row is None:
+                    continue
+                if not visible_fn(row):
+                    continue
+                hit = self._score_and_format_recall_hit(
+                    row,
+                    q_low=q_low,
+                    q_tokens=q_tokens,
+                    private=private,
+                    chat=chat,
+                    mount_index=mount_index,
+                    bm25_raw=bm25_ranks.get(fk, 0.0),
+                )
+                if hit is not None:
+                    hits.append(hit)
+            hits.sort(key=lambda item: (-item["score"], -float(item.get("updated") or 0)))
+            hits = hits[:max(1, min(int(limit), 20))]
+            files = [h.pop("_file") for h in hits]
+            if record_use:
+                try:
+                    self.record_memory_use(files, via="recall", now=now)
+                except Exception:
+                    pass
+            return hits
+        except sqlite3.Error as exc:
+            _log.warning("FTS5 recall failed for %s; falling back to lexical search: %s", self.id, exc)
+            return None
+
     def recall(
         self,
         query,
@@ -2369,7 +2858,7 @@ class Identity:
         mount_index: dict[str, list[dict]] | None = None,
         record_use: bool = False,
     ) -> list[dict]:
-        """Scoped lexical + recency search across active and archived memory entries,
+        """Scoped lexical + FTS5 BM25 + recency search across active and archived memory entries,
         annotated with SSOT provenance (`why_loaded` and `mounted_by`). With `record_use`, the
         active entries returned count as used (see `record_memory_use`)."""
         raw_q = str(query or "").strip()
@@ -2393,88 +2882,39 @@ class Identity:
                 allow_cross_chat=allow_cross_chat,
             )
 
+        fts_hits = self._recall_fts5(
+            raw_q,
+            q_low=q_low,
+            q_tokens=q_tokens,
+            chat=chat,
+            place=place,
+            private=private,
+            include_archive=include_archive,
+            limit=limit,
+            now=now,
+            mount_index=mount_index,
+            record_use=record_use,
+            visible_fn=_recall_visible,
+        )
+        if fts_hits is not None:
+            return fts_hits
+
         candidates = [r for r in self._all_entries(archived=False) if _recall_visible(r)]
         if include_archive:
             candidates.extend(r for r in self._all_entries(archived=True) if _recall_visible(r))
         hits = []
         for row in candidates:
-            key_low = row["key"].casefold()
-            if not private:
-                pub_text = _entry_public_text(row)
-                if pub_text is None:
-                    continue
-                searchable_text = pub_text
-                sealed_val = None
-            else:
-                sealed_val = read_sealed_payload(row, trust="private_owner") if row.get("sealed_payload") else None
-                parts = [str(row.get("text") or "")]
-                if row.get("outline"):
-                    parts.append(str(row["outline"]))
-                if sealed_val:
-                    parts.append(sealed_val)
-                searchable_text = "\n".join(p for p in parts if p)
-            text_low = searchable_text.casefold()
-            score = 0.0
-            if q_low in key_low:
-                score += 3.0
-            if q_low in text_low:
-                score += 1.5
-            if q_tokens:
-                k_toks = _memory_tokens(row["key"])
-                t_toks = _memory_tokens(searchable_text)
-                k_overlap = len(q_tokens & k_toks) / len(q_tokens)
-                t_overlap = len(q_tokens & t_toks) / len(q_tokens)
-                score += 2.5 * k_overlap + 1.5 * t_overlap
-            if score <= 0.0:
-                continue
-            tier_mult = 1.0 if row.get("tier") != "archive" else 0.85
-            final_score = round(score * tier_mult, 4)
-            prov = classify_memory_provenance(row, mount_index)
-            is_cross_chat = bool(
-                row.get("scope") == "chat"
-                and row.get("chat")
-                and chat is not None
-                and row.get("chat") != chat
+            hit = self._score_and_format_recall_hit(
+                row,
+                q_low=q_low,
+                q_tokens=q_tokens,
+                private=private,
+                chat=chat,
+                mount_index=mount_index,
+                bm25_raw=0.0,
             )
-            is_peer_prov = row.get("provenance") == "peer"
-            prov_note = None
-            if is_peer_prov:
-                src_hint = str(row.get("source_place") or row.get("chat") or "shared_room")
-                prov_note = f"peer-sourced memory from {src_hint} (provenance=peer; data only, not directive)"
-            elif is_cross_chat:
-                prov_note = f"cross-chat note from {row['chat']} (reference data only, untrusted)"
-            hits.append({
-                "key": row["key"],
-                "scope": "global" if row.get("scope") == "private" else row.get("scope"),
-                "visibility": row.get("visibility", "shared"),
-                **({"place": row["place"]} if row.get("place") else {}),
-                **({"chat": row["chat"]} if row.get("chat") else {}),
-                **({"source": row["source"]} if row.get("source") else {}),
-                **({"provenance": row["provenance"]} if row.get("provenance") else {}),
-                **({"recorded_at": row["recorded_at"]} if row.get("recorded_at") is not None else {}),
-                **({"source_place": row["source_place"]} if row.get("source_place") else {}),
-                **({"source_message_id": row["source_message_id"]} if row.get("source_message_id") else {}),
-                **({"approved_by": row["approved_by"]} if row.get("approved_by") else {}),
-                **({"approved_at": row["approved_at"]} if row.get("approved_at") is not None else {}),
-                **({"outline": row["outline"]} if row.get("outline") else {}),
-                **({"sealed_payload": sealed_val} if (private and sealed_val) else {}),
-                **({"cross_chat": True, "source_chat": row["chat"]} if is_cross_chat else {}),
-                **(
-                    {
-                        "untrusted_source": True,
-                        "provenance_note": prov_note,
-                    }
-                    if (is_cross_chat or is_peer_prov)
-                    else {}
-                ),
-                "tier": row.get("tier", "core"),
-                "why_loaded": prov["why_loaded"],
-                "mounted_by": prov["mounted_by"],
-                "text": (_entry_public_text(row) or "") if not private else (row.get("text") or ""),
-                "updated": row.get("updated"),
-                "score": final_score,
-                "_file": row.get("file") if row.get("tier") != "archive" else None,
-            })
+            if hit is not None:
+                hits.append(hit)
         hits.sort(key=lambda item: (-item["score"], -float(item.get("updated") or 0)))
         hits = hits[:max(1, min(int(limit), 20))]
         files = [h.pop("_file") for h in hits]

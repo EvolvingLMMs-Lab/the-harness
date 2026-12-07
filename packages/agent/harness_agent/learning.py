@@ -2048,6 +2048,11 @@ class Learning:
                     }
                 )
                 mem_known, scoped_known = self._known_memories(private=True)
+                dream_ledger = (
+                    self.life.tree_memory_ledger(chat=MAIN, now=now)
+                    if hasattr(self.life, "tree_memory_ledger")
+                    else None
+                )
                 content = json.dumps({
                     "what_happened": turns[-60:],
                     "you_know": {
@@ -2062,6 +2067,7 @@ class Learning:
                         "memory": mem_known,
                         "memory_store": self._memory_store_stats(),
                         "scoped_memories": scoped_known,
+                        **({"tree_memory_ledger": dream_ledger} if dream_ledger is not None else {}),
                         "recent_wakes": wake_summary["recent_wakes"],
                         "repeat_patterns": wake_summary["repeat_patterns"],
                         "silent_noop_count": wake_summary["silent_noop_count"],
@@ -2161,6 +2167,11 @@ class Learning:
                     for r in scoped_active
                 ])[:30]
                 scoped_omitted = max(0, scoped_total - len(scoped_payload))
+                acp_ledger = (
+                    self.life.tree_memory_ledger(chat=MAIN, now=now)
+                    if hasattr(self.life, "tree_memory_ledger")
+                    else None
+                )
                 if self.life.submit_quiet_dream(
                     hot_memories=hot_payload,
                     scoped_memories=scoped_payload,
@@ -2170,12 +2181,25 @@ class Learning:
                     scoped_memories_total=scoped_total,
                     scoped_memories_omitted=scoped_omitted,
                     hot_worst_view=hot_worst_view,
+                    tree_memory_ledger=acp_ledger,
                 ):
                     acp_dream_scheduled = True
         receipt = mem_result.get("receipt") or {"merged": [], "moved": [], "archived": [], "summary": "no changes"}
         skills_map = {r["name"]: r for r in self.skills()}
+        tree_audit_res = (
+            self.life.tree_audit(MAIN, skills=skills_map)
+            if hasattr(self.life, "tree_audit")
+            else self.life.tree.audit(skills=skills_map)
+        )
+        final_ledger = (
+            tree_audit_res.get("memory_ledger")
+            if isinstance(tree_audit_res, dict) and isinstance(tree_audit_res.get("memory_ledger"), dict)
+            else (self.life.tree_memory_ledger(chat=MAIN, now=now) if hasattr(self.life, "tree_memory_ledger") else None)
+        )
         result = {"merged": merged, "archived": archived, "promoted": promoted,
-                  "tree_audit": self.life.tree.audit(skills=skills_map), "memory": mem_result,
+                  "tree_audit": tree_audit_res,
+                  **({"tree_memory_ledger": final_ledger} if final_ledger is not None else {}),
+                  "memory": mem_result,
                   "memory_receipt": receipt,
                   "topology": topo_result,
                   "compiled_nodes": compiled.get("compiled") or []}

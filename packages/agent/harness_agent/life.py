@@ -59,7 +59,7 @@ import time
 import traceback
 
 from harness.sdk import Problem, SpendingLimit
-from datetime import date as Date, datetime
+from datetime import date as Date, datetime, timezone
 from . import channels as channels_module
 from . import places as places_module
 from .chats import MAIN, Chats, _format_elapsed, outcome_fields
@@ -3174,6 +3174,275 @@ class Life:
                     })
         return self._filter_context_events(chat, raw)
 
+    @staticmethod
+    def _format_memory_inject_badge(row: dict, *, now: float, is_shared: bool) -> str:
+        """Build a concise, strictly factual freshness & provenance badge for an injected
+        memory line (`YYYY-MM-DD[, Nd] | owner|agent|peer`). Never leaks private `source`,
+        chat IDs, or file paths in shared rooms."""
+        prov_map = {
+            "owner_verified": "owner",
+            "owner": "owner",
+            "own": "agent",
+            "agent": "agent",
+            "peer": "peer",
+        }
+        parts: list[str] = []
+        updated = row.get("updated")
+        if isinstance(updated, (int, float)) and not isinstance(updated, bool) and float(updated) > 0:
+            try:
+                iso_date = datetime.fromtimestamp(float(updated), tz=timezone.utc).strftime("%Y-%m-%d")
+                age_days = int(max(0.0, float(now) - float(updated)) // 86400)
+                parts.append(f"{iso_date}, {age_days}d" if age_days >= 1 else iso_date)
+            except (OverflowError, OSError, ValueError):
+                pass
+        raw_prov = str(row.get("provenance") or "").strip().lower()
+        prov_label = prov_map.get(raw_prov)
+        if prov_label:
+            parts.append(prov_label)
+        return " | ".join(parts)
+
+    def tree_memory_ledger(
+        self,
+        chat: str | None = MAIN,
+        *,
+        now: float | None = None,
+        limit_per_list: int = 25,
+        hot_stale_age_days: float = 14.0,
+        hot_stale_min_uses: int = 2,
+        frequent_unmounted_min_recalls: int = 2,
+    ) -> dict:
+        """Pure-read SSOT five-list diagnostic ledger reconciling Behavior Tree `inject.memory`
+        pointers with blackboard memory storage & usage:
+          1. `dangling` — enabled BT refs whose target does not exist (active or archived)
+          2. `pointing_to_archived` — enabled BT refs whose highest-priority target is archived
+          3. `never_triggered` — enabled soft/custom BT `inject.memory` nodes with `uses == 0`
+          4. `hot_stale` — frequently used active entries whose `updated` timestamp is old
+          5. `frequent_unmounted` — frequently `recall`-ed active `scoped` entries not mounted on any enabled BT node
+        Strictly L4-scoped: redacted/empty in shared rooms."""
+        is_shared = bool(chat is not None and self._is_shared_chat(chat))
+        if is_shared or (
+            chat is not None
+            and self.levels.get(chat) == "other"
+            and not self._is_verified_private_owner_audience(chat)
+        ):
+            return {
+                "redacted": True,
+                "dangling": [],
+                "pointing_to_archived": [],
+                "never_triggered": [],
+                "hot_stale": [],
+                "frequent_unmounted": [],
+                "counts": {
+                    "dangling": 0,
+                    "pointing_to_archived": 0,
+                    "never_triggered": 0,
+                    "hot_stale": 0,
+                    "frequent_unmounted": 0,
+                },
+            }
+
+        from . import state as _state_mod
+        from .state import (
+            MEMORY_RESOLUTION_PRIORITY,
+            _norm_memory_scope,
+            canonical_address_for_row,
+            parse_memory_address,
+            resolve_memory_ref,
+        )
+
+        eff_now = float(now if now is not None else self.clock())
+        place_id = self.chats.meta(chat).get("place") if chat else None
+        idx = self.identity.load_memory_index() if hasattr(self.identity, "load_memory_index") else None
+        usage = self.identity.memory_usage() if hasattr(self.identity, "memory_usage") else {"entries": {}}
+        usage_entries = usage.get("entries") if isinstance(usage, dict) else {}
+        if not isinstance(usage_entries, dict):
+            usage_entries = {}
+
+        enabled_refs = self.tree.enabled_memory_refs()
+        inject_nodes = self.tree.memory_inject_nodes()
+
+        dangling: list[dict] = []
+        pointing_to_archived: list[dict] = []
+        mounted_active_files: set[str] = set()
+        mounted_active_addrs: set[str] = set()
+
+        for mem_ref, nodes in enabled_refs.items():
+            _, _, _, ref_key = parse_memory_address(mem_ref)
+            if not ref_key:
+                continue
+            if idx is not None and hasattr(self.identity, "_index_metas_for_ref"):
+                active_metas = self.identity._index_metas_for_ref(idx, mem_ref, archived=False)
+                arch_metas = self.identity._index_metas_for_ref(idx, mem_ref, archived=True)
+                if not active_metas and not arch_metas and hasattr(self.identity, "_disk_fallback_for_ref"):
+                    healed, _ = self.identity._disk_fallback_for_ref(
+                        mem_ref, place=place_id, chat=chat, include_archive=True
+                    )
+                    if healed is not None:
+                        idx = healed
+                        active_metas = self.identity._index_metas_for_ref(idx, mem_ref, archived=False)
+                        arch_metas = self.identity._index_metas_for_ref(idx, mem_ref, archived=True)
+            else:
+                active_metas = [
+                    r for r in self.identity._all_entries(archived=False) if str(r.get("key") or "") == ref_key
+                ]
+                arch_metas = [
+                    r for r in self.identity._all_entries(archived=True) if str(r.get("key") or "") == ref_key
+                ]
+            vis_active = [
+                m for m in active_metas
+                if _state_mod._entry_visible(
+                    m, chat=chat, place=place_id, private=True, allow_cross_project=True, allow_cross_chat=True
+                )
+            ]
+            vis_arch = [
+                m for m in arch_metas
+                if _state_mod._entry_visible(
+                    m, chat=chat, place=place_id, private=True, allow_cross_project=True, allow_cross_chat=True
+                )
+            ]
+            target_active = resolve_memory_ref(mem_ref, vis_active, place=place_id, chat=chat)
+            target_arch = resolve_memory_ref(mem_ref, vis_arch, place=place_id, chat=chat)
+            arch_prio = (
+                MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(target_arch.get("scope", "private")), 0)
+                if target_arch is not None
+                else -1
+            )
+            active_prio = (
+                MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(target_active.get("scope", "private")), 0)
+                if target_active is not None
+                else -1
+            )
+            if target_arch is not None and (target_active is None or arch_prio > active_prio):
+                pointing_to_archived.append({
+                    "ref": mem_ref,
+                    "key": ref_key,
+                    "address": canonical_address_for_row(target_arch),
+                    "nodes": list(nodes),
+                })
+            elif target_active is not None:
+                if target_active.get("file"):
+                    mounted_active_files.add(str(target_active["file"]))
+                mounted_active_addrs.add(canonical_address_for_row(target_active))
+            else:
+                dangling.append({
+                    "ref": mem_ref,
+                    "key": ref_key,
+                    "nodes": list(nodes),
+                })
+
+        never_triggered: list[dict] = []
+        for n in inject_nodes:
+            if n.get("invariant") == "soft" and int(n.get("uses") or 0) == 0:
+                never_triggered.append({
+                    "node": n["name"],
+                    "parent": n.get("parent"),
+                    "memory": list(n.get("memory") or ())[:12],
+                    "uses": 0,
+                    "about": str(n.get("about") or "")[:120],
+                })
+
+        hot_stale: list[dict] = []
+        frequent_unmounted: list[dict] = []
+        all_active_metas = (
+            list((idx.get("entries") or {}).values())
+            if idx is not None
+            else self.identity._all_entries(archived=False)
+        )
+        for meta in all_active_metas:
+            if not isinstance(meta, dict):
+                continue
+            if not _state_mod._entry_visible(
+                meta, chat=chat, place=place_id, private=True, allow_cross_project=True, allow_cross_chat=True
+            ):
+                continue
+            fn = str(meta.get("file") or "")
+            rec = usage_entries.get(fn) if isinstance(usage_entries.get(fn), dict) else {}
+            total_uses = int(rec.get("uses") or 0)
+            recall_uses = int(
+                rec.get("recall_uses")
+                if rec.get("recall_uses") is not None
+                else (total_uses if rec.get("last_via") == "recall" else 0)
+            )
+            updated = meta.get("updated")
+            age_days = (
+                round(max(0.0, eff_now - float(updated)) / 86400.0, 1)
+                if isinstance(updated, (int, float)) and not isinstance(updated, bool) and float(updated) > 0
+                else None
+            )
+            last_used = rec.get("last_used")
+            idle_days = (
+                round(max(0.0, eff_now - float(last_used)) / 86400.0, 1)
+                if isinstance(last_used, (int, float)) and not isinstance(last_used, bool)
+                else None
+            )
+            addr = canonical_address_for_row(meta)
+            scope_raw = _norm_memory_scope(meta.get("scope", "private"))
+            scope_disp = "global" if scope_raw == "private" else scope_raw
+
+            if total_uses >= int(hot_stale_min_uses) and age_days is not None and age_days >= float(hot_stale_age_days):
+                try:
+                    iso_date = datetime.fromtimestamp(float(updated), tz=timezone.utc).strftime("%Y-%m-%d")
+                except (OverflowError, OSError, ValueError):
+                    iso_date = None
+                hot_stale.append({
+                    "key": str(meta.get("key") or ""),
+                    "address": addr,
+                    "scope": scope_disp,
+                    **({"updated": iso_date} if iso_date else {}),
+                    "age_days": age_days,
+                    "uses": total_uses,
+                    "idle_days": idle_days,
+                })
+
+            if (
+                scope_raw == "scoped"
+                and fn not in mounted_active_files
+                and addr not in mounted_active_addrs
+                and recall_uses >= int(frequent_unmounted_min_recalls)
+            ):
+                frequent_unmounted.append({
+                    "key": str(meta.get("key") or ""),
+                    "address": addr,
+                    "recall_uses": recall_uses,
+                    "uses": total_uses,
+                    "idle_days": idle_days,
+                    "age_days": age_days,
+                })
+
+        dangling.sort(key=lambda r: str(r.get("ref") or ""))
+        pointing_to_archived.sort(key=lambda r: str(r.get("ref") or ""))
+        never_triggered.sort(key=lambda r: str(r.get("node") or ""))
+        hot_stale.sort(key=lambda r: (-int(r.get("uses") or 0), -(float(r.get("age_days") or 0.0)), str(r.get("key") or "")))
+        frequent_unmounted.sort(key=lambda r: (-int(r.get("recall_uses") or 0), -int(r.get("uses") or 0), str(r.get("key") or "")))
+
+        lim = max(1, int(limit_per_list))
+        counts = {
+            "dangling": len(dangling),
+            "pointing_to_archived": len(pointing_to_archived),
+            "never_triggered": len(never_triggered),
+            "hot_stale": len(hot_stale),
+            "frequent_unmounted": len(frequent_unmounted),
+        }
+        out = {
+            "dangling": dangling[:lim],
+            "pointing_to_archived": pointing_to_archived[:lim],
+            "never_triggered": never_triggered[:lim],
+            "hot_stale": hot_stale[:lim],
+            "frequent_unmounted": frequent_unmounted[:lim],
+            "counts": counts,
+        }
+        omitted = {k: counts[k] - len(out[k]) for k in counts if counts[k] > len(out[k])}
+        if omitted:
+            out["omitted"] = omitted
+        return out
+
+    def tree_audit(self, chat: str = MAIN, *, skills: dict | None = None) -> dict:
+        """Combined Behavior Tree telemetry audit + five-list tree-memory ledger."""
+        eff_skills = skills if skills is not None else {r["name"]: r for r in self.learning.skills()}
+        base = dict(self.tree.audit(skills=eff_skills))
+        base["memory_ledger"] = self.tree_memory_ledger(chat=chat)
+        return base
+
     def assemble_context(
         self,
         chat: str,
@@ -3561,7 +3830,13 @@ class Life:
                     disp = (_entry_public_text(target_row) or "") if is_shared else str(target_row.get("text") or "")
                     if disp:
                         tag = f"{mem_ref} | via {', '.join(via)}" if via else mem_ref
-                        blocks.append(f"- [{tag}] {disp}")
+                        badge = self._format_memory_inject_badge(
+                            target_row, now=float(self.clock()), is_shared=is_shared
+                        )
+                        if badge:
+                            blocks.append(f"- [{tag}] ({badge}) {disp}")
+                        else:
+                            blocks.append(f"- [{tag}] {disp}")
                         if target_row.get("file"):
                             used_files.append(str(target_row["file"]))
                 except Exception as exc:
@@ -8081,6 +8356,12 @@ class Life:
                 ]
             except Exception:
                 proposed_memories_out = []
+        tree_memory_ledger_out = None
+        if self._is_verified_private_owner_audience(chat):
+            try:
+                tree_memory_ledger_out = self.tree_memory_ledger(chat=chat)
+            except Exception:
+                tree_memory_ledger_out = None
         return {
             "identity": self.identity.id,
             "name": self.identity.name,
@@ -8108,6 +8389,7 @@ class Life:
             "workspace": workspace,
             **({"schema_health": schema_health} if schema_health is not None else {}),
             **({"maintenance": maint_summary} if maint_summary is not None else {}),
+            **({"tree_memory_ledger": tree_memory_ledger_out} if tree_memory_ledger_out is not None else {}),
             "presence": self.identity.presence(),
             "facts": view_facts,
             "places": [
@@ -10930,6 +11212,251 @@ class Life:
                 )
         return warnings
 
+    def _resolve_mem_ref_status_for_echo(
+        self,
+        mem_ref: str,
+        *,
+        idx: dict | None,
+        chat: str,
+        place_id: str | None,
+        is_shared: bool,
+    ) -> tuple[dict, str | None]:
+        """Resolve one `do.inject.memory` ref for `tree_evolve` write-time echo & L4 redaction.
+        Returns `(summary_dict, active_canonical_address_or_None)`."""
+        from . import state as _state_mod
+        from .state import (
+            MEMORY_RESOLUTION_PRIORITY,
+            _norm_memory_scope,
+            canonical_address_for_row,
+            parse_memory_address,
+            resolve_memory_ref,
+        )
+
+        _, _, _, ref_key = parse_memory_address(mem_ref)
+        if not ref_key:
+            return (
+                {"ref": "[redacted]" if is_shared else mem_ref, "status": "private_or_unavailable" if is_shared else "missing"},
+                None,
+            )
+        if idx is not None and hasattr(self.identity, "_index_metas_for_ref"):
+            active_metas = self.identity._index_metas_for_ref(idx, mem_ref, archived=False)
+            arch_metas = self.identity._index_metas_for_ref(idx, mem_ref, archived=True)
+            if not active_metas and not arch_metas and hasattr(self.identity, "_disk_fallback_for_ref"):
+                healed, _ = self.identity._disk_fallback_for_ref(
+                    mem_ref, place=place_id, chat=chat, include_archive=True
+                )
+                if healed is not None:
+                    active_metas = self.identity._index_metas_for_ref(healed, mem_ref, archived=False)
+                    arch_metas = self.identity._index_metas_for_ref(healed, mem_ref, archived=True)
+        else:
+            active_metas = [
+                r for r in self.identity._all_entries(archived=False) if str(r.get("key") or "") == ref_key
+            ]
+            arch_metas = [
+                r for r in self.identity._all_entries(archived=True) if str(r.get("key") or "") == ref_key
+            ]
+
+        vis_active = [
+            m for m in active_metas
+            if _state_mod._entry_visible(
+                m, chat=chat, place=place_id, private=not is_shared, allow_cross_project=True, allow_cross_chat=not is_shared
+            )
+        ]
+        vis_arch = [
+            m for m in arch_metas
+            if _state_mod._entry_visible(
+                m, chat=chat, place=place_id, private=not is_shared, allow_cross_project=True, allow_cross_chat=not is_shared
+            )
+        ]
+        target_active = resolve_memory_ref(mem_ref, vis_active, place=place_id, chat=chat)
+        target_arch = resolve_memory_ref(mem_ref, vis_arch, place=place_id, chat=chat)
+        arch_prio = (
+            MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(target_arch.get("scope", "private")), 0)
+            if target_arch is not None
+            else -1
+        )
+        active_prio = (
+            MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(target_active.get("scope", "private")), 0)
+            if target_active is not None
+            else -1
+        )
+
+        if is_shared:
+            # Strict L4 shared-room gate: NEVER leak private key names, paths, or private existence.
+            if target_arch is not None and (target_active is None or arch_prio > active_prio):
+                return {"ref": mem_ref, "status": "archived"}, None
+            if target_active is not None:
+                return {"ref": mem_ref, "status": "active"}, canonical_address_for_row(target_active)
+            return {"ref": "[redacted]", "status": "private_or_unavailable"}, None
+
+        if target_arch is not None and (target_active is None or arch_prio > active_prio):
+            return {
+                "ref": mem_ref,
+                "status": "archived",
+                "address": canonical_address_for_row(target_arch),
+            }, None
+        if target_active is not None:
+            addr = canonical_address_for_row(target_active)
+            sc = _norm_memory_scope(target_active.get("scope", "private"))
+            rec: dict = {
+                "ref": mem_ref,
+                "status": "active",
+                "address": addr,
+                "scope": "global" if sc == "private" else sc,
+            }
+            upd = target_active.get("updated")
+            if isinstance(upd, (int, float)) and not isinstance(upd, bool) and float(upd) > 0:
+                try:
+                    rec["updated"] = datetime.fromtimestamp(float(upd), tz=timezone.utc).strftime("%Y-%m-%d")
+                except (OverflowError, OSError, ValueError):
+                    pass
+            return rec, addr
+        return {"ref": mem_ref, "status": "missing"}, None
+
+    def _tree_evolve_memory_echo(
+        self,
+        chat: str,
+        op: str,
+        row,
+        *,
+        before_enabled_refs: dict[str, list[str]],
+    ) -> dict:
+        """Build write-time same-node & sibling `inject.memory` echo + `detached_memory_keys`
+        receipt for `tree_evolve`, strictly enforcing L4 redaction in shared rooms."""
+        is_shared = self._is_shared_chat(chat)
+        place_id = self.chats.meta(chat).get("place")
+        idx = self.identity.load_memory_index() if hasattr(self.identity, "load_memory_index") else None
+        extra: dict = {}
+
+        # 1. Detached memory keys (fan-in safe across identical refs AND active canonical addresses).
+        after_enabled_refs = self.tree.enabled_memory_refs()
+        dropped_candidates = sorted(ref for ref in before_enabled_refs if ref not in after_enabled_refs)
+        if dropped_candidates:
+            remaining_active_addrs: set[str] = set()
+            for rem_ref in after_enabled_refs:
+                _, rem_addr = self._resolve_mem_ref_status_for_echo(
+                    rem_ref, idx=idx, chat=chat, place_id=place_id, is_shared=False
+                )
+                if rem_addr:
+                    remaining_active_addrs.add(rem_addr)
+            detached: list[str] = []
+            for cand_ref in dropped_candidates:
+                _, cand_addr = self._resolve_mem_ref_status_for_echo(
+                    cand_ref, idx=idx, chat=chat, place_id=place_id, is_shared=False
+                )
+                if cand_addr and cand_addr in remaining_active_addrs:
+                    continue
+                if is_shared:
+                    pub_info, _ = self._resolve_mem_ref_status_for_echo(
+                        cand_ref, idx=idx, chat=chat, place_id=place_id, is_shared=True
+                    )
+                    if pub_info.get("status") != "private_or_unavailable":
+                        detached.append(cand_ref)
+                else:
+                    detached.append(cand_ref)
+            if detached:
+                extra["detached_memory_keys"] = detached
+
+        # 2. Write-time mounted_memory_summary & sibling_inject_summary on add/edit/wrap/move/batch/enable.
+        if op not in ("add", "edit", "wrap", "move", "batch", "enable"):
+            return extra
+
+        modified_nodes: list[dict] = []
+        if op == "batch" and isinstance(row, dict) and isinstance(row.get("nodes"), list):
+            modified_nodes = [n for n in row["nodes"] if isinstance(n, dict) and n.get("name")]
+        elif isinstance(row, dict) and row.get("name"):
+            modified_nodes = [row]
+            if op == "wrap":
+                # Also inspect direct children of the newly created wrapper so wrapped inject nodes echo cleanly.
+                for child in self.tree.sibling_inject_nodes(str(row["name"])):
+                    cnode = self.tree.node(child["node"])
+                    if isinstance(cnode, dict):
+                        modified_nodes.append(cnode)
+
+        if not modified_nodes:
+            return extra
+
+        mounted_summary: list[dict] = []
+        mounted_omitted = 0
+        seen_mounted: set[tuple[str, str]] = set()
+        for node in modified_nodes:
+            nname = str(node.get("name") or "")
+            do = node.get("do")
+            inj = do.get("inject") if isinstance(do, dict) else None
+            mem_refs = inj.get("memory") if isinstance(inj, dict) else None
+            if not isinstance(mem_refs, list) or not mem_refs:
+                continue
+            for raw_ref in mem_refs:
+                mref = str(raw_ref or "").strip()
+                if not mref or (nname, mref) in seen_mounted:
+                    continue
+                seen_mounted.add((nname, mref))
+                if len(mounted_summary) >= 32:
+                    mounted_omitted += 1
+                    continue
+                info, _ = self._resolve_mem_ref_status_for_echo(
+                    mref, idx=idx, chat=chat, place_id=place_id, is_shared=is_shared
+                )
+                mounted_summary.append({"node": nname, **info})
+
+        if mounted_summary:
+            extra["mounted_memory_summary"] = mounted_summary
+            if mounted_omitted > 0:
+                extra["mounted_memory_omitted"] = mounted_omitted
+
+        modified_names = {str(n.get("name") or "") for n in modified_nodes if n.get("name")}
+        parent_names: list[str] = []
+        for node in modified_nodes:
+            p = str(node.get("parent") or "").strip()
+            if p and p not in parent_names:
+                parent_names.append(p)
+
+        siblings_out: list[dict] = []
+        siblings_omitted = 0
+        seen_sib: set[str] = set()
+        for pname in parent_names:
+            for sib in self.tree.sibling_inject_nodes(pname, exclude=modified_names):
+                sname = str(sib.get("node") or "")
+                if not sname or sname in seen_sib:
+                    continue
+                seen_sib.add(sname)
+                if len(siblings_out) >= 12:
+                    siblings_omitted += 1
+                    continue
+                raw_mems = list(sib.get("memory") or ())
+                if is_shared:
+                    safe_mems: list[str] = []
+                    for mref in raw_mems[:12]:
+                        pub_info, _ = self._resolve_mem_ref_status_for_echo(
+                            mref, idx=idx, chat=chat, place_id=place_id, is_shared=True
+                        )
+                        safe_mems.append(str(pub_info.get("ref") or "[redacted]"))
+                    sib_entry = {
+                        "node": sname,
+                        "parent": pname,
+                        "enabled": bool(sib.get("enabled", True)),
+                        "when": str(sib.get("when") or "always")[:100],
+                        "memory": safe_mems,
+                        **({"memory_omitted": len(raw_mems) - 12} if len(raw_mems) > 12 else {}),
+                    }
+                else:
+                    sib_entry = {
+                        "node": sname,
+                        "parent": pname,
+                        "enabled": bool(sib.get("enabled", True)),
+                        "when": str(sib.get("when") or "always")[:100],
+                        "memory": raw_mems[:12],
+                        **({"memory_omitted": len(raw_mems) - 12} if len(raw_mems) > 12 else {}),
+                    }
+                siblings_out.append(sib_entry)
+
+        if siblings_out:
+            extra["sibling_inject_summary"] = siblings_out
+            if siblings_omitted > 0:
+                extra["sibling_inject_omitted"] = siblings_omitted
+
+        return extra
+
     def tree_evolve(self, chat, request) -> dict:
         """Governed evolution of the single-root Standard Behavior Tree (add | edit | move |
         wrap | enable | disable | remove | batch | preview | git_*), backed by native Git with
@@ -11014,6 +11541,7 @@ class Life:
                 confirm=(authority == "owner"),
                 chat=chat,
             )
+        before_enabled_refs = self.tree.enabled_memory_refs()
         try:
             row = self.tree.evolve(
                 authority=authority,
@@ -11043,6 +11571,7 @@ class Life:
             return {"error": str(error), **self._tree_error_hints()}
         ctx_tree = self.tree.describe_custom_context()
         ctx_extra = {"custom_context_tree": ctx_tree} if ctx_tree else {}
+        mem_echo = self._tree_evolve_memory_echo(chat, op, row, before_enabled_refs=before_enabled_refs)
         if isinstance(row, dict) and row.get("name"):
             self.chats.record(chat, "learned", kind="reaction", name=row["name"],
                               evidence=row.get("evidence", authority), under=row.get("parent"), op=op)
@@ -11050,6 +11579,7 @@ class Life:
             return ({
                 **({"added": row} if op == "add" else {"evolved": row, "op": op}),
                 **ctx_extra,
+                **mem_echo,
                 **({"warnings": warnings} if warnings else {}),
             })
         rec_name = str(
@@ -11060,7 +11590,7 @@ class Life:
         )
         self.chats.record(chat, "learned", kind="reaction", name=rec_name,
                           evidence=authority, op=op)
-        return {"evolved": row, "op": op, **ctx_extra}
+        return {"evolved": row, "op": op, **ctx_extra, **mem_echo}
 
     def _live(self, chat, text, reasoning) -> None:
         """What the model has written of its reply in `chat` so far (None: nothing is being
@@ -11889,6 +12419,7 @@ class Life:
         scoped_memories_total: int | None = None,
         scoped_memories_omitted: int = 0,
         hot_worst_view: dict | None = None,
+        tree_memory_ledger: dict | None = None,
     ) -> bool:
         """Schedule a silent dreaming consolidation wake on MAIN (ACP parity with HTTP
         `consolidate_memory` + `consolidate_topology` + daily review when no separate HTTP
@@ -11926,6 +12457,7 @@ class Life:
             scoped_memories_total=eff_scoped_total,
             scoped_memories_omitted=eff_scoped_omitted,
             hot_worst_view=dict(hot_worst_view) if isinstance(hot_worst_view, dict) else None,
+            tree_memory_ledger=dict(tree_memory_ledger) if isinstance(tree_memory_ledger, dict) else None,
         )
         self._submit(job, persist=False)
         return True
@@ -12423,6 +12955,8 @@ class Life:
                             "scoped_memories": shown_scoped,
                             **({"hot_worst_view": dict(job.data["hot_worst_view"])}
                                if is_private_chat and isinstance(job.data.get("hot_worst_view"), dict) else {}),
+                            **({"tree_memory_ledger": dict(job.data["tree_memory_ledger"])}
+                               if is_private_chat and isinstance(job.data.get("tree_memory_ledger"), dict) else {}),
                             **slice_omissions,
                             "custom_tree": self.tree.describe_custom_context(),
                             "recent_turns": list(job.data.get("recent_turns") or ())[-40:],
