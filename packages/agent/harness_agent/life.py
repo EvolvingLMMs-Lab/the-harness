@@ -298,6 +298,7 @@ class Life:
             else:
                 self._queued[row["id"]] = {key: value for key, value in row.items() if key != "started"}
         self.waiting = {chat: list(rows) for chat, rows in (saved.get("waiting") or {}).items()}
+        self._cooldown_recheck_at: dict[str, float] = {}
         self.reply_to = {}
         self.tree = Tree(identity)
         if hasattr(self.identity, "__dict__"):
@@ -1156,6 +1157,7 @@ class Life:
                 pass
         self.chats.record(MAIN, "life", state="stopped")
         self.alive = False
+        self._cooldown_recheck_at.clear()
         self.chats.notify()
         self._persist()
         self.chats.close()
@@ -1833,6 +1835,7 @@ class Life:
                 if old_session is not None:
                     old_session.close()
                 self.waiting.pop(chat, None)
+                self._cooldown_recheck_at.pop(chat, None)
                 self.live.pop(chat, None)
                 self._ready.notify_all()
             # its isolated copy goes with it when nothing in it is uncommitted; its branch stays
@@ -3743,8 +3746,12 @@ class Life:
         failed_nodes: set[str] = set()
         executed_nodes: set[str] = set()
         primary_taken: dict | None = None
+        earliest_cooldown_at: float | None = None
         for _attempt in range(8):
             res = self.tree.judge_tick(view, exclude_nodes=failed_nodes or None)
+            if res.next_cooldown_at is not None:
+                if earliest_cooldown_at is None or res.next_cooldown_at < earliest_cooldown_at:
+                    earliest_cooldown_at = res.next_cooldown_at
             if not res.taken:
                 break
             arb = arbitrate_tick(res.taken)
@@ -3777,6 +3784,13 @@ class Life:
                     break
             if not step_failed:
                 break
+        if primary_taken is None and earliest_cooldown_at is not None and self.waiting.get(chat):
+            now = float(view.get("now") if view.get("now") is not None else self.clock())
+            prev = self._cooldown_recheck_at.get(chat)
+            if prev is not None and prev > now:
+                self._cooldown_recheck_at[chat] = min(prev, earliest_cooldown_at)
+            else:
+                self._cooldown_recheck_at[chat] = earliest_cooldown_at
         return primary_taken
 
     def _facts_from(self, event) -> None:
@@ -3999,7 +4013,12 @@ class Life:
             if ok and isinstance(event, dict) and event.get("seq") is not None:
                 rows = self.waiting.get(chat)
                 if rows:
-                    self.waiting[chat] = [e for e in rows if e.get("seq") != event.get("seq")]
+                    kept = [e for e in rows if e.get("seq") != event.get("seq")]
+                    if kept:
+                        self.waiting[chat] = kept
+                    else:
+                        self.waiting.pop(chat, None)
+                        self._cooldown_recheck_at.pop(chat, None)
                     self._persist()
             demoted = self.tree.counted(taken["node"], ok, force_demote=force_demote)
             if demoted:
@@ -4009,7 +4028,12 @@ class Life:
             if answer.get("nothing") and isinstance(event, dict) and event.get("seq") is not None:
                 rows = self.waiting.get(chat)
                 if rows:
-                    self.waiting[chat] = [e for e in rows if e.get("seq") != event.get("seq")]
+                    kept = [e for e in rows if e.get("seq") != event.get("seq")]
+                    if kept:
+                        self.waiting[chat] = kept
+                    else:
+                        self.waiting.pop(chat, None)
+                        self._cooldown_recheck_at.pop(chat, None)
                     self._persist()
             self.tree.counted(taken["node"], True)
             return True
@@ -4193,6 +4217,7 @@ class Life:
         for name, hook in list(self.hooks.items()):
             if name.startswith("tick:"):
                 hook(now)
+        self._release_cooldown_waiting(now)
         self._intentions_due(now)
         # Evaluate rising-edge situation leaves directly from the Behavior Tree via canonical `tick(root, B)`,
         # enforcing L4 same-tick arbitration (`safety > dispatch > self_maintenance`) before any side effect.
@@ -4210,6 +4235,20 @@ class Life:
                 if (taken.get("answer") or {}).get("notify") == "limit":
                     self._sleep_notified = True
                 self._answer(MAIN, taken, view=sit_view)
+
+    def _release_cooldown_waiting(self, now: float) -> None:
+        """Re-route chats whose waiting events were suppressed solely by a BT cooldown
+        once that BT node's explicit cooldown deadline has elapsed."""
+        for chat, due_at in list(self._cooldown_recheck_at.items()):
+            if due_at > now:
+                continue
+            if not self.waiting.get(chat):
+                self._cooldown_recheck_at.pop(chat, None)
+                continue
+            if chat in self.busy:
+                continue
+            self._cooldown_recheck_at.pop(chat, None)
+            self._route_waiting(chat)
 
     def _release_deferred(self) -> None:
         """Release sleep-deferred chats through T_0's deferred_wakeup node once awake."""
@@ -8739,6 +8778,7 @@ class Life:
                     self.waiting[chat] = kept
                 else:
                     self.waiting.pop(chat, None)
+                    self._cooldown_recheck_at.pop(chat, None)
                 pruned = True
         has_unseen = any(
             isinstance(e, dict)
@@ -12446,6 +12486,7 @@ class Life:
                 + list(job.data.get("trigger_events") or ())
                 + self.waiting.pop(chat, [])
             )
+            self._cooldown_recheck_at.pop(chat, None)
             self._persist()
             commons_room = self._commons_room_of(chat)
             room_position = None

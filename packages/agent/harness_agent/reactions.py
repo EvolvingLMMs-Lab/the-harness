@@ -988,6 +988,7 @@ class TickResult:
     contexts: list[dict[str, Any]] = field(default_factory=list)
     halted: list[str] = field(default_factory=list)
     lit_paths: list[list[str]] = field(default_factory=list)
+    next_cooldown_at: float | None = None
 
     @property
     def primary(self) -> dict[str, Any] | None:
@@ -2010,7 +2011,17 @@ class Tree:
     def _cooldown_scope(self, view: dict, node: dict | None = None) -> str:
         ev = view.get("event")
         if isinstance(ev, dict):
-            return f"{ev.get('place') or ''}:{ev.get('kind') or ''}"
+            place = ev.get("place") or ""
+            kind = ev.get("kind") or ""
+            ev_chat = ev.get("chat") or (view.get("facts") or {}).get("chat")
+            if ev_chat:
+                return f"{place}:{ev_chat}:{kind}"
+            data = ev.get("data")
+            if isinstance(data, dict):
+                sub = data.get("chat") or data.get("room")
+                if sub:
+                    return f"{place}:{sub}:{kind}"
+            return f"{place}:{kind}"
         act = view.get("action")
         if isinstance(act, dict):
             return f"{act.get('place') or ''}:{act.get('name') or act.get('verb') or ''}"
@@ -2051,6 +2062,7 @@ class Tree:
         halted_out: list[str],
         lit_out: list[list[str]],
         call_stack: set[str],
+        cooldown_blocked_out: list[float] | None = None,
     ) -> str:
         name = node["name"]
         if not node.get("enabled", True):
@@ -2068,6 +2080,10 @@ class Tree:
         if dec.get("cooldown"):
             last_at = self._cooldowns.get((name, scope_key))
             if last_at is not None and (now - last_at) < float(dec["cooldown"]):
+                if cooldown_blocked_out is not None:
+                    cond_ok = eval_when(node, view) if eval_when is not None else holds(node["when"], view)
+                    if cond_ok and (accept is None or node.get("do") is None or accept(node)):
+                        cooldown_blocked_out.append(last_at + float(dec["cooldown"]))
                 return FAILURE
 
         # Guard (`when`) condition evaluation
@@ -2091,7 +2107,7 @@ class Tree:
                     target, view, executor=executor, on_halt=on_halt, accept=accept,
                     eval_when=eval_when, record_use=record_use, taken_out=taken_out,
                     contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
-                    call_stack=call_stack,
+                    call_stack=call_stack, cooldown_blocked_out=cooldown_blocked_out,
                 )
             finally:
                 call_stack.discard(target_name)
@@ -2111,7 +2127,7 @@ class Tree:
                         ch, view, executor=executor, on_halt=on_halt, accept=accept,
                         eval_when=eval_when, record_use=record_use, taken_out=taken_out,
                         contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
-                        call_stack=call_stack,
+                        call_stack=call_stack, cooldown_blocked_out=cooldown_blocked_out,
                     )
                     child_statuses.append(st)
                 if policy == "all":
@@ -2142,7 +2158,7 @@ class Tree:
                         ch, view, executor=executor, on_halt=on_halt, accept=accept,
                         eval_when=eval_when, record_use=record_use, taken_out=taken_out,
                         contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
-                        call_stack=call_stack,
+                        call_stack=call_stack, cooldown_blocked_out=cooldown_blocked_out,
                     )
                     if st != SUCCESS:
                         for rest in kids[idx + 1:]:
@@ -2156,7 +2172,7 @@ class Tree:
                         ch, view, executor=executor, on_halt=on_halt, accept=accept,
                         eval_when=eval_when, record_use=record_use, taken_out=taken_out,
                         contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
-                        call_stack=call_stack,
+                        call_stack=call_stack, cooldown_blocked_out=cooldown_blocked_out,
                     )
                     if st in (SUCCESS, RUNNING):
                         for rest in kids[idx + 1:]:
@@ -2292,6 +2308,7 @@ class Tree:
             root = self._by_name.get(target_name)
             if root is None:
                 return res
+            cooldown_blocked: list[float] = []
             res.status = self._eval_node(
                 root,
                 view,
@@ -2305,7 +2322,10 @@ class Tree:
                 halted_out=res.halted,
                 lit_out=res.lit_paths,
                 call_stack=set(),
+                cooldown_blocked_out=cooldown_blocked,
             )
+            if cooldown_blocked:
+                res.next_cooldown_at = min(cooldown_blocked)
             if record_use and (res.taken or res.contexts):
                 self._save_stats()
             return res
