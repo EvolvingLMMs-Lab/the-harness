@@ -248,6 +248,15 @@ def _run(args):
             lines.append("misplaced context nodes: " + ", ".join(report["misplaced_context_nodes"]))
         if report["ambiguous_selector_nodes"]:
             lines.append("pending review selector nodes: " + ", ".join(x["node"] for x in report["ambiguous_selector_nodes"]))
+        topo = report.get("topology_audit") if isinstance(report.get("topology_audit"), dict) else {}
+        if topo.get("same_goal_scattered"):
+            lines.append("same_goal_scattered: " + str(len(topo["same_goal_scattered"])))
+        if topo.get("effect_conflict"):
+            lines.append("effect_conflict: " + str(len(topo["effect_conflict"])))
+        if topo.get("check_health_warnings"):
+            lines.append(
+                "check_needs_repair: " + ", ".join(str(w.get("skill") or "") for w in topo["check_health_warnings"])
+            )
         if report["backups"]:
             lines.append("backups: " + ", ".join(b["backup_id"] for b in report["backups"]))
         for step in report.get("remediation") or ():

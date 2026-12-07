@@ -203,6 +203,99 @@ def _read_trace_rows_readonly(identity_dir: Path, limit: int = 200) -> list[dict
     return rows
 
 
+def _read_skills_readonly(identity) -> dict[str, dict[str, Any]]:
+    """Pure read-only skill & CDL check-stats loader for `doctor()` (never creates directories,
+    lock files, or mutates disk state)."""
+    from .learning import CDL_FRONTMATTER_KEYS, parse_skill_md
+
+    identity_dir = identity.directory if hasattr(identity, "directory") else Path(identity)
+    library_dir = identity.library if hasattr(identity, "library") else (identity_dir / "library")
+    skills_dir = identity_dir / "skills"
+    out: dict[str, dict[str, Any]] = {}
+
+    # 1. Read library/index.json (if present) for executable program skills + check stats
+    index_path = library_dir / "index.json"
+    lib_index: dict[str, Any] = {}
+    if index_path.is_file():
+        try:
+            loaded = json.loads(index_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                lib_index = loaded
+        except (OSError, ValueError):
+            lib_index = {}
+
+    for key, row in lib_index.items():
+        if not isinstance(row, dict) or row.get("forgotten"):
+            continue
+        clean_key = str(key)
+        is_candidate = clean_key.startswith("candidates/")
+        rel = clean_key[len("candidates/"):] if is_candidate else clean_key
+        if not rel.startswith("skills/") or not rel.endswith(".py"):
+            continue
+        if not is_candidate and not (library_dir / rel).is_file():
+            continue
+        stem = Path(rel).stem
+        sname = str((row.get("memory") or {}).get("name") or stem).strip() or stem
+        if sname in out and is_candidate:
+            continue
+        uses_map = row.get("uses_by_revision") if isinstance(row.get("uses_by_revision"), dict) else {}
+        uses = uses_map.get(row.get("revision")) if isinstance(uses_map.get(row.get("revision")), dict) else {}
+        entry: dict[str, Any] = {
+            "name": sname,
+            "archived": False,
+            "checked": int(uses.get("checked") or 0),
+            "achieved": int(uses.get("achieved") or 0),
+            "unachieved": int(uses.get("unachieved") or 0),
+            "check_disputed": int(uses.get("check_disputed") or 0),
+            "pending": int(uses.get("pending") or 0),
+            "achieve_rate": uses.get("achieve_rate"),
+            "check_needs_repair": bool(uses.get("check_needs_repair", False)),
+        }
+        out[sname] = entry
+
+    # 2. Read skills/<name>/SKILL.md + origin.json (if present)
+    if skills_dir.is_dir():
+        try:
+            folders = sorted(p for p in skills_dir.iterdir() if p.is_dir())
+        except OSError:
+            folders = []
+        for folder in folders:
+            md_path = folder / "SKILL.md"
+            if not md_path.is_file():
+                continue
+            try:
+                parsed = parse_skill_md(md_path.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):
+                continue
+            cdl = {k: parsed[k] for k in CDL_FRONTMATTER_KEYS if k in parsed}
+            origin: dict[str, Any] = {}
+            origin_path = folder / "origin.json"
+            if origin_path.is_file():
+                try:
+                    loaded_origin = json.loads(origin_path.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(loaded_origin, dict):
+                        origin = loaded_origin
+                except (OSError, ValueError):
+                    origin = {}
+            sname = folder.name
+            if sname in out:
+                out[sname].update(cdl)
+            else:
+                out[sname] = {
+                    "name": sname,
+                    "archived": False,
+                    "checked": int(origin.get("checked") or 0),
+                    "achieved": int(origin.get("achieved") or 0),
+                    "unachieved": int(origin.get("unachieved") or 0),
+                    "check_disputed": int(origin.get("check_disputed") or 0),
+                    "pending": int(origin.get("pending") or 0),
+                    "achieve_rate": origin.get("achieve_rate"),
+                    "check_needs_repair": bool(origin.get("check_needs_repair", False)),
+                    **cdl,
+                }
+    return out
+
+
 def _known_trace_facts(identity_dir: Path) -> set[str]:
     """Read objective fact keys observed in historical `decision-trace.jsonl` (if any)."""
     trace_path = identity_dir / "decision-trace.jsonl"
@@ -977,6 +1070,7 @@ def doctor(identity) -> dict[str, Any]:
     topology_audit = audit_nodes_topology(
         nodes,
         recent_traces=_read_trace_rows_readonly(identity.directory),
+        skills=_read_skills_readonly(identity),
     )
 
     issues: list[str] = []

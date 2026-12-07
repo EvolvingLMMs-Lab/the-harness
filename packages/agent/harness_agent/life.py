@@ -8674,6 +8674,7 @@ class Life:
                     for h in list(self._active_holes.values())[:20]
                     if h.get("status") in ("open", "pending_receipt")
                 ]
+        all_skills_state = self.learning.skills()
         if is_private_owner:
             try:
                 tree_memory_ledger_out = self.tree_memory_ledger(chat=chat)
@@ -8681,7 +8682,10 @@ class Life:
                 tree_memory_ledger_out = None
             try:
                 recent_traces = self.compiler.trace.read() if hasattr(self, "compiler") else None
-                topology_audit_out = self.tree.topology_audit(recent_traces=recent_traces)
+                topology_audit_out = self.tree.topology_audit(
+                    recent_traces=recent_traces,
+                    skills={s["name"]: s for s in all_skills_state},
+                )
             except Exception:
                 topology_audit_out = None
         return {
@@ -8761,8 +8765,10 @@ class Life:
                     "name": s["name"],
                     "evidence": s.get("evidence"),
                     "description": (s.get("description") or "")[:120],
+                    **({"achieves": str(s["achieves"]).strip()[:120]} if s.get("achieves") else {}),
+                    **({"check_needs_repair": True} if is_private_owner and s.get("check_needs_repair") else {}),
                 }
-                for s in self.learning.skills()
+                for s in all_skills_state
                 if not s.get("archived")
             ],
             "budget": budget,
@@ -15350,10 +15356,17 @@ class Life:
                     else None
                 )
                 if job.data.get("dream_only"):
+                    dream_skills_raw = self.learning.skills()
+                    dream_skills_map = {s["name"]: s for s in dream_skills_raw}
                     all_dream_skills = [
-                        {"name": s["name"], "description": str(s.get("description") or "")[:200],
-                         "context": self.tree.context_of(s["name"])}
-                        for s in self.learning.skills()
+                        {
+                            "name": s["name"],
+                            "description": str(s.get("description") or "")[:200],
+                            **({"achieves": str(s["achieves"]).strip()[:120]} if s.get("achieves") else {}),
+                            **({"check_needs_repair": True} if s.get("check_needs_repair") else {}),
+                            "context": self.tree.context_of(s["name"]),
+                        }
+                        for s in dream_skills_raw
                         if not s.get("archived") and s.get("loaded", True)
                     ]
                     shown_skills = all_dream_skills[:40]
@@ -15387,7 +15400,8 @@ class Life:
                         if isinstance(job.data.get("topology_audit"), dict)
                         else (
                             self.tree.topology_audit(
-                                recent_traces=self.compiler.trace.read() if hasattr(self, "compiler") else None
+                                recent_traces=self.compiler.trace.read() if hasattr(self, "compiler") else None,
+                                skills=dream_skills_map,
                             )
                             if is_private_chat and hasattr(self.tree, "topology_audit")
                             else None
@@ -15425,8 +15439,11 @@ class Life:
                                 "via `life__tree_evolve(op='batch', ops=[...])`; also inspect `topology_audit` under "
                                 "the two-phase Growing Behavior Tree protocol — lift repeated sibling rules "
                                 "(`lift_candidates`) up their shared `lca` ancestor chain, collapse degenerate "
-                                "`single_child_wrappers`, prune `shadowed_siblings`, and group `flat_sprawl` "
-                                "in one atomic `batch` commit; "
+                                "`single_child_wrappers`, prune `shadowed_siblings`, group `flat_sprawl`, "
+                                "group `same_goal_scattered` leaves into a shared `Selector` or consolidate them, "
+                                "resolve static `effect_conflict` warnings inside `Sequence`/sequential skill steps, "
+                                "and inspect `check_health_warnings` (`check_needs_repair`: repair the faulty `check` "
+                                "rather than demoting the skill) in one atomic `batch` commit; "
                                 "(4) distill genuinely missing repeated manual workflows into reusable behaviors/skills or "
                                 "objective reactions — never recreate or replace existing exact `hot_memories`/`scoped_memories` "
                                 "or BT links from truncated turn titles; "
@@ -15484,6 +15501,14 @@ class Life:
                                     rev_last_leaf = str(trow["trigger_node"]).strip() or None
                             if rev_last_leaf:
                                 break
+                rev_topo_audit = None
+                if is_private_chat and hasattr(self.tree, "topology_audit"):
+                    try:
+                        rev_traces = self.compiler.trace.read() if hasattr(self, "compiler") else None
+                        rev_skills = {s["name"]: s for s in self.learning.skills()}
+                        rev_topo_audit = self.tree.topology_audit(recent_traces=rev_traces, skills=rev_skills)
+                    except Exception:
+                        rev_topo_audit = None
                 review_ev = {
                     "kind": "chat.quiet",
                     "scope": "internal",
@@ -15502,6 +15527,8 @@ class Life:
                             "`hour`/`weekday`, `chat_others` via Parallel/Selector); or add objective "
                             "recurring reactions (new dispatch rules anchor on `last_matched_leaf` along "
                             "`last_matched_path`, narrowing conditions on fallback anchors) and practice intentions. "
+                            "Inspect `topology_audit` if present for `same_goal_scattered`, `effect_conflict`, "
+                            "or `check_health_warnings` (`check_needs_repair`). "
                             "If `life__remember` / `remember` "
                             "rejects an entry for exceeding the 2,000-character limit, NEVER ignore the error "
                             "or claim it was saved — immediately compress or split into a focused new `scoped` "
@@ -15511,6 +15538,8 @@ class Life:
                         **({"scoped_memories": scoped_known} if is_private_chat else {}),
                         **({"custom_tree": self.tree.describe_custom_context()}
                            if is_private_chat and hasattr(self.tree, "describe_custom_context") else {}),
+                        **({"topology_audit": rev_topo_audit}
+                           if is_private_chat and isinstance(rev_topo_audit, dict) else {}),
                         **({"last_matched_leaf": rev_last_leaf} if is_private_chat and rev_last_leaf else {}),
                         **({"last_matched_path": rev_last_path} if is_private_chat and rev_last_path else {}),
                         **({"recent_wakes": wake_summary["recent_wakes"],

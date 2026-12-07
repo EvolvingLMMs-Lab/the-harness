@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 import fnmatch
 import json
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Callable, Iterable
@@ -1087,15 +1088,529 @@ def _when_subsumes(earlier_when: Any, later_when: Any) -> str | None:
     return None
 
 
+_CDL_PRED_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*\((.*)\)$")
+_CDL_NEG_PREFIX_RE = re.compile(r"^(?:not\s+|!\s*|~\s*)(.+)$", re.IGNORECASE)
+_CDL_NOT_CALL_RE = re.compile(r"^not\s*\((.+)\)$", re.IGNORECASE)
+_CDL_ASSIGN_RE = re.compile(r"^(.+?)\s*(?:==|:=|=)\s*(.+)$")
+
+
+def _split_pred_args(arg_str: str) -> list[str]:
+    parts: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    quote: str | None = None
+    for ch in arg_str:
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            cur.append(ch)
+            continue
+        if ch in ("(", "[", "{"):
+            depth += 1
+            cur.append(ch)
+            continue
+        if ch in (")", "]", "}"):
+            depth = max(0, depth - 1)
+            cur.append(ch)
+            continue
+        if ch == "," and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+            continue
+        cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail or parts:
+        parts.append(tail)
+    return parts
+
+
+def normalize_cdl_achieves(achieves: Any) -> str:
+    """Canonical normalized form of a CDL `achieves` declaration (whitespace-collapsed;
+    canonical predicate spacing normalized when formatted as `pred(a, b)`)."""
+    raw = " ".join(str(achieves or "").split()).strip()
+    if not raw:
+        return ""
+    m = _CDL_PRED_RE.fullmatch(raw)
+    if not m:
+        return raw.casefold()
+    pred = m.group(1).strip().casefold()
+    args_raw = m.group(2).strip()
+    if not args_raw:
+        return f"{pred}()"
+    args = [a.strip().casefold() for a in _split_pred_args(args_raw)]
+    return f"{pred}({', '.join(args)})"
+
+
+def cdl_achieves_equivalent(
+    ach_a: Any,
+    ach_b: Any,
+    *,
+    params_a: dict[str, Any] | None = None,
+    params_b: dict[str, Any] | None = None,
+) -> bool:
+    """True when two CDL `achieves` declarations represent the same goal (normalized string
+    equality OR same predicate name + arity where differing positions are formal params)."""
+    na = normalize_cdl_achieves(ach_a)
+    nb = normalize_cdl_achieves(ach_b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    ma = _CDL_PRED_RE.fullmatch(na)
+    mb = _CDL_PRED_RE.fullmatch(nb)
+    if not (ma and mb):
+        return False
+    if ma.group(1) != mb.group(1):
+        return False
+    args_a = _split_pred_args(ma.group(2)) if ma.group(2).strip() else []
+    args_b = _split_pred_args(mb.group(2)) if mb.group(2).strip() else []
+    if len(args_a) != len(args_b):
+        return False
+    pa = {str(k).strip().casefold() for k in (params_a or {}).keys() if str(k).strip()}
+    pb = {str(k).strip().casefold() for k in (params_b or {}).keys() if str(k).strip()}
+    for xa, xb in zip(args_a, args_b):
+        if xa == xb:
+            continue
+        if (xa in pa) and (xb in pb):
+            continue
+        return False
+    return True
+
+
+def _normalize_skills_map(skills: Any) -> dict[str, dict[str, Any]]:
+    """Normalize a skills dict or list of skill rows into `{name: row}`."""
+    if isinstance(skills, dict):
+        return {str(k): v for k, v in skills.items() if isinstance(v, dict)}
+    if isinstance(skills, (list, tuple)):
+        out: dict[str, dict[str, Any]] = {}
+        for row in skills:
+            if isinstance(row, dict) and row.get("name"):
+                out[str(row["name"])] = row
+        return out
+    return {}
+
+
+def _condition_specificity(condition: Any) -> int:
+    """Deterministic structural specificity score for ordering selector branches
+    (higher = narrower condition)."""
+    if not isinstance(condition, dict) or not condition:
+        return 0
+    if "always" in condition:
+        return 0
+    if "all" in condition and isinstance(condition["all"], list):
+        return sum(_condition_specificity(p) for p in condition["all"])
+    if "any" in condition and isinstance(condition["any"], list):
+        parts = [_condition_specificity(p) for p in condition["any"]]
+        return min(parts) if parts else 0
+    if "not" in condition:
+        return 1 + _condition_specificity(condition["not"])
+    score = 0
+    if "event" in condition:
+        ev = condition["event"]
+        if isinstance(ev, str) and ev.strip() and ev.strip() != "*":
+            score += 2
+        elif isinstance(ev, list) and ev:
+            non_wc = [k for k in ev if isinstance(k, str) and k.strip() and k.strip() != "*"]
+            score += 2 if len(non_wc) == 1 else (1 if non_wc else 0)
+        if isinstance(condition.get("place"), str) and condition["place"].strip():
+            score += 2
+        if "own" in condition:
+            score += 1
+        match = condition.get("match")
+        if isinstance(match, dict):
+            for k, v in match.items():
+                if k == "scope":
+                    continue
+                if _is_concrete_match_value(v):
+                    score += 2
+        return score
+    if "action" in condition:
+        act = condition["action"]
+        if isinstance(act, str) and act.strip() and act.strip() != "*":
+            score += 2
+        elif isinstance(act, list) and act:
+            non_wc = [k for k in act if isinstance(k, str) and k.strip() and k.strip() != "*"]
+            score += 2 if len(non_wc) == 1 else (1 if non_wc else 0)
+        if isinstance(condition.get("place"), str) and condition["place"].strip():
+            score += 2
+        match = condition.get("match")
+        if isinstance(match, dict):
+            for v in match.values():
+                if _is_concrete_match_value(v):
+                    score += 2
+        return score
+    if "outcome" in condition:
+        score += 2
+        if condition.get("verb"):
+            score += 2
+        if condition.get("place"):
+            score += 2
+        return score
+    if "fact" in condition:
+        return 2
+    return 0
+
+
+def _is_narrower_condition(cand_when: Any, existing_when: Any) -> bool:
+    """Return True when `cand_when` should precede `existing_when` inside a `Selector`
+    (strict subsumption wins; otherwise higher specificity wins; ties favor new candidate)."""
+    if _when_subsumes(existing_when, cand_when):
+        return True
+    if _when_subsumes(cand_when, existing_when):
+        return False
+    return _condition_specificity(cand_when) >= _condition_specificity(existing_when)
+
+
+def _parse_cdl_scalar(raw: Any) -> Any:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return raw
+    s = str(raw or "").strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        s = s[1:-1].strip()
+    low = s.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in ("null", "none"):
+        return None
+    try:
+        if re.fullmatch(r"-?\d+", s):
+            return int(s)
+        if re.fullmatch(r"-?\d+\.\d+", s):
+            return float(s)
+    except ValueError:
+        pass
+    return low
+
+
+def _parse_cdl_effect_assignment(raw_effect: Any) -> dict[str, Any] | None:
+    """Parse a declarative CDL `effects` string into `{raw, full, prefix, field, value}` for
+    deterministic static contradiction checking against `assert_pre`."""
+    raw = " ".join(str(raw_effect or "").split()).strip()
+    if not raw:
+        return None
+    negated = False
+    lhs = raw
+    val: Any = True
+
+    m_assign = _CDL_ASSIGN_RE.fullmatch(raw)
+    if m_assign:
+        lhs = m_assign.group(1).strip()
+        val = _parse_cdl_scalar(m_assign.group(2).strip())
+    else:
+        m_not_call = _CDL_NOT_CALL_RE.fullmatch(raw)
+        if m_not_call:
+            lhs = m_not_call.group(1).strip()
+            negated = True
+            val = False
+        else:
+            m_neg = _CDL_NEG_PREFIX_RE.fullmatch(raw)
+            if m_neg:
+                lhs = m_neg.group(1).strip()
+                negated = True
+                val = False
+
+    # Strip predicate call arguments on any segment, e.g. `pr.merged(repo, branch)` -> `pr.merged`
+    lhs_no_args = re.sub(r"\([^)]*\)", "", lhs).strip().lower()
+    lhs_no_args = re.sub(r"\s+", "_", lhs_no_args).strip("._")
+    if not lhs_no_args:
+        return None
+    if "." in lhs_no_args:
+        prefix, field_name = lhs_no_args.rsplit(".", 1)
+    else:
+        prefix, field_name = None, lhs_no_args
+    return {
+        "raw": raw,
+        "full": lhs_no_args,
+        "full_flat": lhs_no_args.replace(".", "_"),
+        "prefix": prefix,
+        "field": field_name,
+        "value": val,
+        "negated": negated,
+    }
+
+
+def _cdl_values_contradict(eff_val: Any, expected: Any) -> bool:
+    """True when an earlier effect value `eff_val` statically contradicts `expected`."""
+    if isinstance(expected, dict):
+        if "is" in expected:
+            return _parse_cdl_scalar(eff_val) != _parse_cdl_scalar(expected["is"])
+        if "not_is" in expected:
+            return _parse_cdl_scalar(eff_val) == _parse_cdl_scalar(expected["not_is"])
+        if "in" in expected and isinstance(expected["in"], (list, tuple)):
+            norm_list = [_parse_cdl_scalar(x) for x in expected["in"]]
+            return _parse_cdl_scalar(eff_val) not in norm_list
+        if "not_in" in expected and isinstance(expected["not_in"], (list, tuple)):
+            norm_list = [_parse_cdl_scalar(x) for x in expected["not_in"]]
+            return _parse_cdl_scalar(eff_val) in norm_list
+        return False
+    norm_eff = _parse_cdl_scalar(eff_val)
+    norm_exp = _parse_cdl_scalar(expected)
+    if type(norm_eff) is bool or type(norm_exp) is bool:
+        if type(norm_eff) is bool and type(norm_exp) is bool:
+            return norm_eff != norm_exp
+        return False
+    return norm_eff != norm_exp
+
+
+def _prefix_matches_verb(eff_prefix: str | None, verb: str) -> bool:
+    if not eff_prefix:
+        return True
+    p_flat = eff_prefix.replace(".", "_").lower()
+    v_flat = verb.replace(".", "_").lower()
+    if p_flat == v_flat:
+        return True
+    v_tokens = {tok for tok in v_flat.split("_") if tok}
+    p_tokens = [tok for tok in p_flat.split("_") if tok]
+    return bool(p_tokens) and all(tok in v_tokens for tok in p_tokens)
+
+
+def _effect_matches_observe_key(
+    eff: dict[str, Any],
+    verb: str,
+    pre_field: str | None,
+    *,
+    single_expect_key: bool = False,
+) -> str | None:
+    """Return canonical matched key if `eff` targets the state variable checked by
+    `observe(verb, expect[pre_field])`, else `None`."""
+    v_norm = verb.strip().lower()
+    v_flat = v_norm.replace(".", "_")
+    if pre_field is None:
+        if eff["full"] == v_norm or eff["full_flat"] == v_flat:
+            return v_norm
+        return None
+    f_norm = pre_field.strip().lower()
+    # Direct qualified match: `git_clean.clean` or `git.clean` matching `verb="git_clean", field="clean"`
+    if eff["full"] == f"{v_norm}.{f_norm}" or eff["full_flat"] == f"{v_flat}_{f_norm}":
+        return f"{v_norm}.{f_norm}"
+    # Field matches + compatible prefix (unqualified `clean = false`, or `pr.state` vs `read_pr_status`)
+    if eff["field"] == f_norm and _prefix_matches_verb(eff["prefix"], v_norm):
+        return f"{v_norm}.{f_norm}"
+    # Whole-verb boolean negation: `git_clean = false` / `not git_clean` vs `observe(git_clean, {clean: true})`
+    if (
+        single_expect_key
+        and isinstance(eff["value"], bool)
+        and (eff["full"] == v_norm or eff["full_flat"] == v_flat)
+    ):
+        return f"{v_norm}.{f_norm}"
+    return None
+
+
+def _audit_ordered_skill_steps(
+    ordered_steps: list[dict[str, Any]],
+    *,
+    source: str,
+    container: str,
+    skills_map: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Walk an ordered sequence of steps (`{step_id, kind, skill?, goal?}`), tracking latest
+    declared `effects` and flagging any later step's `assert_pre` that contradicts an earlier
+    effect without an intervening restoring effect."""
+    conflicts: list[dict[str, Any]] = []
+    # Map normalized effect target key (`eff["full"]`) -> (eff_dict, step_id, skill_name)
+    active_effects: dict[str, tuple[dict[str, Any], str, str]] = {}
+
+    for step in ordered_steps:
+        skind = step.get("kind")
+        if skind == "achieve":
+            # An explicit `achieve` hole may restore/establish its target goal predicate;
+            # clear matching stale negative effects on that goal key to prevent false positives.
+            goal_eff = _parse_cdl_effect_assignment(step.get("goal"))
+            if goal_eff is not None:
+                active_effects.pop(goal_eff["full"], None)
+            continue
+        if skind != "skill":
+            continue
+        sname = str(step.get("skill") or "").strip()
+        step_id = str(step.get("step_id") or sname).strip()
+        srow = skills_map.get(sname)
+        if not isinstance(srow, dict) or srow.get("archived"):
+            continue
+
+        # 1. Check this step's `assert_pre` against currently active earlier effects
+        assert_pre = srow.get("assert_pre")
+        if isinstance(assert_pre, list) and active_effects:
+            for pre in assert_pre:
+                if isinstance(pre, dict) and str(pre.get("kind") or "").strip().lower() == "observe":
+                    verb = str(pre.get("verb") or "").strip()
+                    if not verb or "expect" not in pre:
+                        continue
+                    expect = pre.get("expect")
+                    if isinstance(expect, dict):
+                        single_key = len(expect) == 1
+                        for pre_field, wanted in expect.items():
+                            pf = str(pre_field or "").strip()
+                            if not pf:
+                                continue
+                            # Check matching active effects (most specific / latest applied)
+                            for eff, earlier_step, earlier_skill in active_effects.values():
+                                matched_key = _effect_matches_observe_key(
+                                    eff, verb, pf, single_expect_key=single_key,
+                                )
+                                if matched_key is None:
+                                    continue
+                                if _cdl_values_contradict(eff["value"], wanted):
+                                    conflicts.append({
+                                        "source": source,
+                                        "container": container,
+                                        "earlier_step": earlier_step,
+                                        "earlier_skill": earlier_skill,
+                                        "earlier_effect": eff["raw"],
+                                        "later_step": step_id,
+                                        "later_skill": sname,
+                                        "later_assert_pre": pre,
+                                        "key": matched_key,
+                                        "effect_value": eff["value"],
+                                        "expected_value": wanted,
+                                        "reason": (
+                                            f"{earlier_skill} declares effect {eff['raw']!r} contradicting "
+                                            f"{sname} assert_pre on {matched_key!r}"
+                                        ),
+                                    })
+                    else:
+                        for eff, earlier_step, earlier_skill in active_effects.values():
+                            matched_key = _effect_matches_observe_key(eff, verb, None)
+                            if matched_key is None:
+                                continue
+                            if _cdl_values_contradict(eff["value"], expect):
+                                conflicts.append({
+                                    "source": source,
+                                    "container": container,
+                                    "earlier_step": earlier_step,
+                                    "earlier_skill": earlier_skill,
+                                    "earlier_effect": eff["raw"],
+                                    "later_step": step_id,
+                                    "later_skill": sname,
+                                    "later_assert_pre": pre,
+                                    "key": matched_key,
+                                    "effect_value": eff["value"],
+                                    "expected_value": expect,
+                                    "reason": (
+                                        f"{earlier_skill} declares effect {eff['raw']!r} contradicting "
+                                        f"{sname} assert_pre on {matched_key!r}"
+                                    ),
+                                })
+                elif isinstance(pre, str):
+                    parsed_pre = _parse_cdl_effect_assignment(pre)
+                    if parsed_pre is None:
+                        continue
+                    for eff, earlier_step, earlier_skill in active_effects.values():
+                        if eff["full"] == parsed_pre["full"] or eff["full_flat"] == parsed_pre["full_flat"]:
+                            if _cdl_values_contradict(eff["value"], parsed_pre["value"]):
+                                conflicts.append({
+                                    "source": source,
+                                    "container": container,
+                                    "earlier_step": earlier_step,
+                                    "earlier_skill": earlier_skill,
+                                    "earlier_effect": eff["raw"],
+                                    "later_step": step_id,
+                                    "later_skill": sname,
+                                    "later_assert_pre": pre,
+                                    "key": parsed_pre["full"],
+                                    "effect_value": eff["value"],
+                                    "expected_value": parsed_pre["value"],
+                                    "reason": (
+                                        f"{earlier_skill} declares effect {eff['raw']!r} contradicting "
+                                        f"{sname} assert_pre {pre!r}"
+                                    ),
+                                })
+
+        # 2. Apply this step's declared `effects` to active_effects (overriding prior values on same target)
+        effects = srow.get("effects")
+        if isinstance(effects, list):
+            for raw_eff in effects:
+                parsed = _parse_cdl_effect_assignment(raw_eff)
+                if parsed is not None:
+                    # Also clear any previous entry sharing the exact same full_flat or unqualified field
+                    # when restoring/overwriting the same state key
+                    stale_keys = [
+                        k for k, (prev_eff, _, _) in active_effects.items()
+                        if k == parsed["full"]
+                        or prev_eff["full_flat"] == parsed["full_flat"]
+                        or (
+                            parsed["prefix"] is None
+                            and prev_eff["field"] == parsed["field"]
+                        )
+                        or (
+                            prev_eff["prefix"] is None
+                            and prev_eff["field"] == parsed["field"]
+                        )
+                    ]
+                    for sk in stale_keys:
+                        active_effects.pop(sk, None)
+                    active_effects[parsed["full"]] = (parsed, step_id, sname)
+
+    return conflicts
+
+
+def _extract_ordered_skill_steps_sequences(steps_spec: Any) -> list[list[dict[str, Any]]]:
+    """Extract ordered step lists from a skill's CDL `steps` spec (`sequential` and
+    `promotable` L -> M -> R; `unordered` children are not ordered relative to each other)."""
+    if not steps_spec:
+        return []
+
+    def _flatten_ordered(node: Any, counter: list[int]) -> list[dict[str, Any]]:
+        if isinstance(node, list):
+            seq: list[dict[str, Any]] = []
+            for item in node:
+                seq.extend(_flatten_ordered(item, counter))
+            return seq
+        if not isinstance(node, dict):
+            return []
+        if "sequential" in node:
+            return _flatten_ordered(node["sequential"], counter)
+        if "promotable" in node:
+            prom = node["promotable"]
+            if isinstance(prom, dict):
+                seq = []
+                for part in ("left", "middle", "right"):
+                    seq.extend(_flatten_ordered(prom.get(part) or [], counter))
+                return seq
+            if isinstance(prom, list):
+                return _flatten_ordered(prom, counter)
+            return []
+        if "unordered" in node:
+            # Unordered items have no fixed relative order; skip intra-block conflict claims.
+            return []
+        if "skill" in node:
+            sname = str(node["skill"] or "").strip()
+            if sname:
+                idx = counter[0]
+                counter[0] += 1
+                return [{"kind": "skill", "skill": sname, "step_id": f"{sname}#{idx}"}]
+            return []
+        if "achieve" in node and isinstance(node["achieve"], dict):
+            goal = str(node["achieve"].get("goal") or "").strip()
+            if goal:
+                idx = counter[0]
+                counter[0] += 1
+                return [{"kind": "achieve", "goal": goal, "step_id": f"achieve#{idx}"}]
+        return []
+
+    ordered = _flatten_ordered(steps_spec, [0])
+    return [ordered] if len(ordered) >= 2 else []
+
+
 def audit_nodes_topology(
     nodes: dict[str, dict[str, Any]],
     *,
     recent_traces: list[dict[str, Any]] | None = None,
+    skills: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Pure read-only Growing Behavior Tree topology audit (SSOT shared by `Tree.topology_audit`,
-    `Tree.audit`, `migration.doctor`, `life__state`, and API/ACP dreaming consolidation)."""
+    """Pure read-only Growing Behavior Tree topology & CDL health audit (SSOT shared by
+    `Tree.topology_audit`, `Tree.audit`, `migration.doctor`, `life__state`, and API/ACP
+    dreaming & review consolidation)."""
     if not isinstance(nodes, dict):
         nodes = {}
+    skills_map = _normalize_skills_map(skills)
     children_map: dict[str | None, list[dict[str, Any]]] = {}
     for node in nodes.values():
         if isinstance(node, dict) and node.get("name"):
@@ -1241,13 +1756,186 @@ def audit_nodes_topology(
                 "still_present": leaf in nodes,
             })
 
+    # 6. CDL Finding 1: same_goal_scattered — enabled leaves whose skills share the same
+    #    `achieves` scattered across different branches / non-sibling or non-Selector locations.
+    same_goal_scattered: list[dict[str, Any]] = []
+    if skills_map:
+        goal_clusters: list[dict[str, Any]] = []
+        for name in sorted(nodes.keys()):
+            node = nodes[name]
+            if not _eff_enabled(name):
+                continue
+            if str(node.get("stage") or "active").strip().lower() in ("proposed", "shadow"):
+                continue
+            if _infer_kind(node, bool(children_map.get(name))) != "leaf":
+                continue
+            do = node.get("do")
+            if not isinstance(do, dict) or not isinstance(do.get("skill"), str):
+                continue
+            sname = str(do["skill"]).strip()
+            srow = skills_map.get(sname)
+            if not isinstance(srow, dict) or srow.get("archived"):
+                continue
+            ach = str(srow.get("achieves") or "").strip()
+            if not ach:
+                continue
+            sparams = srow.get("params") if isinstance(srow.get("params"), dict) else None
+            placed = False
+            for cluster in goal_clusters:
+                if cdl_achieves_equivalent(
+                    ach,
+                    cluster["achieves"],
+                    params_a=sparams,
+                    params_b=cluster["params"],
+                ):
+                    cluster["entries"].append((name, sname, node.get("parent")))
+                    placed = True
+                    break
+            if not placed:
+                goal_clusters.append({
+                    "achieves": ach,
+                    "params": sparams,
+                    "entries": [(name, sname, node.get("parent"))],
+                })
+        for cluster in goal_clusters:
+            entries = cluster["entries"]
+            if len(entries) < 2:
+                continue
+            leaf_names = sorted(e[0] for e in entries)
+            parents = {e[2] for e in entries}
+            single_parent = next(iter(parents)) if len(parents) == 1 else None
+            grouped_in_selector = bool(
+                single_parent is not None
+                and single_parent in nodes
+                and _infer_kind(nodes[single_parent], bool(children_map.get(single_parent))) == "selector"
+            )
+            if grouped_in_selector:
+                continue
+            lca = lowest_common_ancestor_in_map(nodes, leaf_names)
+            same_goal_scattered.append({
+                "achieves": cluster["achieves"],
+                "nodes": leaf_names,
+                "skills": sorted({e[1] for e in entries}),
+                "parents": sorted(str(p or "") for p in parents),
+                "lca": lca,
+                "ancestor_chain": path_of_in_map(nodes, lca) if lca else [],
+                "count": len(leaf_names),
+                "recommendation": "group_in_selector_or_consolidate",
+            })
+        same_goal_scattered.sort(key=lambda item: (-item["count"], item["achieves"].casefold(), item["nodes"]))
+
+    # 7. CDL Finding 2: effect_conflict — static conflict inside an enabled BT `Sequence`
+    #    or sequential skill `steps` where an earlier step's `effects` contradicts a later
+    #    step's `assert_pre`.
+    effect_conflict: list[dict[str, Any]] = []
+    if skills_map:
+        for p_name, p_node in sorted(nodes.items()):
+            kids = children_map.get(p_name, ())
+            if len(kids) < 2 or not _eff_enabled(p_name):
+                continue
+            if _infer_kind(p_node, True) != "sequence":
+                continue
+            ordered_steps: list[dict[str, Any]] = []
+            for child in kids:
+                if not child.get("enabled", True):
+                    continue
+                if str(child.get("stage") or "active").strip().lower() in ("proposed", "shadow"):
+                    continue
+                c_do = child.get("do")
+                if isinstance(c_do, dict) and isinstance(c_do.get("skill"), str):
+                    ordered_steps.append({
+                        "kind": "skill",
+                        "skill": str(c_do["skill"]).strip(),
+                        "step_id": child["name"],
+                    })
+            if len(ordered_steps) >= 2:
+                effect_conflict.extend(
+                    _audit_ordered_skill_steps(
+                        ordered_steps,
+                        source="bt_sequence",
+                        container=p_name,
+                        skills_map=skills_map,
+                    )
+                )
+        for sname in sorted(skills_map.keys()):
+            srow = skills_map[sname]
+            if not isinstance(srow, dict) or srow.get("archived"):
+                continue
+            steps_spec = srow.get("steps")
+            if not steps_spec:
+                continue
+            for seq_steps in _extract_ordered_skill_steps_sequences(steps_spec):
+                effect_conflict.extend(
+                    _audit_ordered_skill_steps(
+                        seq_steps,
+                        source="skill_steps",
+                        container=sname,
+                        skills_map=skills_map,
+                    )
+                )
+        effect_conflict.sort(
+            key=lambda item: (
+                item["source"],
+                item["container"],
+                item["earlier_step"],
+                item["later_step"],
+                item["key"],
+            )
+        )
+
+    # 8. CDL Finding 3: check_health_warnings — skills with check_disputed >= 2 OR
+    #    dispute ratio > 25% when (check_disputed + checked) >= 2 -> `check_needs_repair`.
+    check_health_warnings: list[dict[str, Any]] = []
+    if skills_map:
+        for sname in sorted(skills_map.keys()):
+            srow = skills_map[sname]
+            if not isinstance(srow, dict) or srow.get("archived"):
+                continue
+            disputed = max(0, int(srow.get("check_disputed") or 0))
+            if disputed <= 0:
+                continue
+            raw_checked = srow.get("checked")
+            if raw_checked is not None:
+                checked = max(0, int(raw_checked or 0))
+            else:
+                checked = max(0, int(srow.get("achieved") or 0)) + max(0, int(srow.get("unachieved") or 0))
+            denom = checked + disputed
+            dispute_ratio = round(disputed / denom, 4) if denom > 0 else 0.0
+            if disputed >= 2 or (denom >= 2 and (disputed / denom) > 0.25):
+                chk = srow.get("check") if isinstance(srow.get("check"), dict) else {}
+                check_health_warnings.append({
+                    "skill": sname,
+                    "check_disputed": disputed,
+                    "checked": checked,
+                    "dispute_ratio": dispute_ratio,
+                    "check_needs_repair": True,
+                    "recommendation": "check_needs_repair",
+                    "action": "repair_check_do_not_demote_skill",
+                    **({"achieves": str(srow["achieves"]).strip()} if srow.get("achieves") else {}),
+                    **({"check_kind": str(chk["kind"])} if chk.get("kind") else {}),
+                })
+        check_health_warnings.sort(
+            key=lambda item: (-item["check_disputed"], -item["dispute_ratio"], item["skill"])
+        )
+
     return {
         "lift_candidates": lift_candidates,
         "shadowed_siblings": shadowed_siblings,
         "single_child_wrappers": single_child_wrappers,
         "flat_sprawl": flat_sprawl,
         "recent_anchors": recent_anchors,
-        "has_findings": bool(lift_candidates or shadowed_siblings or single_child_wrappers or flat_sprawl),
+        "same_goal_scattered": same_goal_scattered,
+        "effect_conflict": effect_conflict,
+        "check_health_warnings": check_health_warnings,
+        "has_findings": bool(
+            lift_candidates
+            or shadowed_siblings
+            or single_child_wrappers
+            or flat_sprawl
+            or same_goal_scattered
+            or effect_conflict
+            or check_health_warnings
+        ),
     }
 
 
@@ -2291,11 +2979,17 @@ class Tree:
         self,
         *,
         recent_traces: list[dict[str, Any]] | None = None,
+        skills: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Pure read-only Growing Behavior Tree topology audit (lift candidates, shadowed
-        siblings, single-child wrappers, flat sprawl, and persisted trace anchors)."""
+        """Pure read-only Growing Behavior Tree topology & CDL health audit (lift candidates,
+        shadowed siblings, single-child wrappers, flat sprawl, persisted trace anchors,
+        `same_goal_scattered`, `effect_conflict`, and `check_health_warnings`)."""
         with self._lock:
-            return audit_nodes_topology(self._raw_nodes_map(), recent_traces=recent_traces)
+            return audit_nodes_topology(
+                self._raw_nodes_map(),
+                recent_traces=recent_traces,
+                skills=skills,
+            )
 
     def matched_conditions_on_path(
         self,
@@ -3409,7 +4103,7 @@ class Tree:
                     changed=demoted_nodes,
                 )
                 self._reload_from_disk()
-            topo_audit = self.topology_audit(recent_traces=recent_traces)
+            topo_audit = self.topology_audit(recent_traces=recent_traces, skills=skills)
         return {"promoted": promoted, "demoted": demoted, "topology_audit": topo_audit}
 
     def set_evidence(self, name: str, evidence: str) -> None:
@@ -3919,6 +4613,7 @@ class Tree:
                     decorator=checked_dec,
                     stage=stage,
                     authority=authority,
+                    skills=skills,
                     origin=node_origin or None,
                 )
 
@@ -3960,6 +4655,58 @@ class Tree:
                 return {"removed": node_name}
             raise ValueError(f"unknown tree_evolve op {op!r}")
 
+    def find_same_achieves_leaf(
+        self,
+        achieves: str | None,
+        *,
+        skills: Any = None,
+        params: dict[str, Any] | None = None,
+        exclude: set[str] | frozenset[str] = frozenset(),
+        authority: str = "own",
+    ) -> dict[str, Any] | None:
+        """Locate an enabled dispatch-plane leaf referencing a skill with equivalent `achieves`
+        (preferring editable soft leaves over protected leaves, deterministic in tree order)."""
+        if not normalize_cdl_achieves(achieves):
+            return None
+        skills_map = _normalize_skills_map(skills)
+        if not skills_map:
+            return None
+        editable_match: dict[str, Any] | None = None
+        protected_match: dict[str, Any] | None = None
+        for node in self._in_order():
+            nname = node["name"]
+            if nname in exclude or not self._is_effectively_enabled_in_map(nname, self._by_name):
+                continue
+            if str(node.get("stage") or "active").strip().lower() in ("proposed", "shadow"):
+                continue
+            if _infer_kind(node, bool(self._children.get(nname))) != "leaf":
+                continue
+            npath = self.path_of(nname)
+            if "safety" in npath or "context_assembly" in npath:
+                continue
+            nd = node.get("do")
+            if not isinstance(nd, dict) or not isinstance(nd.get("skill"), str):
+                continue
+            sname = str(nd["skill"]).strip()
+            srow = skills_map.get(sname)
+            if not isinstance(srow, dict) or srow.get("archived"):
+                continue
+            sib_ach = str(srow.get("achieves") or "").strip()
+            if not sib_ach:
+                continue
+            sib_params = srow.get("params") if isinstance(srow.get("params"), dict) else None
+            if not cdl_achieves_equivalent(achieves, sib_ach, params_a=params, params_b=sib_params):
+                continue
+            sib_is_hard = (node.get("invariant") == "hard") or (nname == "root")
+            sib_is_owner = (node.get("origin") or {}).get("by") == "owner"
+            sib_is_fallback = is_fallback_leaf(node)
+            if not sib_is_hard and not sib_is_owner and not sib_is_fallback:
+                if editable_match is None:
+                    editable_match = node
+            elif protected_match is None:
+                protected_match = node
+        return editable_match if editable_match is not None else protected_match
+
     def add(
         self,
         name: str,
@@ -3980,6 +4727,7 @@ class Tree:
         invariant: str = "soft",
         authority: str = "owner",
         evidence: str | None = None,
+        skills=None,
         origin=None,
     ) -> dict[str, Any]:
         """Add any Standard Behavior Tree node under `parent` (alias `under`), validating all
@@ -3990,8 +4738,12 @@ class Tree:
           - Case 1 (editable specific soft leaf): atomically wraps `anchor_leaf` in a new `selector`
             placing the new narrower leaf first (`order=100.0`) and `anchor_leaf` second (`order=200.0`).
           - Case 2 (protected `hard`/`owner` leaf or catch-all/fallback leaf): never mutates or wraps
-            `anchor_leaf`; requires a narrowed `when` on fallback anchors and inserts as sibling before
-            `anchor_leaf` (or nearest legal slot without weakening L4/owner priority).
+            `anchor_leaf`; requires a narrowed `when` on fallback anchors. When anchored on a fallback
+            leaf and `do` references a skill declaring `achieves`, performs CDL Dual-Index lookup for
+            an enabled same-`achieves` leaf (wrapping editable siblings into a shared `Selector` with
+            narrower condition first, or inserting before a protected sibling in its parent `Selector`).
+            Otherwise inserts as sibling before `anchor_leaf` (or nearest legal slot without weakening
+            L4/owner priority).
           - Case 3 (explicit placement, composite, or `inject` leaf): preserves existing placement."""
         with self._mutation_lock(sync_disk=True):
             if not isinstance(name, str) or not name.strip() or len(name) > 80:
@@ -4103,13 +4855,244 @@ class Tree:
                     out["wrapper"] = wrapper_name
                     return out
 
-                # Case 2: protected hard/owner leaf or catch-all fallback leaf -> before_anchor
+                # Case 2: protected hard/owner leaf or catch-all fallback leaf
                 if anchor_is_fallback and not condition_is_narrowed(when):
                     raise ValueError(
                         f"default growth anchored on fallback leaf {clean_anchor!r} requires a narrowed "
                         "`when` condition (specify a concrete non-wildcard event kind, place, match field, "
                         "action, or fact; bare always/wildcard '*' is rejected)"
                     )
+
+                # Case 2 (CDL Dual-Index Growth at Fallback): if adding a skill rule with `achieves`
+                # at a fallback anchor, group with an existing enabled same-`achieves` leaf.
+                skills_map = _normalize_skills_map(skills)
+                if anchor_is_fallback and isinstance(do, dict) and isinstance(do.get("skill"), str) and skills_map:
+                    new_srow = skills_map.get(str(do["skill"]).strip())
+                    new_ach = str((new_srow or {}).get("achieves") or "").strip() if isinstance(new_srow, dict) else ""
+                    new_params = (
+                        new_srow.get("params")
+                        if isinstance(new_srow, dict) and isinstance(new_srow.get("params"), dict)
+                        else None
+                    )
+                    if new_ach:
+                        sib = self.find_same_achieves_leaf(
+                            new_ach,
+                            skills=skills_map,
+                            params=new_params,
+                            exclude={clean_anchor, name},
+                            authority=authority,
+                        )
+                        if sib is not None:
+                            sib_name = sib["name"]
+                            sib_is_hard = (sib.get("invariant") == "hard") or (sib_name == "root")
+                            sib_is_owner = (sib.get("origin") or {}).get("by") == "owner"
+                            sib_is_fallback = is_fallback_leaf(sib)
+
+                            # Path 2A: editable soft sibling -> group in shared Selector (narrower first)
+                            if not sib_is_hard and not sib_is_owner and not sib_is_fallback:
+                                sib_parent = sib.get("parent")
+                                sib_parent_node = self.node(sib_parent) if sib_parent else None
+                                can_join_existing_goal_sel = False
+                                if (
+                                    isinstance(sib_parent_node, dict)
+                                    and sib_parent not in SEED_NODE_NAMES
+                                    and sib_parent_node.get("invariant") == "soft"
+                                    and (sib_parent_node.get("origin") or {}).get("by") != "owner"
+                                    and _infer_kind(sib_parent_node, True) == "selector"
+                                    and sib_parent_node.get("when") == {"always": True}
+                                ):
+                                    p_kids = [
+                                        c for c in self._children.get(sib_parent, ())
+                                        if c.get("enabled", True)
+                                    ]
+                                    if p_kids and all(
+                                        _infer_kind(c, bool(self._children.get(c["name"]))) == "leaf"
+                                        and isinstance(c.get("do"), dict)
+                                        and isinstance(c["do"].get("skill"), str)
+                                        and isinstance(skills_map.get(c["do"]["skill"]), dict)
+                                        and cdl_achieves_equivalent(
+                                            new_ach,
+                                            skills_map[c["do"]["skill"]].get("achieves"),
+                                            params_a=new_params,
+                                            params_b=(
+                                                skills_map[c["do"]["skill"]].get("params")
+                                                if isinstance(skills_map[c["do"]["skill"]].get("params"), dict)
+                                                else None
+                                            ),
+                                        )
+                                        for c in p_kids
+                                    ):
+                                        can_join_existing_goal_sel = True
+
+                                if can_join_existing_goal_sel and sib_parent:
+                                    p_kids = list(self._children.get(sib_parent, ()))
+                                    before_kid = next(
+                                        (
+                                            c["name"]
+                                            for c in p_kids
+                                            if c.get("enabled", True)
+                                            and _is_narrower_condition(when, c.get("when"))
+                                        ),
+                                        None,
+                                    )
+                                    eff_parent, eff_order = self._resolve_parent_and_order(
+                                        parent=sib_parent,
+                                        before=before_kid,
+                                        after=None,
+                                        order=None,
+                                        do=do,
+                                        authority=authority,
+                                    )
+                                    candidate = _canonical_node_payload({
+                                        "name": name,
+                                        "parent": eff_parent,
+                                        "order": eff_order,
+                                        "kind": eff_kind,
+                                        **({"decorator": dec} if dec else {}),
+                                        **({"stage": eff_stage} if eff_stage in ("proposed", "shadow") else {}),
+                                        "invariant": invariant,
+                                        "enabled": True,
+                                        "about": about or name,
+                                        "when": when,
+                                        "do": do,
+                                        **({"origin": node_origin} if node_origin else {}),
+                                    })
+                                    proposed = self._raw_nodes_map()
+                                    proposed[name] = candidate
+                                    validate_tree_invariants(proposed, authority=authority)
+                                    if evidence:
+                                        self._node_stats(name)["evidence"] = evidence
+                                        self._save_stats()
+                                    self._commit_nodes(
+                                        f"dual-index add {name} into goal selector {sib_parent}",
+                                        author=authority,
+                                        changed=[candidate],
+                                    )
+                                    self._reload_from_disk()
+                                    out = dict(self.node(name) or {})
+                                    out["growth_mode"] = "goal_selector_join"
+                                    out["ancestor_chain"] = self.path_of(name)
+                                    out["wrapper"] = sib_parent
+                                    out["goal_sibling"] = sib_name
+                                    out["achieves"] = new_ach
+                                    out["anchor_leaf"] = clean_anchor
+                                    return out
+
+                                proposed = self._raw_nodes_map()
+                                base_wrap = f"{sib_name[:66]}_goal_sel"
+                                wrapper_name = base_wrap
+                                suffix = 2
+                                while wrapper_name in proposed or wrapper_name == name:
+                                    wrapper_name = f"{sib_name[:60]}_goal_sel_{suffix}"
+                                    suffix += 1
+                                new_first = _is_narrower_condition(when, sib.get("when"))
+                                wrapper = _canonical_node_payload({
+                                    "name": wrapper_name,
+                                    "parent": sib.get("parent"),
+                                    "order": float(sib.get("order") if sib.get("order") is not None else 100.0),
+                                    "kind": "selector",
+                                    "invariant": "soft",
+                                    "enabled": True,
+                                    "about": f"goal selector for {new_ach[:80]}",
+                                    "when": {"always": True},
+                                    "do": None,
+                                    **({"origin": node_origin} if node_origin else {}),
+                                })
+                                candidate = _canonical_node_payload({
+                                    "name": name,
+                                    "parent": wrapper_name,
+                                    "order": 100.0 if new_first else 200.0,
+                                    "kind": eff_kind,
+                                    **({"decorator": dec} if dec else {}),
+                                    **({"stage": eff_stage} if eff_stage in ("proposed", "shadow") else {}),
+                                    "invariant": invariant,
+                                    "enabled": True,
+                                    "about": about or name,
+                                    "when": when,
+                                    "do": do,
+                                    **({"origin": node_origin} if node_origin else {}),
+                                })
+                                updated_sib = _canonical_node_payload(sib)
+                                updated_sib["parent"] = wrapper_name
+                                updated_sib["order"] = 200.0 if new_first else 100.0
+                                proposed[wrapper_name] = wrapper
+                                proposed[name] = candidate
+                                proposed[sib_name] = updated_sib
+                                validate_tree_invariants(proposed, authority=authority)
+
+                                if evidence:
+                                    self._node_stats(name)["evidence"] = evidence
+                                    self._save_stats()
+                                self._commit_nodes(
+                                    f"dual-index wrap {sib_name} + {name} in {wrapper_name}",
+                                    author=authority,
+                                    changed=[wrapper, candidate, updated_sib],
+                                )
+                                self._reload_from_disk()
+                                out = dict(self.node(name) or {})
+                                out["growth_mode"] = "goal_wrap"
+                                out["ancestor_chain"] = self.path_of(name)
+                                out["wrapped_leaf"] = sib_name
+                                out["goal_sibling"] = sib_name
+                                out["wrapper"] = wrapper_name
+                                out["achieves"] = new_ach
+                                out["anchor_leaf"] = clean_anchor
+                                return out
+
+                            # Path 2B: protected same-achieves sibling -> preserve protection invariants,
+                            # insert right before sibling in its parent Selector when legally allowed.
+                            sib_parent = sib.get("parent")
+                            sib_parent_node = self.node(sib_parent) if sib_parent else None
+                            if (
+                                isinstance(sib_parent_node, dict)
+                                and _infer_kind(sib_parent_node, bool(self._children.get(sib_parent))) == "selector"
+                            ):
+                                try:
+                                    eff_parent, eff_order = self._resolve_parent_and_order(
+                                        parent=sib_parent,
+                                        before=sib_name,
+                                        after=None,
+                                        order=None,
+                                        do=do,
+                                        authority=authority,
+                                    )
+                                    candidate = _canonical_node_payload({
+                                        "name": name,
+                                        "parent": eff_parent,
+                                        "order": eff_order,
+                                        "kind": eff_kind,
+                                        **({"decorator": dec} if dec else {}),
+                                        **({"stage": eff_stage} if eff_stage in ("proposed", "shadow") else {}),
+                                        "invariant": invariant,
+                                        "enabled": True,
+                                        "about": about or name,
+                                        "when": when,
+                                        "do": do,
+                                        **({"origin": node_origin} if node_origin else {}),
+                                    })
+                                    proposed = self._raw_nodes_map()
+                                    proposed[name] = candidate
+                                    validate_tree_invariants(proposed, authority=authority)
+                                except ValueError:
+                                    pass
+                                else:
+                                    if evidence:
+                                        self._node_stats(name)["evidence"] = evidence
+                                        self._save_stats()
+                                    self._commit_nodes(
+                                        f"dual-index add {name} before protected {sib_name} under {eff_parent}",
+                                        author=authority,
+                                        changed=[candidate],
+                                    )
+                                    self._reload_from_disk()
+                                    out = dict(self.node(name) or {})
+                                    out["growth_mode"] = "goal_before_protected"
+                                    out["ancestor_chain"] = self.path_of(name)
+                                    out["goal_sibling"] = sib_name
+                                    out["achieves"] = new_ach
+                                    out["anchor_leaf"] = clean_anchor
+                                    return out
+
                 anchor_parent = anchor.get("parent")
                 eff_parent, eff_order = self._resolve_parent_and_order(
                     parent=anchor_parent,

@@ -457,6 +457,7 @@ def replay_check(
     traces: list[dict[str, Any]],
     *,
     min_precision: float = REPLAY_MIN_PRECISION,
+    require_check_achieved: bool = False,
 ) -> dict[str, Any]:
     """0-LLM historical Replay Precision Gate for compiled Behavior Tree candidates.
 
@@ -467,6 +468,8 @@ def replay_check(
          reporting the missing fact dimensions instead of claiming a clean pass.
       3. Zero negative owner feedback on matched historical observations.
       4. Agreement precision >= `min_precision` whenever historical matches exist.
+      5. When `require_check_achieved=True` (skill declares a CDL `check`), pending receipt rows
+         stay out of the denominator and only `check_status == "achieved"` counts as agreement.
     """
     if not isinstance(when, dict) or not isinstance(do, dict):
         return {
@@ -493,6 +496,8 @@ def replay_check(
             continue
         if not verdict:
             continue
+        if require_check_achieved and "skill" in do and row.get("check_status") == "pending":
+            continue
         matched += 1
         if is_owner_row(row):
             owner_matched += 1
@@ -506,7 +511,10 @@ def replay_check(
                 agreed += 1
         elif "skill" in do:
             sname = do["skill"]
-            if sname in (row.get("skills_used") or ()) or decision == "acted":
+            if require_check_achieved:
+                if sname in (row.get("skills_used") or ()) and row.get("check_status") == "achieved":
+                    agreed += 1
+            elif sname in (row.get("skills_used") or ()) or decision == "acted":
                 agreed += 1
         elif "wake" in do or "remind" in do:
             if decision in ("replied", "acted"):
@@ -766,7 +774,7 @@ class PolicyCompiler:
         )
         growth_meta: dict[str, Any] = {}
         if isinstance(evolve_res, dict):
-            for gk in ("growth_mode", "ancestor_chain", "wrapped_leaf", "wrapper", "anchor_leaf"):
+            for gk in ("growth_mode", "ancestor_chain", "wrapped_leaf", "wrapper", "anchor_leaf", "goal_sibling", "achieves"):
                 if evolve_res.get(gk) is not None:
                     growth_meta[gk] = evolve_res[gk]
         after_raw = after_tree._raw_nodes_map()
@@ -1018,17 +1026,22 @@ class PolicyCompiler:
             or (isinstance(when, dict) and "action" in when)
             or do is None
         )
+        skills_map = {r["name"]: r for r in self.life.learning.skills()}
         gate: dict[str, Any] = {"ok": True, "matched": 0, "agreed": 0, "precision": 1.0, "reason": "structural/context node"}
         if not is_structural_or_context:
             traces = self.trace.read()
-            gate = replay_check(when or {}, do or {}, traces)
+            req_achieved = bool(
+                isinstance(do, dict)
+                and isinstance(do.get("skill"), str)
+                and (skills_map.get(do["skill"]) or {}).get("check")
+            )
+            gate = replay_check(when or {}, do or {}, traces, require_check_achieved=req_achieved)
             if not gate["ok"]:
                 return {"ok": False, "reason": gate["reason"], "replay": gate}
             eff_min = max(require_matches, 1) if (isinstance(do, dict) and "nothing" in do and traces) else require_matches
             if eff_min > 0 and gate["matched"] < eff_min:
                 return {"ok": False, "reason": f"insufficient replay matches ({gate['matched']} < {eff_min})",
                         "replay": gate}
-        skills_map = {r["name"]: r for r in self.life.learning.skills()}
         places_map = {pid: {"kind": p.kind} for pid, p in self.life.places.items()}
         try:
             row = self.life.tree.evolve(
@@ -1209,16 +1222,45 @@ class PolicyCompiler:
                             rejected.append({"name": name, "reason": res["reason"]})
                         continue
 
+            def _dominant_fallback_anchor(group_rows: list[dict[str, Any]]) -> str | None:
+                counts: dict[str, int] = {}
+                for r in group_rows:
+                    mpath = r.get("matched_path")
+                    if isinstance(mpath, list) and mpath:
+                        leaf = str(mpath[-1] or "").strip()
+                    else:
+                        leaf = str(r.get("trigger_node") or "").strip()
+                    if leaf:
+                        counts[leaf] = counts.get(leaf, 0) + 1
+                if counts:
+                    top_leaf, top_cnt = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+                    if top_cnt * 2 >= len(group_rows):
+                        anode = self.life.tree.node(top_leaf)
+                        if isinstance(anode, dict) and is_fallback_leaf(anode):
+                            return top_leaf
+                if self.life.tree.node("unhandled_world") is not None:
+                    return "unhandled_world"
+                return None
+
             # Pattern 2: Repeated eligible skill execution -> 0-LLM skill reflex
+            # For skills declaring a CDL `check`, ONLY `check_status == "achieved"` counts toward
+            # distillation thresholds (bare `done`/`none`, `unachieved`, `pending`, `check_disputed`
+            # never qualify). Skills without `check` stay 100% backward-compatible.
             skill_counts: dict[str, int] = {}
             for r in rows:
                 if r.get("feedback") == "negative":
                     continue
-                if r.get("check_status") in ("unachieved", "pending"):
-                    continue
+                cstatus = str(r.get("check_status") or "none").strip().lower()
                 for sname in r.get("skills_used") or ():
-                    if sname in skills_by_name:
-                        skill_counts[sname] = skill_counts.get(sname, 0) + 1
+                    srow_chk = skills_by_name.get(sname)
+                    if srow_chk is None:
+                        continue
+                    if srow_chk.get("check"):
+                        if cstatus != "achieved":
+                            continue
+                    elif cstatus in ("unachieved", "pending"):
+                        continue
+                    skill_counts[sname] = skill_counts.get(sname, 0) + 1
             for sname, count in sorted(skill_counts.items(), key=lambda kv: -kv[1]):
                 if count < SKILL_MIN_MATCHES:
                     continue
@@ -1235,11 +1277,23 @@ class PolicyCompiler:
                         "reason": "node was previously removed by agent (tombstone)",
                     })
                     continue
+                skill_place_kwargs = dict(place_kwargs)
+                if not row_anchor and srow.get("achieves") and hasattr(self.life.tree, "find_same_achieves_leaf"):
+                    same_goal_sib = self.life.tree.find_same_achieves_leaf(
+                        srow.get("achieves"),
+                        skills=skills_by_name,
+                        params=srow.get("params") if isinstance(srow.get("params"), dict) else None,
+                        authority="own",
+                    )
+                    if same_goal_sib is not None:
+                        fb_anchor = _dominant_fallback_anchor(rows)
+                        if fb_anchor:
+                            skill_place_kwargs = {"anchor_leaf": fb_anchor}
                 res = self.admit_candidate(
                     name=name,
                     when=when,
                     do={"skill": sname},
-                    **place_kwargs,
+                    **skill_place_kwargs,
                     about=f"compiled skill reflex {sname} for {ev_kind}" + (f" in {place_id}" if place_id else ""),
                     require_matches=SKILL_MIN_MATCHES,
                 )

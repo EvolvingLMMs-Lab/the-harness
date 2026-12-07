@@ -154,9 +154,12 @@ Check whether my context topology can be factored more cleanly WITHOUT inventing
    (`archive_scoped` lists replaced or obsolete/unmounted stale keys — pure `archive_scoped` cleanup is valid even with
    no `tree_ops` or `scoped_memories`, especially when `memory_store.ratio >= 0.85`).
 3. **Refactor flat sibling leaves into nested Standard BT subtrees & align the two-phase Growing Behavior Tree protocol**:
-   At birth, new exceptions wrap locally around the narrowest matched leaf; during dreaming/consolidation, inspect `topology_audit` and use `tree_ops` (applied atomically as one `tree_evolve` `op:"batch"` commit; each op is `add|wrap|edit|move|remove`) to:
+   At birth, new exceptions wrap locally around the narrowest matched leaf (and fallback skill rules with `achieves` group with same-goal siblings); during dreaming/consolidation, inspect `topology_audit` and use `tree_ops` (applied atomically as one `tree_evolve` `op:"batch"` commit; each op is `add|wrap|edit|move|remove`) to:
    - lift repeated sibling rules (`lift_candidates`) up their shared `lca` ancestor chain;
    - collapse degenerate `single_child_wrappers`, prune `shadowed_siblings`, and group `flat_sprawl`;
+   - group `same_goal_scattered` leaves (skills sharing the same `achieves` across branches) into a shared `Selector` or consolidate them;
+   - resolve static `effect_conflict` warnings inside `Sequence` nodes or sequential skill `steps` where an earlier step's `effects` contradicts a later step's `assert_pre`;
+   - inspect `check_health_warnings` (`check_needs_repair`): repair the faulty `check` specification/script rather than demoting the underlying skill;
    - compose `Parallel` (`kind:"parallel", policy:"collect"`) for orthogonal dimensions that stack simultaneously
      (e.g. a general `action` subtree combining universal rules + place specialization + time/audience overlays);
    - compose `Selector` (`kind:"selector"`) for mutually exclusive specializations where specific (`chat_place == X`)
@@ -1533,15 +1536,27 @@ class Learning:
         )
         last_leaf = str(getattr(self.life, "_last_matched_leaf", {}).get(chat) or "").strip() if is_private else ""
         last_path = list(getattr(self.life, "_last_matched_path", {}).get(chat) or ()) if is_private else []
+        review_skills_list = self.skills()
+        review_topo_audit = None
+        if is_private and hasattr(self.life.tree, "topology_audit"):
+            try:
+                rev_traces = self.life.compiler.trace.read() if hasattr(self.life, "compiler") else None
+                review_topo_audit = self.life.tree.topology_audit(
+                    recent_traces=rev_traces,
+                    skills={r["name"]: r for r in review_skills_list},
+                )
+            except Exception:
+                review_topo_audit = None
         known = {
             **vocab,
-            "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
+            "skills": vocab.get("skills") or [row["name"] for row in review_skills_list],
             "tree": self.life.tree.describe(),
             "memory": mem_known,
             **({"memory_store": self._memory_store_stats()} if is_private else {}),
             **({"scoped_memories": scoped_known} if is_private else {}),
             **({"custom_tree": self.life.tree.describe_custom_context()}
                if is_private and hasattr(self.life.tree, "describe_custom_context") else {}),
+            **({"topology_audit": review_topo_audit} if is_private and isinstance(review_topo_audit, dict) else {}),
             **({"last_matched_leaf": last_leaf} if is_private and last_leaf else {}),
             **({"last_matched_path": last_path} if is_private and last_path else {}),
             **({"recent_wakes": wake_summary["recent_wakes"],
@@ -2025,10 +2040,13 @@ class Learning:
         rows = [row for row in self.skills() if not row.get("archived") and row.get("loaded", True)]
         if rows:
             runner = "life__run_skill(name=..., args=...)" if native_agent else "life.run_skill(name, args)"
-            skill_lines = [
-                f"- {row['name']}: {row.get('description') or ''} [{row.get('kind') or row['evidence']}]"
-                for row in rows[:60]
-            ]
+            skill_lines = []
+            for row in rows[:60]:
+                ach = " ".join(str(row.get("achieves") or "").split())[:100]
+                ach_bit = f" | achieves: {ach}" if ach else ""
+                skill_lines.append(
+                    f"- {row['name']}: {row.get('description') or ''} [{row.get('kind') or row['evidence']}{ach_bit}]"
+                )
             if len(rows) > 60:
                 skill_lines.append(
                     f"... (+{len(rows) - 60} more skills omitted from summary; inspect via life__state or workspace library)"
@@ -2825,14 +2843,18 @@ class Learning:
             return empty
         if self._uses_acp_backend():
             return empty
+        all_skills = self.skills()
+        skills_map = {s["name"]: s for s in all_skills}
         behaviors = [
             {
                 "name": s["name"],
                 "description": s.get("description") or "",
                 "kind": s.get("kind") or ("behavior" if s.get("instructions_only") else "program"),
                 "uses": int(s.get("uses") or 0),
+                **({"achieves": str(s["achieves"]).strip()[:120]} if s.get("achieves") else {}),
+                **({"check_needs_repair": True} if s.get("check_needs_repair") else {}),
             }
-            for s in self.skills()
+            for s in all_skills
             if not s.get("archived") and s.get("loaded", True)
         ]
         use_of = self._memory_use_lookup()
@@ -2862,7 +2884,7 @@ class Learning:
         custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
         recent_traces = self.life.compiler.trace.read() if hasattr(self.life, "compiler") else []
         topo_audit = (
-            self.life.tree.topology_audit(recent_traces=recent_traces)
+            self.life.tree.topology_audit(recent_traces=recent_traces, skills=skills_map)
             if hasattr(self.life.tree, "topology_audit")
             else {}
         )
@@ -3150,11 +3172,13 @@ class Learning:
             )
             custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
             custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
-            active_behaviors = [s for s in self.skills() if not s.get("archived") and s.get("loaded", True)]
+            acp_all_skills = self.skills()
+            acp_skills_map = {s["name"]: s for s in acp_all_skills}
+            active_behaviors = [s for s in acp_all_skills if not s.get("archived") and s.get("loaded", True)]
             has_near_limit_scoped = any(len(r.get("text") or "") >= NEAR_LIMIT_SCOPED_CHARS for r in scoped_active)
             acp_recent_traces = self.life.compiler.trace.read() if hasattr(self.life, "compiler") else []
             acp_topo_audit = (
-                self.life.tree.topology_audit(recent_traces=acp_recent_traces)
+                self.life.tree.topology_audit(recent_traces=acp_recent_traces, skills=acp_skills_map)
                 if hasattr(self.life.tree, "topology_audit")
                 else None
             )
