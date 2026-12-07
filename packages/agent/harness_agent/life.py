@@ -321,6 +321,20 @@ class Life:
             if isinstance(row, dict) and row.get("id")
         ][-64:]
         self.norms = read(identity.directory / "norms.json", [])
+        self.pending_checks_path = identity.directory / "pending-checks.json"
+        raw_pchk = read(self.pending_checks_path, [], recover=True)
+        self._pending_checks: list[dict] = (
+            [dict(r) for r in raw_pchk if isinstance(r, dict) and r.get("check_id")]
+            if isinstance(raw_pchk, list)
+            else []
+        )
+        self.active_holes_path = identity.directory / "active-holes.json"
+        raw_holes = read(self.active_holes_path, {}, recover=True)
+        self._active_holes: dict[str, dict] = (
+            {str(k): dict(v) for k, v in raw_holes.items() if isinstance(v, dict) and v.get("hole_id")}
+            if isinstance(raw_holes, dict)
+            else {}
+        )
         self.facts = {"owner_active": False}
         self.held = set()                      # situation nodes that hold now
         self.day = saved.get("day") or Date.fromtimestamp(self.clock()).isoformat()
@@ -2192,6 +2206,12 @@ class Life:
         event = {"seq": row["seq"], "time": row["time"], "kind": kind, "scope": scope, "place": place, "data": data,
                  "addressed": bool(data.get("addressed")), "end": entry.get("end"), "verb": entry.get("verb"),
                  "own": own, "provenance": ev_provenance, "others": how.get("others")}
+        # Zero-hidden-timer event-driven CDL receipt check closure & lazy expiration.
+        if self._pending_checks:
+            try:
+                self.reconcile_pending_checks(event=event)
+            except Exception:
+                pass
         queued_waiting = (
             not (scope == "internal" and kind in ("place.online", "place.offline"))
             and not (own and kind == "folder.changed")
@@ -2252,6 +2272,7 @@ class Life:
         "skill.escalated",
         "skill.completed",
         "skill.unachieved",
+        "skill.achieve_hole",
         "action.refused",
         "session.model_changed",
         "session.compacted",
@@ -4142,6 +4163,10 @@ class Life:
             ach = f" ({data.get('achieves')})" if data.get("achieves") else ""
             out = str(data.get("check_output") or "").strip()[:160]
             return f"skill {data.get('skill') or 'reflex'} unachieved{ach}: {out}" if out else f"skill {data.get('skill') or 'reflex'} unachieved{ach}"
+        if kind == "skill.achieve_hole":
+            goal = str(data.get("goal") or "").strip()[:160]
+            hid = str(data.get("hole_id") or "").strip()
+            return f"skill {data.get('skill') or 'hybrid'} achieve hole ({hid}): {goal}" if hid else f"skill {data.get('skill') or 'hybrid'} achieve hole: {goal}"
         if kind == "skill.completed":
             return f"skill {data.get('skill') or 'reflex'} completed"
         if kind == "turn.settled":
@@ -4305,6 +4330,7 @@ class Life:
                     "turn.settled",
                     "skill.escalated",
                     "skill.unachieved",
+                    "skill.achieve_hole",
                     "skill.completed",
                     "intention.due",
                     "session.model_changed",
@@ -4416,6 +4442,11 @@ class Life:
         through the Behavior Tree on the `_loop` thread (`scope='internal'` never hits `unhandled_world`)."""
         if self.closing.is_set() or self.paused:
             return None
+        if self._pending_checks and isinstance(event, dict):
+            try:
+                self.reconcile_pending_checks(event=event)
+            except Exception:
+                pass
         return self._route(chat, event)
 
     def notify_model_changed(
@@ -8064,6 +8095,7 @@ class Life:
                     "calendar.due",
                     "skill.escalated",
                     "skill.unachieved",
+                    "skill.achieve_hole",
                     "skill.completed",
                     "room.handoff",
                     "commons.send",
@@ -8559,6 +8591,11 @@ class Life:
     def state_snapshot(self, chat: str = MAIN) -> dict:
         """Single source of truth read-only snapshot of live resident Life state,
         consumed identically by API (`life.state`, `facts`, `reflexes()`) and ACP (`life_state`)."""
+        if self._pending_checks:
+            try:
+                self.reconcile_pending_checks()
+            except Exception:
+                pass
         view_facts = dict(self._view(chat=chat).get("facts") or {})
         nodes = list(self.tree.data.get("nodes") or ())
         try:
@@ -8604,6 +8641,39 @@ class Life:
                 proposed_memories_out = []
         tree_memory_ledger_out = None
         topology_audit_out = None
+        pending_checks_out = None
+        active_holes_out = None
+        with self._lock:
+            pending_count = len(self._pending_checks)
+            if is_private_owner:
+                pending_checks_out = [
+                    {
+                        "check_id": p.get("check_id"),
+                        "skill": p.get("skill"),
+                        **({"achieves": p["achieves"]} if p.get("achieves") else {}),
+                        "event": p.get("event"),
+                        **({"match": p["match"]} if p.get("match") else {}),
+                        **({"place": p["place"]} if p.get("place") else {}),
+                        "created_at": p.get("created_at"),
+                        **({"deadline_at": p["deadline_at"]} if p.get("deadline_at") is not None else {}),
+                        **({"hole_id": p["hole_id"]} if p.get("hole_id") else {}),
+                    }
+                    for p in self._pending_checks[:30]
+                ]
+                active_holes_out = [
+                    {
+                        "hole_id": h.get("hole_id"),
+                        "parent_skill": h.get("parent_skill"),
+                        "step_index": h.get("step_index"),
+                        "goal": h.get("goal"),
+                        "status": h.get("status"),
+                        "attempts": h.get("attempts", 0),
+                        "max_attempts": h.get("max_attempts", 3),
+                        **({"pending_check_id": h["pending_check_id"]} if h.get("pending_check_id") else {}),
+                    }
+                    for h in list(self._active_holes.values())[:20]
+                    if h.get("status") in ("open", "pending_receipt")
+                ]
         if is_private_owner:
             try:
                 tree_memory_ledger_out = self.tree_memory_ledger(chat=chat)
@@ -8643,6 +8713,16 @@ class Life:
             **({"maintenance": maint_summary} if maint_summary is not None else {}),
             **({"tree_memory_ledger": tree_memory_ledger_out} if tree_memory_ledger_out is not None else {}),
             **({"topology_audit": topology_audit_out} if topology_audit_out is not None else {}),
+            "pending_checks_count": pending_count,
+            **({"pending_checks": pending_checks_out} if pending_checks_out is not None else {}),
+            **(
+                {
+                    "active_achieve_holes": active_holes_out,
+                    "active_achieve_holes_count": len(active_holes_out),
+                }
+                if active_holes_out is not None
+                else {}
+            ),
             "presence": self.identity.presence(),
             "facts": view_facts,
             "places": [
@@ -12760,6 +12840,1240 @@ class Life:
             }
         return {"status": "unachieved", "output": f"unsupported check kind {kind!r}", "l4_rejected": True}
 
+    def _save_pending_checks(self) -> None:
+        with self._lock:
+            save(self.pending_checks_path, self._pending_checks)
+
+    def _save_active_holes(self) -> None:
+        with self._lock:
+            save(self.active_holes_path, self._active_holes)
+
+    def _register_pending_check(
+        self,
+        chat: str,
+        skill: str,
+        check_spec: dict,
+        *,
+        achieves: str | None = None,
+        args: dict | None = None,
+        place=None,
+        taken: dict | None = None,
+        commit_policy: str = "soft",
+        hole_id: str | None = None,
+        counts_in_skill_stats: bool = True,
+    ) -> dict:
+        """Persist a zero-hidden-timer `kind: receipt` check entry in `pending-checks.json`."""
+        call_args = args if isinstance(args, dict) else {}
+        ev_pattern = str(self._substitute_cdl_args(check_spec.get("event") or "", call_args)).strip()
+        raw_match = check_spec.get("match")
+        match_spec = self._substitute_cdl_args(raw_match, call_args) if isinstance(raw_match, dict) else {}
+        if not isinstance(match_spec, dict):
+            match_spec = {}
+        check_place = (
+            str(self._substitute_cdl_args(check_spec.get("place"), call_args)).strip()
+            if check_spec.get("place") is not None and str(check_spec.get("place")).strip()
+            else None
+        )
+        now_ts = float(self.clock())
+        dl_sec = check_spec.get("deadline_seconds")
+        deadline_seconds = float(dl_sec) if dl_sec is not None else None
+        deadline_at = (now_ts + deadline_seconds) if deadline_seconds is not None else None
+        raw_path = (taken or {}).get("path") if isinstance(taken, dict) else None
+        matched_path = [str(p) for p in raw_path if str(p)] if isinstance(raw_path, (list, tuple)) else []
+        entry = {
+            "check_id": f"pchk-{secrets.token_hex(6)}",
+            "skill": str(skill),
+            "achieves": str(achieves) if achieves else None,
+            "chat": str(chat or MAIN),
+            "place": getattr(place, "id", None) if place is not None else (str(place) if isinstance(place, str) else None),
+            "check_place": check_place,
+            "event": ev_pattern,
+            "match": match_spec,
+            "created_at": now_ts,
+            "deadline_seconds": deadline_seconds,
+            "deadline_at": deadline_at,
+            "matched_path": matched_path,
+            "node": str((taken or {}).get("node") or "") or None,
+            "manual": bool((taken or {}).get("manual")),
+            "commit_policy": str(commit_policy or "soft").strip().lower(),
+            "status": "pending",
+            "hole_id": str(hole_id) if hole_id else None,
+            "counts_in_skill_stats": bool(counts_in_skill_stats),
+        }
+        with self._lock:
+            self._pending_checks.append(entry)
+            save(self.pending_checks_path, self._pending_checks)
+        return dict(entry)
+
+    def _match_pending_receipt(self, pending: dict, event: dict) -> bool:
+        """Pure event-driven matcher for a persisted `kind: receipt` entry against an incoming event."""
+        if not isinstance(event, dict):
+            return False
+        ev_kind = str(event.get("kind") or event.get("type") or "").strip()
+        pat = str(pending.get("event") or "").strip()
+        if not ev_kind or not pat:
+            return False
+        if pat != ev_kind and not fnmatch.fnmatchcase(ev_kind, pat):
+            return False
+        ev_place = event.get("place")
+        req_place = pending.get("check_place")
+        if req_place and str(ev_place or "") != str(req_place):
+            return False
+        match_spec = pending.get("match")
+        if not isinstance(match_spec, dict) or not match_spec:
+            return True
+        raw_data = event.get("data")
+        candidate = dict(raw_data) if isinstance(raw_data, dict) else {}
+        if "place" not in candidate and ev_place is not None:
+            candidate["place"] = ev_place
+        if "kind" not in candidate:
+            candidate["kind"] = ev_kind
+        for k in ("verb", "end", "scope", "chat"):
+            if k not in candidate and event.get(k) is not None:
+                candidate[k] = event.get(k)
+        ok, _why = self._match_cdl_expect(candidate, match_spec)
+        return bool(ok)
+
+    def _emit_skill_unachieved_event(
+        self,
+        chat: str,
+        *,
+        skill: str,
+        node: str | None = None,
+        achieves: str | None = None,
+        check_output: str = "",
+        matched_path: list[str] | None = None,
+        manual: bool = False,
+        place_id: str | None = None,
+        check_id: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        mpath = [str(p) for p in (matched_path or ()) if str(p)]
+        unach_ev = {
+            "kind": "skill.unachieved",
+            "scope": "internal",
+            "place": place_id,
+            "time": self.clock(),
+            "addressed": False,
+            "data": {
+                "skill": skill,
+                "node": node,
+                "achieves": achieves,
+                "check_output": str(check_output or "")[:500],
+                **({"matched_path": mpath} if mpath else {}),
+                **({"check_id": check_id} if check_id else {}),
+                **({"reason": reason} if reason else {}),
+                "manual": bool(manual),
+                "chat": chat,
+            },
+        }
+        unach_view = self._view(unach_ev, chat=chat)
+        unach_taken = self.tree.judge(unach_view)
+        if unach_taken is not None:
+            self._answer(chat, unach_taken, unach_ev, view=unach_view)
+        elif self.asleep_since or chat in self.busy:
+            self.waiting.setdefault(chat, []).append(
+                {**unach_ev, **({"deferred": True} if self.asleep_since else {})}
+            )
+            self._persist()
+
+    def _emit_skill_achieve_hole_event(self, chat: str, place_id: str | None, hole: dict) -> None:
+        mpath = [str(p) for p in (hole.get("matched_path") or ()) if str(p)]
+        hole_ev = {
+            "kind": "skill.achieve_hole",
+            "scope": "internal",
+            "place": place_id,
+            "time": self.clock(),
+            "addressed": False,
+            "data": {
+                "skill": hole.get("parent_skill"),
+                "hole_id": hole.get("hole_id"),
+                "step_index": hole.get("step_index"),
+                "goal": hole.get("goal"),
+                "check": hole.get("check"),
+                "attempts": hole.get("attempts", 0),
+                "max_attempts": hole.get("max_attempts", 3),
+                **({"matched_path": mpath} if mpath else {}),
+                "manual": bool(hole.get("manual")),
+                "chat": chat,
+            },
+        }
+        hole_view = self._view(hole_ev, chat=chat)
+        hole_taken = self.tree.judge(hole_view)
+        if hole_taken is not None:
+            self._answer(chat, hole_taken, hole_ev, view=hole_view)
+        elif self.asleep_since or chat in self.busy:
+            self.waiting.setdefault(chat, []).append(
+                {**hole_ev, **({"deferred": True} if self.asleep_since else {})}
+            )
+            self._persist()
+
+    def reconcile_pending_checks(self, *, event: dict | None = None, now: float | None = None) -> dict:
+        """Zero-hidden-timer reconciliation of persisted `kind: receipt` checks.
+
+        1. Any check with `deadline_at is not None and now >= deadline_at` settles lazily as
+           `unachieved` (`reason='receipt_deadline_expired'`), updates Learner/origin.json
+           (`pending--`, `unachieved++`, `checked++`, auto-demote if triggered), logs to
+           `ExperienceStream` and `decision-trace.jsonl`, and emits `skill.unachieved`.
+        2. When `event` is provided, any remaining non-expired check matching `event` settles
+           immediately as `achieved`, updates Learner/origin.json (`pending--`, `achieved++`,
+           `checked++`, auto-promote if eligible), records `host_check` `goal_completion`
+           (`goal_verified=True`), logs closure to `decision-trace.jsonl`, and automatically
+           resumes any suspended achieve hole awaiting that receipt.
+        """
+        now_ts = float(self.clock() if now is None else now)
+        expired_items: list[dict] = []
+        matched_items: list[dict] = []
+        remaining: list[dict] = []
+        with self._lock:
+            if not self._pending_checks:
+                return {"settled": [], "expired": [], "pending_count": 0}
+            for entry in self._pending_checks:
+                dl = entry.get("deadline_at")
+                if dl is not None and now_ts >= float(dl):
+                    expired_items.append(dict(entry))
+                elif event is not None and self._match_pending_receipt(entry, event):
+                    matched_items.append(dict(entry))
+                else:
+                    remaining.append(entry)
+            if expired_items or matched_items:
+                self._pending_checks = remaining
+                save(self.pending_checks_path, self._pending_checks)
+
+        settled_out: list[dict] = []
+        expired_out: list[dict] = []
+        ev_kind = str((event or {}).get("kind") or (event or {}).get("type") or "").strip() if isinstance(event, dict) else ""
+
+        for item in matched_items:
+            skill = str(item.get("skill") or "")
+            chat = str(item.get("chat") or MAIN)
+            place_id = item.get("place")
+            achieves = item.get("achieves")
+            check_id = str(item.get("check_id") or "")
+            mpath = list(item.get("matched_path") or ())
+            stats_res = None
+            if item.get("counts_in_skill_stats", True) and skill:
+                try:
+                    stats_res = self.learning.settle_pending_check(
+                        skill,
+                        "achieved",
+                        reason=f"receipt {ev_kind} matched ({check_id})",
+                        commit_policy=item.get("commit_policy"),
+                    )
+                except Exception:
+                    stats_res = None
+            try:
+                exp_place, exp_trust = self._experience_place_and_trust(chat)
+                self.experience.record_self_action(
+                    chat=chat,
+                    place=exp_place,
+                    trust=exp_trust,
+                    origin="deliberate" if item.get("manual") else "habit",
+                    trigger=f"receipt:{ev_kind or item.get('event')}",
+                    trigger_event={"kind": ev_kind or str(item.get("event") or ""), "place": (event or {}).get("place")},
+                    branch=item.get("node") or None,
+                    skill=skill or None,
+                    status="completed",
+                    outcome=f"receipt {ev_kind or item.get('event')} matched ({check_id})",
+                    signal_source="host_check",
+                    signal_kind="goal_completion",
+                    goal_verified=True,
+                    check_status="achieved",
+                    achieves=achieves,
+                )
+            except Exception:
+                pass
+            try:
+                place_obj = self.places.get(place_id) if place_id else None
+                self.compiler.trace.append({
+                    "time": now_ts,
+                    "chat": chat,
+                    "place": place_id,
+                    "place_kind": place_obj.kind if place_obj is not None else None,
+                    "trigger_node": item.get("node") or None,
+                    **({"matched_path": mpath} if mpath else {}),
+                    "event_kind": ev_kind or str(item.get("event") or "receipt"),
+                    "scope": (event or {}).get("scope") or "world",
+                    "addressed": bool((event or {}).get("addressed", False)),
+                    "decision": "skill_achieved",
+                    "skills_used": [skill] if skill else [],
+                    "verbs_used": [],
+                    **({"achieves": achieves} if achieves else {}),
+                    "check_status": "achieved",
+                    "check_id": check_id,
+                })
+            except Exception:
+                pass
+            resumed_hole = None
+            hole_id = item.get("hole_id")
+            if hole_id:
+                resumed_hole = self._complete_hole_from_receipt(str(hole_id), receipt_event=event, check_id=check_id)
+            settled_out.append({
+                "check_id": check_id,
+                "skill": skill,
+                "achieves": achieves,
+                "check_status": "achieved",
+                "event": ev_kind or item.get("event"),
+                **({"stats": stats_res} if stats_res else {}),
+                **({"resumed_hole": resumed_hole} if resumed_hole else {}),
+            })
+
+        for item in expired_items:
+            skill = str(item.get("skill") or "")
+            chat = str(item.get("chat") or MAIN)
+            place_id = item.get("place")
+            achieves = item.get("achieves")
+            check_id = str(item.get("check_id") or "")
+            mpath = list(item.get("matched_path") or ())
+            ev_pat = str(item.get("event") or "")
+            chk_out = f"receipt deadline expired awaiting {ev_pat!r} ({check_id})"
+            stats_res = None
+            if item.get("counts_in_skill_stats", True) and skill:
+                try:
+                    stats_res = self.learning.settle_pending_check(
+                        skill,
+                        "unachieved",
+                        reason="receipt_deadline_expired",
+                        commit_policy=item.get("commit_policy"),
+                    )
+                except Exception:
+                    stats_res = None
+            try:
+                exp_place, exp_trust = self._experience_place_and_trust(chat)
+                self.experience.record_self_action(
+                    chat=chat,
+                    place=exp_place,
+                    trust=exp_trust,
+                    origin="deliberate" if item.get("manual") else "habit",
+                    trigger=f"receipt_expired:{ev_pat}",
+                    trigger_event={"kind": "receipt.expired", "event": ev_pat, "check_id": check_id},
+                    branch=item.get("node") or None,
+                    skill=skill or None,
+                    status="unachieved",
+                    outcome=chk_out,
+                    signal_source="host_check",
+                    signal_kind="transport_receipt",
+                    goal_verified=False,
+                    check_status="unachieved",
+                    achieves=achieves,
+                )
+            except Exception:
+                pass
+            try:
+                place_obj = self.places.get(place_id) if place_id else None
+                self.compiler.trace.append({
+                    "time": now_ts,
+                    "chat": chat,
+                    "place": place_id,
+                    "place_kind": place_obj.kind if place_obj is not None else None,
+                    "trigger_node": item.get("node") or None,
+                    **({"matched_path": mpath} if mpath else {}),
+                    "event_kind": f"receipt.expired:{ev_pat}",
+                    "scope": "internal",
+                    "addressed": False,
+                    "decision": "skill_unachieved",
+                    "skills_used": [skill] if skill else [],
+                    "verbs_used": [],
+                    **({"achieves": achieves} if achieves else {}),
+                    "check_status": "unachieved",
+                    "check_id": check_id,
+                    "reason": "receipt_deadline_expired",
+                })
+            except Exception:
+                pass
+            hole_id = item.get("hole_id")
+            if hole_id:
+                with self._lock:
+                    hole = self._active_holes.get(str(hole_id))
+                    if isinstance(hole, dict) and hole.get("status") == "pending_receipt":
+                        if int(hole.get("attempts") or 0) >= int(hole.get("max_attempts") or 3):
+                            hole["status"] = "exhausted"
+                        else:
+                            hole["status"] = "open"
+                        hole["last_check_output"] = "receipt_deadline_expired"
+                        hole.pop("pending_check_id", None)
+                        save(self.active_holes_path, self._active_holes)
+            self._emit_skill_unachieved_event(
+                chat,
+                skill=skill,
+                node=item.get("node"),
+                achieves=achieves,
+                check_output=chk_out,
+                matched_path=mpath,
+                manual=bool(item.get("manual")),
+                place_id=place_id,
+                check_id=check_id,
+                reason="receipt_deadline_expired",
+            )
+            expired_out.append({
+                "check_id": check_id,
+                "skill": skill,
+                "achieves": achieves,
+                "check_status": "unachieved",
+                "reason": "receipt_deadline_expired",
+                **({"stats": stats_res} if stats_res else {}),
+            })
+
+        return {
+            "settled": settled_out,
+            "expired": expired_out,
+            "pending_count": len(remaining),
+        }
+
+    def _complete_hole_from_receipt(
+        self,
+        hole_id: str,
+        *,
+        receipt_event: dict | None = None,
+        check_id: str = "",
+    ) -> dict | None:
+        """Automatically resume remaining deterministic steps of a hybrid skill after its
+        suspended achieve-hole `kind: receipt` check settles as `achieved`."""
+        with self._lock:
+            hole = self._active_holes.get(hole_id)
+            if not isinstance(hole, dict) or hole.get("status") != "pending_receipt":
+                return None
+            hole = copy.deepcopy(hole)
+            self._active_holes.pop(hole_id, None)
+            save(self.active_holes_path, self._active_holes)
+
+        chat = str(hole.get("chat") or MAIN)
+        parent_skill = str(hole.get("parent_skill") or "")
+        meta = self.chats.meta(chat)
+        place = self.places.get(hole.get("place") or meta.get("place"))
+        skill_dir = self.learning.skills_root / parent_skill
+        cdl = self.learning.skill_cdl(parent_skill) if (skill_dir / "SKILL.md").exists() else {}
+        completed = list(hole.get("completed_steps") or ())
+        completed.append({
+            "step_index": hole.get("step_index"),
+            "kind": "achieve",
+            "goal": hole.get("goal"),
+            "resolved_by": "receipt_verified",
+            "check_status": "achieved",
+            "check_id": check_id,
+        })
+        taken = {
+            "manual": bool(hole.get("manual")),
+            **({"node": hole["node"]} if hole.get("node") else {}),
+            **({"path": hole["matched_path"]} if hole.get("matched_path") else {}),
+        }
+        outcome = self._execute_hybrid_steps_from(
+            chat,
+            parent_skill,
+            flat_steps=list(hole.get("steps") or ()),
+            start_index=int(hole.get("step_index") or 0) + 1,
+            completed_steps=completed,
+            call_args=dict(hole.get("call_args") or {}),
+            event=receipt_event if isinstance(receipt_event, dict) else dict(hole.get("event") or {}),
+            taken=taken,
+            place=place,
+            skill_dir=skill_dir,
+            cdl=cdl,
+            assembled={},
+        )
+        return {
+            "hole_id": hole_id,
+            "parent_skill": parent_skill,
+            "outcome": outcome,
+        }
+
+    def _finalize_hybrid_steps_completion(
+        self,
+        chat: str,
+        name: str,
+        *,
+        completed_steps: list[dict],
+        call_args: dict,
+        event: dict,
+        taken: dict | None,
+        place,
+        skill_dir: Path,
+        cdl: dict,
+        assembled: dict,
+    ) -> dict:
+        cdl_achieves = cdl.get("achieves")
+        cdl_check = cdl.get("check") if isinstance(cdl.get("check"), dict) else None
+        cdl_commit_policy = str(cdl.get("commit_policy") or "soft").strip().lower()
+        is_manual = bool((taken or {}).get("manual"))
+        outcome: dict = {
+            "end": "done",
+            "status": "completed",
+            "skill": name,
+            "steps_completed": len(completed_steps),
+            "step_results": completed_steps,
+        }
+        if cdl_achieves:
+            outcome["achieves"] = cdl_achieves
+        check_status = "none"
+        check_output = ""
+        pending_entry = None
+        if cdl_check is not None:
+            chk_res = self._evaluate_cdl_check(
+                chat,
+                name,
+                cdl_check,
+                args=call_args,
+                event=event,
+                result_summary=json.dumps({"steps_completed": len(completed_steps)}, ensure_ascii=False),
+                parsed_result={"steps_completed": len(completed_steps), "step_results": completed_steps},
+                place=place,
+                skill_dir=skill_dir,
+                is_precheck=False,
+            )
+            check_status = str(chk_res.get("status") or "unachieved")
+            check_output = str(chk_res.get("output") or "")[:2000]
+            outcome["check_status"] = check_status
+            if check_output:
+                outcome["check_output"] = check_output
+            if chk_res.get("l4_rejected"):
+                outcome["l4_rejected"] = True
+            if check_status == "pending":
+                pending_entry = self._register_pending_check(
+                    chat,
+                    name,
+                    cdl_check,
+                    achieves=cdl_achieves,
+                    args=call_args,
+                    place=place,
+                    taken=taken,
+                    commit_policy=cdl_commit_policy,
+                    counts_in_skill_stats=True,
+                )
+                outcome["check_id"] = pending_entry["check_id"]
+                if pending_entry.get("deadline_at") is not None:
+                    outcome["deadline_at"] = pending_entry["deadline_at"]
+            elif check_status == "unachieved":
+                outcome["end"] = "unachieved"
+                outcome["status"] = "unachieved"
+        try:
+            self.learning.record_skill_use(
+                name,
+                True,
+                reason=check_output,
+                check_status=check_status if cdl_check is not None else None,
+                has_check=cdl_check is not None,
+                commit_policy=cdl_commit_policy,
+            )
+        except Exception:
+            pass
+        should_record_exp = (not is_manual) or (cdl_check is not None and check_status in ("achieved", "unachieved", "pending"))
+        if should_record_exp:
+            try:
+                exp_place, exp_trust = self._experience_place_and_trust(chat)
+                exp_kwargs: dict = {}
+                if cdl_check is not None and check_status == "achieved":
+                    exp_status = "completed"
+                    exp_kwargs.update(signal_source="host_check", signal_kind="goal_completion", goal_verified=True, check_status="achieved")
+                elif cdl_check is not None and check_status == "pending":
+                    exp_status = "pending"
+                    exp_kwargs.update(signal_source="host_check", signal_kind="transport_receipt", goal_verified=False, check_status="pending")
+                elif cdl_check is not None and check_status == "unachieved":
+                    exp_status = "unachieved"
+                    exp_kwargs.update(signal_source="host_check", signal_kind="transport_receipt", goal_verified=False, check_status="unachieved")
+                else:
+                    exp_status = "completed"
+                if cdl_achieves:
+                    exp_kwargs["achieves"] = cdl_achieves
+                self.experience.record_self_action(
+                    chat=chat,
+                    place=exp_place,
+                    trust=exp_trust,
+                    origin="deliberate" if is_manual else "habit",
+                    trigger=f"run_skill({name})" if is_manual else self._format_trigger_label(event, taken),
+                    trigger_event=self._compact_trigger_event(event, taken=taken, summary=f"run_skill({name})"),
+                    branch=str((taken or {}).get("node") or "") or None,
+                    skill=name,
+                    tool_args=call_args or None,
+                    status=exp_status,
+                    outcome=check_output or f"completed {len(completed_steps)} hybrid steps",
+                    **exp_kwargs,
+                )
+            except Exception:
+                pass
+        if not is_manual or chat not in self.busy:
+            try:
+                raw_path = (taken or {}).get("path") if isinstance(taken, dict) else None
+                t_path = [str(p) for p in raw_path if str(p)] if isinstance(raw_path, (list, tuple)) else []
+                self.compiler.trace.append({
+                    "time": self.clock(),
+                    "chat": chat,
+                    "place": getattr(place, "id", None),
+                    "place_kind": place.kind if place is not None else None,
+                    "trigger_node": str((taken or {}).get("node") or "") or None,
+                    **({"matched_path": t_path} if t_path else {}),
+                    "event_kind": (event.get("kind") if isinstance(event, dict) else None) or f"skill.{name}",
+                    "scope": (event.get("scope") if isinstance(event, dict) else None) or "internal",
+                    "addressed": bool((event or {}).get("addressed", False)) if isinstance(event, dict) else False,
+                    "decision": f"skill_{check_status}" if check_status != "none" else "acted",
+                    "skills_used": [name],
+                    "verbs_used": [],
+                    **({"achieves": cdl_achieves} if cdl_achieves else {}),
+                    "check_status": check_status,
+                    **({"check_id": pending_entry["check_id"]} if pending_entry else {}),
+                })
+            except Exception:
+                pass
+        self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), **outcome)
+        if outcome.get("end") == "unachieved":
+            raw_mpath = (taken or {}).get("path") if isinstance(taken, dict) else None
+            self._emit_skill_unachieved_event(
+                chat,
+                skill=name,
+                node=str((taken or {}).get("node") or "") or None,
+                achieves=cdl_achieves,
+                check_output=check_output,
+                matched_path=raw_mpath,
+                manual=is_manual,
+                place_id=getattr(place, "id", None),
+            )
+        if is_manual and assembled.get("rendered"):
+            outcome = {
+                **outcome,
+                "situated_context": assembled["rendered"],
+                **({"context_nodes": assembled["nodes"]} if assembled.get("nodes") else {}),
+            }
+        return outcome
+
+    def _execute_hybrid_steps_from(
+        self,
+        chat: str,
+        name: str,
+        *,
+        flat_steps: list[dict],
+        start_index: int,
+        completed_steps: list[dict],
+        call_args: dict,
+        event: dict,
+        taken: dict | None,
+        place,
+        skill_dir: Path,
+        cdl: dict,
+        assembled: dict,
+    ) -> dict:
+        """Execute CDL hybrid `steps` (`sequential`/`unordered`/`promotable`) from `start_index`:
+        deterministic `skill` steps run at 0-LLM; local `achieve` holes first try promoted
+        skills matching `achieves == goal` + host `check`, else persist a resumable cursor and
+        emit `skill.achieve_hole` for L1."""
+        is_manual = bool((taken or {}).get("manual"))
+        depth = int((taken or {}).get("_step_depth") or 0)
+        if depth > 8:
+            return {"end": "failed", "reason": "hybrid skill step nesting depth exceeded (8)"}
+        raw_path = (taken or {}).get("path") if isinstance(taken, dict) else None
+        matched_path = [str(p) for p in raw_path if str(p)] if isinstance(raw_path, (list, tuple)) else []
+        promotable_goals = [
+            str(self._substitute_cdl_args(st["goal"], call_args))
+            for st in flat_steps
+            if st.get("kind") == "achieve" and st.get("group_mode") == "promotable_middle"
+        ]
+
+        for idx in range(start_index, len(flat_steps)):
+            step = flat_steps[idx]
+            skind = step.get("kind")
+            step_args = self._substitute_cdl_args(step.get("args") or {}, call_args)
+            if not isinstance(step_args, dict):
+                step_args = {}
+            merged_args = {**call_args, **step_args}
+
+            if skind == "skill":
+                child_name = str(step["skill"])
+                child_taken = {
+                    **(taken or {}),
+                    "_step_depth": depth + 1,
+                    "_in_hybrid_step": True,
+                }
+                child_res = self.run_skill(chat, child_name, merged_args, event, child_taken)
+                c_end = str(child_res.get("end") or "failed")
+                c_chk = str(child_res.get("check_status") or "none")
+                if c_end != "done":
+                    fail_out = {
+                        "end": c_end,
+                        "status": c_end,
+                        "skill": name,
+                        "failed_step_index": idx,
+                        "failed_step": child_name,
+                        "step_outcome": child_res,
+                        "completed_steps": completed_steps,
+                        **({"reason": child_res.get("reason")} if child_res.get("reason") else {}),
+                        **({"check_output": child_res.get("check_output")} if child_res.get("check_output") else {}),
+                    }
+                    self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), **fail_out)
+                    return fail_out
+                if c_chk == "pending" and child_res.get("check_id"):
+                    # Suspend remaining steps until the child skill's pending receipt settles.
+                    hole_id = f"hole-{secrets.token_hex(6)}"
+                    hole_rec = {
+                        "hole_id": hole_id,
+                        "parent_skill": name,
+                        "parent_achieves": cdl.get("achieves"),
+                        "chat": chat,
+                        "place": getattr(place, "id", None),
+                        "step_index": idx,
+                        "goal": child_res.get("achieves") or f"skill:{child_name}",
+                        "check": None,
+                        "step_args": merged_args,
+                        "call_args": call_args,
+                        "event": event,
+                        "steps": flat_steps,
+                        "completed_steps": completed_steps,
+                        "attempts": 1,
+                        "max_attempts": 1,
+                        "status": "pending_receipt",
+                        "pending_check_id": child_res["check_id"],
+                        "created_at": self.clock(),
+                        "node": str((taken or {}).get("node") or "") or None,
+                        "matched_path": matched_path,
+                        "manual": is_manual,
+                        "promotable_goals": promotable_goals,
+                    }
+                    with self._lock:
+                        self._active_holes[hole_id] = hole_rec
+                        save(self.active_holes_path, self._active_holes)
+                        for p in self._pending_checks:
+                            if p.get("check_id") == child_res["check_id"]:
+                                p["hole_id"] = hole_id
+                        save(self.pending_checks_path, self._pending_checks)
+                    return {
+                        "end": "done",
+                        "status": "pending",
+                        "check_status": "pending",
+                        "check_id": child_res["check_id"],
+                        "hole_id": hole_id,
+                        "parent_skill": name,
+                        "step_index": idx,
+                        "completed_steps": completed_steps,
+                        "remaining_steps_count": len(flat_steps) - idx - 1,
+                    }
+                completed_steps.append({
+                    "step_index": idx,
+                    "kind": "skill",
+                    "skill": child_name,
+                    "group_mode": step.get("group_mode", "sequential"),
+                    "end": c_end,
+                    **({"check_status": c_chk} if c_chk != "none" else {}),
+                    **({"result": child_res.get("result")} if child_res.get("result") is not None else {}),
+                })
+                continue
+
+            if skind == "achieve":
+                resolved_goal = str(self._substitute_cdl_args(step["goal"], call_args)).strip()
+                hole_check = (
+                    self._substitute_cdl_args(step["check"], merged_args)
+                    if isinstance(step.get("check"), dict)
+                    else None
+                )
+                max_attempts = int(step.get("max_attempts") or 3)
+                # 1. Try promoted/verified skills matching `achieves == goal` at 0-LLM first.
+                matched_ok = False
+                candidates = self.learning.find_skills_achieving(resolved_goal, exclude=name, promoted_only=True)
+                for cand in candidates:
+                    cand_name = str(cand["name"])
+                    cand_taken = {
+                        **(taken or {}),
+                        "_step_depth": depth + 1,
+                        "_in_hybrid_step": True,
+                    }
+                    cand_res = self.run_skill(chat, cand_name, merged_args, event, cand_taken)
+                    if cand_res.get("end") != "done":
+                        continue
+                    if hole_check is not None:
+                        chk_res = self._evaluate_cdl_check(
+                            chat,
+                            name,
+                            hole_check,
+                            args=merged_args,
+                            event=event,
+                            result_summary=str(cand_res.get("result") or ""),
+                            parsed_result=cand_res,
+                            place=place,
+                            skill_dir=skill_dir,
+                            is_precheck=False,
+                        )
+                        cstatus = str(chk_res.get("status") or "unachieved")
+                        if cstatus == "achieved":
+                            completed_steps.append({
+                                "step_index": idx,
+                                "kind": "achieve",
+                                "goal": resolved_goal,
+                                "group_mode": step.get("group_mode", "sequential"),
+                                "resolved_by": f"skill:{cand_name}",
+                                "check_status": "achieved",
+                            })
+                            matched_ok = True
+                            break
+                        if cstatus == "pending":
+                            hole_id = f"hole-{secrets.token_hex(6)}"
+                            p_entry = self._register_pending_check(
+                                chat,
+                                name,
+                                hole_check,
+                                achieves=resolved_goal,
+                                args=merged_args,
+                                place=place,
+                                taken=taken,
+                                commit_policy=str(cdl.get("commit_policy") or "soft"),
+                                hole_id=hole_id,
+                                counts_in_skill_stats=False,
+                            )
+                            hole_rec = {
+                                "hole_id": hole_id,
+                                "parent_skill": name,
+                                "parent_achieves": cdl.get("achieves"),
+                                "chat": chat,
+                                "place": getattr(place, "id", None),
+                                "step_index": idx,
+                                "goal": resolved_goal,
+                                "check": hole_check,
+                                "step_args": merged_args,
+                                "call_args": call_args,
+                                "event": event,
+                                "steps": flat_steps,
+                                "completed_steps": completed_steps,
+                                "attempts": 1,
+                                "max_attempts": max_attempts,
+                                "status": "pending_receipt",
+                                "pending_check_id": p_entry["check_id"],
+                                "created_at": self.clock(),
+                                "node": str((taken or {}).get("node") or "") or None,
+                                "matched_path": matched_path,
+                                "manual": is_manual,
+                                "promotable_goals": promotable_goals,
+                            }
+                            with self._lock:
+                                self._active_holes[hole_id] = hole_rec
+                                save(self.active_holes_path, self._active_holes)
+                            return {
+                                "end": "done",
+                                "status": "pending",
+                                "check_status": "pending",
+                                "check_id": p_entry["check_id"],
+                                "hole_id": hole_id,
+                                "parent_skill": name,
+                                "step_index": idx,
+                                "goal": resolved_goal,
+                                "resolved_by": f"skill:{cand_name}",
+                                "completed_steps": completed_steps,
+                                "remaining_steps_count": len(flat_steps) - idx - 1,
+                            }
+                        # Unachieved -> try next candidate or open hole for L1
+                        continue
+                    # Hole has no separate check; matched promoted skill succeeded.
+                    if cand_res.get("check_status") == "pending" and cand_res.get("check_id"):
+                        hole_id = f"hole-{secrets.token_hex(6)}"
+                        hole_rec = {
+                            "hole_id": hole_id,
+                            "parent_skill": name,
+                            "parent_achieves": cdl.get("achieves"),
+                            "chat": chat,
+                            "place": getattr(place, "id", None),
+                            "step_index": idx,
+                            "goal": resolved_goal,
+                            "check": None,
+                            "step_args": merged_args,
+                            "call_args": call_args,
+                            "event": event,
+                            "steps": flat_steps,
+                            "completed_steps": completed_steps,
+                            "attempts": 1,
+                            "max_attempts": max_attempts,
+                            "status": "pending_receipt",
+                            "pending_check_id": cand_res["check_id"],
+                            "created_at": self.clock(),
+                            "node": str((taken or {}).get("node") or "") or None,
+                            "matched_path": matched_path,
+                            "manual": is_manual,
+                            "promotable_goals": promotable_goals,
+                        }
+                        with self._lock:
+                            self._active_holes[hole_id] = hole_rec
+                            save(self.active_holes_path, self._active_holes)
+                            for p in self._pending_checks:
+                                if p.get("check_id") == cand_res["check_id"]:
+                                    p["hole_id"] = hole_id
+                            save(self.pending_checks_path, self._pending_checks)
+                        return {
+                            "end": "done",
+                            "status": "pending",
+                            "check_status": "pending",
+                            "check_id": cand_res["check_id"],
+                            "hole_id": hole_id,
+                            "parent_skill": name,
+                            "step_index": idx,
+                            "goal": resolved_goal,
+                            "completed_steps": completed_steps,
+                            "remaining_steps_count": len(flat_steps) - idx - 1,
+                        }
+                    completed_steps.append({
+                        "step_index": idx,
+                        "kind": "achieve",
+                        "goal": resolved_goal,
+                        "group_mode": step.get("group_mode", "sequential"),
+                        "resolved_by": f"skill:{cand_name}",
+                        "check_status": str(cand_res.get("check_status") or "achieved"),
+                    })
+                    matched_ok = True
+                    break
+
+                if matched_ok:
+                    continue
+
+                # 2. No verified skill satisfied the hole -> persist resumable cursor & emit `skill.achieve_hole`.
+                hole_id = f"hole-{secrets.token_hex(6)}"
+                hole_rec = {
+                    "hole_id": hole_id,
+                    "parent_skill": name,
+                    "parent_achieves": cdl.get("achieves"),
+                    "chat": chat,
+                    "place": getattr(place, "id", None),
+                    "step_index": idx,
+                    "goal": resolved_goal,
+                    "check": hole_check,
+                    "step_args": merged_args,
+                    "call_args": call_args,
+                    "event": event,
+                    "steps": flat_steps,
+                    "completed_steps": completed_steps,
+                    "attempts": 0,
+                    "max_attempts": max_attempts,
+                    "status": "open",
+                    "created_at": self.clock(),
+                    "node": str((taken or {}).get("node") or "") or None,
+                    "matched_path": matched_path,
+                    "manual": is_manual,
+                    "promotable_goals": promotable_goals,
+                }
+                with self._lock:
+                    self._active_holes[hole_id] = hole_rec
+                    save(self.active_holes_path, self._active_holes)
+                self._emit_skill_achieve_hole_event(chat, getattr(place, "id", None), hole_rec)
+                hole_payload = {
+                    "end": "achieve_hole",
+                    "status": "achieve_hole",
+                    "hole_id": hole_id,
+                    "parent_skill": name,
+                    "step_index": idx,
+                    "goal": resolved_goal,
+                    **({"check": hole_check} if hole_check is not None else {}),
+                    "group_mode": step.get("group_mode", "sequential"),
+                    "attempts": 0,
+                    "max_attempts": max_attempts,
+                    "completed_steps": completed_steps,
+                    "remaining_steps_count": len(flat_steps) - idx - 1,
+                    **({"promotable_goals": promotable_goals} if promotable_goals else {}),
+                    "resume_hint": (
+                        f"Achieve {resolved_goal!r} and call run_skill(name={name!r}, "
+                        f"args={{'_resume_hole': {hole_id!r}}}) (or op='resume_hole') for host read-only verification."
+                    ),
+                    **({"achieves": cdl.get("achieves")} if cdl.get("achieves") else {}),
+                }
+                self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), **hole_payload)
+                if is_manual and assembled.get("rendered"):
+                    hole_payload = {
+                        **hole_payload,
+                        "situated_context": assembled["rendered"],
+                        **({"context_nodes": assembled["nodes"]} if assembled.get("nodes") else {}),
+                    }
+                return hole_payload
+
+        return self._finalize_hybrid_steps_completion(
+            chat,
+            name,
+            completed_steps=completed_steps,
+            call_args=call_args,
+            event=event,
+            taken=taken,
+            place=place,
+            skill_dir=skill_dir,
+            cdl=cdl,
+            assembled=assembled,
+        )
+
+    def resume_achieve_hole(
+        self,
+        chat: str,
+        name: str,
+        hole_id: str,
+        *,
+        args: dict | None = None,
+        evidence=None,
+        taken: dict | None = None,
+    ) -> dict:
+        """Host-verified resume path for a suspended CDL local `achieve` hole.
+        Runs the hole's host read-only `check` (`program` | `observe` | `receipt`) — NEVER
+        trusting `model_self_report` — enforces bounded `max_attempts`, and on `achieved`
+        automatically resumes the remaining deterministic `steps` to completion."""
+        from .learning import _normalize_cdl_check, _slug
+
+        slug = _slug(name)
+        hid = str(hole_id or "").strip()
+        if not hid:
+            return {"end": "refused", "error": "resume_hole requires a non-empty hole_id"}
+        with self._lock:
+            raw_hole = self._active_holes.get(hid)
+            if not isinstance(raw_hole, dict):
+                return {"end": "refused", "error": f"no active achieve hole {hid!r}"}
+            hole = copy.deepcopy(raw_hole)
+        if str(hole.get("parent_skill") or "") != slug:
+            return {"end": "refused", "error": f"achieve hole {hid!r} belongs to {hole.get('parent_skill')!r}, not {slug!r}"}
+        h_status = str(hole.get("status") or "open")
+        if h_status == "exhausted":
+            return {
+                "end": "unachieved",
+                "status": "hole_exhausted",
+                "hole_id": hid,
+                "goal": hole.get("goal"),
+                "attempts": hole.get("attempts", 0),
+                "max_attempts": hole.get("max_attempts", 3),
+                "reason": "achieve hole already exhausted max_attempts",
+            }
+        if h_status == "pending_receipt":
+            return {
+                "end": "done",
+                "status": "pending",
+                "check_status": "pending",
+                "hole_id": hid,
+                "check_id": hole.get("pending_check_id"),
+                "goal": hole.get("goal"),
+            }
+        max_attempts = int(hole.get("max_attempts") or 3)
+        attempts = int(hole.get("attempts") or 0) + 1
+        if attempts > max_attempts:
+            with self._lock:
+                if hid in self._active_holes:
+                    self._active_holes[hid]["status"] = "exhausted"
+                    save(self.active_holes_path, self._active_holes)
+            return {
+                "end": "unachieved",
+                "status": "hole_exhausted",
+                "hole_id": hid,
+                "goal": hole.get("goal"),
+                "attempts": attempts - 1,
+                "max_attempts": max_attempts,
+                "reason": "achieve hole exceeded max_attempts",
+            }
+
+        extra_args = {
+            k: v
+            for k, v in (args or {}).items()
+            if k not in ("_resume_hole", "hole_id", "achieved", "signal_source", "goal_verified")
+        }
+        merged_args = {**dict(hole.get("step_args") or {}), **extra_args}
+        meta = self.chats.meta(chat)
+        place = self.places.get(hole.get("place") or meta.get("place"))
+        skill_dir = self.learning.skills_root / slug
+        cdl = self.learning.skill_cdl(slug) if (skill_dir / "SKILL.md").exists() else {}
+        hole_check = hole.get("check") if isinstance(hole.get("check"), dict) else None
+
+        # Explicitly reject bare `model_self_report` attempts when no host check exists.
+        if hole_check is None:
+            obs_raw = None
+            if isinstance(evidence, dict):
+                if str(evidence.get("signal_source") or "").strip().lower() == "model_self_report":
+                    obs_raw = None
+                elif isinstance(evidence.get("observe"), dict):
+                    obs_raw = dict(evidence["observe"])
+                elif evidence.get("verb"):
+                    obs_raw = {k: v for k, v in evidence.items() if k in ("verb", "place", "object", "args", "expect")}
+            if obs_raw is not None:
+                try:
+                    hole_check = _normalize_cdl_check({"kind": "observe", **obs_raw}, allow_receipt=False)
+                except ValueError as exc:
+                    with self._lock:
+                        if hid in self._active_holes:
+                            self._active_holes[hid]["attempts"] = attempts
+                            if attempts >= max_attempts:
+                                self._active_holes[hid]["status"] = "exhausted"
+                            save(self.active_holes_path, self._active_holes)
+                    return {
+                        "end": "unachieved",
+                        "status": "hole_exhausted" if attempts >= max_attempts else "achieve_hole",
+                        "hole_id": hid,
+                        "goal": hole.get("goal"),
+                        "attempts": attempts,
+                        "max_attempts": max_attempts,
+                        "reason": f"invalid observe evidence: {exc}",
+                    }
+            else:
+                # Check if a promoted/verified skill now matches `goal`.
+                cands = self.learning.find_skills_achieving(str(hole.get("goal") or ""), exclude=slug, promoted_only=True)
+                for cand in cands:
+                    cand_res = self.run_skill(chat, str(cand["name"]), merged_args, dict(hole.get("event") or {}), {"manual": True, "_step_depth": 1})
+                    if cand_res.get("end") == "done" and cand_res.get("check_status") != "pending":
+                        with self._lock:
+                            self._active_holes.pop(hid, None)
+                            save(self.active_holes_path, self._active_holes)
+                        completed = list(hole.get("completed_steps") or ())
+                        completed.append({
+                            "step_index": hole.get("step_index"),
+                            "kind": "achieve",
+                            "goal": hole.get("goal"),
+                            "resolved_by": f"skill:{cand['name']}",
+                            "check_status": str(cand_res.get("check_status") or "achieved"),
+                        })
+                        return self._execute_hybrid_steps_from(
+                            chat,
+                            slug,
+                            flat_steps=list(hole.get("steps") or ()),
+                            start_index=int(hole.get("step_index") or 0) + 1,
+                            completed_steps=completed,
+                            call_args=dict(hole.get("call_args") or {}),
+                            event=dict(hole.get("event") or {}),
+                            taken=taken or {"manual": bool(hole.get("manual"))},
+                            place=place,
+                            skill_dir=skill_dir,
+                            cdl=cdl,
+                            assembled={},
+                        )
+                # Fail-closed: NEVER trust `model_self_report` or unverified claim.
+                exhausted = attempts >= max_attempts
+                with self._lock:
+                    if hid in self._active_holes:
+                        self._active_holes[hid]["attempts"] = attempts
+                        if exhausted:
+                            self._active_holes[hid]["status"] = "exhausted"
+                        save(self.active_holes_path, self._active_holes)
+                return {
+                    "end": "unachieved",
+                    "status": "hole_exhausted" if exhausted else "achieve_hole",
+                    "hole_id": hid,
+                    "goal": hole.get("goal"),
+                    "check_status": "unachieved",
+                    "attempts": attempts,
+                    "max_attempts": max_attempts,
+                    "attempts_remaining": max(0, max_attempts - attempts),
+                    "reason": "achieve hole requires a host read-only check, read-only observe evidence, or a verified skill achieving the goal; model_self_report is never trusted",
+                }
+
+        # Evaluate host read-only `check` (`program` | `observe` | `receipt`).
+        chk_res = self._evaluate_cdl_check(
+            chat,
+            slug,
+            hole_check,
+            args=merged_args,
+            event=dict(hole.get("event") or {}),
+            result_summary="",
+            parsed_result=None,
+            place=place,
+            skill_dir=skill_dir,
+            is_precheck=False,
+        )
+        cstatus = str(chk_res.get("status") or "unachieved")
+        coutput = str(chk_res.get("output") or "")[:2000]
+
+        if cstatus == "pending":
+            p_entry = self._register_pending_check(
+                chat,
+                slug,
+                hole_check,
+                achieves=str(hole.get("goal") or ""),
+                args=merged_args,
+                place=place,
+                taken=taken or {"manual": bool(hole.get("manual")), "node": hole.get("node"), "path": hole.get("matched_path")},
+                commit_policy=str(cdl.get("commit_policy") or "soft"),
+                hole_id=hid,
+                counts_in_skill_stats=False,
+            )
+            with self._lock:
+                if hid in self._active_holes:
+                    self._active_holes[hid]["attempts"] = attempts
+                    self._active_holes[hid]["status"] = "pending_receipt"
+                    self._active_holes[hid]["pending_check_id"] = p_entry["check_id"]
+                    save(self.active_holes_path, self._active_holes)
+            return {
+                "end": "done",
+                "status": "pending",
+                "check_status": "pending",
+                "check_id": p_entry["check_id"],
+                **({"deadline_at": p_entry["deadline_at"]} if p_entry.get("deadline_at") is not None else {}),
+                "hole_id": hid,
+                "goal": hole.get("goal"),
+                "attempts": attempts,
+                "max_attempts": max_attempts,
+                "remaining_steps_count": len(hole.get("steps") or ()) - int(hole.get("step_index") or 0) - 1,
+            }
+
+        if cstatus != "achieved":
+            exhausted = attempts >= max_attempts
+            with self._lock:
+                if hid in self._active_holes:
+                    self._active_holes[hid]["attempts"] = attempts
+                    self._active_holes[hid]["last_check_output"] = coutput[:500]
+                    if exhausted:
+                        self._active_holes[hid]["status"] = "exhausted"
+                    save(self.active_holes_path, self._active_holes)
+            if exhausted:
+                self._emit_skill_unachieved_event(
+                    chat,
+                    skill=slug,
+                    node=hole.get("node"),
+                    achieves=hole.get("goal"),
+                    check_output=coutput or "achieve hole exhausted max_attempts",
+                    matched_path=hole.get("matched_path"),
+                    manual=bool(hole.get("manual")),
+                    place_id=hole.get("place"),
+                    reason="achieve_hole_exhausted",
+                )
+            return {
+                "end": "unachieved",
+                "status": "hole_exhausted" if exhausted else "achieve_hole",
+                "hole_id": hid,
+                "goal": hole.get("goal"),
+                "check_status": "unachieved",
+                "check_output": coutput,
+                **({"l4_rejected": True} if chk_res.get("l4_rejected") else {}),
+                "attempts": attempts,
+                "max_attempts": max_attempts,
+                "attempts_remaining": max(0, max_attempts - attempts),
+            }
+
+        # Host check passed (`achieved`): record goal verification, remove hole cursor, and resume remaining steps!
+        with self._lock:
+            self._active_holes.pop(hid, None)
+            save(self.active_holes_path, self._active_holes)
+        try:
+            exp_place, exp_trust = self._experience_place_and_trust(chat)
+            self.experience.record_self_action(
+                chat=chat,
+                place=exp_place,
+                trust=exp_trust,
+                origin="deliberate",
+                trigger=f"resume_hole({slug}:{hid})",
+                trigger_event={"kind": "skill.achieve_hole_verified", "hole_id": hid, "goal": hole.get("goal")},
+                branch=hole.get("node") or None,
+                skill=slug,
+                status="completed",
+                outcome=coutput or f"achieve hole {hid} verified",
+                signal_source="host_check",
+                signal_kind="goal_completion",
+                goal_verified=True,
+                check_status="achieved",
+                achieves=hole.get("goal"),
+            )
+        except Exception:
+            pass
+        completed = list(hole.get("completed_steps") or ())
+        completed.append({
+            "step_index": hole.get("step_index"),
+            "kind": "achieve",
+            "goal": hole.get("goal"),
+            "resolved_by": "l1_verified",
+            "check_status": "achieved",
+            "check_output": coutput,
+        })
+        return self._execute_hybrid_steps_from(
+            chat,
+            slug,
+            flat_steps=list(hole.get("steps") or ()),
+            start_index=int(hole.get("step_index") or 0) + 1,
+            completed_steps=completed,
+            call_args=dict(hole.get("call_args") or {}),
+            event=dict(hole.get("event") or {}),
+            taken=taken or {"manual": bool(hole.get("manual")), "node": hole.get("node"), "path": hole.get("matched_path")},
+            place=place,
+            skill_dir=skill_dir,
+            cdl=cdl,
+            assembled={},
+        )
+
     def run_skill(self, chat, name, args, event, taken) -> dict:
         """Execute a builtin lifecycle skill, a verified learned program skill, or activate a
         learned non-code behavior (`SKILL.md`). Always runs 0-LLM Behavior Tree reflection on
@@ -12801,6 +14115,7 @@ class Life:
         cdl_check = cdl.get("check") if isinstance(cdl.get("check"), dict) else None
         cdl_assert_pre = cdl.get("assert_pre") if isinstance(cdl.get("assert_pre"), list) else []
         cdl_commit_policy = str(cdl.get("commit_policy") or "soft").strip().lower()
+        cdl_steps = cdl.get("steps") if isinstance(cdl.get("steps"), (dict, list)) else None
         is_manual = bool((taken or {}).get("manual"))
         act_desc = {
             "name": name,
@@ -12812,6 +14127,63 @@ class Life:
         if blocked is not None:
             self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), **blocked)
             return blocked
+        # Host-verified resume path for a suspended CDL achieve hole via `args={'_resume_hole': hole_id}`.
+        if isinstance(args, dict) and args.get("_resume_hole"):
+            return self.resume_achieve_hole(
+                chat,
+                name,
+                str(args["_resume_hole"]),
+                args=args,
+                taken=taken,
+            )
+        # CDL hybrid `steps` execution (`sequential` / `unordered` / `promotable` + local `achieve` holes).
+        if row is not None and not row.get("archived") and cdl_steps:
+            from .learning import flatten_cdl_steps
+
+            if place is not None and place_policy == "off":
+                outcome = {"end": "refused", "reason": f"place {place.id!r} proactive policy is 'off'"}
+                self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), **outcome)
+                return outcome
+            if cdl_assert_pre:
+                for pre_spec in cdl_assert_pre:
+                    pre_res = self._evaluate_cdl_check(
+                        chat,
+                        name,
+                        pre_spec,
+                        args=args if isinstance(args, dict) else {},
+                        event=event if isinstance(event, dict) else {},
+                        result_summary="",
+                        parsed_result=None,
+                        place=place,
+                        skill_dir=skill_dir,
+                        is_precheck=True,
+                    )
+                    if pre_res.get("status") != "achieved":
+                        outcome = {
+                            "end": "refused",
+                            "reason": f"assert_pre failed: {pre_res.get('output') or 'precondition not met'}",
+                            "check_output": str(pre_res.get("output") or ""),
+                            **({"l4_rejected": True} if pre_res.get("l4_rejected") else {}),
+                            **({"achieves": cdl_achieves} if cdl_achieves else {}),
+                        }
+                        self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), **outcome)
+                        return outcome
+            flat_steps = flatten_cdl_steps(cdl_steps)
+            if flat_steps:
+                return self._execute_hybrid_steps_from(
+                    chat,
+                    name,
+                    flat_steps=flat_steps,
+                    start_index=0,
+                    completed_steps=[],
+                    call_args=dict(args) if isinstance(args, dict) else {},
+                    event=dict(event) if isinstance(event, dict) else {},
+                    taken=taken,
+                    place=place,
+                    skill_dir=skill_dir,
+                    cdl=cdl,
+                    assembled=assembled,
+                )
         # Learned non-code behavior (`SKILL.md` without `program.py`): activating it loads its
         # universal instructions, records real usage, and returns Behavior Tree situated context.
         if is_manual and row is not None and not row.get("archived") and not program_path.exists() and skill_md_path.exists():
@@ -12962,6 +14334,7 @@ class Life:
 
         # Host real-state post-check for skills declaring CDL `check`.
         exec_ok = bool(executed and outcome.get("end") == "done")
+        pending_entry = None
         if exec_ok and cdl_check is not None:
             chk_res = self._evaluate_cdl_check(
                 chat,
@@ -12985,7 +14358,22 @@ class Life:
                 outcome["achieves"] = cdl_achieves
             if l4_check_rejected:
                 outcome["l4_rejected"] = True
-            if check_status == "unachieved":
+            if check_status == "pending":
+                pending_entry = self._register_pending_check(
+                    chat,
+                    name,
+                    cdl_check,
+                    achieves=cdl_achieves,
+                    args=args if isinstance(args, dict) else {},
+                    place=place,
+                    taken=taken,
+                    commit_policy=cdl_commit_policy,
+                    counts_in_skill_stats=True,
+                )
+                outcome["check_id"] = pending_entry["check_id"]
+                if pending_entry.get("deadline_at") is not None:
+                    outcome["deadline_at"] = pending_entry["deadline_at"]
+            elif check_status == "unachieved":
                 outcome["end"] = "unachieved"
         elif executed and cdl_achieves:
             outcome["achieves"] = cdl_achieves
@@ -13003,7 +14391,7 @@ class Life:
                 )
             except Exception:
                 pass
-            should_record_exp = (not is_manual) or (cdl_check is not None and check_status in ("achieved", "unachieved"))
+            should_record_exp = (not is_manual) or (cdl_check is not None and check_status in ("achieved", "unachieved", "pending"))
             if should_record_exp:
                 try:
                     exp_place, exp_trust = self._experience_place_and_trust(chat)
@@ -13011,7 +14399,11 @@ class Life:
                     raw_result = str(outcome.get("result") or "").strip()
                     raw_reason = str(outcome.get("reason") or "").strip()
                     if end_state == "done":
-                        out_detail = f"skill output (unverified data): {raw_result}" if raw_result else end_state
+                        out_detail = (
+                            check_output
+                            if (cdl_check is not None and check_status == "pending" and check_output)
+                            else (f"skill output (unverified data): {raw_result}" if raw_result else end_state)
+                        )
                     elif end_state == "unachieved":
                         out_detail = check_output or (f"skill output (unverified data): {raw_result}" if raw_result else "unachieved")
                     else:
@@ -13033,6 +14425,14 @@ class Life:
                             signal_kind="goal_completion",
                             goal_verified=True,
                             check_status="achieved",
+                        )
+                    elif cdl_check is not None and check_status == "pending":
+                        exp_status = "pending"
+                        exp_kwargs.update(
+                            signal_source="host_check",
+                            signal_kind="transport_receipt",
+                            goal_verified=False,
+                            check_status="pending",
                         )
                     elif cdl_check is not None and check_status == "unachieved":
                         exp_status = "unachieved"
@@ -13091,6 +14491,7 @@ class Life:
                         "verbs_used": [],
                         **({"achieves": cdl_achieves} if cdl_achieves else {}),
                         "check_status": check_status,
+                        **({"check_id": pending_entry["check_id"]} if pending_entry else {}),
                     })
                 except Exception:
                     pass
@@ -13406,6 +14807,17 @@ class Life:
                 name,
                 evidence=request.get("evidence"),
                 reason=str(request.get("reason") or ""),
+            )
+        if op == "resume_hole":
+            req_args = request.get("args") if isinstance(request.get("args"), dict) else {}
+            hole_id = str(req_args.get("hole_id") or req_args.get("_resume_hole") or request.get("hole_id") or "").strip()
+            return self.resume_achieve_hole(
+                chat,
+                name,
+                hole_id,
+                args=req_args,
+                evidence=request.get("evidence"),
+                taken={"manual": True},
             )
         if op != "run":
             return {"error": f"unsupported run_skill op {op!r}"}

@@ -70,6 +70,7 @@ jobs:
             test_tree_evolve_target_alias \
             test_bt_default_growth_protocol \
             test_cdl_phase1_mvp \
+            test_cdl_phase2_receipt_and_holes \
             test_agent_automaton_tier1 \
             test_agent_automaton_providers_and_caps \
             test_agent_automaton_acp_tier2 \

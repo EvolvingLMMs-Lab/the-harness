@@ -237,6 +237,8 @@ class DecisionTrace:
             check_status = raw_check_status if raw_check_status in (
                 "achieved", "unachieved", "pending", "check_disputed", "none"
             ) else "none"
+            check_id_val = str(record.get("check_id") or "").strip()[:80]
+            reason_val = str(record.get("reason") or "").strip()[:200]
             row = {
                 "time": float(record.get("time") or time.time()),
                 "chat": str(record.get("chat") or "main"),
@@ -246,6 +248,8 @@ class DecisionTrace:
                 **({"matched_path": matched_path} if matched_path else {}),
                 **({"achieves": achieves_val} if achieves_val else {}),
                 "check_status": check_status,
+                **({"check_id": check_id_val} if check_id_val else {}),
+                **({"reason": reason_val} if reason_val else {}),
                 "event_kind": record.get("event_kind"),
                 "scope": record.get("scope") or "world",
                 "addressed": bool(record.get("addressed", False)),

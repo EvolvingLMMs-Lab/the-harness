@@ -2074,7 +2074,7 @@ class Tree:
         for name, canon in CANONICAL_CONTROL_NODES.items():
             cur = updated_map.get(name)
             if not isinstance(cur, dict):
-                if name in ("skill_escalated", "skill_unachieved"):
+                if name in ("skill_escalated", "skill_unachieved", "skill_achieve_hole"):
                     parent_name = canon.get("parent")
                     if parent_name in updated_map and not _node_ever_in_git_history(name):
                         clean = _canonical_node_payload(deepcopy(canon))

@@ -735,7 +735,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "learn_skill": (
-        "Learn a behavior (SKILL.md) or self-tested skill (program.py+test.py, optional CDL achieves/check/check.py).",
+        "Learn a behavior (SKILL.md) or self-tested skill (program.py+test.py, optional CDL achieves/check/steps).",
         {
             "type": "object",
             "properties": {
@@ -754,6 +754,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "check_code": {"type": "string"},
                 "check_path": {"type": "string"},
                 "commit_policy": {"type": "string", "enum": ["soft", "manual"]},
+                "steps": {"type": "object", "description": "CDL hybrid steps (sequential/unordered/promotable)."},
                 "supersedes": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["name", "description"],
@@ -761,15 +762,15 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "run_skill": (
-        "Run a learned skill/behavior (runs BT reflection and CDL host check) or dispute a false-negative check (op='dispute_check').",
+        "Run a skill/behavior (BT reflection + CDL host check), dispute a false-negative check (op='dispute_check'), or verify/resume an achieve hole (op='resume_hole').",
         {
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "Skill/behavior name."},
-                "op": {"type": "string", "enum": ["run", "dispute_check"], "description": "Operation (default 'run')."},
-                "args": {"type": "object", "description": "Optional keyword args."},
+                "op": {"type": "string", "enum": ["run", "dispute_check", "resume_hole"], "description": "Operation (default 'run')."},
+                "args": {"type": "object", "description": "Optional keyword args (supports _resume_hole)."},
                 "event": {"type": "object", "description": "Optional triggering event."},
-                "evidence": {"type": "object", "description": "Host-verifiable read-only observation evidence (dispute_check)."},
+                "evidence": {"type": "object", "description": "Host-verifiable read-only observation evidence."},
                 "reason": {"type": "string", "description": "Dispute reason (dispute_check)."},
             },
             "required": ["name"],

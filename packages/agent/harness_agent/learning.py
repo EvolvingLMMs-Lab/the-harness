@@ -181,9 +181,12 @@ If behaviors, scoped memories, and custom context branches are ALREADY cleanly f
 or mixed dimensions, return {"noop": true}."""
 
 
-CDL_FRONTMATTER_KEYS = ("achieves", "params", "assert_pre", "effects", "check", "commit_policy")
+CDL_FRONTMATTER_KEYS = ("achieves", "params", "assert_pre", "effects", "check", "commit_policy", "steps")
 _SAFE_CHECK_SCRIPT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\.py$")
+_CDL_PRED_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*\((.*)\)$")
 CHECK_SECONDS = 60
+DEFAULT_ACHIEVE_MAX_ATTEMPTS = 3
+MAX_ACHIEVE_ATTEMPTS_CAP = 20
 
 
 def _slug(name) -> str:
@@ -523,11 +526,13 @@ def _normalize_cdl_check(raw, *, allow_receipt: bool = True) -> dict:
         if "expect" in spec and spec["expect"] is not None:
             out["expect"] = spec["expect"]
         return out
-    # kind == "receipt" (reserved/parsed cleanly for Phase 2)
+    # kind == "receipt"
     event_name = str(spec.get("event") or "").strip()
     if not event_name:
         raise ValueError("CDL receipt check requires a non-empty 'event'")
     out = {"kind": "receipt", "event": event_name}
+    if spec.get("place") is not None and str(spec["place"]).strip():
+        out["place"] = str(spec["place"]).strip()
     if spec.get("match") is not None:
         if not isinstance(spec["match"], dict):
             raise ValueError("CDL receipt check 'match' must be a mapping")
@@ -541,6 +546,227 @@ def _normalize_cdl_check(raw, *, allow_receipt: bool = True) -> dict:
             raise ValueError("CDL receipt check 'deadline_seconds' must be > 0")
         out["deadline_seconds"] = dl
     return out
+
+
+def _normalize_cdl_step_item(raw, *, depth: int = 0) -> dict:
+    if depth > 8:
+        raise ValueError("CDL 'steps' nesting exceeds maximum depth (8)")
+    if not isinstance(raw, dict):
+        raise ValueError("each CDL step item must be a mapping")
+    if "sequential" in raw:
+        items = raw["sequential"]
+        if not isinstance(items, list) or not items:
+            raise ValueError("CDL 'sequential' step block must be a non-empty list")
+        return {"sequential": [_normalize_cdl_step_item(x, depth=depth + 1) for x in items]}
+    if "unordered" in raw:
+        items = raw["unordered"]
+        if not isinstance(items, list) or not items:
+            raise ValueError("CDL 'unordered' step block must be a non-empty list")
+        return {"unordered": [_normalize_cdl_step_item(x, depth=depth + 1) for x in items]}
+    if "promotable" in raw:
+        prom = raw["promotable"]
+        if isinstance(prom, list):
+            if not prom:
+                raise ValueError("CDL 'promotable' list must be non-empty")
+            return {
+                "promotable": {
+                    "left": [],
+                    "middle": [_normalize_cdl_step_item(x, depth=depth + 1) for x in prom],
+                    "right": [],
+                }
+            }
+        if isinstance(prom, dict):
+            left_raw = prom.get("left") if "left" in prom else prom.get("L")
+            mid_raw = prom.get("middle") if "middle" in prom else prom.get("M")
+            right_raw = prom.get("right") if "right" in prom else prom.get("R")
+            left = [_normalize_cdl_step_item(x, depth=depth + 1) for x in (left_raw or [])] if left_raw is not None else []
+            mid = [_normalize_cdl_step_item(x, depth=depth + 1) for x in (mid_raw or [])] if mid_raw is not None else []
+            right = [_normalize_cdl_step_item(x, depth=depth + 1) for x in (right_raw or [])] if right_raw is not None else []
+            for label, val in (("left", left_raw), ("middle", mid_raw), ("right", right_raw)):
+                if val is not None and not isinstance(val, list):
+                    raise ValueError(f"CDL 'promotable.{label}' must be a list")
+            if not (left or mid or right):
+                raise ValueError("CDL 'promotable' block must contain at least one step in left/middle/right")
+            return {"promotable": {"left": left, "middle": mid, "right": right}}
+        raise ValueError("CDL 'promotable' must be a list or {left, middle, right} (<L, M, R>) mapping")
+    if "skill" in raw:
+        sraw = raw["skill"]
+        sargs = raw.get("args")
+        sparams = raw.get("params")
+        if isinstance(sraw, dict):
+            sname = str(sraw.get("name") or sraw.get("skill") or "").strip()
+            if sargs is None and sraw.get("args") is not None:
+                sargs = sraw.get("args")
+            if sparams is None and sraw.get("params") is not None:
+                sparams = sraw.get("params")
+        else:
+            sname = str(sraw or "").strip()
+        if not sname:
+            raise ValueError("CDL 'skill' step requires a non-empty skill name")
+        slug = _slug(sname)
+        if slug.startswith("builtin"):
+            raise ValueError(f"CDL 'skill' step cannot invoke builtin lifecycle skill {sname!r}")
+        out: dict = {"skill": slug}
+        if sargs is not None:
+            if not isinstance(sargs, dict):
+                raise ValueError("CDL 'skill' step 'args' must be a mapping")
+            out["args"] = dict(sargs)
+        if sparams is not None:
+            if not isinstance(sparams, dict):
+                raise ValueError("CDL 'skill' step 'params' must be a mapping")
+            out["params"] = dict(sparams)
+        return out
+    if "achieve" in raw:
+        araw = raw["achieve"]
+        if isinstance(araw, str):
+            goal = araw.strip()
+            spec: dict = {"goal": goal}
+        elif isinstance(araw, dict):
+            spec = dict(araw)
+            goal = str(spec.get("goal") or "").strip()
+        else:
+            raise ValueError("CDL 'achieve' step must be a goal string or mapping with 'goal'")
+        if not goal:
+            raise ValueError("CDL 'achieve' step requires a non-empty 'goal'")
+        aout: dict = {"goal": goal[:300]}
+        chk = spec.get("check") if spec.get("check") is not None else raw.get("check")
+        if chk is not None:
+            aout["check"] = _normalize_cdl_check(chk, allow_receipt=True)
+        aargs = spec.get("args") if spec.get("args") is not None else raw.get("args")
+        if aargs is not None:
+            if not isinstance(aargs, dict):
+                raise ValueError("CDL 'achieve' step 'args' must be a mapping")
+            aout["args"] = dict(aargs)
+        aparams = spec.get("params") if spec.get("params") is not None else raw.get("params")
+        if aparams is not None:
+            if not isinstance(aparams, dict):
+                raise ValueError("CDL 'achieve' step 'params' must be a mapping")
+            aout["params"] = dict(aparams)
+        raw_max = spec.get("max_attempts") if spec.get("max_attempts") is not None else raw.get("max_attempts")
+        if raw_max is not None:
+            try:
+                ma = int(raw_max)
+            except (TypeError, ValueError):
+                raise ValueError("CDL 'achieve' step 'max_attempts' must be a positive integer") from None
+            if ma < 1 or ma > MAX_ACHIEVE_ATTEMPTS_CAP:
+                raise ValueError(f"CDL 'achieve' step 'max_attempts' must be between 1 and {MAX_ACHIEVE_ATTEMPTS_CAP}")
+            aout["max_attempts"] = ma
+        return {"achieve": aout}
+    raise ValueError(
+        "CDL step item must specify one of 'skill', 'achieve', 'sequential', 'unordered', or 'promotable'"
+    )
+
+
+def _normalize_cdl_steps(raw) -> dict:
+    """Validate and normalize CDL hybrid `steps` (`sequential` / `unordered` / `promotable` <L, M, R>)."""
+    if isinstance(raw, list):
+        if not raw:
+            raise ValueError("CDL 'steps' list must be non-empty")
+        return {"sequential": [_normalize_cdl_step_item(x, depth=1) for x in raw]}
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError("CDL 'steps' must be a non-empty mapping ('sequential', 'unordered', or 'promotable') or list")
+    block_keys = [k for k in ("sequential", "unordered", "promotable") if k in raw]
+    if not block_keys:
+        raise ValueError("CDL 'steps' must contain 'sequential', 'unordered', or 'promotable'")
+    if len(block_keys) == 1:
+        return _normalize_cdl_step_item({block_keys[0]: raw[block_keys[0]]}, depth=0)
+    # Allow explicit multi-section mapping, normalized into a sequential list of blocks.
+    blocks = [_normalize_cdl_step_item({k: raw[k]}, depth=1) for k in block_keys]
+    return {"sequential": blocks}
+
+
+def flatten_cdl_steps(steps_spec: dict | list | None) -> list[dict]:
+    """Flatten a normalized CDL `steps` tree into an ordered list of executable leaf steps
+    (`kind: 'skill'` or `kind: 'achieve'`) while preserving `group_mode` (`sequential`,
+    `unordered`, `promotable_left`, `promotable_middle`, `promotable_right`) metadata."""
+    if not steps_spec:
+        return []
+    out: list[dict] = []
+
+    def _walk(node, mode: str) -> None:
+        if isinstance(node, list):
+            for child in node:
+                _walk(child, mode)
+            return
+        if not isinstance(node, dict):
+            return
+        if "sequential" in node:
+            for child in node["sequential"]:
+                _walk(child, "sequential" if mode == "root" else mode)
+            return
+        if "unordered" in node:
+            for child in node["unordered"]:
+                _walk(child, "unordered")
+            return
+        if "promotable" in node:
+            prom = node["promotable"]
+            if isinstance(prom, dict):
+                for child in prom.get("left") or ():
+                    _walk(child, "promotable_left")
+                for child in prom.get("middle") or ():
+                    _walk(child, "promotable_middle")
+                for child in prom.get("right") or ():
+                    _walk(child, "promotable_right")
+            elif isinstance(prom, list):
+                for child in prom:
+                    _walk(child, "promotable_middle")
+            return
+        if "skill" in node:
+            out.append({
+                "kind": "skill",
+                "skill": str(node["skill"]),
+                "args": dict(node.get("args") or {}),
+                "params": dict(node.get("params") or {}),
+                "group_mode": "sequential" if mode == "root" else mode,
+            })
+            return
+        if "achieve" in node and isinstance(node["achieve"], dict):
+            ach = node["achieve"]
+            out.append({
+                "kind": "achieve",
+                "goal": str(ach["goal"]),
+                "check": dict(ach["check"]) if isinstance(ach.get("check"), dict) else None,
+                "args": dict(ach.get("args") or {}),
+                "params": dict(ach.get("params") or {}),
+                "max_attempts": int(ach.get("max_attempts") or DEFAULT_ACHIEVE_MAX_ATTEMPTS),
+                "group_mode": "sequential" if mode == "root" else mode,
+            })
+
+    _walk(steps_spec, "root")
+    return out
+
+
+def cdl_goal_matches(declared_achieves: str | None, target_goal: str | None, *, params: dict | None = None) -> bool:
+    """Canonical predicate / normalized-string goal matching between a skill's `achieves`
+    declaration and an `achieve` hole's target `goal`. Formal parameter names declared in
+    `params` match bound argument values in the same predicate position; concrete literals
+    must match exactly."""
+    decl = " ".join(str(declared_achieves or "").split())
+    targ = " ".join(str(target_goal or "").split())
+    if not decl or not targ:
+        return False
+    if decl == targ or decl.casefold() == targ.casefold():
+        return True
+    m_decl = _CDL_PRED_RE.fullmatch(decl)
+    m_targ = _CDL_PRED_RE.fullmatch(targ)
+    if not (m_decl and m_targ):
+        return False
+    if m_decl.group(1).casefold() != m_targ.group(1).casefold():
+        return False
+    decl_args = _split_yaml_flow(m_decl.group(2), ",") if m_decl.group(2).strip() else []
+    targ_args = _split_yaml_flow(m_targ.group(2), ",") if m_targ.group(2).strip() else []
+    if len(decl_args) != len(targ_args):
+        return False
+    param_names = {str(k).strip().casefold() for k in (params or {}).keys() if str(k).strip()}
+    for d_arg, t_arg in zip(decl_args, targ_args):
+        ds = d_arg.strip()
+        ts = t_arg.strip()
+        if ds.casefold() == ts.casefold():
+            continue
+        if ds.casefold() in param_names:
+            continue
+        return False
+    return True
 
 
 def validate_cdl_metadata(raw: dict | None) -> dict:
@@ -586,6 +812,8 @@ def validate_cdl_metadata(raw: dict | None) -> dict:
         if cp not in ("soft", "manual"):
             raise ValueError(f"CDL 'commit_policy' must be 'soft' or 'manual', not {cp!r}")
         out["commit_policy"] = cp
+    if raw.get("steps") is not None:
+        out["steps"] = _normalize_cdl_steps(raw["steps"])
     return out
 
 
@@ -600,6 +828,7 @@ def skill_md(
     effects=None,
     check=None,
     commit_policy=None,
+    steps=None,
 ) -> str:
     cdl = validate_cdl_metadata({
         k: v
@@ -610,6 +839,7 @@ def skill_md(
             ("effects", effects),
             ("check", check),
             ("commit_policy", commit_policy),
+            ("steps", steps),
         )
         if v is not None
     })
@@ -628,6 +858,8 @@ def skill_md(
         lines.append(f"check: {json.dumps(cdl['check'], ensure_ascii=False)}")
     if "commit_policy" in cdl:
         lines.append(f"commit_policy: {cdl['commit_policy']}")
+    if "steps" in cdl:
+        lines.append(f"steps: {json.dumps(cdl['steps'], ensure_ascii=False)}")
     lines.append("---")
     return "\n".join(lines) + f"\n\n{body.strip()}\n"
 
@@ -2071,6 +2303,99 @@ class Learning:
             "check_needs_repair": origin["check_needs_repair"],
         }
 
+    def settle_pending_check(
+        self,
+        name: str,
+        outcome: str,
+        *,
+        reason: str = "",
+        commit_policy: str | None = None,
+    ) -> dict:
+        """Settle one `pending` receipt check for `name` into `achieved` or `unachieved`
+        (decrementing `pending`, updating `checked`/`achieve_rate`, promoting on achievement,
+        or triggering auto-demotion on repeated `unachieved`)."""
+        if self.mode() in ("frozen", "off"):
+            return {"ok": False, "error": f"learning mode is {self.mode()}"}
+        clean_outcome = str(outcome or "").strip().lower()
+        if clean_outcome not in ("achieved", "unachieved"):
+            return {"ok": False, "error": f"invalid pending check outcome {outcome!r}"}
+        slug = _slug(name)
+        cdl = self.skill_cdl(slug)
+        eff_policy = str(commit_policy or cdl.get("commit_policy") or "soft").strip().lower()
+        key = f"skills/{slug}.py"
+        learner = self.learner()
+        idx = learner.index()
+        if key in idx or f"candidates/{key}" in idx:
+            res = learner.settle_pending_check(
+                key,
+                clean_outcome,
+                reason=reason,
+                commit_policy=eff_policy,
+            )
+            if res.get("ok") and clean_outcome == "achieved":
+                self.promote()
+            return res
+        folder = self.skills_root / slug
+        if not (folder / "SKILL.md").exists():
+            return {"ok": False, "error": f"no skill {name!r}"}
+        origin = read(folder / "origin.json", {}, recover=True)
+        origin["pending"] = max(0, int(origin.get("pending") or 0) - 1)
+        self._update_origin_check_stats(origin, clean_outcome)
+        if reason:
+            origin["last_check_reason"] = str(reason)[:200]
+        if clean_outcome == "achieved":
+            checked = int(origin.get("checked") or 0)
+            arate = origin.get("achieve_rate")
+            if checked >= 1 and arate is not None and arate >= 0.8 and origin.get("evidence") in ("provisional", "proposed", "own_test"):
+                origin["evidence"] = "effective"
+        save(folder / "origin.json", origin)
+        return {
+            "ok": True,
+            "skill": slug,
+            "outcome": clean_outcome,
+            "checked": origin["checked"],
+            "achieved": origin["achieved"],
+            "unachieved": origin["unachieved"],
+            "check_disputed": origin["check_disputed"],
+            "pending": origin["pending"],
+            "achieve_rate": origin["achieve_rate"],
+            "check_needs_repair": origin["check_needs_repair"],
+            "demoted": False,
+        }
+
+    def find_skills_achieving(
+        self,
+        goal: str,
+        *,
+        exclude: str | None = None,
+        promoted_only: bool = True,
+    ) -> list[dict]:
+        """Find active executable skills whose declared `achieves` matches `goal`
+        (canonical predicate or normalized string match), ranked by verified achieve/success rate."""
+        excl = _slug(exclude) if exclude else ""
+        matches: list[dict] = []
+        for row in self.skills():
+            sname = str(row.get("name") or "")
+            if not sname or sname == excl or row.get("archived") or row.get("waiting"):
+                continue
+            if promoted_only and row.get("evidence") not in ("effective", "validated"):
+                continue
+            has_exec = (not row.get("instructions_only")) or bool(row.get("steps"))
+            if not has_exec:
+                continue
+            if not cdl_goal_matches(row.get("achieves"), goal, params=row.get("params")):
+                continue
+            matches.append(row)
+
+        def _rank(r: dict) -> tuple[float, int, str]:
+            rate = r.get("achieve_rate")
+            if rate is None:
+                rate = r.get("success_rate")
+            return (-(float(rate) if rate is not None else 0.0), -int(r.get("uses") or 0), str(r.get("name") or ""))
+
+        matches.sort(key=_rank)
+        return matches
+
     def restore(self, name) -> dict:
         archive = self.identity.library / "archive"
         for section in ("skills", "tests"):
@@ -2732,6 +3057,11 @@ class Learning:
                     "tree_audit": {"promoted": [], "demoted": []}, "memory": {"merged": [], "archived": []},
                     "topology": {"refactored": False, "skills": [], "scoped_updated": [], "scoped_archived": [], "tree_ops": []}}
         now = self.life.clock()
+        pending_reconciled = (
+            self.life.reconcile_pending_checks(now=now)
+            if hasattr(self.life, "reconcile_pending_checks")
+            else {"settled": [], "expired": [], "pending_count": 0}
+        )
         merged = self.merge()
         archived = self.archive(now)
         promoted = self.promote()
@@ -2916,7 +3246,8 @@ class Learning:
                   "memory": mem_result,
                   "memory_receipt": receipt,
                   "topology": topo_result,
-                  "compiled_nodes": compiled.get("compiled") or []}
+                  "compiled_nodes": compiled.get("compiled") or [],
+                  "pending_checks_reconciled": pending_reconciled}
         if proposal_result is not None:
             result["proposal"] = proposal_result
         if acp_dream_scheduled:

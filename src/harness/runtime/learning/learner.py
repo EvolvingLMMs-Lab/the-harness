@@ -704,6 +704,70 @@ class Learner:
                 "check_needs_repair": uses["check_needs_repair"],
             }
 
+    def settle_pending_check(
+        self,
+        key: str,
+        outcome: str,
+        *,
+        revision=None,
+        reason: str = "",
+        commit_policy: str = "soft",
+    ) -> dict:
+        """Settle one `pending` receipt check into `achieved` or `unachieved` without
+        double-counting `ok`/`failed`, updating `checked`/`achieve_rate` and triggering
+        auto-demotion when `unachieved` crosses `DEMOTE_USES`/`DEMOTE_RATE`."""
+        clean_outcome = str(outcome or "").strip().lower()
+        if clean_outcome not in ("achieved", "unachieved"):
+            return {"ok": False, "error": f"invalid pending check outcome {outcome!r}"}
+        with _LOCK, file_lock(self.directory / ".library.lock"):
+            index = self.index()
+            is_active = key in index
+            index_key = key if is_active else (f"{CANDIDATES}/{key}" if f"{CANDIDATES}/{key}" in index else None)
+            if index_key is None:
+                return {"ok": False, "error": f"no library entry {key!r}"}
+            row = dict(index[index_key])
+            rev = revision or row.get("revision") or "unknown"
+            versions = row.setdefault("uses_by_revision", {})
+            uses = versions.setdefault(rev, {"ok": 0, "failed": 0})
+            uses["pending"] = max(0, int(uses.get("pending") or 0) - 1)
+            uses[clean_outcome] = int(uses.get(clean_outcome) or 0) + 1
+            if reason:
+                uses["last"] = str(reason)[:200]
+            self._recompute_check_stats(uses)
+            index[index_key] = row
+            demoted = False
+            policy = str(commit_policy or "soft").strip().lower()
+            can_demote = (
+                is_active
+                and clean_outcome == "unachieved"
+                and policy != "manual"
+                and self.settings["learn"] == "on"
+                and executable(key)
+                and row.get("revision") == rev
+                and row.get("evidence") == "provisional"
+                and admitted_by(row) == OWN_TEST
+            )
+            if can_demote:
+                checked = int(uses.get("checked") or 0)
+                if checked >= DEMOTE_USES and uses["achieved"] / checked < DEMOTE_RATE:
+                    self._demote(index, key, row, uses, via_check=True)
+                    demoted = True
+            self._save_index(index)
+            return {
+                "ok": True,
+                "key": key,
+                "revision": rev,
+                "outcome": clean_outcome,
+                "checked": uses["checked"],
+                "achieved": uses["achieved"],
+                "unachieved": uses["unachieved"],
+                "check_disputed": uses["check_disputed"],
+                "pending": uses["pending"],
+                "achieve_rate": uses["achieve_rate"],
+                "check_needs_repair": uses["check_needs_repair"],
+                "demoted": demoted,
+            }
+
     def _demote(self, index, key, row, uses, *, via_check: bool = False) -> None:
         """An entry admitted by its own test that keeps failing in use goes back to
         candidates/: no proof, not loaded, and its own test is not run again for this
