@@ -73,6 +73,7 @@ jobs:
             test_cdl_phase2_receipt_and_holes \
             test_cdl_phase3_growth_and_audit \
             test_cdl_codec \
+            test_cdl_soundness_hardening \
             test_agent_automaton_tier1 \
             test_agent_automaton_providers_and_caps \
             test_agent_automaton_acp_tier2 \
