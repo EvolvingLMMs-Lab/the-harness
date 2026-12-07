@@ -1098,6 +1098,11 @@ class PolicyCompiler:
                         })
                     elif self.life.tree.node(name) is not None:
                         continue
+                    elif hasattr(self.life.tree, "was_explicitly_removed") and self.life.tree.was_explicitly_removed(name):
+                        rejected.append({
+                            "name": name,
+                            "reason": "node was previously removed by agent (tombstone)",
+                        })
                     else:
                         res = self.admit_candidate(
                             name=name,
@@ -1132,6 +1137,12 @@ class PolicyCompiler:
                     continue
                 name = _slug(f"auto_{sname}_{place_id or 'world'}")
                 if self.life.tree.node(name) is not None:
+                    continue
+                if hasattr(self.life.tree, "was_explicitly_removed") and self.life.tree.was_explicitly_removed(name):
+                    rejected.append({
+                        "name": name,
+                        "reason": "node was previously removed by agent (tombstone)",
+                    })
                     continue
                 res = self.admit_candidate(
                     name=name,

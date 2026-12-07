@@ -531,9 +531,13 @@ def holds(condition: dict, view: dict) -> bool:
             act = (view.get("facts") or {}).get("action")
         if not isinstance(act, dict):
             return False
-        verb = act.get("name") or act.get("verb") or ""
+        candidates = {
+            v for v in (act.get("name"), act.get("verb"), act.get("tool"))
+            if isinstance(v, str) and v
+        }
         verbs = condition["action"]
-        if verbs != "*" and verb not in ([verbs] if isinstance(verbs, str) else verbs):
+        wanted_verbs = [verbs] if isinstance(verbs, str) else list(verbs)
+        if verbs != "*" and not any(v in wanted_verbs for v in candidates):
             return False
         if condition.get("place") and act.get("place") != condition["place"]:
             return False
@@ -1888,6 +1892,62 @@ class Tree:
         return self._by_name.get(name) if hasattr(self, "_by_name") else next(
             (n for n in self.data["nodes"] if n["name"] == name), None
         )
+
+    @classmethod
+    def _condition_has_action(cls, cond: Any) -> bool:
+        if not isinstance(cond, dict):
+            return False
+        if "action" in cond:
+            return True
+        for key in ("all", "any"):
+            sub = cond.get(key)
+            if isinstance(sub, list) and any(cls._condition_has_action(c) for c in sub):
+                return True
+        if isinstance(cond.get("not"), dict):
+            return cls._condition_has_action(cond["not"])
+        return False
+
+    def is_action_scoped(self, name: str) -> bool:
+        """True when `name` or any ancestor along its path to root declares an `action` condition."""
+        seen: set[str] = set()
+        cur = self.node(name)
+        while cur is not None:
+            cname = str(cur.get("name") or "")
+            if not cname or cname in seen:
+                break
+            seen.add(cname)
+            if self._condition_has_action(cur.get("when")):
+                return True
+            parent_name = cur.get("parent")
+            cur = self.node(str(parent_name)) if parent_name else None
+        return False
+
+    def node_ever_in_git_history(self, name: str) -> bool:
+        """True when `nodes/<name>.json` has ever existed in this tree's Git history (or stats)."""
+        if not name:
+            return False
+        if self.git is not None and self.git.is_repo():
+            from .tree_git import _run_git
+
+            proc = _run_git(
+                self.repo_dir,
+                "log",
+                "-n",
+                "1",
+                "--format=%H",
+                "--",
+                f"nodes/{name}.json",
+                check=False,
+            )
+            return bool(proc.returncode == 0 and (proc.stdout or "").strip())
+        return name in self._stats
+
+    def was_explicitly_removed(self, name: str) -> bool:
+        """True when `name` is currently absent from the live tree but existed in Git history
+        (a removal tombstone preventing background compilers from resurrecting deleted nodes)."""
+        if not name or self.node(name) is not None:
+            return False
+        return self.node_ever_in_git_history(name)
 
     def _raw_nodes_map(self) -> dict[str, dict[str, Any]]:
         return {n["name"]: _canonical_node_payload(n) for n in self.data["nodes"]}

@@ -3270,11 +3270,45 @@ class Life:
         blocks: list[str] = []
         for txt in assembled["texts"]:
             blocks.append(f"- {txt}")
+        import logging
+
+        _log = logging.getLogger(__name__)
         inject_errors: list[dict] = []
         archived_skips: list[dict] = []
+        missing_keys: list[dict] = []
         deduped_hot_keys: list[str] = []
+
+        def _record_archived_skip(mem_ref: str, via: list[str], arch_addr: str) -> None:
+            self._archived_skip_counts[arch_addr] = self._archived_skip_counts.get(arch_addr, 0) + 1
+            archived_skips.append({
+                "key": mem_ref,
+                "nodes": via,
+                "address": arch_addr,
+                "count": self._archived_skip_counts[arch_addr],
+            })
+            if is_shared:
+                via_tag = f" | via {', '.join(via)}" if via else ""
+                blocks.append(
+                    f"- [inject_archived{via_tag}] mounted memory entry is archived; inspect details in private workspace"
+                )
+            else:
+                tag = f"inject_archived:{mem_ref} | via {', '.join(via)}" if via else f"inject_archived:{mem_ref}"
+                blocks.append(
+                    f"- [{tag}] memory entry is archived; use recall(key=..., include_archive=True) to read"
+                )
+
+        def _record_missing_key(mem_ref: str, via: list[str]) -> None:
+            missing_keys.append({"key": mem_ref, "nodes": via})
+            if is_shared:
+                via_tag = f" | via {', '.join(via)}" if via else ""
+                blocks.append(
+                    f"- [inject_missing{via_tag}] mounted memory entry not found; inspect details in private workspace"
+                )
+            else:
+                tag = f"inject_missing:{mem_ref} | via {', '.join(via)}" if via else f"inject_missing:{mem_ref}"
+                blocks.append(f"- [{tag}] memory entry not found")
+
         if assembled["memory"]:
-            import logging
             from . import state as _state_mod
             from .state import (
                 MEMORY_RESOLUTION_PRIORITY,
@@ -3287,7 +3321,6 @@ class Life:
                 resolve_memory_ref,
             )
 
-            _log = logging.getLogger(__name__)
             place_id = self.chats.meta(chat).get("place")
             mem_sources = assembled.get("memory_sources") or {}
             used_files: list[str] = []
@@ -3416,16 +3449,15 @@ class Life:
                                 else -1
                             )
                             if target_meta is None or arch_prio > active_prio:
-                                arch_addr = canonical_address_for_row(arch_meta)
-                                self._archived_skip_counts[arch_addr] = self._archived_skip_counts.get(arch_addr, 0) + 1
-                                archived_skips.append({
-                                    "key": mem_ref,
-                                    "nodes": via,
-                                    "address": arch_addr,
-                                    "count": self._archived_skip_counts[arch_addr],
-                                })
+                                _record_archived_skip(mem_ref, via, canonical_address_for_row(arch_meta))
                                 continue
                         if target_meta is None:
+                            unfiltered_exists = bool(
+                                self.identity._index_metas_for_ref(mem_idx, mem_ref, archived=False)
+                                or self.identity._index_metas_for_ref(mem_idx, mem_ref, archived=True)
+                            )
+                            if not (is_shared and unfiltered_exists):
+                                _record_missing_key(mem_ref, via)
                             continue
                         # Promote deduplication before reading `.md` when non-scoped entry is already in full hot slice.
                         target_addr = canonical_address_for_row(target_meta)
@@ -3448,21 +3480,21 @@ class Life:
                                     else -1
                                 )
                                 if target_meta is None or arch_prio > active_prio:
-                                    arch_addr = canonical_address_for_row(arch_meta)
-                                    self._archived_skip_counts[arch_addr] = self._archived_skip_counts.get(arch_addr, 0) + 1
-                                    archived_skips.append({
-                                        "key": mem_ref,
-                                        "nodes": via,
-                                        "address": arch_addr,
-                                        "count": self._archived_skip_counts[arch_addr],
-                                    })
+                                    _record_archived_skip(mem_ref, via, canonical_address_for_row(arch_meta))
                                     continue
                             if target_meta is None:
+                                unfiltered_exists = bool(
+                                    self.identity._index_metas_for_ref(mem_idx, mem_ref, archived=False)
+                                    or self.identity._index_metas_for_ref(mem_idx, mem_ref, archived=True)
+                                )
+                                if not (is_shared and unfiltered_exists):
+                                    _record_missing_key(mem_ref, via)
                                 continue
                             target_row, read_err = self.identity._read_single_entry(target_meta["file"], archived=False)
                         if read_err is not None:
                             raise RuntimeError(f"failed to read memory entry ({read_err})")
                         if target_row is None:
+                            _record_missing_key(mem_ref, via)
                             continue
                     else:
                         # Fallback path for mock identities without `.index.json`.
@@ -3502,20 +3534,15 @@ class Life:
                                 else -1
                             )
                             if target_row is None or arch_prio > active_prio:
-                                arch_addr = canonical_address_for_row(arch_row)
-                                self._archived_skip_counts[arch_addr] = self._archived_skip_counts.get(arch_addr, 0) + 1
-                                archived_skips.append({
-                                    "key": mem_ref,
-                                    "nodes": via,
-                                    "address": arch_addr,
-                                    "count": self._archived_skip_counts[arch_addr],
-                                })
+                                _record_archived_skip(mem_ref, via, canonical_address_for_row(arch_row))
                                 continue
                         if target_row is None:
                             if read_error_by_file:
                                 for cand_file in _candidate_filenames_for_ref(mem_ref):
                                     if cand_file in read_error_by_file:
                                         raise RuntimeError(f"failed to read memory entry ({read_error_by_file[cand_file]})")
+                            if not (is_shared and (matching_active or matching_arch)):
+                                _record_missing_key(mem_ref, via)
                             continue
                         target_addr = canonical_address_for_row(target_row)
                         if target_row.get("scope", "private") != "scoped" and target_addr in _hot_addrs():
@@ -3563,9 +3590,30 @@ class Life:
             for sname in assembled["skills"]:
                 try:
                     doc = self.learning.read_skill(sname)
-                    blocks.append(f"- [skill:{sname}] {doc.strip()[:600]}")
-                except Exception:
-                    pass
+                    stripped = str(doc or "").strip()
+                    if len(stripped) > 600:
+                        blocks.append(
+                            f"- [skill:{sname}] {stripped[:600]}... [truncated; use read_skill('{sname}') for full text]"
+                        )
+                    else:
+                        blocks.append(f"- [skill:{sname}] {stripped}")
+                except Exception as exc:
+                    err_type = type(exc).__name__
+                    err_summary = f"{err_type}: {str(exc)[:160]}" if str(exc) else err_type
+                    inject_errors.append({"skill": sname, "error": err_summary})
+                    self._inject_errors.append({
+                        "skill": sname,
+                        "error": err_summary,
+                        "chat": chat,
+                        "time": float(self.clock()),
+                    })
+                    if len(self._inject_errors) > 64:
+                        del self._inject_errors[:-64]
+                    _log.warning("skill inject error for %r in chat %s: %s", sname, chat, err_summary)
+                    if is_shared:
+                        blocks.append("- [inject_skill_error] skill context unavailable")
+                    else:
+                        blocks.append(f"- [inject_skill_error:{sname}] {err_summary}")
         first_fire_provenance: list[dict] = []
         if record_use:
             for fired_node in assembled.get("nodes") or ():
@@ -3583,6 +3631,7 @@ class Life:
             **({"first_fire_provenance": first_fire_provenance} if first_fire_provenance else {}),
             **({"inject_errors": inject_errors} if inject_errors else {}),
             **({"archived_skips": archived_skips} if archived_skips else {}),
+            **({"missing_keys": missing_keys} if missing_keys else {}),
             **({"deduped_hot_keys": deduped_hot_keys} if deduped_hot_keys else {}),
         }
 
@@ -3943,8 +3992,9 @@ class Life:
         data: dict | None = None,
         *,
         place: str | None = None,
+        own: bool = False,
     ) -> dict | None:
-        """Thread-safely enqueue an internal host lifecycle BT event (`scope='internal'`, `own=False`)
+        """Thread-safely enqueue an internal host lifecycle BT event (`scope='internal'`)
         for asynchronous evaluation on the `_loop` thread without blocking HTTP or worker threads."""
         if self.closing.is_set() or self.paused:
             return None
@@ -3958,7 +4008,7 @@ class Life:
         ev: dict = {
             "kind": str(kind),
             "scope": "internal",
-            "own": False,
+            "own": bool(own),
             "chat": target,
             "time": self.clock(),
             **({"place": resolved_place} if resolved_place else {}),
@@ -6057,6 +6107,7 @@ class Life:
             )
             session.capability_header = lambda chat=chat: self.capability_header(chat)
             session.assemble_context = lambda action, chat=chat, **kw: self.assemble_context(chat, action, **kw)
+            session.action_reflex = lambda act_desc, chat=chat: self._assemble_action_reflex(chat, act_desc)
             session.experience_providers = lambda job_kind="owner", chat=chat: self._active_experience_providers(chat, job_kind=job_kind)
             session.memory_mount_index = lambda: self.tree.memory_mount_index()
             session.rewrite_memory_refs = lambda old_addrs, new_addr: self.tree.rewrite_memory_refs(old_addrs, new_addr)
@@ -11217,22 +11268,44 @@ class Life:
     def _assemble_action_reflex(self, chat: str, act_desc: dict) -> tuple[dict | None, dict]:
         """Run canonical 0-LLM Behavior Tree action-scoped `stop` guardrails and incremental
         `inject` context assembly (deduplicated per active turn on `Session._turn_injected_nodes`)."""
+        def _is_action_stop(node: dict) -> bool:
+            if not (isinstance(node.get("do"), dict) and "stop" in node["do"]):
+                return False
+            if hasattr(self.tree, "is_action_scoped"):
+                return self.tree.is_action_scoped(node["name"])
+            return '"action"' in json.dumps(node.get("when"))
+
         guard_res = self.tree.tick(
             self._view(chat=chat, action=act_desc),
-            accept=lambda n: (
-                isinstance(n.get("do"), dict)
-                and "stop" in n["do"]
-                and '"action"' in json.dumps(n["when"])
-            ),
+            accept=_is_action_stop,
             record_use=False,
         )
         if guard_res.primary and "stop" in (guard_res.primary.get("answer") or {}):
+            node_name = guard_res.primary["node"]
             note = (
                 (guard_res.primary.get("answer") or {}).get("remind")
                 or guard_res.primary.get("about")
-                or guard_res.primary["node"]
+                or node_name
             )
-            return {"end": "refused", "reason": f"blocked by Behavior Tree node {guard_res.primary['node']}: {note}"}, {}
+            reason = f"blocked by Behavior Tree node {node_name}: {note}"
+            try:
+                self._emit_internal_event(
+                    chat,
+                    "action.refused",
+                    {
+                        "action": act_desc.get("name") or act_desc.get("verb"),
+                        "verb": act_desc.get("verb"),
+                        "tool": act_desc.get("tool"),
+                        "node": node_name,
+                        "reason": reason,
+                        "chat": chat,
+                    },
+                    place=act_desc.get("place"),
+                    own=True,
+                )
+            except Exception:
+                pass
+            return {"end": "refused", "node": node_name, "reason": reason}, {}
         sess = self.sessions.get(chat)
         excluded = set(getattr(sess, "_turn_injected_nodes", ()) or ()) if sess is not None else None
         assembled = self.assemble_context(
@@ -12708,7 +12781,8 @@ class Life:
         if self.paused:
             return refused("harness.paused", "the identity is paused")
         # Canonicalize `commons.*` verbs through `commons_action` / `set_presence` so
-        # `act(verb='commons.send')` and `commons(op='send')` never diverge in policy or behavior.
+        # `act(verb='commons.send')` and `commons(op='send')` never diverge in policy or behavior,
+        # while still enforcing canonical Behavior Tree action guardrails and situated context.
         if (place.id == "commons" or getattr(place, "kind", None) == "commons") and isinstance(verb, str) and verb.startswith("commons.") and self.commons_space is not None:
             verb_map = {
                 "commons.send": "send",
@@ -12721,16 +12795,31 @@ class Life:
                 "commons.write_file": "write_file",
                 "commons.delete_file": "delete_file",
             }
-            if verb == "commons.set_presence":
-                res = self.set_presence(chat, args if isinstance(args, dict) else {"text": str(args or "")})
-                return refused("forbidden", res["error"]) if isinstance(res, dict) and res.get("error") else {"end": "done", "result": res}
-            mapped = verb_map.get(verb)
-            if mapped:
-                req = {"op": mapped, **(args if isinstance(args, dict) else {})}
-                res = self.commons_action(chat, req)
-                if isinstance(res, dict) and res.get("error"):
-                    return refused("forbidden", res["error"])
-                return {"end": "done", "result": res}
+            if verb == "commons.set_presence" or verb in verb_map:
+                act_desc = {
+                    "name": verb,
+                    "verb": verb,
+                    "place": place.id,
+                    "object": obj,
+                    "args": args if isinstance(args, dict) else {},
+                }
+                blocked, assembled = self._assemble_action_reflex(chat, act_desc)
+                if blocked is not None:
+                    return refused("behavior_tree_stop", str(blocked.get("reason") or "blocked by Behavior Tree"))
+                if verb == "commons.set_presence":
+                    res = self.set_presence(chat, args if isinstance(args, dict) else {"text": str(args or "")})
+                    if isinstance(res, dict) and res.get("error"):
+                        return refused("forbidden", res["error"])
+                    out = {"end": "done", "result": res}
+                else:
+                    req = {"op": verb_map[verb], **(args if isinstance(args, dict) else {})}
+                    res = self.commons_action(chat, req)
+                    if isinstance(res, dict) and res.get("error"):
+                        return refused("forbidden", res["error"])
+                    out = {"end": "done", "result": res}
+                if assembled.get("texts"):
+                    out = {**out, "situated_context": assembled["texts"]}
+                return out
         verdict, reason = self.check(chat, verb, place=place, obj=obj)
         if verdict == "refuse":
             return refused("forbidden", reason)
@@ -12765,20 +12854,9 @@ class Life:
             "object": obj,
             "args": args if isinstance(args, dict) else {},
         }
-        assembled = self.assemble_context(chat, act_desc)
-        # Canonical single-root tick checking any action-scoped `stop` guardrail anywhere in the tree.
-        guard_res = self.tree.tick(
-            self._view(chat=chat, action=act_desc),
-            accept=lambda n: (
-                isinstance(n.get("do"), dict)
-                and "stop" in n["do"]
-                and '"action"' in json.dumps(n["when"])
-            ),
-            record_use=False,
-        )
-        if guard_res.primary and "stop" in (guard_res.primary.get("answer") or {}):
-            note = (guard_res.primary.get("answer") or {}).get("remind") or guard_res.primary.get("about") or guard_res.primary["node"]
-            return refused("behavior_tree_stop", f"blocked by Behavior Tree node {guard_res.primary['node']}: {note}")
+        blocked, assembled = self._assemble_action_reflex(chat, act_desc)
+        if blocked is not None:
+            return refused("behavior_tree_stop", str(blocked.get("reason") or "blocked by Behavior Tree"))
         outcome = place.act(verb, args, obj)
         if isinstance(outcome, dict) and assembled.get("texts"):
             outcome = {**outcome, "situated_context": assembled["texts"]}

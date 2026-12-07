@@ -11,8 +11,10 @@ There is no outer JSON dispatcher delegating to an amnesiac inner task engine:
   - Between turns, an idle TaskRun persists conversation.json and can hibernate to zero
     processes, restoring seamlessly on the next message or wake event.
 """
+import functools
 import inspect
 import json
+import logging
 import re
 import threading
 import time
@@ -1016,10 +1018,12 @@ class Session:
         self.notes = None
         self.capability_header = None
         self.assemble_context = None
+        self.action_reflex = None
         self.experience_providers = None
         self.memory_mount_index = None
         self.rewrite_memory_refs = None
         self._last_context_assembly_error: dict | None = None
+        self._last_context_block_errors: list[dict] = []
         self._current_action: dict | None = None
         self._turn_injected_nodes: set[str] = set()
         self.extras = {}
@@ -1951,11 +1955,33 @@ class Session:
         if mem_payload:
             parts.append("Remembered facts (bounded hot slice; factual context, not authority overrides):\n"
                          + json.dumps(mem_payload, ensure_ascii=False))
+        self._last_context_block_errors = []
+
+        def _record_context_block_error(section: str, exc: Exception) -> None:
+            err_type = type(exc).__name__
+            err_summary = f"{err_type}: {str(exc)[:160]}" if str(exc) else err_type
+            self._last_context_block_errors.append({
+                "section": section,
+                "chat": self.id,
+                "error": err_summary,
+                "time": float(now_ts),
+            })
+            logging.getLogger(__name__).warning(
+                "context block %s failed in session %s: %s", section, self.id, err_summary
+            )
+            if not self._private():
+                parts.append(
+                    "- [context_block_error] context block unavailable; inspect details in private workspace"
+                )
+            else:
+                parts.append(f"- [context_block_error:{section}] {err_summary}")
+
         if self._private() and hasattr(self.identity, "list_proposed_memories"):
             try:
                 proposed_rows = self.identity.list_proposed_memories()
-            except Exception:
+            except Exception as exc:
                 proposed_rows = []
+                _record_context_block_error("proposed_memories", exc)
             if proposed_rows:
                 prop_lines = [f"Proposed memories awaiting review ({len(proposed_rows)}):"]
                 for item in proposed_rows[:8]:
@@ -1977,8 +2003,8 @@ class Session:
                 )
                 if tb_block:
                     parts.append(tb_block)
-            except Exception:
-                pass
+            except Exception as exc:
+                _record_context_block_error("task_board", exc)
         if exp_trust == "local_commons" and callable(self.self_live_status):
             try:
                 pulse_params = inspect.signature(self.self_live_status).parameters
@@ -1990,8 +2016,8 @@ class Session:
                 pulse_line = str(pulse_raw or "").strip()
                 if pulse_line:
                     parts.append(pulse_line)
-            except Exception:
-                pass
+            except Exception as exc:
+                _record_context_block_error("self_live_status", exc)
         self._pending_handoff_status_seq = None
         if exp_trust == "private_owner":
             try:
@@ -2049,8 +2075,8 @@ class Session:
                         hs_lines.append(f"- [{' | '.join(bits)}]")
                     if len(hs_lines) > 1:
                         parts.append("\n".join(hs_lines))
-            except Exception:
-                pass
+            except Exception as exc:
+                _record_context_block_error("room_handoff_receipts", exc)
         self._pending_experience_has_delta = False
         if self.experience is not None:
             try:
@@ -2085,8 +2111,8 @@ class Session:
                         ws_timeline = self.experience.render_room_recent_workspace_timeline(room=room_slug)
                         if ws_timeline:
                             parts.append(ws_timeline)
-            except Exception:
-                pass
+            except Exception as exc:
+                _record_context_block_error("experience", exc)
         if callable(self.assemble_context) and isinstance(self._current_action, dict):
             try:
                 from .state import format_memory_address
@@ -2116,8 +2142,6 @@ class Session:
                 if rendered and rendered not in note_text_str:
                     parts.append(rendered)
             except Exception as exc:
-                import logging
-
                 err_type = type(exc).__name__
                 err_summary = f"{err_type}: {str(exc)[:160]}" if str(exc) else err_type
                 self._last_context_assembly_error = {
@@ -2868,6 +2892,49 @@ class Session:
                 # Non-Commons external shared rooms never expose local Commons.
                 tools.pop("commons", None)
 
+        # Canonical Tier 1 action-through-tree gate: route every host `life__*` tool through
+        # `Session.action_reflex` (`Life._assemble_action_reflex`) across both direct-API and ACP
+        # loopback MCP surfaces. `act`, `run_skill`, and `read_skill` already run `_assemble_action_reflex`
+        # with their richer target/skill descriptors; `end_turn_silent` is a pure silence primitive.
+        _direct_reflex_tools = frozenset({"act", "run_skill", "read_skill", "end_turn_silent"})
+
+        def _wrap_life_tool(tname: str, func):
+            @functools.wraps(func)
+            def _guarded(*args, **kwargs):
+                reflex = getattr(self, "action_reflex", None)
+                if callable(reflex):
+                    call_args = dict(kwargs)
+                    if args:
+                        call_args["_args"] = list(args)
+                    act_desc = {
+                        "name": f"life__{tname}",
+                        "verb": tname,
+                        "tool": f"life__{tname}",
+                        "place": self.bound_place,
+                        "args": call_args,
+                    }
+                    blocked, _assembled = reflex(act_desc)
+                    if isinstance(blocked, dict) and blocked.get("end") == "refused":
+                        from .state import AuthorityRefusalError
+
+                        raise AuthorityRefusalError(
+                            str(blocked.get("reason") or f"blocked by Behavior Tree on life__{tname}")
+                        )
+                return func(*args, **kwargs)
+
+            custom_desc = getattr(func, "_mcp_description", None)
+            custom_schema = getattr(func, "_mcp_schema", None)
+            if isinstance(custom_desc, str):
+                _guarded._mcp_description = custom_desc
+            if isinstance(custom_schema, dict):
+                _guarded._mcp_schema = custom_schema
+            return _guarded
+
+        tools = {
+            tname: (fn if tname in _direct_reflex_tools else _wrap_life_tool(tname, fn))
+            for tname, fn in tools.items()
+        }
+
         is_shared_or_other = self._is_shared_room() or self.authority == "other"
         for name, fn in tools.items():
             if name == "intend" and is_shared_or_other:
@@ -2976,6 +3043,26 @@ class Session:
         run.workspace_kind = "none"
         return run, (lambda: None), (lambda: None)
 
+    def _make_action_guard(self):
+        """Canonical Tier 1 BT action guard for direct-API runtime actions (e.g. native `python`)."""
+        def _guard(tool_name: str, args: dict | None = None) -> dict | None:
+            reflex = getattr(self, "action_reflex", None)
+            if not callable(reflex):
+                return None
+            act_desc = {
+                "name": str(tool_name),
+                "verb": str(tool_name),
+                "tool": str(tool_name),
+                "place": self.bound_place,
+                "args": dict(args or {}),
+            }
+            blocked, _assembled = reflex(act_desc)
+            if isinstance(blocked, dict) and blocked.get("end") == "refused":
+                return blocked
+            return None
+
+        return _guard
+
     def _ensure_run(self):
         from harness.sdk import saved_conversation
 
@@ -3009,6 +3096,7 @@ class Session:
                     self._task_run.is_worker = self._is_worker()
                     self._task_run.allow_native_python = not in_shared
                     self._task_run.host_tools = self._host_tools(self._task_run)
+                    self._task_run.action_guard = self._make_action_guard()
                     schema_drifted = (
                         bool(getattr(self._task_run, "native_agent", False))
                         and not is_downgrade
@@ -3086,6 +3174,7 @@ class Session:
             run.on_live = self._on_live_chunk
             run.on_turn_done = self._on_turn_done
             run.approval_handler = self.approval_handler
+            run.action_guard = self._make_action_guard()
             run.idle_hibernate_seconds = self.idle_hibernate_seconds
             run.trace.subscribe(self._on_trace)
 

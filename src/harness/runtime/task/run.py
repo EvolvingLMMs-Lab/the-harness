@@ -289,6 +289,7 @@ class TaskRun:
         self.chat_mode = str(config.runtime.get("chat_mode") or "auto")
         self.spending_source = None
         self.approval_handler = None
+        self.action_guard = None
         self._silent_done_note: str | None = None
         self._turn_msg_start: int = 0
         self._native_host_map: dict[str, tuple[str, str]] = {}
@@ -4099,6 +4100,20 @@ class TaskRun:
                     batch_errors.append("python: refused (no_purpose)")
                     self.reason = "rejected"
                     continue
+                guard = getattr(self, "action_guard", None)
+                if callable(guard):
+                    blocked = guard("python", {"code": code[:400]})
+                    if isinstance(blocked, dict) and blocked.get("end") == "refused":
+                        note = str(blocked.get("reason") or "blocked by Behavior Tree")
+                        trace.emit("program_refused", reason="behavior_tree_stop", detail=note)
+                        _append_tool_result(
+                            call_id,
+                            name,
+                            json.dumps({"error": note, "reason": "behavior_tree_stop"}, ensure_ascii=False),
+                        )
+                        batch_errors.append(f"python: {note[:120]}")
+                        self.reason = "rejected"
+                        continue
                 if not self._approved(code):
                     _append_tool_result(call_id, name, "Program was not approved by the user; nothing ran.")
                     batch_errors.append("python: not approved")
