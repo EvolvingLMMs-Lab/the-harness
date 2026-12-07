@@ -727,7 +727,11 @@ class PolicyCompiler:
             name for name in (set(before_raw) | set(after_raw))
             if before_raw.get(name) != after_raw.get(name)
         }
-        req_name = str(request.get("name") or "").strip()
+        req_name = str(
+            request.get("name")
+            or (request.get("target") if preview_op in ("edit", "move", "enable", "disable", "remove") else "")
+            or ""
+        ).strip()
         if req_name:
             touched_nodes.add(req_name)
 

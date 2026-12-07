@@ -3035,6 +3035,8 @@ class Tree:
                 raise ValueError(f"batch ops[{idx}] must be an object")
             sub_op = str(spec.get("op") or "add").strip().lower()
             sub_name = str(spec.get("name") or "").strip()
+            if sub_op in ("edit", "move", "enable", "disable", "remove") and not sub_name:
+                sub_name = str(spec.get("target") or "").strip()
             sub_parent = spec.get("parent") if spec.get("parent") is not None else spec.get("under")
             node_origin = dict(origin) if isinstance(origin, dict) else ({"by": "owner"} if authority == "owner" else None)
 
@@ -3321,12 +3323,17 @@ class Tree:
                     origin=origin,
                 )
 
-            existing = self.node(name)
+            node_name = (
+                str(name or target or "").strip()
+                if op in ("edit", "move", "enable", "disable", "remove")
+                else name
+            )
+            existing = self.node(node_name)
             if authority == "own" and existing is not None:
                 if existing.get("invariant") == "hard":
-                    raise ValueError(f"cannot {op} hard invariant node {name!r}")
+                    raise ValueError(f"cannot {op} hard invariant node {node_name!r}")
                 if (existing.get("origin") or {}).get("by") == "owner":
-                    raise ValueError(f"cannot {op} owner-authored node {name!r}")
+                    raise ValueError(f"cannot {op} owner-authored node {node_name!r}")
 
             if op == "add":
                 checked_when = check_condition(when if when else {"always": True})
@@ -3364,7 +3371,7 @@ class Tree:
                 )
 
             if existing is None:
-                raise ValueError(f"no node {name!r}")
+                raise ValueError(f"no node {node_name!r}")
             if op == "edit":
                 if existing.get("invariant") == "hard" and (when is not None or do is not None or kind is not None):
                     raise ValueError("a hard invariant node's condition, kind, and action cannot be changed")
@@ -3379,7 +3386,7 @@ class Tree:
                 if do is not None:
                     self._check_inject_memory_ambiguity(new_do, private=True)
                 return self.edit(
-                    name,
+                    node_name,
                     about=about,
                     when=new_when if when is not None else None,
                     do=new_do if do is not None else None,
@@ -3391,14 +3398,14 @@ class Tree:
                     authority=authority,
                 )
             if op == "move":
-                return self.move(name, parent=eff_parent, before=before, after=after, order=order, authority=authority)
+                return self.move(node_name, parent=eff_parent, before=before, after=after, order=order, authority=authority)
             if op in ("enable", "disable"):
                 if op == "enable" and skills is not None:
                     self._check_executable_skill_do(existing.get("do"), skills=skills)
-                return self.enable(name, op == "enable", authority=authority)
+                return self.enable(node_name, op == "enable", authority=authority)
             if op == "remove":
-                self.remove(name, authority=authority)
-                return {"removed": name}
+                self.remove(node_name, authority=authority)
+                return {"removed": node_name}
             raise ValueError(f"unknown tree_evolve op {op!r}")
 
     def add(

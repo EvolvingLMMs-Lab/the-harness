@@ -363,6 +363,7 @@ export function deriveFeedModel(records, ctx = {}) {
     ctx = { ...ctx, handoffByAction }
     const out = [], approvals = new Map(), childCards = new Map()
     const pendingArtifacts = new Map()
+    const pendingLearned = []
     let group = null // the run of actions being gathered
     let lastLimit = -1
     let sawUser = false
@@ -439,7 +440,11 @@ export function deriveFeedModel(records, ctx = {}) {
             }
         }
     }
-    const push = (row) => { settleSynthetic(); group = null; out.push(row) }
+    const flushLearned = () => {
+        if (!pendingLearned.length) return
+        while (pendingLearned.length) out.push(pendingLearned.shift())
+    }
+    const push = (row) => { settleSynthetic(); group = null; flushLearned(); out.push(row) }
     const flushArtifacts = () => {
         if (!pendingArtifacts.size) return
         for (const { rec, idx } of pendingArtifacts.values()) {
@@ -607,7 +612,10 @@ export function deriveFeedModel(records, ctx = {}) {
             push({ kind: 'html', html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet'), ...(isRestartResume ? {} : { quietBg: { kind: 'woken', label: 'woken', seq: r.seq } }) })
         } else if (ev === 'learned') {
             const t = [r.kind, r.name, r.evidence].filter(Boolean).join(' · ')
-            push({ kind: 'html', html: line('learned', r.kind === 'memory' ? L('noted') : L('learned'), esc(t)), quietBg: { kind: 'learned', label: r.name || r.kind || 'learned', seq: r.seq, foldAlone: true } })
+            const learnedRow = { kind: 'html', html: line('learned', r.kind === 'memory' ? L('noted') : L('learned'), esc(t)), quietBg: { kind: 'learned', label: r.name || r.kind || 'learned', seq: r.seq, foldAlone: true } }
+            const hasOpenGroupActivity = Boolean(group && (findOpenSynthetic() || group.actions.some((a) => !a.end)))
+            if (hasOpenGroupActivity) pendingLearned.push(learnedRow)
+            else push(learnedRow)
         } else if (ev === 'summary') {
             push({ kind: 'html', html: summaryCard(r) })
         } else if (ev === 'artifact') {
@@ -661,7 +669,7 @@ export function deriveFeedModel(records, ctx = {}) {
             push({ kind: 'html', html: limitCard(r.fix) })
         } else if (ev === 'done') {
             if (r.note) push({ kind: 'html', html: line('quiet', tt('完成', 'done'), esc(formatBgText(r.note)), 'quiet'), quietBg: { kind: 'done', label: 'done', seq: r.seq } })
-            else { settleSynthetic(); group = null }
+            else { settleSynthetic(); group = null; flushLearned() }
             inBackgroundWake = false
         } else if (ev === 'error') {
             unmarkCurrentWakeActivities()
@@ -698,7 +706,11 @@ export function deriveFeedModel(records, ctx = {}) {
     const hasLiveStep = Boolean(live && live.step)
     const hasStreamingReply = hasLiveText && !hasLiveStep
     const hasCommentaryWithTool = hasLiveText && hasLiveStep
-    if (!ctx.busy || hasLiveText) settleSynthetic()
+    if (!ctx.busy || hasLiveText) {
+        settleSynthetic()
+        group = null
+        flushLearned()
+    }
     flushArtifacts()
 
     // Promote settled, error-free activity groups from silent background wakes OR pure internal

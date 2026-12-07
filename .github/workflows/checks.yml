@@ -64,6 +64,7 @@ jobs:
             test_memory_blackboard_phase1a \
             test_memory_blackboard_phase1b \
             test_bt_behavior_skill_guard \
+            test_tree_evolve_target_alias \
             test_agent_automaton_tier1 \
             test_agent_automaton_providers_and_caps \
             test_agent_automaton_acp_tier2 \

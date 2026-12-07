@@ -2004,3 +2004,108 @@ test('boundary done settles flushed wake synthetic activities so distant wakes n
         setLanguage(prevLang)
     }
 })
+
+test('mid-turn learned record does not split an open activity group or falsely mark retried steps as failed', () => {
+    const prevLang = language()
+    setLanguage('zh')
+    try {
+        // Exact production sequence: recall (ok) -> tree_evolve (failed) -> learned (mid-turn
+        // written during successful retry) -> tree_evolve (ok) -> done.
+        const recs = [
+            { seq: 1, event: 'user', text: '把节点更新一下', time: 1000 },
+            { seq: 2, event: 'task_step', kind: 'skill', skill: 'life__recall', args: { key: 'ship_pr' }, ok: true, time: 1001 },
+            { seq: 3, event: 'task_step', kind: 'skill', skill: 'life__tree_evolve', args: { op: 'edit', target: 'ship_pr_harness_policy' }, ok: false, error: "no node ''", time: 1002 },
+            { seq: 4, event: 'learned', kind: 'reaction', name: 'ship_pr_harness_policy', evidence: 'owner', op: 'edit', time: 1003 },
+            { seq: 5, event: 'task_step', kind: 'skill', skill: 'life__tree_evolve', args: { op: 'edit', name: 'ship_pr_harness_policy' }, ok: true, time: 1004 },
+            { seq: 6, event: 'reply', text: '已经更新好了。', time: 1005 },
+        ]
+        const rendered = rows(recs, { name: 'Neon', identity: 'neon', chat: 'place-hp', titles: {}, thinking: 'collapsed', busy: false, backgroundActivity: 'collapsed' })
+        const host = new MockElement('div')
+        host.innerHTML = rendered.join('')
+
+        // Single unified activity group containing ALL 3 steps (not split into 2 groups).
+        const acts = host.querySelectorAll('.pe.acts details.act')
+        assert.equal(acts.length, 1, `expected 1 unified activity group, got ${acts.length}`)
+        const summary = acts[0].querySelector('summary')
+        assert.match(summary.textContent, /3\s*步/, `expected 3 steps in unified header, got: ${summary.textContent}`)
+        assert.doesNotMatch(summary.textContent, /失败/, `group header must settle as done (not failed), got: ${summary.textContent}`)
+        assert.equal(summary.querySelector('.ts-ok')?.textContent, '✓', 'group header must carry ✓ ok mark')
+        assert.equal(summary.querySelector('.ts-err'), null, 'group header must not carry × error mark')
+        assert.equal(summary.querySelector('.oc.failed'), null, 'group header must not carry failed class')
+
+        // Inside expanded details, all 3 steps stay in chronological order and step 3 stays marked failed.
+        const stepEls = acts[0].querySelectorAll('.ts-list [data-step-key]')
+        assert.deepEqual(
+            stepEls.map((el) => el.getAttribute('data-step-key')),
+            ['s:2', 's:3', 's:5'],
+        )
+        assert.ok(stepEls[1].classList.contains('err'), 'intermediate failed retry step must remain marked .err inside details')
+        assert.ok(!stepEls[2].classList.contains('err'), 'final successful retry step must remain ok')
+
+        // Buffered learned row flushes AFTER the settled activity group (before reply).
+        assert.equal(rendered.length, 4, `expected [user, activity, learned, reply], got ${rendered.length}`)
+        assert.match(rendered[1], /class="pe acts\b/)
+        assert.match(rendered[2], /ship_pr_harness_policy · owner/)
+        assert.match(rendered[3], /已经更新好了/)
+
+        // Default hidden backgroundActivity mode also keeps 1 unified done activity group.
+        const hiddenRendered = rows(recs, { name: 'Neon', identity: 'neon', chat: 'place-hp', titles: {}, thinking: 'collapsed', busy: false, backgroundActivity: 'hidden' })
+        assert.equal(hiddenRendered.length, 3)
+        assert.match(hiddenRendered[1], /3\s*步/)
+        assert.doesNotMatch(hiddenRendered[1], /class="oc failed"/)
+
+        // While still live (busy: true) right when mid-turn learned arrives before step 5 completes,
+        // the open synthetic activity keeps the single active spinner (phase === 'activity_group').
+        const liveModel = deriveFeedModel(recs.slice(0, 4), { name: 'Neon', identity: 'neon', chat: 'place-hp', titles: {}, busy: true, now: 1004 })
+        assert.equal(liveModel.phase, 'activity_group')
+        const liveHost = new MockElement('div')
+        liveHost.innerHTML = liveModel.html.join('')
+        assert.equal(liveHost.querySelectorAll('.pe.acts details.act').length, 1)
+        assert.equal(liveHost.querySelectorAll('.spin').length, 1)
+        assert.doesNotMatch(liveHost.querySelector('.pe.acts details.act summary').textContent, /失败/)
+
+        // Silent wake turn ending with note-free `done` also keeps 1 unified group and flushes learned cleanly.
+        const wakeRecs = [
+            { seq: 10, event: 'task_step', kind: 'skill', skill: 'life__recall', ok: true, time: 2001 },
+            { seq: 11, event: 'task_step', kind: 'skill', skill: 'life__tree_evolve', ok: false, error: "no node ''", time: 2002 },
+            { seq: 12, event: 'learned', kind: 'reaction', name: 'ship_pr_harness_policy', evidence: 'own', op: 'edit', time: 2003 },
+            { seq: 13, event: 'task_step', kind: 'skill', skill: 'life__tree_evolve', ok: true, time: 2004 },
+            { seq: 14, event: 'done', time: 2005 },
+        ]
+        const wakeRendered = rows(wakeRecs, { name: 'Neon', busy: false, backgroundActivity: 'collapsed' })
+        const wakeHost = new MockElement('div')
+        wakeHost.innerHTML = wakeRendered.join('')
+        const wakeActs = wakeHost.querySelectorAll('.pe.acts details.act')
+        assert.equal(wakeActs.length, 1, `expected 1 unified wake activity group, got ${wakeActs.length}`)
+        assert.doesNotMatch(wakeActs[0].querySelector('summary').textContent, /失败/)
+        assert.match(wakeRendered.join('\n'), /ship_pr_harness_policy · own/)
+
+        // Direct API action/outcome path with mid-turn learned between action and outcome stays in 1 group.
+        const apiRecs = [
+            { seq: 30, event: 'user', text: '修改规则', time: 4000 },
+            { seq: 31, event: 'action', verb: 'recall', args: { key: 'k' }, time: 4001 },
+            { seq: 32, event: 'outcome', verb: 'recall', end: 'done', time: 4002 },
+            { seq: 33, event: 'action', verb: 'tree_evolve', args: { op: 'edit', target: 'rule_x' }, time: 4003 },
+            { seq: 34, event: 'learned', kind: 'reaction', name: 'rule_x', evidence: 'owner', op: 'edit', time: 4004 },
+            { seq: 35, event: 'outcome', verb: 'tree_evolve', end: 'done', time: 4005 },
+            { seq: 36, event: 'reply', text: '完成。', time: 4006 },
+        ]
+        const apiRendered = rows(apiRecs, { name: 'Neon', busy: false, backgroundActivity: 'collapsed' })
+        const apiHost = new MockElement('div')
+        apiHost.innerHTML = apiRendered.join('')
+        assert.equal(apiHost.querySelectorAll('.pe.acts').length, 1, 'direct-API action/outcome + mid-turn learned must stay in one activity container')
+        assert.match(apiRendered.join('\n'), /rule_x · owner/)
+
+        // Standalone learned outside an open activity group still renders in its original position.
+        const standalone = [
+            { seq: 20, event: 'user', text: '记一下', time: 3000 },
+            { seq: 21, event: 'learned', kind: 'memory', name: 'pref_dark', evidence: 'owner', time: 3001 },
+            { seq: 22, event: 'reply', text: '记下了。', time: 3002 },
+        ]
+        const standaloneRows = rows(standalone, { name: 'Neon', busy: false, backgroundActivity: 'collapsed' })
+        assert.equal(standaloneRows.length, 3)
+        assert.match(standaloneRows[1], /pref_dark · owner/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})

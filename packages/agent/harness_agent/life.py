@@ -11012,7 +11012,13 @@ class Life:
                 **ctx_extra,
                 **({"warnings": warnings} if warnings else {}),
             })
-        self.chats.record(chat, "learned", kind="reaction", name=str(request.get("name") or op),
+        rec_name = str(
+            (row.get("removed") if isinstance(row, dict) else None)
+            or request.get("name")
+            or request.get("target")
+            or op
+        )
+        self.chats.record(chat, "learned", kind="reaction", name=rec_name,
                           evidence=authority, op=op)
         return {"evolved": row, "op": op, **ctx_extra}
 
