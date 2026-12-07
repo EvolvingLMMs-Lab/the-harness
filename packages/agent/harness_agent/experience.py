@@ -23,6 +23,13 @@ from harness.sdk import atomic_read_text, atomic_write, file_lock, sha256
 
 MAX_EXPERIENCE_ENTRIES = 400
 MAX_ENTRY_TEXT_CHARS = 1200
+MAX_RENDERED_PRIVATE_ENTRY_CHARS = 320
+MAX_RENDERED_CROSS_ROOM_SELF_OWNER_CHARS = 160
+MAX_RENDERED_CROSS_ROOM_PEER_CHARS = 120
+MAX_RENDERED_CURATED_PRIVATE_CHARS = 220
+MAX_RENDERED_CURATED_SHARED_CHARS = 180
+MAX_LOCAL_COMMONS_DIALOGUE_CHARS = 2200
+MAX_LOCAL_COMMONS_DIALOGUE_ENTRIES = 8
 MAX_ACTION_SUMMARY_CHARS = 300
 MAX_EXTERNAL_PROJECTION_CHARS = 800
 DEFAULT_DEDUPE_WINDOW_SECONDS = 15.0
@@ -324,14 +331,37 @@ def _entry_provenance_label(entry: dict[str, Any]) -> str:
     return f"{speaker} @ {place}"
 
 
-def _format_entry_line(entry: dict[str, Any]) -> str:
+def _entry_render_text_limit(entry: dict[str, Any], *, target_trust: str) -> int:
+    """Return the render-time per-entry text cap (lossless on-disk storage preserved)."""
+    target = str(target_trust or "external_shared").strip()
+    entry_trust = str(entry.get("trust") or "private_owner").strip()
+    role = str(entry.get("speaker_role") or "").strip()
+    if target == "private_owner" and entry_trust == "private_owner":
+        return MAX_RENDERED_PRIVATE_ENTRY_CHARS
+    if role in ("self", "owner"):
+        return MAX_RENDERED_CROSS_ROOM_SELF_OWNER_CHARS
+    return MAX_RENDERED_CROSS_ROOM_PEER_CHARS
+
+
+def _format_entry_line(
+    entry: dict[str, Any],
+    *,
+    target_trust: str = "private_owner",
+    text_limit: int | None = None,
+) -> str:
     ts = _format_clock(entry.get("time"))
     prov = _entry_provenance_label(entry)
     text = str(entry.get("text") or "").strip()
     action_summary = str(entry.get("action_summary") or "").strip()
     if action_summary and action_summary not in text:
         text = f"{text} ({action_summary})" if text else action_summary
-    return f"- [{ts} | {prov}] {text}"
+    limit = (
+        _entry_render_text_limit(entry, target_trust=target_trust)
+        if text_limit is None
+        else max(1, int(text_limit))
+    )
+    bounded = _normalize_text(text, limit)
+    return f"- [{ts} | {prov}] {bounded}"
 
 
 def _format_self_action_line(entry: dict[str, Any], *, target_trust: str = "private_owner") -> str:
@@ -1206,13 +1236,14 @@ class ExperienceStream:
         *,
         max_entries: int,
         max_chars: int,
+        target_trust: str = "private_owner",
     ) -> str:
         """Render cross-place dialogue entries under Projection A with provenance-preserving rollup."""
         if not dialogue or max_chars <= 0:
             return ""
         budget = max(240, int(max_chars))
         entry_cap = max(1, int(max_entries))
-        formatted_all = [_format_entry_line(r) for r in dialogue]
+        formatted_all = [_format_entry_line(r, target_trust=target_trust) for r in dialogue]
 
         # Fast path: everything fits verbatim within both entry_cap and budget.
         if len(dialogue) <= entry_cap:
@@ -1499,8 +1530,8 @@ class ExperienceStream:
         self,
         *,
         target_trust: str,
-        max_entries: int = 8,
-        max_chars: int = 1600,
+        max_entries: int = 4,
+        max_chars: int = 900,
     ) -> str:
         """Render visibility-gated curated cross-place summaries (I8 Exposure Gate)."""
         trust = str(target_trust or "external_shared").strip()
@@ -1513,8 +1544,13 @@ class ExperienceStream:
             summaries = [s for s in summaries if s.get("visibility") == "shared"]
         if not summaries:
             return ""
-        budget = max(160, int(max_chars or 1600))
-        cap = max(1, int(max_entries or 8))
+        budget = max(160, int(max_chars or 900))
+        cap = max(1, int(max_entries or 4))
+        per_entry_limit = (
+            MAX_RENDERED_CURATED_SHARED_CHARS
+            if trust == "local_commons"
+            else MAX_RENDERED_CURATED_PRIVATE_CHARS
+        )
         lines: list[str] = []
         used = len(_CURATED_EXPERIENCE_HEADER) + 1
         for rec in reversed(summaries[-cap:]):
@@ -1522,7 +1558,8 @@ class ExperienceStream:
             vis = str(rec.get("visibility") or "shared")
             seqs = rec.get("source_event_seqs") or []
             seq_tag = f"seqs={seqs[0]}..{seqs[-1]}" if len(seqs) > 1 else (f"seq={seqs[0]}" if seqs else "")
-            line = f"- [{ts} | {vis}" + (f" | {seq_tag}" if seq_tag else "") + f"] {rec.get('text', '')}"
+            text = _normalize_text(str(rec.get("text") or ""), per_entry_limit)
+            line = f"- [{ts} | {vis}" + (f" | {seq_tag}" if seq_tag else "") + f"] {text}"
             add = len(line) + (1 if lines else 0)
             if used + add > budget and lines:
                 break
@@ -1669,8 +1706,14 @@ class ExperienceStream:
         latest = max(cursor, int(rows[-1]["seq"])) if rows else cursor
         target_chat = str(for_chat or "")
         trust = str(target_trust or "external_shared").strip()
+        budget = max(240, int(max_chars or 6000))
+        entry_cap = max(1, int(max_entries or 24))
         curated_sec = (
-            self.render_curated_summaries(target_trust=trust, max_entries=8, max_chars=min(1600, max(240, max_chars // 3)))
+            self.render_curated_summaries(
+                target_trust=trust,
+                max_entries=3 if trust == "local_commons" else 4,
+                max_chars=min(650 if trust == "local_commons" else 900, max(240, budget // 4)),
+            )
             if include_curated
             else ""
         )
@@ -1695,8 +1738,6 @@ class ExperienceStream:
 
         # Strictly separate host-verified personal action ledger (2nd-person framing) from
         # exposure-gated cross-place dialogue continuity.
-        budget = max(240, int(max_chars or 6000))
-        entry_cap = max(1, int(max_entries or 24))
         self_actions = (
             [r for r in visible if r.get("kind") in ("self_action", "maintenance")]
             if include_ledger
@@ -1707,6 +1748,16 @@ class ExperienceStream:
             if include_dialogue
             else []
         )
+        dialogue_cap = (
+            min(entry_cap, MAX_LOCAL_COMMONS_DIALOGUE_ENTRIES)
+            if trust == "local_commons"
+            else entry_cap
+        )
+        dialogue_max_budget = (
+            min(budget, MAX_LOCAL_COMMONS_DIALOGUE_CHARS)
+            if trust == "local_commons"
+            else budget
+        )
 
         body = ""
         if self_actions and not dialogue:
@@ -1714,22 +1765,35 @@ class ExperienceStream:
                 self_actions, max_entries=entry_cap, max_chars=budget, target_trust=trust
             )
         elif dialogue and not self_actions:
-            body = self._render_dialogue_section(dialogue, max_entries=entry_cap, max_chars=budget)
+            body = self._render_dialogue_section(
+                dialogue,
+                max_entries=dialogue_cap,
+                max_chars=dialogue_max_budget,
+                target_trust=trust,
+            )
         elif self_actions and dialogue:
             action_full = self._render_self_actions_section(
                 self_actions, max_entries=entry_cap, max_chars=budget, target_trust=trust
             )
-            dialogue_full = self._render_dialogue_section(dialogue, max_entries=entry_cap, max_chars=budget)
+            dialogue_full = self._render_dialogue_section(
+                dialogue,
+                max_entries=dialogue_cap,
+                max_chars=dialogue_max_budget,
+                target_trust=trust,
+            )
             if len(action_full) + 2 + len(dialogue_full) <= budget:
                 body = f"{action_full}\n\n{dialogue_full}"
             else:
                 action_budget = min(len(action_full), max(240, int(budget * 0.4)))
-                dialogue_budget = max(240, budget - action_budget - 2)
+                dialogue_budget = min(dialogue_max_budget, max(240, budget - action_budget - 2))
                 action_sec = self._render_self_actions_section(
                     self_actions, max_entries=max(1, entry_cap // 2), max_chars=action_budget, target_trust=trust
                 )
                 dialogue_sec = self._render_dialogue_section(
-                    dialogue, max_entries=entry_cap, max_chars=dialogue_budget
+                    dialogue,
+                    max_entries=dialogue_cap,
+                    max_chars=dialogue_budget,
+                    target_trust=trust,
                 )
                 body = "\n\n".join(p for p in (action_sec, dialogue_sec) if p)
 

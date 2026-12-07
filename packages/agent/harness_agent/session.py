@@ -473,6 +473,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "stay": {"type": "boolean"},
                 "background": {"type": "boolean"},
                 "id": {"type": "string"},
+                "task_id": {"type": "string"},
             },
             "additionalProperties": False,
         },

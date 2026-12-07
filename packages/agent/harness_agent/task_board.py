@@ -1278,21 +1278,27 @@ class TaskBoard:
         room: str | None = None,
         now: float | None = None,
         max_items: int = 16,
+        max_recent_terminal: int = 3,
     ) -> str:
         """Render the read-only Live Task Board block for turn-context injection."""
         items = self.project(trust=trust, room=room, now=now)
         if not items:
             return ""
         is_private = str(trust or "external_shared").strip() == "private_owner"
-        # Prioritize active tasks first, then most recently reported.
-        items.sort(
-            key=lambda item: (
-                0 if item.get("state") in _ACTIVE_TASK_STATES else 1,
-                -float(item.get("last_reported_at") or 0.0),
-            )
-        )
+        total_cap = max(1, int(max_items))
+        active = [item for item in items if item.get("state") in _ACTIVE_TASK_STATES]
+        terminal = [item for item in items if item.get("state") not in _ACTIVE_TASK_STATES]
+        active.sort(key=lambda item: -float(item.get("last_reported_at") or 0.0))
+        terminal.sort(key=lambda item: -float(item.get("last_reported_at") or 0.0))
+
+        shown_active = active[:total_cap]
+        overflow_active = active[len(shown_active):]
+        terminal_slots = min(max(0, int(max_recent_terminal)), max(0, total_cap - len(shown_active)))
+        shown_terminal = terminal[:terminal_slots]
+        folded_terminal = terminal[len(shown_terminal):]
+
         lines = ["Live Task Board (read-only projection):"]
-        for item in items[: max(1, int(max_items))]:
+        for item in shown_active:
             tid = item["task_id"]
             name = item["task_name"]
             state = item["state"]
@@ -1319,4 +1325,42 @@ class TaskBoard:
                 details.append(f"evidence_ref={item['raw_evidence_ref']}")
             suffix = " | " + " | ".join(details) if details else ""
             lines.append(f"- [{tid} | {state}] {name}{suffix}")
+
+        for item in shown_terminal:
+            tid = item["task_id"]
+            name = _clean_text(item["task_name"], 80)
+            state = item["state"]
+            details = []
+            if is_private and item.get("audience"):
+                details.append(f"audience={item['audience']}")
+            if item.get("result_summary"):
+                details.append(f"result={_clean_text(item['result_summary'], 140)}")
+            else:
+                if item.get("outline"):
+                    details.append(f"outline={_clean_text(item['outline'], 120)}")
+                if item.get("last_progress") and item.get("last_progress") != item.get("outline"):
+                    details.append(f"progress={_clean_text(item['last_progress'], 120)}")
+            if item.get("exit_code") is not None:
+                details.append(f"exit_code={item['exit_code']}")
+            last_rep = float(item.get("last_reported_at") or 0.0)
+            if last_rep > 0:
+                details.append(f"last_reported={_format_hm(last_rep)}")
+            suffix = " | " + " | ".join(details) if details else ""
+            lines.append(f"- [{tid} | {state}] {name}{suffix}")
+
+        if overflow_active:
+            lines.append(f"- (+{len(overflow_active)} more active tasks)")
+
+        if folded_terminal:
+            state_counts: dict[str, int] = {}
+            for item in folded_terminal:
+                st = str(item.get("state") or "unknown")
+                state_counts[st] = state_counts.get(st, 0) + 1
+            ordered_states = [s for s in ("completed", "failed", "cancelled") if state_counts.get(s)]
+            ordered_states.extend(
+                sorted(s for s in state_counts if s not in ("completed", "failed", "cancelled"))
+            )
+            counts = ", ".join(f"{state_counts[s]} {s}" for s in ordered_states)
+            lines.append(f"- (+{len(folded_terminal)} older finished tasks folded: {counts})")
+
         return "\n".join(lines)

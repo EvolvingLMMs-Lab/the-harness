@@ -1294,6 +1294,8 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         self.assertNotIn("Your tree of reactions:", ext_notes)
 
     def test_generous_projection_a_bounds_preserve_900_char_entry(self):
+        from harness_agent.experience import MAX_RENDERED_PRIVATE_ENTRY_CHARS
+
         ident = Identity("neon-900")
         stream = ExperienceStream(ident.directory, clock=lambda: 1796440000.0)
         long_text = "A" * 450 + " MIDDLE_MARKER_900 " + "B" * 430
@@ -1306,10 +1308,17 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
             speaker_role="self",
             text=long_text,
         )
+        # On-disk storage remains lossless up to MAX_ENTRY_TEXT_CHARS (1200).
         self.assertEqual(row["text"], long_text)
+        self.assertEqual(stream.entries()[-1]["text"], long_text)
+        # Render-time Projection A bounds private entries to MAX_RENDERED_PRIVATE_ENTRY_CHARS
+        # while keeping the provenance prefix intact.
         block, _ = stream.render_delta(for_chat=MAIN, target_trust="private_owner", after_seq=0)
-        self.assertIn("MIDDLE_MARKER_900", block)
-        self.assertIn("B" * 430, block)
+        entry_line = next(ln for ln in block.splitlines() if ln.startswith("- ["))
+        prefix, body = entry_line.split("] ", 1)
+        self.assertIn("self @ project:harness-policy", prefix)
+        self.assertLessEqual(len(body), MAX_RENDERED_PRIVATE_ENTRY_CHARS)
+        self.assertTrue(body.endswith("…"))
 
 
 if __name__ == "__main__":

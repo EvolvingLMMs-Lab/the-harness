@@ -5083,6 +5083,31 @@ class Life:
         except (TaskAuthError, OutboxTransitionError, ValueError):
             pass
 
+    def _has_active_bound_work(self, task_id: str) -> bool:
+        """Return True if any live non-archived sub-window/worker or pending room delivery is still bound to `task_id`."""
+        tid = str(task_id or "").strip()
+        if not tid:
+            return False
+        for cid in self.chats.ids():
+            meta = self.chats.meta(cid)
+            if not isinstance(meta, dict) or meta.get("archived"):
+                continue
+            if (
+                str(meta.get("task_id") or "").strip() != tid
+                and str(meta.get("worker_task_id") or "").strip() != tid
+            ):
+                continue
+            del_status = str(meta.get("delegated_status") or "").strip().lower()
+            wrk_status = str(meta.get("worker_status") or "").strip().lower()
+            if cid in self.busy or del_status in ("queued", "running") or wrk_status in ("queued", "running"):
+                return True
+        for meta in list(self._pending_handoff_meta.values()):
+            if not isinstance(meta, dict) or meta.get("invalidated") is True:
+                continue
+            if str(meta.get("task_id") or "").strip() == tid:
+                return True
+        return False
+
     def _sync_task_board_on_intention_change(
         self,
         intention_id: str,
@@ -5122,7 +5147,7 @@ class Life:
             }
             linked = [str(x).strip() for x in (tb_row.get("linked_intention_ids") or ()) if str(x).strip()]
             other_active = [x for x in linked if x != intention_id and x in active_iids]
-            if other_active:
+            if other_active or (op in ("drop", "cancel") and self._has_active_bound_work(tid)):
                 try:
                     self.task_board.upsert(
                         task_id=tid,
@@ -5663,6 +5688,16 @@ class Life:
         source_room = str(request.get("source_room") or "").strip().lstrip("#")
         stay_or_bg = bool(request.get("stay") or request.get("background"))
         now_ts = self.clock()
+        req_tid = str(request.get("task_id") or "").strip()
+        attached_tb_row = None
+        if not shared and req_tid:
+            tb_row = self.task_board.get(req_tid)
+            if (
+                tb_row is not None
+                and not tb_row.get("revoked")
+                and str(tb_row.get("state") or "") in _ACTIVE_TASK_STATES
+            ):
+                attached_tb_row = tb_row
         row = {
             "id": f"i{time.time_ns() % 10**10}",
             "what": what,
@@ -5676,12 +5711,23 @@ class Life:
             **({"source_room": source_room} if source_room else {}),
             **({"place": target_place} if target_place else {}),
             **({"stay": True} if stay_or_bg else {}),
+            **({"task_id": req_tid} if attached_tb_row is not None else {}),
             **when,
             "created": now_ts,
             "touched_at": now_ts,
         }
         self.intentions = [*self.intentions, row][-INTENTIONS:]
         save(self.identity.directory / "intentions.json", self.intentions)
+        if attached_tb_row is not None:
+            try:
+                self.task_board.upsert(
+                    task_id=req_tid,
+                    add_intention_id=row["id"],
+                    last_reported_at=now_ts,
+                    expected_auth_rev=int(attached_tb_row.get("auth_rev") or 1),
+                )
+            except (TaskAuthError, OutboxTransitionError, ValueError):
+                pass
         self.chats.record(chat, "intention", **{k: v for k, v in row.items() if k != "chat"})
         hook = self.hooks.get("intended")
         if hook:
