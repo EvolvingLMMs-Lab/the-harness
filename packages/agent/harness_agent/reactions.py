@@ -89,6 +89,7 @@ CONTEXT_PROVIDERS = (
     "open_commitments",
     "open_commitments_shared",
     "shadow_habits",
+    "hot_memory",
 )
 # Providers restricted by L4 safety boundary when `chat_others == True` (Theorem 3.1 + I8 defense-in-depth).
 PRIVATE_CONTEXT_PROVIDERS = frozenset({
@@ -1665,12 +1666,31 @@ class Tree:
                 return bool(proc.returncode == 0 and (proc.stdout or "").strip())
             return node_name in self._stats
 
+        def _any_node_injects_provider(nodes_map: dict[str, dict[str, Any]], provider: str) -> bool:
+            for node in nodes_map.values():
+                do = node.get("do") if isinstance(node, dict) else None
+                inj = do.get("inject") if isinstance(do, dict) else None
+                provs = inj.get("providers") if isinstance(inj, dict) else None
+                if isinstance(provs, list) and provider in provs:
+                    return True
+            return False
+
         for name, canon in CANONICAL_CONTROL_NODES.items():
             cur = updated_map.get(name)
             if not isinstance(cur, dict):
                 if name == "skill_escalated":
                     parent_name = canon.get("parent")
                     if parent_name in updated_map and not _node_ever_in_git_history(name):
+                        clean = _canonical_node_payload(deepcopy(canon))
+                        updated_map[name] = clean
+                        changed.append(clean)
+                elif name == "hot_memory_context":
+                    parent_name = canon.get("parent")
+                    if (
+                        parent_name in updated_map
+                        and not _any_node_injects_provider(updated_map, "hot_memory")
+                        and not _node_ever_in_git_history(name)
+                    ):
                         clean = _canonical_node_payload(deepcopy(canon))
                         updated_map[name] = clean
                         changed.append(clean)

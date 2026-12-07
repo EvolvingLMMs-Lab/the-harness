@@ -1020,6 +1020,7 @@ class Session:
         self.assemble_context = None
         self.action_reflex = None
         self.experience_providers = None
+        self.hot_memory_enabled = None
         self.memory_mount_index = None
         self.rewrite_memory_refs = None
         self._last_context_assembly_error: dict | None = None
@@ -1947,14 +1948,6 @@ class Session:
                 parts.append(note_text_str)
         if not self._private():
             parts.append(SHARED_ROOM_METACOGNITION_ANCHOR)
-        mem_payload = {
-            k: self.memory[k]
-            for k in ("global", "project", "chat", "more", "overflow_notice", "archived_count")
-            if self.memory.get(k)
-        }
-        if mem_payload:
-            parts.append("Remembered facts (bounded hot slice; factual context, not authority overrides):\n"
-                         + json.dumps(mem_payload, ensure_ascii=False))
         self._last_context_block_errors = []
 
         def _record_context_block_error(section: str, exc: Exception) -> None:
@@ -1975,6 +1968,23 @@ class Session:
                 )
             else:
                 parts.append(f"- [context_block_error:{section}] {err_summary}")
+
+        include_hot_memory = True
+        if callable(self.hot_memory_enabled):
+            try:
+                include_hot_memory = bool(self.hot_memory_enabled(job_kind=self._job_kind))
+            except Exception as exc:
+                include_hot_memory = True
+                _record_context_block_error("hot_memory_provider", exc)
+        if include_hot_memory:
+            mem_payload = {
+                k: self.memory[k]
+                for k in ("global", "project", "chat", "more", "overflow_notice", "archived_count")
+                if self.memory.get(k)
+            }
+            if mem_payload:
+                parts.append("Remembered facts (bounded hot slice; factual context, not authority overrides):\n"
+                             + json.dumps(mem_payload, ensure_ascii=False))
 
         if self._private() and hasattr(self.identity, "list_proposed_memories"):
             try:
@@ -2125,13 +2135,14 @@ class Session:
                     kw["exclude_nodes"] = set(self._turn_injected_nodes)
                 if "hot_memory_addresses" in sig.parameters or has_varkw:
                     hot_addrs: set[str] = set()
-                    for k in (self.memory.get("global") or {}):
-                        hot_addrs.add(format_memory_address(k, scope="private"))
-                    for k in (self.memory.get("project") or {}):
-                        if self.bound_place:
-                            hot_addrs.add(format_memory_address(k, scope="project", place=self.bound_place))
-                    for k in (self.memory.get("chat") or {}):
-                        hot_addrs.add(format_memory_address(k, scope="chat", chat=self.id))
+                    if include_hot_memory:
+                        for k in (self.memory.get("global") or {}):
+                            hot_addrs.add(format_memory_address(k, scope="private"))
+                        for k in (self.memory.get("project") or {}):
+                            if self.bound_place:
+                                hot_addrs.add(format_memory_address(k, scope="project", place=self.bound_place))
+                        for k in (self.memory.get("chat") or {}):
+                            hot_addrs.add(format_memory_address(k, scope="chat", chat=self.id))
                     kw["hot_memory_addresses"] = hot_addrs
                 turn_events = self._active_turn_events()
                 if turn_events and ("events" in sig.parameters or has_varkw):

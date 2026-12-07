@@ -2225,6 +2225,8 @@ class Life:
         "commons.file_updated",
         "room.handoff",
         "skill.escalated",
+        "skill.completed",
+        "action.refused",
         "session.model_changed",
         "session.compacted",
     })
@@ -3011,9 +3013,10 @@ class Life:
             for r in rows[:8]:
                 lines.append(f"- [{r.get('id') or ''}] {str(r.get('what') or '').strip()} — breakpoint: {str(r.get('breakpoint') or '').strip()}")
             return "\n".join(lines)
-        if provider in ("action_ledger", "experience", "curated_experience_shared"):
-            # Rendered transactionally with per-chat `last_experience_seq` cursor in `Session._turn_context()`
-            # via `Life._active_experience_providers()` + `ExperienceStream.render_for_providers()`.
+        if provider in ("action_ledger", "experience", "curated_experience_shared", "hot_memory"):
+            # Rendered transactionally in `Session._turn_context()`:
+            # - experience/ledger via `Life._active_experience_providers()` + `ExperienceStream.render_for_providers()`
+            # - `hot_memory` via `Life._hot_memory_enabled_by_tree()` + `Identity.memory_context()`
             return ""
         return ""
 
@@ -3354,6 +3357,9 @@ class Life:
                 nonlocal cached_hot_addrs
                 if cached_hot_addrs is not None:
                     return cached_hot_addrs
+                if not self._hot_memory_enabled_by_tree(chat, job_kind=job_kind):
+                    cached_hot_addrs = set()
+                    return cached_hot_addrs
                 addrs: set[str] = set()
                 try:
                     mctx = self.identity.memory_context(chat=chat, place=place_id, private=not is_shared)
@@ -3664,6 +3670,34 @@ class Life:
             provs -= set(PRIVATE_CONTEXT_PROVIDERS)
         return provs
 
+    def _tree_manages_hot_memory_provider(self) -> bool:
+        """True when the Behavior Tree declares or previously owned the `hot_memory` provider
+        (`hot_memory_context`, any node referencing `hot_memory` in `inject.providers`, or an
+        explicit removal tombstone for `hot_memory_context`). Legacy pre-upgrade trees without
+        any hot_memory management return False so they fall back cleanly."""
+        if self.tree.node("hot_memory_context") is not None:
+            return True
+        for node in (self.tree.data.get("nodes") or ()):
+            do = node.get("do") if isinstance(node, dict) else None
+            inj = do.get("inject") if isinstance(do, dict) else None
+            provs = inj.get("providers") if isinstance(inj, dict) else None
+            if isinstance(provs, list) and "hot_memory" in provs:
+                return True
+        if hasattr(self.tree, "was_explicitly_removed") and self.tree.was_explicitly_removed("hot_memory_context"):
+            return True
+        return False
+
+    def _hot_memory_enabled_by_tree(self, chat: str, *, job_kind: str = "owner") -> bool:
+        """Evaluate Plane 2 (`context_assembly`) to decide whether the bounded hot memory slice
+        should be mounted for `chat`. L4 private/shared/sealed isolation is enforced downstream
+        by `Identity.memory_context(..., private=not is_shared)`."""
+        if not self._tree_manages_hot_memory_provider():
+            return True
+        verb = "wake" if job_kind == "wake" else "respond"
+        bb = self._view(chat=chat, action={"name": verb, "verb": verb, "job_kind": job_kind})
+        assembled = self.tree.assemble_context(bb, record_use=False)
+        return "hot_memory" in (assembled.get("providers") or ())
+
     def render_experience_via_tree(
         self,
         chat: str,
@@ -3791,6 +3825,8 @@ class Life:
             return f"sharing personal workspace update in #{room_name}"
         if kind == "skill.escalated":
             return f"skill {data.get('skill') or 'reflex'} escalated: {data.get('reason') or ''}"
+        if kind == "skill.completed":
+            return f"skill {data.get('skill') or 'reflex'} completed"
         if kind == "turn.settled":
             return "continuing my train of thought"
         if kind == "session.model_changed":
@@ -3926,6 +3962,7 @@ class Life:
                 event.get("kind") in (
                     "turn.settled",
                     "skill.escalated",
+                    "skill.completed",
                     "intention.due",
                     "session.model_changed",
                     "session.compacted",
@@ -6109,6 +6146,7 @@ class Life:
             session.assemble_context = lambda action, chat=chat, **kw: self.assemble_context(chat, action, **kw)
             session.action_reflex = lambda act_desc, chat=chat: self._assemble_action_reflex(chat, act_desc)
             session.experience_providers = lambda job_kind="owner", chat=chat: self._active_experience_providers(chat, job_kind=job_kind)
+            session.hot_memory_enabled = lambda job_kind="owner", chat=chat: self._hot_memory_enabled_by_tree(chat, job_kind=job_kind)
             session.memory_mount_index = lambda: self.tree.memory_mount_index()
             session.rewrite_memory_refs = lambda old_addrs, new_addr: self.tree.rewrite_memory_refs(old_addrs, new_addr)
             session.resolve_mentions = lambda text, chat=chat: self.resolve_mentions(chat, text)
@@ -7415,6 +7453,7 @@ class Life:
                     "intention.due",
                     "calendar.due",
                     "skill.escalated",
+                    "skill.completed",
                     "room.handoff",
                     "commons.send",
                     "turn.settled",
@@ -8365,6 +8404,10 @@ class Life:
             for row in reversed(self.experience.entries()):
                 if str(row.get("action_id") or "") in ekey_candidates or str(row.get("seq") or "") == ekey:
                     return {"ok": True, "kind": "experience", "ref_id": raw_ref, "entry": row}
+            if hasattr(self.experience, "archived_entries"):
+                for row in reversed(self.experience.archived_entries()):
+                    if str(row.get("action_id") or "") in ekey_candidates or str(row.get("seq") or "") == ekey:
+                        return {"ok": True, "kind": "experience", "ref_id": raw_ref, "entry": row, "archived": True}
             return {"error": f"experience entry not found: {ekey!r}"}
 
         try:
@@ -11574,6 +11617,31 @@ class Life:
                     {**esc_ev, **({"deferred": True} if self.asleep_since else {})}
                 )
                 self._persist()
+        elif executed and outcome.get("end") == "done":
+            prev_depth = 0
+            if isinstance(event, dict) and event.get("kind") == "skill.completed":
+                try:
+                    prev_depth = int((event.get("data") or {}).get("chain_depth") or 0)
+                except (TypeError, ValueError):
+                    prev_depth = 0
+            next_depth = prev_depth + 1
+            if next_depth <= 8:
+                self._emit_internal_event(
+                    chat,
+                    "skill.completed",
+                    {
+                        "skill": name,
+                        "end": "done",
+                        "node": str((taken or {}).get("node") or "") or None,
+                        "manual": bool(is_manual),
+                        "result": str(outcome.get("result") or "")[:500],
+                        "elapsed": elapsed,
+                        "chat": chat,
+                        "chain_depth": next_depth,
+                    },
+                    place=getattr(place, "id", None),
+                    own=False,
+                )
         if outcome.get("end") in ("failed", "unknown") and not (isinstance(taken, dict) and taken.get("_suppress_fail_wake")):
             fail_ev = {"kind": "asp.outcome", "scope": "internal", "end": outcome["end"], "verb": f"skill.{name}",
                        "place": getattr(place, "id", None), "origin_whose": "own",
@@ -11698,7 +11766,17 @@ class Life:
         job = Job("wake", chat, why=["quiet learning review"], whose="own", node="quiet_review", review_only=True)
         self._submit(job, persist=False)
 
-    def submit_quiet_dream(self, *, hot_memories=(), scoped_memories=(), recent_turns=()) -> bool:
+    def submit_quiet_dream(
+        self,
+        *,
+        hot_memories=(),
+        scoped_memories=(),
+        recent_turns=(),
+        hot_memories_total: int | None = None,
+        hot_memories_omitted: int = 0,
+        scoped_memories_total: int | None = None,
+        scoped_memories_omitted: int = 0,
+    ) -> bool:
         """Schedule a silent dreaming consolidation wake on MAIN (ACP parity with HTTP
         `consolidate_memory` + `consolidate_topology` + daily review when no separate HTTP
         `learning.review_model` is set)."""
@@ -11713,6 +11791,12 @@ class Life:
                 return False
         with self.learning._lock:
             self.learning._reviewing += 1
+        hot_list = list(hot_memories or ())
+        scoped_list = list(scoped_memories or ())
+        eff_hot_total = len(hot_list) if hot_memories_total is None else max(len(hot_list), int(hot_memories_total))
+        eff_hot_omitted = max(int(hot_memories_omitted or 0), max(0, eff_hot_total - len(hot_list)))
+        eff_scoped_total = len(scoped_list) if scoped_memories_total is None else max(len(scoped_list), int(scoped_memories_total))
+        eff_scoped_omitted = max(int(scoped_memories_omitted or 0), max(0, eff_scoped_total - len(scoped_list)))
         job = Job(
             "wake",
             MAIN,
@@ -11721,9 +11805,13 @@ class Life:
             node="dreaming",
             review_only=True,
             dream_only=True,
-            hot_memories=list(hot_memories or ()),
-            scoped_memories=list(scoped_memories or ()),
+            hot_memories=hot_list,
+            scoped_memories=scoped_list,
             recent_turns=list(recent_turns or ()),
+            hot_memories_total=eff_hot_total,
+            hot_memories_omitted=eff_hot_omitted,
+            scoped_memories_total=eff_scoped_total,
+            scoped_memories_omitted=eff_scoped_omitted,
         )
         self._submit(job, persist=False)
         return True
@@ -12144,6 +12232,38 @@ class Life:
                     else None
                 )
                 if job.data.get("dream_only"):
+                    all_dream_skills = [
+                        {"name": s["name"], "description": str(s.get("description") or "")[:200],
+                         "context": self.tree.context_of(s["name"])}
+                        for s in self.learning.skills()
+                        if not s.get("archived") and s.get("loaded", True)
+                    ]
+                    shown_skills = all_dream_skills[:40]
+                    skills_omitted = max(0, len(all_dream_skills) - len(shown_skills))
+                    raw_hot = list(job.data.get("hot_memories") or ())
+                    shown_hot = raw_hot[:40]
+                    hot_total = max(len(raw_hot), int(job.data.get("hot_memories_total") or 0))
+                    hot_omitted = max(int(job.data.get("hot_memories_omitted") or 0), max(0, hot_total - len(shown_hot)))
+                    raw_scoped = list(job.data.get("scoped_memories") or ())
+                    shown_scoped = raw_scoped[:30]
+                    scoped_total = max(len(raw_scoped), int(job.data.get("scoped_memories_total") or 0))
+                    scoped_omitted = max(int(job.data.get("scoped_memories_omitted") or 0), max(0, scoped_total - len(shown_scoped)))
+                    slice_omissions: dict = {}
+                    if skills_omitted > 0:
+                        slice_omissions["skills_total"] = len(all_dream_skills)
+                        slice_omissions["skills_omitted"] = skills_omitted
+                    if hot_omitted > 0:
+                        slice_omissions["hot_memories_total"] = hot_total
+                        slice_omissions["hot_memories_omitted"] = hot_omitted
+                    if scoped_omitted > 0:
+                        slice_omissions["scoped_memories_total"] = scoped_total
+                        slice_omissions["scoped_memories_omitted"] = scoped_omitted
+                    if hot_omitted > 0 or scoped_omitted > 0:
+                        slice_omissions["memory_slice_notice"] = (
+                            f"Memory payload is a bounded slice (hot: {len(shown_hot)}/{hot_total}, "
+                            f"scoped: {len(shown_scoped)}/{scoped_total}); use life__recall(op='list', ...) "
+                            f"to inspect omitted entries before assuming completeness."
+                        )
                     dream_ev = {
                         "kind": "learning.consolidate_ready",
                         "scope": "internal",
@@ -12181,14 +12301,10 @@ class Life:
                                 "NEVER ignore the error or claim it was saved — immediately compress or split into a focused "
                                 "new key and retry until the write succeeds — then end silently."
                             ),
-                            "skills": [
-                                {"name": s["name"], "description": str(s.get("description") or "")[:200],
-                                 "context": self.tree.context_of(s["name"])}
-                                for s in self.learning.skills()
-                                if not s.get("archived") and s.get("loaded", True)
-                            ][:40],
-                            "hot_memories": list(job.data.get("hot_memories") or ())[:40],
-                            "scoped_memories": list(job.data.get("scoped_memories") or ())[:30],
+                            "skills": shown_skills,
+                            "hot_memories": shown_hot,
+                            "scoped_memories": shown_scoped,
+                            **slice_omissions,
                             "custom_tree": self.tree.describe_custom_context(),
                             "recent_turns": list(job.data.get("recent_turns") or ())[-40:],
                             **({"recent_wakes": wake_summary["recent_wakes"],

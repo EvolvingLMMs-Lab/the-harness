@@ -1203,6 +1203,23 @@ class TaskRun:
             or getattr(exc, "error_kind", None) == "refused"
         )
 
+    @staticmethod
+    def _truncate_host_tool_output(serialized: str, limit: int = 48000) -> str:
+        """Bound host-tool output to `limit` chars while appending an explicit visible
+        truncation notice whenever content is clipped (never silently drops a tail)."""
+        total = len(serialized)
+        if total <= limit:
+            return serialized
+        suffix_tpl = "\n... [truncated: showing {shown} of {total} chars; narrow query or paginate]"
+        max_notice_len = len(suffix_tpl.format(shown=limit, total=total))
+        head_len = max(0, limit - max_notice_len)
+        notice = suffix_tpl.format(shown=head_len, total=total)
+        if head_len + len(notice) > limit:
+            head_len = max(0, limit - len(notice))
+            notice = suffix_tpl.format(shown=head_len, total=total)
+        out = serialized[:head_len] + notice
+        return out[:limit] if len(out) > limit else out
+
     def _host_tool_request(self, request: dict) -> None:
         """Execute a host-owned tool call requested from the kernel namespace via ask_host."""
         identifier = request.get("id")
@@ -4065,7 +4082,7 @@ class TaskRun:
                     if isinstance(value, dict) and value.get("error") and value.get("ok") is not True:
                         batch_errors.append(f"{name}: {str(value.get('error'))[:120]}")
                     serialized = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
-                    _append_tool_result(call_id, name, serialized[:48000])
+                    _append_tool_result(call_id, name, self._truncate_host_tool_output(serialized, 48000))
                     self.reason = "program_end"
                 except Exception as err:
                     err_text = str(err) or type(err).__name__

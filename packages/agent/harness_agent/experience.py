@@ -12,6 +12,7 @@ Separates identity continuity from per-occasion capability boundaries (Phase 2 /
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -441,6 +442,7 @@ class ExperienceStream:
     ):
         self.directory = Path(directory)
         self.path = self.directory / "experience.jsonl"
+        self.archive_path = self.directory / "experience-archive.jsonl"
         self.meta_path = self.directory / "experience-meta.json"
         self.curated_path = self.directory / "curated-experience.jsonl"
         self._lock_path = self.directory / ".experience.lock"
@@ -561,18 +563,23 @@ class ExperienceStream:
             return 0
         return max(0, int(visible[-keep]["seq"]) - 1)
 
-    def _prune_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Bounded chronological retention with dedicated habit-bucket cap so high-frequency
-        0-LLM habit runs can never evict owner messages or substantive dialogue/deliberate
-        entries while keeping total rows strictly <= `self.max_entries`."""
+    def _split_pruned_rows(
+        self,
+        rows: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Partition rows into `(kept, dropped)` with bounded chronological retention and a
+        dedicated habit-bucket cap so high-frequency 0-LLM habit runs can never evict owner
+        messages or substantive dialogue/deliberate entries while keeping total retained rows
+        strictly <= `self.max_entries`."""
         if len(rows) <= self.max_entries:
-            return rows
+            return rows, []
         habit_indices = [
             i for i, r in enumerate(rows)
             if r.get("kind") == "self_action" and r.get("origin") == "habit"
         ]
         if not habit_indices:
-            return rows[-self.max_entries:]
+            cut = len(rows) - self.max_entries
+            return rows[cut:], rows[:cut]
         non_habit_indices = [
             i for i, r in enumerate(rows)
             if not (r.get("kind") == "self_action" and r.get("origin") == "habit")
@@ -591,11 +598,86 @@ class ExperienceStream:
             keep_non_habit = set(non_habit_indices[-non_habit_cap:]) if non_habit_cap > 0 else set()
             keep_habit = set(habit_indices[-habit_cap:])
         keep = keep_non_habit | keep_habit
-        return [r for i, r in enumerate(rows) if i in keep]
+        kept = [r for i, r in enumerate(rows) if i in keep]
+        dropped = [r for i, r in enumerate(rows) if i not in keep]
+        return kept, dropped
+
+    def _prune_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Bounded chronological retention with dedicated habit-bucket cap so high-frequency
+        0-LLM habit runs can never evict owner messages or substantive dialogue/deliberate
+        entries while keeping total rows strictly <= `self.max_entries`."""
+        kept, _ = self._split_pruned_rows(rows)
+        return kept
+
+    @staticmethod
+    def _scrub_archive_value(value: Any) -> Any:
+        if isinstance(value, str):
+            return scrub_secrets(value)
+        if isinstance(value, list):
+            return [ExperienceStream._scrub_archive_value(v) for v in value]
+        if isinstance(value, dict):
+            return {k: ExperienceStream._scrub_archive_value(v) for k, v in value.items()}
+        return value
+
+    def _append_archive_unlocked(self, dropped: list[dict[str, Any]]) -> None:
+        """Append secret-scrubbed trimmed rows to append-only `experience-archive.jsonl`
+        with private permissions (`0o600` on POSIX) so older experience entries are never
+        silently destroyed."""
+        if not dropped:
+            return
+        self.directory.mkdir(parents=True, exist_ok=True)
+        lines = "".join(
+            json.dumps(self._scrub_archive_value(r), ensure_ascii=False) + "\n"
+            for r in dropped
+        )
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        fd = os.open(str(self.archive_path), flags, 0o600)
+        try:
+            os.write(fd, lines.encode("utf-8"))
+        finally:
+            os.close(fd)
+        if os.name != "nt":
+            try:
+                os.chmod(self.archive_path, 0o600)
+            except OSError:
+                pass
+
+    def _read_archived_entries_unlocked(self) -> list[dict[str, Any]]:
+        if not self.archive_path.exists():
+            return []
+        try:
+            raw = atomic_read_text(self.archive_path)
+        except OSError:
+            return []
+        entries: list[dict[str, Any]] = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("seq"), int):
+                entries.append(row)
+        return entries
+
+    def archived_entries(self) -> list[dict[str, Any]]:
+        """Read a snapshot of archived experience entries trimmed from the hot rolling window."""
+        if not self.archive_path.exists():
+            return []
+        if not self._lock_path.exists():
+            return list(self._read_archived_entries_unlocked())
+        with file_lock(self._lock_path):
+            return list(self._read_archived_entries_unlocked())
 
     def _write_rows_unlocked(self, rows: list[dict[str, Any]]) -> None:
-        rows = self._prune_rows(rows)
-        body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
+        kept, dropped = self._split_pruned_rows(rows)
+        if dropped:
+            self._append_archive_unlocked(dropped)
+        body = "\n".join(json.dumps(r, ensure_ascii=False) for r in kept) + "\n"
         atomic_write(self.path, body, private=True)
 
     def record_self_action(

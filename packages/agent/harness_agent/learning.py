@@ -1201,13 +1201,18 @@ class Learning:
         rows = [row for row in self.skills() if not row.get("archived") and row.get("loaded", True)]
         if rows:
             runner = "life__run_skill(name=..., args=...)" if native_agent else "life.run_skill(name, args)"
+            skill_lines = [
+                f"- {row['name']}: {row.get('description') or ''} [{row.get('kind') or row['evidence']}]"
+                for row in rows[:60]
+            ]
+            if len(rows) > 60:
+                skill_lines.append(
+                    f"... (+{len(rows) - 60} more skills omitted from summary; inspect via life__state or workspace library)"
+                )
             parts.append(
                 f"Your learned behaviors & skills (invoke with {runner} before doing a matching task "
                 f"so its Behavior Tree context branches activate automatically):\n"
-                + "\n".join(
-                    f"- {row['name']}: {row.get('description') or ''} [{row.get('kind') or row['evidence']}]"
-                    for row in rows[:60]
-                )
+                + "\n".join(skill_lines)
             )
         tree = getattr(self.life, "tree", None)
         if tree is not None and hasattr(tree, "behaviors_for_place"):
@@ -2109,6 +2114,7 @@ class Learning:
             )
             if (needs_mem or needs_topology or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
                 usage = self.identity.memory_usage() if hasattr(self.identity, "memory_usage") else None
+                hot_total = len(hot_active)
                 hot_payload = [
                     {
                         "key": r["key"],
@@ -2122,6 +2128,8 @@ class Learning:
                     }
                     for r in hot_active[:40]
                 ]
+                hot_omitted = max(0, hot_total - len(hot_payload))
+                scoped_total = len(scoped_active)
                 scoped_payload = least_recently_used_first([
                     {
                         "key": r["key"],
@@ -2132,10 +2140,15 @@ class Learning:
                     }
                     for r in scoped_active
                 ])[:30]
+                scoped_omitted = max(0, scoped_total - len(scoped_payload))
                 if self.life.submit_quiet_dream(
                     hot_memories=hot_payload,
                     scoped_memories=scoped_payload,
                     recent_turns=turns[-40:],
+                    hot_memories_total=hot_total,
+                    hot_memories_omitted=hot_omitted,
+                    scoped_memories_total=scoped_total,
+                    scoped_memories_omitted=scoped_omitted,
                 ):
                     acp_dream_scheduled = True
         receipt = mem_result.get("receipt") or {"merged": [], "moved": [], "archived": [], "summary": "no changes"}

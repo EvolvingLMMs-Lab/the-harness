@@ -325,6 +325,16 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "do": {"inject": {"providers": ["places", "norms"]}},
     },
     {
+        "name": "hot_memory_context",
+        "parent": "context_assembly",
+        "order": 120.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "cognitive entry -> assemble bounded hot memory slice (filtered by chat trust)",
+        "when": {"action": ["respond", "wake"]},
+        "do": {"inject": {"providers": ["hot_memory"]}},
+    },
+    {
         "name": "experience_context",
         "parent": "context_assembly",
         "order": 150.0,
@@ -928,6 +938,7 @@ BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
     "sleep_entered": {"zh": "自主额度用尽通知", "en": "Asleep budget notice"},
     # Context assembly
     "base_context": {"zh": "基础空间与规范", "en": "Base places and norms"},
+    "hot_memory_context": {"zh": "热记忆上下文", "en": "Hot memory context"},
     "experience_context": {"zh": "经历与承诺上下文", "en": "Experience and commitments"},
     "shared_room_exp": {"zh": "共享房间公开经历", "en": "Shared room experience"},
     "private_exp": {"zh": "私聊完整经历", "en": "Private experience"},
@@ -1025,7 +1036,7 @@ def node_display_label(node: dict[str, Any]) -> dict[str, str] | None:
 CANONICAL_CONTROL_NODES: dict[str, dict[str, Any]] = {
     n["name"]: _canonical_node_payload(n)
     for n in (*T_MIN_NODES, *EXT_LEARNING_NODES, *RULE_AUTONOMOUS_NODES, THOUGHT_MOMENTUM_NODE)
-    if n["name"] in ("active_idle", "thought_momentum", "quiet_review", "dreaming", "unhandled_world", "skill_escalated")
+    if n["name"] in ("active_idle", "thought_momentum", "quiet_review", "dreaming", "unhandled_world", "skill_escalated", "hot_memory_context")
 }
 
 
