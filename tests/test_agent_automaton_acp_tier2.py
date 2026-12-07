@@ -52,6 +52,7 @@ from harness_external_agents.bt_hook import (  # noqa: E402
     BTHookSessionConfig,
     HARNESS_BT_HOOK_ID_KEY,
     detect_hook_vendor,
+    extract_hook_call,
     is_harness_host_tool,
 )
 from harness_external_agents.conversation import AcpConversationRun  # noqa: E402
@@ -464,6 +465,8 @@ class Tier2BBTHookProtocolAndFailOpenTests(unittest.TestCase):
                 self.assertNotIn("additionalContext", out_str)
                 self.assertNotIn("systemMessage", out_str)
                 self.assertNotIn("hookSpecificOutput", out_str)
+                self.assertNotIn("overwrite", out_str)
+                self.assertNotIn("injectSteps", out_str)
                 if vendor in ("claude", "codex"):
                     self.assertEqual(out_str, "")
                 elif vendor in ("gemini", "agy"):
@@ -514,6 +517,110 @@ class Tier2BBTHookProtocolAndFailOpenTests(unittest.TestCase):
             refused_evs = [e for e in events if e[0] == "bt_hook.refused"]
             self.assertEqual(len(allowed_evs), 5)
             self.assertEqual(len(refused_evs), 5)
+        finally:
+            server.close()
+
+    def test_agy_toolcall_payload_extraction_and_host_bridge_exempt(self):
+        # 1. Antigravity PreToolUse camelCase protojson with nested toolCall
+        agy_payload = {
+            "toolCall": {
+                "id": "toolu_01",
+                "name": "search_web",
+                "args": {"query": "harness automaton"},
+            },
+            "stepIdx": 19,
+            "hookEventName": "PreToolUse",
+            "cwd": self.folder.name,
+        }
+        tool_name, tool_input, cwd = extract_hook_call(agy_payload, vendor="agy")
+        self.assertEqual(tool_name, "search_web")
+        self.assertEqual(tool_input, {"query": "harness automaton"})
+        self.assertEqual(cwd, self.folder.name)
+
+        # workspacePaths fallback when cwd is omitted
+        tool2, args2, cwd2 = extract_hook_call(
+            {
+                "toolCall": {"id": "toolu_02", "name": "run_command", "args": {"CommandLine": "npm test"}},
+                "workspacePaths": ["/ws/antigravity"],
+                "hookEventName": "PreToolUse",
+            },
+            vendor="agy",
+        )
+        self.assertEqual(tool2, "run_command")
+        self.assertEqual(args2, {"CommandLine": "npm test"})
+        self.assertEqual(cwd2, "/ws/antigravity")
+
+        # 2. Host-bridge exemption includes Antigravity MCP naming prefixes
+        for bridge_name in (
+            "mcp_harness-host_life__showcase",
+            "default_api:mcp_harness-host_life__showcase",
+            "default_api:harness-host:life__remember",
+            "default_api:end_turn_silent",
+        ):
+            self.assertTrue(is_harness_host_tool(bridge_name), f"expected exempt: {bridge_name}")
+        for non_bridge in ("search_web", "run_command", "default_api:run_command", "mcp_other-server_read"):
+            self.assertFalse(is_harness_host_tool(non_bridge), f"must not be exempt: {non_bridge}")
+
+        # 3. End-to-end CLI `--vendor agy` with nested toolCall: deny, allow, and host-bridge bypass
+        guard_calls: list[tuple[str, dict]] = []
+
+        def guard(name: str, args: dict):
+            guard_calls.append((name, dict(args)))
+            if name == "search_web":
+                return {
+                    "end": "refused",
+                    "node": "guard_no_search_web",
+                    "reason": "blocked by Behavior Tree node guard_no_search_web: offline mode",
+                }
+            return None
+
+        server = BTHookServer(guard)
+        try:
+            res_deny = _run_hook_cli("agy", agy_payload, url=server.check_url, token=server.token)
+            self.assertEqual(res_deny.returncode, 0, res_deny.stderr)
+            deny_out = res_deny.stdout.decode("utf-8").strip()
+            self.assertNotIn("overwrite", deny_out)
+            self.assertNotIn("injectSteps", deny_out)
+            deny_json = json.loads(deny_out)
+            self.assertEqual(deny_json.get("decision"), "deny")
+            self.assertIn("guard_no_search_web", deny_json.get("reason", ""))
+            self.assertEqual(guard_calls[-1][0], "search_web")
+            self.assertEqual(guard_calls[-1][1].get("query"), "harness automaton")
+
+            allow_payload = {
+                "toolCall": {
+                    "id": "toolu_03",
+                    "name": "run_command",
+                    "args": {"CommandLine": "git status"},
+                },
+                "stepIdx": 20,
+                "hookEventName": "PreToolUse",
+                "cwd": self.folder.name,
+            }
+            res_allow = _run_hook_cli("agy", allow_payload, url=server.check_url, token=server.token)
+            self.assertEqual(res_allow.returncode, 0, res_allow.stderr)
+            allow_out = res_allow.stdout.decode("utf-8").strip()
+            self.assertNotIn("overwrite", allow_out)
+            self.assertNotIn("injectSteps", allow_out)
+            self.assertEqual(json.loads(allow_out), {"decision": "allow"})
+            self.assertEqual(guard_calls[-1][0], "run_command")
+            self.assertEqual(guard_calls[-1][1].get("CommandLine"), "git status")
+
+            before = len(guard_calls)
+            for bridge_name in (
+                "mcp_harness-host_life__showcase",
+                "default_api:mcp_harness-host_life__showcase",
+            ):
+                bridge_payload = {
+                    "toolCall": {"id": "toolu_04", "name": bridge_name, "args": {"op": "list"}},
+                    "stepIdx": 21,
+                    "hookEventName": "PreToolUse",
+                    "cwd": self.folder.name,
+                }
+                res_b = _run_hook_cli("agy", bridge_payload, url=server.check_url, token=server.token)
+                self.assertEqual(res_b.returncode, 0)
+                self.assertEqual(json.loads(res_b.stdout.decode("utf-8")), {"decision": "allow"})
+            self.assertEqual(len(guard_calls), before, "Antigravity host-bridge MCP tools must bypass action_guard")
         finally:
             server.close()
 
@@ -626,6 +733,7 @@ class Tier2BSessionIsolationAndGitCleanlinessTests(unittest.TestCase):
     def test_never_touches_user_home_vendor_configs_even_when_cwd_is_home(self):
         fake_home = self.root / "fake-home"
         home_files = {
+            fake_home / ".agents" / "hooks.json": b'{"userAgy": {"PreToolUse": []}}\n',
             fake_home / ".claude" / "settings.json": b'{"userClaude": true, "keep": "exact"}\n',
             fake_home / ".codex" / "hooks.json": b'{"userCodex": true}\n',
             fake_home / ".gemini" / "settings.json": b'{"userGemini": true}\n',
@@ -713,9 +821,23 @@ class Tier2BSessionIsolationAndGitCleanlinessTests(unittest.TestCase):
                     self.assertEqual(cursor_cfg["version"], 1)
                     self.assertFalse(cursor_cfg["hooks"]["preToolUse"][0]["failClosed"])
                     self.assertFalse(cursor_cfg["hooks"]["beforeShellExecution"][0]["failClosed"])
-                elif vendor in ("gemini", "agy"):
+                elif vendor == "gemini":
                     gem_cfg = json.loads((target_cwd / ".gemini" / "settings.json").read_text(encoding="utf-8"))
                     self.assertEqual(gem_cfg["hooks"]["BeforeTool"][0]["hooks"][0]["timeout"], 5000)
+                elif vendor == "agy":
+                    self.assertFalse((target_cwd / ".gemini" / "settings.json").exists())
+                    agy_path = target_cwd / ".agents" / "hooks.json"
+                    self.assertTrue(agy_path.is_file(), f"agy must write .agents/hooks.json in {label}")
+                    agy_cfg = json.loads(agy_path.read_text(encoding="utf-8"))
+                    expected_key = f"harness-bt-hook-{cfg.hook_id}"
+                    self.assertIn(expected_key, agy_cfg)
+                    self.assertNotIn("hooks", agy_cfg)
+                    pre = agy_cfg[expected_key]["PreToolUse"]
+                    self.assertEqual(len(pre), 1)
+                    self.assertEqual(pre[0]["matcher"], "*")
+                    self.assertEqual(pre[0]["hooks"][0]["type"], "command")
+                    self.assertIn("--vendor agy", pre[0]["hooks"][0]["command"])
+                    self.assertEqual(pre[0]["hooks"][0]["timeout"], 5)
 
                 cfg.close()
                 self.assertEqual(
@@ -727,8 +849,11 @@ class Tier2BSessionIsolationAndGitCleanlinessTests(unittest.TestCase):
                     self.assertFalse((sdir / "bt-hook-claude-settings.json").exists())
                 elif vendor == "codex":
                     self.assertFalse((target_cwd / ".codex" / "hooks.json").exists())
-                elif vendor in ("gemini", "agy"):
+                elif vendor == "gemini":
                     self.assertFalse((target_cwd / ".gemini" / "settings.json").exists())
+                elif vendor == "agy":
+                    self.assertFalse((target_cwd / ".agents" / "hooks.json").exists())
+                    self.assertFalse((target_cwd / ".agents").exists())
                 elif vendor == "cursor":
                     self.assertFalse((target_cwd / ".cursor" / "hooks.json").exists())
 
@@ -778,6 +903,67 @@ class Tier2BSessionIsolationAndGitCleanlinessTests(unittest.TestCase):
                 original_bytes,
                 f"{vendor} must restore pre-existing user config byte-for-byte on teardown",
             )
+
+        # Antigravity (.agents/hooks.json) uses top-level named hook keys (no outer "hooks" wrapper)
+        agy_path = project / ".agents" / "hooks.json"
+        agy_original = (
+            b'{\n'
+            b'  "lint-checker": {\n'
+            b'    "PostToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": "./lint.sh", "timeout": 10}]}]\n'
+            b'  },\n'
+            b'  "safety-gate": {\n'
+            b'    "enabled": false,\n'
+            b'    "PreToolUse": [{"matcher": "run_command", "hooks": [{"command": "./safety.sh"}]}]\n'
+            b'  }\n'
+            b'}\n'
+        )
+        agy_path.parent.mkdir(parents=True, exist_ok=True)
+        agy_path.write_bytes(agy_original)
+        sdir1 = self.root / "sess-preserve-agy-1"
+        sdir2 = self.root / "sess-preserve-agy-2"
+        sdir1.mkdir(parents=True, exist_ok=True)
+        sdir2.mkdir(parents=True, exist_ok=True)
+        cfg1 = BTHookSessionConfig(vendor="agy", cwd=project, session_dir=sdir1, action_guard=lambda t, a: None)
+        cfg2 = BTHookSessionConfig(vendor="agy", cwd=project, session_dir=sdir2, action_guard=lambda t, a: None)
+        st1 = cfg1.start()
+        st2 = cfg2.start()
+        self.assertEqual(st1["status"], "active", st1)
+        self.assertEqual(st2["status"], "active", st2)
+
+        key1 = f"harness-bt-hook-{cfg1.hook_id}"
+        key2 = f"harness-bt-hook-{cfg2.hook_id}"
+        active_agy = json.loads(agy_path.read_text(encoding="utf-8"))
+        self.assertIn("lint-checker", active_agy)
+        self.assertIn("safety-gate", active_agy)
+        self.assertIn(key1, active_agy)
+        self.assertIn(key2, active_agy)
+        self.assertNotIn("hooks", active_agy)
+
+        # Closing session 1 removes ONLY key1, leaving key2 and user hooks intact
+        cfg1.close()
+        mid_agy = json.loads(agy_path.read_text(encoding="utf-8"))
+        self.assertNotIn(key1, mid_agy)
+        self.assertIn(key2, mid_agy)
+        self.assertIn("lint-checker", mid_agy)
+        self.assertIn("safety-gate", mid_agy)
+
+        # Closing session 2 restores pre-existing user hooks cleanly (byte-for-byte when equal)
+        cfg2.close()
+        final_agy = json.loads(agy_path.read_text(encoding="utf-8"))
+        self.assertEqual(final_agy, json.loads(agy_original.decode("utf-8")))
+
+        # Single-session preserve & byte-for-byte restore check
+        agy_path.write_bytes(agy_original)
+        sdir3 = self.root / "sess-preserve-agy-3"
+        sdir3.mkdir(parents=True, exist_ok=True)
+        cfg3 = BTHookSessionConfig(vendor="agy", cwd=project, session_dir=sdir3, action_guard=lambda t, a: None)
+        self.assertEqual(cfg3.start()["status"], "active")
+        cfg3.close()
+        self.assertEqual(
+            agy_path.read_bytes(),
+            agy_original,
+            "agy must restore pre-existing .agents/hooks.json byte-for-byte on teardown",
+        )
 
 
 class Tier2BAcpConversationRunIntegrationTests(unittest.TestCase):

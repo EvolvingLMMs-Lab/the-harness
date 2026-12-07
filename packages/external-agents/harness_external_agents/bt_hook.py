@@ -5,9 +5,10 @@ Antigravity (`agy`), and Cursor CLI:
 1. Pure 0-LLM allow / deny / audit-log ONLY — never rewrites tool inputs
    (`updatedInput`), never injects prompt or context text (`additionalContext`),
    and never modifies vendor binaries or auth flows.
-2. Strict session isolation — never reads or modifies `~/.claude`, `~/.codex`,
-   `~/.gemini`, or `~/.cursor`; never clobbers existing user repo configs; keeps
-   `git status --porcelain` clean (including git worktrees via `$GIT_COMMON_DIR/info/exclude`).
+2. Strict session isolation — never reads or modifies `~/.agents`, `~/.claude`,
+   `~/.codex`, `~/.gemini`, or `~/.cursor`; never clobbers existing user repo
+   configs; keeps `git status --porcelain` clean (including git worktrees via
+   `$GIT_COMMON_DIR/info/exclude`).
 3. Fail-open with non-silent audit telemetry — timeouts, unreachable host servers,
    bad payloads, or guard exceptions ALWAYS allow rather than deadlocking the
    session (overriding Antigravity's default fail-closed and setting Cursor's
@@ -49,10 +50,11 @@ DEFAULT_INNER_TIMEOUT_SECONDS = 2.0
 DEFAULT_OUTER_TIMEOUT_SECONDS = 5
 SUPPORTED_VENDORS = frozenset({"claude", "codex", "gemini", "agy", "cursor"})
 HARNESS_BT_HOOK_ID_KEY = "_harness_bt_hook_id"
-_HOME_VENDOR_DIRS = frozenset({".claude", ".codex", ".gemini", ".cursor"})
+AGY_HOOK_KEY_PREFIX = "harness-bt-hook-"
+_HOME_VENDOR_DIRS = frozenset({".agents", ".claude", ".codex", ".gemini", ".cursor"})
 
 _HOST_BRIDGE_TOOL_RE = re.compile(
-    r"^(?:mcp[_.:/]+)?harness[-_]host(?:_[0-9a-f]{4,16})?[_.:/]+",
+    r"^(?:default_api:)?(?:mcp[_.:/]+)?harness[-_]host(?:_[0-9a-f]{4,16})?[_.:/]+",
     re.I,
 )
 _HOST_CONTROL_TOOLS = frozenset({"end_turn_silent"})
@@ -88,7 +90,9 @@ def is_harness_host_tool(tool_name: str | None, tool_input: Any = None) -> bool:
     if not clean:
         return False
     low = clean.lower()
-    if low in _HOST_CONTROL_TOOLS:
+    if low in _HOST_CONTROL_TOOLS or (
+        low.startswith("default_api:") and low.split(":", 1)[1] in _HOST_CONTROL_TOOLS
+    ):
         return True
     if _HOST_BRIDGE_TOOL_RE.match(clean):
         return True
@@ -100,35 +104,34 @@ def is_harness_host_tool(tool_name: str | None, tool_input: Any = None) -> bool:
 
 
 def extract_hook_call(payload: Any, *, vendor: str = "") -> tuple[str, dict[str, Any], str]:
-    """Normalize tool name, input dict, and cwd across Claude, Codex, Gemini/AGY, and Cursor."""
+    """Normalize tool name, input dict, and cwd across Claude, Codex, Gemini, AGY, and Cursor."""
     if not isinstance(payload, dict):
         return "", {}, ""
+    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else None
     raw_tool = (
         payload.get("tool_name")
         or payload.get("toolName")
         or payload.get("tool")
         or payload.get("name")
+        or (
+            (tool_call.get("name") or tool_call.get("toolName") or tool_call.get("tool_name"))
+            if tool_call is not None
+            else ""
+        )
         or ""
     )
     tool_name = str(raw_tool).strip()
 
-    raw_input = (
-        payload.get("tool_input")
-        if "tool_input" in payload
-        else (
-            payload.get("toolInput")
-            if "toolInput" in payload
-            else (
-                payload.get("input")
-                if "input" in payload
-                else (
-                    payload.get("args")
-                    if "args" in payload
-                    else payload.get("parameters")
-                )
-            )
-        )
-    )
+    raw_input: Any = None
+    for key in ("tool_input", "toolInput", "input", "args", "parameters"):
+        if key in payload:
+            raw_input = payload.get(key)
+            break
+    if raw_input is None and tool_call is not None:
+        for key in ("args", "input", "tool_input", "toolInput", "arguments", "parameters"):
+            if key in tool_call:
+                raw_input = tool_call.get(key)
+                break
     if isinstance(raw_input, dict):
         tool_input: dict[str, Any] = dict(raw_input)
     elif raw_input is not None:
@@ -144,7 +147,7 @@ def extract_hook_call(payload: Any, *, vendor: str = "") -> tuple[str, dict[str,
 
     cwd = str(payload.get("cwd") or "").strip()
     if not cwd:
-        roots = payload.get("workspace_roots")
+        roots = payload.get("workspace_roots") or payload.get("workspacePaths")
         if isinstance(roots, list) and roots:
             cwd = str(roots[0] or "").strip()
 
@@ -223,7 +226,7 @@ def _candidate_home_dirs(env: dict[str, str] | None = None) -> list[Path]:
 
 def is_user_home_vendor_config(path: Path, *, env: dict[str, str] | None = None) -> bool:
     """True when `path` resolves inside any user-global vendor directory
-    (`~/.claude`, `~/.codex`, `~/.gemini`, `~/.cursor`)."""
+    (`~/.agents`, `~/.claude`, `~/.codex`, `~/.gemini`, `~/.cursor`)."""
     try:
         resolved = path.expanduser().resolve()
     except OSError:
@@ -549,7 +552,7 @@ class BTHookSessionConfig:
     - For Codex / Gemini / AGY / Cursor: non-destructively merges uniquely tagged hook
       entries into workspace-local config, hides newly created files via
       `$GIT_COMMON_DIR/info/exclude`, and atomically removes ONLY our entries on teardown.
-    - Never touches `~/.claude`, `~/.codex`, `~/.gemini`, or `~/.cursor`.
+    - Never touches `~/.agents`, `~/.claude`, `~/.codex`, `~/.gemini`, or `~/.cursor`.
     """
 
     def __init__(
@@ -736,11 +739,33 @@ class BTHookSessionConfig:
     def _workspace_target_relpath(self) -> Path:
         if self.vendor == "codex":
             return Path(".codex") / "hooks.json"
-        if self.vendor in ("gemini", "agy"):
+        if self.vendor == "gemini":
             return Path(".gemini") / "settings.json"
+        if self.vendor == "agy":
+            return Path(".agents") / "hooks.json"
         if self.vendor == "cursor":
             return Path(".cursor") / "hooks.json"
         raise ValueError(f"no workspace config path for vendor {self.vendor!r}")
+
+    def _agy_hook_key(self) -> str:
+        return f"{AGY_HOOK_KEY_PREFIX}{self.hook_id}"
+
+    def _build_agy_named_hook(self) -> dict[str, Any]:
+        cmd = build_hook_command("agy")
+        return {
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            **cmd,
+                            "timeout": DEFAULT_OUTER_TIMEOUT_SECONDS,
+                        }
+                    ],
+                }
+            ]
+        }
 
     def _build_workspace_entries(self) -> dict[str, dict[str, Any]]:
         assert self.vendor is not None
@@ -759,7 +784,7 @@ class BTHookSessionConfig:
                     HARNESS_BT_HOOK_ID_KEY: self.hook_id,
                 }
             }
-        if self.vendor in ("gemini", "agy"):
+        if self.vendor == "gemini":
             return {
                 "BeforeTool": {
                     "matcher": "*",
@@ -809,34 +834,37 @@ class BTHookSessionConfig:
                     data = json.loads(json.dumps(parsed))  # deep copy
                     self._workspace_original_data = parsed
 
-                if self.vendor == "cursor" and "version" not in data:
-                    data["version"] = 1
-                    self._workspace_added_version = True
-
-                raw_hooks = data.get("hooks")
-                if raw_hooks is None:
-                    hooks_obj: dict[str, Any] = {}
-                elif isinstance(raw_hooks, dict):
-                    hooks_obj = dict(raw_hooks)
+                if self.vendor == "agy":
+                    data[self._agy_hook_key()] = self._build_agy_named_hook()
                 else:
-                    return False, f"existing {rel.as_posix()} has non-object hooks field; skipped"
+                    if self.vendor == "cursor" and "version" not in data:
+                        data["version"] = 1
+                        self._workspace_added_version = True
 
-                for event_name, entry in self._build_workspace_entries().items():
-                    existing_list = hooks_obj.get(event_name)
-                    if existing_list is None:
-                        items: list[Any] = []
-                    elif isinstance(existing_list, list):
-                        items = [
-                            item
-                            for item in existing_list
-                            if not (isinstance(item, dict) and item.get(HARNESS_BT_HOOK_ID_KEY) == self.hook_id)
-                        ]
+                    raw_hooks = data.get("hooks")
+                    if raw_hooks is None:
+                        hooks_obj: dict[str, Any] = {}
+                    elif isinstance(raw_hooks, dict):
+                        hooks_obj = dict(raw_hooks)
                     else:
-                        return False, f"existing {rel.as_posix()} hooks.{event_name} is not a list; skipped"
-                    items.append(entry)
-                    hooks_obj[event_name] = items
+                        return False, f"existing {rel.as_posix()} has non-object hooks field; skipped"
 
-                data["hooks"] = hooks_obj
+                    for event_name, entry in self._build_workspace_entries().items():
+                        existing_list = hooks_obj.get(event_name)
+                        if existing_list is None:
+                            items: list[Any] = []
+                        elif isinstance(existing_list, list):
+                            items = [
+                                item
+                                for item in existing_list
+                                if not (isinstance(item, dict) and item.get(HARNESS_BT_HOOK_ID_KEY) == self.hook_id)
+                            ]
+                        else:
+                            return False, f"existing {rel.as_posix()} hooks.{event_name} is not a list; skipped"
+                        items.append(entry)
+                        hooks_obj[event_name] = items
+
+                    data["hooks"] = hooks_obj
                 _atomic_write_text(target, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
                 self._workspace_file = target
@@ -872,30 +900,33 @@ class BTHookSessionConfig:
                     except (OSError, ValueError):
                         parsed = None
                     if isinstance(parsed, dict):
-                        hooks_obj = parsed.get("hooks")
-                        if isinstance(hooks_obj, dict):
-                            cleaned_hooks: dict[str, Any] = {}
-                            for event_name, val in hooks_obj.items():
-                                if isinstance(val, list):
-                                    remaining = [
-                                        item
-                                        for item in val
-                                        if not (
-                                            isinstance(item, dict)
-                                            and item.get(HARNESS_BT_HOOK_ID_KEY) == self.hook_id
-                                        )
-                                    ]
-                                    if remaining:
-                                        cleaned_hooks[event_name] = remaining
+                        if self.vendor == "agy":
+                            parsed.pop(self._agy_hook_key(), None)
+                        else:
+                            hooks_obj = parsed.get("hooks")
+                            if isinstance(hooks_obj, dict):
+                                cleaned_hooks: dict[str, Any] = {}
+                                for event_name, val in hooks_obj.items():
+                                    if isinstance(val, list):
+                                        remaining = [
+                                            item
+                                            for item in val
+                                            if not (
+                                                isinstance(item, dict)
+                                                and item.get(HARNESS_BT_HOOK_ID_KEY) == self.hook_id
+                                            )
+                                        ]
+                                        if remaining:
+                                            cleaned_hooks[event_name] = remaining
+                                    else:
+                                        cleaned_hooks[event_name] = val
+                                if cleaned_hooks:
+                                    parsed["hooks"] = cleaned_hooks
                                 else:
-                                    cleaned_hooks[event_name] = val
-                            if cleaned_hooks:
-                                parsed["hooks"] = cleaned_hooks
-                            else:
-                                parsed.pop("hooks", None)
+                                    parsed.pop("hooks", None)
 
-                        if self._workspace_added_version and set(parsed.keys()) == {"version"}:
-                            parsed.pop("version", None)
+                            if self._workspace_added_version and set(parsed.keys()) == {"version"}:
+                                parsed.pop("version", None)
 
                         if not self._workspace_existed and not parsed:
                             try:
