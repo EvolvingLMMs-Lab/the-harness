@@ -13168,8 +13168,9 @@ class Life:
     def _workspace_snapshot(self, chat: str, *, max_files: int = 8000) -> dict[str, tuple[int, int]] | None:
         """Capture a deterministic `{rel_posix: (mtime_ns, size)}` snapshot of `chat`'s active
         workspace folder so H3 detects genuine file writes/deletes from `python` cells without
-        counting read-only `print(1)` cells as side effects."""
+        counting read-only `print(1)` cells or Harness-managed ephemeral ACP hook files as side effects."""
         import os
+        from harness.sdk import approval as approval_ssot
 
         root = self._workspace_folder_for_chat(chat)
         if root is None or not root.is_dir():
@@ -13182,11 +13183,13 @@ class Life:
                 dirnames[:] = [d for d in dirnames if d not in self._SNAPSHOT_SKIP_DIRS]
                 rel_dir = os.path.relpath(dirpath, root_str)
                 for fname in filenames:
+                    rel = fname if rel_dir == "." else f"{rel_dir}/{fname}".replace("\\", "/")
+                    if approval_ssot.is_ephemeral_acp_hook_path(rel):
+                        continue
                     count += 1
                     if count > max_files:
                         return snap
                     fpath = os.path.join(dirpath, fname)
-                    rel = fname if rel_dir == "." else f"{rel_dir}/{fname}".replace("\\", "/")
                     try:
                         st = os.stat(fpath)
                         snap[rel] = (int(st.st_mtime_ns), int(st.st_size))

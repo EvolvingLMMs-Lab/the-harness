@@ -1564,29 +1564,45 @@ class AcpConversationRun:
     def _sync_isolated_agents_md(self, ctx: str) -> bool:
         """Write unified `AGENTS.md` SSOT into a Harness-managed isolated session `cwd`.
         NEVER called for user project folders. For Gemini CLI, also configures
-        `.gemini/settings.json` -> `context.fileName = 'AGENTS.md'` (no separate GEMINI.md)."""
+        `.gemini/settings.json` -> `context.fileName = 'AGENTS.md'` (no separate GEMINI.md).
+        Skips rewriting either file when existing bytes already match so idle turns do not
+        bump file mtimes."""
         clean = str(ctx or "").strip()
         if not clean or not self._is_isolated_managed_cwd():
             return False
         try:
             self.cwd.mkdir(parents=True, exist_ok=True)
-            atomic_write(self.cwd / "AGENTS.md", clean + "\n")
+            agents_path = self.cwd / "AGENTS.md"
+            desired_agents = clean + "\n"
+            desired_agents_bytes = desired_agents.encode("utf-8")
+            write_agents = True
+            if agents_path.is_file():
+                try:
+                    write_agents = agents_path.read_bytes() != desired_agents_bytes
+                except OSError:
+                    write_agents = True
+            if write_agents:
+                atomic_write(agents_path, desired_agents)
             if self._is_gemini_agent():
                 settings_dir = self.cwd / ".gemini"
                 settings_dir.mkdir(parents=True, exist_ok=True)
                 settings_path = settings_dir / "settings.json"
                 data: dict[str, Any] = {}
+                existing_settings_bytes: bytes | None = None
                 if settings_path.is_file():
                     try:
-                        parsed = json.loads(settings_path.read_text(encoding="utf-8"))
+                        existing_settings_bytes = settings_path.read_bytes()
+                        parsed = json.loads(existing_settings_bytes.decode("utf-8"))
                         if isinstance(parsed, dict):
                             data = dict(parsed)
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, UnicodeDecodeError):
                         data = {}
                 context_cfg = dict(data.get("context") or {}) if isinstance(data.get("context"), dict) else {}
                 context_cfg["fileName"] = "AGENTS.md"
                 data["context"] = context_cfg
-                atomic_write(settings_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+                desired_settings = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+                if existing_settings_bytes != desired_settings.encode("utf-8"):
+                    atomic_write(settings_path, desired_settings)
             return True
         except OSError:
             return False

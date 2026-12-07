@@ -85,6 +85,10 @@ def _ignored_dir_name(name: str, extra: frozenset[str] = frozenset()) -> bool:
 
 
 def _ignored_rel(rel: str, extra: frozenset[str] = frozenset()) -> bool:
+    from harness.sdk import approval as approval_ssot
+
+    if approval_ssot.is_ephemeral_acp_hook_path(rel):
+        return True
     parts = rel.replace("\\", "/").strip("/").split("/")
     return any(_ignored_dir_name(part, extra) for part in parts if part)
 
@@ -900,7 +904,9 @@ class FolderPlace(Place):
 
     def _snapshot(self) -> dict:
         """Fast recursive os.scandir snapshot skipping VCS, caches, build artifacts, worktrees,
-        and top-level .gitignore directories."""
+        Harness-managed ephemeral ACP hook configs, and top-level .gitignore directories."""
+        from harness.sdk import approval as approval_ssot
+
         found: dict[str, int] = {}
         extra = _gitignore_dirs(self.folder)
         stack: list[tuple[str, str]] = [(str(self.folder), "")]
@@ -916,6 +922,8 @@ class FolderPlace(Place):
                                     stack.append((entry.path, f"{rel_prefix}{name}/"))
                             elif entry.is_file(follow_symlinks=False):
                                 rel = f"{rel_prefix}{name}"
+                                if approval_ssot.is_ephemeral_acp_hook_path(rel):
+                                    continue
                                 found[rel] = entry.stat(follow_symlinks=False).st_mtime_ns
                         except OSError:
                             pass

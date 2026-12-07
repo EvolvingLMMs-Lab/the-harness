@@ -155,11 +155,52 @@ EFFECT_LABELS: dict[str, dict[str, str]] = {
     "policy": {"en": "Autonomy policy", "zh": "自主权限"},
 }
 
+HARNESS_EPHEMERAL_ACP_HOOK_PATHS: frozenset[str] = frozenset({
+    ".agents/hooks.json",
+    ".codex/hooks.json",
+    ".gemini/settings.json",
+    ".cursor/hooks.json",
+})
+_HARNESS_EPHEMERAL_ACP_HOOK_TMP_PREFIXES: tuple[str, ...] = tuple(
+    f"{p.rsplit('/', 1)[0]}/.{p.rsplit('/', 1)[1]}."
+    for p in sorted(HARNESS_EPHEMERAL_ACP_HOOK_PATHS)
+)
+
+
+def is_ephemeral_acp_hook_path(rel_path: str) -> bool:
+    """True when `rel_path` matches a Harness-managed workspace-local Tier 2B ACP
+    pre-tool hook config (or its atomic-write `.tmp` sibling)."""
+    norm = str(rel_path or "").replace("\\", "/").strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+    if not norm:
+        return False
+    if norm in HARNESS_EPHEMERAL_ACP_HOOK_PATHS:
+        return True
+    if norm.endswith(".tmp"):
+        for prefix in _HARNESS_EPHEMERAL_ACP_HOOK_TMP_PREFIXES:
+            if norm.startswith(prefix) and "/" not in norm[len(prefix):]:
+                return True
+    return False
+
+
 _HOST_BRIDGE_RE = re.compile(
-    r"(?:^|(?<![:./])\s)(?:mcp[._/:]+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:[._/:]+\s*([a-z0-9_.:-]+))?(?:$|[\s—–])",
+    r"(?:^|(?<![:./])\s)(?:default_api:)?(?:mcp[._/:]+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:[._/:]+\s*([a-z0-9_.:-]+))?(?:$|[\s—–])",
     re.I,
 )
 _HOST_CONTROL_TOOLS = frozenset({"end_turn_silent"})
+
+
+def _strip_default_api_prefix(text: str) -> str:
+    low = text.strip().lower()
+    if low.startswith("default_api:"):
+        return low[len("default_api:"):]
+    return low
+
+
+def _is_host_control_tool(text: str) -> bool:
+    return _strip_default_api_prefix(text) in _HOST_CONTROL_TOOLS
 BUILTIN_LOCAL_TOOL_NAMES = frozenset({
     "exec_command",
     "apply_patch",
@@ -390,11 +431,11 @@ def is_builtin_local_tool(tool_or_request) -> bool:
         return True
     for key in ("tool", "name"):
         val = tool_or_request.get(key)
-        if isinstance(val, str) and val.strip().lower() in BUILTIN_LOCAL_TOOL_NAMES:
+        if isinstance(val, str) and _strip_default_api_prefix(val) in BUILTIN_LOCAL_TOOL_NAMES:
             return True
     if explicit_mcp_server(tool_or_request) is None:
         title_val = tool_or_request.get("title")
-        if isinstance(title_val, str) and title_val.strip().lower() in BUILTIN_LOCAL_TOOL_NAMES:
+        if isinstance(title_val, str) and _strip_default_api_prefix(title_val) in BUILTIN_LOCAL_TOOL_NAMES:
             return True
     for nested_key in ("rawInput", "input", "args"):
         nested_in = tool_or_request.get(nested_key)
@@ -425,8 +466,7 @@ def is_host_bridge_tool(tool_or_request) -> bool:
         text = tool_or_request.strip()
         if not text:
             return False
-        low = text.lower()
-        if low in _HOST_CONTROL_TOOLS:
+        if _is_host_control_tool(text):
             return True
         return bool(_HOST_BRIDGE_RE.search(text))
     if not isinstance(tool_or_request, dict):
@@ -447,7 +487,7 @@ def is_host_bridge_tool(tool_or_request) -> bool:
     for cand in candidates:
         if isinstance(cand, str) and cand.strip():
             stripped = cand.strip()
-            if stripped.lower() in _HOST_CONTROL_TOOLS or _HOST_BRIDGE_RE.search(stripped):
+            if _is_host_control_tool(stripped) or _HOST_BRIDGE_RE.search(stripped):
                 return True
     return False
 
