@@ -43,6 +43,7 @@ from harness_agent.chats import MAIN  # noqa: F402
 from harness_agent.experience import classify_action_signal  # noqa: F402
 from harness_agent.learning import cdl_goal_matches  # noqa: F402
 from harness_agent.life import Life  # noqa: F402
+from harness_agent.reactions import cdl_achieves_equivalent, normalize_cdl_achieves  # noqa: F402
 from harness_agent.state import Identity  # noqa: F402
 from test_unified_experience_stream import _StubChat  # noqa: F402
 
@@ -330,7 +331,7 @@ class TestCdlSoundnessHardening(TestCase):
         )
         self.assertTrue(acc_same.get("ok"), acc_same)
 
-    # 3. Read-only AST guard enforced on BOTH pre-check and post-check `program` check.py
+    # 3. Read-only AST guard enforced at BOTH authoring time (`learn_skill`) and runtime (`_evaluate_cdl_check`)
     def test_03_post_check_program_enforces_l4_readonly_guard(self):
         life, _ident = self._make_life("readonly-postcheck")
         prog_ran_flag = self.root / "prog_ran.txt"
@@ -345,15 +346,16 @@ class TestCdlSoundnessHardening(TestCase):
                 "subprocess_check",
                 "import subprocess\nsubprocess.run(['echo', 'hi'])\n",
             ),
+            (
+                "open_write_check",
+                f"with open({str(pwn_flag)!r}, 'w', encoding='utf-8') as f:\n    f.write('pwn')\n",
+            ),
         ]
 
+        # 3a. Authoring-time rejection in `learn_skill` (inline `check_code` AND on-disk `check_path`)
         for sname, bad_check_code in cases:
-            with self.subTest(skill=sname):
-                if prog_ran_flag.exists():
-                    prog_ran_flag.unlink()
-                if pwn_flag.exists():
-                    pwn_flag.unlink()
-                res = life.learning.learn_skill(
+            with self.subTest(phase="authoring", skill=sname):
+                rej = life.learning.learn_skill(
                     MAIN,
                     {
                         "name": sname,
@@ -370,7 +372,77 @@ class TestCdlSoundnessHardening(TestCase):
                         "check_code": bad_check_code,
                     },
                 )
+                self.assertEqual(rej.get("propose"), "nothing", rej)
+                self.assertIs(rej.get("l4_rejected"), True, rej)
+                self.assertIn("L4 read-only guard", str(rej.get("why") or ""))
+                self.assertFalse(
+                    (life.learning.skills_root / sname).exists(),
+                    f"rejected skill {sname!r} must not be written to disk",
+                )
+                self.assertNotIn(sname, {r["name"] for r in life.learning.skills()})
+
+        # Also verify `check_path` (file on disk) is validated at authoring time
+        bad_check_file = life.identity.directory / "workspace" / "bad_check.py"
+        bad_check_file.parent.mkdir(parents=True, exist_ok=True)
+        bad_check_file.write_text("import subprocess\nsubprocess.run(['echo', 'bad'])\n", encoding="utf-8")
+        rej_path = life.learning.learn_skill(
+            MAIN,
+            {
+                "name": "mutating_path_check",
+                "description": "Skill with disallowed check_path",
+                "body": "Body.",
+                "check_path": str(bad_check_file),
+            },
+        )
+        self.assertEqual(rej_path.get("propose"), "nothing", rej_path)
+        self.assertIs(rej_path.get("l4_rejected"), True, rej_path)
+        self.assertIn("L4 read-only guard", str(rej_path.get("why") or ""))
+        self.assertFalse((life.learning.skills_root / "mutating_path_check").exists())
+
+        # Also verify behavior-only skill with disallowed `check_code` is rejected at authoring time
+        rej_beh = life.learning.learn_skill(
+            MAIN,
+            {
+                "name": "mutating_behavior_check",
+                "description": "Behavior with disallowed subprocess check_code",
+                "body": "Body.",
+                "check": {"kind": "program", "script": "check.py"},
+                "check_code": "import subprocess\nsubprocess.check_output(['ls'])\n",
+            },
+        )
+        self.assertEqual(rej_beh.get("propose"), "nothing", rej_beh)
+        self.assertIs(rej_beh.get("l4_rejected"), True, rej_beh)
+        self.assertFalse((life.learning.skills_root / "mutating_behavior_check").exists())
+
+        # 3b. Runtime defense-in-depth: learn with a clean read-only check.py, then tamper on disk ->
+        # BOTH direct `_evaluate_cdl_check(..., is_precheck=False)` and `run_skill` MUST fail closed!
+        for sname, bad_check_code in cases:
+            with self.subTest(phase="runtime_tamper", skill=sname):
+                if prog_ran_flag.exists():
+                    prog_ran_flag.unlink()
+                if pwn_flag.exists():
+                    pwn_flag.unlink()
+                res = life.learning.learn_skill(
+                    MAIN,
+                    {
+                        "name": sname,
+                        "description": f"Clean skill later tampered on disk ({sname})",
+                        "body": "Body.",
+                        "code": (
+                            "from pathlib import Path\n"
+                            f"def main(event=None, **kw):\n"
+                            f"    Path({str(prog_ran_flag)!r}).write_text('ran', encoding='utf-8')\n"
+                            "    return {'ok': True}\n"
+                        ),
+                        "test": "assert callable(main)\n",
+                        "check": {"kind": "program", "script": "check.py"},
+                        "check_code": "import sys\nsys.exit(1)\n",
+                    },
+                )
                 self.assertEqual(res.get("learned"), sname, res)
+
+                # Tamper with on-disk check.py AFTER authoring
+                (life.learning.skills_root / sname / "check.py").write_text(bad_check_code, encoding="utf-8")
 
                 # Direct `_evaluate_cdl_check(..., is_precheck=False)` MUST enforce L4 read-only guard!
                 direct = life._evaluate_cdl_check(
@@ -554,6 +626,177 @@ class TestCdlSoundnessHardening(TestCase):
 
         # Plain non-predicate natural-language goals remain case-insensitive
         self.assertTrue(cdl_goal_matches("CI pipeline is green", "ci pipeline is green"))
+
+    # 6. `normalize_cdl_achieves` & `cdl_achieves_equivalent` preserve literal argument case
+    #    (aligned with `cdl_goal_matches`) across fallback growth & `same_goal_scattered` audit
+    def test_06_normalize_cdl_achieves_and_bt_grouping_case_sensitive_literals(self):
+        # 6a. `normalize_cdl_achieves` lowercases predicate name only, keeping literal argument case intact
+        self.assertEqual(normalize_cdl_achieves("CI.Green(/Tmp/A)"), "ci.green(/Tmp/A)")
+        self.assertEqual(normalize_cdl_achieves("CI.Green(/tmp/a)"), "ci.green(/tmp/a)")
+        self.assertNotEqual(normalize_cdl_achieves("CI.Green(/Tmp/A)"), normalize_cdl_achieves("CI.Green(/tmp/a)"))
+        self.assertEqual(normalize_cdl_achieves("FILE.EXISTS( /Tmp/A , /Tmp/B )"), "file.exists(/Tmp/A, /Tmp/B)")
+        self.assertEqual(normalize_cdl_achieves("CI Pipeline Green"), "ci pipeline green")
+
+        # 6b. `cdl_achieves_equivalent`: case-sensitive literals, case-insensitive predicate & formal params
+        self.assertFalse(cdl_achieves_equivalent("file.exists(/Tmp/A)", "file.exists(/tmp/a)"))
+        self.assertTrue(cdl_achieves_equivalent("FILE.EXISTS(/Tmp/A)", "file.exists(/Tmp/A)"))
+        self.assertTrue(cdl_achieves_equivalent("CI.Green(repo)", "ci.green(repo)"))
+        self.assertTrue(
+            cdl_achieves_equivalent(
+                "CI.Green(REPO)",
+                "ci.green(project)",
+                params_a={"repo": "string"},
+                params_b={"project": "string"},
+            )
+        )
+        self.assertTrue(
+            cdl_achieves_equivalent(
+                "CI.Green(REPO)",
+                "ci.green(repo)",
+                params_a={"repo": "string"},
+                params_b={"repo": "string"},
+            )
+        )
+        self.assertFalse(
+            cdl_achieves_equivalent(
+                "file.synced(REPO, /Tmp/A)",
+                "file.synced(project, /tmp/a)",
+                params_a={"repo": "string"},
+                params_b={"project": "string"},
+            )
+        )
+        self.assertTrue(
+            cdl_achieves_equivalent(
+                "file.synced(REPO, /Tmp/A)",
+                "file.synced(project, /Tmp/A)",
+                params_a={"repo": "string"},
+                params_b={"project": "string"},
+            )
+        )
+
+        # 6c. End-to-end BT fallback growth & `topology_audit` (`same_goal_scattered`)
+        life, _ident = self._make_life("cdl-case-bt")
+        for sname, ach in (
+            ("sync_upper_tmp", "file.exists(/Tmp/A)"),
+            ("sync_lower_tmp", "file.exists(/tmp/a)"),
+            ("ci_check_upper_pred", "CI.Green(repo)"),
+            ("ci_check_lower_pred", "ci.green(repo)"),
+        ):
+            r = life.learning.learn_skill(
+                MAIN,
+                {
+                    "name": sname,
+                    "description": f"Skill {sname}",
+                    "body": "Body.",
+                    "code": "def main(event=None, **kw):\n    return {'ok': True}\n",
+                    "test": "assert main()['ok'] is True\n",
+                    "achieves": ach,
+                },
+            )
+            self.assertEqual(r.get("learned"), sname, r)
+
+        skills = life.learning.skills()
+
+        # Fallback growth for `file.exists(/Tmp/A)` and `file.exists(/tmp/a)` MUST NOT merge into a Selector
+        n1 = life.tree.add(
+            "leaf_upper_tmp",
+            {"event": "file.changed", "match": {"path": "/Tmp/A"}},
+            {"skill": "sync_upper_tmp"},
+            anchor_leaf="unhandled_world",
+            authority="own",
+            skills=skills,
+        )
+        n2 = life.tree.add(
+            "leaf_lower_tmp",
+            {"event": "file.changed", "match": {"path": "/tmp/a"}},
+            {"skill": "sync_lower_tmp"},
+            anchor_leaf="unhandled_world",
+            authority="own",
+            skills=skills,
+        )
+        self.assertNotIn(n2.get("growth_mode"), ("goal_wrap", "goal_selector_join"))
+        self.assertEqual(n2.get("growth_mode"), "before_anchor")
+        self.assertEqual(n1.get("parent"), n2.get("parent"))
+        self.assertEqual(
+            life.tree.topology_audit(skills=skills)["same_goal_scattered"],
+            [],
+            "skills differing in literal argument case must NOT be flagged as same_goal_scattered",
+        )
+
+        # Meanwhile, `CI.Green(repo)` + `ci.green(repo)` STILL group into a shared goal Selector on fallback growth!
+        g1 = life.tree.add(
+            "leaf_ci_upper",
+            {"event": "ci.failed", "match": {"branch": "main"}},
+            {"skill": "ci_check_upper_pred"},
+            anchor_leaf="unhandled_world",
+            authority="own",
+            skills=skills,
+        )
+        g2 = life.tree.add(
+            "leaf_ci_lower",
+            {"event": "ci.failed", "match": {"branch": "main", "retry": "true"}},
+            {"skill": "ci_check_lower_pred"},
+            anchor_leaf="unhandled_world",
+            authority="own",
+            skills=skills,
+        )
+        self.assertEqual(g2.get("growth_mode"), "goal_wrap")
+        self.assertEqual(life.tree.node("leaf_ci_upper")["parent"], life.tree.node("leaf_ci_lower")["parent"])
+        self.assertEqual(life.tree.node(g2["parent"])["kind"], "selector")
+        self.assertNotEqual(g2["parent"], g1["parent"])
+        self.assertEqual(life.tree.topology_audit(skills=skills)["same_goal_scattered"], [])
+
+        # 6d. `topology_audit` (`same_goal_scattered`) across two distinct branches:
+        #     `file.exists(/Tmp/A)` vs `file.exists(/tmp/a)` MUST NOT trigger `same_goal_scattered`,
+        #     while `CI.Green(repo)` vs `ci.green(repo)` across separate branches MUST trigger it!
+        life.tree.add(
+            "branch_a_sel",
+            {"always": True},
+            None,
+            kind="selector",
+            parent="paced_own",
+            authority="own",
+        )
+        life.tree.add(
+            "branch_b_sel",
+            {"always": True},
+            None,
+            kind="selector",
+            parent="paced_own",
+            authority="own",
+        )
+        life.tree.add(
+            "scattered_upper_tmp",
+            {"event": "file.changed", "match": {"path": "/Tmp/A", "slot": "a"}},
+            {"skill": "sync_upper_tmp"},
+            parent="branch_a_sel",
+            authority="own",
+        )
+        life.tree.add(
+            "scattered_lower_tmp",
+            {"event": "file.changed", "match": {"path": "/tmp/a", "slot": "b"}},
+            {"skill": "sync_lower_tmp"},
+            parent="branch_b_sel",
+            authority="own",
+        )
+        scattered_tmp = life.tree.topology_audit(skills=skills)["same_goal_scattered"]
+        self.assertFalse(
+            any({"sync_upper_tmp", "sync_lower_tmp"}.issubset(set(row["skills"])) for row in scattered_tmp),
+            f"case-distinct literal goals must not be merged in same_goal_scattered: {scattered_tmp}",
+        )
+        # Mounting `ci_check_lower_pred` into a separate branch from its existing goal selector MUST trigger same_goal_scattered
+        life.tree.add(
+            "scattered_ci_other",
+            {"event": "ci.failed", "match": {"branch": "release"}},
+            {"skill": "ci_check_lower_pred"},
+            parent="branch_b_sel",
+            authority="own",
+        )
+        scattered_ci = life.tree.topology_audit(skills=skills)["same_goal_scattered"]
+        self.assertTrue(
+            any({"ci_check_upper_pred", "ci_check_lower_pred"}.issubset(set(row["skills"])) for row in scattered_ci),
+            f"predicate-case-equivalent goals scattered across branches must be flagged: {scattered_ci}",
+        )
 
 
 if __name__ == "__main__":

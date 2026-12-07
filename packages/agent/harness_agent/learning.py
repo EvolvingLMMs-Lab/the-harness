@@ -21,6 +21,7 @@ node-name peeking in Python. Both may use learning.review_model and count toward
 learning.mode (per identity): on (new learning takes effect at once and can be undone),
 review_first (it waits for the owner), frozen (use without learning), off (nothing learned
 and nothing learned loaded); replay_always stays as an advanced option."""
+import ast
 import hashlib
 import json
 import re
@@ -47,6 +48,61 @@ from .state import (
 )
 
 MAX_MEMORY_ENTRY_CHARS = ENTRY_CHARS
+
+# SSOT L4 read-only Python AST guard rules (shared by authoring-time `learn_skill` check.py
+# validation and runtime `life._is_read_only_skill` enforcement).
+_WRITE_MODULES = frozenset({"subprocess", "shutil", "urllib", "http", "socket", "ftplib", "smtplib", "ctypes"})
+_WRITE_ATTRS = frozenset({
+    "write_text", "write_bytes", "unlink", "rmdir", "remove", "rename", "replace",
+    "mkdir", "makedirs", "system", "popen", "chmod", "chown", "truncate",
+})
+_WRITE_BUILTINS = frozenset({"exec", "eval", "compile", "__import__"})
+
+
+def check_read_only_python_source(source: str, *, filename: str = "<skill>") -> tuple[bool, str]:
+    """Static AST check verifying Python source performs no file writes, network I/O, or
+    subprocess execution (SSOT for authoring-time `check.py` validation and runtime
+    `_is_read_only_skill` L4 enforcement)."""
+    try:
+        tree = ast.parse(source, filename=filename)
+    except SyntaxError as error:
+        return False, f"cannot parse skill: {error}"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".", 1)[0]
+                if root in _WRITE_MODULES:
+                    return False, f"disallowed import {root!r} in read-only place"
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".", 1)[0]
+            if root in _WRITE_MODULES:
+                return False, f"disallowed import {root!r} in read-only place"
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                if node.func.id in _WRITE_BUILTINS:
+                    return False, f"disallowed call {node.func.id!r} in read-only place"
+                if node.func.id == "open":
+                    mode_node = node.args[1] if len(node.args) >= 2 else next(
+                        (kw.value for kw in node.keywords if kw.arg == "mode"), None
+                    )
+                    if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
+                        if any(ch in mode_node.value for ch in ("w", "a", "x", "+")):
+                            return False, f"disallowed open(..., {mode_node.value!r}) in read-only place"
+                    elif mode_node is not None:
+                        return False, "dynamic open() mode disallowed in read-only place"
+            elif isinstance(node.func, ast.Attribute):
+                if node.func.attr in _WRITE_ATTRS:
+                    return False, f"disallowed method .{node.func.attr}() in read-only place"
+                if node.func.attr == "open":
+                    mode_node = node.args[0] if node.args else next(
+                        (kw.value for kw in node.keywords if kw.arg == "mode"), None
+                    )
+                    if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
+                        if any(ch in mode_node.value for ch in ("w", "a", "x", "+")):
+                            return False, f"disallowed .open({mode_node.value!r}) in read-only place"
+                    elif mode_node is not None:
+                        return False, "dynamic .open() mode disallowed in read-only place"
+    return True, "read-only"
 
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S | re.I)
@@ -1792,12 +1848,17 @@ class Learning:
         except ValueError as error:
             return {"propose": "nothing", "why": str(error)}
         if check_code.strip():
-            import ast as _ast
-
             try:
-                _ast.parse(check_code)
+                ast.parse(check_code)
             except SyntaxError as error:
                 return {"propose": "nothing", "why": f"check_code does not parse: {error}"}
+            ro_ok, ro_reason = check_read_only_python_source(check_code, filename="check.py")
+            if not ro_ok:
+                return {
+                    "propose": "nothing",
+                    "why": f"L4 read-only guard rejected check_code: {ro_reason}",
+                    "l4_rejected": True,
+                }
         has_code, has_test = bool(code.strip()), bool(test.strip())
         if has_code != has_test:
             return {

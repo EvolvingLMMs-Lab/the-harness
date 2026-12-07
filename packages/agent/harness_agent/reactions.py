@@ -1130,7 +1130,7 @@ def _split_pred_args(arg_str: str) -> list[str]:
 
 def normalize_cdl_achieves(achieves: Any) -> str:
     """Canonical normalized form of a CDL `achieves` declaration (whitespace-collapsed;
-    canonical predicate spacing normalized when formatted as `pred(a, b)`)."""
+    predicate names casefolded while concrete predicate arguments preserve case)."""
     raw = " ".join(str(achieves or "").split()).strip()
     if not raw:
         return ""
@@ -1141,7 +1141,7 @@ def normalize_cdl_achieves(achieves: Any) -> str:
     args_raw = m.group(2).strip()
     if not args_raw:
         return f"{pred}()"
-    args = [a.strip().casefold() for a in _split_pred_args(args_raw)]
+    args = [a.strip() for a in _split_pred_args(args_raw)]
     return f"{pred}({', '.join(args)})"
 
 
@@ -1153,7 +1153,8 @@ def cdl_achieves_equivalent(
     params_b: dict[str, Any] | None = None,
 ) -> bool:
     """True when two CDL `achieves` declarations represent the same goal (normalized string
-    equality OR same predicate name + arity where differing positions are formal params)."""
+    equality OR same predicate name + arity where differing positions are formal params;
+    predicate names and formal `params` are case-insensitive while literal args are case-sensitive)."""
     na = normalize_cdl_achieves(ach_a)
     nb = normalize_cdl_achieves(ach_b)
     if not na or not nb:
@@ -1175,7 +1176,7 @@ def cdl_achieves_equivalent(
     for xa, xb in zip(args_a, args_b):
         if xa == xb:
             continue
-        if (xa in pa) and (xb in pb):
+        if (xa.casefold() in pa) and (xb.casefold() in pb):
             continue
         return False
     return True

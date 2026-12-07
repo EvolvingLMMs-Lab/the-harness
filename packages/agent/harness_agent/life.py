@@ -44,7 +44,6 @@ can be stopped (stop): its model call is cut off and its task cancelled, what wa
 stands, and the record says "interrupted". Stopped with `hold`, the owner's messages that
 wait stay where they are until the queue is resumed. While the model writes a reply, what
 it has written so far is in `live` for the frontends to show."""
-import ast
 import copy
 import fnmatch
 import inspect
@@ -93,7 +92,13 @@ from .worker import (
     WorkerRegistry,
     derive_child_ceiling,
 )
-from .learning import Learning
+from .learning import (
+    Learning,
+    _WRITE_ATTRS,
+    _WRITE_BUILTINS,
+    _WRITE_MODULES,
+    check_read_only_python_source,
+)
 from .maintenance import MAINTENANCE_SKILLS, MaintenanceEngine, arbitrate_tick
 from .policy_compiler import (
     PolicyCompiler,
@@ -178,57 +183,14 @@ CHAT_SPAWN_MAX_AGENT_ACTIVE = 8
 CHAT_SPAWN_MAX_AUTONOMOUS_ACTIVE = 2
 _CHAT_MODE_RANK = {"plan": 0, "ask": 1, "auto": 2, "full": 3}
 
-_WRITE_MODULES = frozenset({"subprocess", "shutil", "urllib", "http", "socket", "ftplib", "smtplib", "ctypes"})
-_WRITE_ATTRS = frozenset({
-    "write_text", "write_bytes", "unlink", "rmdir", "remove", "rename", "replace",
-    "mkdir", "makedirs", "system", "popen", "chmod", "chown", "truncate",
-})
-_WRITE_BUILTINS = frozenset({"exec", "eval", "compile", "__import__"})
-
-
 def _is_read_only_skill(path: Path) -> tuple[bool, str]:
     """Static AST check verifying a skill program performs no file writes, network I/O, or
     subprocess execution so it can run safely in a read-only (`proactive='learn'`) place."""
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"), filename=str(path))
-    except (OSError, SyntaxError) as error:
+        source = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
         return False, f"cannot parse skill: {error}"
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                root = alias.name.split(".", 1)[0]
-                if root in _WRITE_MODULES:
-                    return False, f"disallowed import {root!r} in read-only place"
-        elif isinstance(node, ast.ImportFrom):
-            root = (node.module or "").split(".", 1)[0]
-            if root in _WRITE_MODULES:
-                return False, f"disallowed import {root!r} in read-only place"
-        elif isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name):
-                if node.func.id in _WRITE_BUILTINS:
-                    return False, f"disallowed call {node.func.id!r} in read-only place"
-                if node.func.id == "open":
-                    mode_node = node.args[1] if len(node.args) >= 2 else next(
-                        (kw.value for kw in node.keywords if kw.arg == "mode"), None
-                    )
-                    if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
-                        if any(ch in mode_node.value for ch in ("w", "a", "x", "+")):
-                            return False, f"disallowed open(..., {mode_node.value!r}) in read-only place"
-                    elif mode_node is not None:
-                        return False, "dynamic open() mode disallowed in read-only place"
-            elif isinstance(node.func, ast.Attribute):
-                if node.func.attr in _WRITE_ATTRS:
-                    return False, f"disallowed method .{node.func.attr}() in read-only place"
-                if node.func.attr == "open":
-                    mode_node = node.args[0] if node.args else next(
-                        (kw.value for kw in node.keywords if kw.arg == "mode"), None
-                    )
-                    if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
-                        if any(ch in mode_node.value for ch in ("w", "a", "x", "+")):
-                            return False, f"disallowed .open({mode_node.value!r}) in read-only place"
-                    elif mode_node is not None:
-                        return False, "dynamic .open() mode disallowed in read-only place"
-    return True, "read-only"
+    return check_read_only_python_source(source, filename=str(path))
 
 
 class Job:
