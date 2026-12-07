@@ -3735,10 +3735,14 @@ class TaskRun:
     def _out_invalid(self, reply, parsed, loop):
         """A reply nothing came of: told why, and asked again."""
         if reply.usage.get("finish_reason") == "length":
-            # The reply hit the output limit before its closing tag.
-            text = (f"Your reply was cut off after {reply.usage.get('output_tokens')} tokens, before the "
-                    f"closing tag, so nothing ran. Write the program again more compactly: short "
-                    f"comments, helper functions for repeated steps.")
+            if self.uses_native_tools:
+                text = (f"Your reply was cut off after {reply.usage.get('output_tokens')} tokens, so nothing ran. "
+                        "Continue with a shorter, focused tool call or answer.")
+            else:
+                # The reply hit the output limit before its closing tag.
+                text = (f"Your reply was cut off after {reply.usage.get('output_tokens')} tokens, before the "
+                        f"closing tag, so nothing ran. Write the program again more compactly: short "
+                        f"comments, helper functions for repeated steps.")
         else:
             blocks = "<action> or <wait>" if loop.direct else "<python>, <verify>, <wait> or <answer>"
             text = (f"Format error: {parsed}. Nothing ran. Reply with the {blocks} block itself, starting with its "

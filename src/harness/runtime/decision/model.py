@@ -65,7 +65,8 @@ MODEL_KEYS = {
     "base_url_env": "openai_chat: environment variable holding the server URL; overrides base_url when set",
     "api_key_env": "the environment variable that holds the key (default OPENROUTER_API_KEY for openrouter)",
     "reasoning_effort": "the model provider’s reasoning option ID (effort_fields); omit to use its default",
-    "max_output_tokens": "tokens per reply, reasoning included on OpenRouter (default 8192)",
+    "max_output_tokens": "tokens per reply, reasoning included on OpenRouter (default: 16384, or 32768 for medium "
+                         "and 65536 for high/xhigh/max reasoning_effort)",
     "max_tokens_key": "the request field of that limit (default max_tokens; OpenAI's newer models take "
                       "max_completion_tokens)",
     "temperature": "sampling temperature (default: the provider's)",
@@ -89,6 +90,25 @@ MODEL_KEYS = {
 
 # Thinking tokens for providers that take a budget instead of a level.
 BUDGETS = {"low": 2000, "medium": 8000, "high": 24000}
+
+# Default max_output_tokens scaled by reasoning_effort so budget-based thinking
+# providers never clamp BUDGETS[effort] and OpenRouter reasoning+output has headroom.
+DEFAULT_MAX_OUTPUT_TOKENS = 16384
+_EFFORT_MAX_OUTPUT_TOKENS = {
+    "none": 16384,
+    "minimal": 16384,
+    "low": 16384,
+    "medium": 32768,
+    "high": 65536,
+    "xhigh": 65536,
+    "max": 65536,
+}
+
+
+def default_max_output_tokens(reasoning_effort: str | None = None) -> int:
+    """Default max_output_tokens for a given reasoning_effort level."""
+    key = str(reasoning_effort or "").strip().lower()
+    return _EFFORT_MAX_OUTPUT_TOKENS.get(key, DEFAULT_MAX_OUTPUT_TOKENS)
 
 
 def valid_effort(value):
@@ -349,9 +369,16 @@ class ChatModel:
         )
         self.url = chat_url(self.provider, self.base_url)
         self.timeout = float(config.get("timeout_seconds", 300.0))
-        self.max_output_tokens = int(config.get("max_output_tokens", 8192))
-        self.max_tokens_key = str(config.get("max_tokens_key") or "max_tokens")
         self.reasoning_effort = config.get("reasoning_effort")
+        raw_max = config.get("max_output_tokens")
+        if raw_max is None or raw_max == "" or isinstance(raw_max, bool):
+            self.max_output_tokens = default_max_output_tokens(self.reasoning_effort)
+        else:
+            parsed_max = int(raw_max)
+            self.max_output_tokens = (
+                parsed_max if parsed_max > 0 else default_max_output_tokens(self.reasoning_effort)
+            )
+        self.max_tokens_key = str(config.get("max_tokens_key") or "max_tokens")
         self.temperature = config.get("temperature")
         self.retries = int(config.get("retries", 2))
         # Keep retrying transient failures until this many seconds have passed since the
