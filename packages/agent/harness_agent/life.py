@@ -11842,6 +11842,7 @@ class Life:
         hot_memories_omitted: int = 0,
         scoped_memories_total: int | None = None,
         scoped_memories_omitted: int = 0,
+        hot_worst_view: dict | None = None,
     ) -> bool:
         """Schedule a silent dreaming consolidation wake on MAIN (ACP parity with HTTP
         `consolidate_memory` + `consolidate_topology` + daily review when no separate HTTP
@@ -11878,6 +11879,7 @@ class Life:
             hot_memories_omitted=eff_hot_omitted,
             scoped_memories_total=eff_scoped_total,
             scoped_memories_omitted=eff_scoped_omitted,
+            hot_worst_view=dict(hot_worst_view) if isinstance(hot_worst_view, dict) else None,
         )
         self._submit(job, persist=False)
         return True
@@ -12348,6 +12350,9 @@ class Life:
                                 "judge them by `chars` and whether they still belong in every prompt, not by `uses`. "
                                 "(1) keep `global`/`project` hot memories strictly to concise declarative facts, "
                                 "merging duplicates and removing superseded keys (`life__remember` / `life__forget`); "
+                                "if `hot_worst_view` shows another chat's `chat`-scoped memories pushing hot pressure high, "
+                                "clean or move them directly via `life__forget(key=..., scope='chat', chat=...)` or "
+                                "`life__remember(op='move', key='chat:<chat>:<key>', scope='scoped')`; "
                                 "(2) split any long hot memory mixing facts with situational rules, style guides, or "
                                 "gotchas into a concise fact + general behavior (`life__learn_skill`, code optional) + "
                                 "cold `scope='scoped'` memory + Behavior Tree `inject` branches; "
@@ -12370,6 +12375,8 @@ class Life:
                             "skills": shown_skills,
                             "hot_memories": shown_hot,
                             "scoped_memories": shown_scoped,
+                            **({"hot_worst_view": dict(job.data["hot_worst_view"])}
+                               if is_private_chat and isinstance(job.data.get("hot_worst_view"), dict) else {}),
                             **slice_omissions,
                             "custom_tree": self.tree.describe_custom_context(),
                             "recent_turns": list(job.data.get("recent_turns") or ())[-40:],

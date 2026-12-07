@@ -202,7 +202,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                     "enum": ["save", "move", "propose", "list_proposed", "promote", "discard"],
                     "description": "Default 'save'.",
                 },
-                "key": {"type": "string", "description": "Unique memory key."},
+                "key": {"type": "string", "description": "Memory key or canonical address (move)."},
                 "text": {"type": "string", "description": "Fact or situated context text."},
                 "scope": {
                     "type": "string",
@@ -212,7 +212,11 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "from_scope": {
                     "type": "string",
                     "enum": ["global", "project", "chat", "scoped"],
-                    "description": "Source scope for op='move' (optional).",
+                    "description": "Source scope for op='move'.",
+                },
+                "from_chat": {
+                    "type": "string",
+                    "description": "Source chat ID for op='move' (private only).",
                 },
                 "visibility": {
                     "type": "string",
@@ -236,12 +240,13 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "forget": (
-        "Delete a stored memory by key.",
+        "Delete a stored memory by key or canonical address (e.g. chat:<id>:<key>).",
         {
             "type": "object",
             "properties": {
-                "key": {"type": "string", "description": "Memory key to remove."},
+                "key": {"type": "string", "description": "Memory key or canonical address."},
                 "scope": {"type": "string", "enum": ["global", "project", "chat", "scoped"], "description": "Optional scope."},
+                "chat": {"type": "string", "description": "Target chat ID for scope='chat' (private only)."},
             },
             "required": ["key"],
             "additionalProperties": False,
@@ -2273,6 +2278,41 @@ class Session:
                 pass
         return None
 
+    def _private_hot_worst_view(self) -> dict | None:
+        """Return identity-wide worst-case hot view pressure breakdown for private owner sessions
+        ONLY (strictly None in shared rooms and worker sessions — L4 zero cross-chat leakage)."""
+        if not self._private() or self._is_shared_room() or self.authority == "other" or self._is_worker():
+            return None
+        try:
+            stats = self.identity.memory_state_stats() if hasattr(self.identity, "memory_state_stats") else None
+            worst = stats.get("hot_worst_view") if isinstance(stats, dict) else None
+            if isinstance(worst, dict):
+                return dict(worst)
+        except Exception:
+            return None
+        return None
+
+    def _hot_worst_view_notice(self) -> dict | None:
+        """Surface `hot_worst_view` in private sessions when an identity view pushes
+        `hot_memory_ratio >= 0.75` beyond (or outside) the caller's current prompt view."""
+        worst = self._private_hot_worst_view()
+        if not isinstance(worst, dict):
+            return None
+        w_ratio = float(worst.get("ratio") or 0.0)
+        if w_ratio < 0.75:
+            return None
+        from .state import HOT_GLOBAL_CHARS
+
+        stats = self.memory.get("stats") or {}
+        cur_limit = max(1, int(stats.get("hot_limit") or HOT_GLOBAL_CHARS))
+        cur_used = int(stats.get("total_hot_chars") or stats.get("hot_chars") or 0)
+        cur_ratio = float(cur_used) / float(cur_limit)
+        other_chat = worst.get("chat") not in (None, self.id)
+        other_place = worst.get("place") not in (None, self.bound_place)
+        if w_ratio > cur_ratio + 1e-4 or other_chat or other_place:
+            return worst
+        return None
+
     def remember(
         self,
         key=None,
@@ -2284,10 +2324,11 @@ class Session:
         op="save",
         source_message_id=None,
         from_scope=None,
+        from_chat=None,
     ):
         """Host-owned memory write, atomic scope move & proposed-queue primitive (fail-closed for
         workers and shared-room boundaries)."""
-        from .state import AuthorityRefusalError, _bt_refs_for_entry, _entry_has_sealed_payload
+        from .state import AuthorityRefusalError, _bt_refs_for_entry, _entry_has_sealed_payload, parse_memory_address
         from .worker import WorkerPolicyError
 
         if self._is_worker():
@@ -2354,12 +2395,25 @@ class Session:
                 eff_from = "private" if raw_fs == "global" else raw_fs
                 if eff_from not in ("private", "project", "chat", "scoped"):
                     raise ValueError("from_scope is global (private), project, chat, or scoped")
+            raw_move_key = str(key).strip()
+            ref_scope, ref_place, ref_chat, ref_key = parse_memory_address(raw_move_key)
+            target_from_chat = str(from_chat).strip() if from_chat is not None and str(from_chat).strip() else None
             local_trusted = self._is_local_trusted_commons()
             if in_shared:
+                # L4 hard boundary: refuse cross-chat/cross-place targeting BEFORE any existence check!
+                if target_from_chat is not None and target_from_chat != self.id:
+                    raise AuthorityRefusalError("cannot move another chat's memory from a shared room")
+                if ref_scope == "chat" and ref_chat != self.id:
+                    raise AuthorityRefusalError("cannot move another chat's memory from a shared room")
+                if ref_scope == "project" and (not local_trusted or not self.bound_place or ref_place != self.bound_place):
+                    raise AuthorityRefusalError("cannot move project-scoped memory from a shared room")
+                if ref_scope in ("private", "scoped") and not local_trusted:
+                    raise AuthorityRefusalError("what other people say here can only be moved within this chat")
+                sealed_check_key = ref_key if ref_scope is not None else raw_move_key
                 if (
-                    self.identity.has_sealed_memory_key(key)
+                    self.identity.has_sealed_memory_key(sealed_check_key)
                     if hasattr(self.identity, "has_sealed_memory_key")
-                    else any(row.get("key") == key and _entry_has_sealed_payload(row) for row in self.identity._all_entries(archived=False))
+                    else any(row.get("key") == sealed_check_key and _entry_has_sealed_payload(row) for row in self.identity._all_entries(archived=False))
                 ):
                     raise AuthorityRefusalError(
                         "cannot move, modify, or downgrade a private/sealed memory entry from a shared room"
@@ -2369,6 +2423,28 @@ class Session:
                         raise AuthorityRefusalError("what other people say here can only be moved within this chat")
                     if eff_to == "project":
                         raise ValueError("in local Commons, use scope='global', 'scoped', or 'chat'")
+            if ref_scope is not None:
+                if eff_from is not None and eff_from != ref_scope:
+                    raise ValueError(f"canonical address {raw_move_key!r} conflicts with from_scope={from_scope!r}")
+                if target_from_chat is not None:
+                    if ref_scope != "chat":
+                        raise ValueError(f"from_chat={target_from_chat!r} can only be used with chat-scoped source (got {raw_move_key!r})")
+                    if ref_chat != target_from_chat:
+                        raise ValueError(f"canonical address {raw_move_key!r} conflicts with from_chat={target_from_chat!r}")
+                eff_from = ref_scope
+                eff_from_place = ref_place if ref_scope == "project" else self.bound_place
+                eff_from_chat = ref_chat if ref_scope == "chat" else self.id
+                move_key = ref_key
+            else:
+                if target_from_chat is not None:
+                    if eff_from is not None and eff_from != "chat":
+                        raise ValueError(f"from_chat={target_from_chat!r} requires from_scope='chat' (got from_scope={from_scope!r})")
+                    eff_from = "chat"
+                    eff_from_chat = target_from_chat
+                else:
+                    eff_from_chat = self.id
+                eff_from_place = self.bound_place
+                move_key = raw_move_key
             if eff_to == "project" and not self.bound_place:
                 raise ValueError("project memory requires a bound place")
             to_place = self.bound_place if eff_to == "project" else None
@@ -2381,11 +2457,11 @@ class Session:
             expected = self.memory["revision"]
             try:
                 move_res = self.identity.move_memory(
-                    str(key),
+                    move_key,
                     to_scope=eff_to,
                     from_scope=eff_from,
-                    from_place=self.bound_place,
-                    from_chat=self.id,
+                    from_place=eff_from_place,
+                    from_chat=eff_from_chat,
                     to_place=to_place,
                     to_chat=to_chat,
                     expected=expected,
@@ -2400,7 +2476,7 @@ class Session:
             mount_index = self.memory_mount_index() if callable(self.memory_mount_index) else self.identity._current_mount_index()
             pref_refs, bare_refs = _bt_refs_for_entry(
                 mount_index,
-                str(key),
+                move_key,
                 scope=eff_to,
                 place=to_place,
                 chat=to_chat,
@@ -2414,19 +2490,22 @@ class Session:
                 out["unmounted_scoped"] = not has_enabled
                 if not has_enabled:
                     out["mount_hint"] = (
-                        f"No enabled BT node mounts {key!r}; mount via "
-                        f"tree_evolve(op='add', ..., do={{'inject': {{'memory': ['{key}']}}}})."
+                        f"No enabled BT node mounts {move_key!r}; mount via "
+                        f"tree_evolve(op='add', ..., do={{'inject': {{'memory': ['{move_key}']}}}})."
                     )
             else:
                 if mounted:
                     node_names = ", ".join(m["node"] for m in mounted)
                     out["promote_note"] = (
-                        f"{key!r} is now always-hot ({out['to_scope']}) and also mounted by BT node(s): {node_names}. "
+                        f"{move_key!r} is now always-hot ({out['to_scope']}) and also mounted by BT node(s): {node_names}. "
                         "Duplicate injection is deduplicated automatically; consider unmounting redundant BT refs."
                     )
                 warn = self._hot_budget_warning(eff_to)
                 if warn is not None:
                     out["hot_budget_warning"] = warn
+            worst_notice = self._hot_worst_view_notice()
+            if worst_notice is not None:
+                out["hot_worst_view"] = worst_notice
             return out
 
         provenance, source_place, clean_src_msg = self._compute_memory_provenance(
@@ -2535,6 +2614,9 @@ class Session:
         warn = self._hot_budget_warning(eff_scope)
         if warn is not None:
             out["hot_budget_warning"] = warn
+        worst_notice = self._hot_worst_view_notice()
+        if worst_notice is not None:
+            out["hot_worst_view"] = worst_notice
         return out
 
     def _memory_full_measure(self, exc) -> str:
@@ -2561,9 +2643,9 @@ class Session:
         except Exception:
             return ""
 
-    def forget(self, key, scope=None):
+    def forget(self, key, scope=None, chat=None):
         """Host-owned memory deletion primitive (fail-closed for workers and shared-room boundaries)."""
-        from .state import AuthorityRefusalError, _entry_has_sealed_payload
+        from .state import AuthorityRefusalError, _entry_has_sealed_payload, parse_memory_address
         from .worker import WorkerPolicyError
 
         if self._is_worker():
@@ -2573,43 +2655,116 @@ class Session:
                 action="forget",
                 worker_id=str(self._worker_meta().get("worker_id") or "") or None,
             )
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("memory key is required")
+        raw_key = key.strip()
+        ref_scope, ref_place, ref_chat, ref_key = parse_memory_address(raw_key)
+        target_chat = str(chat).strip() if chat is not None and str(chat).strip() else None
         expected = self.memory["revision"]
         in_shared = self._is_shared_room() or self.authority == "other"
         local_trusted = self._is_local_trusted_commons()
         if in_shared:
+            # L4 hard boundary: refuse cross-chat/cross-place targeting BEFORE any existence check!
+            if target_chat is not None and target_chat != self.id:
+                raise AuthorityRefusalError("cannot delete another chat's memory from a shared room")
+            if ref_scope == "chat" and ref_chat != self.id:
+                raise AuthorityRefusalError("cannot delete another chat's memory from a shared room")
+            if ref_scope == "project" and (not local_trusted or not self.bound_place or ref_place != self.bound_place):
+                raise AuthorityRefusalError("cannot delete project-scoped memory from a shared room")
+            if ref_scope in ("private", "scoped") and not local_trusted:
+                raise AuthorityRefusalError("cannot delete non-chat memory from this shared room")
+            sealed_check_key = ref_key if ref_scope is not None else raw_key
             if (
-                self.identity.has_sealed_memory_key(key)
+                self.identity.has_sealed_memory_key(sealed_check_key)
                 if hasattr(self.identity, "has_sealed_memory_key")
-                else any(row.get("key") == key and _entry_has_sealed_payload(row) for row in self.identity._all_entries(archived=False))
+                else any(row.get("key") == sealed_check_key and _entry_has_sealed_payload(row) for row in self.identity._all_entries(archived=False))
             ):
                 raise AuthorityRefusalError("cannot remove a private/sealed memory entry from a shared room")
-            if local_trusted and scope is not None:
-                norm = str(scope).strip().lower()
-                eff_scope = "private" if norm == "global" else norm
+            if ref_scope is not None:
+                if scope is not None:
+                    norm = str(scope).strip().lower()
+                    norm = "private" if norm == "global" else norm
+                    if norm != ref_scope:
+                        raise ValueError(f"canonical address {raw_key!r} conflicts with scope={scope!r}")
+                eff_scope = ref_scope
+                eff_chat = ref_chat if ref_scope == "chat" else self.id
+                eff_place = ref_place if ref_scope == "project" else None
+                del_key = ref_key
             else:
-                eff_scope = "chat"
-        elif scope is not None:
-            norm = str(scope).strip().lower()
-            eff_scope = "private" if norm == "global" else norm
+                if local_trusted and scope is not None:
+                    norm = str(scope).strip().lower()
+                    eff_scope = "private" if norm == "global" else norm
+                else:
+                    eff_scope = "chat"
+                eff_chat = self.id
+                eff_place = self.bound_place if eff_scope in (None, "project") else None
+                del_key = raw_key
         else:
-            eff_scope = None
-        mem_place = self.bound_place if eff_scope in (None, "project") else None
+            if target_chat is not None and ref_scope is not None:
+                if ref_scope != "chat":
+                    raise ValueError(f"chat={target_chat!r} can only be used with scope='chat' (got {raw_key!r})")
+                if ref_chat != target_chat:
+                    raise ValueError(f"canonical address {raw_key!r} conflicts with chat={target_chat!r}")
+            if target_chat is not None and scope is not None:
+                norm_s = str(scope).strip().lower()
+                norm_s = "private" if norm_s == "global" else norm_s
+                if norm_s != "chat":
+                    raise ValueError(f"chat={target_chat!r} requires scope='chat' (got scope={scope!r})")
+            if ref_scope is not None:
+                if scope is not None:
+                    norm_s = str(scope).strip().lower()
+                    norm_s = "private" if norm_s == "global" else norm_s
+                    if norm_s != ref_scope:
+                        raise ValueError(f"canonical address {raw_key!r} conflicts with scope={scope!r}")
+                eff_scope = ref_scope
+                eff_place = ref_place if ref_scope == "project" else None
+                eff_chat = ref_chat if ref_scope == "chat" else self.id
+                del_key = ref_key
+            elif target_chat is not None:
+                eff_scope = "chat"
+                eff_place = None
+                eff_chat = target_chat
+                del_key = raw_key
+            elif scope is not None:
+                norm_s = str(scope).strip().lower()
+                eff_scope = "private" if norm_s == "global" else norm_s
+                eff_place = self.bound_place if eff_scope == "project" else None
+                eff_chat = self.id
+                del_key = raw_key
+            else:
+                eff_scope = None
+                eff_place = self.bound_place
+                eff_chat = self.id
+                del_key = raw_key
         try:
             del_res = self.identity.remember(
-                key,
+                del_key,
                 None,
                 source=self.id,
                 expected=expected,
                 scope=eff_scope,
-                place=mem_place,
-                chat=self.id,
+                place=eff_place,
+                chat=eff_chat,
                 trust=self._experience_trust(),
             )
         except ValueError:
             self.memory = self._load_memory()
             raise
+        if isinstance(del_res, dict) and del_res.get("not_found"):
+            return {
+                "ok": False,
+                "deleted": False,
+                "not_found": True,
+                "key": del_res.get("key", del_key),
+                "revision": del_res.get("revision", self.memory.get("revision", 0)),
+                "error": del_res.get("error") or f"memory entry not found: {raw_key!r}",
+            }
         self.memory = self._load_memory()
         out = dict(self.memory)
+        out["ok"] = True
+        out["deleted"] = True
+        if isinstance(del_res, dict) and del_res.get("address"):
+            out["address"] = del_res["address"]
         out["dangling_bt_refs"] = list(del_res.get("dangling_bt_refs") or ()) if isinstance(del_res, dict) else []
         if isinstance(del_res, dict) and del_res.get("retargeted_bt_refs"):
             out["retargeted_bt_refs"] = list(del_res["retargeted_bt_refs"])
@@ -2694,6 +2849,7 @@ class Session:
             op="save",
             source_message_id=None,
             from_scope=None,
+            from_chat=None,
         ):
             return self.remember(
                 key,
@@ -2705,10 +2861,11 @@ class Session:
                 op=op,
                 source_message_id=source_message_id,
                 from_scope=from_scope,
+                from_chat=from_chat,
             )
 
-        def forget(key, scope=None):
-            return self.forget(key, scope=scope)
+        def forget(key, scope=None, chat=None):
+            return self.forget(key, scope=scope, chat=chat)
 
         def recall(
             query=None,

@@ -239,14 +239,15 @@ def _bt_refs_for_entry(
     return prefixed, bare
 
 
-def compute_hot_view_pressure(active_rows: list[dict]) -> tuple[int, int, int]:
-    """Compute true worst-case single-view hot prompt pressure `(hot_chars, hot_limit, global_hot_chars)`.
+def compute_hot_view_pressure_detail(active_rows: list[dict]) -> dict:
+    """Compute true worst-case single-view hot prompt pressure with view identity breakdown.
 
     Avoids lumping every chat's and every project's entries across the entire identity into a
     single 4,000-char denominator:
       - No-place view (`main` / unattached chat): `global + max_single_chat` vs `HOT_GLOBAL_CHARS` (4,000)
       - Place view (`project` + `global` + `chat`): `global + max_single_chat + max_single_project` vs `HOT_MEMORY_CHARS` (8,000)
-    Returns whichever view has the highest occupancy ratio.
+    Returns whichever view has the highest occupancy ratio along with `worst_view` metadata
+    identifying which chat/place/global pool drives the peak ratio.
     """
     global_hot = 0
     by_chat: dict[str, int] = {}
@@ -265,16 +266,64 @@ def compute_hot_view_pressure(active_rows: list[dict]) -> tuple[int, int, int]:
             by_chat[cid] = by_chat.get(cid, 0) + cost
         else:
             global_hot += cost
-    max_chat = max(by_chat.values(), default=0)
-    max_proj = max(by_proj.values(), default=0)
-    no_place_used = global_hot + max_chat
-    no_place_limit = HOT_GLOBAL_CHARS
+    if by_chat:
+        max_chat_id, max_chat = max(by_chat.items(), key=lambda kv: (kv[1], kv[0]))
+    else:
+        max_chat_id, max_chat = None, 0
+    if by_proj:
+        max_proj_id, max_proj = max(by_proj.items(), key=lambda kv: (kv[1], kv[0]))
+    else:
+        max_proj_id, max_proj = None, 0
+    no_place_used = int(global_hot + max_chat)
+    no_place_limit = int(HOT_GLOBAL_CHARS)
+    no_place_ratio = round(float(no_place_used) / float(max(1, no_place_limit)), 4)
     if max_proj > 0:
-        place_used = global_hot + max_chat + max_proj
-        place_limit = HOT_MEMORY_CHARS
+        place_used = int(global_hot + max_chat + max_proj)
+        place_limit = int(HOT_MEMORY_CHARS)
+        place_ratio = round(float(place_used) / float(max(1, place_limit)), 4)
         if (place_used / float(max(1, place_limit))) > (no_place_used / float(max(1, no_place_limit))):
-            return int(place_used), int(place_limit), int(global_hot)
-    return int(no_place_used), int(no_place_limit), int(global_hot)
+            worst_view = {
+                "kind": "place",
+                "chat": (max_chat_id or None) if max_chat > 0 else None,
+                "place": max_proj_id or None,
+                "used": place_used,
+                "limit": place_limit,
+                "ratio": place_ratio,
+                "chat_chars": int(max_chat),
+                "project_chars": int(max_proj),
+                "global_chars": int(global_hot),
+            }
+            return {
+                "hot_chars": place_used,
+                "hot_limit": place_limit,
+                "global_hot_chars": int(global_hot),
+                "ratio": place_ratio,
+                "worst_view": worst_view,
+            }
+    worst_view = {
+        "kind": "chat" if max_chat > 0 else "global",
+        "chat": (max_chat_id or None) if max_chat > 0 else None,
+        "place": None,
+        "used": no_place_used,
+        "limit": no_place_limit,
+        "ratio": no_place_ratio,
+        "chat_chars": int(max_chat),
+        "project_chars": 0,
+        "global_chars": int(global_hot),
+    }
+    return {
+        "hot_chars": no_place_used,
+        "hot_limit": no_place_limit,
+        "global_hot_chars": int(global_hot),
+        "ratio": no_place_ratio,
+        "worst_view": worst_view,
+    }
+
+
+def compute_hot_view_pressure(active_rows: list[dict]) -> tuple[int, int, int]:
+    """Compute true worst-case single-view hot prompt pressure `(hot_chars, hot_limit, global_hot_chars)`."""
+    detail = compute_hot_view_pressure_detail(active_rows)
+    return int(detail["hot_chars"]), int(detail["hot_limit"]), int(detail["global_hot_chars"])
 
 
 def classify_memory_provenance(
@@ -1865,7 +1914,10 @@ class Identity:
             **{f: r for f, r in entry_revs.items() if f in active_files},
             **dict(tombstones),
         }
-        hot_chars, hot_limit, global_hot_chars = compute_hot_view_pressure(active_metas)
+        hot_detail = compute_hot_view_pressure_detail(active_metas)
+        hot_chars = int(hot_detail["hot_chars"])
+        hot_limit = int(hot_detail["hot_limit"])
+        global_hot_chars = int(hot_detail["global_hot_chars"])
         if not active_metas:
             store_chars = 2
         else:
@@ -1886,6 +1938,7 @@ class Identity:
                 "hot_chars": int(hot_chars),
                 "hot_limit": int(hot_limit),
                 "global_hot_chars": int(global_hot_chars),
+                "hot_worst_view": dict(hot_detail["worst_view"]),
                 "store_chars": int(store_chars),
                 "store_limit": int(MEMORY_CHARS),
             },
@@ -1949,6 +2002,7 @@ class Identity:
             "key_revs": dict(raw["key_revs"]) if isinstance(raw.get("key_revs"), dict) else None,
             "hot_chars": int(raw["hot_chars"]) if isinstance(raw.get("hot_chars"), (int, float)) else None,
             "hot_limit": int(raw.get("hot_limit") or HOT_GLOBAL_CHARS),
+            "hot_worst_view": dict(raw["hot_worst_view"]) if isinstance(raw.get("hot_worst_view"), dict) else None,
             "store_chars": int(raw["store_chars"]) if isinstance(raw.get("store_chars"), (int, float)) else None,
             "store_limit": int(MEMORY_CHARS),
         }
@@ -2714,7 +2768,14 @@ class Identity:
         approved_at=None,
         now=None,
     ):
-        if not isinstance(key, str) or not key.strip() or len(key) > 160:
+        is_delete_req = text is None and outline is None and sealed_payload is None
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("memory key must be 1-160 characters")
+        if is_delete_req:
+            _, _, _, _parsed_del_key = parse_memory_address(key)
+            if not _parsed_del_key or len(_parsed_del_key) > 160 or len(key) > 320:
+                raise ValueError("memory key must be 1-160 characters")
+        elif len(key) > 160:
             raise ValueError("memory key must be 1-160 characters")
         clean_trust = str(trust or "private_owner").strip()
         is_private_trust = clean_trust == "private_owner"
@@ -2743,17 +2804,46 @@ class Identity:
             if not isinstance(sealed_payload, str) or len(sealed_payload) > ENTRY_CHARS:
                 raise ValueError(f"memory sealed_payload must be a string of at most {ENTRY_CHARS} characters")
         is_delete = text is None and outline is None and sealed_payload is None
+        eff_key = key
+        eff_scope = scope
+        eff_place = place
+        eff_chat = chat
+        if is_delete:
+            ref_scope, ref_place, ref_chat, ref_key = parse_memory_address(key)
+            if ref_scope is not None:
+                if not is_private_trust:
+                    if ref_scope == "chat" and chat is not None and str(chat).strip() and ref_chat != str(chat).strip():
+                        raise AuthorityRefusalError("cannot remove another chat's memory entry from a shared room")
+                    if ref_scope == "project" and place is not None and str(place).strip() and ref_place != str(place).strip():
+                        raise AuthorityRefusalError("cannot remove another place's memory entry from a shared room")
+                if scope is not None and _norm_memory_scope(scope) != ref_scope:
+                    raise ValueError(f"canonical address {key!r} conflicts with scope={scope!r}")
+                if ref_scope == "project" and place is not None and str(place).strip() and str(place).strip() != ref_place:
+                    raise ValueError(f"canonical address {key!r} conflicts with place={place!r}")
+                if ref_scope == "chat" and chat is not None and str(chat).strip() and str(chat).strip() != ref_chat:
+                    raise ValueError(f"canonical address {key!r} conflicts with chat={chat!r}")
+                eff_key = ref_key
+                eff_scope = ref_scope
+                if ref_scope == "project":
+                    eff_place = ref_place
+                elif ref_scope == "chat":
+                    eff_chat = ref_chat
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
             idx = self._load_memory_index_unlocked()
-            key_metas = self._index_metas_for_ref(idx, key, archived=False)
+            key_metas = self._index_metas_for_ref(idx, eff_key, archived=False)
             if not key_metas:
                 healed, _ = self._disk_fallback_for_ref(
-                    key, place=place, chat=chat, include_archive=False, locked=True
+                    key if is_delete else eff_key,
+                    scope=_norm_memory_scope(eff_scope) if eff_scope is not None else None,
+                    place=eff_place,
+                    chat=eff_chat,
+                    include_archive=False,
+                    locked=True,
                 )
                 if healed is not None:
                     idx = healed
-                    key_metas = self._index_metas_for_ref(idx, key, archived=False)
+                    key_metas = self._index_metas_for_ref(idx, eff_key, archived=False)
             if not is_private_trust:
                 for row in key_metas:
                     if _entry_has_sealed_payload(row):
@@ -2765,24 +2855,65 @@ class Identity:
             written_row = None
             before_bare_target = None
             if is_delete:
-                found_meta = self._find_entry_row(key_metas, key, scope=scope if scope is not None else None, place=place, chat=chat)
-                if found_meta is None and scope == "private" and (place is not None or chat is not None):
-                    found_meta = self._find_entry_row(key_metas, key, scope=None, place=place, chat=chat)
+                search_metas = (
+                    key_metas
+                    if eff_scope is not None
+                    else [
+                        r for r in key_metas
+                        if _entry_visible(r, chat=eff_chat, place=eff_place, private=is_private_trust)
+                    ]
+                )
+                found_meta = self._find_entry_row(
+                    search_metas,
+                    eff_key,
+                    scope=eff_scope if eff_scope is not None else None,
+                    place=eff_place,
+                    chat=eff_chat,
+                )
                 target_file = found_meta["file"] if found_meta is not None else (
-                    _memory_file(key, scope=_norm_memory_scope(scope), place=place, chat=chat) if scope is not None else None
+                    _memory_file(eff_key, scope=_norm_memory_scope(eff_scope), place=eff_place, chat=eff_chat)
+                    if eff_scope is not None
+                    else None
                 )
                 self._check_entry_expected(
                     state,
                     filename=target_file,
-                    key=key,
+                    key=eff_key,
                     expected=expected,
                     exists=(found_meta is not None),
                 )
-                if found_meta is not None:
-                    deleted_row = dict(found_meta)
-                    (self.directory / "memory" / found_meta["file"]).unlink(missing_ok=True)
-                    removed_file = found_meta["file"]
-                    idx = self._mutate_index_unlocked(idx, del_active=removed_file)
+                if found_meta is None:
+                    cur_rev = int(state.get("revision") or 0)
+                    norm_del = _norm_memory_scope(eff_scope) if eff_scope is not None else None
+                    pub_scope = ("global" if norm_del == "private" else norm_del) if norm_del is not None else None
+                    if pub_scope == "chat" and eff_chat:
+                        err = f"memory entry not found: {eff_key!r} (scope='chat', chat={eff_chat!r})"
+                    elif pub_scope == "project" and eff_place:
+                        err = f"memory entry not found: {eff_key!r} (scope='project', place={eff_place!r})"
+                    elif pub_scope:
+                        err = f"memory entry not found: {eff_key!r} (scope={pub_scope!r})"
+                    else:
+                        err = f"memory entry not found: {eff_key!r}"
+                    if is_private_trust and key_metas:
+                        other_addrs = sorted(canonical_address_for_row(r) for r in key_metas)
+                        err += (
+                            f"; active entries with this key exist at: {', '.join(other_addrs)} — "
+                            "pass canonical key or matching scope/chat"
+                        )
+                    return {
+                        "ok": False,
+                        "schema": 1,
+                        "revision": cur_rev,
+                        "key": eff_key,
+                        "file": None,
+                        "deleted": False,
+                        "not_found": True,
+                        "error": err,
+                    }
+                deleted_row = dict(found_meta)
+                (self.directory / "memory" / found_meta["file"]).unlink(missing_ok=True)
+                removed_file = found_meta["file"]
+                idx = self._mutate_index_unlocked(idx, del_active=removed_file)
             else:
                 norm_scope = _norm_memory_scope(scope)
                 if norm_scope == "project" and not str(place or "").strip():
@@ -2861,16 +2992,18 @@ class Identity:
                 written_row = {"key": key, **entry}
                 idx = self._mutate_index_unlocked(idx, put_active=(filename, written_row))
             rev = self._bump_and_index(
-                changed_key=None if is_delete else key,
-                removed_key=key if is_delete else None,
+                changed_key=None if is_delete else eff_key,
+                removed_key=eff_key if is_delete else None,
                 changed_file=changed_file,
                 removed_file=removed_file,
                 idx=idx,
             )
             res: dict = {
+                "ok": True,
                 "schema": 1,
                 "revision": rev,
-                "key": key,
+                "key": eff_key,
+                **({"address": canonical_address_for_row(deleted_row)} if deleted_row is not None else {}),
                 "file": changed_file or removed_file,
                 "deleted": bool(is_delete),
             }
@@ -2996,9 +3129,13 @@ class Identity:
         after the file move (and rolls back the moved file cleanly if `on_moved` raises) so
         prefixed BT pointers are rewritten atomically without breaking any pointer.
         """
-        if not isinstance(key, str) or not key.strip() or len(key) > 160:
+        if not isinstance(key, str) or not key.strip():
             raise ValueError("memory key must be 1-160 characters")
-        clean_key = key.strip()
+        raw_key = key.strip()
+        ref_scope, ref_place, ref_chat, ref_key = parse_memory_address(raw_key)
+        clean_key = ref_key if ref_scope is not None else raw_key
+        if not clean_key or len(clean_key) > 160 or len(raw_key) > 320:
+            raise ValueError("memory key must be 1-160 characters")
         norm_to = _norm_memory_scope(to_scope)
         if norm_to == "project" and not str(to_place or "").strip():
             raise ValueError("project memory requires a place")
@@ -3007,6 +3144,23 @@ class Identity:
         norm_from = _norm_memory_scope(from_scope) if from_scope is not None else None
         clean_trust = str(trust or "private_owner").strip()
         is_private_trust = clean_trust == "private_owner"
+        if ref_scope is not None:
+            if not is_private_trust:
+                if ref_scope == "chat" and from_chat is not None and str(from_chat).strip() and ref_chat != str(from_chat).strip():
+                    raise AuthorityRefusalError("cannot move another chat's memory entry from a shared room")
+                if ref_scope == "project" and from_place is not None and str(from_place).strip() and ref_place != str(from_place).strip():
+                    raise AuthorityRefusalError("cannot move another place's memory entry from a shared room")
+            if norm_from is not None and norm_from != ref_scope:
+                raise ValueError(f"canonical address {raw_key!r} conflicts with from_scope={from_scope!r}")
+            if ref_scope == "project" and from_place is not None and str(from_place).strip() and str(from_place).strip() != ref_place:
+                raise ValueError(f"canonical address {raw_key!r} conflicts with from_place={from_place!r}")
+            if ref_scope == "chat" and from_chat is not None and str(from_chat).strip() and str(from_chat).strip() != ref_chat:
+                raise ValueError(f"canonical address {raw_key!r} conflicts with from_chat={from_chat!r}")
+            norm_from = ref_scope
+            if ref_scope == "project":
+                from_place = ref_place
+            elif ref_scope == "chat":
+                from_chat = ref_chat
         now_ts = float(now if now is not None else time.time())
         clean_to_place = str(to_place).strip() if norm_to == "project" else None
         clean_to_chat = str(to_chat).strip() if norm_to == "chat" else None
@@ -3017,7 +3171,7 @@ class Identity:
             key_metas = self._index_metas_for_ref(idx, clean_key, archived=False)
             if not key_metas:
                 healed, _ = self._disk_fallback_for_ref(
-                    clean_key,
+                    raw_key if ref_scope is not None else clean_key,
                     scope=norm_from,
                     place=from_place,
                     chat=from_chat,
@@ -3049,11 +3203,23 @@ class Identity:
                         "specify from_scope"
                     )
                 else:
-                    found_meta = self._find_entry_row(key_metas, clean_key, scope=None, place=from_place, chat=from_chat)
+                    found_meta = None
             if found_meta is None:
-                raise ValueError(
-                    f"no active memory {clean_key!r}" + (f" in scope {from_scope!r}" if from_scope else "")
-                )
+                pub_from = ("global" if norm_from == "private" else norm_from) if norm_from is not None else None
+                err = f"no active memory {clean_key!r}"
+                if pub_from == "chat" and from_chat:
+                    err += f" in scope 'chat' (chat={from_chat!r})"
+                elif pub_from == "project" and from_place:
+                    err += f" in scope 'project' (place={from_place!r})"
+                elif pub_from:
+                    err += f" in scope {pub_from!r}"
+                if is_private_trust and key_metas:
+                    other_addrs = sorted(canonical_address_for_row(r) for r in key_metas)
+                    err += (
+                        f"; active entries with this key exist at: {', '.join(other_addrs)} — "
+                        "pass canonical key or matching from_scope/from_chat"
+                    )
+                raise ValueError(err)
             found, _ = self._read_single_entry(found_meta["file"], archived=False)
             if found is None:
                 raise ValueError(

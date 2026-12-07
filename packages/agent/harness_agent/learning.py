@@ -1485,12 +1485,15 @@ class Learning:
         # 1b. No calendar-age auto-archival (Invariant 8: never silently discard memories by fixed days).
 
         # 2. Bounded LLM consolidation covering private, project, AND chat scopes.
+        from .state import compute_hot_view_pressure_detail
+
         active = self.identity._all_entries(archived=False)
         hot_active = [r for r in active if r.get("scope", "private") in ("private", "project", "chat")]
         hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
         has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
         store_stats = self._memory_store_stats()
         _, hot_ratio_now, _ = self._memory_pressure(0.0)
+        hot_worst_view = compute_hot_view_pressure_detail(active)["worst_view"]
         hot_pressure = hot_ratio_now >= 0.75
         if (
             self.mode() in ("on", "review_first", "replay_always")
@@ -1527,6 +1530,7 @@ class Learning:
                             "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
                             "tree": self.life.tree.describe(),
                             "memory_store": store_stats,
+                            "hot_worst_view": hot_worst_view,
                         },
                     }
                     plan = self._ask(MEMORY_CONSOLIDATE, json.dumps(req, ensure_ascii=False)[-48000:], MAIN)
@@ -2085,7 +2089,7 @@ class Learning:
             and self.mode() in ("on", "review_first", "replay_always")
             and self.life.proactive_allows("learn")
         ):
-            from .state import ENTRY_CHARS, HOT_MEMORY_CHARS
+            from .state import ENTRY_CHARS, HOT_MEMORY_CHARS, compute_hot_view_pressure_detail
 
             turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
             active = self.identity._all_entries(archived=False) if hasattr(self.identity, "_all_entries") else []
@@ -2094,6 +2098,7 @@ class Learning:
             hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
             has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
             _, hot_ratio_acp, _ = self._memory_pressure(0.0)
+            hot_worst_view = compute_hot_view_pressure_detail(active)["worst_view"]
             hot_pressure = hot_ratio_acp >= 0.75
             needs_mem = bool(
                 len(hot_active) >= MEMORY_CONSOLIDATE_MIN_COUNT
@@ -2115,6 +2120,21 @@ class Learning:
             if (needs_mem or needs_topology or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
                 usage = self.identity.memory_usage() if hasattr(self.identity, "memory_usage") else None
                 hot_total = len(hot_active)
+                worst_chat = hot_worst_view.get("chat")
+                worst_place = hot_worst_view.get("place")
+
+                def _hot_priority(r: dict) -> tuple[int, int]:
+                    sc = r.get("scope", "private")
+                    in_worst = 0
+                    if worst_chat and sc == "chat" and r.get("chat") == worst_chat:
+                        in_worst = 2
+                    elif worst_place and sc == "project" and r.get("place") == worst_place:
+                        in_worst = 2
+                    elif sc == "private":
+                        in_worst = 1
+                    return (-in_worst, -(len(r.get("key") or "") + len(r.get("text") or "")))
+
+                ordered_hot = sorted(hot_active, key=_hot_priority)
                 hot_payload = [
                     {
                         "key": r["key"],
@@ -2126,7 +2146,7 @@ class Learning:
                         **memory_use_view(r, usage, now),
                         "text": (r.get("text") or "")[:ENTRY_CHARS],
                     }
-                    for r in hot_active[:40]
+                    for r in ordered_hot[:40]
                 ]
                 hot_omitted = max(0, hot_total - len(hot_payload))
                 scoped_total = len(scoped_active)
@@ -2149,6 +2169,7 @@ class Learning:
                     hot_memories_omitted=hot_omitted,
                     scoped_memories_total=scoped_total,
                     scoped_memories_omitted=scoped_omitted,
+                    hot_worst_view=hot_worst_view,
                 ):
                     acp_dream_scheduled = True
         receipt = mem_result.get("receipt") or {"merged": [], "moved": [], "archived": [], "summary": "no changes"}
