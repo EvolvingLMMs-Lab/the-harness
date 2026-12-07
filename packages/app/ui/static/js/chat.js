@@ -307,7 +307,7 @@ function queuedHandoffFields(obj) {
     if (!obj) return null
     const id = String(obj.action_id || '').trim()
     if (!id) return null
-    if (obj.delivery_status === 'queued' || obj.status === 'queued_for_room_seat') return obj
+    if (obj.status === 'queued_for_room_seat') return obj
     return null
 }
 

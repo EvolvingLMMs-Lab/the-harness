@@ -1914,6 +1914,13 @@ test('handoff receipt replaces the queued output in place and does not add a bub
         ], { name: 'Harness' })
         assert.match(wrapped[0], /data-action-id="#handoff-abc"/)
 
+        const legacyQueued = rows([
+            base[0],
+            { ...base[1], result: { ok: true, action_id: '#handoff-legacy', room: 'ghost-in-the-shell', status: 'queued_for_room_seat' } },
+        ], { name: 'Harness' })
+        assert.match(legacyQueued[0], /data-action-id="#handoff-legacy"/)
+        assert.match(legacyQueued[0], /排队中/)
+
         const delivered = rows([
             ...base,
             { seq: 4, event: 'handoff_status', action_id: '#handoff-abc', status: 'skipped', resolved_at: 1600000000 },
@@ -1928,6 +1935,42 @@ test('handoff receipt replaces the queued output in place and does not add a bub
         assert.doesNotMatch(delivered[0], /#ghost-in-the-shell/)
         assert.equal((delivered[0].match(/data-action-id=/g) || []).length, 1)
         assert.doesNotMatch(delivered[0], /class="pe say/)
+
+        const outOfOrder = rows([
+            ...base,
+            { seq: 9, event: 'handoff_status', action_id: '#handoff-abc', status: 'delivered', resolved_at: 1600000100, msg_id: 'm-hi' },
+            { seq: 4, event: 'handoff_status', action_id: '#handoff-abc', status: 'skipped', resolved_at: 1600000000 },
+        ], { name: 'Harness' })
+        assert.match(outOfOrder[0], /已落房/)
+        assert.match(outOfOrder[0], /m-hi/)
+        assert.doesNotMatch(outOfOrder[0], /已审未发/)
+
+        const missingSeq = rows([
+            ...base,
+            { seq: 5, event: 'handoff_status', action_id: '#handoff-abc', status: 'delivered', resolved_at: 1600000100, msg_id: 'm-num' },
+            { event: 'handoff_status', action_id: '#handoff-abc', status: 'skipped', resolved_at: 1600000200 },
+            { seq: 'bad', event: 'handoff_status', action_id: '#handoff-abc', status: 'invalidated', resolved_at: 1600000300 },
+        ], { name: 'Harness' })
+        assert.match(missingSeq[0], /已落房/)
+        assert.match(missingSeq[0], /m-num/)
+        assert.doesNotMatch(missingSeq[0], /已审未发/)
+        assert.doesNotMatch(missingSeq[0], /已作废/)
+
+        const sameRoom = rows([
+            ...base,
+            { seq: 5, event: 'handoff_status', action_id: '#handoff-abc', status: 'delivered', resolved_at: 1600000100, msg_id: 'm-same', room: 'ghost-in-the-shell' },
+        ], { name: 'Harness' })
+        assert.match(sameRoom[0], /已落房/)
+        assert.match(sameRoom[0], /m-same/)
+        assert.doesNotMatch(sameRoom[0], /#ghost-in-the-shell/i)
+
+        const sameRoomNormalized = rows([
+            ...base,
+            { seq: 5, event: 'handoff_status', action_id: '#handoff-abc', status: 'delivered', resolved_at: 1600000100, msg_id: 'm-norm', room: '#Ghost-In-The-Shell' },
+        ], { name: 'Harness' })
+        assert.match(sameRoomNormalized[0], /已落房/)
+        assert.match(sameRoomNormalized[0], /m-norm/)
+        assert.doesNotMatch(sameRoomNormalized[0], /#ghost-in-the-shell/i)
 
         const moved = rows([
             ...base,
@@ -1968,6 +2011,16 @@ test('handoff receipt replaces the queued output in place and does not add a bub
         assert.doesNotMatch(plain[0], /handoff-receipt/)
         assert.doesNotMatch(plain[0], /data-action-id/)
         assert.doesNotMatch(plain[0], /排队中/)
+
+        const nonHandoffQueued = rows([
+            { seq: 1, event: 'action', verb: 'register', time: 100 },
+            { seq: 2, event: 'outcome', verb: 'register', end: 'done', result: { ok: true, action_id: '#non-handoff', delivery_status: 'queued', note: 'queued elsewhere' }, time: 101 },
+        ], { name: 'Harness' })
+        assert.match(nonHandoffQueued[0], /<pre>/)
+        assert.match(nonHandoffQueued[0], /queued elsewhere/)
+        assert.doesNotMatch(nonHandoffQueued[0], /handoff-receipt/)
+        assert.doesNotMatch(nonHandoffQueued[0], /data-action-id/)
+        assert.doesNotMatch(nonHandoffQueued[0], /排队中/)
     } finally {
         setLanguage(prevLang)
     }
