@@ -39,11 +39,12 @@ REDACTED_SECRET = "[REDACTED_SECRET]"
 _VALID_TRUSTS = ("private_owner", "local_commons", "external_shared")
 _VALID_ROLES = ("owner", "self", "peer", "external")
 _VALID_ACTION_ORIGINS = ("habit", "deliberate")
-_VALID_ACTION_STATUSES = ("queued", "completed", "handled", "failed")
+_VALID_ACTION_STATUSES = ("queued", "completed", "handled", "failed", "unachieved")
 _VALID_ACTION_KINDS = ("self_action", "maintenance")
 _VALID_VISIBILITIES = ("private", "shared")
 SIGNAL_KINDS = ("transport_receipt", "goal_completion")
 _VALID_SIGNAL_KINDS = frozenset(SIGNAL_KINDS)
+_VALID_CHECK_STATUSES = frozenset(("achieved", "unachieved", "pending", "check_disputed", "none"))
 
 
 def classify_action_signal(entry: dict[str, Any]) -> str:
@@ -52,6 +53,9 @@ def classify_action_signal(entry: dict[str, Any]) -> str:
     Fail-closed invariants:
     - Model verbal self-reports (`signal_source == 'model_self_report'`) NEVER qualify as
       `'goal_completion'`.
+    - Host real-state checks (`signal_source == 'host_check'`): passed checks (`status == 'completed'`
+      and verified/achieved) classify as `'goal_completion'`; unachieved checks classify as
+      `'transport_receipt'` (never `'goal_completion'`).
     - Non-completed actions (`status != 'completed'`) or non-`self_action` dialogue rows NEVER
       qualify as `'goal_completion'`.
     - Delivery/handoff receipts (`queued_receipt`, `commons.send`, `room.handoff`) without
@@ -62,7 +66,18 @@ def classify_action_signal(entry: dict[str, Any]) -> str:
     sig_src = str(entry.get("signal_source") or "").strip().lower()
     kind = str(entry.get("kind") or "").strip()
     status = str(entry.get("status") or "").strip()
+    check_status = str(entry.get("check_status") or "").strip().lower()
     if sig_src == "model_self_report":
+        return "transport_receipt" if raw_sig == "transport_receipt" else "none"
+    if sig_src == "host_check":
+        if status == "unachieved" or check_status == "unachieved":
+            return "transport_receipt"
+        if kind == "self_action" and status == "completed" and (
+            raw_sig == "goal_completion"
+            or entry.get("goal_verified") is True
+            or check_status == "achieved"
+        ):
+            return "goal_completion"
         return "transport_receipt" if raw_sig == "transport_receipt" else "none"
     if raw_sig == "transport_receipt":
         return "transport_receipt"
@@ -430,6 +445,9 @@ def _format_self_action_line(entry: dict[str, Any], *, target_trust: str = "priv
     sig_kind = str(entry.get("signal_kind") or "").strip()
     if sig_kind in _VALID_SIGNAL_KINDS:
         parts.append(f"signal={sig_kind}")
+    chk_status = str(entry.get("check_status") or "").strip().lower()
+    if chk_status and chk_status != "none":
+        parts.append(f"check={chk_status}")
     if str(target_trust or "private_owner").strip() == "private_owner":
         ffp = entry.get("first_fire_provenance")
         if isinstance(ffp, dict):
@@ -741,6 +759,8 @@ class ExperienceStream:
         first_fire_provenance: dict[str, Any] | None = None,
         outline: str | None = None,
         sealed_payload: str | None = None,
+        achieves: str | None = None,
+        check_status: str | None = None,
     ) -> dict[str, Any] | None:
         """Host-only API: record a genuinely executed personal action (zero-model BT habit,
         substantive silent wake, delegated sub-window, Private->Room handoff, or builtin
@@ -767,6 +787,10 @@ class ExperienceStream:
         clean_sig_kind = str(signal_kind or "").strip().lower()
         if clean_sig_kind not in _VALID_SIGNAL_KINDS:
             clean_sig_kind = ""
+        clean_check_status = str(check_status or "").strip().lower()
+        if clean_check_status not in _VALID_CHECK_STATUSES:
+            clean_check_status = ""
+        clean_achieves = _normalize_text(achieves, 200) if achieves else ""
         eff_goal_verified = bool(goal_verified) if goal_verified is not None else None
         # I3 / G2 fail-closed: verbal model self-reports NEVER record `goal_completion` or `goal_verified=True`.
         if clean_sig_source == "model_self_report":
@@ -774,6 +798,18 @@ class ExperienceStream:
                 clean_sig_kind = "transport_receipt"
             if eff_goal_verified:
                 eff_goal_verified = False
+        elif clean_sig_source == "host_check":
+            if clean_status == "unachieved" or clean_check_status == "unachieved":
+                clean_status = "unachieved"
+                clean_sig_kind = "transport_receipt"
+                eff_goal_verified = False
+            elif clean_status == "completed" and (
+                clean_check_status == "achieved"
+                or clean_sig_kind == "goal_completion"
+                or eff_goal_verified is True
+            ):
+                clean_sig_kind = "goal_completion"
+                eff_goal_verified = True
         elif clean_sig_kind == "goal_completion" and clean_status != "completed":
             clean_sig_kind = ""
             eff_goal_verified = False
@@ -848,6 +884,10 @@ class ExperienceStream:
                         updated["commitment_id"] = clean_commitment_id
                     if clean_ffp:
                         updated["first_fire_provenance"] = clean_ffp
+                    if clean_achieves:
+                        updated["achieves"] = clean_achieves
+                    if clean_check_status:
+                        updated["check_status"] = clean_check_status
                     updated["text"] = clean_outcome or str(updated.get("text") or fallback_text)
                     rows.pop(idx)
                     rows.append(updated)
@@ -924,6 +964,10 @@ class ExperienceStream:
                 entry["commitment_id"] = clean_commitment_id
             if clean_ffp:
                 entry["first_fire_provenance"] = clean_ffp
+            if clean_achieves:
+                entry["achieves"] = clean_achieves
+            if clean_check_status:
+                entry["check_status"] = clean_check_status
             if trig_initiator:
                 entry["trigger_initiator"] = trig_initiator
             if trig_channel_trust:

@@ -445,6 +445,16 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
     {
+        "name": "skill_unachieved",
+        "parent": "awake_own",
+        "order": 151.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "a skill ran cleanly but host real-state check returned unachieved -> wake on own budget to replan",
+        "when": {"event": "skill.unachieved"},
+        "do": {"wake": {"whose": "own", "mode": "wake"}},
+    },
+    {
         "name": "unhandled_world",
         "parent": "awake_own",
         "order": 500.0,
@@ -959,6 +969,7 @@ BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
     "awake_own": {"zh": "自主额度可用", "en": "Awake with own budget"},
     "deferred_wakeup": {"zh": "额度恢复后处理积压", "en": "Catch up deferred events"},
     "skill_escalated": {"zh": "技能求助模型唤醒", "en": "Skill escalation wake"},
+    "skill_unachieved": {"zh": "技能检查未达成唤醒", "en": "Skill check unachieved wake"},
     "learning_evolution": {"zh": "学习与演进", "en": "Learning and evolution"},
     "quiet_review": {"zh": "回合后静默复盘", "en": "Quiet turn review"},
     "dreaming": {"zh": "空闲整合与反思", "en": "Idle consolidation"},
@@ -1036,7 +1047,7 @@ def node_display_label(node: dict[str, Any]) -> dict[str, str] | None:
 CANONICAL_CONTROL_NODES: dict[str, dict[str, Any]] = {
     n["name"]: _canonical_node_payload(n)
     for n in (*T_MIN_NODES, *EXT_LEARNING_NODES, *RULE_AUTONOMOUS_NODES, THOUGHT_MOMENTUM_NODE)
-    if n["name"] in ("active_idle", "thought_momentum", "quiet_review", "dreaming", "unhandled_world", "skill_escalated", "hot_memory_context")
+    if n["name"] in ("active_idle", "thought_momentum", "quiet_review", "dreaming", "unhandled_world", "skill_escalated", "skill_unachieved", "hot_memory_context")
 }
 
 

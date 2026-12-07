@@ -232,6 +232,11 @@ class DecisionTrace:
                 for p in raw_mpath[:16]
                 if isinstance(p, str) and p.strip()
             ] if isinstance(raw_mpath, (list, tuple)) else []
+            achieves_val = str(record.get("achieves") or "").strip()[:200]
+            raw_check_status = str(record.get("check_status") or "none").strip().lower()
+            check_status = raw_check_status if raw_check_status in (
+                "achieved", "unachieved", "pending", "check_disputed", "none"
+            ) else "none"
             row = {
                 "time": float(record.get("time") or time.time()),
                 "chat": str(record.get("chat") or "main"),
@@ -239,6 +244,8 @@ class DecisionTrace:
                 "place_kind": record.get("place_kind"),
                 "trigger_node": record.get("trigger_node"),
                 **({"matched_path": matched_path} if matched_path else {}),
+                **({"achieves": achieves_val} if achieves_val else {}),
+                "check_status": check_status,
                 "event_kind": record.get("event_kind"),
                 "scope": record.get("scope") or "world",
                 "addressed": bool(record.get("addressed", False)),
@@ -255,6 +262,22 @@ class DecisionTrace:
             rows.append(row)
             self._write_all(rows)
             return row
+
+    def mark_check_disputed(self, skill_name: str, *, chat: str | None = None) -> bool:
+        """Mark the most recent `unachieved` trace entry for `skill_name` as `check_disputed`."""
+        target = str(skill_name or "").strip()
+        if not target:
+            return False
+        with self._lock:
+            rows = self.read()
+            for row in reversed(rows):
+                if chat is not None and row.get("chat") != chat:
+                    continue
+                if row.get("check_status") == "unachieved" and target in (row.get("skills_used") or ()):
+                    row["check_status"] = "check_disputed"
+                    self._write_all(rows)
+                    return True
+            return False
 
     def record_feedback(self, chat: str, feedback: str) -> bool:
         """Attach owner feedback ('positive' | 'negative') to the most recent wake trace in `chat`."""
@@ -1186,6 +1209,8 @@ class PolicyCompiler:
             skill_counts: dict[str, int] = {}
             for r in rows:
                 if r.get("feedback") == "negative":
+                    continue
+                if r.get("check_status") in ("unachieved", "pending"):
                     continue
                 for sname in r.get("skills_used") or ():
                     if sname in skills_by_name:

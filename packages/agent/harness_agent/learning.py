@@ -181,39 +181,548 @@ If behaviors, scoped memories, and custom context branches are ALREADY cleanly f
 or mixed dimensions, return {"noop": true}."""
 
 
+CDL_FRONTMATTER_KEYS = ("achieves", "params", "assert_pre", "effects", "check", "commit_policy")
+_SAFE_CHECK_SCRIPT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\.py$")
+CHECK_SECONDS = 60
+
+
 def _slug(name) -> str:
     return re.sub(r"[^a-z0-9_]+", "_", str(name).lower()).strip("_")[:60] or "skill"
 
 
-def skill_md(name, description, body) -> str:
-    return f"---\nname: {name}\ndescription: {description}\n---\n\n{body.strip()}\n"
+def _strip_yaml_comment(line: str) -> str:
+    in_quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\" and in_quote == '"':
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+        elif ch == "#" and (idx == 0 or line[idx - 1] in (" ", "\t")):
+            return line[:idx].rstrip()
+    return line.rstrip()
+
+
+def _parse_yaml_scalar(raw: str):
+    val = raw.strip()
+    if not val:
+        return ""
+    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+        if val.startswith('"'):
+            try:
+                return json.loads(val)
+            except ValueError:
+                return val[1:-1]
+        return val[1:-1].replace("''", "'")
+    low = val.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in ("null", "~"):
+        return None
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)", val):
+        try:
+            return int(val)
+        except ValueError:
+            pass
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d+", val):
+        try:
+            return float(val)
+        except ValueError:
+            pass
+    return val
+
+
+def _split_yaml_flow(text: str, sep: str = ",") -> list[str]:
+    items: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    in_quote: str | None = None
+    escaped = False
+    for ch in text:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if in_quote:
+            buf.append(ch)
+            if ch == "\\" and in_quote == '"':
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            buf.append(ch)
+        elif ch in ("{", "["):
+            depth += 1
+            buf.append(ch)
+        elif ch in ("}", "]"):
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == sep and depth == 0:
+            part = "".join(buf).strip()
+            if part:
+                items.append(part)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
+def _find_unquoted_colon(text: str) -> int:
+    in_quote: str | None = None
+    escaped = False
+    depth = 0
+    for idx, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\" and in_quote == '"':
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+        elif ch in ("{", "["):
+            depth += 1
+        elif ch in ("}", "]"):
+            depth = max(0, depth - 1)
+        elif ch == ":" and depth == 0:
+            if idx + 1 == len(text) or text[idx + 1] in (" ", "\t"):
+                return idx
+    return -1
+
+
+def _parse_yaml_flow(raw: str):
+    val = raw.strip()
+    if not val:
+        return ""
+    if val.startswith("{") and val.endswith("}"):
+        inner = val[1:-1].strip()
+        if not inner:
+            return {}
+        out: dict = {}
+        for item in _split_yaml_flow(inner, ","):
+            colon = _find_unquoted_colon(item)
+            if colon < 0:
+                # Fallback for tight JSON-like `key:value` without space
+                c2 = item.find(":")
+                if c2 < 0:
+                    raise ValueError(f"invalid YAML flow mapping entry: {item!r}")
+                colon = c2
+            k_raw = item[:colon].strip()
+            v_raw = item[colon + 1:].strip()
+            k = str(_parse_yaml_scalar(k_raw))
+            out[k] = _parse_yaml_flow(v_raw)
+        return out
+    if val.startswith("[") and val.endswith("]"):
+        inner = val[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_yaml_flow(part) for part in _split_yaml_flow(inner, ",")]
+    return _parse_yaml_scalar(val)
+
+
+def _line_indent(line: str) -> int:
+    expanded = line.replace("\t", "  ")
+    return len(expanded) - len(expanded.lstrip(" "))
+
+
+def _parse_yaml_block(lines: list[str], start: int, min_indent: int):
+    idx = start
+    n = len(lines)
+    while idx < n:
+        cleaned = _strip_yaml_comment(lines[idx])
+        if cleaned.strip():
+            break
+        idx += 1
+    if idx >= n:
+        return None, idx
+    first_indent = _line_indent(lines[idx])
+    if first_indent < min_indent:
+        return None, idx
+    first_stripped = _strip_yaml_comment(lines[idx]).strip()
+    # Block sequence
+    if first_stripped == "-" or first_stripped.startswith("- "):
+        seq: list = []
+        while idx < n:
+            cleaned = _strip_yaml_comment(lines[idx])
+            if not cleaned.strip():
+                idx += 1
+                continue
+            ind = _line_indent(lines[idx])
+            if ind < first_indent:
+                break
+            if ind > first_indent:
+                break
+            stripped = cleaned.strip()
+            if not (stripped == "-" or stripped.startswith("- ")):
+                break
+            rest = stripped[1:].strip()
+            idx += 1
+            if not rest:
+                sub, idx = _parse_yaml_block(lines, idx, first_indent + 1)
+                seq.append(sub)
+                continue
+            if rest.startswith("{") or rest.startswith("[") or rest.startswith('"') or rest.startswith("'"):
+                seq.append(_parse_yaml_flow(rest))
+                continue
+            colon = _find_unquoted_colon(rest)
+            if colon > 0:
+                k = str(_parse_yaml_scalar(rest[:colon]))
+                v_str = rest[colon + 1:].strip()
+                item_map: dict = {}
+                if v_str:
+                    item_map[k] = _parse_yaml_flow(v_str)
+                else:
+                    sub, idx = _parse_yaml_block(lines, idx, first_indent + 2)
+                    item_map[k] = sub
+                # Absorb indented sibling keys belonging to this sequence item mapping
+                while idx < n:
+                    nxt = _strip_yaml_comment(lines[idx])
+                    if not nxt.strip():
+                        idx += 1
+                        continue
+                    nxt_ind = _line_indent(lines[idx])
+                    if nxt_ind <= first_indent:
+                        break
+                    nxt_s = nxt.strip()
+                    c2 = _find_unquoted_colon(nxt_s)
+                    if c2 <= 0:
+                        break
+                    k2 = str(_parse_yaml_scalar(nxt_s[:c2]))
+                    v2_str = nxt_s[c2 + 1:].strip()
+                    idx += 1
+                    if v2_str:
+                        item_map[k2] = _parse_yaml_flow(v2_str)
+                    else:
+                        sub2, idx = _parse_yaml_block(lines, idx, nxt_ind + 1)
+                        item_map[k2] = sub2
+                seq.append(item_map)
+            else:
+                seq.append(_parse_yaml_flow(rest))
+        return seq, idx
+
+    # Block mapping
+    mapping: dict = {}
+    while idx < n:
+        raw_line = lines[idx]
+        cleaned = _strip_yaml_comment(raw_line)
+        if not cleaned.strip():
+            idx += 1
+            continue
+        ind = _line_indent(raw_line)
+        if ind < first_indent:
+            break
+        if ind > first_indent:
+            idx += 1
+            continue
+        stripped = cleaned.strip()
+        colon = _find_unquoted_colon(stripped)
+        if colon <= 0:
+            # Allow `key:value` without space for simple top-level legacy keys
+            c_fallback = stripped.find(":")
+            if c_fallback <= 0:
+                idx += 1
+                continue
+            colon = c_fallback
+        key = str(_parse_yaml_scalar(stripped[:colon])).strip()
+        rest = stripped[colon + 1:].strip()
+        idx += 1
+        if rest[:1] in (">", "|") and rest.strip(">|+-0123456789 ") == "":
+            block_style = rest[:1]
+            block_lines: list[str] = []
+            while idx < n:
+                bline = lines[idx]
+                if not bline.strip():
+                    if block_style == "|":
+                        block_lines.append("")
+                    idx += 1
+                    continue
+                if _line_indent(bline) <= first_indent:
+                    break
+                block_lines.append(bline.strip())
+                idx += 1
+            mapping[key] = ("\n" if block_style == "|" else " ").join(block_lines).strip()
+            continue
+        if not rest:
+            sub, idx = _parse_yaml_block(lines, idx, first_indent + 1)
+            mapping[key] = "" if sub is None else sub
+            continue
+        # Preserve legacy plain-string scalar fields (`name`, `description`, `achieves`) + multiline continuation
+        if key in ("name", "description", "achieves"):
+            val_str = str(_parse_yaml_scalar(rest))
+            while idx < n:
+                nxt_raw = lines[idx]
+                if not nxt_raw.strip():
+                    break
+                if _line_indent(nxt_raw) <= first_indent:
+                    break
+                nxt_s = _strip_yaml_comment(nxt_raw).strip()
+                if nxt_s.startswith("- ") or _find_unquoted_colon(nxt_s) > 0:
+                    break
+                val_str = f"{val_str} {nxt_s}".strip()
+                idx += 1
+            mapping[key] = val_str
+        else:
+            mapping[key] = _parse_yaml_flow(rest)
+    return mapping, idx
+
+
+def _normalize_cdl_check(raw, *, allow_receipt: bool = True) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("CDL check spec must be a mapping")
+    spec = dict(raw)
+    if "kind" not in spec:
+        if "observe" in spec and isinstance(spec["observe"], dict):
+            spec = {"kind": "observe", **spec["observe"]}
+        elif "program" in spec:
+            prog = spec["program"]
+            if isinstance(prog, dict):
+                spec = {"kind": "program", **prog}
+            elif isinstance(prog, str) and prog.strip():
+                spec = {"kind": "program", "script": prog.strip()}
+        elif "receipt" in spec and isinstance(spec["receipt"], dict):
+            spec = {"kind": "receipt", **spec["receipt"]}
+    kind = str(spec.get("kind") or "").strip().lower()
+    allowed = ("program", "observe", "receipt") if allow_receipt else ("program", "observe")
+    if kind not in allowed:
+        raise ValueError(f"CDL check.kind must be one of {list(allowed)}, not {kind!r}")
+    if kind == "program":
+        script = str(spec.get("script") or "check.py").strip()
+        if not _SAFE_CHECK_SCRIPT_RE.fullmatch(script):
+            raise ValueError(f"CDL program check script must be a safe .py filename, not {script!r}")
+        return {"kind": "program", "script": script}
+    if kind == "observe":
+        verb = str(spec.get("verb") or "").strip()
+        if not verb:
+            raise ValueError("CDL observe check requires a non-empty 'verb'")
+        out: dict = {"kind": "observe", "verb": verb}
+        if spec.get("place") is not None and str(spec["place"]).strip():
+            out["place"] = str(spec["place"]).strip()
+        if spec.get("object") is not None and str(spec["object"]).strip():
+            out["object"] = str(spec["object"]).strip()
+        if spec.get("args") is not None:
+            if not isinstance(spec["args"], dict):
+                raise ValueError("CDL observe check 'args' must be a mapping")
+            out["args"] = dict(spec["args"])
+        if "expect" in spec and spec["expect"] is not None:
+            out["expect"] = spec["expect"]
+        return out
+    # kind == "receipt" (reserved/parsed cleanly for Phase 2)
+    event_name = str(spec.get("event") or "").strip()
+    if not event_name:
+        raise ValueError("CDL receipt check requires a non-empty 'event'")
+    out = {"kind": "receipt", "event": event_name}
+    if spec.get("match") is not None:
+        if not isinstance(spec["match"], dict):
+            raise ValueError("CDL receipt check 'match' must be a mapping")
+        out["match"] = dict(spec["match"])
+    if spec.get("deadline_seconds") is not None:
+        try:
+            dl = float(spec["deadline_seconds"])
+        except (TypeError, ValueError):
+            raise ValueError("CDL receipt check 'deadline_seconds' must be a positive number") from None
+        if dl <= 0:
+            raise ValueError("CDL receipt check 'deadline_seconds' must be > 0")
+        out["deadline_seconds"] = dl
+    return out
+
+
+def validate_cdl_metadata(raw: dict | None) -> dict:
+    """Validate and normalize optional CDL declarative fields (`achieves`, `params`,
+    `assert_pre`, `effects`, `check`, `commit_policy`). Returns only present fields."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    if raw.get("achieves") is not None:
+        ach = str(raw["achieves"]).strip()
+        if ach:
+            out["achieves"] = ach[:300]
+    if raw.get("params") is not None:
+        params_raw = raw["params"]
+        if not isinstance(params_raw, dict):
+            raise ValueError("CDL 'params' must be a mapping of parameter names to types/descriptions")
+        norm_params: dict = {}
+        for k, v in params_raw.items():
+            ks = str(k or "").strip()
+            if not ks:
+                raise ValueError("CDL 'params' keys must be non-empty strings")
+            norm_params[ks] = str(v).strip() if not isinstance(v, (dict, list)) else v
+        if norm_params:
+            out["params"] = norm_params
+    if raw.get("assert_pre") is not None:
+        pre_raw = raw["assert_pre"]
+        if not isinstance(pre_raw, list):
+            raise ValueError("CDL 'assert_pre' must be a list of read-only check assertions")
+        norm_pre = [_normalize_cdl_check(item, allow_receipt=False) for item in pre_raw]
+        if norm_pre:
+            out["assert_pre"] = norm_pre
+    if raw.get("effects") is not None:
+        eff_raw = raw["effects"]
+        if not isinstance(eff_raw, list):
+            raise ValueError("CDL 'effects' must be a list of declarative effect strings")
+        norm_effs = [str(item).strip() for item in eff_raw if str(item or "").strip()]
+        if norm_effs:
+            out["effects"] = norm_effs
+    if raw.get("check") is not None:
+        out["check"] = _normalize_cdl_check(raw["check"], allow_receipt=True)
+    if raw.get("commit_policy") is not None and str(raw["commit_policy"]).strip():
+        cp = str(raw["commit_policy"]).strip().lower()
+        if cp not in ("soft", "manual"):
+            raise ValueError(f"CDL 'commit_policy' must be 'soft' or 'manual', not {cp!r}")
+        out["commit_policy"] = cp
+    return out
+
+
+def skill_md(
+    name,
+    description,
+    body,
+    *,
+    achieves=None,
+    params=None,
+    assert_pre=None,
+    effects=None,
+    check=None,
+    commit_policy=None,
+) -> str:
+    cdl = validate_cdl_metadata({
+        k: v
+        for k, v in (
+            ("achieves", achieves),
+            ("params", params),
+            ("assert_pre", assert_pre),
+            ("effects", effects),
+            ("check", check),
+            ("commit_policy", commit_policy),
+        )
+        if v is not None
+    })
+    if not cdl:
+        return f"---\nname: {name}\ndescription: {description}\n---\n\n{body.strip()}\n"
+    lines = ["---", f"name: {name}", f"description: {description}"]
+    if "achieves" in cdl:
+        lines.append(f"achieves: {json.dumps(cdl['achieves'], ensure_ascii=False)}")
+    if "params" in cdl:
+        lines.append(f"params: {json.dumps(cdl['params'], ensure_ascii=False)}")
+    if "assert_pre" in cdl:
+        lines.append(f"assert_pre: {json.dumps(cdl['assert_pre'], ensure_ascii=False)}")
+    if "effects" in cdl:
+        lines.append(f"effects: {json.dumps(cdl['effects'], ensure_ascii=False)}")
+    if "check" in cdl:
+        lines.append(f"check: {json.dumps(cdl['check'], ensure_ascii=False)}")
+    if "commit_policy" in cdl:
+        lines.append(f"commit_policy: {cdl['commit_policy']}")
+    lines.append("---")
+    return "\n".join(lines) + f"\n\n{body.strip()}\n"
 
 
 def parse_skill_md(text) -> dict:
-    """{name, description, body} of a SKILL.md. Its front matter is read as the skills of other
-    products write it: `key: value` on a line, a value that goes on over indented lines, and
-    a block (`key: >` folded into one line, `key: |` kept as lines)."""
-    head, body = {}, text
+    """{name, description, body} plus optional validated CDL frontmatter fields (`achieves`,
+    `params`, `assert_pre`, `effects`, `check`, `commit_policy`) when present."""
+    head: dict = {}
+    body = text
     if text.startswith("---"):
         _, _, rest = text.partition("---")
         front, _, body = rest.partition("\n---")
-        key, block = None, None
-        for line in front.splitlines():
-            if line[:1] in (" ", "\t") and key:
-                # More of the value above.
-                piece = line.strip()
-                joined = "\n" if block == "|" else " "
-                head[key] = (head[key] + joined + piece) if head[key] else piece
-                continue
-            name, found, value = line.partition(":")
-            if not found or not name.strip() or name.lstrip().startswith("#"):
-                continue
-            key, value = name.strip(), value.strip()
-            block = value[:1] if value[:1] in (">", "|") and value.strip(">|+-0123456789 ") == "" else None
-            head[key] = "" if block else value.strip('"').strip("'")
+        parsed_head, _ = _parse_yaml_block(front.splitlines(), 0, 0)
+        if isinstance(parsed_head, dict):
+            head = parsed_head
     if not head.get("name"):
         raise ValueError("a SKILL.md names its skill (name: in its front matter)")
-    return {"name": head["name"], "description": head.get("description", ""), "body": body.strip()}
+    result = {
+        "name": str(head["name"]).strip(),
+        "description": str(head.get("description") or ""),
+        "body": body.strip(),
+    }
+    cdl_raw = {k: head[k] for k in CDL_FRONTMATTER_KEYS if k in head and head[k] not in (None, "")}
+    if cdl_raw:
+        result.update(validate_cdl_metadata(cdl_raw))
+    return result
+
+
+def run_check_program(check_path: Path, context: dict, *, cwd: Path, timeout: int = CHECK_SECONDS) -> dict:
+    """Execute a skill's `check.py` in a clean stdlib subprocess (`-E -s`), passing structured
+    JSON context on stdin and `HARNESS_CHECK_CONTEXT`. Exit code 0 => achieved, non-zero => unachieved."""
+    import os as _os
+
+    runner = (
+        "import ast, inspect, io, json, os, runpy, sys\n"
+        "script_path = sys.argv[1]\n"
+        "raw_ctx = sys.stdin.read()\n"
+        "os.environ['HARNESS_CHECK_CONTEXT'] = raw_ctx\n"
+        "ctx = json.loads(raw_ctx) if raw_ctx.strip() else {}\n"
+        "sys.stdin = io.StringIO(raw_ctx)\n"
+        "src = open(script_path, 'r', encoding='utf-8').read()\n"
+        "tree = ast.parse(src, filename=script_path)\n"
+        "def_only = all(isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign)) or (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)) for n in tree.body)\n"
+        "space = runpy.run_path(script_path, run_name='__main__')\n"
+        "if def_only:\n"
+        "    fn = space.get('check') or space.get('main')\n"
+        "    if callable(fn):\n"
+        "        sig = inspect.signature(fn)\n"
+        "        params = list(sig.parameters.values())\n"
+        "        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)\n"
+        "        pos = [p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]\n"
+        "        args_map = ctx.get('args') if isinstance(ctx.get('args'), dict) else {}\n"
+        "        res_sum = ctx.get('result_summary', '')\n"
+        "        if not params:\n"
+        "            val = fn()\n"
+        "        elif has_var_kw:\n"
+        "            val = fn(**ctx)\n"
+        "        elif len(pos) == 1:\n"
+        "            p0 = pos[0].name\n"
+        "            val = fn(args_map) if p0 == 'args' else (fn(res_sum) if p0 in ('result_summary', 'result') else fn(ctx))\n"
+        "        elif len(pos) == 2 and pos[0].name == 'args':\n"
+        "            val = fn(args_map, res_sum)\n"
+        "        else:\n"
+        "            kw = {k: v for k, v in ctx.items() if k in sig.parameters}\n"
+        "            val = fn(**kw)\n"
+        "        if val is False:\n"
+        "            sys.exit(1)\n"
+    )
+    payload = json.dumps(context, default=str, ensure_ascii=False)
+    started = time.monotonic()
+    env = dict(_os.environ)
+    env["HARNESS_CHECK_CONTEXT"] = payload
+    try:
+        done = subprocess.run(
+            [sys.executable, "-E", "-s", "-c", runner, str(check_path)],
+            input=payload,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            **hidden_window_kwargs(),
+        )
+        achieved = done.returncode == 0
+        output = (done.stdout + done.stderr)[-2000:].strip()
+    except subprocess.TimeoutExpired:
+        achieved = False
+        output = "check program timed out"
+    return {
+        "achieved": achieved,
+        "output": output,
+        "seconds": round(max(0.0, time.monotonic() - started), 3),
+    }
 
 
 def run_test(code, test, *, name=None, folder=None) -> dict:
@@ -1000,6 +1509,8 @@ class Learning:
         code, test = str(proposal.get("code") or ""), str(proposal.get("test") or "")
         script_path_raw = str(proposal.get("script_path") or "").strip()
         test_path_raw = str(proposal.get("test_path") or "").strip()
+        check_code = str(proposal.get("check_code") or "")
+        check_path_raw = str(proposal.get("check_path") or "").strip()
         resolved_script: str | None = None
         if script_path_raw and not code.strip():
             try:
@@ -1018,6 +1529,28 @@ class Learning:
                 test = t_path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError, ValueError) as exc:
                 return {"propose": "nothing", "why": f"cannot read test_path: {exc}"}
+        if check_path_raw and not check_code.strip():
+            try:
+                c_path = self.life._resolve_readable_file(
+                    chat, check_path_raw, verb="learn_skill", max_bytes=256 * 1024
+                )
+                check_code = c_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return {"propose": "nothing", "why": f"cannot read check_path: {exc}"}
+        try:
+            cdl_raw = {k: proposal[k] for k in CDL_FRONTMATTER_KEYS if k in proposal and proposal[k] is not None}
+            if check_code.strip() and "check" not in cdl_raw:
+                cdl_raw["check"] = {"kind": "program", "script": "check.py"}
+            cdl = validate_cdl_metadata(cdl_raw)
+        except ValueError as error:
+            return {"propose": "nothing", "why": str(error)}
+        if check_code.strip():
+            import ast as _ast
+
+            try:
+                _ast.parse(check_code)
+            except SyntaxError as error:
+                return {"propose": "nothing", "why": f"check_code does not parse: {error}"}
         has_code, has_test = bool(code.strip()), bool(test.strip())
         if has_code != has_test:
             return {
@@ -1038,15 +1571,26 @@ class Learning:
                         pass
             return retired
 
+        def _write_check_script(folder: Path) -> None:
+            if not check_code.strip():
+                return
+            chk = cdl.get("check") if isinstance(cdl.get("check"), dict) else {}
+            script_name = chk.get("script") if chk.get("kind") == "program" else "check.py"
+            if not _SAFE_CHECK_SCRIPT_RE.fullmatch(str(script_name or "")):
+                script_name = "check.py"
+            atomic_write(folder / script_name, check_code.strip() + "\n")
+
         if not has_code:
             if not desc and not body:
                 return {"propose": "nothing", "why": "a behavior skill needs a description or body"}
             evidence = "proposed" if self.mode() == "review_first" else "provisional"
             folder = self.skills_root / name
             folder.mkdir(parents=True, exist_ok=True)
-            atomic_write(folder / "SKILL.md", skill_md(name, desc or name, body or desc))
+            atomic_write(folder / "SKILL.md", skill_md(name, desc or name, body or desc, **cdl))
+            _write_check_script(folder)
             existing_origin = read(folder / "origin.json", {}, recover=True)
             save(folder / "origin.json", {
+                **existing_origin,
                 "chat": chat,
                 "time": self.life.clock(),
                 "source": "learned",
@@ -1063,6 +1607,7 @@ class Learning:
                 "learned": name,
                 "kind": "behavior",
                 "evidence": evidence,
+                **({"achieves": cdl["achieves"]} if cdl.get("achieves") else {}),
                 **({"superseded": retired} if retired else {}),
             }
         try:
@@ -1092,9 +1637,10 @@ class Learning:
                       why="its own test passed", pending=evidence == "proposed")
         folder = self.skills_root / name
         folder.mkdir(parents=True, exist_ok=True)
-        atomic_write(folder / "SKILL.md", skill_md(name, desc or name, body))
+        atomic_write(folder / "SKILL.md", skill_md(name, desc or name, body, **cdl))
         atomic_write(folder / "program.py", code.strip() + "\n")
         atomic_write(folder / "test.py", test.strip() + "\n")
+        _write_check_script(folder)
         origin_meta = {"chat": chat, "time": self.life.clock(), "source": "learned", "kind": "program"}
         if resolved_script:
             origin_meta["script_path"] = resolved_script
@@ -1117,6 +1663,7 @@ class Learning:
             "kind": "program",
             "evidence": evidence,
             "bt_mount_suggestion": bt_mount_suggestion,
+            **({"achieves": cdl["achieves"]} if cdl.get("achieves") else {}),
             **({"script_path": resolved_script} if resolved_script else {}),
             **({"superseded": retired} if retired else {}),
         }
@@ -1148,6 +1695,18 @@ class Learning:
             raise ValueError(f"no skill {name!r}")
         return (folder / "SKILL.md").read_text(encoding="utf-8")
 
+    def skill_cdl(self, name: str) -> dict:
+        """Return validated CDL metadata declared in `skills/<name>/SKILL.md` (empty dict if none)."""
+        folder = self.skills_root / _slug(name)
+        md_path = folder / "SKILL.md"
+        if not md_path.exists():
+            return {}
+        try:
+            parsed = parse_skill_md(md_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {k: parsed[k] for k in CDL_FRONTMATTER_KEYS if k in parsed}
+
     # What it learned.
 
     def skills(self) -> list:
@@ -1166,11 +1725,24 @@ class Learning:
                 has_skill_md = (self.skills_root / name / "SKILL.md").exists()
                 instructions_only = (not has_program) and has_skill_md
                 kind = "program" if has_program else (origin.get("kind") or ("behavior" if has_skill_md else "program"))
+                cdl = self.skill_cdl(name) if has_skill_md else {}
+                check_extra = {}
+                if cdl.get("check") or entry.get("checked") or entry.get("check_disputed") or entry.get("pending"):
+                    check_extra = {
+                        "checked": int(entry.get("checked") or 0),
+                        "achieved": int(entry.get("achieved") or 0),
+                        "unachieved": int(entry.get("unachieved") or 0),
+                        "check_disputed": int(entry.get("check_disputed") or 0),
+                        "pending": int(entry.get("pending") or 0),
+                        "achieve_rate": entry.get("achieve_rate"),
+                        "check_needs_repair": bool(entry.get("check_needs_repair", False)),
+                    }
                 rows[name] = {"name": name, "description": entry.get("summary"), "evidence": _level(entry),
                               "uses": entry.get("uses", 0), "success_rate": entry.get("success_rate"),
                               "loaded": entry.get("loaded"), "waiting": entry.get("waiting"), "file": entry["file"],
                               "instructions_only": instructions_only, "kind": kind,
-                              "source": origin or {"source": entry.get("origin")}, "archived": False}
+                              "source": origin or {"source": entry.get("origin")}, "archived": False,
+                              **cdl, **check_extra}
         for folder in sorted(self.skills_root.iterdir()) if self.skills_root.is_dir() else ():
             if folder.name in rows or not (folder / "SKILL.md").exists():
                 continue
@@ -1180,17 +1752,31 @@ class Learning:
                 continue
             origin = read(folder / "origin.json", {}, recover=True)
             has_program = (folder / "program.py").exists()
+            cdl = {k: parsed[k] for k in CDL_FRONTMATTER_KEYS if k in parsed}
+            check_extra = {}
+            if cdl.get("check") or any(k in origin for k in ("checked", "achieved", "unachieved", "check_disputed", "pending")):
+                check_extra = {
+                    "checked": int(origin.get("checked") or 0),
+                    "achieved": int(origin.get("achieved") or 0),
+                    "unachieved": int(origin.get("unachieved") or 0),
+                    "check_disputed": int(origin.get("check_disputed") or 0),
+                    "pending": int(origin.get("pending") or 0),
+                    "achieve_rate": origin.get("achieve_rate"),
+                    "check_needs_repair": bool(origin.get("check_needs_repair", False)),
+                }
             rows[folder.name] = {
                 "name": folder.name,
                 "description": parsed["description"],
                 "evidence": origin.get("evidence", "proposed"),
                 "uses": int(origin.get("uses") or 0),
-                "success_rate": None,
+                "success_rate": origin.get("rate"),
                 "loaded": self.mode() != "off",
                 "instructions_only": not has_program,
                 "kind": "program" if has_program else (origin.get("kind") or "behavior"),
                 "source": origin,
                 "archived": False,
+                **cdl,
+                **check_extra,
             }
         for path in sorted((self.identity.library / "archive" / "skills").glob("*.py")) \
                 if (self.identity.library / "archive" / "skills").is_dir() else ():
@@ -1365,18 +1951,68 @@ class Learning:
                       test_run={"ok": True, "method": "own_test"} if item.test else None)
         return {"approved": name}
 
-    def record_skill_use(self, name: str, ok: bool, reason: str = "", seconds: float = 0.0) -> int:
+    @staticmethod
+    def _update_origin_check_stats(origin: dict, check_status: str | None) -> None:
+        achieved = max(0, int(origin.get("achieved") or 0))
+        unachieved = max(0, int(origin.get("unachieved") or 0))
+        disputed = max(0, int(origin.get("check_disputed") or 0))
+        pending = max(0, int(origin.get("pending") or 0))
+        cstatus = str(check_status or "").strip().lower()
+        if cstatus == "achieved":
+            achieved += 1
+        elif cstatus == "unachieved":
+            unachieved += 1
+        elif cstatus == "check_disputed":
+            disputed += 1
+        elif cstatus == "pending":
+            pending += 1
+        checked = achieved + unachieved
+        origin["achieved"] = achieved
+        origin["unachieved"] = unachieved
+        origin["check_disputed"] = disputed
+        origin["pending"] = pending
+        origin["checked"] = checked
+        origin["achieve_rate"] = round(achieved / checked, 3) if checked else None
+        dispute_denom = checked + disputed
+        origin["check_needs_repair"] = bool(
+            disputed >= 2 or (dispute_denom > 0 and (disputed / dispute_denom) > 0.25)
+        )
+
+    def record_skill_use(
+        self,
+        name: str,
+        ok: bool,
+        reason: str = "",
+        seconds: float = 0.0,
+        *,
+        check_status: str | None = None,
+        has_check: bool | None = None,
+        commit_policy: str | None = None,
+    ) -> int:
         """Record a real runtime skill or behavior activation and check promotion."""
         if self.mode() in ("frozen", "off"):
             return 0
         slug = _slug(name)
+        cdl = self.skill_cdl(slug)
+        eff_has_check = bool(cdl.get("check")) if has_check is None else bool(has_check)
+        eff_policy = str(commit_policy or cdl.get("commit_policy") or "soft").strip().lower()
         key = f"skills/{slug}.py"
         learner = self.learner()
         row = learner.index().get(key)
         if row:
-            count = learner.record_uses(key, [(bool(ok), str(reason or ""), float(seconds or 0.0))],
-                                        revision=row.get("revision"))
-            if ok:
+            result_item = (
+                (bool(ok), str(reason or ""), float(seconds or 0.0), check_status)
+                if check_status is not None
+                else (bool(ok), str(reason or ""), float(seconds or 0.0))
+            )
+            count = learner.record_uses(
+                key,
+                [result_item],
+                revision=row.get("revision"),
+                has_check=eff_has_check,
+                commit_policy=eff_policy,
+            )
+            if ok and check_status not in ("unachieved", "pending"):
                 self.promote()
             return count
         folder = self.skills_root / slug
@@ -1384,12 +2020,56 @@ class Learning:
             origin = read(folder / "origin.json", {}, recover=True)
             uses = int(origin.get("uses") or 0) + 1
             origin["uses"] = uses
+            origin["ok"] = int(origin.get("ok") or 0) + (1 if ok else 0)
+            origin["failed"] = int(origin.get("failed") or 0) + (0 if ok else 1)
+            tot = origin["ok"] + origin["failed"]
+            origin["rate"] = round(origin["ok"] / tot, 3) if tot else None
             origin["last_used"] = self.life.clock()
-            if ok and origin.get("evidence") in ("provisional", "proposed", "own_test"):
+            if eff_has_check or check_status in ("achieved", "unachieved", "pending", "check_disputed"):
+                self._update_origin_check_stats(origin, check_status)
+                checked = int(origin.get("checked") or 0)
+                arate = origin.get("achieve_rate")
+                if checked >= 1 and arate is not None and arate >= 0.8 and origin.get("evidence") in ("provisional", "proposed", "own_test"):
+                    origin["evidence"] = "effective"
+            elif ok and origin.get("evidence") in ("provisional", "proposed", "own_test"):
                 origin["evidence"] = "effective"
             save(folder / "origin.json", origin)
             return uses
         return 0
+
+    def record_check_dispute(self, name: str, *, reason: str = "") -> dict:
+        """Convert one `unachieved` check outcome into `check_disputed` for `name` (exempting
+        the skill from demotion while tracking `check_needs_repair`)."""
+        if self.mode() in ("frozen", "off"):
+            return {"ok": False, "error": f"learning mode is {self.mode()}"}
+        slug = _slug(name)
+        key = f"skills/{slug}.py"
+        learner = self.learner()
+        idx = learner.index()
+        if key in idx or f"candidates/{key}" in idx:
+            return learner.record_check_dispute(key, reason=reason)
+        folder = self.skills_root / slug
+        if not (folder / "SKILL.md").exists():
+            return {"ok": False, "error": f"no skill {name!r}"}
+        origin = read(folder / "origin.json", {}, recover=True)
+        if int(origin.get("unachieved") or 0) < 1:
+            return {"ok": False, "error": f"no unachieved check outcome to dispute for {slug!r}"}
+        origin["unachieved"] = max(0, int(origin.get("unachieved") or 0) - 1)
+        self._update_origin_check_stats(origin, "check_disputed")
+        if reason:
+            origin["last_dispute_reason"] = str(reason)[:200]
+        save(folder / "origin.json", origin)
+        return {
+            "ok": True,
+            "skill": slug,
+            "checked": origin["checked"],
+            "achieved": origin["achieved"],
+            "unachieved": origin["unachieved"],
+            "check_disputed": origin["check_disputed"],
+            "pending": origin["pending"],
+            "achieve_rate": origin["achieve_rate"],
+            "check_needs_repair": origin["check_needs_repair"],
+        }
 
     def restore(self, name) -> dict:
         archive = self.identity.library / "archive"
@@ -1404,11 +2084,22 @@ class Learning:
 
     def promote(self) -> list:
         """Promote objectively self-tested skills once verified in real execution (Axiom F7:
-        zero artificial multi-trial waiting gates; failures auto-demote)."""
+        zero artificial multi-trial waiting gates; failures auto-demote).
+        Skills declaring a CDL `check` promote strictly on `checked >= 1 and achieve_rate >= 0.8`."""
         learner = self.learner()
         promoted = []
         for entry in learner.entries():
             if entry["section"] != "skills" or entry["evidence"] not in ("provisional", "replayed"):
+                continue
+            cdl = self.skill_cdl(entry["name"])
+            if cdl.get("check"):
+                checked = int(entry.get("checked") or 0)
+                arate = entry.get("achieve_rate")
+                if checked >= 1 and arate is not None and arate >= 0.8:
+                    learner.grade(entry["file"], "validated", why=f"{checked} checked uses, {arate:.0%} achieved")
+                    promoted.append(entry["name"])
+                    self.life.chats.record(MAIN, "learned", kind="skill", name=entry["name"], evidence="effective",
+                                           note=f"{checked} checked uses, {arate:.0%} achieved")
                 continue
             uses, rate = entry.get("uses") or 0, entry.get("success_rate")
             if uses >= 1 and rate is not None and rate >= 0.8:

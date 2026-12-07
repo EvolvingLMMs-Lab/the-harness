@@ -2251,6 +2251,7 @@ class Life:
         "room.handoff",
         "skill.escalated",
         "skill.completed",
+        "skill.unachieved",
         "action.refused",
         "session.model_changed",
         "session.compacted",
@@ -4137,6 +4138,10 @@ class Life:
             return f"sharing personal workspace update in #{room_name}"
         if kind == "skill.escalated":
             return f"skill {data.get('skill') or 'reflex'} escalated: {data.get('reason') or ''}"
+        if kind == "skill.unachieved":
+            ach = f" ({data.get('achieves')})" if data.get("achieves") else ""
+            out = str(data.get("check_output") or "").strip()[:160]
+            return f"skill {data.get('skill') or 'reflex'} unachieved{ach}: {out}" if out else f"skill {data.get('skill') or 'reflex'} unachieved{ach}"
         if kind == "skill.completed":
             return f"skill {data.get('skill') or 'reflex'} completed"
         if kind == "turn.settled":
@@ -4299,6 +4304,7 @@ class Life:
                 event.get("kind") in (
                     "turn.settled",
                     "skill.escalated",
+                    "skill.unachieved",
                     "skill.completed",
                     "intention.due",
                     "session.model_changed",
@@ -5779,7 +5785,10 @@ class Life:
         "ci",
         "test_runner",
         "host_verifier",
+        "host_check",
     })
+    _OBSERVE_FORBIDDEN_EFFECTS = frozenset({"change", "send", "delete", "publish", "pay", "irreversible"})
+    _OBSERVE_ALLOWED_EFFECTS = frozenset({"read", "observe", "inspect", "none"})
 
     def record_commitment_signal(
         self,
@@ -8054,6 +8063,7 @@ class Life:
                     "intention.due",
                     "calendar.due",
                     "skill.escalated",
+                    "skill.unachieved",
                     "skill.completed",
                     "room.handoff",
                     "commons.send",
@@ -12532,6 +12542,224 @@ class Life:
         """Read-only lookup of a single ConsolidationBatch record with integrity check."""
         return self.maintenance.get_consolidation_batch(batch_id)
 
+    @staticmethod
+    def _substitute_cdl_args(val, call_args: dict):
+        if not call_args:
+            return val
+        if isinstance(val, str):
+            if val.startswith("$") and len(val) > 1 and val[1:] in call_args:
+                return call_args[val[1:]]
+            if val.startswith("{") and val.endswith("}") and val[1:-1] in call_args:
+                return call_args[val[1:-1]]
+            out = val
+            for k, v in call_args.items():
+                if isinstance(v, (str, int, float, bool)):
+                    out = out.replace(f"${k}", str(v)).replace(f"{{{k}}}", str(v))
+            return out
+        if isinstance(val, dict):
+            return {k: Life._substitute_cdl_args(v, call_args) for k, v in val.items()}
+        if isinstance(val, list):
+            return [Life._substitute_cdl_args(v, call_args) for v in val]
+        return val
+
+    @staticmethod
+    def _match_cdl_expect(actual, expect) -> tuple[bool, str]:
+        if expect is None:
+            if actual is False:
+                return False, "observed result was False"
+            return True, "matched"
+        if isinstance(expect, dict):
+            matcher_keys = {"contains", "not_contains", "in", "gte", "lte", "non_empty", "equals"}
+            if expect and set(expect.keys()).issubset(matcher_keys) and (
+                not isinstance(actual, dict) or not any(k in actual for k in expect)
+            ):
+                for op_k, exp_v in expect.items():
+                    if op_k == "equals":
+                        if actual != exp_v:
+                            return False, f"expected {exp_v!r}, got {actual!r}"
+                    elif op_k == "contains":
+                        if isinstance(actual, (list, tuple, dict, set)):
+                            if exp_v not in actual:
+                                return False, f"expected {actual!r} to contain {exp_v!r}"
+                        elif str(exp_v) not in str(actual or ""):
+                            return False, f"expected {actual!r} to contain {exp_v!r}"
+                    elif op_k == "not_contains":
+                        if isinstance(actual, (list, tuple, dict, set)):
+                            if exp_v in actual:
+                                return False, f"expected {actual!r} not to contain {exp_v!r}"
+                        elif str(exp_v) in str(actual or ""):
+                            return False, f"expected {actual!r} not to contain {exp_v!r}"
+                    elif op_k == "in":
+                        if not isinstance(exp_v, (list, tuple, set)) or actual not in exp_v:
+                            return False, f"expected {actual!r} in {exp_v!r}"
+                    elif op_k == "gte":
+                        try:
+                            if float(actual) < float(exp_v):
+                                return False, f"expected {actual!r} >= {exp_v!r}"
+                        except (TypeError, ValueError):
+                            return False, f"non-numeric value {actual!r} for gte {exp_v!r}"
+                    elif op_k == "lte":
+                        try:
+                            if float(actual) > float(exp_v):
+                                return False, f"expected {actual!r} <= {exp_v!r}"
+                        except (TypeError, ValueError):
+                            return False, f"non-numeric value {actual!r} for lte {exp_v!r}"
+                    elif op_k == "non_empty":
+                        if bool(actual) != bool(exp_v):
+                            return False, f"expected non_empty={bool(exp_v)}, got {actual!r}"
+                return True, "matched"
+            if not isinstance(actual, dict):
+                return False, f"expected mapping matching {expect!r}, got {type(actual).__name__}"
+            for k, exp_v in expect.items():
+                if k in actual:
+                    val = actual[k]
+                elif "." in k:
+                    cur = actual
+                    found = True
+                    for part in k.split("."):
+                        if isinstance(cur, dict) and part in cur:
+                            cur = cur[part]
+                        else:
+                            found = False
+                            break
+                    if not found:
+                        return False, f"missing key {k!r} in observed result"
+                    val = cur
+                else:
+                    return False, f"missing key {k!r} in observed result"
+                ok, why = Life._match_cdl_expect(val, exp_v)
+                if not ok:
+                    return False, f"{k}: {why}"
+            return True, "matched"
+        if actual != expect:
+            return False, f"expected {expect!r}, got {actual!r}"
+        return True, "matched"
+
+    def _verify_observe_verb_readonly(self, chat: str, place, verb: str, *, obj=None) -> tuple[bool, str]:
+        """L4 Security Invariant: `kind: observe` checks MUST invoke only place verbs explicitly
+        declared read-only (zero mutating/side-effect tags; fail-closed on undeclared verbs/effects)."""
+        if place is None or not hasattr(place, "act"):
+            return False, f"L4 read-only guard: no connected place with verbs for observe check {verb!r}"
+        if not hasattr(place, "vocabulary"):
+            return False, f"L4 read-only guard: place {getattr(place, 'id', None)!r} exposes no vocabulary"
+        try:
+            vocab = place.vocabulary() or {}
+        except Exception as exc:
+            return False, f"L4 read-only guard: failed to read place vocabulary: {exc}"
+        verbs = vocab.get("verbs") if isinstance(vocab, dict) else None
+        if not isinstance(verbs, dict) or verb not in verbs or not isinstance(verbs[verb], dict):
+            return False, f"L4 read-only guard rejected undeclared observe verb {verb!r}"
+        spec = verbs[verb]
+        effs: set[str] = set()
+        raw_eff = spec.get("effect")
+        if isinstance(raw_eff, str) and raw_eff.strip():
+            effs.add(raw_eff.strip().lower())
+        raw_effs = spec.get("effects")
+        if isinstance(raw_effs, (list, tuple, set)):
+            for item in raw_effs:
+                if isinstance(item, str) and item.strip():
+                    effs.add(item.strip().lower())
+        elif isinstance(raw_effs, str) and raw_effs.strip():
+            effs.add(raw_effs.strip().lower())
+        if not effs:
+            return False, f"L4 read-only guard rejected observe verb {verb!r} with undeclared effect"
+        forbidden = sorted(
+            e for e in effs
+            if e in self._OBSERVE_FORBIDDEN_EFFECTS or e not in self._OBSERVE_ALLOWED_EFFECTS
+        )
+        if forbidden:
+            return False, f"L4 read-only guard rejected non-read-only observe verb {verb!r} (effects={forbidden})"
+        verdict, reason = self.check(chat, verb, place=place, obj=obj, effect="read")
+        if verdict == "refuse":
+            return False, f"L4 safety policy refused observe verb {verb!r}: {reason}"
+        return True, "read-only"
+
+    def _evaluate_cdl_check(
+        self,
+        chat: str,
+        name: str,
+        check_spec: dict,
+        *,
+        args: dict,
+        event: dict,
+        result_summary: str,
+        parsed_result,
+        place,
+        skill_dir: Path,
+        is_precheck: bool = False,
+    ) -> dict:
+        """Evaluate a CDL `check` or `assert_pre` specification against real host/place state."""
+        from .learning import _SAFE_CHECK_SCRIPT_RE, run_check_program
+
+        kind = str(check_spec.get("kind") or "").strip().lower()
+        if kind == "program":
+            script = str(check_spec.get("script") or "check.py").strip()
+            if not _SAFE_CHECK_SCRIPT_RE.fullmatch(script):
+                return {"status": "unachieved", "output": f"invalid check script name {script!r}", "l4_rejected": True}
+            check_path = (skill_dir / script).resolve()
+            try:
+                check_path.relative_to(skill_dir.resolve())
+            except ValueError:
+                return {"status": "unachieved", "output": f"check script escapes skill directory: {script!r}", "l4_rejected": True}
+            if not check_path.is_file():
+                return {"status": "unachieved", "output": f"missing check script: {script}", "l4_rejected": False}
+            if is_precheck:
+                ro_ok, ro_reason = _is_read_only_skill(check_path)
+                if not ro_ok:
+                    return {"status": "unachieved", "output": f"L4 read-only guard rejected pre-check {script!r}: {ro_reason}", "l4_rejected": True}
+            folder = getattr(place, "folder", None) or self.identity.directory
+            ctx = {
+                "skill": name,
+                "args": args if isinstance(args, dict) else {},
+                "event": event if isinstance(event, dict) else {},
+                "result_summary": result_summary,
+                "result": parsed_result,
+                "place": getattr(place, "id", None),
+                "folder": str(folder),
+            }
+            res = run_check_program(check_path, ctx, cwd=Path(folder))
+            return {
+                "status": "achieved" if res.get("achieved") else "unachieved",
+                "output": str(res.get("output") or ""),
+                "l4_rejected": False,
+            }
+        if kind == "observe":
+            verb = str(check_spec.get("verb") or "").strip()
+            explicit_place = check_spec.get("place")
+            target_place = self.places.get(explicit_place) if explicit_place else place
+            call_args = args if isinstance(args, dict) else {}
+            obs_obj = self._substitute_cdl_args(check_spec.get("object"), call_args) if check_spec.get("object") is not None else None
+            obs_args = self._substitute_cdl_args(check_spec.get("args") or {}, call_args)
+            if not isinstance(obs_args, dict):
+                obs_args = {}
+            ro_ok, ro_reason = self._verify_observe_verb_readonly(chat, target_place, verb, obj=obs_obj)
+            if not ro_ok:
+                return {"status": "unachieved", "output": ro_reason, "l4_rejected": True}
+            try:
+                obs_outcome = target_place.act(verb, obs_args, obs_obj)
+            except Exception as exc:
+                return {"status": "unachieved", "output": f"observe {verb} error: {exc}", "l4_rejected": False}
+            if not isinstance(obs_outcome, dict) or obs_outcome.get("end") != "done":
+                end_s = obs_outcome.get("end") if isinstance(obs_outcome, dict) else "error"
+                rsn = obs_outcome.get("reason") if isinstance(obs_outcome, dict) else obs_outcome
+                return {"status": "unachieved", "output": f"observe {verb} ended {end_s}: {rsn}", "l4_rejected": False}
+            actual = obs_outcome.get("result")
+            expect = self._substitute_cdl_args(check_spec.get("expect"), call_args) if "expect" in check_spec else None
+            ok, why = self._match_cdl_expect(actual, expect)
+            return {
+                "status": "achieved" if ok else "unachieved",
+                "output": f"observe {verb}: {why}" if not ok else f"observe {verb}: matched",
+                "l4_rejected": False,
+                "observed": actual,
+            }
+        if kind == "receipt":
+            return {
+                "status": "pending",
+                "output": f"awaiting receipt event {check_spec.get('event')!r}",
+                "l4_rejected": False,
+            }
+        return {"status": "unachieved", "output": f"unsupported check kind {kind!r}", "l4_rejected": True}
+
     def run_skill(self, chat, name, args, event, taken) -> dict:
         """Execute a builtin lifecycle skill, a verified learned program skill, or activate a
         learned non-code behavior (`SKILL.md`). Always runs 0-LLM Behavior Tree reflection on
@@ -12568,6 +12796,11 @@ class Life:
         skill_dir = self.learning.skills_root / name
         program_path = skill_dir / "program.py"
         skill_md_path = skill_dir / "SKILL.md"
+        cdl = self.learning.skill_cdl(name) if skill_md_path.exists() else {}
+        cdl_achieves = cdl.get("achieves")
+        cdl_check = cdl.get("check") if isinstance(cdl.get("check"), dict) else None
+        cdl_assert_pre = cdl.get("assert_pre") if isinstance(cdl.get("assert_pre"), list) else []
+        cdl_commit_policy = str(cdl.get("commit_policy") or "soft").strip().lower()
         is_manual = bool((taken or {}).get("manual"))
         act_desc = {
             "name": name,
@@ -12591,6 +12824,7 @@ class Life:
                 "end": "done",
                 "behavior": name,
                 "instructions": instructions,
+                **({"achieves": cdl_achieves} if cdl_achieves else {}),
                 **({"situated_context": assembled["rendered"]} if assembled.get("rendered") else {}),
                 **({"context_nodes": assembled["nodes"]} if assembled.get("nodes") else {}),
             }
@@ -12600,6 +12834,10 @@ class Life:
         elapsed = 0.0
         escalate_reason = None
         permanent_missing_program = False
+        parsed_result = None
+        check_status = "none"
+        check_output = ""
+        l4_check_rejected = False
         if row is None or row.get("archived") or not program_path.exists():
             outcome = {"end": "refused", "reason": f"no skill {name!r} with a program"}
             permanent_missing_program = not is_manual
@@ -12618,6 +12856,31 @@ class Life:
                                                    f"({name} is {row['evidence']}); the model may call it by hand"}
         else:
             outcome = None
+
+        # Run CDL read-only `assert_pre` assertions before executing the skill body.
+        if outcome is None and cdl_assert_pre:
+            for pre_spec in cdl_assert_pre:
+                pre_res = self._evaluate_cdl_check(
+                    chat,
+                    name,
+                    pre_spec,
+                    args=args if isinstance(args, dict) else {},
+                    event=event if isinstance(event, dict) else {},
+                    result_summary="",
+                    parsed_result=None,
+                    place=place,
+                    skill_dir=skill_dir,
+                    is_precheck=True,
+                )
+                if pre_res.get("status") != "achieved":
+                    outcome = {
+                        "end": "refused",
+                        "reason": f"assert_pre failed: {pre_res.get('output') or 'precondition not met'}",
+                        "check_output": str(pre_res.get("output") or ""),
+                        **({"l4_rejected": True} if pre_res.get("l4_rejected") else {}),
+                        **({"achieves": cdl_achieves} if cdl_achieves else {}),
+                    }
+                    break
 
         if outcome is None:
             import subprocess
@@ -12674,9 +12937,9 @@ class Life:
                            "result": stdout[-1000:], **({"reason": done.stderr[-500:]} if done.returncode else {})}
                 if done.returncode == 0 and stdout.strip():
                     try:
-                        parsed = json.loads(stdout.strip().splitlines()[-1])
-                        if isinstance(parsed, dict) and parsed.get("escalate"):
-                            escalate_reason = str(parsed["escalate"])[:300]
+                        parsed_result = json.loads(stdout.strip().splitlines()[-1])
+                        if isinstance(parsed_result, dict) and parsed_result.get("escalate"):
+                            escalate_reason = str(parsed_result["escalate"])[:300]
                     except ValueError:
                         pass
             except subprocess.TimeoutExpired:
@@ -12697,15 +12960,51 @@ class Life:
                             merged_wrote, merged_deleted = wrote, deleted
                         target_map[place.id] = (merged_wrote, merged_deleted, time.monotonic())
 
+        # Host real-state post-check for skills declaring CDL `check`.
+        exec_ok = bool(executed and outcome.get("end") == "done")
+        if exec_ok and cdl_check is not None:
+            chk_res = self._evaluate_cdl_check(
+                chat,
+                name,
+                cdl_check,
+                args=args if isinstance(args, dict) else {},
+                event=event if isinstance(event, dict) else {},
+                result_summary=str(outcome.get("result") or ""),
+                parsed_result=parsed_result,
+                place=place,
+                skill_dir=skill_dir,
+                is_precheck=False,
+            )
+            check_status = str(chk_res.get("status") or "unachieved")
+            check_output = str(chk_res.get("output") or "")[:2000]
+            l4_check_rejected = bool(chk_res.get("l4_rejected"))
+            outcome["check_status"] = check_status
+            if check_output:
+                outcome["check_output"] = check_output
+            if cdl_achieves:
+                outcome["achieves"] = cdl_achieves
+            if l4_check_rejected:
+                outcome["l4_rejected"] = True
+            if check_status == "unachieved":
+                outcome["end"] = "unachieved"
+        elif executed and cdl_achieves:
+            outcome["achieves"] = cdl_achieves
+
         if executed:
             try:
                 self.learning.record_skill_use(
-                    name, outcome.get("end") == "done",
-                    reason=str(outcome.get("reason") or ""), seconds=elapsed,
+                    name,
+                    exec_ok,
+                    reason=str(outcome.get("reason") or check_output or ""),
+                    seconds=elapsed,
+                    check_status=check_status if cdl_check is not None else None,
+                    has_check=cdl_check is not None,
+                    commit_policy=cdl_commit_policy,
                 )
             except Exception:
                 pass
-            if not is_manual:
+            should_record_exp = (not is_manual) or (cdl_check is not None and check_status in ("achieved", "unachieved"))
+            if should_record_exp:
                 try:
                     exp_place, exp_trust = self._experience_place_and_trust(chat)
                     end_state = str(outcome.get("end") or "failed")
@@ -12713,38 +13012,92 @@ class Life:
                     raw_reason = str(outcome.get("reason") or "").strip()
                     if end_state == "done":
                         out_detail = f"skill output (unverified data): {raw_result}" if raw_result else end_state
+                    elif end_state == "unachieved":
+                        out_detail = check_output or (f"skill output (unverified data): {raw_result}" if raw_result else "unachieved")
                     else:
                         out_detail = raw_reason or (f"skill output (unverified data): {raw_result}" if raw_result else end_state)
-                    trigger_label = self._format_trigger_label(event, taken)
+                    trigger_label = self._format_trigger_label(event, taken) if not is_manual else f"run_skill({name})"
                     fired_node = str((taken or {}).get("node") or "")
                     first_fire_prov = (
                         self._consume_authorized_first_fire_provenance(fired_node, chat)
-                        if fired_node
+                        if (fired_node and not is_manual)
                         else None
                     )
                     if first_fire_prov is not None and isinstance(outcome, dict):
                         outcome["first_fire_provenance"] = first_fire_prov
+                    exp_kwargs: dict = {}
+                    if cdl_check is not None and check_status == "achieved":
+                        exp_status = "completed"
+                        exp_kwargs.update(
+                            signal_source="host_check",
+                            signal_kind="goal_completion",
+                            goal_verified=True,
+                            check_status="achieved",
+                        )
+                    elif cdl_check is not None and check_status == "unachieved":
+                        exp_status = "unachieved"
+                        exp_kwargs.update(
+                            signal_source="host_check",
+                            signal_kind="transport_receipt",
+                            goal_verified=False,
+                            check_status="unachieved",
+                        )
+                    else:
+                        exp_status = "completed" if end_state == "done" else "failed"
+                        if cdl_check is not None and check_status != "none":
+                            exp_kwargs["check_status"] = check_status
+                    if cdl_achieves:
+                        exp_kwargs["achieves"] = cdl_achieves
                     self.experience.record_self_action(
                         chat=chat,
                         place=exp_place,
                         trust=exp_trust,
-                        origin="habit",
+                        origin="deliberate" if is_manual else "habit",
                         trigger=trigger_label,
                         trigger_event=self._compact_trigger_event(event, taken=taken, summary=trigger_label),
                         branch=fired_node or None,
                         skill=name,
                         tool_args=args if isinstance(args, dict) and args else None,
-                        status="completed" if end_state == "done" else "failed",
+                        status=exp_status,
                         outcome=out_detail,
                         source_event_seqs=(first_fire_prov.get("source_event_seqs") if first_fire_prov else None),
                         first_fire_provenance=first_fire_prov,
+                        **exp_kwargs,
                     )
                 except Exception:
                     pass
+            # Record CDL skill runs directly into `decision-trace.jsonl` when not inside an
+            # active wake turn that will already record the turn's trace entry.
+            if (cdl_achieves or cdl_check is not None) and (not is_manual or chat not in self.busy):
+                try:
+                    raw_path = (taken or {}).get("path") if isinstance(taken, dict) else None
+                    t_path = [str(p) for p in raw_path if str(p)] if isinstance(raw_path, (list, tuple)) else []
+                    t_decision = (
+                        "error" if outcome.get("end") in ("failed", "unknown")
+                        else (f"skill_{check_status}" if check_status != "none" else "acted")
+                    )
+                    self.compiler.trace.append({
+                        "time": self.clock(),
+                        "chat": chat,
+                        "place": getattr(place, "id", None),
+                        "place_kind": place.kind if place is not None else None,
+                        "trigger_node": str((taken or {}).get("node") or "") or None,
+                        **({"matched_path": t_path} if t_path else {}),
+                        "event_kind": (event.get("kind") if isinstance(event, dict) else None) or f"skill.{name}",
+                        "scope": (event.get("scope") if isinstance(event, dict) else None) or "internal",
+                        "addressed": bool((event or {}).get("addressed", False)) if isinstance(event, dict) else False,
+                        "decision": t_decision,
+                        "skills_used": [name],
+                        "verbs_used": [],
+                        **({"achieves": cdl_achieves} if cdl_achieves else {}),
+                        "check_status": check_status,
+                    })
+                except Exception:
+                    pass
 
-        self.chats.record(chat, "outcome", verb=f"skill {name}", node=taken.get("node"), **outcome)
+        self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), **outcome)
         if escalate_reason:
-            node_name = str(taken.get("node") or name)
+            node_name = str((taken or {}).get("node") or name)
             esc_ev = {
                 "kind": "skill.escalated",
                 "scope": "internal",
@@ -12760,6 +13113,35 @@ class Life:
             elif self.asleep_since or chat in self.busy:
                 self.waiting.setdefault(chat, []).append(
                     {**esc_ev, **({"deferred": True} if self.asleep_since else {})}
+                )
+                self._persist()
+        elif executed and outcome.get("end") == "unachieved":
+            node_name = str((taken or {}).get("node") or "") or None
+            raw_mpath = (taken or {}).get("path") if isinstance(taken, dict) else None
+            mpath = [str(p) for p in raw_mpath if str(p)] if isinstance(raw_mpath, (list, tuple)) else []
+            unach_ev = {
+                "kind": "skill.unachieved",
+                "scope": "internal",
+                "place": getattr(place, "id", None),
+                "time": self.clock(),
+                "addressed": False,
+                "data": {
+                    "skill": name,
+                    "node": node_name,
+                    "achieves": cdl_achieves,
+                    "check_output": check_output[:500],
+                    **({"matched_path": mpath} if mpath else {}),
+                    "manual": bool(is_manual),
+                    "chat": chat,
+                },
+            }
+            unach_view = self._view(unach_ev, chat=chat)
+            unach_taken = self.tree.judge(unach_view)
+            if unach_taken is not None:
+                self._answer(chat, unach_taken, unach_ev, view=unach_view)
+            elif self.asleep_since or chat in self.busy:
+                self.waiting.setdefault(chat, []).append(
+                    {**unach_ev, **({"deferred": True} if self.asleep_since else {})}
                 )
                 self._persist()
         elif executed and outcome.get("end") == "done":
@@ -12783,6 +13165,8 @@ class Life:
                         "elapsed": elapsed,
                         "chat": chat,
                         "chain_depth": next_depth,
+                        **({"achieves": cdl_achieves} if cdl_achieves else {}),
+                        **({"check_status": check_status} if check_status != "none" else {}),
                     },
                     place=getattr(place, "id", None),
                     own=False,
@@ -12803,6 +13187,157 @@ class Life:
         if permanent_missing_program and isinstance(outcome, dict):
             return {**outcome, "_permanent_skill_error": True}
         return outcome
+
+    def dispute_skill_check(self, chat: str, name: str, *, evidence, reason: str = "") -> dict:
+        """Dispute a false-negative CDL `check` for `name` ONLY when backed by host-verified
+        read-only observation evidence (either an inline host-executed L4 read-only `observe`
+        spec that matches live state, or a persisted host-verified read-only `ExperienceStream`
+        observation row). Rejects empty or unverified verbal claims fail-closed."""
+        from .learning import _normalize_cdl_check, _slug
+
+        denied = self._deny_if_worker(chat, "run_skill")
+        if denied is not None:
+            return denied
+        authority = self.levels.get(chat, "own")
+        if authority == "other":
+            return {"ok": False, "error": "other participants cannot dispute identity skill checks"}
+        slug = _slug(name)
+        if not slug:
+            return {"ok": False, "error": "dispute_check requires a valid skill name"}
+        if not evidence or not isinstance(evidence, (dict, str)):
+            return {"ok": False, "error": "dispute_check requires host-verified read-only observation evidence"}
+
+        meta = self.chats.meta(chat)
+        place = self.places.get(meta.get("place"))
+        skill_dir = self.learning.skills_root / slug
+        cdl = self.learning.skill_cdl(slug)
+        verified_summary = ""
+
+        # Path 1: Inline host-executed L4 read-only `observe` verification.
+        obs_raw = None
+        if isinstance(evidence, dict):
+            if isinstance(evidence.get("observe"), dict):
+                obs_raw = dict(evidence["observe"])
+            elif evidence.get("verb"):
+                obs_raw = {k: v for k, v in evidence.items() if k in ("verb", "place", "object", "args", "expect")}
+        if obs_raw is not None:
+            try:
+                norm_obs = _normalize_cdl_check({"kind": "observe", **obs_raw}, allow_receipt=False)
+            except ValueError as exc:
+                return {"ok": False, "error": f"invalid observe evidence: {exc}"}
+            chk = self._evaluate_cdl_check(
+                chat,
+                slug,
+                norm_obs,
+                args={},
+                event={},
+                result_summary="",
+                parsed_result=None,
+                place=place,
+                skill_dir=skill_dir,
+                is_precheck=False,
+            )
+            if chk.get("l4_rejected") or chk.get("status") != "achieved":
+                return {
+                    "ok": False,
+                    "error": f"dispute_check evidence rejected: {chk.get('output') or 'observation did not match'}",
+                    **({"l4_rejected": True} if chk.get("l4_rejected") else {}),
+                }
+            verified_summary = f"host_observe:{norm_obs['verb']}"
+        else:
+            # Path 2: Persisted host-verified read-only observation row in ExperienceStream.
+            exp_seq = None
+            action_id = None
+            if isinstance(evidence, str) and evidence.startswith("experience:"):
+                ref_val = evidence.split(":", 1)[1].strip()
+                if ref_val.isdigit():
+                    exp_seq = int(ref_val)
+                elif ref_val:
+                    action_id = ref_val
+            elif isinstance(evidence, dict):
+                raw_ref = str(evidence.get("ref_id") or "").strip()
+                if raw_ref.startswith("experience:"):
+                    ref_val = raw_ref.split(":", 1)[1].strip()
+                    if ref_val.isdigit():
+                        exp_seq = int(ref_val)
+                    elif ref_val:
+                        action_id = ref_val
+                if evidence.get("experience_seq") is not None:
+                    try:
+                        exp_seq = int(evidence["experience_seq"])
+                    except (TypeError, ValueError):
+                        return {"ok": False, "error": "invalid experience_seq in dispute_check evidence"}
+                if evidence.get("action_id"):
+                    action_id = str(evidence["action_id"]).strip()
+            if exp_seq is None and not action_id:
+                return {
+                    "ok": False,
+                    "error": "dispute_check requires host-verified read-only observation evidence; unverified verbal claims are rejected",
+                }
+            matched_row = None
+            for erow in reversed(self.experience.entries()):
+                if exp_seq is not None and erow.get("seq") == exp_seq:
+                    matched_row = erow
+                    break
+                if action_id and erow.get("action_id") == action_id:
+                    matched_row = erow
+                    break
+            if not isinstance(matched_row, dict):
+                return {"ok": False, "error": "dispute_check evidence reference not found in host experience ledger"}
+            sig_src = str(matched_row.get("signal_source") or "").strip().lower()
+            if (
+                matched_row.get("kind") != "self_action"
+                or matched_row.get("status") != "completed"
+                or sig_src == "model_self_report"
+                or (
+                    sig_src not in (*self._TRUSTED_GOAL_SIGNAL_SOURCES, "host_observe")
+                    and matched_row.get("goal_verified") is not True
+                    and matched_row.get("check_status") != "achieved"
+                )
+            ):
+                return {
+                    "ok": False,
+                    "error": "dispute_check evidence row is not a host-verified read-only observation",
+                }
+            verified_summary = f"experience:{matched_row.get('action_id') or matched_row.get('seq')}"
+
+        stats = self.learning.record_check_dispute(slug, reason=str(reason or verified_summary))
+        if not stats.get("ok"):
+            return stats
+        updated_trace = self.compiler.trace.mark_check_disputed(slug, chat=chat)
+        if not updated_trace:
+            try:
+                self.compiler.trace.append({
+                    "time": self.clock(),
+                    "chat": chat,
+                    "place": getattr(place, "id", None),
+                    "place_kind": place.kind if place is not None else None,
+                    "event_kind": f"skill.{slug}",
+                    "scope": "internal",
+                    "decision": "check_disputed",
+                    "skills_used": [slug],
+                    "verbs_used": [],
+                    **({"achieves": cdl["achieves"]} if cdl.get("achieves") else {}),
+                    "check_status": "check_disputed",
+                })
+            except Exception:
+                pass
+        self.chats.record(
+            chat,
+            "outcome",
+            verb=f"skill {slug}",
+            end="check_disputed",
+            check_status="check_disputed",
+            reason=str(reason or verified_summary)[:300],
+        )
+        return {
+            "ok": True,
+            "skill": slug,
+            "check_status": "check_disputed",
+            "stats": stats,
+            "check_needs_repair": bool(stats.get("check_needs_repair")),
+            "evidence_verified": verified_summary,
+        }
 
     def _read_skill_action(self, chat, request) -> dict:
         """Read a skill/behavior's SKILL.md AND trigger 0-LLM Behavior Tree reflection on
@@ -12864,6 +13399,16 @@ class Life:
         name = _slug(request.get("name"))
         if name.startswith("builtin"):
             return {"error": "builtin lifecycle skills are invoked by the behavior tree only"}
+        op = str(request.get("op") or "run").strip().lower()
+        if op == "dispute_check":
+            return self.dispute_skill_check(
+                chat,
+                name,
+                evidence=request.get("evidence"),
+                reason=str(request.get("reason") or ""),
+            )
+        if op != "run":
+            return {"error": f"unsupported run_skill op {op!r}"}
         meta = self.chats.meta(chat)
         place = self.places.get(meta.get("place"))
         program_path = self.learning.skills_root / name / "program.py"
@@ -13996,6 +14541,8 @@ class Life:
             used_skills: set[str] = set()
             substantive_skills: set[str] = set()
             verbs_set: set[str] = set()
+            trace_achieves: str | None = None
+            trace_check_status: str = "none"
             silent_no_mutation = bool(ended_silently or (not answer and not workspace_mutated))
             for r in rows:
                 ev_kind_row = r.get("event")
@@ -14015,11 +14562,16 @@ class Life:
                         used_skills.add(verb)
                         substantive_skills.add(verb)
                 elif ev_kind_row == "outcome" and isinstance(r.get("verb"), str) and r["verb"].startswith("skill "):
-                    if r.get("end") == "done":
-                        sname = r["verb"][6:].strip()
-                        if sname:
-                            used_skills.add(sname)
-                            substantive_skills.add(sname)
+                    sname = r["verb"][6:].strip()
+                    if r.get("achieves"):
+                        trace_achieves = str(r["achieves"])
+                    if r.get("check_status") in ("achieved", "unachieved", "pending", "check_disputed"):
+                        trace_check_status = str(r["check_status"])
+                    if r.get("end") == "done" and sname:
+                        used_skills.add(sname)
+                        substantive_skills.add(sname)
+                    elif r.get("end") == "unachieved" and sname:
+                        used_skills.add(sname)
             skills_used = sorted(used_skills)
             verbs_used = sorted(verbs_set)
             # Introspective/meta-only and purely read-only inspection verbs (plus passive
@@ -14084,6 +14636,8 @@ class Life:
                 "place_kind": place_obj.kind if place_obj is not None else None,
                 "trigger_node": trigger_node,
                 **({"matched_path": persisted_matched_path} if persisted_matched_path else {}),
+                **({"achieves": trace_achieves} if trace_achieves else {}),
+                "check_status": trace_check_status,
                 "event_kind": (primary or {}).get("kind"),
                 "scope": (primary or {}).get("scope") or "world",
                 "addressed": bool((primary or {}).get("addressed", False)),

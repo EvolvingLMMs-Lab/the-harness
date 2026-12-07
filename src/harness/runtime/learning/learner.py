@@ -328,6 +328,7 @@ class Learner:
                         continue
                     tests = row.get("tests") or []
                     uses = (row.get("uses_by_revision") or {}).get(row.get("revision")) or {}
+                    checked_val = uses.get("checked")
                     rows.append({"section": section, "name": (row.get("memory") or {}).get("name") or path.stem, "file": key,
                                  "evidence": row.get("evidence", "proposed" if waiting else "validated"),
                                  "revision": row.get("revision"),
@@ -339,7 +340,15 @@ class Learner:
                                  "admitted_at": row.get("admitted_at"), "tests": len(tests),
                                  "passed": sum(1 for run in tests if run.get("ok")),
                                  "uses": int(uses.get("ok", 0)) + int(uses.get("failed", 0)),
-                                 "success_rate": uses.get("rate"), "loaded": key in loaded and not waiting})
+                                 "success_rate": uses.get("rate"),
+                                 "checked": int(checked_val) if checked_val is not None else 0,
+                                 "achieved": int(uses.get("achieved", 0)),
+                                 "unachieved": int(uses.get("unachieved", 0)),
+                                 "check_disputed": int(uses.get("check_disputed", 0)),
+                                 "pending": int(uses.get("pending", 0)),
+                                 "achieve_rate": uses.get("achieve_rate"),
+                                 "check_needs_repair": bool(uses.get("check_needs_repair", False)),
+                                 "loaded": key in loaded and not waiting})
         return rows
 
     def read(self, kind, name, *, snapshot=None) -> dict:
@@ -588,7 +597,26 @@ class Learner:
         """A use of an entry in play: counted, its rate kept."""
         self.record_uses(key, [(ok, detail)])
 
-    def record_uses(self, key, results, digest=None, *, revision=None, run=None):
+    @staticmethod
+    def _recompute_check_stats(uses: dict) -> None:
+        achieved = max(0, int(uses.get("achieved") or 0))
+        unachieved = max(0, int(uses.get("unachieved") or 0))
+        disputed = max(0, int(uses.get("check_disputed") or 0))
+        pending = max(0, int(uses.get("pending") or 0))
+        checked = achieved + unachieved
+        uses["achieved"] = achieved
+        uses["unachieved"] = unachieved
+        uses["check_disputed"] = disputed
+        uses["pending"] = pending
+        uses["checked"] = checked
+        uses["achieve_rate"] = round(achieved / checked, 3) if checked else None
+        dispute_denom = checked + disputed
+        uses["check_needs_repair"] = bool(
+            disputed >= 2 or (dispute_denom > 0 and (disputed / dispute_denom) > 0.25)
+        )
+
+    def record_uses(self, key, results, digest=None, *, revision=None, run=None,
+                    has_check: bool = False, commit_policy: str = "soft"):
         """Record outcomes once under the version that ran, including replaced versions."""
         with _LOCK, file_lock(self.directory / ".library.lock"):
             index = self.index()
@@ -606,6 +634,7 @@ class Learner:
                 if run in processed:
                     return 0
                 processed.append(run)
+            saw_check = bool(has_check or "checked" in uses or "achieved" in uses or "unachieved" in uses)
             for result in results:
                 ok, detail = result[:2]
                 uses["ok" if ok else "failed"] += 1
@@ -613,17 +642,69 @@ class Learner:
                     uses["seconds"] = round(uses.get("seconds", 0) + (result[2] or 0), 3)
                 if detail:
                     uses["last"] = str(detail)[:200]
+                if len(result) > 3 and result[3] is not None:
+                    cstatus = str(result[3]).strip().lower()
+                    if cstatus in ("achieved", "unachieved", "pending", "check_disputed"):
+                        saw_check = True
+                        uses[cstatus] = int(uses.get(cstatus) or 0) + 1
             count = uses["ok"] + uses["failed"]
             uses["rate"] = round(uses["ok"] / count, 3) if count else None
+            if saw_check:
+                self._recompute_check_stats(uses)
             index[key] = row
-            if (self.settings["learn"] == "on" and executable(key) and row.get("revision") == revision
-                    and row.get("evidence") == "provisional" and admitted_by(row) == OWN_TEST
-                    and count >= DEMOTE_USES and uses["ok"] / count < DEMOTE_RATE):
-                self._demote(index, key, row, uses)
+            policy = str(commit_policy or "soft").strip().lower()
+            can_demote = (
+                policy != "manual"
+                and self.settings["learn"] == "on"
+                and executable(key)
+                and row.get("revision") == revision
+                and row.get("evidence") == "provisional"
+                and admitted_by(row) == OWN_TEST
+            )
+            if can_demote:
+                checked = int(uses.get("checked") or 0)
+                if saw_check and checked >= DEMOTE_USES and uses["achieved"] / checked < DEMOTE_RATE:
+                    self._demote(index, key, row, uses, via_check=True)
+                elif count >= DEMOTE_USES and uses["ok"] / count < DEMOTE_RATE:
+                    self._demote(index, key, row, uses, via_check=False)
             self._save_index(index)
             return len(results)
 
-    def _demote(self, index, key, row, uses) -> None:
+    def record_check_dispute(self, key: str, *, revision=None, reason: str = "") -> dict:
+        """Convert one `unachieved` check outcome into `check_disputed` (exempt from skill
+        demotion; tracks `check_needs_repair` on the check itself)."""
+        with _LOCK, file_lock(self.directory / ".library.lock"):
+            index = self.index()
+            index_key = key if key in index else (f"{CANDIDATES}/{key}" if f"{CANDIDATES}/{key}" in index else None)
+            if index_key is None:
+                return {"ok": False, "error": f"no library entry {key!r}"}
+            row = dict(index[index_key])
+            rev = revision or row.get("revision") or "unknown"
+            versions = row.setdefault("uses_by_revision", {})
+            uses = versions.get(rev)
+            if not isinstance(uses, dict) or int(uses.get("unachieved") or 0) < 1:
+                return {"ok": False, "error": f"no unachieved check outcome to dispute for {key!r}"}
+            uses["unachieved"] = max(0, int(uses.get("unachieved") or 0) - 1)
+            uses["check_disputed"] = int(uses.get("check_disputed") or 0) + 1
+            if reason:
+                uses["last_dispute_reason"] = str(reason)[:200]
+            self._recompute_check_stats(uses)
+            index[index_key] = row
+            self._save_index(index)
+            return {
+                "ok": True,
+                "key": key,
+                "revision": rev,
+                "checked": uses["checked"],
+                "achieved": uses["achieved"],
+                "unachieved": uses["unachieved"],
+                "check_disputed": uses["check_disputed"],
+                "pending": uses["pending"],
+                "achieve_rate": uses["achieve_rate"],
+                "check_needs_repair": uses["check_needs_repair"],
+            }
+
+    def _demote(self, index, key, row, uses, *, via_check: bool = False) -> None:
         """An entry admitted by its own test that keeps failing in use goes back to
         candidates/: no proof, not loaded, and its own test is not run again for this
         revision (a rewritten one is a new proposal; a fixture may still admit this one)."""
@@ -631,10 +712,26 @@ class Learner:
         item = Revision.read(self.directory, revision)
         section, _, filename = key.partition("/")
         stem = Path(filename).stem
-        why = f"demoted: {uses['ok']} of {uses['ok'] + uses['failed']} uses succeeded"
+        if via_check:
+            checked = int(uses.get("checked") or 0)
+            achieved = int(uses.get("achieved") or 0)
+            why = f"demoted: {achieved} of {checked} checked uses achieved"
+            demoted_meta = {
+                "at": _now(), "revision": revision, "ok": uses["ok"], "failed": uses["failed"],
+                "checked": checked, "achieved": achieved, "unachieved": int(uses.get("unachieved") or 0),
+                "achieve_rate": uses.get("achieve_rate"),
+            }
+            demoted_event = {
+                "key": key, "revision": revision, "ok": uses["ok"], "failed": uses["failed"],
+                "checked": checked, "achieved": achieved, "achieve_rate": uses.get("achieve_rate"),
+            }
+        else:
+            why = f"demoted: {uses['ok']} of {uses['ok'] + uses['failed']} uses succeeded"
+            demoted_meta = {"at": _now(), "revision": revision, "ok": uses["ok"], "failed": uses["failed"]}
+            demoted_event = {"key": key, "revision": revision, "ok": uses["ok"], "failed": uses["failed"]}
         waiting = {name: value for name, value in row.items() if name != "proof"}
         waiting.update(evidence="proposed", updated_at=_now(),
-                       demoted={"at": _now(), "revision": revision, "ok": uses["ok"], "failed": uses["failed"]},
+                       demoted=demoted_meta,
                        history=[*(row.get("history") or []),
                                 {"at": _now(), "evidence": "proposed", "revision": revision, "why": why}][-KEPT:])
         index[f"{CANDIDATES}/{key}"] = waiting
@@ -648,7 +745,7 @@ class Learner:
         (self.directory / section / filename).unlink(missing_ok=True)
         (self.directory / TESTS / f"{stem}.py").unlink(missing_ok=True)
         shutil.rmtree(self.directory / section / f"{stem}.files", ignore_errors=True)
-        self.demoted.append({"key": key, "revision": revision, "ok": uses["ok"], "failed": uses["failed"]})
+        self.demoted.append(demoted_event)
 
     # -- reading --------------------------------------------------------------------------
 
