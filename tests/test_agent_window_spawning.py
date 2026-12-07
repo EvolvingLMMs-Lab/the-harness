@@ -36,15 +36,35 @@ def _init_git_repo(path: Path) -> None:
 class _BlockingModel(Recorder):
     """Thread-safe scripted chat model that optionally blocks when a message matches `block_on`."""
 
-    def __init__(self, replies, *, gate: threading.Event | None = None, block_on: str | None = None):
+    def __init__(
+        self,
+        replies,
+        *,
+        gate: threading.Event | None = None,
+        block_on: str | None = None,
+        entered: threading.Event | None = None,
+        cancellable: bool = False,
+    ):
         super().__init__(replies)
         self.gate = gate
         self.block_on = block_on
+        self.entered = entered
+        self.cancellable = cancellable
 
     def complete(self, system, messages, **options):
-        if self.gate is not None:
-            blob = " ".join(str(m.get("content") or "") for m in (messages or ()) if isinstance(m, dict))
-            if self.block_on is None or self.block_on in blob:
+        cancellation = options.get("cancellation")
+        blob = " ".join(str(m.get("content") or "") for m in (messages or ()) if isinstance(m, dict))
+        should_block = self.gate is not None and (self.block_on is None or self.block_on in blob)
+        if should_block:
+            if self.entered is not None:
+                self.entered.set()
+            if self.cancellable and cancellation is not None:
+                deadline = time.monotonic() + 5.0
+                while not self.gate.is_set() and time.monotonic() < deadline:
+                    cancellation.check()
+                    cancellation.event.wait(timeout=0.02)
+                cancellation.check()
+            else:
                 self.gate.wait(timeout=5.0)
         return super().complete(system, messages, **options)
 
@@ -382,4 +402,296 @@ class AgentWindowSpawningTests(TestCase):
         self.assertIn("Backend tests", rendered)
         self.assertIn("harness/sub", rendered)
         self.assertIn("All 16 tests passed.", rendered)
+
+    def test_delegated_subwindow_skips_quiet_review_and_archives_immediately_on_child_done(self):
+        """Ephemeral delegated sub-windows must not queue quiet learning reviews on completion,
+        so parent `chat.child_done` -> `op='archive'` succeeds without `op='stop'` or wasted LLM wakes."""
+        review_gate = threading.Event()
+        review_started = threading.Event()
+        woken = []
+        quiet_reviews_submitted = []
+        turn_ended_chats = []
+
+        class _BlockSecondCallModel(Recorder):
+            def __init__(self):
+                super().__init__(["Child task complete.", "Should never run quiet review."])
+                self.complete_calls = 0
+
+            def complete(self, system, messages, **options):
+                with self.lock:
+                    self.complete_calls += 1
+                    call_num = self.complete_calls
+                if call_num >= 2:
+                    review_started.set()
+                    cancellation = options.get("cancellation")
+                    deadline = time.monotonic() + 5.0
+                    while not review_gate.is_set() and time.monotonic() < deadline:
+                        if cancellation is not None:
+                            cancellation.check()
+                            cancellation.event.wait(timeout=0.02)
+                        else:
+                            time.sleep(0.02)
+                return super().complete(system, messages, **options)
+
+        model = _BlockSecondCallModel()
+        life = self._make_life(model_factory=lambda: model, start=False)
+        life.learning._uses_acp_backend = lambda: True
+        orig_wake = life.wake
+        orig_submit_review = life.submit_quiet_review
+        orig_turn_ended = life.learning.turn_ended
+
+        def _capture_wake(chat, why, **kw):
+            woken.append((chat, why, kw))
+
+        def _spy_submit_review(chat):
+            quiet_reviews_submitted.append(chat)
+            return orig_submit_review(chat)
+
+        def _spy_turn_ended(chat, *, substantive=True):
+            turn_ended_chats.append(chat)
+            return orig_turn_ended(chat, substantive=substantive)
+
+        life.wake = _capture_wake
+        life.submit_quiet_review = _spy_submit_review
+        life.learning.turn_ended = _spy_turn_ended
+        life.levels["place-repo_a"] = "owner"
+        life.start()
+        try:
+            res = life.chat_action("place-repo_a", {
+                "op": "open",
+                "relation": "sub",
+                "title": "Short fix",
+                "prompt": "Apply fix and reply.",
+                "notify_parent": "on_done",
+            })
+            self.assertTrue(res.get("ok"), res)
+            child_id = res["chat"]
+
+            self.assertTrue(_wait_until(lambda: len(woken) >= 1, timeout=6.0), "parent should receive chat.child_done")
+            triggers = woken[0][2].get("trigger_events") or []
+            self.assertEqual(triggers[0]["kind"], "chat.child_done")
+            self.assertEqual(triggers[0]["data"]["child"], child_id)
+
+            # Give the background loop a brief window to process anything pushed to inbox.
+            time.sleep(0.15)
+            self.assertNotIn(child_id, turn_ended_chats)
+            self.assertNotIn(child_id, life.learning.reviews)
+            self.assertNotIn(child_id, quiet_reviews_submitted)
+            self.assertFalse(review_started.is_set(), "ephemeral delegated child must not start a quiet review LLM turn")
+            self.assertEqual(model.complete_calls, 1)
+            self.assertEqual(life.learning._reviewing, 0)
+            self.assertFalse(life._is_chat_active(child_id))
+
+            # Immediate archive succeeds cleanly without calling op='stop'.
+            arch = life.chat_action("place-repo_a", {"op": "archive", "chat": child_id})
+            self.assertTrue(arch.get("ok"), arch)
+            self.assertTrue(arch.get("archived"))
+            self.assertTrue(life.chats.meta(child_id).get("archived"))
+        finally:
+            review_gate.set()
+            life.wake = orig_wake
+            life.submit_quiet_review = orig_submit_review
+            life.learning.turn_ended = orig_turn_ended
+
+    def test_archive_cancels_queued_review_only_job_without_reviewing_leak(self):
+        """Archiving an idle standalone agent window with ONLY a queued `review_only` wake
+        cancels that wake, clears `learning.reviews`, and decrements `learning._reviewing` to 0."""
+        from harness_agent.life import Job
+
+        life = self._make_life()
+        life.levels["main"] = "owner"
+        opened = life.chat_action("main", {
+            "op": "open",
+            "relation": "new",
+            "title": "Standalone research",
+            "notify_parent": "none",
+        })
+        self.assertTrue(opened.get("ok"), opened)
+        win_id = opened["chat"]
+
+        review_job = Job(
+            "wake",
+            win_id,
+            why=["quiet learning review"],
+            whose="own",
+            node="quiet_review",
+            review_only=True,
+        )
+        with life.learning._lock:
+            life.learning._reviewing += 1
+            life.learning.reviews[win_id] = time.time()
+        with life._ready:
+            life.queues.setdefault(win_id, []).append(review_job)
+
+        self.assertTrue(life._is_chat_active(win_id))
+        arch = life.chat_action("main", {"op": "archive", "chat": win_id})
+        self.assertTrue(arch.get("ok"), arch)
+        self.assertTrue(life.chats.meta(win_id).get("archived"))
+        self.assertEqual(review_job.stopped, "window archived")
+        self.assertTrue(review_job.done.is_set())
+        self.assertFalse(life._is_chat_active(win_id))
+        self.assertEqual(life.learning._reviewing, 0)
+        self.assertNotIn(win_id, life.learning.reviews)
+
+    def test_archive_interrupts_running_review_only_job_and_settles_cleanly(self):
+        """Archiving a standalone agent window with ONLY a currently running `review_only` job
+        interrupts it cleanly, waits for settlement, and leaves `_reviewing == 0`."""
+        gate = threading.Event()
+        entered = threading.Event()
+        life = self._make_life(
+            model_factory=lambda: _BlockingModel(
+                ["Quiet review finished."],
+                gate=gate,
+                entered=entered,
+                cancellable=True,
+            ),
+        )
+        life.levels["main"] = "owner"
+        try:
+            opened = life.chat_action("main", {
+                "op": "open",
+                "relation": "new",
+                "title": "Standalone running review",
+                "notify_parent": "none",
+            })
+            self.assertTrue(opened.get("ok"), opened)
+            win_id = opened["chat"]
+
+            life.submit_quiet_review(win_id)
+            self.assertTrue(entered.wait(timeout=5.0), "quiet review job should start running")
+            self.assertTrue(life._is_chat_active(win_id))
+            self.assertEqual(life.learning._reviewing, 1)
+
+            arch = life.chat_action("main", {"op": "archive", "chat": win_id})
+            self.assertTrue(arch.get("ok"), arch)
+            self.assertTrue(life.chats.meta(win_id).get("archived"))
+            self.assertFalse(life._is_chat_active(win_id))
+            self.assertEqual(life.learning._reviewing, 0)
+            self.assertNotIn(win_id, life.learning.reviews)
+        finally:
+            gate.set()
+
+    def test_archive_still_refuses_active_or_queued_real_work(self):
+        """`op='archive'` must still refuse when any non-`review_only` job is running or queued."""
+        from harness_agent.life import Job
+
+        gate = threading.Event()
+        entered = threading.Event()
+        life = self._make_life(
+            model_factory=lambda: _BlockingModel(
+                ["Real delegated work done."],
+                gate=gate,
+                block_on="Do real work",
+                entered=entered,
+                cancellable=True,
+            ),
+        )
+        life.levels["main"] = "owner"
+        try:
+            # 1. Actively running delegated job must refuse archive.
+            r1 = life.chat_action("main", {
+                "op": "open",
+                "relation": "sub",
+                "title": "Active worker",
+                "prompt": "Do real work",
+                "notify_parent": "on_done",
+            })
+            self.assertTrue(r1.get("ok"), r1)
+            cid1 = r1["chat"]
+            self.assertTrue(entered.wait(timeout=5.0), "delegated job should be running")
+            refused_active = life.chat_action("main", {"op": "archive", "chat": cid1})
+            self.assertIn("currently running", refused_active.get("error", ""))
+            self.assertFalse(life.chats.meta(cid1).get("archived"))
+            gate.set()
+            self.assertTrue(_wait_until(lambda: not life._is_chat_active(cid1), timeout=5.0))
+
+            # 2. Queued real owner/delegated job (even alongside a review_only job) must refuse archive.
+            r2 = life.chat_action("main", {
+                "op": "open",
+                "relation": "new",
+                "title": "Queued work window",
+                "notify_parent": "none",
+            })
+            self.assertTrue(r2.get("ok"), r2)
+            cid2 = r2["chat"]
+            review_job = Job("wake", cid2, why=["quiet learning review"], whose="own", review_only=True)
+            real_job = Job("owner", cid2, text="Pending owner work")
+            with life._ready:
+                life.queues.setdefault(cid2, []).extend([review_job, real_job])
+            refused_queued = life.chat_action("main", {"op": "archive", "chat": cid2})
+            self.assertIn("currently running", refused_queued.get("error", ""))
+            self.assertFalse(life.chats.meta(cid2).get("archived"))
+            with life._ready:
+                self.assertEqual(len(life.queues.get(cid2) or ()), 2)
+                life.queues[cid2] = []
+        finally:
+            gate.set()
+
+    def test_owner_joined_window_refuses_archive_and_keeps_quiet_review(self):
+        """Once the owner joins an agent-spawned sub-window, `op='archive'` must still refuse
+        AND normal quiet review must still be queued when the owner finishes a turn."""
+        life = self._make_life(model_factory=lambda: Recorder(["Initial reply.", "Follow-up reply."]))
+        life.levels["main"] = "owner"
+        sub = life.chat_action("main", {
+            "op": "open",
+            "relation": "sub",
+            "title": "Joined sub-window",
+            "notify_parent": "on_done",
+        })
+        self.assertTrue(sub.get("ok"), sub)
+        cid = sub["chat"]
+
+        # Owner joins and completes a real turn in the sub-window.
+        reply = life.say(cid, "Let me take over from here.", wait=True)
+        self.assertFalse(reply.get("error"), reply)
+        self.assertTrue(life.chats.meta(cid).get("owner_joined"))
+        self.assertIn(cid, life.learning.reviews)
+
+        refused = life.chat_action("main", {"op": "archive", "chat": cid})
+        self.assertIn("owner has joined", refused.get("error", ""))
+        self.assertFalse(life.chats.meta(cid).get("archived"))
+
+    def test_stale_chat_quiet_and_submit_quiet_review_noop_on_archived_window(self):
+        """Stale `('chat_quiet', archived_chat)` inbox items and `submit_quiet_review(archived_chat)`
+        must be clean no-ops with zero jobs submitted and zero `_reviewing` leaks."""
+        life = self._make_life(start=True)
+        life.levels["main"] = "owner"
+        opened = life.chat_action("main", {
+            "op": "open",
+            "relation": "new",
+            "title": "Archived window",
+            "notify_parent": "none",
+        })
+        self.assertTrue(opened.get("ok"), opened)
+        cid = opened["chat"]
+        arch = life.chat_action("main", {"op": "archive", "chat": cid})
+        self.assertTrue(arch.get("ok"), arch)
+
+        # 1. Direct submit_quiet_review on archived chat is a clean no-op.
+        with life.learning._lock:
+            life.learning.reviews[cid] = time.time()
+        life.submit_quiet_review(cid)
+        self.assertFalse(life._is_chat_active(cid))
+        self.assertEqual(life.learning._reviewing, 0)
+        self.assertNotIn(cid, life.learning.reviews)
+
+        # 2. Stale ("chat_quiet", archived_chat) in inbox is ignored without routing.
+        routed = []
+        orig_route = life._route
+
+        def _spy_route(chat, event):
+            routed.append((chat, event))
+            return orig_route(chat, event)
+
+        life._route = _spy_route
+        try:
+            with life.learning._lock:
+                life.learning.reviews[cid] = time.time()
+            life.inbox.put(("chat_quiet", cid))
+            self.assertTrue(_wait_until(lambda: cid not in life.learning.reviews, timeout=3.0))
+            self.assertEqual([c for c, _ in routed if c == cid], [])
+            self.assertFalse(life._is_chat_active(cid))
+            self.assertEqual(life.learning._reviewing, 0)
+        finally:
+            life._route = orig_route
 

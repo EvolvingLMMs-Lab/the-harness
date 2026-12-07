@@ -71,6 +71,7 @@ jobs:
             test_agent_automaton_tier1 \
             test_agent_automaton_providers_and_caps \
             test_agent_automaton_acp_tier2 \
+            test_agent_window_spawning \
             test_commons_room_read_position \
             test_handoff_silent_delivery_receipt \
             test_context_lightening_experience_and_taskboard \

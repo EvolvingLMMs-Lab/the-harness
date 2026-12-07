@@ -1873,7 +1873,9 @@ class Life:
                     self._handle_internal_event(item[1], item[2])
                 elif item[0] == "chat_quiet":
                     q_chat = item[1]
-                    if not self.paused and q_chat in self.learning.reviews and q_chat not in self.busy:
+                    if self.chats.meta(q_chat).get("archived"):
+                        self._clear_pending_review(q_chat)
+                    elif not self.paused and q_chat in self.learning.reviews and q_chat not in self.busy:
                         self._route(q_chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": q_chat}})
                 elif item[0] == "feed_items":
                     self._handle_feed_items(item[1])
@@ -6775,6 +6777,86 @@ class Life:
             return True
         return bool(self.queues.get(cid))
 
+    @staticmethod
+    def _is_ephemeral_delegated_child(meta: dict) -> bool:
+        """True for an agent-spawned delegated sub-window that reports back to its parent
+        and has not been joined by the owner."""
+        if not isinstance(meta, dict):
+            return False
+        return (
+            meta.get("created_by") == "agent"
+            and bool(meta.get("parent_chat"))
+            and str(meta.get("notify_parent") or "none") != "none"
+            and not bool(meta.get("owner_joined"))
+        )
+
+    def _clear_pending_review(self, chat: str) -> None:
+        """Remove any pending quiet-review marker for `chat` and persist learning state."""
+        with self.learning._lock:
+            if self.learning.reviews.pop(chat, None) is not None:
+                self.learning.state["pending_reviews"] = dict(self.learning.reviews)
+                self.learning._save()
+
+    def _release_review_accounting(self, job: Job) -> None:
+        """Idempotently release `learning._reviewing` accounting for a `review_only` job."""
+        if not getattr(job, "data", None) or not job.data.get("review_only"):
+            return
+        with self.learning._lock:
+            if job.data.get("_reviewing_released"):
+                return
+            job.data["_reviewing_released"] = True
+            self.learning._reviewing = max(0, self.learning._reviewing - 1)
+
+    def _settle_review_only_for_archive(self, target: str) -> bool:
+        """If `target` is idle or has ONLY internal `review_only` wakes queued/running,
+        cancel those internal wakes cleanly and return True; if any non-`review_only`
+        work is active or queued (or settlement does not finish in time), return False."""
+        self._clear_pending_review(target)
+        dropped_queued: list[Job] = []
+        running_review: Job | None = None
+        with self._ready:
+            cur = self.current.get(target)
+            queued = list(self.queues.get(target) or ())
+            if cur is not None and not bool(cur.data.get("review_only")):
+                return False
+            if any(not bool(q.data.get("review_only")) for q in queued):
+                return False
+            if target in self.busy and (cur is None or not bool(cur.data.get("review_only"))):
+                return False
+            if queued:
+                self.queues[target] = []
+                for q in queued:
+                    q.stopped = "window archived"
+                    dropped_queued.append(q)
+            running_review = cur
+        for q in dropped_queued:
+            self._release_review_accounting(q)
+            self._forget(q)
+            q.done.set()
+        if running_review is not None:
+            self._stop(target, running_review, "window archived")
+            running_review.done.wait(timeout=5.0)
+            extra_dropped: list[Job] = []
+            with self._ready:
+                cur2 = self.current.get(target)
+                queued2 = list(self.queues.get(target) or ())
+                if cur2 is not None or target in self.busy:
+                    return False
+                if any(not bool(q.data.get("review_only")) for q in queued2):
+                    return False
+                if queued2:
+                    self.queues[target] = []
+                    for q in queued2:
+                        q.stopped = "window archived"
+                        extra_dropped.append(q)
+            for q in extra_dropped:
+                self._release_review_accounting(q)
+                self._forget(q)
+                q.done.set()
+        self._clear_pending_review(target)
+        with self._ready:
+            return not self._is_chat_active(target)
+
     def _can_manage_chat(self, actor_chat: str, target_chat: str) -> bool:
         """Downward scope visibility OR direct spawn provenance from `actor_chat`."""
         if target_chat not in self.chats.ids():
@@ -7133,9 +7215,10 @@ class Life:
                 return {"error": "only agent-created windows can be archived via life__chat"}
             if meta.get("owner_joined"):
                 return {"error": "owner has joined this window; refusing to auto-archive it"}
-            if self._is_chat_active(target):
+            if not self._settle_review_only_for_archive(target):
                 return {"error": "window is currently running; call op='stop' before archiving"}
             self.chats.archive(target, True)
+            self._clear_pending_review(target)
             self.chats.notify()
             return {"ok": True, "chat": target, "archived": True}
 
@@ -12028,6 +12111,17 @@ class Life:
             waiting_desktop = False
             session = None
             queued_review = False
+            is_resumed_delegated = bool(
+                job.kind == "wake"
+                and (
+                    job.data.get("resumed_delegated")
+                    or (
+                        "resumed_after_restart" in (job.data.get("why") or ())
+                        and self.chats.meta(chat).get("delegated_pending")
+                    )
+                )
+            )
+            is_delegated_turn = bool(job.kind == "delegated" or is_resumed_delegated)
             try:
                 wait_sources = [s for s in self._normalize_wait_chats(job.data.get("wait_for_chat")) if s != chat]
                 if wait_sources and not job.stopped and not self.closing.is_set():
@@ -12139,6 +12233,10 @@ class Life:
                                     not res_dict.get("idle_quiet")
                                     and not res_dict.get("review_only")
                                     and not self._commons_room_of(chat)
+                                    and not (
+                                        is_delegated_turn
+                                        and self._is_ephemeral_delegated_child(self.chats.meta(chat))
+                                    )
                                 ):
                                     substantive = bool(res_dict.get("substantive", True))
                                     self.learning.turn_ended(chat, substantive=substantive)
@@ -12207,17 +12305,7 @@ class Life:
                     with self._ready:
                         self._settling.discard(chat)
                         self._ready.notify_all()
-                is_resumed_delegated = bool(
-                    job.kind == "wake"
-                    and (
-                        job.data.get("resumed_delegated")
-                        or (
-                            "resumed_after_restart" in (job.data.get("why") or ())
-                            and self.chats.meta(chat).get("delegated_pending")
-                        )
-                    )
-                )
-                if (job.kind == "delegated" or is_resumed_delegated) and not self.closing.is_set():
+                if is_delegated_turn and not self.closing.is_set():
                     try:
                         self._on_delegated_finished(chat, job, had_error=had_error)
                     except Exception:
@@ -12245,6 +12333,7 @@ class Life:
 
     def _over(self, chat, job, *, notify: bool = True) -> None:
         """The job is done with, whatever came of it."""
+        self._release_review_accounting(job)
         with self._ready:
             if self.current.get(chat) is job:
                 del self.current[chat]
@@ -12740,6 +12829,9 @@ class Life:
         """Schedule a silent, bounded reflection wake on an existing chat session (used for ACP
         backends without a separate HTTP `learning.review_model`, avoiding hidden batch spawns)."""
         if self.closing.is_set() or self.paused or self.asleep_since:
+            return
+        if self.chats.meta(chat).get("archived"):
+            self._clear_pending_review(chat)
             return
         if chat in self.busy:
             return
@@ -13653,8 +13745,7 @@ class Life:
             if hasattr(session, "_pending_handoff_action_ids"):
                 session._pending_handoff_action_ids = []
             if is_review_only:
-                with self.learning._lock:
-                    self.learning._reviewing = max(0, self.learning._reviewing - 1)
+                self._release_review_accounting(job)
                 if job.data.get("dream_only"):
                     self.learning.consolidated()
             if is_folder_turn and before_snap is not None:
