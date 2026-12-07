@@ -6,8 +6,8 @@
  * The lab site (www.lmms-lab.com) serves the result as website/public/agent/. The pages' root
  * paths to shared files are rewritten to `base`; three folders still come from the host site's
  * root, as on every LMMs-Lab site: /archive-fonts/ (archive.css), /animation/ (logo-motion.js)
- * and /assets/logo-neon.png. The homepage options (a/, b/, c/, d/, options/) and the old film are not
- * copied; the film's app pages (film/app/) are, for the homepage's four tabs (b/life.js). */
+ * and /assets/logo-neon.png. The homepage options (a/, b/, c/, d/, options/) and the old film with its
+ * app pages (film/) are not copied. */
 import {cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -20,7 +20,7 @@ if (!out || !/^\/(?:[\w-]+\/)*$/.test(base)) {
   process.exit(2);
 }
 
-const ghost = ['index.html', 'posts/index.html', 'faq/index.html', 'ghost.js', 'b/b.css', 'b/life.js', 'share-card.png', 'demo', 'film/app'];
+const ghost = ['index.html', 'posts/index.html', 'faq/index.html', 'ghost.js', 'b/b.css', 'b/life.js', 'share-card.png', 'demo'];
 const shared = ['archive.css', 'archive-banner.js', 'style.css', 'home.css', 'logos.js', 'LOGOS-LICENSE.md',
   'logo-motion.js', 'home-figures.js', 'figures/harness.js', 'figures/hairline-kernel.js', 'figures/HAIRLINE-LICENSE'];
 // [source, path in the export]

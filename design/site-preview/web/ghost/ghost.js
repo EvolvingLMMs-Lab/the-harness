@@ -87,16 +87,19 @@ const compare = [
   [L('Authority boundary', '权限边界'), L('Prompts for confirmation on most actions', '多数操作都需要反复弹窗确认'), L('Autonomous in own workspace; asks before using your authority', '自有工作区直接执行；动用你的权限前先问你')],
   [L('Identity & state', '状态归属'), L('Tied to one vendor or session', '绑定单一厂商或会话'), L('Local files on your machine, portable across models', '全部存在本地目录，可自由切换模型')],
 ];
+// "What is an autonomous agent?" is answered by the Agent Automaton post on sihanxu.me, in the page's language.
+const automaton = zh ? 'https://sihanxu.me/agent-automaton/zh.html' : 'https://sihanxu.me/agent-automaton';
+const postHref = p => p.soon ? 'href="#"' : p.url ? `href="${p.url}" ${ext}` : `href="${href('posts/')}"`;
 const posts = [
   {slug: 'introducing-ghost-bot', date: '2026-12', tag: L('Announcement', '发布'),
    title: L('Introducing Ghost Bot (The Harness Agent)', '正式发布 Ghost Bot (The Harness Agent)'),
-   text: L('An open-source autonomous agent built on The Harness: local reaction tree, tested skills, and explicit authority boundaries.', '基于 The Harness 构建的开源自主 Agent：本地反应树、自测技能库与清晰的权责边界。')},
-  {slug: 'what-is-an-autonomous-agent', date: '2026-12', tag: L('Concept', '概念'),
-   title: L('What is an autonomous agent?', '什么是 Autonomous Agent？'),
-   text: L('How an event-driven autonomous agent differs from prompt-driven personal assistants in architecture and daily operation.', '从架构和日常运行方式拆解：事件驱动的自主 Agent 与被动问答助手的本质区别。')},
+   text: L('An open-source autonomous agent built on The Harness: local reaction tree, tested skills, and explicit authority boundaries.', '基于 The Harness 构建的开源、真正自动运行的 Agent：本地反应树、自测技能库与清晰的权责边界。')},
+  {slug: 'what-is-an-autonomous-agent', url: automaton, date: '2026-12', tag: L('Concept', '概念'),
+   title: L('What is an autonomous agent?', '什么是真正自动运行的 Agent？'),
+   text: L('How an event-driven autonomous agent differs from prompt-driven personal assistants in architecture and daily operation.', '从架构和日常运行方式拆解：事件驱动、真正自动运行的 Agent 与被动问答助手的本质区别。')},
 ];
 const faq = [
-  [L('What is Ghost Bot?', 'Ghost Bot 是什么？'), L('An open-source autonomous agent that runs locally on your computer. It watches connected repos, channels, and apps through a local reaction tree and wakes a language model only when judgment is needed.', '一个运行在你本地电脑上的开源自主 Agent。它通过本地反应树持续监听接入的项目、频道和应用，只在需要思考和决策时才唤醒语言模型。')],
+  [L('What is Ghost Bot?', 'Ghost Bot 是什么？'), L('An open-source autonomous agent that runs locally on your computer. It watches connected repos, channels, and apps through a local reaction tree and wakes a language model only when judgment is needed.', '一个运行在你本地电脑上的开源、真正自动运行的 Agent。它通过本地反应树持续监听接入的项目、频道和应用，只在需要思考和决策时才唤醒语言模型。')],
   [L('Is it free?', '收费吗？'), L('Yes, Ghost Bot is open source and free. You only pay for the model API you connect, or run local models via Ollama. An agent such as Claude Code or Codex runs under its own sign-in.', 'Ghost Bot 本身开源免费。你只需自行连接模型 API，也可以用 Ollama 跑本地模型。Claude Code、Codex 这类 agent 用它们自己的登录。')],
   [L('Which models does it work with?', '支持哪些模型？'), L('Claude Code, Codex, OpenRouter, OpenAI, Anthropic, DeepSeek, Qwen, and local models through Ollama.', '支持 Claude Code、Codex、OpenRouter、OpenAI、Anthropic、DeepSeek、Qwen 以及通过 Ollama 运行的本地模型。')],
   [L('What can it do without asking me?', '哪些事它会自动执行？'), L('In its own workspace and the project folders you connect, it edits files, runs tests, and pushes branches. Sending email as you, publishing, paying, and anything that can’t be undone pause until you click Allow or Deny.', '在自己的工作区和你接入的项目目录里，它直接改文件、跑测试、推送分支。用你的身份发邮件、对外发布、付款和不可撤回的操作会停下来，等你点“允许”或“拒绝”。')],
@@ -135,11 +138,11 @@ const authoritySection = n => `<section class="ar-section" id="authority">${head
 const worksCards = () => `<div class="ar-grid">${works.map(([t, d]) => `<article class="ar-card ar-panel--sm" style="background:var(--ar-surface)"><div class="ar-card-body"><h3 class="ar-h4">${t}</h3><p class="ar-copy" style="font-size:14px">${d}</p></div></article>`).join('')}</div>`;
 const layerCards = () => `<div class="home-layer-grid">${layers.map(([n, when, t, d]) => `<article class="layer-card${n === 2 ? ' layer-reflex' : ''}"><div data-home-figure="${n}"></div><span class="layer-when">${when}</span><h3>${t}</h3><p>${d}</p></article>`).join('')}</div>`;
 
-const compareTable = () => `<div role="table" aria-label="${L('Personal agent and autonomous agent', 'Personal agent 和 autonomous agent')}"><div role="row" class="ar-meta" style="display:grid;grid-template-columns:1fr 1.2fr 1.4fr;gap:24px;padding:0 0 12px"><span role="columnheader"></span><span role="columnheader">PERSONAL AGENT</span><span role="columnheader" style="color:var(--ar-accent)">AUTONOMOUS AGENT · GHOST BOT</span></div>${compare.map(([k, a, b]) => `<div role="row" class="ar-record" style="display:grid;grid-template-columns:1fr 1.2fr 1.4fr;gap:24px;padding:18px 80px 18px 0"><span role="rowheader" class="ar-h4" style="font-size:16px">${k}</span><span role="cell" class="ar-copy" style="font-size:14px;margin:0">${a}</span><span role="cell" class="ar-copy" style="font-size:14px;margin:0;color:var(--ar-fg)">${b}</span></div>`).join('')}</div>`;
+const compareTable = () => `<div role="table" aria-label="${L('Personal agent and autonomous agent', 'Personal agent 和真正自动运行的 Agent')}"><div role="row" class="ar-meta" style="display:grid;grid-template-columns:1fr 1.2fr 1.4fr;gap:24px;padding:0 0 12px"><span role="columnheader"></span><span role="columnheader">PERSONAL AGENT</span><span role="columnheader" style="color:var(--ar-accent)">AUTONOMOUS AGENT · GHOST BOT</span></div>${compare.map(([k, a, b]) => `<div role="row" class="ar-record" style="display:grid;grid-template-columns:1fr 1.2fr 1.4fr;gap:24px;padding:18px 80px 18px 0"><span role="rowheader" class="ar-h4" style="font-size:16px">${k}</span><span role="cell" class="ar-copy" style="font-size:14px;margin:0">${a}</span><span role="cell" class="ar-copy" style="font-size:14px;margin:0;color:var(--ar-fg)">${b}</span></div>`).join('')}</div>`;
 
-const postCard = p => `<a class="ar-card ar-panel--sm" style="background:${p.soon ? 'transparent' : 'var(--ar-surface)'};${p.soon ? 'box-shadow:none;border:1px dashed var(--ar-line)' : ''}" href="${p.soon ? '#' : href('posts/')}"${p.soon ? ' aria-disabled="true"' : ''}><div class="ar-card-body" style="gap:14px"><p class="ar-meta" style="display:flex;justify-content:space-between"><span>${p.tag}</span><span>${p.date}</span></p><h3 class="ar-h4" style="font-size:22px${p.soon ? ';color:var(--ar-muted)' : ''}">${p.title}</h3><p class="ar-copy" style="font-size:14px">${p.text}</p></div></a>`;
+const postCard = p => `<a class="ar-card ar-panel--sm" style="background:${p.soon ? 'transparent' : 'var(--ar-surface)'};${p.soon ? 'box-shadow:none;border:1px dashed var(--ar-line)' : ''}" ${postHref(p)}${p.soon ? ' aria-disabled="true"' : ''}><div class="ar-card-body" style="gap:14px"><p class="ar-meta" style="display:flex;justify-content:space-between"><span>${p.tag}</span><span>${p.date}</span></p><h3 class="ar-h4" style="font-size:22px${p.soon ? ';color:var(--ar-muted)' : ''}">${p.title}</h3><p class="ar-copy" style="font-size:14px">${p.text}</p></div></a>`;
 const postsSection = n => `<section class="ar-section" id="posts">${head(L('Posts', '文章'), n)}<div class="ar-grid" style="--ar-columns:2">${posts.map(postCard).join('')}</div><a class="ar-link ar-link--accent" style="margin-top:22px" href="${href('posts/')}">${L('All posts', '全部文章')} <span>${arrow}</span></a></section>`;
-const postList = () => `<div>${posts.map(p => `<a class="ar-record" style="display:grid;grid-template-columns:150px 1fr;gap:28px;padding:26px 90px 28px 0" href="${p.soon ? '#' : href('posts/')}"><span class="ar-meta">${p.date}<br>${p.tag}</span><span><span class="ar-h3" style="display:block;margin:0 0 8px${p.soon ? ';color:var(--ar-muted)' : ''}">${p.title}</span><span class="ar-copy" style="display:block;font-size:15px">${p.text}</span></span></a>`).join('')}</div>`;
+const postList = () => `<div>${posts.map(p => `<a class="ar-record" style="display:grid;grid-template-columns:150px 1fr;gap:28px;padding:26px 90px 28px 0" ${postHref(p)}><span class="ar-meta">${p.date}<br>${p.tag}</span><span><span class="ar-h3" style="display:block;margin:0 0 8px${p.soon ? ';color:var(--ar-muted)' : ''}">${p.title}</span><span class="ar-copy" style="display:block;font-size:15px">${p.text}</span></span></a>`).join('')}</div>`;
 
 const faqList = (items = faq) => `<div>${items.map(([q, a]) => `<details class="ar-record" style="padding:0 80px 0 0"><summary class="ar-h4" style="cursor:pointer;padding:22px 0;list-style-position:outside">${q}</summary><p class="ar-copy" style="padding:0 0 24px;max-width:760px">${a}</p></details>`).join('')}</div>`;
 const faqSection = (n, split) => `<section class="ar-section" id="faq">${head(L('FAQ', '常见问题'), n)}${split ? `<div class="ar-grid" style="--ar-columns:2;gap:0 56px">${faqList(faq.slice(0, 4))}${faqList(faq.slice(4))}</div>` : faqList(faq.slice(0, 6))}<a class="ar-link ar-link--accent" style="margin-top:22px" href="${href('faq/')}">${L('All questions', '全部问题')} <span>${arrow}</span></a></section>`;
@@ -159,7 +162,7 @@ ${authoritySection(1)}
 <section class="ar-section">${head(L('How it works', '它是怎么工作的'), 2)}${worksCards()}</section>
 ${postsSection(0)}${faqSection(1)}${ctaSection()}`,
 
-  // B · Single full-width 24-hour demo, statement, Features, Posts, FAQ, Download.
+  // B · Single full-width 24-hour demo, statement, Features, FAQ.
   b: () => {
     const features = [
       [L('Always On', '一直在线'), L('Handles events as they happen and uses open time to learn or follow up—no prompts or fixed cron scripts required.', '事件来了自己处理，空闲时自己安排学习与推进，不等指令也不用定时脚本。')],
@@ -172,30 +175,23 @@ ${postsSection(0)}${faqSection(1)}${ctaSection()}`,
     // Two ways out of Ghost Bot: an agent it talks to, which does its own work, and a model it calls.
     const node = (name, line, cls = '') => `<div class="how-node ${cls}"><b>${name}</b><span>${line}</span></div>`;
     const wire = label => `<div class="how-wire"><span>${label}</span><i aria-hidden="true"></i></div>`;
-    const how = [
-      [L('Sign in to the agent', '登录归 agent'), L('You sign in the way the agent asks you to. Ghost Bot never reads or stores the credentials.', '用它自己的方式登录。Ghost Bot 不读取也不保存凭据。')],
-      [L('The agent does the work', '干活归 agent'), L('The prompt, the tools, and the model requests are its own.', '提示词、工具和模型请求都是它自己的。')],
-      [L('Ghost Bot adds the rest', 'Ghost Bot 补上其余的'), L('When to wake, a memory, a calendar, and places to work, such as a browser.', '什么时候醒、记忆、日程，还有浏览器这样的工作环境。')],
-    ];
     return `<div class="gb-b">
 <section class="hero"><div class="mark" aria-hidden="true"><svg viewBox="0 0 64 64"><path fill-rule="evenodd" fill="currentColor" d="${soulPath}"/></svg></div>
 <h1 class="ar-h1">Ghost Bot</h1>
 <p class="ar-tagline">${L('<em>Stronger with every use</em>', '<em>越用越强</em>')}</p>
 <div class="hero-cta">${download()}</div>
 <p class="alt ar-meta">THE HARNESS AGENT · ${L('OPEN SOURCE · FREE', '开源 · 免费')}</p>
-<div class="demo-wrap"><figure class="ar-panel window app-frame"><video data-stronger muted loop playsinline preload="metadata" poster="${root}demo/stronger.${zh ? 'zh' : 'en'}.jpg" aria-label="${L('Ghost Bot, stronger with every use', 'Ghost Bot，越用越强')}"><source src="${root}demo/stronger.${zh ? 'zh' : 'en'}.mp4" type="video/mp4"></video></figure></div></section>
+<div class="demo-wrap"><figure class="ar-panel window app-frame"><video data-stronger muted loop playsinline preload="metadata" aria-label="${L('Ghost Bot, stronger with every use', 'Ghost Bot，越用越强')}"></video></figure></div></section>
 <section class="models"><p class="ar-meta">${L('WORKS WITH', '支持')}</p><ul>${[['claudecode', 'Claude Code'], ['codex', 'Codex'], ['gemini', 'Antigravity'], ['openrouter', 'OpenRouter'], ['openai', 'OpenAI'], ['claude', 'Anthropic'], ['deepseek', 'DeepSeek'], ['qwen', 'Qwen'], ['ollama', 'Ollama']].map(([k, n]) => `<li>${logo(k)}${n}</li>`).join('')}</ul></section>
-<section class="statement"><p class="ar-h2 life-title">${L("Ghost Bot is the world's first<br><em>Autonomous Agent.</em>", 'Ghost Bot 是世界上第一个<br><em>Autonomous Agent。</em>')}</p><a class="ar-link ar-link--accent" href="${href('posts/')}">${L('What is an autonomous agent?', '什么是 Autonomous Agent？')} <span>${arrow}</span></a></section>
-<section class="life-mid" data-life-mid aria-label="${L('A day of Ghost Bot', 'Ghost Bot 的一天')}"></section>
-<section class="statement"><p class="ar-h2 life-title"><span class="muted">${L('Personal agents work for you.', 'Personal agent 为你做事。')}</span><br>${L('Ghost Bot has <em>a life of its own.</em>', 'Ghost Bot <em>有自己的生活。</em>')}</p><a class="ar-link ar-link--accent" href="${href('posts/')}">${L('What is an autonomous agent?', '什么是 Autonomous Agent？')} <span>${arrow}</span></a></section>
+<section class="statement"><p class="ar-h2 life-title">${L("Ghost Bot is the world's first<br><em>Autonomous Agent.</em>", 'Ghost Bot 是世界上第一个<br><em>真正自动运行的 Agent。</em>')}</p><a class="ar-link ar-link--accent" href="${automaton}" ${ext}>${L('What is an autonomous agent?', '什么是真正自动运行的 Agent？')} <span>${arrow}</span></a></section>
+<section class="life-mid" data-life-mid aria-label="${L('What Ghost Bot does', 'Ghost Bot 做什么')}"></section>
+<section class="statement"><p class="ar-h2 life-title"><span class="muted">${L('Personal agents work for you.', 'Personal agent 为你做事。')}</span><br>${L('Ghost Bot has <em>a life of its own.</em>', 'Ghost Bot <em>有自己的生活。</em>')}</p><a class="ar-link ar-link--accent" href="${automaton}" ${ext}>${L('What is an autonomous agent?', '什么是真正自动运行的 Agent？')} <span>${arrow}</span></a></section>
 <section id="features"><div class="head"><h2 class="ar-h2">${L('Features', '特性')}</h2>${rail(0)}</div><div class="features-grid">${features.map(([title, line], i) => `<div class="ar-record"><p class="feat-num">0${i + 1}</p><h3 class="ar-h4">${title}</h3><p class="ar-copy">${line}</p></div>`).join('')}</div></section>
 <section id="how"><div class="head"><h2 class="ar-h2">${L('How it works', '它是怎么工作的')}</h2>${rail(1)}</div>
-<p class="ar-copy how-lead">${L('Claude Code and Codex run as they are. Ghost Bot talks to them over ACP, an open protocol.', 'Claude Code、Codex 照常自己运行，Ghost Bot 通过开放协议 ACP 和它们对话。')}</p>
+<p class="ar-copy how-lead">${L('Ghost Bot works with standard model APIs, local models, or any ACP-compatible agent installed on your machine. External agents run unmodified on their own; Ghost Bot never touches credentials, proxies traffic, or alters their runtime.', 'Ghost Bot 可以直连模型 API 或本地模型，也可以通过开放协议 ACP 与你本机已安装的兼容 agent 协作。外部 agent 始终按原样独立运行，Ghost Bot 不修改对方程序，也不接触凭据或代理模型流量。')}</p>
 <div class="how-map">${node('Ghost Bot', L('Reactions · Calendar · Memory · Skills', '反应树 · 日程 · 记忆 · 技能'), 'self')}<div class="how-lane">${wire('ACP')}${node(L('Your agent', '你的 agent'), 'Claude Code · Codex · Antigravity', 'agent')}${wire('')}${node(L('Its own service', '它自己的服务'), L('Its own sign-in', '它自己的登录'), 'far')}</div><div class="how-lane">${wire('API')}${node(L('A model', '模型'), L('API key or on your computer', 'API key 或本机'), 'far')}</div></div>
-<div class="features-grid">${how.map(([title, line]) => `<div class="ar-record"><h3 class="ar-h4">${title}</h3><p class="ar-copy">${line}</p></div>`).join('')}</div></section>
-<section id="posts"><div class="head"><h2 class="ar-h2">${L('Posts', '文章')}</h2><a class="ar-link ar-link--accent" href="${href('posts/')}">${L('All posts', '全部文章')} <span>${arrow}</span></a></div><div class="ar-grid" style="--ar-columns:2">${posts.map(postCard).join('')}</div></section>
+<p class="ar-meta how-terms">${L("You choose which model, API, or external agent to connect and are responsible for ensuring your plan and automated usage comply with the provider's terms of service. Ghost Bot is an independent open-source client unaffiliated with third-party providers.", '你可自行选择接入的模型、API 或外部 agent，并请确认所使用的账号方案与自主运行方式符合相应服务方的使用条款。Ghost Bot 是独立的开源客户端，与各第三方服务商无隶属关系。')}</p></section>
 <section id="faq" class="faq"><h2 class="ar-h2">${L('FAQ', '常见问题')}</h2>${faq.slice(0, 6).map(([q, a]) => `<details class="ar-record"><summary class="ar-h4">${q}</summary><p class="ar-copy">${a}</p></details>`).join('')}<p style="text-align:center;margin-top:20px"><a class="ar-link ar-link--accent" href="${href('faq/')}">${L('All questions', '全部问题')} <span>${arrow}</span></a></p></section>
-<section id="download" class="downloads"><div class="head"><h2 class="ar-h2">${L('Download', '下载')}</h2><a class="ar-link ar-link--accent" href="${releases}" ${ext}>${L('All releases', '所有版本')} <span>${arrow}</span></a></div><div class="ar-grid" style="--ar-columns:3">${platforms.map(p => `<article class="ar-card ar-panel--sm" style="background:var(--ar-surface)" data-platform="${p.id}"><div class="ar-card-body"><span class="os-logo">${logo(p.logo)}</span><h3 class="ar-h3" style="margin:14px 0 2px">${p.name}</h3><p class="ar-meta">${p.note}</p><a class="ar-btn ar-btn--hero" href="${releases}" ${ext}>${L('Download', '下载')} <span aria-hidden="true">↓</span></a></div></article>`).join('')}</div></section>
 <section class="close"><div class="mark small" aria-hidden="true"><svg viewBox="0 0 64 64"><path fill-rule="evenodd" fill="currentColor" d="${soulPath}"/></svg></div><h2 class="ar-h2">${L('Say hello to Ghost Bot.', '和 Ghost Bot 打个招呼。')}</h2><div class="hero-cta">${download()}</div></section>
 </div>`;
   },
@@ -206,7 +202,7 @@ ${postsSection(0)}${faqSection(1)}${ctaSection()}`,
 <section class="ar-section" id="life">${head(L('A life of its own', '它有自己的生活'), 1)}${scenarioGrid()}</section>
 <section class="ar-section">${head(L('Four layers', '四层'), 2, L('Ghost Bot runs on the Harness: each layer at its own pace, and what one cannot handle goes up to the next.', 'Ghost Bot 运行在 The Harness 上：每一层按自己的节奏运行，一层处理不了的交给上一层。'))}${layerCards()}</section>
 ${authoritySection(0)}
-<section class="ar-section">${head(L('Personal agent, autonomous agent', 'Personal agent 与 autonomous agent'), 1)}${compareTable()}</section>
+<section class="ar-section">${head(L('Personal agent, autonomous agent', 'Personal agent 与真正自动运行的 Agent'), 1)}${compareTable()}</section>
 ${postsSection(2)}${faqSection(0)}${ctaSection()}`,
 
   // D · The statement: one column, numbered cards, posts as a list.
@@ -238,7 +234,17 @@ document.title = `Ghost Bot — ${page === 'posts' ? L('Posts', '文章') : page
 const systemTheme = () => matchMedia('(prefers-color-scheme: light)').matches ? 'day' : 'night';
 const readTheme = () => { const q = params.get('theme'); if (q === 'light' || q === 'dark') return q === 'light' ? 'day' : 'night'; try { const shared = ArchiveBanner.theme.get(); const own = localStorage.getItem('starlight-theme'); const v = shared || own; if (v) return v === 'light' ? 'day' : v === 'dark' ? 'night' : systemTheme(); } catch {} return systemTheme(); };
 let theme = readTheme();
-const applyTheme = (next, persist) => { theme = next; document.body.className = next === 'day' ? 'pearl' : 'midnight'; document.documentElement.style.colorScheme = next === 'day' ? 'light' : 'dark'; document.documentElement.dataset.theme = next === 'day' ? 'light' : 'dark'; if (persist) { try { localStorage.setItem('starlight-theme', next === 'day' ? 'light' : 'dark'); } catch {} ArchiveBanner.theme.set(next === 'day' ? 'light' : 'dark'); } };
+// The short has a black-background cut for the light page and the original light cut for the dark page;
+// switching the theme swaps it in place and keeps it playing if it was.
+const syncShort = () => {
+  const v = document.querySelector('[data-stronger]');
+  const name = `${root}demo/stronger${theme === 'day' ? '.dark' : ''}.${zh ? 'zh' : 'en'}`;
+  if (!v || v.dataset.cut === name) return;
+  const playing = !v.paused;
+  v.dataset.cut = name; v.poster = `${name}.jpg`; v.src = `${name}.mp4`;
+  if (playing) v.play().catch(() => {});
+};
+const applyTheme = (next, persist) => { theme = next; document.body.className = next === 'day' ? 'pearl' : 'midnight'; document.documentElement.style.colorScheme = next === 'day' ? 'light' : 'dark'; document.documentElement.dataset.theme = next === 'day' ? 'light' : 'dark'; syncShort(); if (persist) { try { localStorage.setItem('starlight-theme', next === 'day' ? 'light' : 'dark'); } catch {} ArchiveBanner.theme.set(next === 'day' ? 'light' : 'dark'); } };
 applyTheme(theme);
 ArchiveBanner.mount(document.querySelector('.ar-masthead'), {toggleTheme: () => applyTheme(theme === 'day' ? 'night' : 'day', true)});
 
