@@ -861,6 +861,396 @@ def _ancestors_in_map(nodes: dict[str, dict[str, Any]], name: str) -> list[str]:
     return parts
 
 
+_CATCH_ALL_SEED_LEAVES = frozenset({
+    "unhandled_world",
+    "active_idle",
+    "named",
+    "owner_message",
+    "owner_direct",
+})
+
+
+def path_of_in_map(nodes: dict[str, dict[str, Any]], name: str) -> list[str]:
+    """Cycle-safe root-to-node path over any node map; returns `[]` if `name` is absent."""
+    parts: list[str] = []
+    seen: set[str] = set()
+    cur = nodes.get(name) if isinstance(nodes, dict) else None
+    while isinstance(cur, dict):
+        cname = str(cur.get("name") or "")
+        if not cname or cname in seen:
+            break
+        seen.add(cname)
+        parts.append(cname)
+        parent = cur.get("parent")
+        cur = nodes.get(parent) if parent is not None else None
+    parts.reverse()
+    return parts
+
+
+def lowest_common_ancestor_in_map(
+    nodes: dict[str, dict[str, Any]],
+    names: Iterable[str],
+) -> str | None:
+    """Return the deepest common ancestor across all existing nodes in `names` (or None)."""
+    paths = [path_of_in_map(nodes, str(n)) for n in names if str(n or "").strip()]
+    paths = [p for p in paths if p]
+    if not paths:
+        return None
+    lca: str | None = None
+    for layer in zip(*paths):
+        first = layer[0]
+        if all(item == first for item in layer):
+            lca = first
+        else:
+            break
+    return lca
+
+
+def _is_concrete_match_value(val: Any) -> bool:
+    if val is None or val == "" or val == [] or val == {}:
+        return False
+    if isinstance(val, dict):
+        for op_k, op_v in val.items():
+            if op_k == "matches" and str(op_v or "").strip() in ("", "*"):
+                continue
+            if _is_concrete_match_value(op_v):
+                return True
+        return False
+    if isinstance(val, list):
+        return any(_is_concrete_match_value(item) for item in val)
+    return True
+
+
+def condition_is_narrowed(condition: Any) -> bool:
+    """True when `condition` genuinely narrows scope (concrete non-wildcard event kind,
+    concrete place/match constraint, concrete action/outcome, or non-trivial fact check).
+    Rejects bare `{"always": True}`, bare wildcard `{"event": "*"}`, or `{"event": "*", "match": {"scope": "world"}}`."""
+    if not isinstance(condition, dict) or not condition:
+        return False
+    if "always" in condition:
+        return False
+    if "all" in condition:
+        parts = condition.get("all")
+        return isinstance(parts, list) and any(condition_is_narrowed(p) for p in parts)
+    if "any" in condition:
+        parts = condition.get("any")
+        return isinstance(parts, list) and bool(parts) and all(condition_is_narrowed(p) for p in parts)
+    if "not" in condition:
+        return condition_is_narrowed(condition.get("not"))
+    if "event" in condition:
+        ev = condition["event"]
+        if isinstance(ev, str):
+            if ev.strip() and ev.strip() != "*":
+                return True
+        elif isinstance(ev, list):
+            if any(isinstance(k, str) and k.strip() and k.strip() != "*" for k in ev):
+                return True
+        if isinstance(condition.get("place"), str) and condition["place"].strip():
+            return True
+        match = condition.get("match")
+        if isinstance(match, dict):
+            for k, v in match.items():
+                if k == "scope":
+                    continue
+                if _is_concrete_match_value(v):
+                    return True
+        return False
+    if "action" in condition:
+        act = condition["action"]
+        if isinstance(act, str):
+            if act.strip() and act.strip() != "*":
+                return True
+        elif isinstance(act, list):
+            if any(isinstance(v, str) and v.strip() and v.strip() != "*" for v in act):
+                return True
+        if isinstance(condition.get("place"), str) and condition["place"].strip():
+            return True
+        match = condition.get("match")
+        if isinstance(match, dict):
+            return any(_is_concrete_match_value(v) for v in match.values())
+        return False
+    if "outcome" in condition:
+        ends = condition.get("outcome")
+        return isinstance(ends, list) and bool(ends)
+    if "fact" in condition:
+        return isinstance(condition.get("fact"), str) and bool(condition["fact"].strip())
+    return False
+
+
+def is_fallback_leaf(node: dict[str, Any] | None) -> bool:
+    """Identify catch-all/fallback leaves cleanly without domain priors: seed catch-all
+    leaves (`unhandled_world`, `active_idle`, `named`, `owner_message`), reflex-miss /
+    idle-settle catchers, or any leaf whose `when` is bare `always` or unconstrained wildcard `*`."""
+    if not isinstance(node, dict):
+        return False
+    if _infer_kind(node) != "leaf" or node.get("do") is None:
+        return False
+    name = str(node.get("name") or "").strip()
+    if name in _CATCH_ALL_SEED_LEAVES:
+        return True
+    do = node.get("do")
+    if isinstance(do, dict):
+        wake = do.get("wake")
+        if isinstance(wake, dict) and (wake.get("reflex_miss") or wake.get("settle_on_quiet")):
+            return True
+    return not condition_is_narrowed(node.get("when"))
+
+
+def _canonical_action_signature(do: Any) -> str | None:
+    if not isinstance(do, dict) or not do:
+        return None
+    if "inject" in do and isinstance(do["inject"], dict):
+        inj = do["inject"]
+        parts: list[str] = []
+        if inj.get("memory"):
+            parts.append("memory=" + ",".join(sorted(str(m).strip() for m in inj["memory"] if str(m).strip())))
+        if inj.get("skills"):
+            parts.append("skills=" + ",".join(sorted(str(s).strip() for s in inj["skills"] if str(s).strip())))
+        if inj.get("providers"):
+            parts.append("providers=" + ",".join(sorted(str(p).strip() for p in inj["providers"] if str(p).strip())))
+        if inj.get("text"):
+            parts.append("text=" + " ".join(str(inj["text"]).split()).strip().lower()[:120])
+        return "inject:" + "|".join(parts) if parts else None
+    if "skill" in do:
+        sname = str(do.get("skill") or "").strip()
+        if not sname:
+            return None
+        args = do.get("args")
+        return f"skill:{sname}" + (f":{json.dumps(args, sort_keys=True, ensure_ascii=False)}" if args else "")
+    if "nothing" in do:
+        return "nothing"
+    if "wake" in do:
+        return "wake:" + json.dumps(do["wake"], sort_keys=True, ensure_ascii=False)
+    if "stop" in do:
+        return "stop:" + json.dumps(do["stop"], sort_keys=True, ensure_ascii=False)
+    if "remind" in do:
+        return "remind:" + " ".join(str(do["remind"]).split()).strip().lower()[:120]
+    return json.dumps(do, sort_keys=True, ensure_ascii=False)
+
+
+def _condition_is_event_only_branch(cond: Any) -> bool:
+    if not isinstance(cond, dict):
+        return False
+    if "event" in cond:
+        return True
+    if "all" in cond and isinstance(cond["all"], list):
+        return any(_condition_is_event_only_branch(p) for p in cond["all"])
+    return False
+
+
+def _when_subsumes(earlier_when: Any, later_when: Any) -> str | None:
+    """Return a non-empty reason string when `earlier_when` identically matches or strictly
+    subsumes `later_when` inside a `selector`, else `None`."""
+    if not isinstance(earlier_when, dict) or not isinstance(later_when, dict):
+        return None
+    if earlier_when == later_when:
+        return "identical_condition"
+    if earlier_when == {"always": True}:
+        return "always_subsumes"
+    if isinstance(later_when.get("all"), list) and earlier_when in later_when["all"]:
+        return "conjunction_subsumed"
+    if "event" in earlier_when and _condition_is_event_only_branch(later_when):
+        e_ev = earlier_when.get("event")
+        e_place = earlier_when.get("place")
+        e_match = earlier_when.get("match") or {}
+        e_own = earlier_when.get("own")
+        # Extract target event clause(s) from later_when
+        later_ev_clauses = (
+            [later_when]
+            if "event" in later_when
+            else [p for p in (later_when.get("all") or ()) if isinstance(p, dict) and "event" in p]
+        )
+        for lc in later_ev_clauses:
+            if e_own is not None and lc.get("own") != e_own:
+                continue
+            if e_own is None and lc.get("own") is True:
+                continue
+            l_ev = lc.get("event")
+            l_place = lc.get("place")
+            l_match = lc.get("match") or {}
+            ev_covers = (
+                e_ev == "*"
+                or e_ev == l_ev
+                or (isinstance(e_ev, list) and isinstance(l_ev, str) and l_ev in e_ev)
+                or (isinstance(e_ev, list) and isinstance(l_ev, list) and set(l_ev) <= set(e_ev))
+            )
+            if not ev_covers:
+                continue
+            if e_place and e_place != l_place:
+                continue
+            if e_match:
+                if not all(l_match.get(k) == v for k, v in e_match.items()):
+                    continue
+            if e_ev == "*":
+                return "wildcard_place_subsumes" if e_place else "wildcard_event_subsumes"
+            return "broader_event_subsumes"
+    return None
+
+
+def audit_nodes_topology(
+    nodes: dict[str, dict[str, Any]],
+    *,
+    recent_traces: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Pure read-only Growing Behavior Tree topology audit (SSOT shared by `Tree.topology_audit`,
+    `Tree.audit`, `migration.doctor`, `life__state`, and API/ACP dreaming consolidation)."""
+    if not isinstance(nodes, dict):
+        nodes = {}
+    children_map: dict[str | None, list[dict[str, Any]]] = {}
+    for node in nodes.values():
+        if isinstance(node, dict) and node.get("name"):
+            children_map.setdefault(node.get("parent"), []).append(node)
+    for kids in children_map.values():
+        kids.sort(key=_sort_key)
+
+    def _eff_enabled(nname: str) -> bool:
+        return Tree._is_effectively_enabled_in_map(nname, nodes)
+
+    # 1. lift_candidates: equivalent non-seed enabled soft leaves sharing an LCA within one plane
+    action_groups: dict[tuple[str, str], list[str]] = {}
+    for name, node in nodes.items():
+        if name in SEED_NODE_NAMES or node.get("invariant") != "soft":
+            continue
+        if str(node.get("stage") or "active").strip().lower() in ("proposed", "shadow"):
+            continue
+        if not _eff_enabled(name):
+            continue
+        kids = children_map.get(name, ())
+        if _infer_kind(node, bool(kids)) != "leaf" or node.get("do") is None:
+            continue
+        sig = _canonical_action_signature(node.get("do"))
+        if not sig:
+            continue
+        path = path_of_in_map(nodes, name)
+        plane = path[1] if len(path) >= 2 else "root"
+        action_groups.setdefault((plane, sig), []).append(name)
+
+    lift_candidates: list[dict[str, Any]] = []
+    for (_plane, sig), group_names in action_groups.items():
+        if len(group_names) < 2:
+            continue
+        sorted_names = sorted(group_names)
+        lca = lowest_common_ancestor_in_map(nodes, sorted_names)
+        if not lca:
+            continue
+        lift_candidates.append({
+            "lca": lca,
+            "ancestor_chain": path_of_in_map(nodes, lca),
+            "nodes": sorted_names,
+            "shared_action": sig,
+            "count": len(sorted_names),
+        })
+    lift_candidates.sort(key=lambda item: (-item["count"], item["lca"], item["shared_action"]))
+
+    # 2. shadowed_siblings: earlier enabled leaf in a selector subsuming a later enabled sibling
+    shadowed_siblings: list[dict[str, Any]] = []
+    for p_name, p_node in sorted(nodes.items()):
+        kids = children_map.get(p_name, ())
+        if not kids or not _eff_enabled(p_name):
+            continue
+        if _infer_kind(p_node, True) != "selector":
+            continue
+        active_kids = [
+            c for c in kids
+            if c.get("enabled", True)
+            and str(c.get("stage") or "active").strip().lower() not in ("proposed", "shadow")
+        ]
+        reported_later: set[str] = set()
+        for idx, earlier in enumerate(active_kids):
+            e_name = earlier["name"]
+            if _infer_kind(earlier, bool(children_map.get(e_name))) != "leaf":
+                continue
+            e_do = earlier.get("do")
+            if not isinstance(e_do, dict) or "inject" in e_do:
+                continue
+            e_dec = earlier.get("decorator") if isinstance(earlier.get("decorator"), dict) else {}
+            if e_dec.get("cooldown") or e_dec.get("inverter"):
+                continue
+            for later in active_kids[idx + 1:]:
+                l_name = later["name"]
+                if l_name in reported_later:
+                    continue
+                reason = _when_subsumes(earlier.get("when"), later.get("when"))
+                if reason:
+                    reported_later.add(l_name)
+                    shadowed_siblings.append({
+                        "parent": p_name,
+                        "earlier": e_name,
+                        "shadowed": l_name,
+                        "reason": reason,
+                    })
+
+    # 3. single_child_wrappers: degenerate non-seed soft composites with <= 1 child
+    single_child_wrappers: list[dict[str, Any]] = []
+    for name, node in sorted(nodes.items()):
+        if name in SEED_NODE_NAMES or node.get("invariant") != "soft":
+            continue
+        if (node.get("origin") or {}).get("by") == "owner":
+            continue
+        kids = children_map.get(name, ())
+        kind = _infer_kind(node, bool(kids))
+        if kind not in ("selector", "sequence", "parallel"):
+            continue
+        if len(kids) <= 1:
+            single_child_wrappers.append({
+                "node": name,
+                "parent": node.get("parent"),
+                "children": [c["name"] for c in kids],
+                "ancestor_chain": path_of_in_map(nodes, name),
+            })
+
+    # 4. flat_sprawl: >= 6 non-seed enabled custom soft leaves directly under one parent
+    flat_sprawl: list[dict[str, Any]] = []
+    for p_name, kids in sorted(children_map.items(), key=lambda kv: str(kv[0] or "")):
+        if p_name is None:
+            continue
+        custom_leaves = [
+            c["name"]
+            for c in kids
+            if c["name"] not in SEED_NODE_NAMES
+            and c.get("invariant") == "soft"
+            and c.get("enabled", True)
+            and _infer_kind(c, bool(children_map.get(c["name"]))) == "leaf"
+        ]
+        if len(custom_leaves) >= 6:
+            flat_sprawl.append({
+                "parent": p_name,
+                "count": len(custom_leaves),
+                "nodes": custom_leaves,
+                "ancestor_chain": path_of_in_map(nodes, p_name),
+            })
+
+    # 5. recent_anchors: persisted tick-time matched_path records from decision-trace.jsonl
+    recent_anchors: list[dict[str, Any]] = []
+    if recent_traces:
+        anchor_counts: dict[tuple[str, ...], int] = {}
+        for row in recent_traces:
+            if not isinstance(row, dict):
+                continue
+            mpath = row.get("matched_path")
+            if isinstance(mpath, (list, tuple)) and mpath:
+                clean = tuple(str(p).strip() for p in mpath if isinstance(p, str) and p.strip())
+                if clean:
+                    anchor_counts[clean] = anchor_counts.get(clean, 0) + 1
+        for path_tuple, cnt in sorted(anchor_counts.items(), key=lambda kv: (-kv[1], kv[0][-1], kv[0]))[:20]:
+            leaf = path_tuple[-1]
+            recent_anchors.append({
+                "path": list(path_tuple),
+                "leaf": leaf,
+                "count": cnt,
+                "still_present": leaf in nodes,
+            })
+
+    return {
+        "lift_candidates": lift_candidates,
+        "shadowed_siblings": shadowed_siblings,
+        "single_child_wrappers": single_child_wrappers,
+        "flat_sprawl": flat_sprawl,
+        "recent_anchors": recent_anchors,
+        "has_findings": bool(lift_candidates or shadowed_siblings or single_child_wrappers or flat_sprawl),
+    }
+
+
 def validate_tree_invariants(
     nodes: dict[str, dict[str, Any]],
     *,
@@ -1886,6 +2276,26 @@ class Tree:
             cur = self._by_name.get(parent) if parent is not None else None
         parts.reverse()
         return parts
+
+    def lowest_common_ancestor(self, names: Iterable[str]) -> str | None:
+        """Return the deepest common ancestor across all existing nodes in `names` (or None)."""
+        with self._lock:
+            return lowest_common_ancestor_in_map(self._by_name, names)
+
+    @staticmethod
+    def is_fallback_leaf(node: dict[str, Any] | None) -> bool:
+        """Identify catch-all/fallback leaves cleanly without domain priors."""
+        return is_fallback_leaf(node)
+
+    def topology_audit(
+        self,
+        *,
+        recent_traces: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Pure read-only Growing Behavior Tree topology audit (lift candidates, shadowed
+        siblings, single-child wrappers, flat sprawl, and persisted trace anchors)."""
+        with self._lock:
+            return audit_nodes_topology(self._raw_nodes_map(), recent_traces=recent_traces)
 
     def matched_conditions_on_path(
         self,
@@ -2945,9 +3355,14 @@ class Tree:
             self._save_stats()
         return demoted
 
-    def audit(self, *, skills: dict[str, Any] | None = None) -> dict[str, list[str]]:
-        """Consolidation health audit: promote effective nodes in telemetry and auto-demote
-        failing or non-executable skill nodes."""
+    def audit(
+        self,
+        *,
+        skills: dict[str, Any] | None = None,
+        recent_traces: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Consolidation health audit: promote effective nodes in telemetry, auto-demote
+        failing or non-executable skill nodes, and report read-only topology health."""
         promoted, demoted = [], []
         with self._mutation_lock(sync_disk=True):
             demoted_nodes: list[dict[str, Any]] = []
@@ -2994,7 +3409,8 @@ class Tree:
                     changed=demoted_nodes,
                 )
                 self._reload_from_disk()
-        return {"promoted": promoted, "demoted": demoted}
+            topo_audit = self.topology_audit(recent_traces=recent_traces)
+        return {"promoted": promoted, "demoted": demoted, "topology_audit": topo_audit}
 
     def set_evidence(self, name: str, evidence: str) -> None:
         if evidence not in EVIDENCE:
@@ -3419,6 +3835,7 @@ class Tree:
         after=None,
         order=None,
         target: str | None = None,
+        anchor_leaf: str | None = None,
         about=None,
         kind: str | None = None,
         policy: str | None = None,
@@ -3495,6 +3912,7 @@ class Tree:
                     before=before,
                     after=after,
                     order=order,
+                    anchor_leaf=anchor_leaf,
                     about=about or "",
                     kind=eff_kind,
                     policy=policy,
@@ -3553,6 +3971,7 @@ class Tree:
         before=None,
         after=None,
         order: float | None = None,
+        anchor_leaf: str | None = None,
         about: str = "",
         kind: str | None = None,
         policy: str | None = None,
@@ -3564,7 +3983,16 @@ class Tree:
         origin=None,
     ) -> dict[str, Any]:
         """Add any Standard Behavior Tree node under `parent` (alias `under`), validating all
-        invariants and creating one atomic native Git commit."""
+        invariants and creating one atomic native Git commit.
+
+        Default Growing Behavior Tree growth protocol (when `anchor_leaf` is supplied and no
+        explicit `parent`/`under`/`before`/`after`/`order` is given for a non-`inject` dispatch leaf):
+          - Case 1 (editable specific soft leaf): atomically wraps `anchor_leaf` in a new `selector`
+            placing the new narrower leaf first (`order=100.0`) and `anchor_leaf` second (`order=200.0`).
+          - Case 2 (protected `hard`/`owner` leaf or catch-all/fallback leaf): never mutates or wraps
+            `anchor_leaf`; requires a narrowed `when` on fallback anchors and inserts as sibling before
+            `anchor_leaf` (or nearest legal slot without weakening L4/owner priority).
+          - Case 3 (explicit placement, composite, or `inject` leaf): preserves existing placement."""
         with self._mutation_lock(sync_disk=True):
             if not isinstance(name, str) or not name.strip() or len(name) > 80:
                 raise ValueError("a node's name is 1-80 characters")
@@ -3587,8 +4015,8 @@ class Tree:
                     raise ValueError(f"parallel policy must be one of {', '.join(PARALLEL_POLICIES)}")
 
             raw_parent = parent if parent is not None else under
-            eff_parent, eff_order = self._resolve_parent_and_order(
-                parent=raw_parent, before=before, after=after, order=order, do=do, authority=authority,
+            has_explicit_placement = (
+                raw_parent is not None or before is not None or after is not None or order is not None
             )
             eff_stage: str | None = None
             if stage is not None:
@@ -3599,6 +4027,157 @@ class Tree:
                     raise ValueError(f"hard invariant node {name!r} cannot have non-active stage {s!r}")
                 eff_stage = s
             node_origin = dict(origin) if isinstance(origin, dict) else ({"by": "owner"} if authority == "owner" else None)
+
+            is_inject = isinstance(do, dict) and "inject" in do
+            is_dispatch_leaf = (eff_kind == "leaf") and (do is not None) and (not is_inject)
+            clean_anchor = str(anchor_leaf or "").strip() or None
+            anchor = self.node(clean_anchor) if (clean_anchor and not has_explicit_placement and is_dispatch_leaf) else None
+
+            if anchor is not None and clean_anchor is not None:
+                anchor_kind = _infer_kind(anchor, bool(self._children.get(clean_anchor)))
+                anchor_is_hard = (anchor.get("invariant") == "hard") or (clean_anchor == "root")
+                anchor_is_owner = (anchor.get("origin") or {}).get("by") == "owner"
+                anchor_is_fallback = is_fallback_leaf(anchor)
+
+                # Case 1: editable specific soft leaf -> atomic in-place local_wrap
+                if (
+                    anchor_kind == "leaf"
+                    and not anchor_is_hard
+                    and not anchor_is_owner
+                    and not anchor_is_fallback
+                ):
+                    proposed = self._raw_nodes_map()
+                    base_wrap = f"{clean_anchor[:70]}_refine"
+                    wrapper_name = base_wrap
+                    suffix = 2
+                    while wrapper_name in proposed or wrapper_name == name:
+                        wrapper_name = f"{clean_anchor[:64]}_refine_{suffix}"
+                        suffix += 1
+                    wrapper = _canonical_node_payload({
+                        "name": wrapper_name,
+                        "parent": anchor.get("parent"),
+                        "order": float(anchor.get("order") if anchor.get("order") is not None else 100.0),
+                        "kind": "selector",
+                        "invariant": "soft",
+                        "enabled": True,
+                        "about": f"refined branch for {clean_anchor}",
+                        "when": {"always": True},
+                        "do": None,
+                        **({"origin": node_origin} if node_origin else {}),
+                    })
+                    candidate = _canonical_node_payload({
+                        "name": name,
+                        "parent": wrapper_name,
+                        "order": 100.0,
+                        "kind": eff_kind,
+                        **({"decorator": dec} if dec else {}),
+                        **({"stage": eff_stage} if eff_stage in ("proposed", "shadow") else {}),
+                        "invariant": invariant,
+                        "enabled": True,
+                        "about": about or name,
+                        "when": when,
+                        "do": do,
+                        **({"origin": node_origin} if node_origin else {}),
+                    })
+                    updated_anchor = _canonical_node_payload(anchor)
+                    updated_anchor["parent"] = wrapper_name
+                    updated_anchor["order"] = 200.0
+                    proposed[wrapper_name] = wrapper
+                    proposed[name] = candidate
+                    proposed[clean_anchor] = updated_anchor
+                    validate_tree_invariants(proposed, authority=authority)
+
+                    if evidence:
+                        self._node_stats(name)["evidence"] = evidence
+                        self._save_stats()
+                    self._commit_nodes(
+                        f"refine {clean_anchor} via {wrapper_name}: add {name}",
+                        author=authority,
+                        changed=[wrapper, candidate, updated_anchor],
+                    )
+                    self._reload_from_disk()
+                    out = dict(self.node(name) or {})
+                    out["growth_mode"] = "local_wrap"
+                    out["ancestor_chain"] = self.path_of(name)
+                    out["wrapped_leaf"] = clean_anchor
+                    out["wrapper"] = wrapper_name
+                    return out
+
+                # Case 2: protected hard/owner leaf or catch-all fallback leaf -> before_anchor
+                if anchor_is_fallback and not condition_is_narrowed(when):
+                    raise ValueError(
+                        f"default growth anchored on fallback leaf {clean_anchor!r} requires a narrowed "
+                        "`when` condition (specify a concrete non-wildcard event kind, place, match field, "
+                        "action, or fact; bare always/wildcard '*' is rejected)"
+                    )
+                anchor_parent = anchor.get("parent")
+                eff_parent, eff_order = self._resolve_parent_and_order(
+                    parent=anchor_parent,
+                    before=clean_anchor if anchor_parent is not None else None,
+                    after=None,
+                    order=None,
+                    do=do,
+                    authority=authority,
+                )
+                candidate = _canonical_node_payload({
+                    "name": name,
+                    "parent": eff_parent,
+                    "order": eff_order,
+                    "kind": eff_kind,
+                    **({"decorator": dec} if dec else {}),
+                    **({"stage": eff_stage} if eff_stage in ("proposed", "shadow") else {}),
+                    "invariant": invariant,
+                    "enabled": True,
+                    "about": about or name,
+                    "when": when,
+                    "do": do,
+                    **({"origin": node_origin} if node_origin else {}),
+                })
+                proposed = self._raw_nodes_map()
+                proposed[name] = candidate
+                try:
+                    validate_tree_invariants(proposed, authority=authority)
+                except ValueError:
+                    anchor_path = self.path_of(clean_anchor)
+                    can_walk_to_legal_slot = (
+                        (anchor_is_hard or "safety" in anchor_path)
+                        and not _matches_protected_event(when)
+                        and not _contains_unconstrained_wildcard(when)
+                    )
+                    if not can_walk_to_legal_slot:
+                        raise
+                    eff_parent, eff_order = self._resolve_parent_and_order(
+                        parent="dispatch",
+                        before=None,
+                        after=None,
+                        order=None,
+                        do=do,
+                        authority=authority,
+                    )
+                    candidate = _canonical_node_payload({**candidate, "parent": eff_parent, "order": eff_order})
+                    proposed = self._raw_nodes_map()
+                    proposed[name] = candidate
+                    validate_tree_invariants(proposed, authority=authority)
+
+                if evidence:
+                    self._node_stats(name)["evidence"] = evidence
+                    self._save_stats()
+                self._commit_nodes(
+                    f"add {eff_kind} {name} before anchor {clean_anchor} under {eff_parent}",
+                    author=authority,
+                    changed=[candidate],
+                )
+                self._reload_from_disk()
+                out = dict(self.node(name) or {})
+                out["growth_mode"] = "before_anchor"
+                out["ancestor_chain"] = self.path_of(name)
+                out["anchor_leaf"] = clean_anchor
+                return out
+
+            # Case 3: explicit placement, composite, inject leaf, or no compatible anchor -> backward-compatible
+            eff_parent, eff_order = self._resolve_parent_and_order(
+                parent=raw_parent, before=before, after=after, order=order, do=do, authority=authority,
+            )
             candidate = _canonical_node_payload({
                 "name": name,
                 "parent": eff_parent,
@@ -3623,7 +4202,10 @@ class Tree:
                 self._save_stats()
             self._commit_nodes(f"add {eff_kind} {name} under {eff_parent}", author=authority, changed=[candidate])
             self._reload_from_disk()
-            return self.node(name)
+            out = dict(self.node(name) or {})
+            out["growth_mode"] = "explicit" if has_explicit_placement else "default_slot"
+            out["ancestor_chain"] = self.path_of(name)
+            return out
 
     def wrap(
         self,

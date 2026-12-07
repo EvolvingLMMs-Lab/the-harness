@@ -153,13 +153,15 @@ Check whether my context topology can be factored more cleanly WITHOUT inventing
    rules apply across all projects, place/time overrides stay isolated, and future updates do not hit the 2,000-char limit
    (`archive_scoped` lists replaced or obsolete/unmounted stale keys — pure `archive_scoped` cleanup is valid even with
    no `tree_ops` or `scoped_memories`, especially when `memory_store.ratio >= 0.85`).
-3. **Refactor flat sibling leaves into nested Standard BT subtrees**: Use `tree_ops` (applied atomically as one
-   `tree_evolve` `op:"batch"` commit; each op is `add|wrap|edit|move|remove`) to compose:
-   - `Parallel` (`kind:"parallel", policy:"collect"`) for orthogonal dimensions that stack simultaneously
+3. **Refactor flat sibling leaves into nested Standard BT subtrees & align the two-phase Growing Behavior Tree protocol**:
+   At birth, new exceptions wrap locally around the narrowest matched leaf; during dreaming/consolidation, inspect `topology_audit` and use `tree_ops` (applied atomically as one `tree_evolve` `op:"batch"` commit; each op is `add|wrap|edit|move|remove`) to:
+   - lift repeated sibling rules (`lift_candidates`) up their shared `lca` ancestor chain;
+   - collapse degenerate `single_child_wrappers`, prune `shadowed_siblings`, and group `flat_sprawl`;
+   - compose `Parallel` (`kind:"parallel", policy:"collect"`) for orthogonal dimensions that stack simultaneously
      (e.g. a general `action` subtree combining universal rules + place specialization + time/audience overlays);
-   - `Selector` (`kind:"selector"`) for mutually exclusive specializations where specific (`chat_place == X`)
+   - compose `Selector` (`kind:"selector"`) for mutually exclusive specializations where specific (`chat_place == X`)
      overrides a fallback (`always: true`);
-   - Leaf nodes (`kind:"leaf"`) with `do: {"inject": {"memory": ["<scoped_key>"]}}` or `{"inject": {"text": "..."}}`.
+   - mount leaf nodes (`kind:"leaf"`) with `do: {"inject": {"memory": ["<scoped_key>"]}}` or `{"inject": {"text": "..."}}`.
    Remember: a parent node's `when` already gates its children, so children under a `when: {"action": "<behavior>"}`
    composite only need their own local dimension guard (`{"always": true}`, `{"fact": "chat_place", "is": "..."}`, etc.).
 Return ONE JSON object:
@@ -788,6 +790,8 @@ class Learning:
             if is_private and hasattr(self.life, "compiler")
             else None
         )
+        last_leaf = str(getattr(self.life, "_last_matched_leaf", {}).get(chat) or "").strip() if is_private else ""
+        last_path = list(getattr(self.life, "_last_matched_path", {}).get(chat) or ()) if is_private else []
         known = {
             **vocab,
             "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
@@ -797,6 +801,8 @@ class Learning:
             **({"scoped_memories": scoped_known} if is_private else {}),
             **({"custom_tree": self.life.tree.describe_custom_context()}
                if is_private and hasattr(self.life.tree, "describe_custom_context") else {}),
+            **({"last_matched_leaf": last_leaf} if is_private and last_leaf else {}),
+            **({"last_matched_path": last_path} if is_private and last_path else {}),
             **({"recent_wakes": wake_summary["recent_wakes"],
                 "repeat_patterns": wake_summary["repeat_patterns"],
                 "silent_noop_count": wake_summary["silent_noop_count"],
@@ -1838,6 +1844,13 @@ class Learning:
         )
         custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
         custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
+        recent_traces = self.life.compiler.trace.read() if hasattr(self.life, "compiler") else []
+        topo_audit = (
+            self.life.tree.topology_audit(recent_traces=recent_traces)
+            if hasattr(self.life.tree, "topology_audit")
+            else {}
+        )
+        has_topo_findings = bool(topo_audit.get("has_findings"))
         has_near_limit_scoped = any(int(s.get("chars") or 0) >= NEAR_LIMIT_SCOPED_CHARS for s in scoped)
         store_stats = self._memory_store_stats()
         store_pressure = store_stats["ratio"] >= DREAM_STORE_MEMORY_RATIO
@@ -1847,6 +1860,7 @@ class Learning:
             and len(scoped) < 2
             and not has_near_limit_scoped
             and not (store_pressure and scoped)
+            and not has_topo_findings
         ):
             return empty
         places = [
@@ -1869,6 +1883,7 @@ class Learning:
             "behaviors": behaviors[:30],
             "scoped_memories": scoped_payload,
             "custom_tree": custom_tree,
+            "topology_audit": topo_audit,
             "memory_store": store_stats,
         }
         try:
@@ -2116,12 +2131,19 @@ class Learning:
             custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
             active_behaviors = [s for s in self.skills() if not s.get("archived") and s.get("loaded", True)]
             has_near_limit_scoped = any(len(r.get("text") or "") >= NEAR_LIMIT_SCOPED_CHARS for r in scoped_active)
+            acp_recent_traces = self.life.compiler.trace.read() if hasattr(self.life, "compiler") else []
+            acp_topo_audit = (
+                self.life.tree.topology_audit(recent_traces=acp_recent_traces)
+                if hasattr(self.life.tree, "topology_audit")
+                else None
+            )
             needs_topology = bool(
                 len(active_behaviors) >= 2
                 or len(custom_lines) >= 2
                 or len(scoped_active) >= 2
                 or has_near_limit_scoped
                 or hot_pressure
+                or bool(acp_topo_audit and acp_topo_audit.get("has_findings"))
             )
             if (needs_mem or needs_topology or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
                 usage = self.identity.memory_usage() if hasattr(self.identity, "memory_usage") else None
@@ -2182,6 +2204,7 @@ class Learning:
                     scoped_memories_omitted=scoped_omitted,
                     hot_worst_view=hot_worst_view,
                     tree_memory_ledger=acp_ledger,
+                    topology_audit=acp_topo_audit,
                 ):
                     acp_dream_scheduled = True
         receipt = mem_result.get("receipt") or {"merged": [], "moved": [], "archived": [], "summary": "no changes"}

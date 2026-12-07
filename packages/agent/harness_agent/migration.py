@@ -38,7 +38,7 @@ from typing import Any, Iterable
 
 from harness.sdk import atomic_write
 from .experience import ExperienceStream
-from .reactions import PRIVATE_CONTEXT_PROVIDERS, Tree
+from .reactions import PRIVATE_CONTEXT_PROVIDERS, Tree, audit_nodes_topology
 from .tree_git import (
     ACTION_BEFORE_REPLY_NODE,
     COMMONS_ETIQUETTE_NODE,
@@ -179,6 +179,28 @@ def _extract_probe_inputs(cond: Any, events_out: set[str], facts_out: dict[str, 
         if isinstance(sub, list):
             for child in sub:
                 _extract_probe_inputs(child, events_out, facts_out)
+
+
+def _read_trace_rows_readonly(identity_dir: Path, limit: int = 200) -> list[dict[str, Any]]:
+    """Pure read-only loader for `decision-trace.jsonl` (never creates or mutates any file)."""
+    trace_path = identity_dir / "decision-trace.jsonl"
+    if not trace_path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    try:
+        for line in trace_path.read_text(encoding="utf-8", errors="replace").splitlines()[-limit:]:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                rows.append(obj)
+    except OSError:
+        return []
+    return rows
 
 
 def _known_trace_facts(identity_dir: Path) -> set[str]:
@@ -952,6 +974,10 @@ def doctor(identity) -> dict[str, Any]:
     plane_conflicts = _detect_plane_conflicts(nodes)
     custom_names, ambiguous_selectors = _analyze_selector_customs(nodes, identity.directory)
     legacy_learning = sorted(n for n in ("learning_evolution", "dreaming", "quiet_review") if n in nodes)
+    topology_audit = audit_nodes_topology(
+        nodes,
+        recent_traces=_read_trace_rows_readonly(identity.directory),
+    )
 
     issues: list[str] = []
     if pending_upgrade:
@@ -1015,6 +1041,7 @@ def doctor(identity) -> dict[str, Any]:
         "custom_node_count": len(custom_names),
         "custom_nodes": custom_names,
         "ambiguous_selector_nodes": ambiguous_selectors,
+        "topology_audit": topology_audit,
         "experience_epoch": exp_epoch,
         "backups": backups,
         "verified_backups": verified_backups,

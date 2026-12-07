@@ -18,7 +18,7 @@ from typing import Any
 
 from harness.sdk import atomic_write
 from . import places as places_module
-from .reactions import EVIDENCE_RANK, FACTS, holds, holds_tri, is_executable_skill_row
+from .reactions import EVIDENCE_RANK, FACTS, holds, holds_tri, is_executable_skill_row, is_fallback_leaf
 
 DECISION_TRACE_MAX = 200
 REPLAY_MIN_PRECISION = 0.80
@@ -226,12 +226,19 @@ class DecisionTrace:
                 if "error_recoverable" in record and record["error_recoverable"] is not None
                 else (is_error_recoverable(err_kind) if err_kind else None)
             )
+            raw_mpath = record.get("matched_path")
+            matched_path = [
+                str(p).strip()[:80]
+                for p in raw_mpath[:16]
+                if isinstance(p, str) and p.strip()
+            ] if isinstance(raw_mpath, (list, tuple)) else []
             row = {
                 "time": float(record.get("time") or time.time()),
                 "chat": str(record.get("chat") or "main"),
                 "place": record.get("place"),
                 "place_kind": record.get("place_kind"),
                 "trigger_node": record.get("trigger_node"),
+                **({"matched_path": matched_path} if matched_path else {}),
                 "event_kind": record.get("event_kind"),
                 "scope": record.get("scope") or "world",
                 "addressed": bool(record.get("addressed", False)),
@@ -603,6 +610,7 @@ class PolicyCompiler:
                 "event": r.get("event_kind"),
                 "place": r.get("place"),
                 "node": r.get("trigger_node"),
+                **({"matched_path": r["matched_path"]} if r.get("matched_path") else {}),
                 "decision": r.get("decision"),
                 **({"error_kind": r["error_kind"]} if r.get("error_kind") else {}),
                 **({"error_recoverable": bool(r["error_recoverable"])}
@@ -701,7 +709,13 @@ class PolicyCompiler:
         before_tree = self.life.tree.clone_memory()
         after_tree = self.life.tree.clone_memory()
         before_raw = before_tree._raw_nodes_map()
-        after_tree.evolve(
+        eff_anchor = None
+        if preview_op == "add":
+            if request.get("anchor_leaf"):
+                eff_anchor = str(request.get("anchor_leaf") or "").strip() or None
+            elif hasattr(self.life, "_resolve_default_anchor_leaf"):
+                eff_anchor = self.life._resolve_default_anchor_leaf(chat, request)
+        evolve_res = after_tree.evolve(
             authority=authority,
             op=preview_op,
             name=str(request.get("name") or ""),
@@ -713,6 +727,7 @@ class PolicyCompiler:
             after=request.get("after"),
             order=request.get("order"),
             target=request.get("target"),
+            anchor_leaf=eff_anchor,
             about=str(request.get("about") or "") if request.get("about") is not None else None,
             kind=request.get("kind"),
             policy=request.get("policy"),
@@ -722,6 +737,11 @@ class PolicyCompiler:
             places=places,
             origin=origin,
         )
+        growth_meta: dict[str, Any] = {}
+        if isinstance(evolve_res, dict):
+            for gk in ("growth_mode", "ancestor_chain", "wrapped_leaf", "wrapper", "anchor_leaf"):
+                if evolve_res.get(gk) is not None:
+                    growth_meta[gk] = evolve_res[gk]
         after_raw = after_tree._raw_nodes_map()
         touched_nodes = {
             name for name in (set(before_raw) | set(after_raw))
@@ -935,6 +955,7 @@ class PolicyCompiler:
             "changes": owner_changes + non_owner_changes[-10:],
             "non_owner_changes_truncated": len(non_owner_changes) > 10,
             "rollback_op": "git_revert",
+            **growth_meta,
         }
 
     def admit_candidate(
@@ -947,6 +968,7 @@ class PolicyCompiler:
         parent: str | None = None,
         before: str | None = None,
         after: str | None = None,
+        anchor_leaf: str | None = None,
         about: str = "",
         kind: str | None = None,
         policy: str | None = None,
@@ -991,6 +1013,7 @@ class PolicyCompiler:
                 parent=eff_parent,
                 before=before,
                 after=after,
+                anchor_leaf=anchor_leaf,
                 about=about,
                 kind=kind,
                 policy=policy,
@@ -1071,6 +1094,36 @@ class PolicyCompiler:
         rejected: list[dict[str, Any]] = []
         before_target = "paced_own" if self.life.tree.node("paced_own") is not None else None
 
+        def _editable_anchor_for_rows(group_rows: list[dict[str, Any]]) -> str | None:
+            """Resolve a consistent editable specific soft leaf from persisted tick-time
+            `matched_path` (or `trigger_node`) so distilled rules refine in-place along the
+            recorded ancestor chain; falls back to None for catch-all/protected anchors."""
+            counts: dict[str, int] = {}
+            for r in group_rows:
+                mpath = r.get("matched_path")
+                if isinstance(mpath, list) and mpath:
+                    leaf = str(mpath[-1] or "").strip()
+                else:
+                    leaf = str(r.get("trigger_node") or "").strip()
+                if leaf:
+                    counts[leaf] = counts.get(leaf, 0) + 1
+            if not counts:
+                return None
+            top_leaf, top_cnt = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+            if top_cnt * 2 < len(group_rows):
+                return None
+            anchor_node = self.life.tree.node(top_leaf)
+            if not isinstance(anchor_node, dict):
+                return None
+            if (
+                anchor_node.get("kind") == "leaf"
+                and anchor_node.get("invariant") == "soft"
+                and (anchor_node.get("origin") or {}).get("by") != "owner"
+                and not is_fallback_leaf(anchor_node)
+            ):
+                return top_leaf
+            return None
+
         for (place_id, ev_kind), rows in sorted(groups.items(), key=lambda kv: (str(kv[0][0] or ""), kv[0][1])):
             if self._internal(ev_kind, rows):
                 continue
@@ -1079,6 +1132,12 @@ class PolicyCompiler:
                 when["place"] = place_id
             if when in existing_whens:
                 continue
+            row_anchor = _editable_anchor_for_rows(rows)
+            place_kwargs: dict[str, Any] = (
+                {"anchor_leaf": row_anchor}
+                if row_anchor
+                else {"parent": "awake_own", "before": before_target}
+            )
 
             # Pattern 1: Repeated silence -> 0-LLM nothing filter. Only for the world: an own thread of
             # thought, a due intention or a calendar entry that ended quietly is no noise to mute, and
@@ -1112,8 +1171,7 @@ class PolicyCompiler:
                             name=name,
                             when=when,
                             do={"nothing": True},
-                            parent="awake_own",
-                            before=before_target,
+                            **place_kwargs,
                             about=f"compiled silence filter for {ev_kind}" + (f" in {place_id}" if place_id else ""),
                             require_matches=SILENT_MIN_MATCHES,
                         )
@@ -1152,8 +1210,7 @@ class PolicyCompiler:
                     name=name,
                     when=when,
                     do={"skill": sname},
-                    parent="awake_own",
-                    before=before_target,
+                    **place_kwargs,
                     about=f"compiled skill reflex {sname} for {ev_kind}" + (f" in {place_id}" if place_id else ""),
                     require_matches=SKILL_MIN_MATCHES,
                 )

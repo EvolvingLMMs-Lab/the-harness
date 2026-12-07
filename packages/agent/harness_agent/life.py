@@ -308,6 +308,8 @@ class Life:
             self.identity._mount_index_provider = lambda: self.tree.memory_mount_index()
         self._inject_errors: list[dict] = []
         self._archived_skip_counts: dict[str, int] = {}
+        self._last_matched_leaf: dict[str, str] = {}
+        self._last_matched_path: dict[str, list[str]] = {}
         self.intentions = read(identity.directory / "intentions.json", [])
         self._fired_intentions: list[dict] = [
             {**_compact_fired_intention(row), "_restored": True}
@@ -3457,9 +3459,10 @@ class Life:
         return out
 
     def tree_audit(self, chat: str = MAIN, *, skills: dict | None = None) -> dict:
-        """Combined Behavior Tree telemetry audit + five-list tree-memory ledger."""
+        """Combined Behavior Tree telemetry audit, read-only topology audit, and five-list tree-memory ledger."""
         eff_skills = skills if skills is not None else {r["name"]: r for r in self.learning.skills()}
-        base = dict(self.tree.audit(skills=eff_skills))
+        recent_traces = self.compiler.trace.read() if hasattr(self, "compiler") else None
+        base = dict(self.tree.audit(skills=eff_skills, recent_traces=recent_traces))
         base["memory_ledger"] = self.tree_memory_ledger(chat=chat)
         return base
 
@@ -4222,6 +4225,22 @@ class Life:
             wake_cfg=answer.get("wake"),
         ):
             target_chat = MAIN
+        matched_node = str(taken.get("node") or "").strip()
+        raw_path = taken.get("path")
+        matched_path = (
+            [str(p) for p in raw_path if str(p)]
+            if isinstance(raw_path, (list, tuple)) and raw_path
+            else (self.tree.path_of(matched_node) if matched_node else [])
+        )
+        is_builtin_lifecycle_skill = (
+            isinstance(answer, dict)
+            and isinstance(answer.get("skill"), str)
+            and answer["skill"].startswith("builtin.")
+        )
+        if matched_node and not is_builtin_lifecycle_skill:
+            self._last_matched_leaf[target_chat] = matched_node
+            if matched_path:
+                self._last_matched_path[target_chat] = list(matched_path)
         first_fire_prov = None
         if "skill" not in answer and taken.get("node"):
             first_fire_prov = self._consume_authorized_first_fire_provenance(str(taken["node"]), target_chat)
@@ -4249,6 +4268,8 @@ class Life:
             else:
                 whose = "owner" if event and (event.get("data") or {}).get("owner") else "own"
             extra = {}
+            if matched_path:
+                extra["matched_path"] = list(matched_path)
             if first_fire_prov is not None:
                 extra["first_fire_provenance"] = first_fire_prov
             if isinstance(wake_cfg, dict):
@@ -4492,6 +4513,10 @@ class Life:
                         row["whose"] = "owner"
                     if extra_triggers:
                         row.setdefault("trigger_events", []).extend(extra_triggers)
+                    if data.get("matched_path") and not row.get("matched_path"):
+                        row["matched_path"] = list(data["matched_path"])
+                    if data.get("node") and not row.get("node"):
+                        row["node"] = data["node"]
                     if incoming_wait:
                         merged_wait = self._merge_wait_for_chat(row.get("wait_for_chat"), incoming_wait)
                         if merged_wait:
@@ -4504,6 +4529,10 @@ class Life:
                                 qjob.data["whose"] = "owner"
                             if extra_triggers:
                                 qjob.data.setdefault("trigger_events", []).extend(extra_triggers)
+                            if data.get("matched_path") and not qjob.data.get("matched_path"):
+                                qjob.data["matched_path"] = list(data["matched_path"])
+                            if data.get("node") and not qjob.data.get("node"):
+                                qjob.data["node"] = data["node"]
                             if incoming_wait:
                                 merged_wait = self._merge_wait_for_chat(qjob.data.get("wait_for_chat"), incoming_wait)
                                 if merged_wait:
@@ -8534,9 +8563,12 @@ class Life:
             workspace = self.identity.workspace_snapshot()
         except (OSError, ValueError):
             workspace = None
+        is_private_owner = self._is_verified_private_owner_audience(chat)
         try:
             from .migration import doctor as _doctor_identity
             schema_health = _doctor_identity(self.identity)
+            if not is_private_owner and isinstance(schema_health, dict):
+                schema_health = {k: v for k, v in schema_health.items() if k != "topology_audit"}
         except Exception:
             schema_health = None
         try:
@@ -8544,7 +8576,7 @@ class Life:
         except Exception:
             maint_summary = None
         proposed_memories_out = None
-        if self._is_verified_private_owner_audience(chat) and hasattr(self.identity, "list_proposed_memories"):
+        if is_private_owner and hasattr(self.identity, "list_proposed_memories"):
             try:
                 raw_prop = self.identity.list_proposed_memories()
                 proposed_memories_out = [
@@ -8561,11 +8593,17 @@ class Life:
             except Exception:
                 proposed_memories_out = []
         tree_memory_ledger_out = None
-        if self._is_verified_private_owner_audience(chat):
+        topology_audit_out = None
+        if is_private_owner:
             try:
                 tree_memory_ledger_out = self.tree_memory_ledger(chat=chat)
             except Exception:
                 tree_memory_ledger_out = None
+            try:
+                recent_traces = self.compiler.trace.read() if hasattr(self, "compiler") else None
+                topology_audit_out = self.tree.topology_audit(recent_traces=recent_traces)
+            except Exception:
+                topology_audit_out = None
         return {
             "identity": self.identity.id,
             "name": self.identity.name,
@@ -8594,6 +8632,7 @@ class Life:
             **({"schema_health": schema_health} if schema_health is not None else {}),
             **({"maintenance": maint_summary} if maint_summary is not None else {}),
             **({"tree_memory_ledger": tree_memory_ledger_out} if tree_memory_ledger_out is not None else {}),
+            **({"topology_audit": topology_audit_out} if topology_audit_out is not None else {}),
             "presence": self.identity.presence(),
             "facts": view_facts,
             "places": [
@@ -11661,6 +11700,33 @@ class Life:
 
         return extra
 
+    def _resolve_default_anchor_leaf(self, chat: str, request: dict) -> str | None:
+        """Resolve the narrowest matched anchor leaf for default Growing Behavior Tree `add`
+        growth (explicit `anchor_leaf`, else current non-review job's tick-time matched leaf,
+        else the chat's last matched leaf; returns None when explicit placement is specified)."""
+        if not isinstance(request, dict):
+            return None
+        explicit = str(request.get("anchor_leaf") or "").strip()
+        if explicit:
+            return explicit
+        if any(request.get(k) is not None for k in ("parent", "under", "before", "after", "order")):
+            return None
+        if request.get("_owner_authored"):
+            return None
+        cur_job = self.current.get(chat)
+        if cur_job is not None and isinstance(getattr(cur_job, "data", None), dict):
+            if not cur_job.data.get("review_only"):
+                mpath = cur_job.data.get("matched_path")
+                if isinstance(mpath, (list, tuple)) and mpath:
+                    leaf = str(mpath[-1] or "").strip()
+                    if leaf and leaf not in ("quiet_review", "dreaming"):
+                        return leaf
+                jnode = str(cur_job.data.get("node") or "").strip()
+                if jnode and jnode not in ("quiet_review", "dreaming"):
+                    return jnode
+        last_leaf = str(self._last_matched_leaf.get(chat) or "").strip()
+        return last_leaf or None
+
     def tree_evolve(self, chat, request) -> dict:
         """Governed evolution of the single-root Standard Behavior Tree (add | edit | move |
         wrap | enable | disable | remove | batch | preview | git_*), backed by native Git with
@@ -11746,6 +11812,7 @@ class Life:
                 chat=chat,
             )
         before_enabled_refs = self.tree.enabled_memory_refs()
+        eff_anchor = self._resolve_default_anchor_leaf(chat, request) if op == "add" else None
         try:
             row = self.tree.evolve(
                 authority=authority,
@@ -11759,6 +11826,7 @@ class Life:
                 after=request.get("after"),
                 order=request.get("order"),
                 target=request.get("target"),
+                anchor_leaf=eff_anchor,
                 about=str(request.get("about") or "") if request.get("about") is not None else None,
                 kind=request.get("kind"),
                 policy=request.get("policy"),
@@ -12858,6 +12926,7 @@ class Life:
         scoped_memories_omitted: int = 0,
         hot_worst_view: dict | None = None,
         tree_memory_ledger: dict | None = None,
+        topology_audit: dict | None = None,
     ) -> bool:
         """Schedule a silent dreaming consolidation wake on MAIN (ACP parity with HTTP
         `consolidate_memory` + `consolidate_topology` + daily review when no separate HTTP
@@ -12896,6 +12965,7 @@ class Life:
             scoped_memories_omitted=eff_scoped_omitted,
             hot_worst_view=dict(hot_worst_view) if isinstance(hot_worst_view, dict) else None,
             tree_memory_ledger=dict(tree_memory_ledger) if isinstance(tree_memory_ledger, dict) else None,
+            topology_audit=dict(topology_audit) if isinstance(topology_audit, dict) else None,
         )
         self._submit(job, persist=False)
         return True
@@ -13260,6 +13330,10 @@ class Life:
         try:
             if job.kind == "owner":
                 self._mark_active()
+                owner_path = self.tree.path_of("owner_message")
+                if owner_path:
+                    self._last_matched_leaf[chat] = "owner_message"
+                    self._last_matched_path[chat] = list(owner_path)
                 owner_ev = {
                     "kind": "owner.message",
                     "scope": "owner",
@@ -13280,7 +13354,7 @@ class Life:
                 if answer and not str(job.data.get("text") or "").strip():
                     self._maybe_auto_title(chat, answer)
                 self._deliver(chat, answer, channel=job.data.get("channel"), reply_to=job.data.get("reply_to"))
-                self._record_owner_trace(chat, job, answer, start_seq, facts=turn_facts)
+                self._record_owner_trace(chat, job, answer, start_seq, facts=turn_facts, matched_path=owner_path)
                 turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
                 substantive = self._is_substantive_dialogue_turn(
                     str(job.data.get("text") or ""), str(answer or ""), turn_rows
@@ -13351,6 +13425,17 @@ class Life:
                             f"scoped: {len(shown_scoped)}/{scoped_total}); use life__recall(op='list', ...) "
                             f"to inspect omitted entries before assuming completeness."
                         )
+                    dream_topo_audit = (
+                        dict(job.data["topology_audit"])
+                        if isinstance(job.data.get("topology_audit"), dict)
+                        else (
+                            self.tree.topology_audit(
+                                recent_traces=self.compiler.trace.read() if hasattr(self, "compiler") else None
+                            )
+                            if is_private_chat and hasattr(self.tree, "topology_audit")
+                            else None
+                        )
+                    )
                     dream_ev = {
                         "kind": "learning.consolidate_ready",
                         "scope": "internal",
@@ -13380,7 +13465,11 @@ class Life:
                                 "layers, inspect near-limit `scoped_memories` (`chars >= 1600`) and proactively split or "
                                 "tighten them so future updates stay well under the 2,000-character limit, and refactor flat "
                                 "sibling `inject` leaves into clean nested `Parallel[collect]` + `Selector` subtrees "
-                                "via `life__tree_evolve(op='batch', ops=[...])`; "
+                                "via `life__tree_evolve(op='batch', ops=[...])`; also inspect `topology_audit` under "
+                                "the two-phase Growing Behavior Tree protocol — lift repeated sibling rules "
+                                "(`lift_candidates`) up their shared `lca` ancestor chain, collapse degenerate "
+                                "`single_child_wrappers`, prune `shadowed_siblings`, and group `flat_sprawl` "
+                                "in one atomic `batch` commit; "
                                 "(4) distill genuinely missing repeated manual workflows into reusable behaviors/skills or "
                                 "objective reactions — never recreate or replace existing exact `hot_memories`/`scoped_memories` "
                                 "or BT links from truncated turn titles; "
@@ -13398,6 +13487,8 @@ class Life:
                                if is_private_chat and isinstance(job.data.get("hot_worst_view"), dict) else {}),
                             **({"tree_memory_ledger": dict(job.data["tree_memory_ledger"])}
                                if is_private_chat and isinstance(job.data.get("tree_memory_ledger"), dict) else {}),
+                            **({"topology_audit": dream_topo_audit}
+                               if is_private_chat and isinstance(dream_topo_audit, dict) else {}),
                             **slice_omissions,
                             "custom_tree": self.tree.describe_custom_context(),
                             "recent_turns": list(job.data.get("recent_turns") or ())[-40:],
@@ -13418,6 +13509,24 @@ class Life:
                 _, scoped_known = self.learning._known_memories(
                     chat=chat, place=bound_place_id, private=is_private_chat
                 )
+                rev_last_leaf: str | None = None
+                rev_last_path: list[str] = []
+                if is_private_chat:
+                    rev_last_leaf = str(self._last_matched_leaf.get(chat) or "").strip() or None
+                    rev_last_path = list(self._last_matched_path.get(chat) or ())
+                    if (not rev_last_leaf or not rev_last_path) and hasattr(self, "compiler"):
+                        for trow in reversed(self.compiler.trace.read()):
+                            if trow.get("chat") != chat:
+                                continue
+                            if not rev_last_path and isinstance(trow.get("matched_path"), list) and trow["matched_path"]:
+                                rev_last_path = [str(p) for p in trow["matched_path"] if str(p)]
+                            if not rev_last_leaf:
+                                if rev_last_path:
+                                    rev_last_leaf = rev_last_path[-1]
+                                elif trow.get("trigger_node"):
+                                    rev_last_leaf = str(trow["trigger_node"]).strip() or None
+                            if rev_last_leaf:
+                                break
                 review_ev = {
                     "kind": "chat.quiet",
                     "scope": "internal",
@@ -13434,7 +13543,9 @@ class Life:
                             "mount situation-specific rules/gotchas via `scope='scoped'` memory + "
                             "`life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, "
                             "`hour`/`weekday`, `chat_others` via Parallel/Selector); or add objective "
-                            "recurring reactions and practice intentions. If `life__remember` / `remember` "
+                            "recurring reactions (new dispatch rules anchor on `last_matched_leaf` along "
+                            "`last_matched_path`, narrowing conditions on fallback anchors) and practice intentions. "
+                            "If `life__remember` / `remember` "
                             "rejects an entry for exceeding the 2,000-character limit, NEVER ignore the error "
                             "or claim it was saved — immediately compress or split into a focused new `scoped` "
                             "key and retry until the write succeeds. Never recreate or replace exact "
@@ -13443,6 +13554,8 @@ class Life:
                         **({"scoped_memories": scoped_known} if is_private_chat else {}),
                         **({"custom_tree": self.tree.describe_custom_context()}
                            if is_private_chat and hasattr(self.tree, "describe_custom_context") else {}),
+                        **({"last_matched_leaf": rev_last_leaf} if is_private_chat and rev_last_leaf else {}),
+                        **({"last_matched_path": rev_last_path} if is_private_chat and rev_last_path else {}),
                         **({"recent_wakes": wake_summary["recent_wakes"],
                             "repeat_patterns": wake_summary["repeat_patterns"],
                             "silent_noop_count": wake_summary["silent_noop_count"],
@@ -13461,6 +13574,18 @@ class Life:
                 + list(job.data.get("trigger_events") or ())
                 + self.waiting.pop(chat, [])
             )
+            if isinstance(job.data.get("matched_path"), list) and job.data["matched_path"]:
+                mpath_run = [str(p) for p in job.data["matched_path"] if str(p)]
+                if mpath_run:
+                    self._last_matched_path[chat] = mpath_run
+                    self._last_matched_leaf[chat] = mpath_run[-1]
+            elif job.data.get("node"):
+                jleaf = str(job.data["node"]).strip()
+                if jleaf and jleaf not in ("quiet_review", "dreaming"):
+                    self._last_matched_leaf[chat] = jleaf
+                    jpath = self.tree.path_of(jleaf)
+                    if jpath:
+                        self._last_matched_path[chat] = jpath
             self._cooldown_recheck_at.pop(chat, None)
             self._persist()
             commons_room = self._commons_room_of(chat)
@@ -13788,6 +13913,7 @@ class Life:
         *,
         error: BaseException | None = None,
         facts: dict | None = None,
+        matched_path: list[str] | None = None,
     ) -> str:
         """Record a lightweight, privacy-safe `owner.message` trace entry (never storing private
         message body text) so `replay_check` and `tree_evolve(op='preview')` replay real owner
@@ -13819,12 +13945,18 @@ class Life:
                 event={"kind": "owner.message", "scope": "owner", "place": place_id, "addressed": True, "data": {}},
                 exclude_self_busy=True,
             )
+            eff_owner_path = (
+                list(matched_path)
+                if isinstance(matched_path, (list, tuple)) and matched_path
+                else self.tree.path_of("owner_message")
+            )
             self.compiler.trace.append({
                 "time": self.clock(),
                 "chat": chat,
                 "place": place_id,
                 "place_kind": place_obj.kind if place_obj is not None else None,
                 "trigger_node": "owner_message",
+                **({"matched_path": eff_owner_path} if eff_owner_path else {}),
                 "event_kind": "owner.message",
                 "scope": "owner",
                 "addressed": True,
@@ -13929,12 +14061,29 @@ class Life:
             if primary_from_owner:
                 snap_facts = dict(snap_facts) if isinstance(snap_facts, dict) else {}
                 snap_facts["room_from_owner"] = True
+            trigger_node = job.data.get("node")
+            raw_job_path = job.data.get("matched_path")
+            if isinstance(raw_job_path, (list, tuple)) and raw_job_path:
+                persisted_matched_path = [str(p) for p in raw_job_path if str(p)]
+            else:
+                cached_path = self._last_matched_path.get(chat)
+                if (
+                    isinstance(cached_path, list)
+                    and cached_path
+                    and (not trigger_node or cached_path[-1] == str(trigger_node))
+                ):
+                    persisted_matched_path = list(cached_path)
+                elif trigger_node:
+                    persisted_matched_path = self.tree.path_of(str(trigger_node))
+                else:
+                    persisted_matched_path = []
             self.compiler.trace.append({
                 "time": self.clock(),
                 "chat": chat,
                 "place": (primary or {}).get("place") or place_id,
                 "place_kind": place_obj.kind if place_obj is not None else None,
-                "trigger_node": job.data.get("node"),
+                "trigger_node": trigger_node,
+                **({"matched_path": persisted_matched_path} if persisted_matched_path else {}),
                 "event_kind": (primary or {}).get("kind"),
                 "scope": (primary or {}).get("scope") or "world",
                 "addressed": bool((primary or {}).get("addressed", False)),
