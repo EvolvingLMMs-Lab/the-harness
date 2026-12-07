@@ -13,6 +13,8 @@ entries or webpage updates appear.
 from __future__ import annotations
 
 import hashlib
+import html
+from html.parser import HTMLParser
 import json
 import re
 import threading
@@ -34,17 +36,246 @@ MAX_ITEMS_PER_FEED = 40
 MAX_SEEN_IDS = 300
 MAX_FETCH_BYTES = 512 * 1024
 FETCH_TIMEOUT_SECONDS = 12.0
+MAX_DISCOVERY_CANDIDATES = 3
 
-_TAG_RE = re.compile(r"<[^>]+>")
-_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _WS_RE = re.compile(r"\s+")
+_SKIP_TAGS = frozenset({"style", "script", "noscript", "svg", "template"})
+_HEAD_ALLOWED_TAGS = frozenset({
+    "head", "title", "base", "link", "meta", "style", "script", "noscript", "template",
+})
+_CHROME_TAGS = frozenset({"nav", "header", "footer", "aside"})
+_MAIN_TAGS = frozenset({"main", "article"})
+_BLOCK_TAGS = frozenset({
+    "address", "article", "aside", "blockquote", "br", "dd", "details",
+    "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer",
+    "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr",
+    "li", "main", "nav", "ol", "p", "pre", "section", "summary", "table",
+    "tbody", "td", "tfoot", "th", "thead", "title", "tr", "ul",
+})
+_FEED_LINK_TYPES = frozenset({
+    "application/rss+xml",
+    "application/atom+xml",
+    "application/feed+json",
+})
+_HTML_FALLBACK_WARNING = (
+    "No RSS, Atom, or JSON Feed was discovered at this URL; "
+    "fell back to HTML webpage snapshots."
+)
+
+
+def _pop_tag(stack: list[str], tag: str) -> None:
+    for idx in range(len(stack) - 1, -1, -1):
+        if stack[idx] == tag:
+            del stack[idx:]
+            return
+
+
+def _collapse_ws(text: str, limit: int | None = None) -> str:
+    cleaned = _WS_RE.sub(" ", text).strip()
+    if limit is not None and len(cleaned) > limit:
+        return cleaned[: max(1, limit - 1)].rstrip() + "…"
+    return cleaned
+
+
+class _HtmlTextStripper(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_stack: list[str] = []
+        self.chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in _SKIP_TAGS:
+            self._skip_stack.append(t)
+            self.chunks.append(" ")
+            return
+        if not self._skip_stack and t in _BLOCK_TAGS:
+            self.chunks.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _SKIP_TAGS:
+            _pop_tag(self._skip_stack, t)
+            self.chunks.append(" ")
+            return
+        if not self._skip_stack and t in _BLOCK_TAGS:
+            self.chunks.append(" ")
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip_stack:
+            self.chunks.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        return
+
+
+class _WebpageTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_stack: list[str] = []
+        self._chrome_stack: list[str] = []
+        self._head_depth = 0
+        self._main_depth = 0
+        self._in_title = False
+        self._title_done = False
+        self.title_chunks: list[str] = []
+        self.main_chunks: list[str] = []
+        self.clean_chunks: list[str] = []
+        self.fallback_chunks: list[str] = []
+
+    def _emit_space(self) -> None:
+        if self._in_title:
+            self.title_chunks.append(" ")
+        if self._head_depth > 0:
+            return
+        self.fallback_chunks.append(" ")
+        if not self._chrome_stack:
+            self.clean_chunks.append(" ")
+            if self._main_depth > 0:
+                self.main_chunks.append(" ")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in _SKIP_TAGS:
+            self._skip_stack.append(t)
+            self._emit_space()
+            return
+        if self._skip_stack:
+            return
+        if t == "head":
+            self._head_depth += 1
+            return
+        if t == "body":
+            self._head_depth = 0
+            self._in_title = False
+            return
+        if t == "title":
+            if not self._title_done:
+                self._in_title = True
+            return
+        if self._head_depth > 0:
+            if t in _HEAD_ALLOWED_TAGS:
+                return
+            self._head_depth = 0
+            self._in_title = False
+        if t in _CHROME_TAGS:
+            self._chrome_stack.append(t)
+        if t in _MAIN_TAGS:
+            self._main_depth += 1
+        if t in _BLOCK_TAGS:
+            self._emit_space()
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _SKIP_TAGS:
+            _pop_tag(self._skip_stack, t)
+            self._emit_space()
+            return
+        if self._skip_stack:
+            return
+        if t == "head":
+            self._head_depth = max(0, self._head_depth - 1)
+            return
+        if t == "title":
+            if self._in_title:
+                self._in_title = False
+                if "".join(self.title_chunks).strip():
+                    self._title_done = True
+            return
+        if self._head_depth > 0:
+            return
+        if t in _BLOCK_TAGS:
+            self._emit_space()
+        if t in _CHROME_TAGS:
+            _pop_tag(self._chrome_stack, t)
+        if t in _MAIN_TAGS:
+            self._main_depth = max(0, self._main_depth - 1)
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_stack:
+            return
+        if self._in_title:
+            self.title_chunks.append(data)
+            return
+        if self._head_depth > 0:
+            return
+        self.fallback_chunks.append(data)
+        if not self._chrome_stack:
+            self.clean_chunks.append(data)
+            if self._main_depth > 0:
+                self.main_chunks.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        return
+
+
+class _AlternateFeedLinkParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_stack: list[str] = []
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in _SKIP_TAGS:
+            self._skip_stack.append(t)
+            return
+        if self._skip_stack or t != "link":
+            return
+        attr_map = {str(k).lower(): (v or "") for k, v in attrs if k}
+        rel_tokens = {tok.lower() for tok in attr_map.get("rel", "").split() if tok}
+        if "alternate" not in rel_tokens:
+            return
+        mime = attr_map.get("type", "").split(";", 1)[0].strip().lower()
+        if mime not in _FEED_LINK_TYPES:
+            return
+        href = attr_map.get("href", "").strip()
+        if href:
+            self.hrefs.append(href)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _SKIP_TAGS:
+            _pop_tag(self._skip_stack, t)
+
+    def handle_comment(self, data: str) -> None:
+        return
 
 
 def _strip_html(raw: str, limit: int = 400) -> str:
-    text = _WS_RE.sub(" ", _TAG_RE.sub(" ", str(raw or ""))).strip()
-    if len(text) > limit:
-        return text[: max(1, limit - 1)].rstrip() + "…"
-    return text
+    text = str(raw or "")
+    if not text:
+        return ""
+    if "<" not in text:
+        return _collapse_ws(html.unescape(text), limit)
+    parser = _HtmlTextStripper()
+    parser.feed(text)
+    parser.close()
+    return _collapse_ws("".join(parser.chunks), limit)
+
+
+def discover_alternate_feeds(raw_bytes: bytes, base_url: str) -> list[str]:
+    """Discover `<link rel="alternate">` RSS, Atom, or JSON Feed URLs from raw HTML."""
+    if not raw_bytes:
+        return []
+    text = raw_bytes.decode("utf-8", errors="replace")
+    parser = _AlternateFeedLinkParser()
+    parser.feed(text)
+    parser.close()
+    clean_base = str(base_url or "").strip()
+    seen: set[str] = set()
+    discovered: list[str] = []
+    for href in parser.hrefs:
+        resolved = urllib.parse.urljoin(clean_base, href).strip()
+        try:
+            valid = _validate_url(resolved)
+        except ValueError:
+            continue
+        if valid == clean_base or valid in seen:
+            continue
+        seen.add(valid)
+        discovered.append(valid)
+    return discovered
 
 
 def _local_tag(tag: str) -> str:
@@ -211,10 +442,18 @@ def parse_feed_payload_with_type(
             pass
 
     # 3. Generic webpage / plain text content-hash delta
-    m = _TITLE_RE.search(text)
-    page_title = _strip_html(m.group(1), 120) if m else urllib.parse.urlparse(url).netloc or url
-    plain = _strip_html(text, 400)
-    digest = hashlib.sha256(plain.encode("utf-8")).hexdigest()[:16]
+    extractor = _WebpageTextExtractor()
+    extractor.feed(text)
+    extractor.close()
+    raw_title = _collapse_ws("".join(extractor.title_chunks), 120)
+    page_title = raw_title or urllib.parse.urlparse(url).netloc or url
+    chosen_text = (
+        _collapse_ws("".join(extractor.main_chunks))
+        or _collapse_ws("".join(extractor.clean_chunks))
+        or _collapse_ws("".join(extractor.fallback_chunks))
+    )
+    plain = _collapse_ws(chosen_text, 400)
+    digest = hashlib.sha256(chosen_text.encode("utf-8")).hexdigest()[:16]
     return (
         page_title,
         [{
@@ -284,7 +523,7 @@ class FeedWatch:
             out = []
             for f in self._data.get("feeds") or []:
                 items = _row_items(f)
-                out.append({
+                entry = {
                     "id": f["id"],
                     "url": f["url"],
                     "title": f.get("title") or f["url"],
@@ -297,7 +536,11 @@ class FeedWatch:
                     "last_error": f.get("last_error"),
                     "item_count": len(items),
                     "latest": items[0] if items else None,
-                })
+                }
+                discovered_from = str(f.get("discovered_from") or "").strip()
+                if discovered_from:
+                    entry["discovered_from"] = discovered_from
+                out.append(entry)
             return out
 
     def subscribe(
@@ -312,12 +555,13 @@ class FeedWatch:
         clean_url = _validate_url(url)
         iv = max(MIN_INTERVAL_SECONDS, float(interval_seconds or DEFAULT_INTERVAL_SECONDS))
         clean_added_by = str(added_by or "").strip()[:80]
+        custom_title = str(title or "").strip()[:120]
         with self._lock:
             feeds = self._data.setdefault("feeds", [])
             for existing in feeds:
                 if existing.get("url") == clean_url:
-                    if title:
-                        existing["title"] = str(title).strip()[:120]
+                    if custom_title:
+                        existing["title"] = custom_title
                     if clean_added_by and not existing.get("added_by"):
                         existing["added_by"] = clean_added_by
                     existing["interval_seconds"] = iv
@@ -328,7 +572,7 @@ class FeedWatch:
             row: dict[str, Any] = {
                 "id": fid,
                 "url": clean_url,
-                "title": str(title or urllib.parse.urlparse(clean_url).netloc or clean_url).strip()[:120],
+                "title": custom_title or str(urllib.parse.urlparse(clean_url).netloc or clean_url).strip()[:120],
                 "source_type": None,
                 "added_by": clean_added_by,
                 "interval_seconds": iv,
@@ -340,14 +584,100 @@ class FeedWatch:
             }
             feeds.append(row)
             self._save()
-        if seed_existing:
-            try:
-                self._poll_one(fid, seed_only=True)
-            except Exception:
-                pass
+        if not seed_existing:
+            with self._lock:
+                found = next((f for f in self._data["feeds"] if f["id"] == fid), row)
+                return {"subscribed": self._public_feed(found)}
+
+        seed_ts = self.clock()
+        try:
+            raw_bytes, ctype = self._fetcher(clean_url)
+            detected_title, parsed_items, source_type = parse_feed_payload_with_type(
+                raw_bytes,
+                clean_url,
+                content_type=ctype,
+            )
+        except Exception as exc:
+            with self._lock:
+                found = next((f for f in self._data.get("feeds") or [] if f.get("id") == fid), None)
+                if found is not None:
+                    found["last_checked"] = seed_ts
+                    found["last_error"] = str(exc)[:240]
+                    self._save()
+                    return {"subscribed": self._public_feed(found)}
+            return {"subscribed": self._public_feed(row)}
+
+        discovered_url: str | None = None
+        if source_type == "html":
+            candidates = discover_alternate_feeds(raw_bytes, clean_url)[:MAX_DISCOVERY_CANDIDATES]
+            for cand_url in candidates:
+                try:
+                    cand_bytes, cand_ctype = self._fetcher(cand_url)
+                    cand_title, cand_items, cand_type = parse_feed_payload_with_type(
+                        cand_bytes,
+                        cand_url,
+                        content_type=cand_ctype,
+                    )
+                except Exception:
+                    continue
+                if cand_type in ("rss", "atom", "json"):
+                    discovered_url = cand_url
+                    raw_bytes = cand_bytes
+                    detected_title = cand_title
+                    parsed_items = cand_items
+                    source_type = cand_type
+                    break
+
         with self._lock:
-            found = next((f for f in self._data["feeds"] if f["id"] == fid), row)
-            return {"subscribed": self._public_feed(found)}
+            feeds = self._data.setdefault("feeds", [])
+            if discovered_url:
+                existing = next(
+                    (f for f in feeds if f.get("url") == discovered_url and f.get("id") != fid),
+                    None,
+                )
+                if existing is not None:
+                    self._data["feeds"] = [f for f in feeds if f.get("id") != fid]
+                    if custom_title:
+                        existing["title"] = custom_title
+                    if clean_added_by and not existing.get("added_by"):
+                        existing["added_by"] = clean_added_by
+                    existing["interval_seconds"] = iv
+                    self._save()
+                    return {
+                        "subscribed": self._public_feed(existing),
+                        "already": True,
+                        "discovered_from": clean_url,
+                    }
+
+            found = next((f for f in feeds if f.get("id") == fid), None)
+            if found is None:
+                return {"subscribed": self._public_feed(row)}
+            if discovered_url:
+                found["url"] = discovered_url
+                found["discovered_from"] = clean_url
+                if not custom_title:
+                    found["title"] = (
+                        detected_title
+                        or urllib.parse.urlparse(discovered_url).netloc
+                        or discovered_url
+                    )[:120]
+            self._apply_parsed_payload(
+                found,
+                now_ts=seed_ts,
+                raw_bytes=raw_bytes,
+                detected_title=detected_title,
+                parsed_items=parsed_items,
+                source_type=source_type,
+                seed_only=True,
+                preserve_title=bool(custom_title),
+            )
+            self._save()
+            result: dict[str, Any] = {"subscribed": self._public_feed(found)}
+            if discovered_url:
+                result["discovered_from"] = clean_url
+            elif _infer_source_type(found) == "html" and found.get("last_error") is None:
+                result["warning"] = _HTML_FALLBACK_WARNING
+            return result
 
     def unsubscribe(self, feed_id: str) -> dict[str, Any]:
         target = str(feed_id or "").strip()
@@ -380,7 +710,7 @@ class FeedWatch:
 
     def _public_feed(self, f: dict[str, Any]) -> dict[str, Any]:
         items = _row_items(f)
-        return {
+        out: dict[str, Any] = {
             "id": f["id"],
             "url": f["url"],
             "title": f.get("title") or f["url"],
@@ -392,6 +722,66 @@ class FeedWatch:
             "last_error": f.get("last_error"),
             "item_count": len(items),
         }
+        discovered_from = str(f.get("discovered_from") or "").strip()
+        if discovered_from:
+            out["discovered_from"] = discovered_from
+        return out
+
+    def _apply_parsed_payload(
+        self,
+        row: dict[str, Any],
+        *,
+        now_ts: float,
+        raw_bytes: bytes,
+        detected_title: str,
+        parsed_items: list[dict[str, Any]],
+        source_type: str,
+        seed_only: bool,
+        preserve_title: bool = False,
+    ) -> list[dict[str, Any]]:
+        url = row["url"]
+        if raw_bytes.strip() or row.get("source_type") is None:
+            row["source_type"] = source_type
+        resolved_stype = _infer_source_type(row)
+        if not preserve_title and detected_title and (
+            not row.get("title")
+            or row["title"] == urllib.parse.urlparse(url).netloc
+            or row["title"] == url
+        ):
+            row["title"] = detected_title[:120]
+        seen = list(row.get("seen_ids") or [])
+        seen_set = set(seen)
+        existing_items = list(row.get("items") or [])
+        new_entries: list[dict[str, Any]] = []
+        deltas: list[dict[str, Any]] = []
+        for item in parsed_items:
+            iid = str(item.get("id") or "")
+            if not iid or iid in seen_set:
+                continue
+            seen.append(iid)
+            seen_set.add(iid)
+            stamped = {**item, "seen_at": now_ts}
+            new_entries.append(stamped)
+            if not seed_only:
+                deltas.append({
+                    "feed_id": row["id"],
+                    "feed_title": row.get("title") or url,
+                    "feed_url": url,
+                    "source_type": resolved_stype,
+                    "scope": self.scope,
+                    **stamped,
+                })
+        if new_entries:
+            if resolved_stype == "html":
+                row["items"] = new_entries[:1]
+            else:
+                row["items"] = (new_entries + existing_items)[:MAX_ITEMS_PER_FEED]
+        elif resolved_stype == "html":
+            _normalize_row_items(row)
+        row["seen_ids"] = seen[-MAX_SEEN_IDS:]
+        row["last_checked"] = now_ts
+        row["last_error"] = None
+        return deltas
 
     def _poll_one(self, feed_id: str, *, seed_only: bool = False) -> list[dict[str, Any]]:
         with self._lock:
@@ -416,47 +806,19 @@ class FeedWatch:
                     self._save()
             return []
 
-        deltas: list[dict[str, Any]] = []
         with self._lock:
             row = next((f for f in (self._data.get("feeds") or []) if f.get("id") == feed_id), None)
             if row is None:
                 return []
-            if raw_bytes.strip() or row.get("source_type") is None:
-                row["source_type"] = source_type
-            resolved_stype = _infer_source_type(row)
-            if detected_title and (not row.get("title") or row["title"] == urllib.parse.urlparse(url).netloc or row["title"] == url):
-                row["title"] = detected_title[:120]
-            seen = list(row.get("seen_ids") or [])
-            seen_set = set(seen)
-            existing_items = list(row.get("items") or [])
-            new_entries: list[dict[str, Any]] = []
-            for item in parsed_items:
-                iid = str(item.get("id") or "")
-                if not iid or iid in seen_set:
-                    continue
-                seen.append(iid)
-                seen_set.add(iid)
-                stamped = {**item, "seen_at": now_ts}
-                new_entries.append(stamped)
-                if not seed_only:
-                    deltas.append({
-                        "feed_id": row["id"],
-                        "feed_title": row.get("title") or url,
-                        "feed_url": url,
-                        "source_type": resolved_stype,
-                        "scope": self.scope,
-                        **stamped,
-                    })
-            if new_entries:
-                if resolved_stype == "html":
-                    row["items"] = new_entries[:1]
-                else:
-                    row["items"] = (new_entries + existing_items)[:MAX_ITEMS_PER_FEED]
-            elif resolved_stype == "html":
-                _normalize_row_items(row)
-            row["seen_ids"] = seen[-MAX_SEEN_IDS:]
-            row["last_checked"] = now_ts
-            row["last_error"] = None
+            deltas = self._apply_parsed_payload(
+                row,
+                now_ts=now_ts,
+                raw_bytes=raw_bytes,
+                detected_title=detected_title,
+                parsed_items=parsed_items,
+                source_type=source_type,
+                seed_only=seed_only,
+            )
             self._save()
         return deltas
 

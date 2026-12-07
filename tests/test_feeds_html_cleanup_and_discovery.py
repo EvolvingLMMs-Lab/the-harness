@@ -1,0 +1,491 @@
+"""Offline regression & contract tests for FeedWatch HTML cleanup, boilerplate
+stability, and stdlib `<link rel="alternate">` feed auto-discovery.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+from unittest import TestCase, mock
+
+import helpers  # noqa: F401
+
+
+RSS_SAMPLE = (
+    b"<?xml version='1.0' encoding='utf-8'?>"
+    b"<rss version='2.0'><channel><title>Design &amp; Craft RSS</title>"
+    b"<item><guid>r1</guid><title><![CDATA[AT&amp;T &mdash; Issue #1]]></title>"
+    b"<link>https://example.test/post-1</link>"
+    b"<description><![CDATA[<style>.x{color:red}</style><p>Don&#8217;t miss "
+    b"this &amp; that.</p><script>alert(1)</script>]]></description></item>"
+    b"</channel></rss>"
+)
+
+ATOM_SAMPLE = (
+    b"<?xml version='1.0' encoding='utf-8'?>"
+    b"<feed xmlns='http://www.w3.org/2005/Atom'><title>Lab &amp; Notes Atom</title>"
+    b"<entry><id>a1</id><title>Release &quot;v2&quot;</title>"
+    b"<link href='https://example.test/a1'/>"
+    b"<updated>2026-12-07T08:00:00Z</updated>"
+    b"<summary type='html'>&lt;p&gt;Clean &amp;amp; fast &amp;mdash; zero CSS.&lt;/p&gt;"
+    b"&lt;noscript&gt;Enable JS&lt;/noscript&gt;</summary></entry>"
+    b"</feed>"
+)
+
+JSON_FEED_SAMPLE = json.dumps({
+    "version": "https://jsonfeed.org/version/1.1",
+    "title": "Craft JSON Feed",
+    "items": [
+        {
+            "id": "j1",
+            "title": "New Layout",
+            "url": "https://example.test/j1",
+            "content_html": (
+                "<style>body{background:#000}</style>"
+                "<p>Hello &amp; welcome&#8212;clean summary.</p>"
+                "<svg><path d='M0 0'/><text>SVG_NOISE</text></svg>"
+            ),
+            "date_published": "2026-12-07T08:00:00Z",
+        }
+    ],
+}).encode("utf-8")
+
+
+class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.env = mock.patch.dict(
+            os.environ,
+            {"HARNESS_HOME": self.tmp.name, "HARNESS_DATA": self.tmp.name},
+        )
+        self.env.start()
+        self.closables = []
+
+    def tearDown(self):
+        for obj in reversed(self.closables):
+            try:
+                obj.close()
+            except Exception:
+                pass
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def test_01_strip_html_removes_non_content_blocks_comments_unclosed_and_decodes_entities(self):
+        from harness_agent.feeds import _strip_html, parse_feed_payload_with_type
+
+        raw = (
+            "<!-- secret comment -->"
+            "<style>.hero > .btn { color: red; content: '</p>'; }</style>"
+            "<script>window.__DATA__ = { secret: true };</script>"
+            "<noscript>Please enable JavaScript</noscript>"
+            "<svg viewBox='0 0 10 10'><title>Icon</title><text>SVG_NOISE</text></svg>"
+            "<template><div>TEMPLATE_NOISE</div></template>"
+            "<p>Don&#8217;t panic &amp; carry a towel &mdash; 100&nbsp;percent.</p>"
+        )
+        cleaned = _strip_html(raw, limit=400)
+        self.assertEqual(cleaned, "Don’t panic & carry a towel — 100 percent.")
+        for noise in (
+            "secret comment",
+            "color: red",
+            "__DATA__",
+            "enable JavaScript",
+            "SVG_NOISE",
+            "TEMPLATE_NOISE",
+            "&amp;",
+            "&mdash;",
+            "&#8217;",
+        ):
+            self.assertNotIn(noise, cleaned)
+
+        # Unclosed trailing <style> / <script> (e.g. truncated at MAX_FETCH_BYTES) never leaks CSS/JS.
+        truncated = (
+            "<p>Real visible text</p>"
+            "<style>:root{--a:1;} .awwwards-card{display:grid;background:#111"
+        )
+        self.assertEqual(_strip_html(truncated, limit=400), "Real visible text")
+
+        truncated_script = "<p>Visible</p><script>const huge = 'never_leak"
+        self.assertEqual(_strip_html(truncated_script, limit=400), "Visible")
+
+        # Plain text without HTML tags stays intact (including literal < and > comparisons).
+        self.assertEqual(_strip_html("3 < 5 and 7 > 2", limit=400), "3 < 5 and 7 > 2")
+        self.assertEqual(_strip_html("Simple   plain\ntext", limit=400), "Simple plain text")
+
+        # RSS / Atom / JSON Feed summaries decode HTML entities & strip non-content blocks cleanly.
+        t_rss, i_rss, st_rss = parse_feed_payload_with_type(RSS_SAMPLE, "https://example.test/rss.xml")
+        self.assertEqual(st_rss, "rss")
+        self.assertEqual(t_rss, "Design & Craft RSS")
+        self.assertEqual(i_rss[0]["title"], "AT&T — Issue #1")
+        self.assertEqual(i_rss[0]["summary"], "Don’t miss this & that.")
+
+        t_atom, i_atom, st_atom = parse_feed_payload_with_type(ATOM_SAMPLE, "https://example.test/atom.xml")
+        self.assertEqual(st_atom, "atom")
+        self.assertEqual(t_atom, "Lab & Notes Atom")
+        self.assertEqual(i_atom[0]["title"], 'Release "v2"')
+        self.assertEqual(i_atom[0]["summary"], "Clean & fast — zero CSS.")
+
+        t_jf, i_jf, st_jf = parse_feed_payload_with_type(
+            JSON_FEED_SAMPLE,
+            "https://example.test/feed.json",
+            content_type="application/feed+json",
+        )
+        self.assertEqual(st_jf, "json")
+        self.assertEqual(t_jf, "Craft JSON Feed")
+        self.assertEqual(i_jf[0]["summary"], "Hello & welcome—clean summary.")
+
+    def test_02_webpage_html_boilerplate_stability_and_main_content_preference(self):
+        from harness_agent.feeds import FeedWatch, parse_feed_payload_with_type
+
+        def _render_page(sponsor_banner: str, main_text: str) -> bytes:
+            return (
+                "<!doctype html><html><head>"
+                "<!-- <title>Commented Fake Title</title> -->"
+                "<title>Godly &amp; Showcase</title>"
+                "<style>:root{--bg:#000} .banner{color:red} body{margin:0}</style>"
+                "<script>window.SPONSOR='" + sponsor_banner + "';</script>"
+                "</head><body>"
+                f"<header><nav>Jobs: {sponsor_banner}</nav></header>"
+                f"<aside>Sponsored slot: {sponsor_banner}</aside>"
+                "<main>"
+                f"<nav>Inline filter: {sponsor_banner}</nav>"
+                f"<article><h1>Featured</h1><p>{main_text}</p>"
+                f"<footer>Card ad: {sponsor_banner}</footer></article>"
+                "<svg><title>Logo Icon</title><text>SVG_ICON</text></svg>"
+                "</main>"
+                f"<footer>Copyright 2026 | Hiring: {sponsor_banner}</footer>"
+                "</body></html>"
+            ).encode("utf-8")
+
+        p1_title, p1_items, p1_type = parse_feed_payload_with_type(
+            _render_page("Acme Hiring #1", "Minimal typography study"),
+            "https://godly.example/",
+            content_type="text/html",
+        )
+        p2_title, p2_items, p2_type = parse_feed_payload_with_type(
+            _render_page("Globex Sponsor #99", "Minimal typography study"),
+            "https://godly.example/",
+            content_type="text/html",
+        )
+        self.assertEqual(p1_type, "html")
+        self.assertEqual(p1_title, "Godly & Showcase")
+        self.assertEqual(p1_items[0]["id"], p2_items[0]["id"])
+        self.assertEqual(p1_items[0]["summary"], p2_items[0]["summary"])
+        self.assertIn("Minimal typography study", p1_items[0]["summary"])
+        for noise in ("Acme Hiring", "Globex Sponsor", "--bg:#000", "SVG_ICON", "Logo Icon"):
+            self.assertNotIn(noise, p1_items[0]["summary"])
+
+        # End-to-end FeedWatch polling: rotating chrome -> 0 deltas; changing <main> -> 1 delta, 1 snapshot.
+        now = [1_750_000_000.0]
+        current_html = [_render_page("Sponsor A", "Edition One")]
+        watch = FeedWatch(
+            Path(self.tmp.name) / "watch_html",
+            clock=lambda: now[0],
+            fetcher=lambda _u: (current_html[0], "text/html"),
+        )
+        sub = watch.subscribe("https://godly.example/", interval_seconds=60)
+        fid = sub["subscribed"]["id"]
+        self.assertEqual(sub["subscribed"]["source_type"], "html")
+        self.assertIn("warning", sub)
+
+        # Sponsor/nav/header/footer/aside changes only -> 0 deltas!
+        for banner in ("Sponsor B", "Sponsor C", "Sponsor D"):
+            now[0] += 120.0
+            current_html[0] = _render_page(banner, "Edition One")
+            self.assertEqual(watch.poll(fid, force=True), [])
+
+        # Genuine <main> update -> exactly 1 delta and still 1 stored snapshot.
+        now[0] += 120.0
+        current_html[0] = _render_page("Sponsor D", "Edition Two")
+        deltas = watch.poll(fid, force=True)
+        self.assertEqual(len(deltas), 1)
+        self.assertIn("Edition Two", deltas[0]["summary"])
+        self.assertEqual(len(watch.read_items(fid)), 1)
+
+        # Simple <body><p>...</p></body> without <main>/<article> still detects changes.
+        simple_pages = [b"<html><head><title>Simple</title></head><body><p>Alpha</p></body></html>"]
+        simple_watch = FeedWatch(
+            Path(self.tmp.name) / "watch_simple",
+            clock=lambda: now[0],
+            fetcher=lambda _u: (simple_pages[0], "text/html"),
+        )
+        s_sub = simple_watch.subscribe("https://simple.example/", interval_seconds=60)
+        s_fid = s_sub["subscribed"]["id"]
+        self.assertEqual(simple_watch.read_items(s_fid)[0]["summary"], "Alpha")
+        now[0] += 120.0
+        simple_pages[0] = b"<html><head><title>Simple</title></head><body><p>Beta</p></body></html>"
+        s_deltas = simple_watch.poll(s_fid, force=True)
+        self.assertEqual(len(s_deltas), 1)
+        self.assertEqual(s_deltas[0]["summary"], "Beta")
+
+        # Fallback: page whose only text is inside <header> does NOT produce an empty summary,
+        # while still excluding <head>/<style>/<script>.
+        header_only = (
+            b"<html><head><title>Header Only</title><style>.x{color:blue}</style></head>"
+            b"<body><header><h1>Announcement Banner</h1></header><script>var k=1;</script></body></html>"
+        )
+        _, h_items, h_type = parse_feed_payload_with_type(
+            header_only,
+            "https://header-only.example/",
+            content_type="text/html",
+        )
+        self.assertEqual(h_type, "html")
+        self.assertEqual(h_items[0]["summary"], "Announcement Banner")
+
+    def test_03_discover_alternate_feeds_filtering_resolution_and_dedup(self):
+        from harness_agent.feeds import discover_alternate_feeds
+
+        html = b"""<!doctype html>
+        <html><head>
+          <link rel="stylesheet" type="text/css" href="/app.css">
+          <link rel="alternate" type="text/html" hreflang="fr" href="/fr/">
+          <link rel="alternate" type="application/json+oembed" href="/oembed.json">
+          <link rel="alternate" type="application/rss+xml" href="javascript:alert(1)">
+          <link rel="alternate" type="application/rss+xml" href="mailto:feeds@example.test">
+          <link rel="alternate" type="application/rss+xml" href="https://blog.example.test/posts/">
+          <link rel="alternate" type="application/rss+xml; charset=UTF-8" href="/rss.xml">
+          <link rel="alternate home" type="application/atom+xml" href="atom.xml">
+          <link rel="alternate" type="application/feed+json" href="https://feeds.cdn.test/main.json">
+          <link rel="alternate" type="application/rss+xml" href="https://blog.example.test/rss.xml">
+        </head><body><p>Blog home</p></body></html>"""
+
+        discovered = discover_alternate_feeds(html, "https://blog.example.test/posts/")
+        self.assertEqual(
+            discovered,
+            [
+                "https://blog.example.test/rss.xml",
+                "https://blog.example.test/posts/atom.xml",
+                "https://feeds.cdn.test/main.json",
+            ],
+        )
+
+    def test_04_subscribe_auto_discovery_upgrade_persistence_and_custom_title(self):
+        from harness_agent.feeds import FeedWatch
+
+        pages = {
+            "https://site-rss.example/": (
+                b"<html><head><title>Site Home</title>"
+                b"<link rel='alternate' type='application/rss+xml' href='/feed.xml'></head>"
+                b"<body><p>Welcome</p></body></html>",
+                "text/html",
+            ),
+            "https://site-rss.example/feed.xml": (RSS_SAMPLE, "application/rss+xml"),
+            "https://site-atom.example/blog": (
+                b"<html><head><title>Blog Home</title>"
+                b"<link rel='alternate' type='application/atom+xml' href='atom.xml'></head>"
+                b"<body><p>Blog</p></body></html>",
+                "text/html",
+            ),
+            "https://site-atom.example/atom.xml": (ATOM_SAMPLE, "application/atom+xml"),
+            "https://site-json.example/": (
+                b"<html><head><title>Craft Home</title>"
+                b"<link rel='alternate' type='application/feed+json' href='https://cdn.example/feed.json'></head>"
+                b"<body><p>Craft</p></body></html>",
+                "text/html",
+            ),
+            "https://cdn.example/feed.json": (JSON_FEED_SAMPLE, "application/feed+json"),
+        }
+
+        store_dir = Path(self.tmp.name) / "watch_discover"
+        watch = FeedWatch(store_dir, fetcher=lambda u: pages[u])
+
+        # 1. RSS upgrade without custom title adopts feed title and sets discovered_from (no warning).
+        res_rss = watch.subscribe("https://site-rss.example/", added_by="Neon")
+        self.assertNotIn("warning", res_rss)
+        self.assertEqual(res_rss["discovered_from"], "https://site-rss.example/")
+        self.assertEqual(res_rss["subscribed"]["url"], "https://site-rss.example/feed.xml")
+        self.assertEqual(res_rss["subscribed"]["discovered_from"], "https://site-rss.example/")
+        self.assertEqual(res_rss["subscribed"]["source_type"], "rss")
+        self.assertEqual(res_rss["subscribed"]["title"], "Design & Craft RSS")
+        self.assertEqual(res_rss["subscribed"]["item_count"], 1)
+
+        # 2. Atom upgrade WITH custom title preserves caller's custom title.
+        res_atom = watch.subscribe("https://site-atom.example/blog", title="My Lab Atom")
+        self.assertNotIn("warning", res_atom)
+        self.assertEqual(res_atom["discovered_from"], "https://site-atom.example/blog")
+        self.assertEqual(res_atom["subscribed"]["url"], "https://site-atom.example/atom.xml")
+        self.assertEqual(res_atom["subscribed"]["source_type"], "atom")
+        self.assertEqual(res_atom["subscribed"]["title"], "My Lab Atom")
+
+        # 3. JSON Feed upgrade across domain.
+        res_json = watch.subscribe("https://site-json.example/")
+        self.assertNotIn("warning", res_json)
+        self.assertEqual(res_json["discovered_from"], "https://site-json.example/")
+        self.assertEqual(res_json["subscribed"]["url"], "https://cdn.example/feed.json")
+        self.assertEqual(res_json["subscribed"]["source_type"], "json")
+        self.assertEqual(res_json["subscribed"]["title"], "Craft JSON Feed")
+
+        # 4. Persisted discovered_from survives reload and appears in list().
+        reloaded = FeedWatch(store_dir, fetcher=lambda u: pages[u])
+        by_url = {f["url"]: f for f in reloaded.list()}
+        self.assertEqual(by_url["https://site-rss.example/feed.xml"]["discovered_from"], "https://site-rss.example/")
+        self.assertEqual(by_url["https://site-atom.example/atom.xml"]["discovered_from"], "https://site-atom.example/blog")
+        self.assertEqual(by_url["https://cdn.example/feed.json"]["discovered_from"], "https://site-json.example/")
+
+    def test_05_broken_or_html_alternates_fallback_warning_candidate_cap_and_error_behavior(self):
+        from harness_agent.feeds import FeedWatch
+
+        fetched: list[str] = []
+
+        def _fetcher(url: str) -> tuple[bytes, str]:
+            fetched.append(url)
+            if url == "https://second-works.example/":
+                return (
+                    b"<html><head>"
+                    b"<link rel='alternate' type='application/rss+xml' href='/broken.xml'>"
+                    b"<link rel='alternate' type='application/rss+xml' href='/html-fake.xml'>"
+                    b"<link rel='alternate' type='application/atom+xml' href='/real-atom.xml'>"
+                    b"</head><body><p>Home</p></body></html>",
+                    "text/html",
+                )
+            if url == "https://second-works.example/broken.xml":
+                raise RuntimeError("HTTP 404")
+            if url == "https://second-works.example/html-fake.xml":
+                return (b"<html><body><p>Actually HTML</p></body></html>", "text/html")
+            if url == "https://second-works.example/real-atom.xml":
+                return (ATOM_SAMPLE, "application/atom+xml")
+            if url == "https://many-broken.example/":
+                return (
+                    b"<html><head><title>Many Broken</title>"
+                    b"<link rel='alternate' type='application/rss+xml' href='/c1.xml'>"
+                    b"<link rel='alternate' type='application/rss+xml' href='/c2.xml'>"
+                    b"<link rel='alternate' type='application/rss+xml' href='/c3.xml'>"
+                    b"<link rel='alternate' type='application/rss+xml' href='/c4.xml'>"
+                    b"<link rel='alternate' type='application/rss+xml' href='/c5.xml'>"
+                    b"</head><body><main><p>Still readable HTML</p></main></body></html>",
+                    "text/html",
+                )
+            if url.startswith("https://many-broken.example/c"):
+                raise RuntimeError("HTTP 500")
+            if url == "https://down.example/":
+                raise RuntimeError("connection refused")
+            if url == "https://direct-rss.example/rss.xml":
+                return (RSS_SAMPLE, "application/rss+xml")
+            raise AssertionError(f"unexpected URL fetch: {url}")
+
+        watch = FeedWatch(Path(self.tmp.name) / "watch_fallback", fetcher=_fetcher)
+
+        # Skips broken 404 & HTML-only candidate, upgrades cleanly on 3rd candidate.
+        res_ok = watch.subscribe("https://second-works.example/")
+        self.assertEqual(res_ok["subscribed"]["url"], "https://second-works.example/real-atom.xml")
+        self.assertEqual(res_ok["subscribed"]["source_type"], "atom")
+        self.assertEqual(res_ok["discovered_from"], "https://second-works.example/")
+        self.assertNotIn("warning", res_ok)
+
+        # Capped at 3 candidate attempts; falls back to html with factual warning.
+        fetched.clear()
+        res_cap = watch.subscribe("https://many-broken.example/")
+        self.assertEqual(res_cap["subscribed"]["url"], "https://many-broken.example/")
+        self.assertEqual(res_cap["subscribed"]["source_type"], "html")
+        self.assertNotIn("discovered_from", res_cap)
+        self.assertNotIn("discovered_from", res_cap["subscribed"])
+        self.assertIn("warning", res_cap)
+        self.assertIn("HTML", res_cap["warning"])
+        self.assertEqual(
+            fetched,
+            [
+                "https://many-broken.example/",
+                "https://many-broken.example/c1.xml",
+                "https://many-broken.example/c2.xml",
+                "https://many-broken.example/c3.xml",
+            ],
+        )
+
+        # Direct RSS feed emits NO warning and NO discovered_from.
+        res_direct = watch.subscribe("https://direct-rss.example/rss.xml")
+        self.assertEqual(res_direct["subscribed"]["source_type"], "rss")
+        self.assertNotIn("warning", res_direct)
+        self.assertNotIn("discovered_from", res_direct)
+        self.assertNotIn("discovered_from", res_direct["subscribed"])
+
+        # Fetch error records last_error and does NOT emit HTML fallback warning.
+        res_err = watch.subscribe("https://down.example/")
+        self.assertIn("connection refused", str(res_err["subscribed"]["last_error"]))
+        self.assertNotIn("warning", res_err)
+
+    def test_06_duplicate_discovery_merges_without_duplicate_rows_and_seed_false_is_offline(self):
+        from harness_agent.feeds import FeedWatch
+
+        fetched: list[str] = []
+        pages = {
+            "https://blog.example/": (
+                b"<html><head><title>Blog</title>"
+                b"<link rel='alternate' type='application/rss+xml' href='/feed.xml'></head>"
+                b"<body><p>Blog home</p></body></html>",
+                "text/html",
+            ),
+            "https://blog.example/feed.xml": (RSS_SAMPLE, "application/rss+xml"),
+        }
+
+        def _fetcher(url: str) -> tuple[bytes, str]:
+            fetched.append(url)
+            return pages[url]
+
+        store_dir = Path(self.tmp.name) / "watch_dup"
+        watch = FeedWatch(store_dir, fetcher=_fetcher)
+
+        # First subscribe directly to the canonical RSS URL.
+        first = watch.subscribe("https://blog.example/feed.xml", interval_seconds=300)
+        fid = first["subscribed"]["id"]
+
+        # Now subscribe to the homepage whose <link rel="alternate"> points to the same feed URL.
+        dup = watch.subscribe(
+            "https://blog.example/",
+            title="Updated Blog Title",
+            interval_seconds=120,
+            added_by="Neon",
+        )
+        self.assertTrue(dup.get("already"))
+        self.assertEqual(dup.get("discovered_from"), "https://blog.example/")
+        self.assertEqual(dup["subscribed"]["id"], fid)
+        self.assertEqual(dup["subscribed"]["url"], "https://blog.example/feed.xml")
+        self.assertEqual(dup["subscribed"]["title"], "Updated Blog Title")
+        self.assertEqual(dup["subscribed"]["interval_seconds"], 120.0)
+        self.assertEqual(dup["subscribed"]["added_by"], "Neon")
+        self.assertNotIn("warning", dup)
+
+        # Zero duplicate rows in memory OR on disk in feeds.json!
+        self.assertEqual(len(watch.list()), 1)
+        persisted = json.loads((store_dir / "feeds.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(persisted["feeds"]), 1)
+        self.assertEqual(persisted["feeds"][0]["id"], fid)
+
+        # seed_existing=False performs ZERO network fetches and emits no warning.
+        fetched.clear()
+        offline = watch.subscribe("https://offline.example/", seed_existing=False)
+        self.assertEqual(fetched, [])
+        self.assertEqual(offline["subscribed"]["url"], "https://offline.example/")
+        self.assertNotIn("warning", offline)
+        self.assertNotIn("discovered_from", offline)
+
+    def test_07_l4_shared_room_subscribe_refusal_remains_intact(self):
+        from harness_agent.commons import CommonsSpace
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        commons = CommonsSpace(Path(self.tmp.name) / "commons_l4")
+        self.closables.append(commons)
+        ident = Identity("neon-feed-l4")
+        life = Life(ident, model=lambda *a, **k: None, commons_space=commons)
+        self.closables.append(life)
+
+        lounge_chat = "place-commons-room-lounge"
+        life.chats.ensure(lounge_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
+        refused_room = life.feeds_action(
+            lounge_chat,
+            {"op": "subscribe", "scope": "shared", "url": "https://example.test/"},
+        )
+        self.assertIn("error", refused_room)
+
+        life.levels["ext-room"] = "other"
+        refused_other = life.feeds_action(
+            "ext-room",
+            {"op": "subscribe", "url": "https://example.test/"},
+        )
+        self.assertIn("error", refused_other)
+
+
+if __name__ == "__main__":
+    import unittest
+
+    unittest.main()
