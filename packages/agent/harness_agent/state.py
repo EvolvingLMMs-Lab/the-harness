@@ -27,6 +27,7 @@ Identities of earlier versions (identity.json schema 1 with instructions, memory
 migrated on first opening; every original file is kept, and identity.json keeps schema 1
 and its instructions so an earlier version still opens it."""
 import base64
+from collections.abc import Mapping
 import contextlib
 import json
 import logging
@@ -239,13 +240,43 @@ def _bt_refs_for_entry(
     return prefixed, bare
 
 
-def compute_hot_view_pressure_detail(active_rows: list[dict]) -> dict:
+def _infer_chat_place(
+    chat_id: str,
+    chat_places: Mapping[str, str | None] | None,
+    known_places: set[str],
+) -> str | None:
+    if chat_places is not None and chat_id in chat_places:
+        val = chat_places[chat_id]
+        return str(val).strip() or None if val else None
+    if chat_id == "place-commons" or chat_id.startswith("place-commons-room-"):
+        return "commons"
+    if chat_id.startswith("place-"):
+        best_pid = ""
+        for pid in known_places:
+            if not pid:
+                continue
+            if chat_id == f"place-{pid}" or chat_id.startswith(f"place-{pid}-"):
+                if len(pid) > len(best_pid):
+                    best_pid = pid
+        if best_pid:
+            return best_pid
+        return chat_id[len("place-"):].strip() or None
+    return None
+
+
+def compute_hot_view_pressure_detail(
+    active_rows: list[dict],
+    *,
+    chat_places: Mapping[str, str | None] | None = None,
+) -> dict:
     """Compute true worst-case single-view hot prompt pressure with view identity breakdown.
 
-    Avoids lumping every chat's and every project's entries across the entire identity into a
-    single 4,000-char denominator:
-      - No-place view (`main` / unattached chat): `global + max_single_chat` vs `HOT_GLOBAL_CHARS` (4,000)
-      - Place view (`project` + `global` + `chat`): `global + max_single_chat + max_single_project` vs `HOT_MEMORY_CHARS` (8,000)
+    Matches `Identity.memory_context()` budgets faithfully per real runtime view:
+      - No-place views (`main` and unattached `chat-*` with `place=None`):
+        `global + chat` vs `HOT_GLOBAL_CHARS` (4,000)
+      - Place views (any chat bound to a place, including Commons room chats `place-commons-room-*`
+        with `place="commons"` and folder/ssh place chats `place-<id>`, as well as place views
+        without chat entries): `global + chat + project(place)` vs `HOT_MEMORY_CHARS` (8,000)
     Returns whichever view has the highest occupancy ratio along with `worst_view` metadata
     identifying which chat/place/global pool drives the peak ratio.
     """
@@ -266,63 +297,107 @@ def compute_hot_view_pressure_detail(active_rows: list[dict]) -> dict:
             by_chat[cid] = by_chat.get(cid, 0) + cost
         else:
             global_hot += cost
-    if by_chat:
-        max_chat_id, max_chat = max(by_chat.items(), key=lambda kv: (kv[1], kv[0]))
-    else:
-        max_chat_id, max_chat = None, 0
-    if by_proj:
-        max_proj_id, max_proj = max(by_proj.items(), key=lambda kv: (kv[1], kv[0]))
-    else:
-        max_proj_id, max_proj = None, 0
-    no_place_used = int(global_hot + max_chat)
-    no_place_limit = int(HOT_GLOBAL_CHARS)
-    no_place_ratio = round(float(no_place_used) / float(max(1, no_place_limit)), 4)
-    if max_proj > 0:
-        place_used = int(global_hot + max_chat + max_proj)
-        place_limit = int(HOT_MEMORY_CHARS)
-        place_ratio = round(float(place_used) / float(max(1, place_limit)), 4)
-        if (place_used / float(max(1, place_limit))) > (no_place_used / float(max(1, no_place_limit))):
-            worst_view = {
-                "kind": "place",
-                "chat": (max_chat_id or None) if max_chat > 0 else None,
-                "place": max_proj_id or None,
-                "used": place_used,
-                "limit": place_limit,
-                "ratio": place_ratio,
-                "chat_chars": int(max_chat),
-                "project_chars": int(max_proj),
-                "global_chars": int(global_hot),
-            }
-            return {
-                "hot_chars": place_used,
-                "hot_limit": place_limit,
-                "global_hot_chars": int(global_hot),
-                "ratio": place_ratio,
-                "worst_view": worst_view,
-            }
-    worst_view = {
-        "kind": "chat" if max_chat > 0 else "global",
-        "chat": (max_chat_id or None) if max_chat > 0 else None,
+
+    known_places = {pid for pid in by_proj if pid}
+    if chat_places:
+        known_places.update(str(p).strip() for p in chat_places.values() if p and str(p).strip())
+
+    candidates: list[dict] = []
+
+    # Candidate 1: baseline no-place view (`main` / global).
+    main_chat = int(by_chat.get("main", 0))
+    main_used = int(global_hot + main_chat)
+    candidates.append({
+        "kind": "chat" if main_chat > 0 else "global",
+        "chat": "main" if main_chat > 0 else None,
         "place": None,
-        "used": no_place_used,
-        "limit": no_place_limit,
-        "ratio": no_place_ratio,
-        "chat_chars": int(max_chat),
+        "used": main_used,
+        "limit": int(HOT_GLOBAL_CHARS),
+        "chat_chars": main_chat,
         "project_chars": 0,
         "global_chars": int(global_hot),
+    })
+
+    # Candidate 2: each non-main chat view (place-bound chats get 8,000; unattached chats get 4,000).
+    for cid, c_chars in by_chat.items():
+        if cid == "main":
+            continue
+        p = _infer_chat_place(cid, chat_places, known_places)
+        if p:
+            p_chars = int(by_proj.get(p, 0))
+            candidates.append({
+                "kind": "place",
+                "chat": cid or None,
+                "place": p,
+                "used": int(global_hot + c_chars + p_chars),
+                "limit": int(HOT_MEMORY_CHARS),
+                "chat_chars": int(c_chars),
+                "project_chars": p_chars,
+                "global_chars": int(global_hot),
+            })
+        else:
+            candidates.append({
+                "kind": "chat",
+                "chat": cid or None,
+                "place": None,
+                "used": int(global_hot + c_chars),
+                "limit": int(HOT_GLOBAL_CHARS),
+                "chat_chars": int(c_chars),
+                "project_chars": 0,
+                "global_chars": int(global_hot),
+            })
+
+    # Candidate 3: each place view without chat entries.
+    for pid, p_chars in by_proj.items():
+        candidates.append({
+            "kind": "place",
+            "chat": None,
+            "place": pid or None,
+            "used": int(global_hot + p_chars),
+            "limit": int(HOT_MEMORY_CHARS),
+            "chat_chars": 0,
+            "project_chars": int(p_chars),
+            "global_chars": int(global_hot),
+        })
+
+    best = max(
+        candidates,
+        key=lambda c: (
+            c["used"] / float(max(1, c["limit"])),
+            c["used"],
+            c["kind"],
+            c["chat"] or "",
+            c["place"] or "",
+        ),
+    )
+    ratio = round(float(best["used"]) / float(max(1, best["limit"])), 4)
+    worst_view = {
+        "kind": best["kind"],
+        "chat": best["chat"],
+        "place": best["place"],
+        "used": int(best["used"]),
+        "limit": int(best["limit"]),
+        "ratio": ratio,
+        "chat_chars": int(best["chat_chars"]),
+        "project_chars": int(best["project_chars"]),
+        "global_chars": int(best["global_chars"]),
     }
     return {
-        "hot_chars": no_place_used,
-        "hot_limit": no_place_limit,
+        "hot_chars": int(best["used"]),
+        "hot_limit": int(best["limit"]),
         "global_hot_chars": int(global_hot),
-        "ratio": no_place_ratio,
+        "ratio": ratio,
         "worst_view": worst_view,
     }
 
 
-def compute_hot_view_pressure(active_rows: list[dict]) -> tuple[int, int, int]:
+def compute_hot_view_pressure(
+    active_rows: list[dict],
+    *,
+    chat_places: Mapping[str, str | None] | None = None,
+) -> tuple[int, int, int]:
     """Compute true worst-case single-view hot prompt pressure `(hot_chars, hot_limit, global_hot_chars)`."""
-    detail = compute_hot_view_pressure_detail(active_rows)
+    detail = compute_hot_view_pressure_detail(active_rows, chat_places=chat_places)
     return int(detail["hot_chars"]), int(detail["hot_limit"]), int(detail["global_hot_chars"])
 
 
@@ -3268,11 +3343,20 @@ class Identity:
                 )
             old_filename = found["file"]
             new_filename = _memory_file(clean_key, scope=norm_to, place=clean_to_place, chat=clean_to_chat)
+            orig_recorded_at = (
+                float(found["recorded_at"])
+                if isinstance(found.get("recorded_at"), (int, float)) and not isinstance(found.get("recorded_at"), bool)
+                else (
+                    float(found["updated"])
+                    if isinstance(found.get("updated"), (int, float)) and not isinstance(found.get("updated"), bool)
+                    else now_ts
+                )
+            )
             moved_entry = {
                 "text": eff_text,
                 "source": found.get("source") or "move",
                 "updated": now_ts,
-                "recorded_at": float(found["recorded_at"]) if isinstance(found.get("recorded_at"), (int, float)) else now_ts,
+                "recorded_at": orig_recorded_at,
                 "scope": norm_to,
                 "visibility": _norm_memory_visibility(found.get("visibility")),
                 "file": new_filename,
@@ -3491,11 +3575,20 @@ class Identity:
             eff_text = str(found.get("text") or "")
             if len(eff_text) > ENTRY_CHARS:
                 raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters (got {len(eff_text)}/{ENTRY_CHARS})")
+            orig_recorded_at = (
+                float(found["recorded_at"])
+                if isinstance(found.get("recorded_at"), (int, float)) and not isinstance(found.get("recorded_at"), bool)
+                else (
+                    float(found["updated"])
+                    if isinstance(found.get("updated"), (int, float)) and not isinstance(found.get("updated"), bool)
+                    else ts
+                )
+            )
             entry = {
                 "text": eff_text,
                 "source": found.get("source") or clean_approver,
                 "updated": ts,
-                "recorded_at": float(found.get("recorded_at") if found.get("recorded_at") is not None else ts),
+                "recorded_at": orig_recorded_at,
                 "scope": eff_scope,
                 "visibility": _norm_memory_visibility(found.get("visibility")),
                 "file": filename,

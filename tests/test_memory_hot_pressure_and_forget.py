@@ -30,6 +30,7 @@ from harness_agent.session import _LIFE_TOOL_METADATA
 from harness_agent.state import (
     AuthorityRefusalError,
     HOT_GLOBAL_CHARS,
+    HOT_MEMORY_CHARS,
     Identity,
     compute_hot_view_pressure,
     compute_hot_view_pressure_detail,
@@ -98,41 +99,47 @@ class MemoryHotPressureAndForgetTests(unittest.TestCase):
         life.chats.ensure(lounge_chat, kind="place", title="Commons #lounge", place="commons", thing="room:lounge")
         life.chats.ensure(agent_chat, kind="place", title="Commons #agent", place="commons", thing="room:agent")
 
-        # Seed global hot (~1,800 chars) + #lounge chat hot (~2,200 chars -> worst view 4,000+/4,000 >= 1.0).
+        # Seed global hot (~1,800 chars) + #lounge chat hot (~6,450 chars -> worst view 8,250+/8,000 >= 1.0).
         ident.remember("glob_core", "G" * 1750, source=MAIN, scope="global")
         for i in range(4):
             ident.remember(
                 f"lounge_note_{i}",
-                f"L{i}_" + ("x" * 540),
+                f"L{i}_" + ("x" * 1600),
                 source=lounge_chat,
                 scope="chat",
                 chat=lounge_chat,
             )
+
+        # Real runtime memory_context() for Commons room chats gets the 8,000-char place budget.
+        lounge_ctx = ident.memory_context(chat=lounge_chat, place="commons", private=False)
+        self.assertEqual(lounge_ctx["stats"]["hot_limit"], HOT_MEMORY_CHARS)
 
         # Backwards-compatible 3-tuple matches detail helper.
         active_rows = ident._all_entries(archived=False)
         hc, hl, gh = compute_hot_view_pressure(active_rows)
         detail = compute_hot_view_pressure_detail(active_rows)
         self.assertEqual((hc, hl, gh), (detail["hot_chars"], detail["hot_limit"], detail["global_hot_chars"]))
-        self.assertEqual(detail["worst_view"]["kind"], "chat")
+        self.assertEqual(detail["worst_view"]["kind"], "place")
         self.assertEqual(detail["worst_view"]["chat"], lounge_chat)
-        self.assertIsNone(detail["worst_view"]["place"])
-        self.assertEqual(detail["worst_view"]["limit"], HOT_GLOBAL_CHARS)
+        self.assertEqual(detail["worst_view"]["place"], "commons")
+        self.assertEqual(detail["worst_view"]["limit"], HOT_MEMORY_CHARS)
         self.assertGreaterEqual(detail["worst_view"]["ratio"], 0.95)
-        self.assertGreater(detail["worst_view"]["chat_chars"], 2000)
+        self.assertGreater(detail["worst_view"]["chat_chars"], 6000)
 
         # `.state.json` / `memory_state_stats()` persists `hot_worst_view`.
         stats = ident.memory_state_stats()
         self.assertIsInstance(stats.get("hot_worst_view"), dict)
         self.assertEqual(stats["hot_worst_view"]["chat"], lounge_chat)
-        self.assertEqual(stats["hot_worst_view"]["kind"], "chat")
+        self.assertEqual(stats["hot_worst_view"]["kind"], "place")
+        self.assertEqual(stats["hot_worst_view"]["place"], "commons")
 
         # Private `main` writing a small global/scoped note gets `hot_worst_view` pointing to #lounge!
         main_sess = life._session(MAIN)
         res_main = main_sess.remember("small_fact", "concise fact", scope="global")
         self.assertIn("hot_worst_view", res_main)
         self.assertEqual(res_main["hot_worst_view"]["chat"], lounge_chat)
-        self.assertEqual(res_main["hot_worst_view"]["kind"], "chat")
+        self.assertEqual(res_main["hot_worst_view"]["kind"], "place")
+        self.assertEqual(res_main["hot_worst_view"]["place"], "commons")
         self.assertGreaterEqual(res_main["hot_worst_view"]["ratio"], 0.75)
 
         # Shared room (#agent) writing a chat memory MUST NOT receive `hot_worst_view` or leak #lounge!
@@ -150,11 +157,11 @@ class MemoryHotPressureAndForgetTests(unittest.TestCase):
         for i in range(45):
             other_chat = f"chat-other-{i:02d}"
             ident.remember(f"tiny_{i:02d}", "ok", source=other_chat, scope="chat", chat=other_chat)
-        # Seed #lounge entries (distinct bodies so Phase 2 exact-dedup retains all 3) driving peak hot pressure >= 0.75.
-        for i in range(3):
+        # Seed #lounge entries (distinct bodies so Phase 2 exact-dedup retains all 4) driving peak hot pressure >= 0.75 of 8,000.
+        for i in range(4):
             ident.remember(
                 f"lounge_heavy_{i}",
-                f"heavy_entry_{i}_" + (chr(ord("A") + i) * 1100),
+                f"heavy_entry_{i}_" + (chr(ord("A") + i) * 1700),
                 source=lounge_chat,
                 scope="chat",
                 chat=lounge_chat,
@@ -173,11 +180,13 @@ class MemoryHotPressureAndForgetTests(unittest.TestCase):
         self.assertEqual(len(captured), 1)
         payload = captured[0]
         self.assertIsInstance(payload.get("hot_worst_view"), dict)
-        self.assertEqual(payload["hot_worst_view"]["kind"], "chat")
+        self.assertEqual(payload["hot_worst_view"]["kind"], "place")
+        self.assertEqual(payload["hot_worst_view"]["place"], "commons")
         self.assertEqual(payload["hot_worst_view"]["chat"], lounge_chat)
+        self.assertEqual(payload["hot_worst_view"]["limit"], HOT_MEMORY_CHARS)
         self.assertGreaterEqual(payload["hot_worst_view"]["ratio"], 0.75)
         hot_keys = {row["key"] for row in payload["hot_memories"]}
-        for i in range(3):
+        for i in range(4):
             self.assertIn(f"lounge_heavy_{i}", hot_keys, "hottest chat entries must be prioritized in dream payload")
 
     # ── 2. Explicit forget not-found (NO silent success & NO revision bump on miss) ──
@@ -242,12 +251,12 @@ class MemoryHotPressureAndForgetTests(unittest.TestCase):
         lounge_chat = "place-commons-room-lounge"
         life.chats.ensure(lounge_chat, kind="place", title="Commons #lounge", place="commons", thing="room:lounge")
 
-        # Seed #lounge with 5 large chat-scoped memories (~3,600 chars) + global (~1,000 chars) -> ratio > 1.15.
+        # Seed #lounge with 5 large chat-scoped memories (~6,600 chars) + global (~1,000 chars) -> ratio ~0.95 of 8,000.
         ident.remember("glob_base", "B" * 950, source=MAIN, scope="global")
         for i in range(1, 6):
             ident.remember(
                 f"lounge_k{i}",
-                f"body_{i}_" + ("Z" * 700),
+                f"body_{i}_" + ("Z" * 1300),
                 source=lounge_chat,
                 scope="chat",
                 chat=lounge_chat,
@@ -399,6 +408,131 @@ class MemoryHotPressureAndForgetTests(unittest.TestCase):
         self.assertIn("chat", descs["life__forget"]["inputSchema"]["properties"])
         self.assertIn("from_chat", _LIFE_TOOL_METADATA["remember"][1]["properties"])
         self.assertIn("chat", _LIFE_TOOL_METADATA["forget"][1]["properties"])
+
+    # ── 6. hot_worst_view 4k vs 8k budget parity with memory_context() ──
+
+    def test_07_hot_worst_view_matches_memory_context_4k_vs_8k_budgets(self):
+        ident, life = self._make_life("hot-budget-parity")
+        lounge_chat = "place-commons-room-lounge"
+        life.chats.ensure(lounge_chat, kind="place", title="Commons #lounge", place="commons", thing="room:lounge")
+
+        # Opus live-test scenario: global ~3,900 chars + #lounge ~3,000 chars = ~6,900 chars.
+        # In runtime memory_context(), #lounge has place="commons" -> 8,000 budget (86.25%, zero overflow).
+        ident.remember("glob_1", "G" * 1920, source=MAIN, scope="global")
+        ident.remember("glob_2", "H" * 1920, source=MAIN, scope="global")
+        ident.remember("lounge_1", "L" * 1470, source=lounge_chat, scope="chat", chat=lounge_chat)
+        ident.remember("lounge_2", "M" * 1470, source=lounge_chat, scope="chat", chat=lounge_chat)
+
+        lounge_ctx = ident.memory_context(chat=lounge_chat, place="commons", private=False)
+        self.assertEqual(lounge_ctx["stats"]["hot_limit"], HOT_MEMORY_CHARS)
+        self.assertEqual(lounge_ctx.get("evicted_keys") or [], [])
+
+        detail = compute_hot_view_pressure_detail(ident._all_entries(archived=False))
+        # Worst view MUST be global (~3872/4000 = ~0.968), NOT a phantom #lounge 6846/4000 = 1.71!
+        self.assertEqual(detail["worst_view"]["kind"], "global")
+        self.assertIsNone(detail["worst_view"]["chat"])
+        self.assertIsNone(detail["worst_view"]["place"])
+        self.assertEqual(detail["worst_view"]["limit"], HOT_GLOBAL_CHARS)
+        self.assertLess(detail["worst_view"]["ratio"], 1.0)
+        self.assertGreater(detail["worst_view"]["ratio"], 0.90)
+
+        # When #lounge grows past 8,000 combined (~8,400 chars), worst_view truthfully switches to #lounge (8,000 limit).
+        ident.remember("lounge_3", "N" * 1550, source=lounge_chat, scope="chat", chat=lounge_chat)
+        detail_over = compute_hot_view_pressure_detail(ident._all_entries(archived=False))
+        self.assertEqual(detail_over["worst_view"]["kind"], "place")
+        self.assertEqual(detail_over["worst_view"]["chat"], lounge_chat)
+        self.assertEqual(detail_over["worst_view"]["place"], "commons")
+        self.assertEqual(detail_over["worst_view"]["limit"], HOT_MEMORY_CHARS)
+        self.assertGreater(detail_over["worst_view"]["ratio"], 1.0)
+
+        # Contrast: an unattached no-place chat (`chat="chat-unattached"`, place=None) gets 4,000 budget.
+        ident2, _life2 = self._make_life("hot-budget-noplace")
+        unattached = "chat-unattached"
+        ident2.remember("glob_small", "A" * 1680, source=MAIN, scope="global")
+        ident2.remember("unatt_1", "U" * 1240, source=unattached, scope="chat", chat=unattached)
+        ident2.remember("unatt_2", "V" * 1240, source=unattached, scope="chat", chat=unattached)
+        ctx_unatt = ident2.memory_context(chat=unattached, place=None, private=True)
+        self.assertEqual(ctx_unatt["stats"]["hot_limit"], HOT_GLOBAL_CHARS)
+        detail_unatt = compute_hot_view_pressure_detail(ident2._all_entries(archived=False))
+        self.assertEqual(detail_unatt["worst_view"]["kind"], "chat")
+        self.assertEqual(detail_unatt["worst_view"]["chat"], unattached)
+        self.assertIsNone(detail_unatt["worst_view"]["place"])
+        self.assertEqual(detail_unatt["worst_view"]["limit"], HOT_GLOBAL_CHARS)
+        self.assertGreater(detail_unatt["worst_view"]["ratio"], 1.0)
+
+    # ── 7. move_memory() & promote_proposed_memory() preserve legacy recorded_at ──
+
+    def test_08_move_and_promote_memory_preserve_legacy_recorded_at(self):
+        ident, _life = self._make_life("legacy-recorded-at")
+        mem_dir = ident.directory / "memory"
+        mem_dir.mkdir(parents=True, exist_ok=True)
+
+        # Legacy global entry: has `updated: 1700000123.5`, NO `provenance`, NO `recorded_at`.
+        (mem_dir / "legacy_fact.md").write_text(
+            "---\n"
+            "key: legacy_fact\n"
+            "scope: private\n"
+            "visibility: shared\n"
+            "source: main\n"
+            "updated: 1700000123.5\n"
+            "---\n"
+            "Legacy remembered fact without recorded_at.\n",
+            encoding="utf-8",
+        )
+        # Modern entry: has `provenance: own`, explicit `recorded_at: 1700000999.0`, newer `updated`.
+        (mem_dir / "prov_fact.md").write_text(
+            "---\n"
+            "key: prov_fact\n"
+            "scope: private\n"
+            "visibility: shared\n"
+            "provenance: own\n"
+            "source: main\n"
+            "recorded_at: 1700000999.0\n"
+            "updated: 1700001500.0\n"
+            "---\n"
+            "Modern remembered fact with explicit recorded_at.\n",
+            encoding="utf-8",
+        )
+        ident.self_heal_memory_index(reason="test_legacy_recorded_at")
+
+        move_ts = 1796600000.0
+        res_legacy = ident.move_memory("legacy_fact", from_scope="global", to_scope="scoped", now=move_ts)
+        self.assertTrue(res_legacy["moved"])
+        self.assertEqual(res_legacy["recorded_at"], 1700000123.5)
+        recalled_legacy = ident.recall_entry("scoped:legacy_fact", chat=MAIN, private=True)
+        self.assertIsNotNone(recalled_legacy)
+        self.assertEqual(recalled_legacy["recorded_at"], 1700000123.5)
+        self.assertEqual(recalled_legacy["updated"], move_ts)
+
+        res_prov = ident.move_memory("prov_fact", from_scope="global", to_scope="scoped", now=move_ts)
+        self.assertTrue(res_prov["moved"])
+        self.assertEqual(res_prov["recorded_at"], 1700000999.0)
+        recalled_prov = ident.recall_entry("scoped:prov_fact", chat=MAIN, private=True)
+        self.assertIsNotNone(recalled_prov)
+        self.assertEqual(recalled_prov["recorded_at"], 1700000999.0)
+        self.assertEqual(recalled_prov["updated"], move_ts)
+
+        # Also verify promote_proposed_memory() falls back to `updated` when proposed file omits `recorded_at`.
+        prop_dir = mem_dir / "proposed"
+        prop_dir.mkdir(parents=True, exist_ok=True)
+        (prop_dir / "legacy_prop.md").write_text(
+            "---\n"
+            "key: legacy_prop\n"
+            "scope: private\n"
+            "visibility: shared\n"
+            "status: proposed\n"
+            "source: commons\n"
+            "updated: 1700000456.25\n"
+            "---\n"
+            "Legacy proposed memory without recorded_at.\n",
+            encoding="utf-8",
+        )
+        prom = ident.promote_proposed_memory("legacy_prop", approved_by="owner", now=move_ts)
+        self.assertTrue(prom["promoted"])
+        self.assertEqual(prom["recorded_at"], 1700000456.25)
+        recalled_prom = ident.recall_entry("global:legacy_prop", chat=MAIN, private=True)
+        self.assertIsNotNone(recalled_prom)
+        self.assertEqual(recalled_prom["recorded_at"], 1700000456.25)
 
 
 if __name__ == "__main__":

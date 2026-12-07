@@ -631,6 +631,70 @@ class TestMemoryBlackboardPhase1a(unittest.TestCase):
         tc_8k = sess_8k._turn_context()
         self.assertEqual(tc_8k.count(full_marker), 1)
 
+        # (1) Canonical address ref (`global:stubbed_hot_rule`) obeys the same full-text-only dedup rule:
+        # injected in full when stubbed in 4k `main`, deduped when rendered in full in 8k `place`.
+        life.tree_evolve(MAIN, {
+            "op": "add",
+            "name": "ctx_stubbed_hot_canon",
+            "parent": "root",
+            "kind": "leaf",
+            "when": {"action": "check_stub_dedup_canon"},
+            "do": {"inject": {"memory": ["global:stubbed_hot_rule"]}},
+        })
+        asm_4k_canon = life.assemble_context(MAIN, {"name": "check_stub_dedup_canon", "verb": "check_stub_dedup_canon"})
+        self.assertIn(full_marker, asm_4k_canon["rendered"])
+        self.assertNotIn("global:stubbed_hot_rule", asm_4k_canon.get("deduped_hot_keys") or [])
+        asm_8k_canon = life.assemble_context(place_chat, {"name": "check_stub_dedup_canon", "verb": "check_stub_dedup_canon"})
+        self.assertIn("global:stubbed_hot_rule", asm_8k_canon.get("deduped_hot_keys") or [])
+        self.assertNotIn(full_marker, asm_8k_canon["rendered"])
+
+        # (2) Chat-scope entry in a Commons room (`place-commons-room-lounge`, place="commons", 8k budget):
+        # deduped when rendered in full, and still injected in full by BT when evicted into `more` stubs (>8k overflow).
+        lounge_chat = "place-commons-room-lounge"
+        life.chats.ensure(lounge_chat, kind="place", title="Commons #lounge", place="commons", thing="room:lounge")
+        chat_marker = "LOUNGE_CHAT_FULL_TEXT_MARKER_7733"
+        ident.remember(
+            "lounge_rule",
+            chat_marker + " " + ("C" * 500),
+            source=lounge_chat,
+            scope="chat",
+            chat=lounge_chat,
+            now=900.0,
+        )
+        life.tree_evolve(MAIN, {
+            "op": "add",
+            "name": "ctx_lounge_chat_rule",
+            "parent": "root",
+            "kind": "leaf",
+            "when": {"action": "check_lounge_dedup"},
+            "do": {"inject": {"memory": [f"chat:{lounge_chat}:lounge_rule"]}},
+        })
+        # Currently global (~5,100 chars) + lounge_rule (~550 chars) fits inside 8k Commons room budget -> deduped!
+        ctx_lounge_fit = ident.memory_context(chat=lounge_chat, place="commons", private=False)
+        self.assertEqual(ctx_lounge_fit["stats"]["hot_limit"], 8000)
+        self.assertIn("lounge_rule", ctx_lounge_fit.get("chat") or {})
+        asm_lounge_fit = life.assemble_context(lounge_chat, {"name": "check_lounge_dedup", "verb": "check_lounge_dedup"})
+        self.assertIn(f"chat:{lounge_chat}:lounge_rule", asm_lounge_fit.get("deduped_hot_keys") or [])
+        self.assertNotIn(chat_marker, asm_lounge_fit["rendered"])
+
+        # Add newer entries to push `lounge_rule` (oldest at now=900.0) past the 8k budget into `more` stubs ->
+        # BT inject MUST deliver full text (NOT deduped)!
+        for i in range(3):
+            ident.remember(
+                f"lounge_newer_{i}",
+                f"Newer lounge note {i} " + ("W" * 1200),
+                source=lounge_chat,
+                scope="chat",
+                chat=lounge_chat,
+                now=3000.0 + i * 10.0,
+            )
+        ctx_lounge_over = ident.memory_context(chat=lounge_chat, place="commons", private=False)
+        self.assertNotIn("lounge_rule", ctx_lounge_over.get("chat") or {})
+        self.assertIn("lounge_rule", ctx_lounge_over.get("evicted_keys") or [])
+        asm_lounge_over = life.assemble_context(lounge_chat, {"name": "check_lounge_dedup", "verb": "check_lounge_dedup"})
+        self.assertIn(chat_marker, asm_lounge_over["rendered"])
+        self.assertNotIn(f"chat:{lounge_chat}:lounge_rule", asm_lounge_over.get("deduped_hot_keys") or [])
+
     # ── 7. L4 negative security verification on >64KB blackboard ──
 
     def test_07_l4_negative_security_on_over_64kb_blackboard(self):

@@ -1323,8 +1323,10 @@ class Chats:
 
         messages: list[dict] = []
         seq_to_idx: dict[int, int] = {}
+        msg_id_to_idx: dict[str, int] = {}
         my_msg_ids: set[str] = set()
         agent_reaction_targets: list[int] = []
+        agent_reaction_msg_ids: list[str] = []
         for rec_seq, payload in reversed(raw_rows):
             try:
                 row = json.loads(payload)
@@ -1344,12 +1346,31 @@ class Chats:
                     messages.append({"is_me": False, "addressed": True, "seq": row_seq})
             elif ev == "event":
                 data = row.get("data") if isinstance(row.get("data"), dict) else {}
+                if str(row.get("kind") or "") == "commons.reaction":
+                    if row.get("from_owner") or data.get("from_owner"):
+                        continue
+                    sender_cf = str(data.get("sender") or data.get("from") or "").strip().casefold()
+                    is_own_react = bool(row.get("own")) or (bool(sender_cf) and sender_cf in agent_senders)
+                    if is_own_react:
+                        target_msg_id = str(data.get("message_id") or "").strip()
+                        if target_msg_id:
+                            agent_reaction_msg_ids.append(target_msg_id)
+                        elif data.get("target_seq") is not None:
+                            try:
+                                tseq = int(data.get("target_seq"))
+                            except (TypeError, ValueError):
+                                tseq = None
+                            if tseq is not None and tseq <= row_seq:
+                                agent_reaction_targets.append(tseq)
+                    continue
                 text = _compact_preview(data.get("text"))
                 if not text:
                     continue
                 sender = str(data.get("sender") or data.get("from") or "").strip().casefold()
                 is_me = bool(row.get("own")) or (bool(id_cf) and sender == id_cf)
                 msg_id = str(data.get("id") or "").strip()
+                if msg_id:
+                    msg_id_to_idx[msg_id] = len(messages)
                 if is_me:
                     if msg_id:
                         my_msg_ids.add(msg_id)
@@ -1400,6 +1421,10 @@ class Chats:
                     if messages[idx]["seq"] <= target_seq:
                         target_idx = idx
                         break
+            if target_idx is not None:
+                last_me_idx = max(last_me_idx, target_idx)
+        for target_msg_id in agent_reaction_msg_ids:
+            target_idx = msg_id_to_idx.get(target_msg_id)
             if target_idx is not None:
                 last_me_idx = max(last_me_idx, target_idx)
         tail = messages[last_me_idx + 1:]

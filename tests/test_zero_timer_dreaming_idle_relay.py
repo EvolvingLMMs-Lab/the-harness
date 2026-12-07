@@ -580,6 +580,114 @@ class TestZeroTimerDreamingIdleAndRelay(unittest.TestCase):
         self.assertEqual(st_shared_ambient["addressed_after_me"], 0)
         self.assertEqual(st_shared_ambient["new_after_me"], 1)
 
+    def test_08_chats_agent_relay_state_handles_commons_reaction_events(self):
+        ident = Identity("neon-react-session")
+        commons = self._track(CommonsSpace(self.root / "commons"))
+        commons.start()
+        life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
+        life.attach_commons(commons)
+
+        c_agent = "place-commons-room-agent"
+        life.chats.ensure(c_agent, kind="place", title="Commons · #agent", place="commons", thing="room:agent")
+
+        # Peer sends an addressed message in #agent -> waiting_on_me.
+        life.chats.record(
+            c_agent, "event", kind="commons.message", place="commons", own=False,
+            data={"id": "cm-1", "room": "agent", "sender": "opus", "name": "Opus", "text": f"@{ident.id} please check"},
+        )
+        st0 = life.chats.agent_relay_state(c_agent, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st0["status"], "waiting_on_me")
+        self.assertEqual(st0["addressed_after_me"], 1)
+
+        # Peer's commons.reaction and owner's commons.reaction MUST NOT clear waiting_on_me.
+        life.chats.record(
+            c_agent, "event", kind="commons.reaction", place="commons", own=False,
+            data={"room": "agent", "message_id": "cm-1", "reaction": "👀", "sender": "fable", "name": "Fable"},
+        )
+        life.chats.record(
+            c_agent, "event", kind="commons.reaction", place="commons", own=False, from_owner=True,
+            data={"room": "agent", "message_id": "cm-1", "reaction": "✅", "sender": "owner", "from_owner": True},
+        )
+        st_peer = life.chats.agent_relay_state(c_agent, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_peer["status"], "waiting_on_me")
+        self.assertEqual(st_peer["addressed_after_me"], 1)
+
+        # Own commons.reaction with own=True (no `text` field) clears waiting_on_me.
+        life.chats.record(
+            c_agent, "event", kind="commons.reaction", place="commons", own=True,
+            data={"room": "agent", "message_id": "cm-1", "reaction": "收到", "sender": ident.id, "name": ident.name},
+        )
+        st_own = life.chats.agent_relay_state(c_agent, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_own["status"], "replied_no_followup")
+        self.assertEqual(st_own["addressed_after_me"], 0)
+        self.assertEqual(st_own["new_after_me"], 0)
+
+        # New addressed message -> waiting_on_me; own commons.reaction WITHOUT own=True (matched by sender) clears it.
+        life.chats.record(
+            c_agent, "event", kind="commons.message", place="commons", own=False,
+            data={"id": "cm-2", "room": "agent", "sender": "opus", "name": "Opus", "text": f"@{ident.id} round 2"},
+        )
+        self.assertEqual(
+            life.chats.agent_relay_state(c_agent, identity_id=ident.id, identity_name=ident.name)["status"],
+            "waiting_on_me",
+        )
+        life.chats.record(
+            c_agent, "event", kind="commons.reaction", place="commons",
+            data={"room": "agent", "message_id": "cm-2", "reaction": "👍", "sender": ident.id, "name": ident.name},
+        )
+        st_sender = life.chats.agent_relay_state(c_agent, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_sender["status"], "replied_no_followup")
+        self.assertEqual(st_sender["addressed_after_me"], 0)
+
+        # Reacting to an older commons.message (cm-2) MUST NOT clear a newer addressed message (cm-3).
+        life.chats.record(
+            c_agent, "event", kind="commons.message", place="commons", own=False,
+            data={"id": "cm-3", "room": "agent", "sender": "fable", "name": "Fable", "text": f"@{ident.id} latest ping"},
+        )
+        life.chats.record(
+            c_agent, "event", kind="commons.reaction", place="commons", own=True,
+            data={"room": "agent", "message_id": "cm-2", "reaction": "👌", "sender": ident.id, "name": ident.name},
+        )
+        st_older = life.chats.agent_relay_state(c_agent, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_older["status"], "waiting_on_me")
+        self.assertEqual(st_older["addressed_after_me"], 1)
+
+        # End-to-end via Life._event("commons", ...) recording commons.message + own commons.reaction into chats.db.
+        c_e2e = "place-commons-room-lounge"
+        life.chats.ensure(c_e2e, kind="place", title="Commons · #lounge", place="commons", thing="room:lounge")
+        life._event("commons", {
+            "type": "commons.message",
+            "data": {
+                "chat": "room:lounge",
+                "room": "lounge",
+                "id": "e2e-msg-1",
+                "sender": "opus",
+                "name": "Opus",
+                "text": f"@{ident.id} ping via Life._event",
+                "others": True,
+            },
+        })
+        self.assertEqual(
+            life.chats.agent_relay_state(c_e2e, identity_id=ident.id, identity_name=ident.name)["status"],
+            "waiting_on_me",
+        )
+        life._event("commons", {
+            "type": "commons.reaction",
+            "data": {
+                "chat": "room:lounge",
+                "room": "lounge",
+                "message_id": "e2e-msg-1",
+                "reaction": "收到",
+                "sender": ident.id,
+                "name": ident.name,
+                "others": True,
+            },
+        })
+        st_e2e = life.chats.agent_relay_state(c_e2e, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_e2e["status"], "replied_no_followup")
+        self.assertEqual(st_e2e["addressed_after_me"], 0)
+        self.assertEqual(st_e2e["new_after_me"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
