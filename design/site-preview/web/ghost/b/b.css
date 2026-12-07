@@ -126,7 +126,13 @@
 .life-mid .lc{position:relative;background:var(--card);border:1px solid var(--hair);border-radius:14px;box-shadow:var(--shadow);color:var(--ar-fg);font-size:14px;text-align:left}
 
 /* 1 · the calendar: date, hour lines, two blocks back to back */
-.life-mid .lc-cal{width:min(380px,100%);padding:16px 18px 18px}
+.life-mid .lc-cal{width:min(380px,100%);padding:16px 18px 18px;margin:0 36px 70px 0}
+.life-mid .lc-budget{position:absolute;right:-36px;bottom:-70px;width:240px;padding:12px 14px 13px;font-size:12.5px}
+.life-mid .lc-budget b{font:600 12.5px var(--ar-display)}
+.life-mid .lc-bar{height:6px;border-radius:9px;background:var(--hair);margin:8px 0 7px;overflow:hidden}
+.life-mid .lc-bar i{display:block;height:100%;width:0;background:var(--own);border-radius:9px;transition:width 1.2s .5s ease}
+.life-mid .lm-row.in .lc-bar i{width:25%}
+.life-mid .lc-budget span{font:11px var(--ar-mono);color:var(--ar-muted)}
 .life-mid .lc-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:14px}
 .life-mid .lc-head b{font:600 15px var(--ar-display)}
 .life-mid .lc-head span{font:11px var(--ar-mono);color:var(--ar-muted)}
@@ -193,4 +199,6 @@
 }
 @media (max-width:520px){
   .life-mid .lc-pair,.life-mid .lc-stack{grid-template-columns:1fr}
+  .life-mid .lc-cal{margin:0 14px 66px 0}
+  .life-mid .lc-budget{right:-14px;bottom:-66px;width:min(240px,80%)}
 }

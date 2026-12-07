@@ -16,7 +16,8 @@ const day = () => {
   return `<div class="lc lc-cal">
   <div class="lc-head"><b>${L('Thursday, December 3', '12月3日 周四')}</b><span>${L('Day', '日')}</span></div>
   <div class="lc-grid">${[14, 15, 16].map(h => `<i style="--h:${h}"><span>${hh(h)}</span></i>`).join('')}
-    ${ev('sched', 14, L('Scheduled', '计划任务'))}${ev('auto', 15, L('Autonomous', '自主运行'))}</div></div>`;
+    ${ev('sched', 14, L('Scheduled', '计划任务'))}${ev('auto', 15, L('Autonomous', '自主运行'))}</div>
+  <div class="lc lc-budget"><b>${L('Today’s budget', '今日自主预算')}</b><div class="lc-bar"><i></i></div><span>${L('Autonomous $0.38 / $1.50<br>$0.50 reserved', '自主 $0.38 / $1.50<br>保留 $0.50')}</span></div></div>`;
 };
 
 /* 2 · a memory is a note to read; an ability is a new branch on the growing behavior tree.
