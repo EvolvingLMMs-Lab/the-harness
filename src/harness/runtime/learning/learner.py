@@ -603,16 +603,19 @@ class Learner:
         unachieved = max(0, int(uses.get("unachieved") or 0))
         disputed = max(0, int(uses.get("check_disputed") or 0))
         pending = max(0, int(uses.get("pending") or 0))
+        already_satisfied = max(0, int(uses.get("already_satisfied") or 0))
         checked = achieved + unachieved
+        rate_denom = checked + disputed
         uses["achieved"] = achieved
         uses["unachieved"] = unachieved
         uses["check_disputed"] = disputed
         uses["pending"] = pending
+        if already_satisfied or "already_satisfied" in uses:
+            uses["already_satisfied"] = already_satisfied
         uses["checked"] = checked
-        uses["achieve_rate"] = round(achieved / checked, 3) if checked else None
-        dispute_denom = checked + disputed
+        uses["achieve_rate"] = round(achieved / rate_denom, 3) if rate_denom else None
         uses["check_needs_repair"] = bool(
-            disputed >= 2 or (dispute_denom > 0 and (disputed / dispute_denom) > 0.25)
+            disputed >= 2 or (rate_denom > 0 and (disputed / rate_denom) > 0.25)
         )
 
     def record_uses(self, key, results, digest=None, *, revision=None, run=None,
@@ -644,7 +647,7 @@ class Learner:
                     uses["last"] = str(detail)[:200]
                 if len(result) > 3 and result[3] is not None:
                     cstatus = str(result[3]).strip().lower()
-                    if cstatus in ("achieved", "unachieved", "pending", "check_disputed"):
+                    if cstatus in ("achieved", "unachieved", "pending", "check_disputed", "already_satisfied"):
                         saw_check = True
                         uses[cstatus] = int(uses.get(cstatus) or 0) + 1
             count = uses["ok"] + uses["failed"]

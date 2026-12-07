@@ -12789,10 +12789,9 @@ class Life:
                 return {"status": "unachieved", "output": f"check script escapes skill directory: {script!r}", "l4_rejected": True}
             if not check_path.is_file():
                 return {"status": "unachieved", "output": f"missing check script: {script}", "l4_rejected": False}
-            if is_precheck:
-                ro_ok, ro_reason = _is_read_only_skill(check_path)
-                if not ro_ok:
-                    return {"status": "unachieved", "output": f"L4 read-only guard rejected pre-check {script!r}: {ro_reason}", "l4_rejected": True}
+            ro_ok, ro_reason = _is_read_only_skill(check_path)
+            if not ro_ok:
+                return {"status": "unachieved", "output": f"L4 read-only guard rejected check {script!r}: {ro_reason}", "l4_rejected": True}
             folder = getattr(place, "folder", None) or self.identity.directory
             ctx = {
                 "skill": name,
@@ -14260,6 +14259,41 @@ class Life:
                     }
                     break
 
+        # Pre-execution baseline check for non-receipt (`program` / `observe`) checks:
+        # enforces L4 read-only guard fail-closed BEFORE running program.py and detects
+        # pre-existing already-satisfied state or vacuous checks so they do not grant credit.
+        baseline_already_satisfied = False
+        if (
+            outcome is None
+            and cdl_check is not None
+            and str(cdl_check.get("kind") or "").strip().lower() in ("program", "observe")
+        ):
+            baseline_res = self._evaluate_cdl_check(
+                chat,
+                name,
+                cdl_check,
+                args=args if isinstance(args, dict) else {},
+                event=event if isinstance(event, dict) else {},
+                result_summary="",
+                parsed_result=None,
+                place=place,
+                skill_dir=skill_dir,
+                is_precheck=True,
+            )
+            if baseline_res.get("l4_rejected"):
+                check_status = "unachieved"
+                check_output = str(baseline_res.get("output") or "")[:2000]
+                l4_check_rejected = True
+                outcome = {
+                    "end": "unachieved",
+                    "check_status": "unachieved",
+                    "check_output": check_output,
+                    "l4_rejected": True,
+                    **({"achieves": cdl_achieves} if cdl_achieves else {}),
+                }
+            else:
+                baseline_already_satisfied = baseline_res.get("status") == "achieved"
+
         if outcome is None:
             import subprocess
             import sys as _sys
@@ -14357,6 +14391,11 @@ class Life:
             check_status = str(chk_res.get("status") or "unachieved")
             check_output = str(chk_res.get("output") or "")[:2000]
             l4_check_rejected = bool(chk_res.get("l4_rejected"))
+            if check_status == "achieved" and baseline_already_satisfied:
+                check_status = "already_satisfied"
+                note = "check was already satisfied before execution (pre-existing state or vacuous check); no achievement credit granted"
+                check_output = f"{check_output}; {note}" if check_output else note
+                outcome["already_satisfied"] = True
             outcome["check_status"] = check_status
             if check_output:
                 outcome["check_output"] = check_output
@@ -14397,7 +14436,7 @@ class Life:
                 )
             except Exception:
                 pass
-            should_record_exp = (not is_manual) or (cdl_check is not None and check_status in ("achieved", "unachieved", "pending"))
+            should_record_exp = (not is_manual) or (cdl_check is not None and check_status in ("achieved", "unachieved", "pending", "already_satisfied"))
             if should_record_exp:
                 try:
                     exp_place, exp_trust = self._experience_place_and_trust(chat)
@@ -14407,7 +14446,7 @@ class Life:
                     if end_state == "done":
                         out_detail = (
                             check_output
-                            if (cdl_check is not None and check_status == "pending" and check_output)
+                            if (cdl_check is not None and check_status in ("pending", "already_satisfied") and check_output)
                             else (f"skill output (unverified data): {raw_result}" if raw_result else end_state)
                         )
                     elif end_state == "unachieved":
@@ -14431,6 +14470,14 @@ class Life:
                             signal_kind="goal_completion",
                             goal_verified=True,
                             check_status="achieved",
+                        )
+                    elif cdl_check is not None and check_status == "already_satisfied":
+                        exp_status = "completed"
+                        exp_kwargs.update(
+                            signal_source="host_check",
+                            signal_kind="transport_receipt",
+                            goal_verified=False,
+                            check_status="already_satisfied",
                         )
                     elif cdl_check is not None and check_status == "pending":
                         exp_status = "pending"
@@ -14632,6 +14679,11 @@ class Life:
                 norm_obs = _normalize_cdl_check({"kind": "observe", **obs_raw}, allow_receipt=False)
             except ValueError as exc:
                 return {"ok": False, "error": f"invalid observe evidence: {exc}"}
+            if "expect" not in norm_obs or norm_obs.get("expect") is None:
+                return {
+                    "ok": False,
+                    "error": "dispute_check observe evidence requires an explicit non-null 'expect' assertion",
+                }
             chk = self._evaluate_cdl_check(
                 chat,
                 slug,
@@ -14691,6 +14743,12 @@ class Life:
                     break
             if not isinstance(matched_row, dict):
                 return {"ok": False, "error": "dispute_check evidence reference not found in host experience ledger"}
+            row_skill = str(matched_row.get("skill") or "").strip()
+            if row_skill and _slug(row_skill) != slug:
+                return {
+                    "ok": False,
+                    "error": f"dispute_check evidence row belongs to a different skill ({row_skill!r} != {slug!r})",
+                }
             sig_src = str(matched_row.get("signal_source") or "").strip().lower()
             if (
                 matched_row.get("kind") != "self_action"
@@ -16006,7 +16064,7 @@ class Life:
                     sname = r["verb"][6:].strip()
                     if r.get("achieves"):
                         trace_achieves = str(r["achieves"])
-                    if r.get("check_status") in ("achieved", "unachieved", "pending", "check_disputed"):
+                    if r.get("check_status") in ("achieved", "unachieved", "pending", "check_disputed", "already_satisfied"):
                         trace_check_status = str(r["check_status"])
                     if r.get("end") == "done" and sname:
                         used_skills.add(sname)

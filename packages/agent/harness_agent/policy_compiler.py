@@ -235,7 +235,7 @@ class DecisionTrace:
             achieves_val = str(record.get("achieves") or "").strip()[:200]
             raw_check_status = str(record.get("check_status") or "none").strip().lower()
             check_status = raw_check_status if raw_check_status in (
-                "achieved", "unachieved", "pending", "check_disputed", "none"
+                "achieved", "unachieved", "pending", "check_disputed", "already_satisfied", "none"
             ) else "none"
             check_id_val = str(record.get("check_id") or "").strip()[:80]
             reason_val = str(record.get("reason") or "").strip()[:200]

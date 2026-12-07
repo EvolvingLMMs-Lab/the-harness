@@ -44,7 +44,7 @@ _VALID_ACTION_KINDS = ("self_action", "maintenance")
 _VALID_VISIBILITIES = ("private", "shared")
 SIGNAL_KINDS = ("transport_receipt", "goal_completion")
 _VALID_SIGNAL_KINDS = frozenset(SIGNAL_KINDS)
-_VALID_CHECK_STATUSES = frozenset(("achieved", "unachieved", "pending", "check_disputed", "none"))
+_VALID_CHECK_STATUSES = frozenset(("achieved", "unachieved", "pending", "check_disputed", "already_satisfied", "none"))
 
 
 def classify_action_signal(entry: dict[str, Any]) -> str:
@@ -70,7 +70,7 @@ def classify_action_signal(entry: dict[str, Any]) -> str:
     if sig_src == "model_self_report":
         return "transport_receipt" if raw_sig == "transport_receipt" else "none"
     if sig_src == "host_check":
-        if status in ("unachieved", "pending") or check_status in ("unachieved", "pending"):
+        if status in ("unachieved", "pending") or check_status in ("unachieved", "pending", "already_satisfied"):
             return "transport_receipt"
         if kind == "self_action" and status == "completed" and (
             raw_sig == "goal_completion"
@@ -805,6 +805,10 @@ class ExperienceStream:
                 eff_goal_verified = False
             elif clean_status == "pending" or clean_check_status == "pending":
                 clean_status = "pending"
+                clean_sig_kind = "transport_receipt"
+                eff_goal_verified = False
+            elif clean_check_status == "already_satisfied":
+                clean_status = "completed"
                 clean_sig_kind = "transport_receipt"
                 eff_goal_verified = False
             elif clean_status == "completed" and (

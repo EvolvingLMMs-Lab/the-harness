@@ -741,19 +741,19 @@ def flatten_cdl_steps(steps_spec: dict | list | None) -> list[dict]:
 
 def cdl_goal_matches(declared_achieves: str | None, target_goal: str | None, *, params: dict | None = None) -> bool:
     """Canonical predicate / normalized-string goal matching between a skill's `achieves`
-    declaration and an `achieve` hole's target `goal`. Formal parameter names declared in
-    `params` match bound argument values in the same predicate position; concrete literals
-    must match exactly."""
+    declaration and an `achieve` hole's target `goal`. Predicate names and formal parameter
+    names declared in `params` match case-insensitively; concrete literal arguments match
+    case-sensitively."""
     decl = " ".join(str(declared_achieves or "").split())
     targ = " ".join(str(target_goal or "").split())
     if not decl or not targ:
         return False
-    if decl == targ or decl.casefold() == targ.casefold():
+    if decl == targ:
         return True
     m_decl = _CDL_PRED_RE.fullmatch(decl)
     m_targ = _CDL_PRED_RE.fullmatch(targ)
     if not (m_decl and m_targ):
-        return False
+        return (not m_decl and not m_targ) and (decl.casefold() == targ.casefold())
     if m_decl.group(1).casefold() != m_targ.group(1).casefold():
         return False
     decl_args = _split_yaml_flow(m_decl.group(2), ",") if m_decl.group(2).strip() else []
@@ -764,7 +764,7 @@ def cdl_goal_matches(declared_achieves: str | None, target_goal: str | None, *, 
     for d_arg, t_arg in zip(decl_args, targ_args):
         ds = d_arg.strip()
         ts = t_arg.strip()
-        if ds.casefold() == ts.casefold():
+        if ds == ts:
             continue
         if ds.casefold() in param_names:
             continue
@@ -2207,6 +2207,7 @@ class Learning:
         unachieved = max(0, int(origin.get("unachieved") or 0))
         disputed = max(0, int(origin.get("check_disputed") or 0))
         pending = max(0, int(origin.get("pending") or 0))
+        already_satisfied = max(0, int(origin.get("already_satisfied") or 0))
         cstatus = str(check_status or "").strip().lower()
         if cstatus == "achieved":
             achieved += 1
@@ -2216,16 +2217,20 @@ class Learning:
             disputed += 1
         elif cstatus == "pending":
             pending += 1
+        elif cstatus == "already_satisfied":
+            already_satisfied += 1
         checked = achieved + unachieved
+        rate_denom = checked + disputed
         origin["achieved"] = achieved
         origin["unachieved"] = unachieved
         origin["check_disputed"] = disputed
         origin["pending"] = pending
+        if already_satisfied or "already_satisfied" in origin:
+            origin["already_satisfied"] = already_satisfied
         origin["checked"] = checked
-        origin["achieve_rate"] = round(achieved / checked, 3) if checked else None
-        dispute_denom = checked + disputed
+        origin["achieve_rate"] = round(achieved / rate_denom, 3) if rate_denom else None
         origin["check_needs_repair"] = bool(
-            disputed >= 2 or (dispute_denom > 0 and (disputed / dispute_denom) > 0.25)
+            disputed >= 2 or (rate_denom > 0 and (disputed / rate_denom) > 0.25)
         )
 
     def record_skill_use(
@@ -2262,7 +2267,7 @@ class Learning:
                 has_check=eff_has_check,
                 commit_policy=eff_policy,
             )
-            if ok and check_status not in ("unachieved", "pending"):
+            if ok and check_status not in ("unachieved", "pending", "already_satisfied"):
                 self.promote()
             return count
         folder = self.skills_root / slug
@@ -2275,11 +2280,19 @@ class Learning:
             tot = origin["ok"] + origin["failed"]
             origin["rate"] = round(origin["ok"] / tot, 3) if tot else None
             origin["last_used"] = self.life.clock()
-            if eff_has_check or check_status in ("achieved", "unachieved", "pending", "check_disputed"):
+            if eff_has_check or check_status in ("achieved", "unachieved", "pending", "check_disputed", "already_satisfied"):
                 self._update_origin_check_stats(origin, check_status)
                 checked = int(origin.get("checked") or 0)
                 arate = origin.get("achieve_rate")
-                if checked >= 1 and arate is not None and arate >= 0.8 and origin.get("evidence") in ("provisional", "proposed", "own_test"):
+                needs_repair = bool(origin.get("check_needs_repair", False))
+                if (
+                    check_status != "already_satisfied"
+                    and checked >= 1
+                    and not needs_repair
+                    and arate is not None
+                    and arate >= 0.8
+                    and origin.get("evidence") in ("provisional", "proposed", "own_test")
+                ):
                     origin["evidence"] = "effective"
             elif ok and origin.get("evidence") in ("provisional", "proposed", "own_test"):
                 origin["evidence"] = "effective"
@@ -2364,7 +2377,14 @@ class Learning:
         if clean_outcome == "achieved":
             checked = int(origin.get("checked") or 0)
             arate = origin.get("achieve_rate")
-            if checked >= 1 and arate is not None and arate >= 0.8 and origin.get("evidence") in ("provisional", "proposed", "own_test"):
+            needs_repair = bool(origin.get("check_needs_repair", False))
+            if (
+                checked >= 1
+                and not needs_repair
+                and arate is not None
+                and arate >= 0.8
+                and origin.get("evidence") in ("provisional", "proposed", "own_test")
+            ):
                 origin["evidence"] = "effective"
         save(folder / "origin.json", origin)
         return {
@@ -2438,7 +2458,8 @@ class Learning:
             if cdl.get("check"):
                 checked = int(entry.get("checked") or 0)
                 arate = entry.get("achieve_rate")
-                if checked >= 1 and arate is not None and arate >= 0.8:
+                needs_repair = bool(entry.get("check_needs_repair", False))
+                if checked >= 1 and not needs_repair and arate is not None and arate >= 0.8:
                     learner.grade(entry["file"], "validated", why=f"{checked} checked uses, {arate:.0%} achieved")
                     promoted.append(entry["name"])
                     self.life.chats.record(MAIN, "learned", kind="skill", name=entry["name"], evidence="effective",

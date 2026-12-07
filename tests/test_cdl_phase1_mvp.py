@@ -53,13 +53,14 @@ from test_unified_experience_stream import _StubChat  # noqa: F402
 class _FakePlace:
     """Minimal real-state place double with declared vocabulary effects for observe tests."""
 
-    def __init__(self, place_id: str, verbs: dict, state: dict):
+    def __init__(self, place_id: str, verbs: dict, state: dict, *, merged_flag: Path | None = None):
         self.id = place_id
         self.kind = "space"
         self.row = {"id": place_id, "kind": "space", "name": place_id, "proactive": "do"}
         self.online = True
         self._verbs = verbs
         self.state = state
+        self.merged_flag = merged_flag
         self.calls: list[tuple[str, dict, object]] = []
 
     def vocabulary(self) -> dict:
@@ -70,7 +71,10 @@ class _FakePlace:
         if verb not in self._verbs:
             return {"end": "refused", "reason": {"code": "unknown_verb", "text": f"no verb {verb}"}}
         if verb == "read_pr_status":
-            return {"end": "done", "result": dict(self.state)}
+            res = dict(self.state)
+            if self.merged_flag is not None and self.merged_flag.exists():
+                res["state"] = "MERGED"
+            return {"end": "done", "result": res}
         if verb == "git_clean":
             return {"end": "done", "result": {"clean": bool(self.state.get("clean", True))}}
         return {"end": "done", "result": {"verb": verb, "state": dict(self.state)}}
@@ -287,6 +291,7 @@ Verify and merge the PR.
     # 3. Real success (`kind: observe` & `kind: program`) -> goal_completion + promotion + assert_pre
     def test_03_real_success_observe_and_program_promote_and_record_goal_completion(self):
         life, _ident = self._make_life("real-success")
+        merged_flag = self.root / "pr_merged.flag"
         place = _FakePlace(
             "ci_space",
             verbs={
@@ -294,6 +299,7 @@ Verify and merge the PR.
                 "git_clean": {"effect": "read", "line": "Check git clean"},
             },
             state={"state": "OPEN", "clean": False},
+            merged_flag=merged_flag,
         )
         chat = self._attach_fake_place(life, place, chat="place-ci")
 
@@ -303,8 +309,14 @@ Verify and merge the PR.
                 "name": "merge_pr",
                 "description": "Merge PR and verify real state",
                 "body": "Merge PR.",
-                "code": "def main(event=None, **kw):\n    return {'state': 'MERGED'}\n",
-                "test": "assert main()['state'] == 'MERGED'\n",
+                "code": (
+                    "from pathlib import Path\n"
+                    f"def main(event=None, apply_merge=False, **kw):\n"
+                    f"    if apply_merge:\n"
+                    f"        Path({str(merged_flag)!r}).write_text('MERGED', encoding='utf-8')\n"
+                    "    return {'state': 'MERGED'}\n"
+                ),
+                "test": "assert main(apply_merge=False)['state'] == 'MERGED'\n",
                 "achieves": "pr.merged(repo, branch)",
                 "assert_pre": [{"observe": {"verb": "git_clean", "expect": {"clean": True}}}],
                 "check": {"kind": "observe", "verb": "read_pr_status", "expect": {"state": "MERGED"}},
@@ -320,16 +332,17 @@ Verify and merge the PR.
         # Make git clean, keep real PR state OPEN -> program lies {'state': 'MERGED'}, observe checks REAL state -> unachieved!
         place.state["clean"] = True
         place.state["state"] = "OPEN"
-        fake_out = life.run_skill(chat, "merge_pr", {}, {}, {"manual": True})
+        fake_out = life.run_skill(chat, "merge_pr", {"apply_merge": False}, {}, {"manual": True})
         self.assertEqual(fake_out["end"], "unachieved")
         self.assertEqual(fake_out["check_status"], "unachieved")
         self.assertTrue(any(c[0] == "read_pr_status" for c in place.calls))
 
-        # Now flip real PR state to MERGED -> observe passes -> achieved, goal_completion, promoted!
-        place.state["state"] = "MERGED"
-        # Need achieve_rate >= 0.8: run 4 more achieved runs (4/5 = 0.80)
+        # Now program genuinely transitions real PR state OPEN -> MERGED during execution!
+        # Need achieve_rate >= 0.8: run 4 genuine state-transition runs (4/5 = 0.80)
         for _ in range(4):
-            ok_out = life.run_skill(chat, "merge_pr", {}, {}, {"manual": True})
+            if merged_flag.exists():
+                merged_flag.unlink()
+            ok_out = life.run_skill(chat, "merge_pr", {"apply_merge": True}, {}, {"manual": True})
             self.assertEqual(ok_out["end"], "done")
             self.assertEqual(ok_out["check_status"], "achieved")
 
