@@ -258,7 +258,7 @@ def package_commands() -> dict:
 
 
 # Commands the core installs a package for on first use: {name: package}.
-FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "calendar": "agent", "channels": "agent", "skills": "agent",
+FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "cdl": "agent", "calendar": "agent", "channels": "agent", "skills": "agent",
              "agents": "external-agents", "mcp": "mcp-server"}
 # harness library's words that are an agent identity's (the agent package's library_command).
 AGENT_LIBRARY = ("skills", "tree", "memory", "undo")

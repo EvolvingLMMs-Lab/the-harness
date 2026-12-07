@@ -860,3 +860,209 @@ def usage(arguments=None):
         titles = {chat: chats.meta(chat).get("title") for chat in chats.ids()}
         print("\n".join(spending.span_lines(span, titles)))
     return 0
+
+
+def _parse_cdl_bindings(pairs: list[str] | None) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for raw in pairs or ():
+        if "=" not in raw:
+            raise ValueError(f"--bind expects KEY=VALUE, got {raw!r}")
+        k, v = raw.split("=", 1)
+        k = k.strip()
+        v_s = v.strip()
+        if not k:
+            raise ValueError(f"empty binding key in {raw!r}")
+        low = v_s.lower()
+        if low == "true":
+            out[k] = True
+        elif low == "false":
+            out[k] = False
+        elif v_s.isdigit() or (v_s.startswith("-") and v_s[1:].isdigit()):
+            out[k] = int(v_s)
+        else:
+            out[k] = v_s
+    return out
+
+
+def cdl_main(arguments=None, *, prog: str = "the-harness cdl") -> int:
+    """harness cdl: validate, import, or export CDL-Core (.cdl) behavior specifications."""
+    from . import cdl_codec
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="output JSON")
+
+    parser = argparse.ArgumentParser(prog=prog, description="CDL protocol codec: validate, import, export")
+    sub = parser.add_subparsers(dest="subcommand")
+
+    p_val = sub.add_parser("validate", parents=[common], help="validate a .cdl file (and optionally run bounded closed-world check)")
+    p_val.add_argument("file", type=Path, help="path to .cdl file")
+    p_val.add_argument("--closed-world", action="store_true", help="run optional bounded closed-world symbolic pre-verifier")
+    p_val.add_argument("--goal", help="override goal expression for --closed-world")
+    p_val.add_argument("--behavior", help="verify a specific behavior in --closed-world mode")
+    p_val.add_argument("--bind", action="append", default=[], metavar="KEY=VAL", help="parameter binding for --behavior (repeatable)")
+    p_val.add_argument("--max-width", type=int, default=2, help="max Iterative Widening width (default: 2)")
+    p_val.add_argument("--max-depth", type=int, default=8, help="max search depth (default: 8)")
+
+    p_imp = sub.add_parser("import", parents=[common], help="import a .cdl file into Harness skills and Behavior Tree")
+    p_imp.add_argument("file", type=Path, help="path to .cdl file")
+    p_imp.add_argument("--identity", "--agent", dest="identity", help="target identity id")
+    p_imp.add_argument("--dir", dest="output_dir", type=Path, help="standalone output directory instead of an identity")
+    p_imp.add_argument("--dry-run", action="store_true", help="validate and compile without writing files")
+    p_imp.add_argument("--no-bt", action="store_true", help="skip mounting the compiled Behavior Tree subtree")
+    p_imp.add_argument("--no-programs", action="store_true", help="emit SKILL.md without program.py/test.py skeletons")
+    p_imp.add_argument("--parent", default="awake_own", help="Behavior Tree parent node (default: awake_own)")
+    p_imp.add_argument("--domain", help="override domain name")
+
+    p_exp = sub.add_parser("export", parents=[common], help="export Harness skills and custom Behavior Tree subtrees to .cdl")
+    p_exp.add_argument("--identity", "--agent", dest="identity", help="source identity id")
+    p_exp.add_argument("--dir", dest="source_dir", type=Path, help="standalone directory holding skills/ instead of an identity")
+    p_exp.add_argument("-o", "--output", type=Path, help="write exported .cdl to this file")
+    p_exp.add_argument("--domain", help="domain name in exported .cdl")
+    p_exp.add_argument("--no-bt", action="store_true", help="export skills only, without custom BT subtrees")
+
+    args = parser.parse_args(arguments)
+    if not args.subcommand:
+        parser.print_help()
+        return 2
+
+    if args.subcommand == "validate":
+        path: Path = args.file
+        if not path.is_file():
+            err_msg = f"file not found: {path}"
+            if args.json:
+                print(json.dumps({"ok": False, "error": err_msg}, ensure_ascii=False, indent=2))
+            else:
+                print(f"{prog}: {err_msg}", file=sys.stderr)
+            return 1
+        source = path.read_text(encoding="utf-8")
+        res = cdl_codec.validate_cdl(source)
+        payload = res.to_dict()
+        payload["file"] = str(path)
+        if not res.ok:
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                for diag in res.errors:
+                    print(diag.format(str(path)), file=sys.stderr)
+            return 1
+        cw_result = None
+        if args.closed_world:
+            try:
+                binds = _parse_cdl_bindings(args.bind)
+            except ValueError as exc:
+                print(f"{prog}: {exc}", file=sys.stderr)
+                return 2
+            cw_result = cdl_codec.verify_closed_world(
+                res.program,
+                goal=args.goal,
+                behavior=args.behavior,
+                bindings=binds if args.behavior else None,
+                max_width=max(1, int(args.max_width)),
+                max_depth=max(1, int(args.max_depth)),
+            )
+            payload["closed_world"] = cw_result.to_dict()
+            if not cw_result.ok:
+                if args.json:
+                    print(json.dumps(payload, ensure_ascii=False, indent=2))
+                else:
+                    for fail in cw_result.failures:
+                        print(f"{path}: [{fail.get('code', 'E_CLOSED_WORLD')}] {fail.get('message', '')}", file=sys.stderr)
+                return 1
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            s = payload["summary"] or {}
+            line = (
+                f"ok  {path}  domain={s.get('domain')}  "
+                f"behaviors={len(s.get('behaviors') or ())}  "
+                f"controllers={len(s.get('controllers') or ())}  "
+                f"features={len(s.get('features') or ())}"
+            )
+            if cw_result is not None:
+                line += f"  closed_world=verified  steps={len(cw_result.plan)}"
+            print(line)
+        return 0
+
+    if args.subcommand == "import":
+        path = args.file
+        if not path.is_file():
+            err_msg = f"file not found: {path}"
+            if args.json:
+                print(json.dumps({"ok": False, "error": err_msg}, ensure_ascii=False, indent=2))
+            else:
+                print(f"{prog}: {err_msg}", file=sys.stderr)
+            return 1
+        try:
+            target_id = None
+            if not args.dry_run and args.output_dir is None:
+                target_id = open_identity(args.identity)
+            res = cdl_codec.import_cdl(
+                path,
+                identity=target_id,
+                output_dir=args.output_dir,
+                dry_run=bool(args.dry_run),
+                generate_programs=not bool(args.no_programs),
+                mount_bt=not bool(args.no_bt),
+                parent=str(args.parent),
+                domain=args.domain,
+            )
+        except (IdentityError, ValueError, RuntimeError) as exc:
+            if args.json:
+                print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+            else:
+                print(f"{prog}: {exc}", file=sys.stderr)
+            return 1
+        if not res.get("ok"):
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                for err_d in res.get("errors") or ():
+                    print(f"{path}:{err_d['line']}:{err_d['column']} [{err_d['code']}] {err_d['message']}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            mode_tag = "dry-run" if res.get("dry_run") else "imported"
+            skills_list = res.get("skills") or []
+            holes = res.get("unbound_achieve_holes") or []
+            bt_cnt = len(res.get("bt_ops") or []) if res.get("dry_run") or res.get("output_dir") else int(res.get("bt_node_count") or 0)
+            print(
+                f"{mode_tag}  domain={res.get('domain')}  "
+                f"skills={len(skills_list)}  bt_nodes={bt_cnt}  achieve_holes={len(holes)}"
+            )
+        return 0
+
+    if args.subcommand == "export":
+        try:
+            target_id = None
+            if args.source_dir is None:
+                target_id = open_identity(args.identity)
+            cdl_text = cdl_codec.export_cdl(
+                identity=target_id,
+                source_dir=args.source_dir,
+                domain=args.domain,
+                include_bt=not bool(args.no_bt),
+            )
+            val = cdl_codec.validate_cdl(cdl_text)
+        except (IdentityError, ValueError, OSError) as exc:
+            if args.json:
+                print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+            else:
+                print(f"{prog}: {exc}", file=sys.stderr)
+            return 1
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(cdl_text, encoding="utf-8")
+            if args.json:
+                print(json.dumps({"ok": val.ok, "output": str(args.output), "summary": val.to_dict()["summary"]}, ensure_ascii=False, indent=2))
+            else:
+                s = val.to_dict()["summary"] or {}
+                print(f"exported  {args.output}  domain={s.get('domain')}  behaviors={len(s.get('behaviors') or ())}")
+        else:
+            if args.json:
+                print(json.dumps({"ok": val.ok, "cdl": cdl_text, "summary": val.to_dict()["summary"]}, ensure_ascii=False, indent=2))
+            else:
+                sys.stdout.write(cdl_text)
+        return 0 if val.ok else 1
+
+    return 2
