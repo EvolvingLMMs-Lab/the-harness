@@ -536,6 +536,11 @@ def holds(condition: dict, view: dict) -> bool:
             v for v in (act.get("name"), act.get("verb"), act.get("tool"))
             if isinstance(v, str) and v
         }
+        aliases = act.get("aliases")
+        if isinstance(aliases, (list, tuple, set)):
+            for alias in aliases:
+                if isinstance(alias, str) and alias:
+                    candidates.add(alias)
         verbs = condition["action"]
         wanted_verbs = [verbs] if isinstance(verbs, str) else list(verbs)
         if verbs != "*" and not any(v in wanted_verbs for v in candidates):

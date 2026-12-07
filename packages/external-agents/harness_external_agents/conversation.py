@@ -49,6 +49,7 @@ from .acp_runtime import (
     system_prompt_channel,
     system_prompt_session_fields,
 )
+from .bt_hook import BTHookSessionConfig, detect_hook_vendor
 from .codex_config import (
     apply_codex_instructions_budget,
     effective_codex_project_doc_max_bytes,
@@ -404,6 +405,7 @@ class AcpConversationRun:
         self.on_live = None
         self.on_turn_done = None
         self.approval_handler = None
+        self.action_guard = None
         self.idle_hibernate_seconds: float | None = None
         self.chat = None
         self.env = None
@@ -460,6 +462,7 @@ class AcpConversationRun:
         self._tool_server: HostToolServer | None = None
         self._tools_schema_hash: str | None = None
         self._connector_bridge: ConnectorBridgeServer | None = None
+        self._bt_hook_session: BTHookSessionConfig | None = None
         self._session_options: list[dict] = []
         self._session_modes: dict[str, Any] = {}
         raw_obs_model = (self._backend_session or {}).get("observed_model")
@@ -1089,6 +1092,38 @@ class AcpConversationRun:
                         )
                 self._reply_permission(identifier, allow_id if accepted else reject_id)
                 return
+            if callable(self.action_guard):
+                guard_tool = str(request.get("tool") or presented.get("verb") or request.get("kind") or "tool").strip()
+                guard_args = dict(norm_input) if isinstance(norm_input, dict) else (
+                    {"input": norm_input} if norm_input is not None else {}
+                )
+                guard_args.setdefault("verb", str(presented.get("verb") or ""))
+                guard_args.setdefault("effect", str(presented.get("effect") or ""))
+                guard_args.setdefault("target", str(presented.get("target") or ""))
+                try:
+                    blocked = self.action_guard(guard_tool, guard_args)
+                except Exception:
+                    blocked = None
+                if isinstance(blocked, dict) and blocked.get("end") == "refused":
+                    bt_reason = str(blocked.get("reason") or "blocked by Behavior Tree")
+                    self.trace.emit(
+                        "action_refused",
+                        id=request["id"],
+                        tool=guard_tool,
+                        reason=bt_reason,
+                        node=str(blocked.get("node") or ""),
+                    )
+                    with self._lock:
+                        self._turn_refusals.append(
+                            {
+                                "id": request["id"],
+                                "target": str(request.get("target") or request.get("tool") or request.get("kind") or "action"),
+                                "effect": str(request.get("effect") or presented.get("effect") or ""),
+                                "reason": bt_reason,
+                            }
+                        )
+                    self._reply_permission(identifier, reject_id)
+                    return
             with self._lock:
                 self._turn_refusals.append(
                     {
@@ -1105,6 +1140,46 @@ class AcpConversationRun:
 
     # -- lifecycle & session setup -------------------------------------------------------
 
+    def _should_enable_bt_hooks(self) -> bool:
+        """True when Tier 2B session-isolated 0-LLM pre-tool hooks should be activated.
+        Restricted shared rooms already disable all built-in vendor tools."""
+        return bool(callable(self.action_guard) and not self._is_restricted_session())
+
+    def _on_bt_hook_event(self, kind: str, payload: dict[str, Any]) -> None:
+        self.trace.emit(kind, **dict(payload or {}))
+
+    def _close_bt_hook_session(self) -> None:
+        hook_session = self._bt_hook_session
+        self._bt_hook_session = None
+        if hook_session is not None:
+            try:
+                hook_session.close()
+            except Exception:
+                pass
+
+    def _start_bt_hook_session(self) -> dict[str, Any] | None:
+        """Initialize the per-session Tier 2B 0-LLM pre-tool hook server + vendor config,
+        run a startup health self-check, and emit a visible `bt_hook.status` trace event."""
+        self._close_bt_hook_session()
+        if not self._should_enable_bt_hooks():
+            return None
+        vendor = detect_hook_vendor(self.agent, self.argv)
+        hook_session = BTHookSessionConfig(
+            vendor=vendor,
+            cwd=self.cwd,
+            session_dir=self.directory,
+            action_guard=self.action_guard,
+            on_event=self._on_bt_hook_event,
+            base_env=self.environment,
+        )
+        status = hook_session.start()
+        self.trace.emit("bt_hook.status", **status)
+        if status.get("status") == "active":
+            self._bt_hook_session = hook_session
+        else:
+            hook_session.close()
+        return status
+
     def _session_meta(self) -> dict[str, Any]:
         """Vendor-scoped ACP `_meta` options for session creation/resumption.
 
@@ -1113,10 +1188,32 @@ class AcpConversationRun:
         spuriously reject host tools (e.g. `life__place_policy`, `life__remember`) before
         they reach Harness's own authorization and owner-approval layer. Non-owner
         (`other`) turns only pre-allow the pure silence control primitive `end_turn_silent`.
-        Non-Claude ACP agents receive no vendor `_meta`.
+        When a Tier 2B Claude session hook is active, also forwards its session-local
+        settings file via `_meta.claudeCode.options.settings` + `env` without touching
+        `settingSources` or `~/.claude`.
         """
+        hook_session = self._bt_hook_session
+        claude_settings = (
+            hook_session.claude_settings_path
+            if (hook_session is not None and hook_session.active and hook_session.vendor == "claude")
+            else None
+        )
+        claude_env = (
+            hook_session.env_vars(self.environment)
+            if claude_settings
+            else None
+        )
         if self._tool_server is None:
-            return session_meta(self.agent, (), restrict_builtin_tools=True) if self._is_restricted_session() else {}
+            if self._is_restricted_session():
+                return session_meta(self.agent, (), restrict_builtin_tools=True)
+            if claude_settings:
+                return session_meta(
+                    self.agent,
+                    (),
+                    claude_settings=claude_settings,
+                    claude_env=claude_env,
+                )
+            return {}
         if self._is_restricted_session():
             registered = getattr(self._tool_server, "_tools", {})
             return session_meta(
@@ -1124,11 +1221,23 @@ class AcpConversationRun:
                 sorted(OTHER_AUTHORITY_HOST_TOOLS & registered.keys()),
                 restrict_builtin_tools=True,
             )
-        return session_meta(self.agent, ("*",))
+        return session_meta(
+            self.agent,
+            ("*",),
+            claude_settings=claude_settings,
+            claude_env=claude_env,
+        )
 
     def _is_dedicated_peer(self) -> bool:
         """True when this session owns a dedicated per-session ACP peer process."""
-        return bool(self._is_restricted_session() or self._host_tools or self.workspace_tools or self.mcp_servers)
+        return bool(
+            self._is_restricted_session()
+            or self._host_tools
+            or self.workspace_tools
+            or self.mcp_servers
+            or self._should_enable_bt_hooks()
+            or self._bt_hook_session is not None
+        )
 
     def _effective_codex_doc_max_bytes(self) -> int | None:
         if not is_codex_agent(self.agent):
@@ -1139,17 +1248,24 @@ class AcpConversationRun:
     def _compute_peer_scope_key(self) -> str | None:
         """Compute `SharedPeerPool` isolation key. Restricted sessions (`shared_room` or
         `authority == "other"`) ALWAYS receive a distinct `restricted:` scope key so they
-        never share an ACP peer process with unrestricted private sessions. Codex sessions
-        also include their effective `project_doc_max_bytes` and Claude sessions with an
-        explicit non-default model include `claude_model=...` so pooled peers stay isolated
-        across budget or model changes."""
+        never share an ACP peer process with unrestricted private sessions. Sessions with
+        a per-session `BTHookServer` are also scoped to this session so per-session hook
+        env vars never leak across pooled peers."""
         if self._is_restricted_session():
             base: str | None = f"restricted:{self.directory.resolve()}"
-        elif bool(self._host_tools or self.workspace_tools or self.mcp_servers):
+        elif bool(
+            self._host_tools
+            or self.workspace_tools
+            or self.mcp_servers
+            or self._should_enable_bt_hooks()
+            or self._bt_hook_session is not None
+        ):
             base = str(self.directory.resolve())
         else:
             base = None
         suffixes: list[str] = []
+        if self._bt_hook_session is not None and self._bt_hook_session.active:
+            suffixes.append(f"bt_hook={self._bt_hook_session.hook_id}")
         budget = self._effective_codex_doc_max_bytes()
         if budget is not None:
             suffixes.append(f"codex_doc_max={budget}")
@@ -1353,12 +1469,18 @@ class AcpConversationRun:
 
     def _prepare_peer_launch(self) -> tuple[list[str], dict[str, str] | None]:
         """Return `(argv, environment)` for spawning the ACP peer, applying restricted-room
-        lockdown when required, bridging Harness's `instructions.max_bytes` into Codex, and
-        pinning `ANTHROPIC_MODEL` for explicit non-default Claude Code models."""
+        lockdown when required, bridging Harness's `instructions.max_bytes` into Codex,
+        pinning `ANTHROPIC_MODEL` for explicit non-default Claude Code models, and injecting
+        per-session Tier 2B 0-LLM BT hook environment variables when active."""
         argv, env = self._prepare_restricted_peer_launch()
         if not self._is_restricted_session() and is_codex_agent(self.agent):
             argv, env = apply_codex_instructions_budget(self.agent, argv, env, config=self.config)
         env = apply_claude_model_env(self.agent, env, self.model)
+        hook_session = self._bt_hook_session
+        if hook_session is not None and hook_session.active:
+            out_env = dict(env) if env is not None else dict(os.environ)
+            out_env.update(hook_session.env_vars(out_env))
+            env = out_env
         return argv, env
 
     def _approve_connector_tool(self, server_id: str, tool: str, target: str) -> bool:
@@ -1476,6 +1598,7 @@ class AcpConversationRun:
         if self._connector_bridge is not None:
             self._connector_bridge.close()
             self._connector_bridge = None
+        self._close_bt_hook_session()
         auth_copy = self._restricted_codex_auth_path
         self._restricted_codex_auth_path = None
         if auth_copy is not None:
@@ -1490,6 +1613,7 @@ class AcpConversationRun:
             bridge_file=self.directory / "host-bridge.json",
         )
         current_tools_hash = self._tool_server.schema_hash()
+        self._start_bt_hook_session()
         has_connector = bool(not self._is_restricted_session() and self.mcp_servers)
         scope_key = self._compute_peer_scope_key()
         self._peer_scope_key = scope_key
@@ -1793,6 +1917,7 @@ class AcpConversationRun:
         if self._connector_bridge is not None:
             self._connector_bridge.close()
             self._connector_bridge = None
+        self._close_bt_hook_session()
         auth_copy = self._restricted_codex_auth_path
         self._restricted_codex_auth_path = None
         if auth_copy is not None:
@@ -2720,6 +2845,7 @@ class AcpConversationRun:
         self._inbox.put({"kind": "reset_session", "summary": str(summary or "")})
 
     def close(self) -> None:
+        should_close_hooks = False
         with self._lock:
             if self._closing:
                 return
@@ -2727,4 +2853,7 @@ class AcpConversationRun:
             self._cancelling = True
             self._next_prompt = None
             self._send_cancel_locked()
+            should_close_hooks = self.status == "STARTING"
+        if should_close_hooks:
+            self._close_bt_hook_session()
         self._inbox.put(None)

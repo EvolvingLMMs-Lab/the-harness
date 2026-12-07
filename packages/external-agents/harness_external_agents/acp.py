@@ -200,6 +200,7 @@ class AcpSession(Session):
         self.question = None
         self.auth_method = None
         self.permission_ids = set()
+        self.action_guard = None
         # Where it works when that is no folder: the workspace's tools ({namespace: {name: function}}),
         # the line that says so (told with its first message) and what gives the workspace back.
         self.host_tools = {}
@@ -534,6 +535,29 @@ class AcpSession(Session):
         if self.host_tools and "allow_once" in options and approval.is_host_bridge_tool(tool):
             reply(options["allow_once"])  # the tool itself asks for what needs the user
             return
+        if callable(self.action_guard):
+            raw_input = tool.get("rawInput")
+            guard_args = (
+                dict(raw_input)
+                if isinstance(raw_input, dict)
+                else ({"input": raw_input} if raw_input is not None else {})
+            )
+            tool_name = str(tool.get("title") or tool.get("name") or tool.get("kind") or "tool").strip()
+            try:
+                blocked = self.action_guard(tool_name, guard_args)
+            except Exception:
+                blocked = None
+            if isinstance(blocked, dict) and blocked.get("end") == "refused":
+                reason = str(blocked.get("reason") or "blocked by Behavior Tree")
+                self.trace.emit(
+                    "action_refused",
+                    id=str(tool.get("toolCallId") or identifier),
+                    tool=tool_name,
+                    reason=reason,
+                    node=str(blocked.get("node") or ""),
+                )
+                reply(options.get("reject_once"))
+                return
         description = {"title": tool.get("title"), "kind": tool.get("kind"),
                        "locations": tool.get("locations"), "input": tool.get("rawInput"),
                        "content": tool.get("content")}

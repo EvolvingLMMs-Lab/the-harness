@@ -255,7 +255,14 @@ SHARED_ROOM_DISALLOWED_BUILTIN_TOOLS: tuple[str, ...] = (
 )
 
 
-def session_meta(agent: str, names, *, restrict_builtin_tools: bool = False) -> dict[str, Any]:
+def session_meta(
+    agent: str,
+    names,
+    *,
+    restrict_builtin_tools: bool = False,
+    claude_settings: str | None = None,
+    claude_env: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """The `_meta` of a session that has host tools, for ACP adapters.
 
     For Claude Code's adapter: `names` (tools of this bridge, or "*") are pre-allowed
@@ -266,11 +273,15 @@ def session_meta(agent: str, names, *, restrict_builtin_tools: bool = False) -> 
     `disallowedTools`, `allowDangerouslySkipPermissions: False`, `strictMcpConfig: True`,
     `settingSources: []`, `plugins: []`, and `_meta.disableBuiltInTools: True`) so only
     `mcpServers` passed in `session/new` (`harness-host`) are loaded in shared rooms.
+    When `claude_settings` is given (Tier 2B session-isolated 0-LLM pre-tool hook),
+    forwards it via `options.settings` (and optional `options.env`) without touching
+    `settingSources` or user `~/.claude` configs.
     """
     allowed = [f"mcp__harness-host__{name}" for name in names]
     is_claude = "claude" in str(agent or "").lower()
     if is_claude:
-        if not allowed and not restrict_builtin_tools:
+        has_hook_settings = bool(claude_settings and not restrict_builtin_tools)
+        if not allowed and not restrict_builtin_tools and not has_hook_settings:
             return {}
         options: dict[str, Any] = {}
         if allowed:
@@ -282,6 +293,10 @@ def session_meta(agent: str, names, *, restrict_builtin_tools: bool = False) -> 
             options["strictMcpConfig"] = True
             options["settingSources"] = []
             options["plugins"] = []
+        elif has_hook_settings:
+            options["settings"] = str(claude_settings)
+            if isinstance(claude_env, dict) and claude_env:
+                options["env"] = dict(claude_env)
         meta: dict[str, Any] = {"claudeCode": {"options": options}}
         if restrict_builtin_tools:
             meta["disableBuiltInTools"] = True

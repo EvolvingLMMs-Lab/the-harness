@@ -3055,19 +3055,32 @@ class Session:
         return run, (lambda: None), (lambda: None)
 
     def _make_action_guard(self):
-        """Canonical Tier 1 BT action guard for direct-API runtime actions (e.g. native `python`)."""
+        """Canonical 0-LLM BT action-stop guard shared by direct-API native `python`,
+        standalone ACP permission checks, and Tier 2B pre-tool hook servers."""
         def _guard(tool_name: str, args: dict | None = None) -> dict | None:
+            stop_fn = getattr(self, "action_stop", None)
             reflex = getattr(self, "action_reflex", None)
-            if not callable(reflex):
+            if not callable(stop_fn) and not callable(reflex):
                 return None
+            raw_name = str(tool_name or "").strip() or "action"
+            raw_args = dict(args or {})
+            verb = str(raw_args.get("verb") or raw_name).strip() or raw_name
+            aliases: list[str] = []
+            for cand in (raw_name, raw_name.lower(), verb, verb.lower()):
+                if cand and cand not in aliases:
+                    aliases.append(cand)
             act_desc = {
-                "name": str(tool_name),
-                "verb": str(tool_name),
-                "tool": str(tool_name),
+                "name": raw_name,
+                "verb": verb,
+                "tool": raw_name,
+                "aliases": aliases,
                 "place": self.bound_place,
-                "args": dict(args or {}),
+                "args": raw_args,
             }
-            blocked, _assembled = reflex(act_desc)
+            if callable(stop_fn):
+                blocked = stop_fn(act_desc)
+            else:
+                blocked, _assembled = reflex(act_desc)
             if isinstance(blocked, dict) and blocked.get("end") == "refused":
                 return blocked
             return None

@@ -162,14 +162,14 @@ def system_prompt_session_fields(channel: str | None, text: str) -> tuple[dict, 
 
 
 def merge_session_meta(base: dict | None, extra: dict | None) -> dict:
-    """Shallow-to-one-level merge for ACP ``_meta`` dicts without mutating inputs."""
+    """Recursive dict merge for ACP ``_meta`` dicts without mutating inputs."""
     merged: dict = dict(base) if isinstance(base, dict) else {}
     if not isinstance(extra, dict):
         return merged
     for key, val in extra.items():
         existing = merged.get(key)
         if isinstance(existing, dict) and isinstance(val, dict):
-            merged[key] = {**existing, **val}
+            merged[key] = merge_session_meta(existing, val)
         else:
             merged[key] = val
     return merged

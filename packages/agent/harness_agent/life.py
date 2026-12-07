@@ -6052,16 +6052,69 @@ class Life:
 
         if verdict == "refuse":
             return False, reason or "not allowed"
+
+        # Tier 2A 0-LLM Behavior Tree action-stop guardrail: runs AFTER L4 `refuse`
+        # (so BT can never weaken or bypass L4 safety) and BEFORE `allow` or `approvals.ask(...)`.
+        # Host bridge tools already early-returned above and run their own Tier 1 BT guard.
+        raw_tool = str(request.get("tool") or "").strip() if isinstance(request, dict) else ""
+        raw_kind = str(request.get("kind") or "").strip() if isinstance(request, dict) else ""
+        presented_verb = str(presented.get("verb") or "").strip()
+        presented_effect = str(presented.get("effect") or "").strip().lower()
+        raw_input = request.get("input") if isinstance(request, dict) else None
+        bt_args: dict = {}
+        if isinstance(raw_input, dict):
+            bt_args.update(raw_input)
+        elif raw_input is not None:
+            bt_args["input"] = raw_input
+        if isinstance(presented.get("detail"), dict):
+            for dk, dv in presented["detail"].items():
+                bt_args.setdefault(dk, dv)
+        bt_args.setdefault("target", str(presented.get("target") or ""))
+        bt_args.setdefault("effect", presented_effect)
+        bt_aliases: list[str] = []
+        for cand in (
+            raw_tool,
+            raw_tool.lower(),
+            presented_verb,
+            presented_verb.lower(),
+            raw_kind,
+            raw_kind.lower(),
+            presented_effect if presented_effect in ("delete", "send", "publish", "pay", "irreversible") else "",
+        ):
+            if cand and cand not in bt_aliases:
+                bt_aliases.append(cand)
+        card_place = next(
+            (t.space.place_id for t in targets if t.space.place_id),
+            space_table.default_space.place_id,
+        )
+        bt_blocked = self._check_action_stop(
+            chat,
+            {
+                "name": raw_tool or presented_verb or raw_kind or "action",
+                "verb": presented_verb or raw_tool or raw_kind or "action",
+                "tool": raw_tool or raw_kind or presented_verb,
+                "aliases": bt_aliases,
+                "target": str(presented.get("target") or ""),
+                "effect": presented_effect,
+                "place": card_place,
+                "source": "acp_permission",
+                "args": bt_args,
+            },
+        )
+        if isinstance(bt_blocked, dict) and bt_blocked.get("end") == "refused":
+            bt_reason = str(bt_blocked.get("reason") or "").strip()
+            if not bt_reason:
+                bt_reason = "blocked by Behavior Tree"
+            elif not bt_reason.lower().startswith("blocked by behavior tree"):
+                bt_reason = f"blocked by Behavior Tree: {bt_reason}"
+            return False, bt_reason
+
         touches_quota_write = any(t.space.quota_enforced and t.effect != "read" for t in targets)
         if verdict == "allow":
             if touches_quota_write:
                 self.identity.invalidate_workspace_usage()
             return True, reason or "allowed"
 
-        card_place = next(
-            (t.space.place_id for t in targets if t.space.place_id),
-            space_table.default_space.place_id,
-        )
         state, why = self.approvals.ask(
             chat,
             presented["what"],
@@ -6145,6 +6198,7 @@ class Life:
             session.capability_header = lambda chat=chat: self.capability_header(chat)
             session.assemble_context = lambda action, chat=chat, **kw: self.assemble_context(chat, action, **kw)
             session.action_reflex = lambda act_desc, chat=chat: self._assemble_action_reflex(chat, act_desc)
+            session.action_stop = lambda act_desc, chat=chat: self._check_action_stop(chat, act_desc)
             session.experience_providers = lambda job_kind="owner", chat=chat: self._active_experience_providers(chat, job_kind=job_kind)
             session.hot_memory_enabled = lambda job_kind="owner", chat=chat: self._hot_memory_enabled_by_tree(chat, job_kind=job_kind)
             session.memory_mount_index = lambda: self.tree.memory_mount_index()
@@ -11308,9 +11362,12 @@ class Life:
         place = self.chats.meta(chat).get("place")
         return self.bodies.get(place)
 
-    def _assemble_action_reflex(self, chat: str, act_desc: dict) -> tuple[dict | None, dict]:
-        """Run canonical 0-LLM Behavior Tree action-scoped `stop` guardrails and incremental
-        `inject` context assembly (deduplicated per active turn on `Session._turn_injected_nodes`)."""
+    def _check_action_stop(self, chat: str, act_desc: dict) -> dict | None:
+        """Run canonical 0-LLM Behavior Tree action-scoped `stop` guardrails.
+
+        Returns `{"end": "refused", "node": ..., "reason": ...}` and emits an internal
+        `action.refused` event (`own=True`, never causing unsolicited `unhandled_world`
+        wakes) when a matching `stop` node refuses the action; otherwise returns `None`."""
         def _is_action_stop(node: dict) -> bool:
             if not (isinstance(node.get("do"), dict) and "stop" in node["do"]):
                 return False
@@ -11342,13 +11399,22 @@ class Life:
                         "node": node_name,
                         "reason": reason,
                         "chat": chat,
+                        **({"source": act_desc["source"]} if act_desc.get("source") else {}),
                     },
                     place=act_desc.get("place"),
                     own=True,
                 )
             except Exception:
                 pass
-            return {"end": "refused", "node": node_name, "reason": reason}, {}
+            return {"end": "refused", "node": node_name, "reason": reason}
+        return None
+
+    def _assemble_action_reflex(self, chat: str, act_desc: dict) -> tuple[dict | None, dict]:
+        """Run canonical 0-LLM Behavior Tree action-scoped `stop` guardrails and incremental
+        `inject` context assembly (deduplicated per active turn on `Session._turn_injected_nodes`)."""
+        blocked = self._check_action_stop(chat, act_desc)
+        if blocked is not None:
+            return blocked, {}
         sess = self.sessions.get(chat)
         excluded = set(getattr(sess, "_turn_injected_nodes", ()) or ()) if sess is not None else None
         assembled = self.assemble_context(
