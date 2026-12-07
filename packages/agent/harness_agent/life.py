@@ -299,6 +299,9 @@ class Life:
                 self._queued[row["id"]] = {key: value for key, value in row.items() if key != "started"}
         self.waiting = {chat: list(rows) for chat, rows in (saved.get("waiting") or {}).items()}
         self._cooldown_recheck_at: dict[str, float] = {}
+        self._departures: dict[str, dict] = {}
+        self._settling: set[str] = set()
+        self._waiting_for_chat: dict[str, set[str]] = {}
         self.reply_to = {}
         self.tree = Tree(identity)
         if hasattr(self.identity, "__dict__"):
@@ -1623,6 +1626,7 @@ class Life:
             job.stopped = why   # a turn whose session is not this job's yet stops as it begins
             session = self.sessions.get(chat)
             mine = getattr(session, "job", None) is job
+            self._ready.notify_all()
         # Notify SSE / observers immediately so the UI transitions to `stopping` without waiting for teardown.
         self.chats.notify(chat)
         if mine:
@@ -2154,15 +2158,17 @@ class Life:
         if scope == "muted":
             # Place proactive policy is 'off': record passively in history, never queue or wake.
             return
-        self._record_experience_event(
-            chat,
-            place,
-            kind,
-            data,
-            own=own,
-            others=bool(how.get("others")),
-            timestamp=row.get("time") if isinstance(row, dict) else None,
-        )
+        departed = self._is_departed(chat)
+        if not departed:
+            self._record_experience_event(
+                chat,
+                place,
+                kind,
+                data,
+                own=own,
+                others=bool(how.get("others")),
+                timestamp=row.get("time") if isinstance(row, dict) else None,
+            )
         if kind == "commons.message" and not own:
             msg_seq = int(data.get("seq") or 0)
             delivered_seq = int(self._commons_seen_seq.get(chat, 0) or 0)
@@ -2182,11 +2188,23 @@ class Life:
         event = {"seq": row["seq"], "time": row["time"], "kind": kind, "scope": scope, "place": place, "data": data,
                  "addressed": bool(data.get("addressed")), "end": entry.get("end"), "verb": entry.get("verb"),
                  "own": own, "provenance": ev_provenance, "others": how.get("others")}
-        if (
+        queued_waiting = (
             not (scope == "internal" and kind in ("place.online", "place.offline"))
             and not (own and kind == "folder.changed")
-        ):
+        )
+        if queued_waiting:
             self.waiting.setdefault(chat, []).append(event)
+        if departed:
+            # Departure-Scoped Suspension: while departed from `chat`, persist events into
+            # history & `self.waiting[chat]` without waking `chat`, advancing `_commons_seen_seq`,
+            # or leaking early into cross-place `self.experience`.
+            if queued_waiting and not own and scope == "world":
+                with self._lock:
+                    dep = self._departures.get(chat)
+                    if dep is not None:
+                        dep["has_deferred_events"] = True
+            self._persist()
+            return
         # Only genuinely relevant world events that are NOT absorbed by a `nothing` reflex
         # reset the idle-settled latch. Evaluate the Behavior Tree first so muted/ignored
         # observations (e.g. `ignore_*_folder_changed`, `commons_sidebar_quiet`) never clear
@@ -3972,6 +3990,13 @@ class Life:
                 extra["intention"] = data["id"]
             if event and event.get("kind") == "calendar.due" and data.get("id"):
                 extra["entry"] = data["id"]
+            wait_src = None
+            if event and event.get("kind") == "room.handoff":
+                wait_src = str(data.get("source_chat") or data.get("origin_chat") or "").strip() or None
+            elif event and data.get("wait_for_chat"):
+                wait_src = data.get("wait_for_chat")
+            if wait_src and wait_src != target_chat:
+                extra["wait_for_chat"] = wait_src
             if isinstance(event, dict) and (
                 event.get("kind") in (
                     "turn.settled",
@@ -4043,8 +4068,12 @@ class Life:
         self.chats.record(MAIN, kind, text=text, **({"in_chat": chat} if chat else {}), **({"node": node} if node else {}))
 
     def _route_waiting(self, chat) -> None:
+        if self._is_departed(chat):
+            return
         for event in list(self.waiting.get(chat) or ()):
             self._route(chat, event)
+        if not self._chat_has_active_or_queued_work(chat) and not self._is_departed(chat):
+            self._settle_departures_for(chat)
 
     def _emit_internal_event(
         self,
@@ -4177,6 +4206,7 @@ class Life:
         if whose != "owner" and self._is_context_overflow_halted(chat):
             return
         with self._lock:
+            incoming_wait = data.get("wait_for_chat")
             for jid, row in self._queued.items():
                 if row["chat"] == chat and row["kind"] == "wake" and not row.get("started"):
                     if why not in row["why"]:
@@ -4185,6 +4215,10 @@ class Life:
                         row["whose"] = "owner"
                     if extra_triggers:
                         row.setdefault("trigger_events", []).extend(extra_triggers)
+                    if incoming_wait:
+                        merged_wait = self._merge_wait_for_chat(row.get("wait_for_chat"), incoming_wait)
+                        if merged_wait:
+                            row["wait_for_chat"] = merged_wait
                     for qjob in self.queues.get(chat) or ():
                         if qjob.id == jid:
                             if why not in (qjob.data.get("why") or ()):
@@ -4193,6 +4227,10 @@ class Life:
                                 qjob.data["whose"] = "owner"
                             if extra_triggers:
                                 qjob.data.setdefault("trigger_events", []).extend(extra_triggers)
+                            if incoming_wait:
+                                merged_wait = self._merge_wait_for_chat(qjob.data.get("wait_for_chat"), incoming_wait)
+                                if merged_wait:
+                                    qjob.data["wait_for_chat"] = merged_wait
                             break
                     self._persist()
                     return
@@ -4245,7 +4283,7 @@ class Life:
             if not self.waiting.get(chat):
                 self._cooldown_recheck_at.pop(chat, None)
                 continue
-            if chat in self.busy:
+            if chat in self.busy or self._is_departed(chat):
                 continue
             self._cooldown_recheck_at.pop(chat, None)
             self._route_waiting(chat)
@@ -4481,6 +4519,7 @@ class Life:
         row: dict,
         note_text: str,
         now_ts: float,
+        stay: bool = False,
     ) -> dict:
         """Rate-limited, Standard-BT-governed gentle wake of `MAIN` for a local-trusted
         Commons room-to-personal handoff. External shared rooms NEVER auto-wake."""
@@ -4628,7 +4667,13 @@ class Life:
             self._last_room_to_personal_wake_at = now_ts
             queued_behind_active_turn = MAIN in self.busy
         self._mark_active(now_ts)
-        self._answer(MAIN, taken, handoff_ev, view=view)
+        registered_dep = False
+        if not stay:
+            handoff_ev["data"]["wait_for_chat"] = chat
+            registered_dep = self._register_departure(chat, MAIN, reason="handoff")
+        answered = self._answer(MAIN, taken, handoff_ev, view=view)
+        if registered_dep and answered is False:
+            self._unregister_departure(chat)
         msg = (
             "Stepping over to your personal workspace — queued behind your active workspace turn "
             "for independent review (untrusted shared-room source; no privileges escalated)."
@@ -4943,12 +4988,18 @@ class Life:
         counts + wall-clock HH:MM. NEVER includes private chat titles, folder paths,
         approval targets/args, private task counts, or other-room names/titles/content."""
         now_ts = float(self.clock())
-        active_private = sum(
-            1
-            for c in list(self.busy)
-            if not self._is_shared_chat(c) and self._commons_room_of(c) is None
-        )
+        active_private = 0
+        background_workers = 0
+        for c in list(self.busy):
+            if self._is_shared_chat(c) or self._commons_room_of(c) is not None:
+                continue
+            if self._is_background_worker_chat(c):
+                background_workers += 1
+            else:
+                active_private += 1
         space_part = f"personal_space=busy ({active_private} active)" if active_private > 0 else "personal_space=idle"
+        if background_workers > 0:
+            space_part = f"{space_part} | background_workers={background_workers}"
         pending_approvals = (
             list(self.approvals.pending())
             if hasattr(self, "approvals") and self.approvals is not None
@@ -5169,12 +5220,14 @@ class Life:
             hook = self.hooks.get("intended")
             if hook:
                 hook(row)
+            stay_or_bg = bool(request.get("stay") or request.get("background"))
             wake_receipt = self._maybe_gentle_wake_personal_from_room(
                 chat,
                 source_room=source_room,
                 row=row,
                 note_text=note_text,
                 now_ts=now_ts,
+                stay=stay_or_bg,
             )
             if bound_task_id:
                 self._update_room_handoff_task_progress(
@@ -5333,6 +5386,7 @@ class Life:
         raw_vis = str(request.get("visibility") or "").strip().lower()
         visibility = raw_vis if raw_vis in ("private", "shared") else "private"
         source_room = str(request.get("source_room") or "").strip().lstrip("#")
+        stay_or_bg = bool(request.get("stay") or request.get("background"))
         now_ts = self.clock()
         row = {
             "id": f"i{time.time_ns() % 10**10}",
@@ -5346,6 +5400,7 @@ class Life:
             **({"breakpoint": breakpoint_text} if breakpoint_text else {}),
             **({"source_room": source_room} if source_room else {}),
             **({"place": target_place} if target_place else {}),
+            **({"stay": True} if stay_or_bg else {}),
             **when,
             "created": now_ts,
             "touched_at": now_ts,
@@ -5356,8 +5411,14 @@ class Life:
         hook = self.hooks.get("intended")
         if hook:
             hook(row)
-        if when.get("at") is not None and when["at"] <= self.clock() + 0.5 and self.alive and not self.paused:
-            self.inbox.put(("tick",))
+        if when.get("at") is not None and when["at"] <= self.clock() + 0.5 and not self.paused:
+            resolved_place = self._resolve_place_id(target_place) if target_place else None
+            target_chat = self._intention_target_chat(row, resolved_place)
+            if target_chat != chat and (self.alive or chat in self.busy):
+                # Register direct hop & enqueue immediately without waiting for `_tick()` gap.
+                self._dispatch_intentions([row])
+            elif self.alive:
+                self.inbox.put(("tick",))
         return {"intended": row}
 
     _TRUSTED_GOAL_SIGNAL_SOURCES = frozenset({
@@ -5764,7 +5825,21 @@ class Life:
                     changed = True
                 else:
                     consumed.append(row)
-                self._answer(target_chat, taken, ev)
+                origin_chat = str(row.get("chat") or "").strip()
+                answer_obj = (taken.get("answer") or {}) if isinstance(taken, dict) else {}
+                registered_dep = False
+                if (
+                    origin_chat
+                    and origin_chat != target_chat
+                    and "wake" in answer_obj
+                    and not row.get("stay")
+                    and not row.get("background")
+                ):
+                    ev["data"]["wait_for_chat"] = origin_chat
+                    registered_dep = self._register_departure(origin_chat, target_chat, reason="step_over")
+                answered = self._answer(target_chat, taken, ev)
+                if registered_dep and answered is False:
+                    self._unregister_departure(origin_chat)
         if consumed:
             ids = {row["id"] for row in consumed}
             self._fired_intentions = [
@@ -11144,6 +11219,182 @@ class Life:
                 self._ready.wait(5)
         return None
 
+    _DEPARTURE_AWAY_PRESENCE = "外出中"
+
+    def _is_departed(self, chat: str) -> bool:
+        with self._lock:
+            return chat in self._departures
+
+    def _is_background_worker_chat(self, chat: str) -> bool:
+        """True for isolated background workers (`worker=True`) and agent-spawned
+        isolated worktree sub-windows that run independently in the background."""
+        if self._is_worker_chat(chat):
+            return True
+        try:
+            meta = self.chats.meta(chat)
+        except Exception:
+            return False
+        if not isinstance(meta, dict):
+            return False
+        return bool(
+            meta.get("created_by") == "agent"
+            and (meta.get("isolation") == "worktree" or bool((meta.get("copy") or {}).get("folder")))
+        )
+
+    def _chat_has_active_or_queued_work(self, chat: str) -> bool:
+        with self._ready:
+            return bool(chat in self.busy or chat in self.current or self.queues.get(chat))
+
+    @staticmethod
+    def _normalize_wait_chats(raw) -> list[str]:
+        if not raw:
+            return []
+        if isinstance(raw, str):
+            val = raw.strip()
+            return [val] if val else []
+        if isinstance(raw, (list, tuple, set)):
+            out: list[str] = []
+            for item in raw:
+                val = str(item or "").strip()
+                if val and val not in out:
+                    out.append(val)
+            return out
+        return []
+
+    @classmethod
+    def _merge_wait_for_chat(cls, existing, incoming):
+        merged = cls._normalize_wait_chats(existing)
+        for item in cls._normalize_wait_chats(incoming):
+            if item not in merged:
+                merged.append(item)
+        if not merged:
+            return None
+        return merged[0] if len(merged) == 1 else merged
+
+    def _set_commons_room_away_presence(self, origin_chat: str, *, away: bool) -> str | None:
+        """Set or clear coarse L4-safe room-level '外出中' presence on `origin_chat`'s
+        Commons room without ever leaking private destination, path, or task details."""
+        slug = self._commons_room_of(origin_chat)
+        if not slug or self.commons_space is None:
+            return None
+        place_obj = self.places.get("commons")
+        pres_id = getattr(place_obj, "presence", None)
+        src = f"presence/{pres_id}" if pres_id else None
+        if away:
+            prev_text: str | None = None
+            try:
+                cur_members = self.commons_space.members(room=slug)
+                me = next((m for m in cur_members if str(m.get("id") or "") == self.identity.id), None)
+                if me is not None:
+                    prev_text = str(me.get("presence") or "")
+            except Exception:
+                prev_text = None
+            try:
+                self.commons_space.set_room_presence(
+                    slug,
+                    self.identity.id,
+                    self.identity.name,
+                    self._DEPARTURE_AWAY_PRESENCE,
+                    source=src,
+                )
+            except Exception:
+                pass
+            return prev_text
+        try:
+            self.commons_space.set_room_presence(
+                slug,
+                self.identity.id,
+                self.identity.name,
+                None,
+                source=src,
+            )
+        except Exception:
+            pass
+        return None
+
+    def _register_departure(self, origin_chat: str, target_chat: str, *, reason: str = "step_over") -> bool:
+        """Register an explicit cross-place departure `origin_chat -> target_chat`.
+
+        Preserves direct hop chains (`A -> B` and `B -> C`; NEVER rewrites `A` to point to `C`).
+        No global lock, no place-name hardcoding, strict L4 room-level '外出中' presence only.
+        """
+        origin = str(origin_chat or "").strip()
+        target = str(target_chat or "").strip()
+        if not origin or not target or origin == target:
+            return False
+        if origin not in self.chats.ids():
+            return False
+        if self._is_background_worker_chat(origin) or self._is_background_worker_chat(target):
+            return False
+        try:
+            if self.chats.meta(origin).get("archived"):
+                return False
+        except Exception:
+            pass
+        with self._lock:
+            existing = self._departures.get(origin)
+            already_away = existing is not None
+            prev_presence = existing.get("prev_presence") if existing is not None else None
+            has_deferred = bool(existing.get("has_deferred_events")) if existing is not None else False
+            self._departures[origin] = {
+                "target_chat": target,
+                "reason": str(reason or "step_over"),
+                "departed_at": float(self.clock()),
+                "has_deferred_events": has_deferred,
+                "prev_presence": prev_presence,
+            }
+        if not already_away:
+            saved_prev = self._set_commons_room_away_presence(origin, away=True)
+            with self._lock:
+                entry = self._departures.get(origin)
+                if entry is not None and entry.get("prev_presence") is None:
+                    entry["prev_presence"] = saved_prev
+        return True
+
+    def _unregister_departure(self, origin_chat: str) -> dict | None:
+        """Clear any room-level '外出中' presence and remove `origin_chat` from `_departures`."""
+        origin = str(origin_chat or "").strip()
+        with self._lock:
+            cur = self._departures.get(origin)
+            if cur is None:
+                return None
+            dep_ts = cur.get("departed_at")
+        self._set_commons_room_away_presence(origin, away=False)
+        with self._lock:
+            cur_after = self._departures.get(origin)
+            if cur_after is not None and cur_after.get("departed_at") == dep_ts:
+                return self._departures.pop(origin, None)
+            return None
+
+    def _settle_departures_for(self, finished_chat: str) -> None:
+        """Unconditionally unwind departures targeting `finished_chat` step by step."""
+        self._settle_departures_recursive(finished_chat, set())
+
+    def _settle_departures_recursive(self, finished_chat: str, visited: set[str]) -> None:
+        if not finished_chat or finished_chat in visited:
+            return
+        visited.add(finished_chat)
+        with self._lock:
+            if finished_chat in self._departures:
+                # `finished_chat` just departed downstream (e.g. B -> C); keep upstream A suspended.
+                return
+            upstream = [
+                (origin, dict(info))
+                for origin, info in list(self._departures.items())
+                if info.get("target_chat") == finished_chat
+            ]
+        for origin, info in upstream:
+            self._unregister_departure(origin)
+            if self._chat_has_active_or_queued_work(origin):
+                # `origin` already has a queued/running return job; upstream grand_origin waits for it.
+                continue
+            waiting_rows = list(self.waiting.get(origin) or ())
+            if info.get("has_deferred_events") and waiting_rows and not self.closing.is_set() and not self.paused:
+                self.inbox.put(("route_waiting", origin))
+                continue
+            # Completely idle: cascade upstream so grand_origin never dangles.
+            self._settle_departures_recursive(origin, visited)
+
     def _work(self, chat) -> None:
         while True:
             job = self._next(chat)
@@ -11152,7 +11403,14 @@ class Life:
             is_own_delegated = job.kind == "delegated" and job.data.get("whose", "own") != "owner"
             if self.paused and (job.kind == "wake" or is_own_delegated):
                 # Paused: the model is not woken; the events wait and are handled on resuming.
-                self._over(chat, job)
+                self._settling.add(chat)
+                try:
+                    self._over(chat, job, notify=False)
+                    self._settle_departures_for(chat)
+                finally:
+                    with self._ready:
+                        self._settling.discard(chat)
+                        self._ready.notify_all()
                 continue
             if (
                 (job.kind == "wake" or is_own_delegated)
@@ -11163,7 +11421,14 @@ class Life:
                 # compacted or cleared by owner intervention.
                 self.chats.record(chat, "deferred", job=job.id, reason="context_overflow_halted",
                                   why=job.data.get("why"))
-                self._over(chat, job)
+                self._settling.add(chat)
+                try:
+                    self._over(chat, job, notify=False)
+                    self._settle_departures_for(chat)
+                finally:
+                    with self._ready:
+                        self._settling.discard(chat)
+                        self._ready.notify_all()
                 continue
             why = self.may_wake(job.data.get("whose", "own")) if (job.kind == "wake" or is_own_delegated) else None
             if why:
@@ -11173,7 +11438,14 @@ class Life:
                 self.waiting.setdefault(chat, [])
                 self._persist()
                 self.chats.record(chat, "deferred", job=job.id, reason=why, why=job.data.get("why"))
-                self._over(chat, job)
+                self._settling.add(chat)
+                try:
+                    self._over(chat, job, notify=False)
+                    self._settle_departures_for(chat)
+                finally:
+                    with self._ready:
+                        self._settling.discard(chat)
+                        self._ready.notify_all()
                 continue
             body = self._body(chat)
             acquired_body = False
@@ -11181,6 +11453,24 @@ class Life:
             session = None
             queued_review = False
             try:
+                wait_sources = [s for s in self._normalize_wait_chats(job.data.get("wait_for_chat")) if s != chat]
+                if wait_sources and not job.stopped and not self.closing.is_set():
+                    with self._ready:
+                        self._waiting_for_chat[chat] = set(wait_sources)
+                        try:
+                            while (
+                                not job.stopped
+                                and not self.closing.is_set()
+                                and any(
+                                    s in self.busy
+                                    or s in self._settling
+                                    or (s in self.current and s not in self._waiting_for_chat)
+                                    for s in wait_sources
+                                )
+                            ):
+                                self._ready.wait(0.05)
+                        finally:
+                            self._waiting_for_chat.pop(chat, None)
                 if body is not None and not job.stopped and not self.closing.is_set():
                     if body.acquire(blocking=False):
                         acquired_body = True
@@ -11329,11 +11619,18 @@ class Life:
                     else None
                 )
                 had_error = bool(isinstance(job.result, dict) and job.result.get("error"))
-                self._live(chat, None, None)
-                self.busy.discard(chat)
-                if acquired_body:
-                    body.release()
-                self._over(chat, job)
+                self._settling.add(chat)
+                try:
+                    self._live(chat, None, None)
+                    self.busy.discard(chat)
+                    if acquired_body:
+                        body.release()
+                    self._over(chat, job, notify=False)
+                    self._settle_departures_for(chat)
+                finally:
+                    with self._ready:
+                        self._settling.discard(chat)
+                        self._ready.notify_all()
                 is_resumed_delegated = bool(
                     job.kind == "wake"
                     and (
@@ -11352,15 +11649,16 @@ class Life:
                 # If fresh world events arrived while this chat was busy (coalesced),
                 # re-route them now instead of stranding them in self.waiting[chat].
                 if not self.closing.is_set() and not self.paused and not had_error:
-                    pending = list(self.waiting.get(chat) or ())
-                    if any(e.get("scope") == "world" and not e.get("own") for e in pending):
-                        self.inbox.put(("route_waiting", chat))
+                    if not self._is_departed(chat):
+                        pending = list(self.waiting.get(chat) or ())
+                        if any(e.get("scope") == "world" and not e.get("own") for e in pending):
+                            self.inbox.put(("route_waiting", chat))
                     # When a user-started non-worktree `new` thread on a place finishes, release
                     # any world events coalesced on the canonical `place` chat while the thread ran.
                     done_meta = self.chats.meta(chat)
                     if done_meta.get("kind") == "new" and done_meta.get("place") and not (done_meta.get("copy") or {}).get("folder"):
                         place_chat = self.chats.find(done_meta["place"])
-                        if place_chat and place_chat != chat and any(
+                        if place_chat and place_chat != chat and not self._is_departed(place_chat) and any(
                             e.get("scope") == "world" and not e.get("own") for e in (self.waiting.get(place_chat) or ())
                         ):
                             self.inbox.put(("route_waiting", place_chat))
@@ -11369,11 +11667,13 @@ class Life:
                     if queued_review and self.alive and done_meta.get("kind") in ("new", "sub"):
                         self.inbox.put(("chat_quiet", chat))
 
-    def _over(self, chat, job) -> None:
+    def _over(self, chat, job, *, notify: bool = True) -> None:
         """The job is done with, whatever came of it."""
         with self._ready:
             if self.current.get(chat) is job:
                 del self.current[chat]
+            if notify:
+                self._ready.notify_all()
         self._forget(job)
         self.chats.notify(chat)
         job.done.set()

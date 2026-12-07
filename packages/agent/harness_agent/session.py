@@ -470,6 +470,8 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "kind": {"type": "string", "enum": ["thread", "idea", "act", "practice"]},
                 "status": {"type": "string", "enum": ["incubating", "active", "deferred"]},
                 "place": {"type": "string"},
+                "stay": {"type": "boolean"},
+                "background": {"type": "boolean"},
                 "id": {"type": "string"},
             },
             "additionalProperties": False,
@@ -817,6 +819,14 @@ _SHARED_ROOM_INTEND_METADATA: tuple[str, dict] = (
             "task_id": {
                 "type": "string",
                 "description": "Optional existing room task_id to attach follow-up details onto instead of creating a separate task.",
+            },
+            "stay": {
+                "type": "boolean",
+                "description": "Keep this room active instead of suspending while away.",
+            },
+            "background": {
+                "type": "boolean",
+                "description": "Alias for stay.",
             },
         },
         "required": ["what"],

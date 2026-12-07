@@ -405,6 +405,7 @@ class CommonsSpace:
         self._room_file_sizes: dict[str, int] = {}
         self._files_meta: dict[str, dict[str, Any]] = {}
         self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated}
+        self._room_presence: dict[str, dict[str, str]] = {}  # room_slug -> {sender_id: coarse presence override}
         self._presence_map: dict[str, tuple[str, str]] = {}  # asp presence -> (sender_id, sender_name)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -908,6 +909,7 @@ class CommonsSpace:
                 self._messages.pop(slug, None)
                 self._idempotency_index.pop(slug, None)
                 self._room_file_sizes.pop(slug, None)
+                self._room_presence.pop(slug, None)
                 log_path = self.rooms_dir / f"{slug}.jsonl"
                 try:
                     log_path.unlink(missing_ok=True)
@@ -1054,9 +1056,16 @@ class CommonsSpace:
             "summary": summary,
         }
 
-    def members(self) -> list[dict[str, Any]]:
+    def members(self, *, room: str | None = None) -> list[dict[str, Any]]:
+        slug = self._resolve_room_slug(room) if room else None
         with self._lock:
-            rows = [dict(m) for m in self._members.values()]
+            overrides = dict(self._room_presence.get(slug) or {}) if slug else {}
+            rows = []
+            for m in self._members.values():
+                row = dict(m)
+                if overrides and row["id"] in overrides:
+                    row["presence"] = overrides[row["id"]]
+                rows.append(row)
         rows.sort(key=lambda m: (not m.get("online"), -float(m.get("updated") or 0)))
         return rows
 
@@ -1072,7 +1081,7 @@ class CommonsSpace:
             return {
                 "room": dict(info),
                 "messages": [dict(m) for m in msgs],
-                "members": self.members(),
+                "members": self.members(room=slug),
             }
 
     def get_message(self, message_id: str, *, room: str | None = None) -> dict[str, Any] | None:
@@ -1380,6 +1389,47 @@ class CommonsSpace:
             source=source,
         )
         return member
+
+    def set_room_presence(
+        self,
+        room: str,
+        sender_id: str,
+        sender_name: str,
+        text: str | None,
+        *,
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        """Set or clear a per-room coarse presence override (e.g. '外出中') without
+        clobbering the member's global ambient presence or other rooms."""
+        slug = self._resolve_room_slug(room)
+        clean = " ".join(str(text or "").split()).strip()[:160]
+        sid = str(sender_id)
+        with self._lock:
+            member = self.register_member(sid, sender_name, online=True)
+            if clean:
+                self._room_presence.setdefault(slug, {})[sid] = clean
+                effective = clean
+            else:
+                bucket = self._room_presence.get(slug)
+                if bucket is not None:
+                    bucket.pop(sid, None)
+                    if not bucket:
+                        self._room_presence.pop(slug, None)
+                effective = str(member.get("presence") or "")
+            out = {**member, "presence": effective}
+        self._emit_asp(
+            "commons.presence",
+            {
+                "sender": sid,
+                "name": str(sender_name),
+                "room": slug,
+                "presence": effective,
+                "others": True,
+                "time": out["updated"],
+            },
+            source=source,
+        )
+        return out
 
     # -- shared directory API (sandboxed `<root>/files/`, zero path traversal) -----------
 
