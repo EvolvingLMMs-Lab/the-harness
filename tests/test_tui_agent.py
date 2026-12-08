@@ -141,6 +141,48 @@ class AgentChatTests(Base):
         with self.assertRaises(ValueError):
             conversation.confirm(True)  # nothing waits any more
 
+    def test_an_approval_for_a_place_supports_allow_for_this_place_via_tui(self):
+        life = self.life()
+        conversation, following = self.follow(life)
+        answer = {}
+        threading.Thread(
+            target=lambda: answer.update(
+                state=life.approvals.ask(
+                    "main",
+                    "git push origin main",
+                    verb="send",
+                    place="demo-repo",
+                    effect="send",
+                )
+            ),
+            daemon=True,
+        ).start()
+        card = wait_for(lambda: [r for r in following.records if r.get("event") == "approval"
+                                 and r.get("state") == "waiting"])[0]
+        found = bare_chat(conversation=conversation, identity={"id": "default", "name": "default"})
+        found._print = lambda *lines: None
+        found._agent_show(card)
+        self.assertEqual(
+            found.ask["options"],
+            [
+                ("once", "Allow once"),
+                ("session", "Allow for this session"),
+                ("place", "Allow for this place"),
+                (None, "Deny"),
+            ],
+        )
+        found._answer(2)
+        function, *args = found.sent[-1]
+        function(*args)
+        wait_for(lambda: answer.get("state"))
+        self.assertEqual(answer["state"], ("approved", "allowed for this place"))
+        active_norms = life.norm("main", {"op": "list"})["norms"]
+        self.assertEqual(len(active_norms), 1)
+        self.assertEqual(active_norms[0]["place"], "demo-repo")
+        self.assertEqual(active_norms[0]["effects"], ["send"])
+        self.assertEqual(active_norms[0]["by"], "owner")
+        self.assertEqual(active_norms[0]["action"], "allow")
+
     def test_the_chat_prints_records_and_skips_its_own_echo(self):
         conversation = SimpleNamespace(pending={}, title="Main conversation", life={})
         found = bare_chat(conversation=conversation, echoed="hello", identity={"id": "default", "name": "default"})

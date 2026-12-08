@@ -59,6 +59,7 @@ jobs:
         run: |
           python -m unittest -v \
             test_agent_package_layout \
+            test_approval_place_scope \
             test_initial_orientation_isolation \
             test_commons_ergonomics_and_safety \
             test_memory_usage_stats \

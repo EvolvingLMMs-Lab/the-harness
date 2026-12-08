@@ -6,11 +6,12 @@ from datetime import datetime
 import inspect
 from pathlib import Path
 import re
+import secrets
 import threading
 import time
 from typing import TYPE_CHECKING
 
-from harness.sdk import Problem
+from harness.sdk import Problem, authority as safety
 from harness_agent.memory.state import save
 from harness_agent.memory.task_board import (
     OutboxTransitionError,
@@ -1425,6 +1426,46 @@ class _LifeChatsMixin:
                 **({"auth_bumped_tasks": [t["task_id"] for t in bumped_tasks]} if bumped_tasks else {}),
             }
         return {"error": f"unknown norm op {op!r}"}
+
+    def grant_owner_place_norm(self, place: str, effect: str, *, chat: str | None = None) -> dict | None:
+        """Persist an owner-signed allow norm for `(place, effect)` from an owner approval
+        action (`scope="place"`). Fails closed unless `place` is non-empty and `effect` is in
+        `safety.APPROVE` (never `credentials` or `login`). Reuses any existing active owner
+        allow norm already covering `(place, effect)` without duplicating."""
+        place_id = self._resolve_place_id(place)
+        eff = str(effect or "").strip().lower()
+        if not place_id or eff not in safety.APPROVE:
+            return None
+        for existing in self.norms:
+            if (
+                existing.get("status", "active") == "active"
+                and existing.get("place") == place_id
+                and str(existing.get("action") or "deny").lower() == "allow"
+                and existing.get("by") == "owner"
+                and eff in {str(e).strip().lower() for e in (existing.get("effects") or []) if e}
+            ):
+                return existing
+        used_ids = {str(r.get("id") or "") for r in self.norms}
+        norm_id = f"n{time.time_ns() % 10**10}"
+        while norm_id in used_ids:
+            norm_id = f"n{(time.time_ns() + secrets.randbelow(10000) + 1) % 10**10}"
+        now = self.clock()
+        row = {
+            "id": norm_id,
+            "place": place_id,
+            "rule": f"Allow {eff} in {place_id}"[:300],
+            "mode": "custom",
+            "action": "allow",
+            "effects": [eff],
+            "by": "owner",
+            "status": "active",
+            "updated": now,
+        }
+        self.norms = [*self.norms, row][-NORMS_MAX:]
+        save(self.identity.directory / "norms.json", self.norms)
+        if chat:
+            self.chats.record(chat, "norm", op="set", **{k: v for k, v in row.items() if k != "updated"})
+        return row
 
     def _dispatch_intentions(self, rows) -> None:
         """Route due intentions through T_0; consume one-shot intentions ONLY when T_0 selects

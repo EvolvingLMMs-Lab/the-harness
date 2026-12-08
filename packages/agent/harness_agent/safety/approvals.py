@@ -250,12 +250,67 @@ class Approvals:
         with self._lock:
             return row["state"], row.get("reason") or ""
 
+    def _grant_place_norm(self, place_id: str, eff: str, *, chat: str | None = None) -> dict | None:
+        """Persist an owner-signed allow norm for `(place_id, eff)` through the canonical
+        `Life.grant_owner_place_norm` helper (or fallback to `norms.json` on stub lifes)."""
+        from harness.sdk import authority as safety
+
+        clean_place = str(place_id or "").strip()
+        clean_eff = str(eff or "").strip().lower()
+        if not clean_place or clean_eff not in safety.APPROVE:
+            return None
+        helper = getattr(self.life, "grant_owner_place_norm", None)
+        if callable(helper):
+            return helper(clean_place, clean_eff, chat=chat)
+        norms_path = self.life.identity.directory / "norms.json"
+        norms = getattr(self.life, "norms", None)
+        if not isinstance(norms, list):
+            norms = read(norms_path, [])
+            if not isinstance(norms, list):
+                norms = []
+        for existing in norms:
+            if (
+                isinstance(existing, dict)
+                and existing.get("status", "active") == "active"
+                and existing.get("place") == clean_place
+                and str(existing.get("action") or "deny").lower() == "allow"
+                and existing.get("by") == "owner"
+                and clean_eff in {str(e).strip().lower() for e in (existing.get("effects") or []) if e}
+            ):
+                self.life.norms = norms
+                return existing
+        used_ids = {str(r.get("id") or "") for r in norms if isinstance(r, dict)}
+        norm_id = f"n{time.time_ns() % 10**10}"
+        while norm_id in used_ids:
+            norm_id = f"n{(time.time_ns() + secrets.randbelow(10000) + 1) % 10**10}"
+        row = {
+            "id": norm_id,
+            "place": clean_place,
+            "rule": f"Allow {clean_eff} in {clean_place}"[:300],
+            "mode": "custom",
+            "action": "allow",
+            "effects": [clean_eff],
+            "by": "owner",
+            "status": "active",
+            "updated": self.life.clock(),
+        }
+        norms = [*norms, row][-50:]
+        self.life.norms = norms
+        save(norms_path, norms)
+        return row
+
     def answer(self, request_id, accept, reason="", by="app", scope="once") -> dict:
         """The owner's answer (accepting opaque `id`, external `channel_code`, or legacy `code`).
         The first one wins: {id, state, handled_elsewhere}.
-        `scope`: "once" (default) or "session" (auto-allow the same verb in this chat)."""
-        scope = "session" if str(scope or "once") == "session" else "once"
+        `scope`: "once" (default), "session" (auto-allow the same verb in this chat), or
+        "place" (persist an owner-signed allow norm for (place, effect) across this place)."""
+        from harness.sdk import authority as safety
+
+        raw_scope = str(scope or "once").strip().lower()
+        requested_scope = raw_scope if raw_scope in ("once", "session", "place") else "once"
+        effective_scope = "once"
         sibling_ids: list[str] = []
+        norm_id: str | None = None
         with self._lock:
             row = self._find_row(request_id)
             if row is None:
@@ -263,27 +318,61 @@ class Approvals:
             req_id = str(row.get("id") or row.get("code") or request_id)
             if row["state"] != "waiting":
                 return {"id": req_id, "state": row["state"], "handled_elsewhere": True}
-            if accept and scope == "session":
-                key = str(row.get("verb") or row.get("effect") or "")
+            eff = str(row.get("effect") or "").strip().lower()
+            if accept and requested_scope == "session":
+                key = str(row.get("verb") or eff or "")
                 chat_id = str(row.get("chat") or "")
-                if key and row.get("effect") not in ("login", "credentials"):
+                if key and eff not in ("login", "credentials"):
+                    effective_scope = "session"
                     self._session_allowed.add((chat_id, key))
                     for other in self.rows:
                         other_id = str(other.get("id") or other.get("code") or "")
+                        other_eff = str(other.get("effect") or "").strip().lower()
                         if (
                             other.get("state") == "waiting"
                             and other_id
                             and other_id != req_id
                             and str(other.get("chat") or "") == chat_id
-                            and str(other.get("verb") or other.get("effect") or "") == key
-                            and other.get("effect") not in ("login", "credentials")
+                            and str(other.get("verb") or other_eff or "") == key
+                            and other_eff not in ("login", "credentials")
                         ):
                             sibling_ids.append(other_id)
-        default_reason = ("allowed for this session" if scope == "session" else "approved") if accept else "rejected"
+            elif accept and requested_scope == "place":
+                place_id = str(row.get("place") or "").strip()
+                if place_id and eff in safety.APPROVE:
+                    norm_row = self._grant_place_norm(place_id, eff, chat=row.get("chat"))
+                    if norm_row is not None:
+                        effective_scope = "place"
+                        norm_id = str(norm_row.get("id") or "") or None
+                        canon_place = str(norm_row.get("place") or place_id).strip()
+                        for other in self.rows:
+                            other_id = str(other.get("id") or other.get("code") or "")
+                            other_eff = str(other.get("effect") or "").strip().lower()
+                            other_place = str(other.get("place") or "").strip()
+                            if (
+                                other.get("state") == "waiting"
+                                and other_id
+                                and other_id != req_id
+                                and other_eff == eff
+                                and other_place in (place_id, canon_place)
+                            ):
+                                sibling_ids.append(other_id)
+        if accept:
+            if effective_scope == "place":
+                default_reason = "allowed for this place"
+            elif effective_scope == "session":
+                default_reason = "allowed for this session"
+            else:
+                default_reason = "approved"
+        else:
+            default_reason = "rejected"
         self._end(req_id, "approved" if accept else "rejected", reason or default_reason, by=by)
         for other_id in sibling_ids:
-            self._end(other_id, "approved", reason or "allowed for this session", by=by)
-        return {"id": req_id, "state": row["state"], "handled_elsewhere": False, "scope": scope}
+            self._end(other_id, "approved", reason or default_reason, by=by)
+        result = {"id": req_id, "state": row["state"], "handled_elsewhere": False, "scope": effective_scope}
+        if norm_id:
+            result["norm_id"] = norm_id
+        return result
 
     def _end(self, req_id, state, reason, by=None) -> None:
         with self._lock:

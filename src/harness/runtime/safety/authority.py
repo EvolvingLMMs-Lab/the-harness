@@ -12,7 +12,8 @@ judgement (a refusal reaches it as the outcome "refused" with the reason).
                       freely where authorized; out-of-bounds effects (`send`, `publish`, `pay`,
                       `delete`, `irreversible`) wait for the owner's approval (relaxed per
                       chat on owner turns by `approvals.mode == "full"`, or per place on
-                      autonomous turns only by an explicit owner-authored `Norm_t(e)`)
+                      autonomous and `auto`-mode owner turns by an explicit owner-signed
+                      allow `Norm_t(e)`)
                     - `credentials`: requires owner approval on owner turns (`auto`/`ask`),
                       allowed on owner `full` mode, refused autonomously (`own`) and for `other`
                     - `login`: always left to the owner (refused)
@@ -149,7 +150,8 @@ def evaluate_policy(
     and (for owner turns only) chat execution mode."""
     eff = (effect or "change").lower()
     owner_norm_allows = False
-    if level == "own" and place_id is not None and eff != "read":
+    owner_norm_denies = False
+    if level in ("own", "owner") and place_id is not None and eff != "read":
         for norm in norms or ():
             if norm.get("status", "active") != "active" or norm.get("place") != place_id:
                 continue
@@ -161,11 +163,13 @@ def evaluate_policy(
                     (n_mode in ("no_autonomous_write", "propose_only") and not n_effects)
                     or (n_effects and eff in n_effects)
                 ):
-                    return (
-                        "refuse",
-                        f"scoped norm active for {place_id!r}: {norm.get('rule') or n_mode} "
-                        "(inspect read-only and report/propose instead of modifying files)",
-                    )
+                    if level == "own":
+                        return (
+                            "refuse",
+                            f"scoped norm active for {place_id!r}: {norm.get('rule') or n_mode} "
+                            "(inspect read-only and report/propose instead of modifying files)",
+                        )
+                    owner_norm_denies = True
             elif n_action == "allow" and norm.get("by") == "owner" and eff in n_effects:
                 owner_norm_allows = True
     verdict, reason = check(
@@ -190,6 +194,14 @@ def evaluate_policy(
         return "allow", ""
     if verdict == "refuse" or level != "owner":
         return verdict, reason
+    if (
+        mode == "auto"
+        and verdict == "approve"
+        and owner_norm_allows
+        and not owner_norm_denies
+        and eff in APPROVE
+    ):
+        return "allow", ""
     return in_mode(verdict, reason, mode=mode, effect=eff, verb=verb)
 
 

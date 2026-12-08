@@ -1619,6 +1619,7 @@ function _approvalReasonText(reason) {
     if (!raw || raw === 'approved' || raw === 'rejected') return ''
     const low = raw.toLowerCase()
     if (low === 'allowed for this session') return tt('本会话已允许', 'Allowed for this session')
+    if (low === 'allowed for this place') return tt('本场所已允许', 'Allowed for this place')
     if (low === 'nobody answered in time') return tt('超时未答复', 'Timed out')
     if (low === 'the host restarted while it waited') return tt('宿主重启时已取消', 'Cancelled on host restart')
     if (low === 'the host quit') return tt('宿主已退出', 'Host quit')
@@ -1654,12 +1655,19 @@ export function approvalCard(a, ctx) {
         const why = reasonText ? ` — ${esc(reasonText)}` : ''
         return `<div class="pe card ask" data-approval-id="${reqId}">${head}<div class="na"><span class="oc ${done[0]}">${esc(done[1])}</span><span class="w">${why}</span></div></div>`
     }
-    const allowSession = !['credentials', 'login'].includes(String(a.effect || '').toLowerCase())
-    const denyKey = allowSession ? '3' : '2'
+    const effectLow = String(a.effect || '').toLowerCase()
+    const allowSession = !['credentials', 'login'].includes(effectLow)
+    const allowPlace = Boolean(String(a.place || '').trim())
+        && ['send', 'publish', 'pay', 'delete', 'irreversible'].includes(effectLow)
+    let nextKey = 2
+    const sessionKey = allowSession ? String(nextKey++) : ''
+    const placeKey = allowPlace ? String(nextKey++) : ''
+    const denyKey = String(nextKey)
     return `<div class="pe card ask waiting" data-approval-id="${reqId}" role="group" aria-label="${esc(titleText)}">${head}`
         + `<p class="aq">${tt('允许继续？', 'Allow?')}</p>`
         + `<div class="opts"><button type="button" class="ao" data-act="approve" data-arg="${reqId}"><kbd>1</kbd><span>${tt('允许一次', 'Allow once')}</span></button>`
-        + (allowSession ? `<button type="button" class="ao" data-act="approve-session" data-arg="${reqId}"><kbd>2</kbd><span>${tt('本会话始终允许', 'Allow for this session')}</span></button>` : '')
+        + (allowSession ? `<button type="button" class="ao" data-act="approve-session" data-arg="${reqId}"><kbd>${sessionKey}</kbd><span>${tt('本会话始终允许', 'Allow for this session')}</span></button>` : '')
+        + (allowPlace ? `<button type="button" class="ao" data-act="approve-place" data-arg="${reqId}"><kbd>${placeKey}</kbd><span>${tt('本场所始终允许', 'Allow for this place')}</span></button>` : '')
         + `<button type="button" class="ao" data-act="decline-why" data-arg="${reqId}"><kbd>${denyKey}</kbd><span>${tt('拒绝并说明', 'Deny and explain')}</span><kbd>Esc</kbd></button></div>`
         + `<div class="why" hidden><input type="text" aria-label="${tt('补充说明或替代方案', 'Reason or alternative')}" placeholder="${tt('说明原因或改法（可选）', 'Reason or alternative (optional)')}"><button type="button" class="b" data-act="decline" data-arg="${reqId}">${tt('拒绝', 'Deny')}</button></div>`
         + (a.expires ? `<small class="exp">${tt(`到期 ${clock(a.expires)}`, `Expires ${clock(a.expires)}`)}</small>` : '')

@@ -1721,7 +1721,7 @@ class Chat(Commands):
             else:
                 if name == "approve" and rest:
                     first_word, _, reason_rest = rest.strip().partition(" ")
-                    if first_word.lower() in ("once", "step", "app", "session", "always"):
+                    if first_word.lower() in ("once", "step", "app", "session", "place", "always"):
                         values = {"remember": first_word.lower()}
                         if reason_rest.strip():
                             values["reason"] = reason_rest.strip()
@@ -2524,6 +2524,8 @@ class Completions(Completer):
     def words(self, name: str) -> list:
         """The words the command /name takes that can be listed."""
         if name == "approve":
+            if isinstance(getattr(self.chat, "conversation", None), life.AgentChat):
+                return ["once", "session", "place"]
             return list(APPROVE_WORDS)
         if name == "mode":
             return ["plan", "ask", "auto", "full"]

@@ -533,10 +533,10 @@ class AgentChat:
         raw_scope = str(remember or "").strip().lower()
         if raw_scope in ("", "once", "step"):
             scope = "once"
-        elif raw_scope in ("session", "always", "app"):
+        elif raw_scope in ("session", "place", "always", "app"):
             scope = raw_scope
         else:
-            raise ValueError(f"unknown approval scope {remember!r}: use once, session, or always")
+            raise ValueError(f"unknown approval scope {remember!r}: use once, session, place, or always")
         answer = self.client.post("approvals", {"id": req_id, "accept": bool(accept), "reason": reason or "",
                                                 "scope": scope})
         self.pending.pop(req_id, None)
@@ -1130,7 +1130,9 @@ def _approval_headline(record: dict) -> str:
 
 def approval_ask(record) -> dict:
     """What the chat asks for an approval card: SSOT headline/target, effect label,
-    and the three Claude Code / Desktop-aligned answers."""
+    and Desktop-aligned approval answers (including place scope when applicable)."""
+    from ..runtime.safety import authority as safety_authority
+
     eff_label = record.get("effect_label")
     if isinstance(eff_label, dict):
         kind_label = str(eff_label.get("en") or eff_label.get("zh") or "").strip()
@@ -1139,8 +1141,15 @@ def approval_ask(record) -> dict:
         kind_label = "" if raw_verb.lower() in ("other", "tool", "action", "task step") else raw_verb
     left = max(0, round((float(record.get("expires") or 0) - time.time()) / 60)) if record.get("expires") else None
     parts = [p for p in (kind_label, record.get("place"), f"expires in {left} min" if left else "") if p]
-    allow_session = str(record.get("effect") or "").strip().lower() not in ("credentials", "login")
-    options = [("once", "Allow once"), ("session", "Allow for this session"), (None, "Deny")] if allow_session else [("once", "Allow once"), (None, "Deny")]
+    eff = str(record.get("effect") or "").strip().lower()
+    allow_session = eff not in ("credentials", "login")
+    allow_place = bool(str(record.get("place") or "").strip()) and eff in safety_authority.APPROVE
+    options = [("once", "Allow once")]
+    if allow_session:
+        options.append(("session", "Allow for this session"))
+    if allow_place:
+        options.append(("place", "Allow for this place"))
+    options.append((None, "Deny"))
     return {"what": _approval_headline(record), "why": " · ".join(str(p) for p in parts),
             "options": options,
             "request_id": record.get("id") or record.get("code")}

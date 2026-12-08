@@ -1443,6 +1443,7 @@ function actions() {
     on('update-check', () => update.check(app))
     on('approve', (n) => answer(n.dataset.arg, true))
     on('approve-session', (n) => answer(n.dataset.arg, true, '', 'session'))
+    on('approve-place', (n) => answer(n.dataset.arg, true, '', 'place'))
     on('decline-why', (n) => thread.declineWhy(n))
     on('decline', (n) => answer(n.dataset.arg, false, thread.reasonOf(n)))
     on('card-dismiss', (n) => n.closest('.pe').remove())
