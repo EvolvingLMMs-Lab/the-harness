@@ -17,6 +17,13 @@ TAURI_UPDATER_PUBKEY (or tools/installers/updater.pub) is put into the build, an
 TAURI_SIGNING_PRIVATE_KEY set the build also signs the update bundles. Without the private
 key the installers are built without update bundles. Never commit a private key.
 
+On macOS, when APPLE_SIGNING_IDENTITY (or APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD in CI)
+is set, every Mach-O binary inside runtime/ is signed with Hardened Runtime and a secure
+timestamp (and python3.12 with macos/python.entitlements) before Tauri bundles the .app. When
+notarization credentials are also given (APPLE_API_KEY + APPLE_API_KEY_PATH or
+APPLE_API_PRIVATE_KEY, with optional APPLE_API_ISSUER for Team keys; or APPLE_ID +
+APPLE_PASSWORD + APPLE_TEAM_ID), .app and .dmg bundles are notarized and stapled.
+
 A channel is decided here and nowhere else. The stable channel is the release: The Harness.
 The dev channel (--channel dev) is an app of its own beside it, as VS Code Insiders is beside
 VS Code: The Harness Dev, version CORE-dev.N (N: --build-number, the CI run's number), its
@@ -28,13 +35,17 @@ signed, since it lives on its updates.
 """
 
 import argparse
+import base64
+import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import secrets
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -45,6 +56,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SHELL = ROOT / "packages" / "app" / "shell"
 RUNTIME = SHELL / "src-tauri" / "runtime"
 LAUNCHER = SHELL / "launcher"
+PYTHON_ENTITLEMENTS = SHELL / "src-tauri" / "macos" / "python.entitlements"
 WORK = ROOT / "build" / "installers"
 
 # python-build-standalone: one release, pinned with each archive's SHA-256 (its SHA256SUMS).
@@ -185,6 +197,10 @@ def stage(triple: str, packages, channel: str = STABLE, number: int | None = Non
                           env=probe, capture_output=True, text=True, check=True).stdout.split()
     run([python, "-m", "pip", "install", "--no-cache-dir", "--no-warn-script-location", "--disable-pip-version-check",
          "--no-deps", *pins])
+    # Deterministic hash-based bytecode for every module in runtime/python/lib so running the
+    # bundled Python never writes or rewrites .pyc files inside a signed macOS .app bundle.
+    run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "checked-hash",
+         RUNTIME / "python" / "lib"], env=probe)
     # The app package's shell/ is this desktop shell (with this runtime in it), not part of the package.
     skip = shutil.ignore_patterns("tests", "__pycache__", "node_modules", "*.pyc", ".pytest_cache", "shell", "target")
     for name in packages:
@@ -240,7 +256,191 @@ def configuration(channel: str = STABLE, number: int | None = None) -> dict:
     return config
 
 
-def tauri(triple: str, bundles: str, channel: str = STABLE, number: int | None = None) -> Path:
+def macho_kind(path: Path) -> str | None:
+    """Return 'executable' for a Mach-O MH_EXECUTE file, 'library' for other Mach-O files
+    (.dylib, .so), or None for symlinks and non-Mach-O files (including Java .class files)."""
+    if not path.is_file() or path.is_symlink():
+        return None
+    with open(path, "rb") as file:
+        head = file.read(32)
+    if len(head) < 16:
+        return None
+    magic = head[:4]
+    if magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+        filetype = struct.unpack("<I", head[12:16])[0]
+    elif magic in (b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"):
+        filetype = struct.unpack(">I", head[12:16])[0]
+    elif magic == b"\xca\xfe\xba\xbe" and len(head) >= 20:
+        nfat = struct.unpack(">I", head[4:8])[0]
+        if not (1 <= nfat <= 8):
+            return None
+        offset = struct.unpack(">I", head[16:20])[0]
+        with open(path, "rb") as file:
+            file.seek(offset)
+            sub = file.read(16)
+        if len(sub) < 16:
+            return None
+        if sub[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+            filetype = struct.unpack("<I", sub[12:16])[0]
+        elif sub[:4] in (b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"):
+            filetype = struct.unpack(">I", sub[12:16])[0]
+        else:
+            return None
+    else:
+        return None
+    return "executable" if filetype == 2 else "library"
+
+
+@contextlib.contextmanager
+def apple_signing_env(environ: dict | None = None):
+    """Prepare ephemeral macOS signing credentials (optional base64 .p12 keychain and/or inline
+    .p8 App Store Connect API private key) and clean them up on exit."""
+    env = dict(os.environ if environ is None else environ)
+    if sys.platform != "darwin":
+        yield env
+        return
+    with tempfile.TemporaryDirectory(prefix="harness-apple-sign-") as temp_dir:
+        temp = Path(temp_dir)
+        inline_key = env.pop("APPLE_API_PRIVATE_KEY", "").strip()
+        if inline_key and not env.get("APPLE_API_KEY_PATH", "").strip():
+            key_bytes = (inline_key + "\n").encode("utf-8") if inline_key.startswith("-----BEGIN") else base64.b64decode(inline_key)
+            key_id = env.get("APPLE_API_KEY", "").strip() or "api"
+            key_file = temp / f"AuthKey_{key_id}.p8"
+            key_file.write_bytes(key_bytes)
+            key_file.chmod(0o600)
+            env["APPLE_API_KEY_PATH"] = str(key_file)
+
+        cert_b64 = env.pop("APPLE_CERTIFICATE", "").strip()
+        cert_pw = env.pop("APPLE_CERTIFICATE_PASSWORD", "")
+        if not cert_b64:
+            yield env
+            return
+
+        p12 = temp / "certificate.p12"
+        p12.write_bytes(base64.b64decode(cert_b64))
+        p12.chmod(0o600)
+        kc_pw = secrets.token_hex(24)
+        keychain = temp / "signing.keychain-db"
+        listed = subprocess.run(["security", "list-keychains", "-d", "user"],
+                                capture_output=True, text=True, check=True).stdout
+        existing = [line.strip().strip('"') for line in listed.splitlines() if line.strip()]
+        try:
+            subprocess.run(["security", "create-keychain", "-p", kc_pw, str(keychain)], check=True)
+            subprocess.run(["security", "set-keychain-settings", "-lut", "21600", str(keychain)], check=True)
+            subprocess.run(["security", "unlock-keychain", "-p", kc_pw, str(keychain)], check=True)
+            subprocess.run(["security", "import", str(p12), "-k", str(keychain), "-P", cert_pw,
+                            "-T", "/usr/bin/codesign", "-T", "/usr/bin/security"], check=True)
+            subprocess.run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:",
+                            "-s", "-k", kc_pw, str(keychain)], check=True)
+            subprocess.run(["security", "list-keychains", "-d", "user", "-s", str(keychain), *existing], check=True)
+            if not env.get("APPLE_SIGNING_IDENTITY", "").strip():
+                found = subprocess.run(["security", "find-identity", "-v", "-p", "codesigning", str(keychain)],
+                                       capture_output=True, text=True, check=True).stdout
+                identities = re.findall(r'"([^"]+)"', found)
+                if not identities:
+                    raise SystemExit("APPLE_CERTIFICATE contains no valid code-signing identity")
+                env["APPLE_SIGNING_IDENTITY"] = next(
+                    (item for item in identities if item.startswith("Developer ID Application:")),
+                    identities[0],
+                )
+            yield env
+        finally:
+            if existing:
+                subprocess.run(["security", "list-keychains", "-d", "user", "-s", *existing], check=False)
+            subprocess.run(["security", "delete-keychain", str(keychain)], check=False)
+
+
+def sign_mac_runtime(runtime: Path, env: dict, entitlements: Path = PYTHON_ENTITLEMENTS) -> None:
+    """Sign all Mach-O binaries inside the staged macOS runtime before Tauri bundles them.
+    Shared libraries (.dylib, .so) are signed first without entitlements; main executables
+    (python3.12) are signed last with Hardened Runtime Python entitlements."""
+    identity = env.get("APPLE_SIGNING_IDENTITY", "").strip()
+    if not identity:
+        return
+    libraries, executables = [], []
+    for path in sorted(runtime.rglob("*")):
+        kind = macho_kind(path)
+        if kind == "library":
+            libraries.append(path)
+        elif kind == "executable":
+            executables.append(path)
+    timestamp = ["--timestamp=none"] if identity == "-" else ["--timestamp"]
+    for path in libraries:
+        run(["codesign", "--force", "--options", "runtime", *timestamp, "--sign", identity, path], env=env)
+    for path in executables:
+        run(["codesign", "--force", "--options", "runtime", *timestamp, "--entitlements", entitlements,
+             "--sign", identity, path], env=env)
+
+
+def notarytool_auth(env: dict) -> list[str]:
+    """Authentication flags for xcrun notarytool: Team API key (with --issuer), Individual API
+    key (without --issuer), or Apple ID + app-specific password + Team ID."""
+    key_id = env.get("APPLE_API_KEY", "").strip()
+    key_path = env.get("APPLE_API_KEY_PATH", "").strip()
+    issuer = env.get("APPLE_API_ISSUER", "").strip()
+    if key_id and key_path:
+        return ["--key", key_path, "--key-id", key_id, *(["--issuer", issuer] if issuer else [])]
+    apple_id = env.get("APPLE_ID", "").strip()
+    password = env.get("APPLE_PASSWORD", "").strip()
+    team_id = env.get("APPLE_TEAM_ID", "").strip()
+    if apple_id and password and team_id:
+        return ["--apple-id", apple_id, "--password", password, "--team-id", team_id]
+    return []
+
+
+def _redact_auth(command: list[str]) -> list[str]:
+    redacted = []
+    hide_next = False
+    for word in command:
+        redacted.append("***" if hide_next else str(word))
+        hide_next = word == "--password"
+    return redacted
+
+
+def notarize_mac_bundles(bundle: Path, env: dict) -> None:
+    """Notarize and staple macOS .app (if not already stapled by Tauri) and .dmg bundles."""
+    auth = notarytool_auth(env)
+    if not auth:
+        return
+    if not env.get("APPLE_SIGNING_IDENTITY", "").strip():
+        raise SystemExit("macOS notarization needs APPLE_SIGNING_IDENTITY (or APPLE_CERTIFICATE)")
+
+    def _notarize(target: Path, archive: Path) -> None:
+        command = ["xcrun", "notarytool", "submit", str(archive), *auth, "--wait", "--output-format", "json"]
+        print("+", " ".join(_redact_auth(command)), flush=True)
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        try:
+            payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        except json.JSONDecodeError:
+            payload = {}
+        if result.returncode != 0 or payload.get("status") != "Accepted":
+            if payload.get("id"):
+                log = subprocess.run(["xcrun", "notarytool", "log", str(payload["id"]), *auth],
+                                     env=env, capture_output=True, text=True)
+                print(log.stdout or log.stderr, file=sys.stderr, flush=True)
+            detail = (result.stderr or result.stdout).strip()
+            raise SystemExit(f"notarization of {target.name} failed: {detail}")
+        run(["xcrun", "stapler", "staple", target], env=env)
+        run(["xcrun", "stapler", "validate", target], env=env)
+
+    macos_dir = bundle / "macos"
+    if macos_dir.is_dir():
+        for app in sorted(macos_dir.glob("*.app")):
+            if subprocess.run(["xcrun", "stapler", "validate", str(app)], env=env, capture_output=True).returncode != 0:
+                with tempfile.TemporaryDirectory(prefix="harness-notarize-") as temp_dir:
+                    zip_path = Path(temp_dir) / f"{app.name}.zip"
+                    run(["ditto", "-c", "-k", "--keepParent", "--sequesterRsrc", app, zip_path], env=env)
+                    _notarize(app, zip_path)
+
+    dmg_dir = bundle / "dmg"
+    if dmg_dir.is_dir():
+        for dmg in sorted(dmg_dir.glob("*.dmg")):
+            if subprocess.run(["xcrun", "stapler", "validate", str(dmg)], env=env, capture_output=True).returncode != 0:
+                _notarize(dmg, dmg)
+
+
+def tauri(triple: str, bundles: str, channel: str = STABLE, number: int | None = None, *,
+          env: dict | None = None) -> Path:
     config = configuration(channel, number)
     if not config["bundle"]["createUpdaterArtifacts"]:
         if channel != STABLE:
@@ -249,12 +449,13 @@ def tauri(triple: str, bundles: str, channel: str = STABLE, number: int | None =
         print("note: no updater key pair given; building without update bundles", flush=True)
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as file:
         json.dump(config, file)
+    extra = {"env": env} if env is not None else {}
     try:
         # The Tauri CLI pinned in package.json, matching the tauri crate of Cargo.lock.
         windows = sys.platform == "win32"
-        run(["npm", "install", "--no-audit", "--no-fund"], cwd=SHELL, shell=windows)
+        run(["npm", "install", "--no-audit", "--no-fund"], cwd=SHELL, shell=windows, **extra)
         run(["npx", "tauri", "build", "--bundles", bundles, "--target", triple, "--config", file.name], cwd=SHELL,
-            shell=windows)
+            shell=windows, **extra)
     finally:
         os.unlink(file.name)
     return SHELL / "src-tauri" / "target" / triple / "release" / "bundle"
@@ -293,8 +494,14 @@ def main(argv=None) -> int:
     if given.stage_only:
         return 0
     platform_key = "linux" if sys.platform.startswith("linux") else sys.platform
-    bundle = tauri(given.target, given.bundles or BUNDLES[platform_key], given.channel, given.build_number)
-    name_mac_update(bundle, given.target)
+    with apple_signing_env() as signing_env:
+        if "apple" in given.target:
+            sign_mac_runtime(RUNTIME, signing_env)
+        bundle = tauri(given.target, given.bundles or BUNDLES[platform_key], given.channel, given.build_number,
+                       env=signing_env)
+        name_mac_update(bundle, given.target)
+        if "apple" in given.target:
+            notarize_mac_bundles(bundle, signing_env)
     print(f"installers: {bundle}")
     for path in sorted(bundle.rglob("*")):
         if path.is_file() and path.suffix in (".exe", ".msi", ".dmg", ".AppImage", ".deb", ".sig", ".gz"):

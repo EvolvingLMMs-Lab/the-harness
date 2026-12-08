@@ -1,10 +1,13 @@
 """The channel of an install (harness/channel.py): what the stable channel and the dev channel
 each call their app, data, login item and port; what the installers' build puts into a dev
 build (tools/installers/build.py), and the dev channel's update file (latest.py)."""
+import base64
 import importlib
 import importlib.util
+import json
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
@@ -193,6 +196,172 @@ class MacUpdateNameTests(unittest.TestCase):
                                  [f"{product}_aarch64.app.tar.gz", f"{product}_aarch64.app.tar.gz.sig"])
                 build.name_mac_update(Path(folder), "x86_64-pc-windows-msvc")  # not a Mac: nothing changes
                 self.assertEqual(len(list(macos.iterdir())), 2)
+
+
+class MacSigningTests(unittest.TestCase):
+    def setUp(self):
+        self.build = tool("build")
+
+    def _macho64(self, filetype: int) -> bytes:
+        return b"\xcf\xfa\xed\xfe" + struct.pack("<III", 0x0100000C, 0, filetype) + b"\x00" * 16
+
+    def test_macho_kind_classifies_executables_libraries_universal_and_ignores_symlinks_and_class_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            exe = root / "python3.12"
+            exe.write_bytes(self._macho64(2))  # MH_EXECUTE
+            lib = root / "libpython.dylib"
+            lib.write_bytes(self._macho64(6))  # MH_DYLIB
+            so = root / "_ssl.so"
+            so.write_bytes(self._macho64(8))  # MH_BUNDLE
+            # Universal (fat) Mach-O with 1 slice starting at offset 64
+            fat = root / "universal"
+            fat.write_bytes(b"\xca\xfe\xba\xbe" + struct.pack(">IIII", 1, 0x0100000C, 0, 64)
+                            + b"\x00" * (64 - 20) + self._macho64(2))
+            # Java .class file starts with 0xCAFEBABE followed by minor=0, major=65 (nfat=65 > 8)
+            java = root / "Main.class"
+            java.write_bytes(b"\xca\xfe\xba\xbe" + struct.pack(">HH", 0, 65) + b"\x00" * 24)
+            text = root / "script.py"
+            text.write_text("#!/usr/bin/env python3\nprint('hi')\n", encoding="utf-8")
+            link = root / "python3"
+            link.symlink_to(exe.name)
+
+            self.assertEqual(self.build.macho_kind(exe), "executable")
+            self.assertEqual(self.build.macho_kind(lib), "library")
+            self.assertEqual(self.build.macho_kind(so), "library")
+            self.assertEqual(self.build.macho_kind(fat), "executable")
+            self.assertIsNone(self.build.macho_kind(java))
+            self.assertIsNone(self.build.macho_kind(text))
+            self.assertIsNone(self.build.macho_kind(link))
+
+    def test_sign_mac_runtime_skips_when_unsigned_and_signs_libraries_before_entitled_executables(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = Path(folder) / "runtime"
+            (runtime / "python" / "bin").mkdir(parents=True)
+            (runtime / "python" / "lib").mkdir(parents=True)
+            exe = runtime / "python" / "bin" / "python3.12"
+            exe.write_bytes(self._macho64(2))
+            lib = runtime / "python" / "lib" / "libpython3.12.dylib"
+            lib.write_bytes(self._macho64(6))
+            entitlements = self.build.PYTHON_ENTITLEMENTS
+            self.assertTrue(entitlements.is_file())
+
+            with mock.patch.object(self.build, "run") as run:
+                self.build.sign_mac_runtime(runtime, {})
+                run.assert_not_called()
+
+            calls = []
+            with mock.patch.object(self.build, "run", side_effect=lambda cmd, **kw: calls.append(cmd)):
+                self.build.sign_mac_runtime(runtime, {"APPLE_SIGNING_IDENTITY": "Developer ID Application: Test (TEAM)"})
+            self.assertEqual(len(calls), 2)
+            # Library signed first, without entitlements, with secure timestamp
+            self.assertEqual(calls[0], ["codesign", "--force", "--options", "runtime", "--timestamp",
+                                        "--sign", "Developer ID Application: Test (TEAM)", lib])
+            # Executable signed after library, with Python entitlements
+            self.assertEqual(calls[1], ["codesign", "--force", "--options", "runtime", "--timestamp",
+                                        "--entitlements", entitlements,
+                                        "--sign", "Developer ID Application: Test (TEAM)", exe])
+
+            adhoc_calls = []
+            with mock.patch.object(self.build, "run", side_effect=lambda cmd, **kw: adhoc_calls.append(cmd)):
+                self.build.sign_mac_runtime(runtime, {"APPLE_SIGNING_IDENTITY": "-"})
+            self.assertIn("--timestamp=none", adhoc_calls[0])
+            self.assertIn("--timestamp=none", adhoc_calls[1])
+
+    def test_apple_signing_env_materializes_pem_and_base64_api_keys_and_cleans_up(self):
+        pem = "-----BEGIN PRIVATE KEY-----\nTESTKEY\n-----END PRIVATE KEY-----"
+        for label, value in (("pem", pem), ("b64", base64.b64encode((pem + "\n").encode()).decode())):
+            with self.subTest(label), mock.patch.object(self.build.sys, "platform", "darwin"):
+                with self.build.apple_signing_env({"APPLE_API_KEY": "KEY1234567", "APPLE_API_PRIVATE_KEY": value}) as env:
+                    key_path = Path(env["APPLE_API_KEY_PATH"])
+                    self.assertNotIn("APPLE_API_PRIVATE_KEY", env)
+                    self.assertTrue(key_path.is_file())
+                    self.assertEqual(key_path.name, "AuthKey_KEY1234567.p8")
+                    self.assertEqual(key_path.read_text(encoding="utf-8"), pem + "\n")
+                self.assertFalse(key_path.exists())
+
+    def test_notarytool_auth_and_notarize_mac_bundles_handles_team_individual_and_errors(self):
+        # Team key (with issuer)
+        self.assertEqual(
+            self.build.notarytool_auth({"APPLE_API_KEY": "K1", "APPLE_API_ISSUER": "ISS", "APPLE_API_KEY_PATH": "/k.p8"}),
+            ["--key", "/k.p8", "--key-id", "K1", "--issuer", "ISS"],
+        )
+        # Individual key (without issuer)
+        self.assertEqual(
+            self.build.notarytool_auth({"APPLE_API_KEY": "K1", "APPLE_API_KEY_PATH": "/k.p8"}),
+            ["--key", "/k.p8", "--key-id", "K1"],
+        )
+        # Apple ID fallback
+        self.assertEqual(
+            self.build.notarytool_auth({"APPLE_ID": "a@b.c", "APPLE_PASSWORD": "pw", "APPLE_TEAM_ID": "T1"}),
+            ["--apple-id", "a@b.c", "--password", "pw", "--team-id", "T1"],
+        )
+        self.assertEqual(self.build.notarytool_auth({}), [])
+
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder)
+            app = bundle / "macos" / "The Harness.app"
+            app.mkdir(parents=True)
+            dmg = bundle / "dmg" / "The Harness_0.88.0_aarch64.dmg"
+            dmg.parent.mkdir(parents=True)
+            dmg.write_bytes(b"dmg")
+
+            env = {"APPLE_SIGNING_IDENTITY": "Developer ID Application: Test (TEAM)",
+                   "APPLE_API_KEY": "K1", "APPLE_API_ISSUER": "ISS", "APPLE_API_KEY_PATH": "/k.p8"}
+
+            # .app already stapled by Tauri (validate rc=0); .dmg not yet stapled (validate rc=65 -> submit + staple)
+            def fake_subproc(cmd, **kw):
+                if cmd[:3] == ["xcrun", "stapler", "validate"]:
+                    return mock.Mock(returncode=0 if cmd[3].endswith(".app") else 65, stdout="", stderr="")
+                if cmd[:3] == ["xcrun", "notarytool", "submit"]:
+                    return mock.Mock(returncode=0, stdout=json.dumps({"id": "sub-1", "status": "Accepted"}), stderr="")
+                raise AssertionError(f"unexpected subprocess.run: {cmd}")
+
+            stapled = []
+            with mock.patch.object(self.build.subprocess, "run", side_effect=fake_subproc), \
+                    mock.patch.object(self.build, "run", side_effect=lambda cmd, **kw: stapled.append(cmd)):
+                self.build.notarize_mac_bundles(bundle, env)
+            self.assertEqual(stapled, [["xcrun", "stapler", "staple", dmg], ["xcrun", "stapler", "validate", dmg]])
+
+            # Rejection fetches notarytool log for diagnostics and raises SystemExit
+            logged = []
+            def fake_rejected(cmd, **kw):
+                if cmd[:3] == ["xcrun", "stapler", "validate"]:
+                    return mock.Mock(returncode=0 if cmd[3].endswith(".app") else 65, stdout="", stderr="")
+                if cmd[:3] == ["xcrun", "notarytool", "submit"]:
+                    return mock.Mock(returncode=0, stdout=json.dumps({"id": "bad-9", "status": "Invalid"}), stderr="")
+                if cmd[:3] == ["xcrun", "notarytool", "log"]:
+                    logged.append(cmd)
+                    return mock.Mock(returncode=0, stdout='{"issues":[{"message":"unsigned"}]}', stderr="")
+                raise AssertionError(f"unexpected subprocess.run: {cmd}")
+
+            with mock.patch.object(self.build.subprocess, "run", side_effect=fake_rejected), \
+                    self.assertRaises(SystemExit) as failed:
+                self.build.notarize_mac_bundles(bundle, env)
+            self.assertIn("notarization of The Harness_0.88.0_aarch64.dmg failed", str(failed.exception))
+            self.assertEqual(len(logged), 1)
+            self.assertEqual(logged[0][:4], ["xcrun", "notarytool", "log", "bad-9"])
+
+    def test_checked_hash_precompilation_keeps_bundle_immutable_even_after_mtime_change(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            mod = root / "sample_sealed_mod.py"
+            mod.write_text("VALUE = 42\n", encoding="utf-8")
+            subprocess.run([sys.executable, "-m", "compileall", "-q", "-f", "--invalidation-mode", "checked-hash",
+                            str(root)], check=True)
+            before = {p.relative_to(root): (p.read_bytes(), p.stat().st_mtime_ns) for p in root.rglob("*") if p.is_file()}
+            self.assertTrue(any(p.suffix == ".pyc" for p in before))
+            # Shift source mtime forward (simulating copying .app into /Applications)
+            st = mod.stat()
+            os.utime(mod, ns=(st.st_atime_ns, st.st_mtime_ns + 60_000_000_000))
+            subprocess.run([sys.executable, "-c", "import sample_sealed_mod; assert sample_sealed_mod.VALUE == 42"],
+                           env={**os.environ, "PYTHONPATH": str(root)}, check=True)
+            after_pycs = {p.relative_to(root): (p.read_bytes(), p.stat().st_mtime_ns)
+                          for p in root.rglob("*.pyc") if p.is_file()}
+            before_pycs = {k: v for k, v in before.items() if k.suffix == ".pyc"}
+            self.assertEqual(after_pycs, before_pycs)
 
 
 class LatestTests(unittest.TestCase):

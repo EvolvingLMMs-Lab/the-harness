@@ -59,5 +59,29 @@ Put the public key in the repository variable `TAURI_UPDATER_PUBKEY` (or
 key. Without the keys the installers build without update bundles and the shell does not
 check for updates.
 
+## macOS code signing and notarization
+
+Locally on macOS, export your `Developer ID Application` identity and App Store Connect API key
+(or Apple ID app-specific password) before running `tools/installers/build.py`:
+
+```bash
+APPLE_SIGNING_IDENTITY="Developer ID Application: <Name> (<TeamID>)" \
+APPLE_API_KEY="<KEY_ID>" \
+APPLE_API_ISSUER="<ISSUER_UUID>" \
+APPLE_API_KEY_PATH="/path/to/AuthKey_<KEY_ID>.p8" \
+python3 tools/installers/build.py
+```
+
+`tools/installers/build.py` signs every Mach-O binary inside `runtime/python/` (attaching
+`src-tauri/macos/python.entitlements` to `python3.12` so `ctypes` and runtime `pip` wheels work
+under Hardened Runtime), builds and signs `.app` and `.dmg`, and notarizes and staples both.
+
+For GitHub Actions (`installers.yml` and `dev-builds.yml`), set repository secrets:
+`APPLE_CERTIFICATE` (base64-encoded `.p12`), `APPLE_CERTIFICATE_PASSWORD`,
+`APPLE_SIGNING_IDENTITY` (optional if the `.p12` has one Developer ID identity),
+`APPLE_API_KEY`, `APPLE_API_ISSUER` (omit for Individual API keys), and
+`APPLE_API_PRIVATE_KEY` (raw `.p8` PEM or base64). Without these secrets macOS installers build
+unsigned.
+
 What users see on first open of the unsigned installers is in the documentation:
 `docs/src/content/docs/getting-started/desktop-app.md`.
