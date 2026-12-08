@@ -1,8 +1,8 @@
 [package]
 name = "eval"
-version = "0.3.2"
+version = "0.3.3"
 summary = "Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement"
-harness = ">=0.88.0,<2"
+harness = ">=0.89.0,<2"
 depends = { local-models = "^0.3" }
 
 [provides]

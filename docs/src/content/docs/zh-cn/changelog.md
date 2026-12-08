@@ -4,6 +4,79 @@ title: 变更记录
 
 以下记录各个公开版本的变更。
 
+## 0.89.0
+
+- ACP 会话优先通过协议原生 `systemPrompt` 追加（标准 `sessionCapabilities.systemPrompt` 与 Antigravity `_meta.antigravity.systemPrompt.append`）或隔离会话目录内统一的 `AGENTS.md`（Gemini CLI 通过 `.gemini/settings.json` 指向同一份 `AGENTS.md`，绝不写入用户项目目录）交付静态身份与行为准则；原生 API 会话将每轮动态上下文按时间顺序以对话中 `system` 消息交付（对仅支持首条 `system` 的模型自动折叠），并移除外部附件式与磁盘文件名提示的异化包装。
+- 对齐 `instructions.py` 与 `settings.py` 的默认 `max_bytes`（65,536 字节），在启动 Codex ACP 时桥接 `instructions.max_bytes` 到 `project_doc_max_bytes`（不降级更高的用户配置），并声明 ACP `session.notices` 能力以将适配器告警收进结构化 trace 记录，不再混入助手回复气泡。
+- 将 Harness 管理的临时 ACP 预工具钩子配置文件从工作区与目录变更快照中排除，使隔离目录 `AGENTS.md` 同步具备按字节幂等性，避免静默 `active_idle` 唤醒被误判为工作区改动并反复循环；同时在 `approval.is_host_bridge_tool` 中兼容 Antigravity `default_api:` 前缀。
+- 将热记忆装配开放为行为树上下文提供器（通过 `context_assembly` 下的软种子节点 `hot_memory_context` 提供 `hot_memory`，遵循禁用、删除与条件修改及 L4 共享房间隔离，且不会复活已删除节点）；在 `Learning.notes()`、ACP 静默做梦记忆载荷与 `TaskRun` 宿主工具输出中以显式溢出/截断提示替代静默截断，同时将裁剪掉的 `ExperienceStream` 条目归档至 `experience-archive.jsonl`（私人对话中可通过 `life__inspect_evidence` 查回）；并在程序技能运行完成后发出内部 `skill.completed` 事件，支持零模型调用的响应式行为树串联且不产生多余默认唤醒。
+- 将 Tier 1 动作经树护栏（`_assemble_action_reflex`）统一覆盖 `Life.act()`（含 `commons.*`）、直连 API 与 ACP MCP 双面的全部 `life__*` 宿主工具以及直连 API 原生 `python` 执行（`TaskRun.action_guard`），并派发宿主核验的内部 `action.refused` 事件；将缺失或已归档的记忆指针、技能注入错误或截断以及轮次上下文块错误显式呈现（共享房间内执行 L4 脱敏）而非静默吞掉；同时防止 `policy_compiler.distill()` 复活已被显式删除的行为树节点。
+- 常驻 agent 空闲时开销更低。节奏和预算检查每个 tick 会多次读取当天的花费，现在只有花费文件变化时才重新解析；学习模块空闲时检查是否需要整理记忆，读取记忆版本号时不再打开每一条记忆。
+- 常驻 Agent 启动时按身份隔离异常，自动隔离损坏的运行时状态文件与残留 git 锁并重试，在服务未启动时直接展示真实失败原因，并支持在侧边栏一键原位恢复与无 Life 依赖的 Agent 自动诊断修复（`POST /api/host/recover`、`POST /api/agent/recover`）。
+- Agent 现已支持通过统一工具（`life__chat`）自主开启和管理可见的新窗口与嵌套子窗口，支持自动 Git Worktree 隔离、上下文分叉、同批完成汇总唤醒与 L4 安全护栏；桌面端侧边栏、对话内联卡片、顶部父级面包屑，以及 TUI（`/sessions`、`/fork`）和 CLI（`chats new --parent --fork`、`chats ls`）保持一致的树形嵌套体验。
+- 你选的 Claude Code、Codex 和其他 agent 现在在所有地方都自己干活，包括 `the-harness run`，浏览器、桌面、SSH 项目和空间作为工具交给它们；不再把它们当模型调用。带学习库或预算的任务需要带 API key 的模型或本机模型；以前把 agent 当模型开始的会话不能继续，请新开一个。在你接入并允许它行动的项目文件夹和 SSH 工作区里，你让它做的推送和删除不再等批准。
+- 常驻对话在 API 模型与 ACP 代理两条路径下全面对齐：清理冲突的旧核心学习/记忆/反射提示并去重每分钟上下文、同步并实时生效 `/mode` 权限与共享空间隔离、将已配置的外部 MCP Connectors 接入 ACP。
+- 按权责对等原则彻底理顺两套正交权限轴：主人发起的对话完全由执行模式（`plan` / `ask` / `auto` / `full`）决定，其中「完整权限」真正免审批直接执行、「自动模式」在工作区内可逆操作免问而越界发送/删除与凭证访问弹一次性审批；后台自主轮次严格遵守 `Auth_t(e) = Cap(e) ∩ Norm_t(e)`，个人空间内自主增删不再找主人审批，场所协作规范支持按效应细粒度收放且自主轮次只能收紧、不能自解主人约束，同时修复 shell 文本载荷（如 PR 正文、commit 信息）提到凭证路径时的误判。
+- 对话现已默认开启自动上下文压缩（已知模型窗口时按 80% 比例触发，否则默认 150,000 tokens；设 `compact_at_tokens = 0` 可关闭），缓存冷后同时清理原生工具调用历史输出，并在遇到 HTTP 400 超长上下文报错时自动分块应急压缩并重试。失败轮次不再向历史雪球式追加未发送消息，自主唤醒连续报错改为指数退避，`/compact` 保持工具调用配对并支持超长历史分块摘要，超窗报错准确提示 `context_too_long`。
+- 真正自动运行的 Agent 现已支持带指数退避的内生空闲巡检、多生命周期持久化意图、首次接触所有权对齐与按工作区作用域生效的协作规范、纯特质 `SOUL.md` 优先治理、跨 API/ACP 后端的有机行为树编译与重启后零模型调用接管，以及 Windows 内核子进程标准输入隔离修复。
+- 将自主思考与主动发言解耦：统一会话时间戳，新增 `send`、`react`、`set_presence` 原语，并在桌面端与 TUI 同步展示消息表态与在线状态。
+- 新增第二阶段持续思考引擎：第一人称 Prefill-Thought 起手（`sender="internal"`）、因果驱动的 `turn.settled -> thought_momentum` 续思、统一 `kind="thread"` 开放线索与 L4 隔离的跨空间 `spaces_overview` 概览。
+- 新增真正自动运行的 Agent 第三阶段（本地多智能体公共空间 Commons）与第四阶段（通用世界订阅 Feeds + 私人被动作品橱窗 Showcase）： - 基于标准 Agent Space Protocol（ASP v0）实现零配置本地多智能体 `CommonsSpace`（`packages/agent/harness_agent/commons.py`），由 `life.Service` 自动托管，支持多房间持久化、`send`/`react`/`create_room`/`read`/`set_presence`、防回声、主人参与及共享房间严格 L4 隐私隔离。 - 在私人 `spaces_overview` 唤醒中呈现客观的本地 Commons 房间与同伴在线状态（共享对话中严格零字节隔离）。 - 新增无领域先验的 `FeedWatch` 与 `FeedSpace`（`packages/agent/harness_agent/feeds.py`），支持 RSS 2.0、Atom 1.0、JSON Feed 及任意网页内容哈希差分，通过 L3 零模型成本轮询仅在出现真实新条目时触发 `feed.new_item`。 - 新增私人空间被动作品橱窗 `Showcase`（`packages/agent/harness_agent/showcase.py`），在 L4 权限边界约束下陈列 Markdown、HTML、SVG/图片、文本或工作区作品而不刷屏主对话流。 - 打通跨前端单一事实源：Host HTTP API（`/api/agent/commons`、`/api/agent/showcase`、`/api/agent/feeds`）、桌面端（`commons.js` 空间视图，支持浅色/深色主题）、终端 TUI（`/commons`、`/showcase`、`/feeds`）与 CLI（`the-harness commons|showcase|feeds`）。 - 将 `turn.settled` 持续思考动量严格限定于 `main`（单脑个人空间收敛），并将 `sleep.deferred_ready` 唤醒原因统一为第一人称（`"what piled up while I was asleep"`）。
+- browser 包又能和当前的 computer 包装在一起了，提示的升级命令也写的是这个版本。
+- 常驻和 ACP 项目对话现在可以直接调用隔离后台浏览器并查看实时画面（`browser__open` / `browser__look` / `browser__read` / `browser__elements` / `browser__act` / `browser__close`），也可以通过 `life__open_preview` 主动在桌面 App 侧边栏打开网页或本地开发服预览。
+- 所有内置与自动编译的行为树节点统一由单一双语目录提供展示名称，并在「自定义」、「学习与记忆」与终端 TUI 中共用，消除中英文混杂与后缀不统一的问题。
+- 日历周视图现采用类似 Google Calendar 的阶梯层叠布局解决窄列重叠遮挡，并按左侧分类（计划任务、自主运行、学习）分色折叠密集事件；行为树触发与静默空转唤醒不再写入日历，同时「暂停 / 休眠」层在桌面端、TUI 与 CLI 中实时展示进行中与历史暂停/休眠时段。
+- 日历现在会在桌面应用和终端 `/calendar` 中实时显示正在运行中的轮次，直到该轮次结束。
+- 为 CDL 纯指令声明式行为（`step_kind="declarative_behavior"`）分离事实性闭环记账与降级/零模型晋升闸门：在 `Learner` 与 `Learning` 中每次正向闭环或耗尽运行均以 `allow_demote=False` 如实记录 `uses`、`last_used`、`achieved`/`unachieved`/`checked` 与 `achieve_rate`，在 `Learning.skills()` 列表项中透出 `last_used`，并支持通过 `find_skills_achieving(..., executable_only=False)` 按目标检索声明式行为，同时保持默认零模型自动填充（`executable_only=True`）与 `is_executable_skill_row()` 行为树晋升闸门不变。
+- 新增 CDL 协议第一阶段 MVP 核心：支持 `SKILL.md` 声明式元数据（`achieves`、`params`、`assert_pre`、`effects`、`check`、`commit_policy`）、带 L4 只读强制约束的宿主真实状态只读 `program`/`observe` 校验、独立的 `unachieved` 结案状态与 `skill.unachieved` 行为树唤醒、`host_check` 目标达成评分、带 `check_disputed` 隔离的达成率晋升/降级机制，以及更丰富的 `decision-trace.jsonl` 记录。
+- 新增 CDL 协议第二阶段支持：无隐藏定时器的事件驱动 `kind: receipt` 校验闭环（`pending-checks.json` 持久化、待定分母隔离、事件触发即刻结案写入 `goal_completion`、事件/状态/做梦路径下的惰性超时过期与自动降级、`dispute_check` 兼容以及经 L4 脱敏的 `life__state` 可见性），同时支持混合 `steps`（`sequential` / `unordered` / `promotable` `<L, M, R>`）与可恢复局部 `achieve` 空洞（零模型目标匹配技能派发、`skill.achieve_hole` 行为树唤醒、有界 `max_attempts` 及宿主核验的只读续跑）。
+- 新增 CDL 协议第四阶段支持：纯标准库双向 `.cdl` 编解码器（`packages/agent/harness_agent/cdl_codec.py`），覆盖 WAFR 2024 CDL-Core 语法（`typedef`、`feature`、`controller`、`generator`、`behavior`/`action`、`goal:`、支持 `let`/`bind ... where`/`assert`/`do`/`achieve`/`commit`/`sequential`/`unordered`/`foreach`/`promotable` `<L, M, R>` 的 `body:` 以及 `eff:`）；提供带行列号诊断的 Appendix D.1 静态校验器（拒绝 `while` 循环及直接/间接自递归行为环）、技能与标准生长行为树无损往返导入导出器与局部 `achieve` 空洞编译、可选有界闭世界符号预验证器（Crow-IW / Proposition 1），以及 `harness cdl validate | import | export` 命令行工具。
+- 工具调用前的中间过渡话现在会按时间线定型在工具活动组上方并清空流式回复缓冲，工具结束后进入下一轮思考或等待时能正常显示思考/工作中的活跃状态，不再卡在旧句子的闪烁光标上。
+- 聊天时间线默认隐藏无实质产出的后台观察记录，分页按真实对话条数切分（可在 `general.background_activity` 中切换回折叠显示）。智能体忙碌期间发送的新消息直接以未读气泡形式按时间顺序显示在当前回复下方，支持立即处理、编辑与撤回。
+- **连续静默后台唤醒与步骤合并为单条可展开摘要**：桌面端（`chat.js`）与 TUI（`src/harness/tui/agent.py`）现将后台静默唤醒内的成功工具步骤与 `woken`/`done`/`event`/`reaction` 合并为一条紧凑摘要（如 `后台观察 · 6 次唤醒 · 9 步 · 14 秒`），避免交替刷屏；正在运行中的轮次、用户对话、产生回复/审批/报错或步骤失败的轮次不折叠，点击仍可展开查看完整步骤明细与 Timeline 跳转。 - **非消息后台活动不触发未读与“有新消息”提醒**：收敛后端 `Chats._counts_as_unread()` 仅对真正来信 `event` 与需处理提醒记未读、记录 `last_unread_seq` 防止尾随后台记录阻挡 `opened(through=...)` 清除已读、后台 learning 静默错误标记 `quiet=True`，并禁止静默后台唤醒把上滚时的 `.pg-latest` 浮标误点亮为「有新消息」。
+- 公共空间房间现在在所有模型底座下统一收口工具权限边界，按序号精准贴反应，在静音（`off`）策略下直接截断唤醒，把跨窗口发进房间的消息被动同步进房间上下文，发消息前自动校验是否有新消息到达以防撞车与过时回复，将本机自养公共空间与外部陌生群聊的记忆权限分层，对点名他人的旁观消息零成本静默并在后续被点名时自动补齐上下文，同时修复新窗口结束后自动复盘漏跑的问题。
+- 公共空间房间对话现在会直接合并共享房间的历史消息，新加入或曾离线的 agent 也能完整看到之前的发言。
+- 为多人空间（Commons）补齐房间重命名与删除、单条消息删除、桌面右键菜单与悬停快捷操作、消息正文划选复制引用及多行输入框（同步覆盖桌面端、Host 接口与终端 `/commons` 命令）。
+- 为本地公共空间新增沙盒共享文件目录（`<data>/commons/files/`）与可配置权限策略（`do` 自由 / `ask` 需审批 / `off` 禁言，接入统一审批管线），并将「空间（公共空间 / 作品橱窗 / 世界订阅）」桌面端 UI 统一到主对话与自定义页的圆角浮起舞台与设计令牌。
+- 打包收口 PR #417、#418 与 #419 评审遗留小项：对齐 `_chat_of` 对 `kind="space"` 的共享空间判定，修复 Native API 与 ACP 在 `Capabilities:` 中 `end_turn_silent` 的一致性，收敛维护驱逐辅助逻辑与游标键常量并明确锁序及账本级原子性说明，统一 `harness_app.shell` 的 Windows 无黑框辅助函数，以及为 TUI `!cmd` 子进程显式断开标准输入（`DEVNULL`）。
+- 主人发起的对话在访问凭证文件或目录（例如 `~/.ssh/config` 或 `.env`）时，改为弹出一次性审批卡请主人批准（完整权限模式下同样需要确认），不再未经询问直接拒绝；后台自主轮次与非主人对话仍保持拒绝。
+- 识别 Cursor ACP `harness-host` MCP 桥接格式（`<server>: <tool>`、`providerIdentifier`/`toolName` 及重名权限标题）同时拦截伪造的外部 MCP 服务；延迟并抑制 Cursor 针对宿主桥接调用产生的匿名 `MCP: tool` 占位步骤，使静默轮次正常落稳而不触发唤醒风暴或重复 UI 步骤；在 `inspect_evidence` 中支持裸 `#handoff-` / `#act-` 行动 ID，并避免将未投递的 `room.handoff` 唤醒记为已完成正文。
+- 新增 Cursor JSONL 聊天记录导入（支持 `the-harness sessions import cursor PATH.jsonl`、终端 `/import cursor PATH.jsonl` 以及桌面端 **设置 → 数据 → 聊天记录**），并在 CLI、终端、宿主 API 与桌面端共享统一的导入格式注册表。
+- **开机自启与启动自动恢复默认开启**： - `agent.autostart`（「开机后继续工作」）在设置项、Windows 安装向导、Tauri 桌面壳（一次性首次默认标记，始终尊重用户手动关闭的选择）、GUI 与 TUI 首次引导中均改为默认开启。 - 新增全局设置项 `agent.auto_resume`（「启动时自动恢复未完成工作」，默认开启），在设置 › 通用、TUI `/settings` 与 CLI `the-harness config` 同步呈现。应用重启、更新重启或异常断电重启后，`Life` 自动从已保存的断点续跑上次被中断的工作（带连续 2 次防崩溃循环上限，且不会自动恢复用户手动停止、暂停或已排队新指令的对话）。
+- 按 `reasoning_effort` 动态缩放默认 `max_output_tokens`（默认/none/minimal/low 为 `16384`、medium 为 `32768`、high/xhigh/max 为 `65536`），避免高推理档位模型及 thinking budget 在 8192 处被截断或钳制，同时严格保留显式配置的正数 `max_output_tokens`；并在原生工具调用模式下为 `finish_reason="length"` 截断提示使用准确的原生工具续推措辞。
+- 在安全层、智能体审批、桌面端 GUI 与终端 TUI 中新增「本场所始终允许」审批选项：对某场所的越界效应（`send`、`publish`、`pay`、`delete`、`irreversible`）批准后，会持久化一条主人签名的场所规范（`Norm_t(e)`），同步放行该场所下各子窗口/worktree 中并发等待的同类审批，并在重启后持续生效于后续自动运行与 `auto` 模式主人轮次；同时对 `credentials`、`login`、`plan`/`ask` 模式及其他场所严格默认关闭拦截。
+- 同一身份在个人主对话、项目工作区与本地 Commons 之间共享统一且脱敏、带来源标注的连续经历流；进入外部共享群聊时仅投影脱敏后的高层活动摘要，并在上下文压缩后继续保留发言者与场景归属。
+- 加固 CDL 校验严谨性：将 `check_disputed` 计入 `achieve_rate` 分母并在标记 `check_needs_repair` 时阻止晋升（同时保持争议运行不触发降级）；要求内联 `observe` 争议证据显式声明 `expect` 且 `experience:` 争议记录归属同一技能；对所有 `program` 类型 `check.py` 执行强制 L4 只读护栏，并通过执行前基线检查区分 `already_satisfied` 与真实状态迁移达成；同时在 `cdl_goal_matches` 中对具体字面目标参数执行大小写敏感匹配。
+- 修复无墙钟上限（`max_wall_seconds` 未设置或为 `0`）的交互/常驻对话在触发预计算上下文压缩时，因 `Thought.deadline` 为 `None` 导致 `TypeError: unsupported operand type(s) for -: 'NoneType' and 'float'` 并在后续唤醒中持续循环报错的问题；同时在 `TaskRun.cancel()` / `close()` 时立即取消进行中的预计算压缩请求，避免停止轮次时卡住等待后台摘要。
+- 修复了主对话向下只读探测目录时常见只读命令（`powershell` `Get-ChildItem`、`cmd /c dir`、只读 `python -c`、`echo`/`ls` 管道等）被 L4 写边界误拦的问题并精简报错文案；同时在桌面端与 TUI 中将内部自演化记录（`learned`、`tree_evolve`、`remember`、`intend`、`norm` 等）默认收进可展开折叠行，不再裸露大段 JSON 在回复上方。
+- 「本会话始终允许」授权现已持久化保存以防宿主重启后失效，批准时会一并放行同一会话中已并发排队的同类请求，并统一识别带全局参数的 `git` 命令（如 `git -c ... push`）。
+- 多人共享房间现会在 Claude Code ACP、Codex ACP、其他外部 ACP 适配器与原生 API 运行时中剥离用户全局与外部账号 MCP 服务，并在 L4 权限闸门硬拦截非宿主机 MCP 调用。
+- 强制共享房间在所有唤醒来源（`commons.message`、`room.handoff` 与主人消息）下保持完全一致的工具集合，并在挂载、提示词、执行与 ACP 权限/征询边界全面封堵 `life__history` 与所有非白名单宿主工具。
+- 并行工具调用批次中的错误不再被 `end_turn_silent` 静默吞掉，跨作用域写入同名记忆不再误报版本冲突，临时性的宿主工具报错会正确标记为失败而非安全拒绝，后台对话时间线保留完整的操作标签并防止间隔数小时的唤醒被合并为超长活动。
+- 通过 `learn_skill`（内联 `code` 或 `script_path`）与 `approve` 准入的可执行技能现在会在落库前通过内核 `stage_entries` 加载门禁；TaskRun 启动加载会按条目隔离异常学习技能而非静默禁用全部已学技能；静默复盘与做梦整理会在触发或接近 2,000 字符上限时主动压缩或拆分记忆并重试。
+- 修复 Windows 内核临时目录权限重试风暴（上万次 `mkdtemp`/`mkstemp` 循环刷爆 `events.jsonl`），将 `Trace(..., append=True)` 改为 O(1) 尾部恢复以替代全文件 JSON 解析，并为智能体每秒空闲 tick 读取（`ExperienceStream`、`MaintenanceEngine` 与 `Identity.workspace_snapshot`）加入文件 stat 缓存。
+- 修复 Windows 与 Codex ACP 下的两处共享房间实战阻塞： - 在 `isolation.hidden_roots()` 中保护仅限 POSIX 的 `os.getuid()`、在 `install_file_guard()` 中规范化 Windows 路径、避免在非 Linux 主机调用 Linux `unshare`（`sandbox_available()`），并为共享房间/非主人 `TaskRun` 会话采用 `isolation = "auto"`，使 Windows 原生智能体带内核级隔离护栏正常启动。 - 识别点分隔的 Codex ACP 宿主桥接工具名（`mcp.harness-host.<tool>`）及 `rawInput.server == "harness-host"`，将 `session/update`（`tool_call`）中的 `toolCallId` 关联至 `session/request_permission` 与 `elicitation/create`，并对 Codex ACP MCP 工具审批统一应用 L4 宿主桥接权限矩阵。
+- 修复安静回合后后台空转高频连环唤醒的问题，在静默完成时保留真实内部思考摘要，并清理「后台观察」中重复的反应/唤醒行与未本地化英文标签。
+- 修复自主续思在非 prefill 模型（如 DeepSeek）上被误当成用户输入的问题：保留第一人称自驱起手，不支持尾置 `assistant` prefill 的模型改为使用 `[HH:MM | self]` 与 `<inner_thought>...</inner_thought>` 明确区分「自己」与 `[HH:MM | owner]`；开启 `supports_prefill` 的模型则仅在末尾 `assistant` 角色中注入，不再重复写入 `user` 消息。
+- 修复通过 PyPI、uv tool 或桌面应用安装的 The Harness 无法加载扩展包宿主模块的问题：此前 session host 虽已识别扩展包但未将其目录加入导入路径，导致 `the-harness doctor` 报告 agent、computer、external-agents 与 workspace 等包「did not import」且对应功能缺失，仅源码目录可正常运行。
+- 一步接入邮件：Gmail 在浏览器里用 Google 账号登录；其他邮箱（QQ 邮箱、163、iCloud 等）用授权码添加。agent 可以搜索邮箱、阅读邮件、列出文件夹和写草稿；不会发送任何邮件，阅读也不会把邮件标为已读。授权服务器不允许客户端自行注册时（比如 Google），MCP 服务器现在可以用为 The Harness 注册的 OAuth 客户端登录（Google：`HARNESS_GOOGLE_CLIENT_ID`、`HARNESS_GOOGLE_CLIENT_SECRET`）。
+- MCP 服务现在可以从目录一键添加（自定义 › MCP 与连接器、`/mcp`、`the-harness mcp browse | install`）：需要登录的会打开你的浏览器，你同意后就连上（OAuth）；需要密钥的只问这一项；搜索时还会查官方 MCP Registry。已连接的服务显示状态和工具，每个工具都有开关，可以直接修改；也可以用命令、URL，或 Claude Desktop、Cursor、VS Code 的 JSON 手动添加。
+- 审批请求全链路改用不透明机器 ID（`apr_<hex>`），不再在桌面通知、GUI 审批卡片、审批条、收件箱和 TUI 中暴露 `A1`–`A99` 短码，短码仅保留给纯文本外部频道使用；同时本地化内置审批原因、在凭证/登录类审批上隐藏“本会话允许”按钮并去掉当前会话标题重复。Commons 消息改用 16 位不透明十六进制 ID，并新增结构化 `reply_to` / `reply_preview` 回复引用协议及 GUI/TUI 原生回复交互。
+- 大幅加速桌面端与后端切换 Agent 身份的响应速度：在 `harness.settings.SCHEMA` 中按包缓存键复用 `settings.toml` 发现结果（仅在 `packages_changed()` 或环境变化时失效，消除 `Agent.list()` 中数千次重复 `stat()` 调用），将 `Identity.workspace_usage_bytes()` 改为 30 秒 TTL + 过期后后台异步刷新（stale-while-revalidate），并在前端 `useIdentity()` 中消除串行瀑布流与重复的 `/api/agent/identities` 请求，使主对话视图与侧边栏列表并行立即切换、`slow()` 放到后台异步刷新。
+- 修复原生 API（`TaskRun`）个人行动账本在写入侧与注入侧的对等问题，补齐跨轮与重启后的显式 `handoff_id` 核销及房间发言 `completed_handoffs` 回执，并在 `intention.due` 与 `commons.send` 双路径上将触发来源统一拆分为 `trigger_initiator` 与 `trigger_channel_trust`。
+- 在 TaskRun/API 与 ACP 双后端统一收紧共享房间隔离（移除本地命令/脚本与工作区工具面），所有提示词工具说明严格按当前实际挂载工具动态生成，在每轮 `Capabilities:` 头部明确前置窗口身份（共享房间 `mouth-only` vs 私人 1:1 / 项目窗口 `full-hands`）与实际可用工具边界，并开放受 L4 约束、带来源标记的房间到个人空间交接口（仅允许 `life__intend(op="add")` 入队为 `main` 的 `incubating` `thread`，标注 `untrusted_source` 与 `authority="peer"`，不自动唤醒、不提权）。
+- 多方共享房间现已严格锁定 Codex ACP、Antigravity ACP 及其他外部 ACP 适配器的内置命令与文件编辑权限，强制启用只读或询问会话模式，并在权限边界拦截本地工具与标题伪装绕过。
+- 新增可执行技能脚本结晶化（`script_path`/`test_path` 与 `bt_mount_suggestion`）、按场所生效的行为提示、带自动降级回退的多步 `Sequence`/`Selector` 行为树技能执行、安全对话内图片产出物（通过 `/api/app/artifact?raw=1` 渲染 `.png`/`.jpg`/`.webp`/`.svg`，强制严格 CSP、`nosniff` 与 L4 读取范围隔离），以及外部 MCP 连接器 `on_demand` 按需懒加载。
+- 点击停止或按下 Esc 时，桌面端与终端会立即进入「正在停止…」状态（超过 3 秒未结束时自动升级为可点击的「强制停止」），并立即中断运行中的 kernel、ACP 回合与启动等待，不再干等 grace 超时或因外部 CLI 卡死而挂起。
+- 发送消息后、智能体接手之前停止对话，模型不会再回答这条消息：这一轮以停止结束，消息仍保留在对话中。被关闭或用完模型调用次数的一轮，不再返回上一轮的回答。
+- 为技能上报增加独立的 Behavior Tree 高优先级分发节点（并在忙碌/休眠时保底不丢），将智能体自身编辑产生的 `folder.changed` 事件接入行为树并要求显式声明接自改（`own: true` / `match.own` / `match.provenance`）以免误触原有外部变动枝干，新增 `life__forget_skill` 工具以干净删除废弃技能，在本地 Commons 房间交接提供 `source_message_id` 时附加主机核验的 `verified_owner_message`，并加固个人行动账本（零工具自述不入账、递条仅由处理轮次标记已发、写入机器可判来源与硬约束真实前因、高频习惯分桶不挤掉主人对话）。
+- 恢复一个还没保存任何内容就失败了的对话（比如模型没能启动）时，现在会显示它的记录，也就是你的消息和失败原因，而不是一片空白。
+- 终端对话里，你开着某个对话时 agent 在里面说的内容不再计为未读：刚读完的对话在列表里不会再显示"4 new"；在你看到的内容之后才到的消息仍然算未读。
+- 将本地权限仲裁统一为第一性原理的空间划分与权威模型（`SpaceTable`：`workspace`、`folder`、`unconnected` 及非目录空间）、单一纯函数策略 `evaluate_policy(...)` 与单调格聚合 `combine_verdicts`（`refuse > approve > allow`），彻底移除 `_targets_personal_workspace`、`_is_unconnected_path`、`_check_scope_write` 等所有个人空间特例判断。Shell 目标解析现严格区分命令可执行文件、只读 URL 与写/删目标路径：调用系统可执行文件（如浏览器）不会再误污染目标空间，同时自主模式下对未连接目录（如 `%TEMP%`）的写/删操作会直接客观拒绝而不再挂起审批卡片。此外修复了 `approval.py` 对 `read_file`/`delete_file` 工具的效果分类、修复了 TUI `chat.py` 对不透明 `apr_` 审批 ID 的弹窗匹配，并补齐覆盖全部 36,288 个策略状态的形式化完备性验证测试。
+- 已在此设备停用的身份现在可以直接在「设置 › 概览与人设」、Ghost Bot 切换菜单或命令行 `the-harness agent unretire ID` 中一键重新启用，会自动移除 `retired.json`、清除停用时的暂停状态并在后台重新拉起运行。
+- 将文件树、改动面板和终端 `/diff` 中的 Git 文件状态徽章统一对齐 VS Code 规范（`U` 未跟踪、`M` 已修改、`A` 已新增、`D` 已删除、`R` 已重命名、`C` 已复制、`T` 类型变更、`I` 已忽略、`!` 冲突），并补齐语义配色与悬浮提示。
+- Windows 上的后台子进程现在统一通过共享辅助函数传入 `CREATE_NO_WINDOW`，桌面端运行期间不再频繁弹出黑框命令行窗口。
+
 ## 0.88.0
 
 - 由后端统一计算并下发 ACP 身份（`acp:*`）的 `budget_available` 能力标识，并在桌面端 GUI、终端 TUI 与 CLI 保持一致：在 Ghost Bot 切换器、状态栏、日历侧栏、新建/引导弹窗及删除确认等非必要位置隐藏费用与额度信息，在「设置 › 用量」「设置 › 额度与自主」以及 `/usage`、`harness usage` 等专属视图中显示「不可用」，避免误导性的 `$0.00` 与无效美元额度输入。

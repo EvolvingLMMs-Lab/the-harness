@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- The browser package installs beside the current computer package again, and the suggested upgrade command names that version.
+- Background subprocesses on Windows now consistently pass `CREATE_NO_WINDOW` through a shared helper so the desktop app no longer flashes black console windows.
+
 ## 0.6.0
 
 - The Harness reaches every environment through the Agent Space Protocol: every action ends with exactly one typed outcome (done, refused, failed, cancelled or unknown), an action sent again never acts twice, and what an environment pushes goes into the trace and to the reflexes before it wakes the model. Existing workers work unchanged behind a translation layer; workspace, computer and browser declare their spaces. `--space ADDRESS` enters any space that speaks the protocol, and the agent acts there through its vocabulary. The new `qq` package makes a QQ account a space (OneBot 11), with group allowlists, owner binding and pairing codes. The core now depends on the protocol's Python SDK, which needs only the standard library.

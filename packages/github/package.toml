@@ -1,5 +1,5 @@
 [package]
 name = "github"
-version = "0.1.0"
+version = "0.2.0"
 summary = "GitHub notifications as a space: review requests, mentions and CI as events, read and answered through the gh command line"
-harness = ">=0.88.0,<2"
+harness = ">=0.89.0,<2"

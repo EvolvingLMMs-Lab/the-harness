@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.9
+
+- Handle non-zero `nvidia-smi` exits and malformed or `[N/A]` GPU rows gracefully in `the-harness doctor` instead of crashing with a `ValueError`.
+- Background subprocesses on Windows now consistently pass `CREATE_NO_WINDOW` through a shared helper so the desktop app no longer flashes black console windows.
+
 ## 0.3.8
 
 - Update remaining user-facing error hints, tray menu labels, TUI messages, and CLI help/fix strings across the desktop app, TUI, core, and packages to reference `the-harness` consistently instead of `harness`.
