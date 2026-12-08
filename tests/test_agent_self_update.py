@@ -605,6 +605,160 @@ class TestAgentSelfUpdate(unittest.TestCase):
         self.assertEqual(len(reply_rows), 1)
         self.assertEqual(reply_rows[0]["text"], "Continued and finished the interrupted task.")
 
+    def test_busy_blocks_idle_restart_during_settling_current_or_started_queued_job(self):
+        life_stub = SimpleNamespace(
+            alive=True,
+            busy=set(),
+            _settling={"main"},
+            current={},
+            _queued={},
+            facts={"owner_active": False},
+        )
+        server = _FakeServer(self.data_dir, lives={"neon": life_stub})
+        self._set_self_update(True)
+        self._shell(server, phase="ready", version="0.88.0-dev.320", current="0.88.0-dev.319")
+
+        queued = update.agent_update(
+            server,
+            op="restart",
+            identity="neon",
+            chat="main",
+            reason="install dev.320",
+        )
+        self.assertTrue(queued["ok"])
+        self.assertEqual(queued["waiting_for"]["busy"], [{"identity": "neon", "chat": "main"}])
+
+        # 1. Chat in `_settling` blocks idle restart even though `busy` is empty.
+        self.assertEqual(update.busy(server), [{"identity": "neon", "chat": "main"}])
+        self.assertIsNone(self._shell(server)["restart"])
+
+        # 2. Chat in `current` blocks idle restart even though `busy` and `_settling` are empty.
+        life_stub._settling = set()
+        life_stub.current = {"main": SimpleNamespace(id="j1")}
+        self.assertEqual(update.busy(server), [{"identity": "neon", "chat": "main"}])
+        self.assertIsNone(self._shell(server)["restart"])
+
+        # 3. Started row in `_queued` blocks idle restart even when `busy`, `_settling`, and `current` are empty.
+        life_stub.current = {}
+        life_stub._queued = {
+            "j1": {"id": "j1", "chat": "main", "started": True},
+            "j2": {"id": "j2", "chat": "place-other", "started": False},
+        }
+        self.assertEqual(update.busy(server), [{"identity": "neon", "chat": "main"}])
+        self.assertIsNone(self._shell(server)["restart"])
+
+        # Deduplicates chats appearing across multiple active sources.
+        life_stub.busy = {"main"}
+        life_stub._settling = {"main"}
+        life_stub.current = {"main": SimpleNamespace(id="j1")}
+        self.assertEqual(update.busy(server), [{"identity": "neon", "chat": "main"}])
+
+        # Once all active/settling/started state clears, idle restart dispatches cleanly.
+        life_stub.busy = set()
+        life_stub._settling = set()
+        life_stub.current = {}
+        life_stub._queued = {"j2": {"id": "j2", "chat": "place-other", "started": False}}
+        self.assertEqual(update.busy(server), [])
+        reply = self._shell(server)
+        self.assertEqual(reply["restart"], {"chat": "main", "view": None, "interrupt": False})
+
+    def test_work_flushes_started_job_before_leaving_busy_and_prevents_spurious_interrupted_wake(self):
+        recorder = _RecordingChat("All done, ready to restart.")
+        life = Life(
+            Identity("neon-settle-race"),
+            model=lambda *a, **k: recorder,
+            orient_on_start=False,
+        )
+        life.start()
+        self._lives.append(life)
+        server = _FakeServer(self.data_dir, lives={"neon-settle-race": life})
+
+        observed: list[dict] = []
+        orig_over = life._over
+        orig_persist = life._persist
+        persist_calls_during_over: list[int] = []
+        in_over = [False]
+
+        def _spy_persist():
+            if in_over[0]:
+                persist_calls_during_over.append(1)
+            return orig_persist()
+
+        def _spy_over(chat, job, *, notify: bool = True):
+            disk_state = json.loads(life.state_path.read_text(encoding="utf-8")) if life.state_path.is_file() else {}
+            observed.append(
+                {
+                    "chat": chat,
+                    "job_id": job.id,
+                    "in_busy": chat in life.busy,
+                    "in_settling": chat in life._settling,
+                    "in_current": chat in life.current,
+                    "update_busy": update.busy(server),
+                    "mem_queued_ids": set(life._queued.keys()),
+                    "disk_started_rows": [r for r in (disk_state.get("queue") or []) if r.get("started")],
+                    "disk_state_snapshot": disk_state,
+                }
+            )
+            in_over[0] = True
+            try:
+                return orig_over(chat, job, notify=notify)
+            finally:
+                in_over[0] = False
+
+        life._persist = _spy_persist
+        life._over = _spy_over
+
+        life.say(MAIN, "finish turn before self-update restart", wait=True)
+
+        self.assertEqual(len(observed), 1)
+        snap = observed[0]
+        self.assertFalse(snap["in_busy"], "spy must observe state immediately after busy.discard(chat)")
+        self.assertTrue(snap["in_settling"])
+        self.assertTrue(snap["in_current"])
+        self.assertEqual(
+            snap["update_busy"],
+            [{"identity": "neon-settle-race", "chat": MAIN}],
+            "update.busy() must still block restart while Life._work is settling",
+        )
+        self.assertNotIn(
+            snap["job_id"],
+            snap["mem_queued_ids"],
+            "finished job must be popped from life._queued before leaving busy",
+        )
+        self.assertEqual(
+            snap["disk_started_rows"],
+            [],
+            "life-state.json must have zero started=True rows once chat leaves busy",
+        )
+        self.assertEqual(
+            len(persist_calls_during_over),
+            0,
+            "idempotent _forget() inside _over() must not trigger a redundant disk write",
+        )
+
+        # Simulate an abrupt restart using the exact on-disk life-state.json observed right after busy.discard().
+        life.close()
+        self._lives.remove(life)
+        life.state_path.write_text(json.dumps(snap["disk_state_snapshot"]), encoding="utf-8")
+
+        restarted = Life(
+            Identity("neon-settle-race"),
+            model=lambda *a, **k: _RecordingChat("should not wake"),
+            orient_on_start=False,
+        )
+        self.assertEqual(
+            restarted._interrupted_on_boot,
+            [],
+            "restarting right after busy.discard must not see stale started=True rows",
+        )
+        recovered = restarted._recover_interrupted()
+        self.assertEqual(
+            recovered,
+            [],
+            "restarting right after busy.discard must not emit spurious interrupted wakes",
+        )
+        restarted.close()
+
 
 if __name__ == "__main__":
     unittest.main()

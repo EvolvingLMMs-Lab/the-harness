@@ -25,6 +25,7 @@ and takes what the page asked for in the answer:
                               which the tray's words follow as the page's do
 
 A pip install has no shell: `harness update` updates it (harness/update.py)."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -118,12 +119,33 @@ def language(server) -> str:
 
 
 def busy(server) -> list:
-    """What is at work: each identity's busy chats, and sessions running in the host."""
+    """What is at work: each identity's active/settling/started chats, and sessions running in the host."""
     rows = []
     service = (getattr(server, "background", None) or {}).get("agent")
     for name, life in list((getattr(service, "lives", None) or {}).items()):
-        if getattr(life, "alive", True):
-            rows += [{"identity": name, "chat": chat} for chat in sorted(getattr(life, "busy", ()) or ())]
+        if not getattr(life, "alive", True):
+            continue
+        lock = getattr(life, "_lock", None)
+        guard = lock if (lock is not None and hasattr(lock, "__enter__") and hasattr(lock, "__exit__")) else nullcontext()
+        chats: set[str] = set()
+        with guard:
+            for chat in list(getattr(life, "busy", ()) or ()):
+                if chat:
+                    chats.add(str(chat))
+            for chat in list(getattr(life, "_settling", ()) or ()):
+                if chat:
+                    chats.add(str(chat))
+            current = getattr(life, "current", None)
+            if isinstance(current, dict):
+                for chat in list(current.keys()):
+                    if chat:
+                        chats.add(str(chat))
+            queued = getattr(life, "_queued", None)
+            if isinstance(queued, dict):
+                for row in list(queued.values()):
+                    if isinstance(row, dict) and row.get("started") and row.get("chat"):
+                        chats.add(str(row["chat"]))
+        rows += [{"identity": name, "chat": chat} for chat in sorted(chats)]
     running = getattr(server, "running", None)
     if callable(running) and running():
         rows.append({"session": True})

@@ -12456,10 +12456,13 @@ class Life:
                     else None
                 )
                 had_error = bool(isinstance(job.result, dict) and job.result.get("error"))
-                self._settling.add(chat)
+                with self._ready:
+                    self._settling.add(chat)
                 try:
                     self._live(chat, None, None)
-                    self.busy.discard(chat)
+                    self._forget(job)
+                    with self._ready:
+                        self.busy.discard(chat)
                     if acquired_body:
                         body.release()
                     self._over(chat, job, notify=False)
@@ -15311,8 +15314,9 @@ class Life:
 
     def _forget(self, job) -> None:
         with self._lock:
-            self._queued.pop(job.id, None)
-        self._persist()
+            removed = self._queued.pop(job.id, None) is not None
+        if removed:
+            self._persist()
 
     @staticmethod
     def _is_readonly_quiet_action(row: dict, *, ended_silently: bool = False) -> bool:
