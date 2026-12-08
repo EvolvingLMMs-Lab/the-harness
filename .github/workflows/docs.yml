@@ -87,12 +87,18 @@ jobs:
           fi
           site=https://harness.lmms-lab.com
           latest=$(git tag --list 'v*.*.*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1)
-          served=$(curl -fsS "$site/docs/versions.json?run=$GITHUB_RUN_ID" | python -c "import json, sys; print(next(v['id'] for v in json.load(sys.stdin)['versions'] if v.get('latest')))")
-          echo "newest release $latest, /docs/ serves $served"
-          [ "$served" = "$latest" ]
           want=$(sha256sum dist/registry/index.json | cut -d' ' -f1)
-          got=$(curl -fsS "$site/registry/index.json?run=$GITHUB_RUN_ID" | sha256sum | cut -d' ' -f1)
-          echo "registry index: built $want, served $got"
+          # The alias to the new deployment takes a few seconds to reach every edge, so
+          # an older build may still answer right after `vercel deploy` returns: ask
+          # again for up to five minutes before calling the deployment wrong.
+          for attempt in $(seq 1 20); do
+            served=$(curl -fsS "$site/docs/versions.json?run=$GITHUB_RUN_ID-$attempt" | python -c "import json, sys; print(next(v['id'] for v in json.load(sys.stdin)['versions'] if v.get('latest')))" || true)
+            got=$(curl -fsS "$site/registry/index.json?run=$GITHUB_RUN_ID-$attempt" | sha256sum | cut -d' ' -f1 || true)
+            echo "attempt $attempt: newest release $latest, /docs/ serves $served; registry index built $want, served $got"
+            if [ "$served" = "$latest" ] && [ "$want" = "$got" ]; then break; fi
+            sleep 15
+          done
+          [ "$served" = "$latest" ]
           [ "$want" = "$got" ]
           for page in / /zh-cn/ /docs/ /packages/; do
             code=$(curl -s -o /dev/null -w '%{http_code}' "$site$page")
