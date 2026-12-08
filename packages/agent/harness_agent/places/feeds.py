@@ -39,11 +39,55 @@ FETCH_TIMEOUT_SECONDS = 12.0
 MAX_DISCOVERY_CANDIDATES = 3
 
 _WS_RE = re.compile(r"\s+")
+_ALNUM_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_VOLATILE_RELATIVE_AGE_RE = re.compile(
+    r"\bjust\s+now\b"
+    r"|\b\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|"
+    r"h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks)\s+ago\b",
+    re.IGNORECASE,
+)
+_VOLATILE_LIVE_COUNTER_RE = re.compile(
+    r"\b\d[\d,.]*[kKmM]?\s+(?:online|viewing|watching|active\s+users?|views|visitors)\b",
+    re.IGNORECASE,
+)
+_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+})
 _SKIP_TAGS = frozenset({"style", "script", "noscript", "svg", "template"})
 _HEAD_ALLOWED_TAGS = frozenset({
     "head", "title", "base", "link", "meta", "style", "script", "noscript", "template",
 })
-_CHROME_TAGS = frozenset({"nav", "header", "footer", "aside"})
+_CHROME_TAGS = frozenset({"nav", "header", "footer", "aside", "dialog", "form"})
+_CHROME_ROLES = frozenset({
+    "navigation", "banner", "contentinfo", "complementary", "dialog",
+    "alertdialog", "search", "menubar", "menu", "toolbar", "status",
+    "timer", "marquee",
+})
+_CHROME_ATTRS = (
+    "id", "class", "aria-label", "data-testid",
+    "data-component", "data-section", "data-nosnippet",
+)
+_CHROME_TOKENS = frozenset({
+    "sponsor", "sponsored", "sponsors", "sponsorship",
+    "ad", "ads", "advert", "advertisement", "advertising", "adslot", "bannerad",
+    "promo", "promoted",
+    "cookie", "cookies", "consent", "gdpr",
+    "newsletter",
+    "hiring", "jobboard",
+})
+_CHROME_TOKEN_PAIRS = frozenset({
+    ("job", "board"),
+    ("job", "slot"),
+    ("hiring", "banner"),
+    ("hiring", "slot"),
+    ("cookie", "banner"),
+    ("ad", "slot"),
+    ("ad", "banner"),
+    ("sponsor", "slot"),
+    ("sponsor", "card"),
+    ("sponsor", "banner"),
+})
 _MAIN_TAGS = frozenset({"main", "article"})
 _BLOCK_TAGS = frozenset({
     "address", "article", "aside", "blockquote", "br", "dd", "details",
@@ -75,6 +119,73 @@ def _collapse_ws(text: str, limit: int | None = None) -> str:
     if limit is not None and len(cleaned) > limit:
         return cleaned[: max(1, limit - 1)].rstrip() + "…"
     return cleaned
+
+
+def _normalize_html_fingerprint_text(text: str) -> str:
+    """Normalize volatile relative-age phrases and live counters for HTML snapshot digests."""
+    if not text:
+        return ""
+    cleaned = _VOLATILE_RELATIVE_AGE_RE.sub(" ", text)
+    cleaned = _VOLATILE_LIVE_COUNTER_RE.sub(" ", cleaned)
+    return _collapse_ws(cleaned)
+
+
+def _attr_map(attrs: list[tuple[str, str | None]]) -> dict[str, str | None]:
+    out: dict[str, str | None] = {}
+    for key, val in attrs:
+        if key:
+            lowered = key.lower()
+            if lowered not in out:
+                out[lowered] = val
+    return out
+
+
+def _is_hidden_attrs(amap: dict[str, str | None]) -> bool:
+    if not amap:
+        return False
+    if "hidden" in amap:
+        val = amap["hidden"]
+        if val is None or val.strip().lower() != "false":
+            return True
+    aria_hidden = amap.get("aria-hidden")
+    if aria_hidden is not None and aria_hidden.strip().lower() == "true":
+        return True
+    if "inert" in amap:
+        val = amap["inert"]
+        if val is None or val.strip().lower() != "false":
+            return True
+    if "data-nosnippet" in amap:
+        val = amap["data-nosnippet"]
+        if val is None or val.strip().lower() != "false":
+            return True
+    return False
+
+
+def _has_chrome_tokens(value: str) -> bool:
+    tokens = _ALNUM_TOKEN_RE.findall(value.lower())
+    if not tokens:
+        return False
+    if any(tok in _CHROME_TOKENS for tok in tokens):
+        return True
+    return len(tokens) >= 2 and any(
+        (tokens[idx], tokens[idx + 1]) in _CHROME_TOKEN_PAIRS
+        for idx in range(len(tokens) - 1)
+    )
+
+
+def _is_chrome_element(tag: str, amap: dict[str, str | None]) -> bool:
+    if tag in _CHROME_TAGS:
+        return True
+    if not amap or tag in ("html", "body", "main"):
+        return False
+    role_val = amap.get("role")
+    if role_val and any(tok in _CHROME_ROLES for tok in role_val.lower().split()):
+        return True
+    for attr in _CHROME_ATTRS:
+        val = amap.get(attr)
+        if val and _has_chrome_tokens(val):
+            return True
+    return False
 
 
 class _HtmlTextStripper(HTMLParser):
@@ -114,8 +225,8 @@ class _WebpageTextExtractor(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._skip_stack: list[str] = []
         self._chrome_stack: list[str] = []
+        self._main_stack: list[str] = []
         self._head_depth = 0
-        self._main_depth = 0
         self._in_title = False
         self._title_done = False
         self.title_chunks: list[str] = []
@@ -131,16 +242,21 @@ class _WebpageTextExtractor(HTMLParser):
         self.fallback_chunks.append(" ")
         if not self._chrome_stack:
             self.clean_chunks.append(" ")
-            if self._main_depth > 0:
+            if self._main_stack:
                 self.main_chunks.append(" ")
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
-        if t in _SKIP_TAGS:
-            self._skip_stack.append(t)
-            self._emit_space()
-            return
+        is_void = t in _VOID_TAGS
         if self._skip_stack:
+            if not is_void:
+                self._skip_stack.append(t)
+            return
+        amap = _attr_map(attrs) if attrs else {}
+        if t in _SKIP_TAGS or (t not in ("html", "head", "body", "title") and _is_hidden_attrs(amap)):
+            if not is_void:
+                self._skip_stack.append(t)
+                self._emit_space()
             return
         if t == "head":
             self._head_depth += 1
@@ -158,20 +274,25 @@ class _WebpageTextExtractor(HTMLParser):
                 return
             self._head_depth = 0
             self._in_title = False
-        if t in _CHROME_TAGS:
+        if is_void:
+            if t in _BLOCK_TAGS:
+                self._emit_space()
+            return
+        if self._chrome_stack or _is_chrome_element(t, amap):
             self._chrome_stack.append(t)
-        if t in _MAIN_TAGS:
-            self._main_depth += 1
+        if self._main_stack or t in _MAIN_TAGS:
+            self._main_stack.append(t)
         if t in _BLOCK_TAGS:
             self._emit_space()
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
-        if t in _SKIP_TAGS:
-            _pop_tag(self._skip_stack, t)
-            self._emit_space()
+        if t in _VOID_TAGS:
             return
         if self._skip_stack:
+            _pop_tag(self._skip_stack, t)
+            if not self._skip_stack:
+                self._emit_space()
             return
         if t == "head":
             self._head_depth = max(0, self._head_depth - 1)
@@ -186,10 +307,17 @@ class _WebpageTextExtractor(HTMLParser):
             return
         if t in _BLOCK_TAGS:
             self._emit_space()
-        if t in _CHROME_TAGS:
+        if self._chrome_stack:
             _pop_tag(self._chrome_stack, t)
-        if t in _MAIN_TAGS:
-            self._main_depth = max(0, self._main_depth - 1)
+        if self._main_stack:
+            _pop_tag(self._main_stack, t)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in _VOID_TAGS:
+            self.handle_starttag(tag, attrs)
+            return
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
 
     def handle_data(self, data: str) -> None:
         if self._skip_stack:
@@ -202,7 +330,7 @@ class _WebpageTextExtractor(HTMLParser):
         self.fallback_chunks.append(data)
         if not self._chrome_stack:
             self.clean_chunks.append(data)
-            if self._main_depth > 0:
+            if self._main_stack:
                 self.main_chunks.append(data)
 
     def handle_comment(self, data: str) -> None:
@@ -453,7 +581,13 @@ def parse_feed_payload_with_type(
         or _collapse_ws("".join(extractor.fallback_chunks))
     )
     plain = _collapse_ws(chosen_text, 400)
-    digest = hashlib.sha256(chosen_text.encode("utf-8")).hexdigest()[:16]
+    fingerprint_plain = plain
+    if plain.endswith("…") and (
+        _VOLATILE_RELATIVE_AGE_RE.search(plain) or _VOLATILE_LIVE_COUNTER_RE.search(plain)
+    ):
+        fingerprint_plain = _collapse_ws(_normalize_html_fingerprint_text(plain[:-1]), 340)
+    fingerprint_text = _normalize_html_fingerprint_text(f"{page_title}\n{fingerprint_plain}") or plain
+    digest = hashlib.sha256(fingerprint_text.encode("utf-8")).hexdigest()[:16]
     return (
         page_title,
         [{

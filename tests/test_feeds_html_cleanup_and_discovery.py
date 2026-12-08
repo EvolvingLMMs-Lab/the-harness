@@ -484,6 +484,241 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         )
         self.assertIn("error", refused_other)
 
+    def test_08_nested_div_chrome_aria_roles_hidden_and_void_tags_inside_main(self):
+        from harness_agent.places.feeds import FeedWatch, parse_feed_payload_with_type
+
+        def _render_div_soup(tick: int, editorial: str) -> bytes:
+            return (
+                "<!doctype html><html><head><title>Godly Gallery</title></head><body>"
+                "<main>"
+                f"<div class='sponsor-card' data-testid='sponsor-slot-{tick}'>"
+                f"<img src='/sp-{tick}.png' alt='Sponsor' hidden></img>"
+                "<br>"
+                f"<div class='inner'><span>Partner #{tick}</span></div>"
+                f"Outer sponsor tagline #{tick}"
+                "</div>"
+                f"<div class='hiring-banner'><div class='row'>Hiring Design Eng #{tick}</div></div>"
+                f"<div id='cookie-consent'><p>Cookies #{tick}</p><input type='checkbox'></div>"
+                f"<div role='complementary'><div class='rail'>Sidebar Promo #{tick}</div></div>"
+                f"<div role='banner'><span>Top Announcement #{tick}</span></div>"
+                f"<dialog open><p>Modal Promo #{tick}</p></dialog>"
+                f"<form action='/subscribe'><input name='email'><button>Join #{tick}k</button></form>"
+                f"<div hidden><div class='secret'>Hidden Draft #{tick}</div>Still Hidden #{tick}</div>"
+                f"<div aria-hidden='true'><span>Decorative Counter #{tick}</span></div>"
+                f"<div inert><p>Inert Drawer #{tick}</p></div>"
+                f"<section data-nosnippet><div>NoSnippet Widget #{tick}</div></section>"
+                "<article class='feature-card'>"
+                f"<h1>{editorial}</h1>"
+                "<div hidden='false'>Visible Flagged Note</div>"
+                "</article>"
+                "<div class='editorial-extra'>Curated interactive web design</div>"
+                "</main></body></html>"
+            ).encode("utf-8")
+
+        _, items_a, stype = parse_feed_payload_with_type(
+            _render_div_soup(1, "Spatial Canvas Study"),
+            "https://godly.example/",
+            content_type="text/html",
+        )
+        _, items_b, _ = parse_feed_payload_with_type(
+            _render_div_soup(2, "Spatial Canvas Study"),
+            "https://godly.example/",
+            content_type="text/html",
+        )
+        self.assertEqual(stype, "html")
+        summary = items_a[0]["summary"]
+        self.assertEqual(items_a[0]["id"], items_b[0]["id"])
+        self.assertEqual(summary, items_b[0]["summary"])
+        self.assertIn("Spatial Canvas Study", summary)
+        self.assertIn("Visible Flagged Note", summary)
+        self.assertIn("Curated interactive web design", summary)
+        for leaked in (
+            "Partner #",
+            "Outer sponsor tagline",
+            "Hiring Design Eng",
+            "Cookies #",
+            "Sidebar Promo",
+            "Top Announcement",
+            "Modal Promo",
+            "Join #",
+            "Hidden Draft",
+            "Still Hidden",
+            "Decorative Counter",
+            "Inert Drawer",
+            "NoSnippet Widget",
+        ):
+            self.assertNotIn(leaked, summary)
+
+        # Hidden/data-nosnippet stays excluded even from fallback_chunks on minimal pages.
+        hidden_plus_chrome = (
+            b"<html><head><title>Minimal</title></head><body>"
+            b"<div hidden>NEVER_SHOW_HIDDEN</div>"
+            b"<span aria-hidden='true'>NEVER_SHOW_ARIA_HIDDEN</span>"
+            b"<div data-nosnippet>NEVER_SHOW_NOSNIPPET</div>"
+            b"<header><h1>Announcement Banner</h1></header>"
+            b"</body></html>"
+        )
+        _, m_items, _ = parse_feed_payload_with_type(
+            hidden_plus_chrome,
+            "https://minimal.example/",
+            content_type="text/html",
+        )
+        self.assertEqual(m_items[0]["summary"], "Announcement Banner")
+
+        # End-to-end polling: 0 false deltas across rotating div-soup ticks, 1 delta on editorial edit.
+        now = [1_750_010_000.0]
+        page = [_render_div_soup(1, "Spatial Canvas Study")]
+        watch = FeedWatch(
+            Path(self.tmp.name) / "watch_div_soup",
+            clock=lambda: now[0],
+            fetcher=lambda _u: (page[0], "text/html"),
+        )
+        fid = watch.subscribe("https://godly.example/", interval_seconds=60)["subscribed"]["id"]
+        for tick in (2, 3, 4):
+            now[0] += 120.0
+            page[0] = _render_div_soup(tick, "Spatial Canvas Study")
+            self.assertEqual(watch.poll(fid, force=True), [])
+
+        now[0] += 120.0
+        page[0] = _render_div_soup(5, "Kinetic Typography Archive")
+        deltas = watch.poll(fid, force=True)
+        self.assertEqual(len(deltas), 1)
+        self.assertIn("Kinetic Typography Archive", deltas[0]["summary"])
+        self.assertEqual(len(watch.read_items(fid)), 1)
+
+    def test_09_token_boundary_safety_preserves_ad_substrings_in_editorial_classes(self):
+        from harness_agent.places.feeds import parse_feed_payload_with_type
+
+        html_doc = (
+            b"<!doctype html><html><head><title>Editorial</title></head><body><main>"
+            b"<div class='ad-banner'>Top Ad Noise</div>"
+            b"<div class='sponsor-slot' />"
+            b"<div class='lead-story thread-header read-more roadmap-card shadow-box padding-lg download-cta'>"
+            b"Lead Designer Thread &amp; Roadmap"
+            b"</div>"
+            b"<p id='header-lead' data-section='reading-list' class='job-title'>Staff Craft Notes</p>"
+            b"</main></body></html>"
+        )
+        _, items, stype = parse_feed_payload_with_type(
+            html_doc,
+            "https://editorial.example/",
+            content_type="text/html",
+        )
+        self.assertEqual(stype, "html")
+        self.assertEqual(
+            items[0]["summary"],
+            "Lead Designer Thread & Roadmap Staff Craft Notes",
+        )
+
+    def test_10_volatile_relative_time_and_live_counters_do_not_drift_digest(self):
+        from harness_agent.places.feeds import (
+            FeedWatch,
+            _normalize_html_fingerprint_text,
+            parse_feed_payload_with_type,
+        )
+
+        self.assertEqual(
+            _normalize_html_fingerprint_text("Posted 3 mins ago · 128 online"),
+            _normalize_html_fingerprint_text("Posted 18 mins ago · 412 online"),
+        )
+        self.assertEqual(_normalize_html_fingerprint_text("just now"), "")
+
+        def _render_live(age_a: str, age_b: str, online: str, views: str, headline: str) -> bytes:
+            return (
+                "<!doctype html><html><head><title>Design Pulse</title></head><body><main>"
+                f"<article><h1>{headline}</h1>"
+                f"<p>Posted {age_a} · Updated {age_b} · {online} · {views}</p>"
+                "<p>Deep dive into tactile shaders and spring physics.</p>"
+                "</article></main></body></html>"
+            ).encode("utf-8")
+
+        first = _render_live("3 mins ago", "just now", "128 online", "1.2k views", "Shader Field Notes")
+        second = _render_live("18 mins ago", "2 hours ago", "412 online", "1.9k views", "Shader Field Notes")
+
+        _, items_1, _ = parse_feed_payload_with_type(first, "https://pulse.example/", content_type="text/html")
+        _, items_2, _ = parse_feed_payload_with_type(second, "https://pulse.example/", content_type="text/html")
+
+        # Human-readable summary stays completely natural and unmangled.
+        self.assertIn("Posted 3 mins ago · Updated just now · 128 online · 1.2k views", items_1[0]["summary"])
+        self.assertIn("Posted 18 mins ago · Updated 2 hours ago · 412 online · 1.9k views", items_2[0]["summary"])
+        # Snapshot fingerprint ignores volatile relative-age and live-counter ticks.
+        self.assertEqual(items_1[0]["id"], items_2[0]["id"])
+
+        now = [1_750_020_000.0]
+        current = [first]
+        watch = FeedWatch(
+            Path(self.tmp.name) / "watch_volatile",
+            clock=lambda: now[0],
+            fetcher=lambda _u: (current[0], "text/html"),
+        )
+        fid = watch.subscribe("https://pulse.example/", interval_seconds=60)["subscribed"]["id"]
+
+        for payload in (
+            second,
+            _render_live("45 minutes ago", "1 day ago", "1,024 active users", "3.4K views", "Shader Field Notes"),
+            _render_live("2 hrs ago", "3 weeks ago", "89 watching", "5,100 visitors", "Shader Field Notes"),
+        ):
+            now[0] += 120.0
+            current[0] = payload
+            self.assertEqual(watch.poll(fid, force=True), [])
+
+        # Genuine editorial update -> 1 delta, 1 stored snapshot.
+        now[0] += 120.0
+        current[0] = _render_live("5 mins ago", "just now", "210 online", "2.0k views", "WebGPU Raymarching Primer")
+        deltas = watch.poll(fid, force=True)
+        self.assertEqual(len(deltas), 1)
+        self.assertIn("WebGPU Raymarching Primer", deltas[0]["summary"])
+        self.assertEqual(len(watch.read_items(fid)), 1)
+
+    def test_11_off_summary_tail_churn_beyond_visible_window_emits_zero_duplicate_deltas(self):
+        from harness_agent.places.feeds import FeedWatch, parse_feed_payload_with_type
+
+        lead_body = " ".join(
+            f"Paragraph {idx}: modular layout systems preserve typographic rhythm across viewports."
+            for idx in range(1, 10)
+        )
+        self.assertGreater(len(lead_body), 600)
+
+        def _render_long_page(hero: str, age: str, tail_shuffle: str) -> bytes:
+            return (
+                "<!doctype html><html><head><title>Longform Journal</title></head><body><main>"
+                f"<article><h1>{hero}</h1><p>Updated {age}</p><p>{lead_body}</p>"
+                f"<section class='related-reading'><h2>More Articles</h2><p>{tail_shuffle}</p></section>"
+                "</article></main></body></html>"
+            ).encode("utf-8")
+
+        p1 = _render_long_page("Grid Systems in Practice", "just now", "Related: Alpha / Beta / Gamma")
+        p2 = _render_long_page("Grid Systems in Practice", "25 minutes ago", "Related: Omega / Sigma / Delta")
+
+        _, i1, _ = parse_feed_payload_with_type(p1, "https://journal.example/", content_type="text/html")
+        _, i2, _ = parse_feed_payload_with_type(p2, "https://journal.example/", content_type="text/html")
+        self.assertEqual(len(i1[0]["summary"]), 400)
+        self.assertNotIn("Related:", i1[0]["summary"])
+        self.assertEqual(i1[0]["id"], i2[0]["id"])
+
+        now = [1_750_030_000.0]
+        current = [p1]
+        watch = FeedWatch(
+            Path(self.tmp.name) / "watch_tail",
+            clock=lambda: now[0],
+            fetcher=lambda _u: (current[0], "text/html"),
+        )
+        fid = watch.subscribe("https://journal.example/", interval_seconds=60)["subscribed"]["id"]
+
+        for age, tail in (
+            ("10 mins ago", "Related: Card 99 / Card 12 / Card 04"),
+            ("2 hours ago", "Related: Shuffle X / Shuffle Y / Shuffle Z"),
+        ):
+            now[0] += 120.0
+            current[0] = _render_long_page("Grid Systems in Practice", age, tail)
+            self.assertEqual(watch.poll(fid, force=True), [])
+
+        now[0] += 120.0
+        current[0] = _render_long_page("Optical Sizing Deep Dive", "just now", "Related: Shuffle X")
+        deltas = watch.poll(fid, force=True)
+        self.assertEqual(len(deltas), 1)
+        self.assertIn("Optical Sizing Deep Dive", deltas[0]["summary"])
+
 
 if __name__ == "__main__":
     import unittest
