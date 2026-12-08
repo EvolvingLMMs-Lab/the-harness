@@ -13,12 +13,15 @@ const base = new URL('.', document.currentScript.src).pathname;
 const root = location.pathname.startsWith(base) ? base : '/';
 const href = path => root + path + (zh ? '?lang=zh' : '');
 const repo = 'https://github.com/EvolvingLMMs-Lab/the-harness';
-const releases = repo + '/releases/latest';
-// Installers of a release (see .github/workflows/installers.yml); the links go to the latest release until the files have fixed names.
+// The current Preview release (before 1.0 every release is a Preview, apart from the daily dev builds).
+// Its installers have the version in their names (see .github/workflows/installers.yml), so bump this with each release.
+const version = '0.89.0';
+const releases = `${repo}/releases/tag/v${version}`;
+const asset = file => `${repo}/releases/download/v${version}/${file}`;
 const platforms = [
-  {id: 'mac', name: 'macOS', logo: 'apple', note: L('Apple silicon · .dmg', 'Apple 芯片 · .dmg')},
-  {id: 'windows', name: 'Windows', logo: 'windows', note: '.exe · .msi'},
-  {id: 'linux', name: 'Linux', logo: 'linux', note: '.AppImage · .deb'},
+  {id: 'mac', name: 'macOS', logo: 'apple', file: `The.Harness_${version}_aarch64.dmg`, note: L('Apple silicon · .dmg', 'Apple 芯片 · .dmg')},
+  {id: 'windows', name: 'Windows', logo: 'windows', file: `The.Harness_${version}_x64-setup.exe`, note: '.exe · .msi'},
+  {id: 'linux', name: 'Linux', logo: 'linux', file: `The.Harness_${version}_amd64.AppImage`, note: '.AppImage · .deb'},
 ];
 const detectOS = () => { const p = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent).toLowerCase(); return p.includes('win') ? 'windows' : p.includes('linux') || p.includes('x11') ? 'linux' : 'mac'; };
 const harness = 'https://harness.lmms-lab.com/';
@@ -180,7 +183,7 @@ ${postsSection(0)}${faqSection(1)}${ctaSection()}`,
 <h1 class="ar-h1">Ghost Bot</h1>
 <p class="ar-tagline">${L('<em>Stronger with every use</em>', '<em>越用越强</em>')}</p>
 <div class="hero-cta">${download()}</div>
-<p class="alt ar-meta">THE HARNESS AGENT · ${L('OPEN SOURCE · FREE', '开源 · 免费')}</p>
+<p class="alt ar-meta">THE HARNESS AGENT · <a href="${releases}" ${ext}>${L(`PREVIEW ${version}`, `预览版 ${version}`)}</a> · ${L('OPEN SOURCE · FREE', '开源 · 免费')}</p>
 <div class="demo-wrap"><figure class="ar-panel window app-frame"><video data-stronger muted loop playsinline preload="metadata" aria-label="${L('Ghost Bot, stronger with every use', 'Ghost Bot，越用越强')}"></video></figure></div></section>
 <section class="models"><p class="ar-meta">${L('WORKS WITH', '支持')}</p><ul>${[['claudecode', 'Claude Code'], ['codex', 'Codex'], ['gemini', 'Antigravity'], ['openrouter', 'OpenRouter'], ['openai', 'OpenAI'], ['claude', 'Anthropic'], ['deepseek', 'DeepSeek'], ['qwen', 'Qwen'], ['ollama', 'Ollama']].map(([k, n]) => `<li>${logo(k)}${n}</li>`).join('')}</ul></section>
 <section class="statement"><p class="ar-h2 life-title">${L("Ghost Bot is the world's first<br><em>Autonomous Agent.</em>", 'Ghost Bot 是世界上第一个<br><em>真正自动运行的 Agent。</em>')}</p><a class="ar-link ar-link--accent" href="${automaton}" ${ext}>${L('What is an autonomous agent?', '什么是真正自动运行的 Agent？')} <span>${arrow}</span></a></section>
@@ -253,7 +256,7 @@ const tablist = (buttons, select) => buttons.forEach((tab, i) => {
   tab.addEventListener('keydown', e => { const n = buttons.length; const next = {ArrowRight: (i + 1) % n, ArrowDown: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, ArrowUp: (i - 1 + n) % n, Home: 0, End: n - 1}[e.key]; if (next === undefined) return; e.preventDefault(); select(next); buttons[next].focus(); });
 });
 const os = platforms.find(p => p.id === detectOS());
-document.querySelectorAll('[data-download]').forEach(a => { a.querySelector('.os').innerHTML = osIcon(os.logo); a.querySelector('[data-download-label]').textContent = L(`Download for ${os.name}`, `下载 ${os.name} 版`); });
+document.querySelectorAll('[data-download]').forEach(a => { a.href = asset(os.file); a.title = `${os.name} · ${os.note}`; a.querySelector('.os').innerHTML = osIcon(os.logo); a.querySelector('[data-download-label]').textContent = L(`Download for ${os.name}`, `下载 ${os.name} 版`); });
 // The short plays while it is on screen, from the start each time it comes into view.
 const stronger = document.querySelector('[data-stronger]');
 if (stronger) {

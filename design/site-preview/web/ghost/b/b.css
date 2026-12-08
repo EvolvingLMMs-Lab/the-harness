@@ -20,6 +20,8 @@
 .gb-b .hero-cta .plain:hover{transform:none;border-color:var(--ar-accent);color:var(--ar-accent)}
 .gb-b .hero-cta .plain svg{width:18px;height:18px;display:block}
 .gb-b .alt{margin-top:16px}
+.gb-b .alt a{color:inherit;text-decoration:underline dotted;text-underline-offset:3px}
+.gb-b .alt a:hover{color:var(--ar-accent)}
 
 /* The 10-second short, on its own 1920x1080 stage. */
 .gb-b .demo-wrap{margin-top:56px}
