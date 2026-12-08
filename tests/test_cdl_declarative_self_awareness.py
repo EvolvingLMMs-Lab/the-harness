@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 from unittest import TestCase, mock
 
@@ -47,7 +48,49 @@ from harness_agent.chats import MAIN  # noqa: F402
 from harness_agent.experience import classify_action_signal  # noqa: F402
 from harness_agent.life import Life  # noqa: F402
 from harness_agent.state import Identity  # noqa: F402
+from harness.runtime.decision.model import ScriptedChat  # noqa: E402
+from harness_agent.commons import CommonsSpace  # noqa: E402
+from harness_agent.places import FolderPlace  # noqa: E402
 from test_unified_experience_stream import _StubChat  # noqa: F402
+
+
+class _RecordingChat(ScriptedChat):
+    def __init__(self, replies):
+        super().__init__(list(replies))
+        self.recorded: list[dict] = []
+        self._lock = threading.Lock()
+
+    def complete(self, system, messages, **options):
+        with self._lock:
+            self.recorded.append({
+                "system": str(system or ""),
+                "messages": [dict(m) if isinstance(m, dict) else m for m in (messages or ())],
+            })
+            return super().complete(system, messages, **options)
+
+
+def _wait_for_recorded(chat: _RecordingChat, count: int, timeout: float = 5.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with chat._lock:
+            if len(chat.recorded) >= count:
+                return chat.recorded[count - 1]
+        time.sleep(0.02)
+    raise AssertionError(f"timed out waiting for {count} recorded model calls (got {len(chat.recorded)})")
+
+
+def _last_user_prompt(call: dict) -> str:
+    for m in reversed(call.get("messages") or ()):
+        if isinstance(m, dict) and m.get("role") == "user":
+            content = m.get("content")
+            if isinstance(content, list):
+                return "\n".join(
+                    str(part.get("text") or "")
+                    for part in content
+                    if isinstance(part, dict)
+                )
+            return str(content or "")
+    return ""
 
 
 class _FakeClock:
@@ -650,6 +693,164 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
         self.assertIsNotNone(upgraded_node, "existing agent upgrading from legacy tree must receive skill_unachieved_model_step")
         self.assertEqual(upgraded_node["parent"], "awake_own")
         self.assertLess(float(upgraded_node["order"]), float(upgraded_life.tree.node("skill_unachieved")["order"]))
+
+    # 7. Fresh default-seeded agent (no tree_outline in base_context) receives matched BT branch
+    #    name & about on private wakes, distinguishing model-step vs program-step skill.unachieved
+    #    prompts end-to-end, while L4 shared-room wakes never leak private BT branch metadata.
+    def test_07_fresh_agent_wake_surfaces_matched_branch_and_isolates_shared_rooms(self):
+        clk = _FakeClock(1_700_070_000.0)
+        ident = Identity("fresh-wake-branch")
+        ident.set_setting("daily_budget", 0.0)
+        model = _RecordingChat(["ack-model-step", "ack-program-step", "ack-room-1", "ack-room-2"])
+        life = Life(
+            ident,
+            model=lambda *_a, **_k: model,
+            clock=clk,
+            orient_on_start=False,
+        )
+        life.start()
+        self._closers.append(life.close)
+
+        # Explicitly verify brand-new agent's base_context does NOT inject tree_outline.
+        base_ctx = life.tree.node("base_context")
+        self.assertIsNotNone(base_ctx)
+        providers = ((base_ctx.get("do") or {}).get("inject") or {}).get("providers") or []
+        self.assertEqual(providers, ["places", "norms"])
+        self.assertNotIn("tree_outline", providers)
+
+        work_dir = self.root / "fresh_work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        place = FolderPlace(
+            {"id": "fresh_work", "kind": "folder", "name": "fresh_work", "title": "fresh_work", "folder": str(work_dir), "proactive": "do"},
+            lambda *_: None,
+        )
+        chat = self._attach_fake_place(life, place, chat="place-fresh-work")
+
+        # (a) Exhausted declarative_behavior hole -> skill_unachieved_model_step wake delivered to model
+        res_decl = life.learning.learn_skill(
+            chat,
+            {
+                "name": "decl_report",
+                "description": "Write verified report.txt",
+                "body": "Create report.txt containing READY.",
+                "achieves": "report.ready(report.txt)",
+                "check": {"kind": "program", "script": "check.py"},
+                "check_code": (
+                    "import pathlib, sys\n"
+                    "if not pathlib.Path('report.txt').exists():\n"
+                    "    print('report.txt missing', file=sys.stderr)\n"
+                    "    sys.exit(1)\n"
+                ),
+            },
+        )
+        self.assertEqual(res_decl.get("learned"), "decl_report", res_decl)
+
+        out_h = life.run_skill(chat, "decl_report", {}, {}, {"manual": True})
+        self.assertEqual(out_h["end"], "achieve_hole")
+        hid = out_h["hole_id"]
+        for _ in range(3):
+            life._run_skill_action(chat, {"name": "decl_report", "op": "resume_hole", "args": {"hole_id": hid}})
+
+        call_model_step = _wait_for_recorded(model, 1)
+        prompt_model_step = _last_user_prompt(call_model_step)
+        self.assertIn("[Wake: new event (skill.unachieved)]", prompt_model_step)
+        self.assertIn("[Matched branch: skill_unachieved_model_step — ", prompt_model_step)
+        self.assertIn("stop without demoting, mutating the tree, or lowering the target", prompt_model_step)
+        self.assertIn("report achieves, step, attempts, and last check failure", prompt_model_step)
+
+        # (b) Program skill check failure -> skill_unachieved wake delivered to model (distinct prompt!)
+        res_prog = life.learning.learn_skill(
+            MAIN,
+            {
+                "name": "prog_artifact",
+                "description": "Program skill that claims to create artifact.bin",
+                "body": "Create artifact.bin.",
+                "code": "def main(event=None, **kw):\n    return {'ok': True}\n",
+                "test": "assert main()['ok'] is True\n",
+                "achieves": "file.exists(artifact.bin)",
+                "check": {"kind": "program", "script": "check.py"},
+                "check_code": (
+                    "import pathlib, sys\n"
+                    "if not pathlib.Path('artifact.bin').exists():\n"
+                    "    print('artifact.bin missing', file=sys.stderr)\n"
+                    "    sys.exit(1)\n"
+                ),
+            },
+        )
+        self.assertEqual(res_prog.get("learned"), "prog_artifact", res_prog)
+
+        out_p = life.run_skill(
+            MAIN,
+            "prog_artifact",
+            {},
+            {"kind": "folder.changed", "scope": "world"},
+            {"node": "auto_prog", "path": ["root", "awake_own", "auto_prog"]},
+        )
+        self.assertEqual(out_p["end"], "unachieved")
+
+        call_prog_step = _wait_for_recorded(model, 2)
+        prompt_prog_step = _last_user_prompt(call_prog_step)
+        self.assertIn("[Wake: new event (skill.unachieved)]", prompt_prog_step)
+        self.assertIn("[Matched branch: skill_unachieved — ", prompt_prog_step)
+        self.assertIn("replan or repair", prompt_prog_step)
+        self.assertNotIn("skill_unachieved_model_step", prompt_prog_step)
+        self.assertNotEqual(prompt_model_step, prompt_prog_step)
+
+        # (c) L4 shared-room isolation: private BT matched branch metadata NEVER leaks into shared rooms.
+        commons = CommonsSpace(self.root / "commons-wake-iso")
+        commons.start()
+        self._closers.append(commons.close)
+        life.attach_commons(commons)
+        room_chat = "place-commons-room-lounge"
+        life.chats.ensure(room_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
+        life.levels[room_chat] = "other"
+
+        # Route a real shared-room event through Life._answer -> Life.wake -> Life._run -> Session.wake
+        room_ev = {
+            "seq": 1,
+            "kind": "commons.message",
+            "scope": "world",
+            "place": "commons",
+            "thing": "room:lounge",
+            "others": True,
+            "time": clk.advance(5.0),
+            "data": {"room": "lounge", "text": "@fresh-wake-branch hello", "mentioned": True, "sender": "peer"},
+        }
+        life.waiting[room_chat] = [room_ev]
+        life._answer(
+            room_chat,
+            {
+                "node": "private_room_wake_rule",
+                "about": "SECRET_PRIVATE_BT_GUIDANCE_MUST_NOT_LEAK",
+                "answer": {"wake": {"whose": "own", "mode": "wake"}},
+                "path": ["root", "awake_own", "private_room_wake_rule"],
+            },
+            room_ev,
+        )
+        call_room = _wait_for_recorded(model, 3)
+        prompt_room = _last_user_prompt(call_room)
+        self.assertNotIn("[Matched branch:", prompt_room)
+        self.assertNotIn("private_room_wake_rule", prompt_room)
+        self.assertNotIn("SECRET_PRIVATE_BT_GUIDANCE_MUST_NOT_LEAK", prompt_room)
+
+        # Defense-in-depth: even direct Session.wake() in a shared room refuses to emit matched_node/about.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and life.current.get(room_chat) is not None:
+            time.sleep(0.02)
+        sess_room = life._session(room_chat)
+        sess_room.wake(
+            ["commons.message"],
+            [room_ev],
+            extra_context={
+                "matched_node": "direct_secret_node",
+                "matched_about": "DIRECT_SECRET_ABOUT",
+            },
+        )
+        call_room_direct = _wait_for_recorded(model, 4)
+        prompt_room_direct = _last_user_prompt(call_room_direct)
+        self.assertNotIn("[Matched branch:", prompt_room_direct)
+        self.assertNotIn("direct_secret_node", prompt_room_direct)
+        self.assertNotIn("DIRECT_SECRET_ABOUT", prompt_room_direct)
 
 
 if __name__ == "__main__":

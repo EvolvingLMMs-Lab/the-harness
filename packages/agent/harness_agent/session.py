@@ -4482,6 +4482,15 @@ class Session:
                 )
                 if position_line:
                     blocks.append(position_line)
+                if isinstance(extra_context, dict) and not self._is_shared_room():
+                    m_node = str(extra_context.get("matched_node") or "").strip()
+                    if m_node:
+                        m_about = str(extra_context.get("matched_about") or "").strip()
+                        blocks.append(
+                            f"[Matched branch: {m_node} — {m_about}]"
+                            if m_about
+                            else f"[Matched branch: {m_node}]"
+                        )
                 if other_events:
                     blocks.append(json.dumps(other_events, ensure_ascii=False))
                 for ph in peer_handoff_events:

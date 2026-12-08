@@ -4281,6 +4281,9 @@ class Life:
             else:
                 whose = "owner" if event and (event.get("data") or {}).get("owner") else "own"
             extra = {}
+            node_about = str(taken.get("about") or "").strip()
+            if node_about:
+                extra["node_about"] = node_about
             if matched_path:
                 extra["matched_path"] = list(matched_path)
             if first_fire_prov is not None:
@@ -4537,6 +4540,10 @@ class Life:
                         row["matched_path"] = list(data["matched_path"])
                     if data.get("node") and not row.get("node"):
                         row["node"] = data["node"]
+                        if data.get("node_about"):
+                            row["node_about"] = data["node_about"]
+                    elif data.get("node_about") and not row.get("node_about") and data.get("node") == row.get("node"):
+                        row["node_about"] = data["node_about"]
                     if incoming_wait:
                         merged_wait = self._merge_wait_for_chat(row.get("wait_for_chat"), incoming_wait)
                         if merged_wait:
@@ -4553,6 +4560,14 @@ class Life:
                                 qjob.data["matched_path"] = list(data["matched_path"])
                             if data.get("node") and not qjob.data.get("node"):
                                 qjob.data["node"] = data["node"]
+                                if data.get("node_about"):
+                                    qjob.data["node_about"] = data["node_about"]
+                            elif (
+                                data.get("node_about")
+                                and not qjob.data.get("node_about")
+                                and data.get("node") == qjob.data.get("node")
+                            ):
+                                qjob.data["node_about"] = data["node_about"]
                             if incoming_wait:
                                 merged_wait = self._merge_wait_for_chat(qjob.data.get("wait_for_chat"), incoming_wait)
                                 if merged_wait:
@@ -15936,6 +15951,17 @@ class Life:
                     }
             if room_position is not None:
                 wake_meta["room_position"] = room_position
+            if not self._is_shared_chat(chat):
+                matched_node = str(job.data.get("node") or "").strip()
+                if matched_node and matched_node not in ("quiet_review", "dreaming"):
+                    matched_about = str(job.data.get("node_about") or "").strip()
+                    if not matched_about:
+                        node_row = self.tree.node(matched_node)
+                        if isinstance(node_row, dict):
+                            matched_about = str(node_row.get("about") or "").strip()
+                    wake_meta["matched_node"] = matched_node
+                    if matched_about:
+                        wake_meta["matched_about"] = matched_about
             primary_ev = next((e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")), None)
             turn_facts = (
                 dict(job.data["trigger_facts"])
