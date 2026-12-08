@@ -154,6 +154,7 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
         self.assertIn("trust=local-commons (other)", hdr_commons)
         self.assertIn("exec=none (room/host tools only)", hdr_commons)
         self.assertIn("tools=", hdr_commons)
+        self.assertIn("set_presence", hdr_commons)
         self.assertIn("intend(handoff-only)", hdr_commons)
         self.assertIn("memory_write=chat,global,scoped(shared)", hdr_commons)
 
@@ -163,6 +164,7 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
         self.assertNotIn("mouth-only", hdr_ext)
         self.assertIn("trust=external-shared (other)", hdr_ext)
         self.assertIn("exec=none (room/host tools only)", hdr_ext)
+        self.assertNotIn("set_presence", hdr_ext)
         self.assertIn("memory_write=chat(shared)", hdr_ext)
 
         # 3. Turn context places Capabilities right after Current time, preserved by strip_clock_header
@@ -185,13 +187,15 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
 
         # Under authority="other" in Commons: stripped privileged tools MUST NOT be advertised
         # in native-tools _system_prompt(), <python> _system_prompt(), or _native_agent_prompt().
-        # `intend` IS mounted in restricted add-only peer-handoff mode.
+        # `intend` IS mounted in restricted add-only peer-handoff mode, and `set_presence` IS mounted
+        # in local trusted Commons rooms (while stripped in external shared rooms).
         sess = life._session("place-commons-room-lounge")
         sess.authority = "other"
         registered = set(sess._life_tools().keys())
         self.assertIn("intend", registered)
+        self.assertIn("set_presence", registered)
         stripped = (
-            "state", "chat", "tree_evolve", "set_presence", "open_preview", "app_update", "contribute",
+            "state", "chat", "tree_evolve", "open_preview", "app_update", "contribute",
             "note_parent", "persona", "learn_skill", "run_skill", "history", "norm",
             "feeds", "showcase", "place_policy", "calendar", "act", "write_artifact",
         )
@@ -206,6 +210,7 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
         self.assertIn("life__commons", prompt_native_tools)
         self.assertIn("life__send", prompt_native_tools)
         self.assertIn("life__react", prompt_native_tools)
+        self.assertIn("life__set_presence", prompt_native_tools)
         self.assertIn("life__intend", prompt_native_tools)
 
         # <python> XML mode
@@ -215,6 +220,7 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
             self.assertNotIn(f"life.{name}", prompt_python, f"leaked stripped life.{name} in python prompt")
         self.assertIn("life.commons", prompt_python)
         self.assertIn("life.send", prompt_python)
+        self.assertIn("life.set_presence", prompt_python)
 
         # Native ACP mode
         sess._task_run = SimpleNamespace(native_agent=True, uses_native_tools=False)
@@ -222,7 +228,21 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
         for name in stripped:
             self.assertNotIn(f"life__{name}", prompt_acp, f"leaked stripped life__{name} in ACP prompt")
         self.assertIn("life__commons", prompt_acp)
+        self.assertIn("life__set_presence", prompt_acp)
         self.assertIn("end_turn_silent", prompt_acp)
+
+        # External shared room strips `set_presence` under both `other` and `owner`
+        life.chats.ensure(
+            "place-ext-room-1", kind="place", title="Telegram · Group",
+            place="telegram", thing="group:1",
+        )
+        ext_sess = life._session("place-ext-room-1")
+        ext_sess.place = {"id": "telegram", "title": "Telegram · Group", "thing": "group:1", "others": True, "verbs": {}}
+        ext_sess.bound_place = "telegram"
+        ext_sess.authority = "other"
+        self.assertNotIn("set_presence", ext_sess._life_tools())
+        ext_sess._task_run = SimpleNamespace(native_agent=False, uses_native_tools=True)
+        self.assertNotIn("life__set_presence", ext_sess._system_prompt())
 
         # Under authority="owner" in Commons: shared-room-blocked tools stay hidden too
         sess.authority = "owner"

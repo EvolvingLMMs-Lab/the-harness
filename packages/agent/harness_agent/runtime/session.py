@@ -332,6 +332,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                         "read",
                         "send",
                         "react",
+                        "set_presence",
                         "create_room",
                         "files",
                         "read_file",
@@ -929,6 +930,7 @@ OTHER_AUTHORITY_LIFE_TOOLS = frozenset({
     "act",
     "send",
     "react",
+    "set_presence",
     "commons",
     "intend",
     "end_turn_silent",
@@ -968,7 +970,6 @@ SHARED_ROOM_BLOCKED_LIFE_TOOLS = frozenset({
     "showcase",
     "state",
     "write_artifact",
-    "set_presence",
 })
 
 
@@ -3070,12 +3071,15 @@ class Session:
                 tools.pop(blocked, None)
             if self._is_local_trusted_commons():
                 if "commons" in tools:
-                    # Inside a Commons room, `send`, `react`, and `commons` are the canonical entrypoints;
+                    # Inside a Commons room, `send`, `react`, `set_presence`, and `commons` are the canonical entrypoints;
                     # hide redundant `act` so agents never collide between `act(verb='commons.send')` and `commons(op='send')`.
                     tools.pop("act", None)
             else:
-                # Non-Commons external shared rooms never expose local Commons.
+                # Non-Commons external shared rooms never expose local Commons or presence mutation.
                 tools.pop("commons", None)
+                tools.pop("set_presence", None)
+        elif self.authority == "other":
+            tools.pop("set_presence", None)
 
         # Canonical Tier 1 action-through-tree gate: route every host `life__*` tool through
         # `Session.action_reflex` (`Life._assemble_action_reflex`) across both direct-API and ACP

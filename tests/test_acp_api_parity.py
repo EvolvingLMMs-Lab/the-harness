@@ -188,11 +188,11 @@ class AcpApiParityTests(unittest.TestCase):
             tight.close()
 
     def test_04_acp_other_authority_allows_shared_room_tools_and_blocks_privileged(self):
-        self.assertNotIn("life__set_presence", OTHER_AUTHORITY_HOST_TOOLS)
+        self.assertIn("life__set_presence", OTHER_AUTHORITY_HOST_TOOLS)
         self.assertIn("life__commons", OTHER_AUTHORITY_HOST_TOOLS)
         self.assertIn("life__send", OTHER_AUTHORITY_HOST_TOOLS)
         self.assertIsNotNone(_OTHER_AUTHORITY_HOST_TOOL_RE.search("mcp__harness-host__life__commons"))
-        self.assertIsNone(_OTHER_AUTHORITY_HOST_TOOL_RE.search("mcp__harness-host__life__set_presence"))
+        self.assertIsNotNone(_OTHER_AUTHORITY_HOST_TOOL_RE.search("mcp__harness-host__life__set_presence"))
         self.assertIsNone(_OTHER_AUTHORITY_HOST_TOOL_RE.search("mcp__harness-host__life__tree_evolve"))
         self.assertIsNone(_OTHER_AUTHORITY_HOST_TOOL_RE.search("mcp__harness-host__life__place_policy"))
 

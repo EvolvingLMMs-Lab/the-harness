@@ -99,6 +99,7 @@ OTHER_AUTHORITY_HOST_TOOLS = frozenset({
     "end_turn_silent",
     "life__send",
     "life__react",
+    "life__set_presence",
     "life__commons",
     "life__act",
     "life__remember",

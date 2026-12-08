@@ -1375,10 +1375,27 @@ class _LifeCommonsMixin:
         denied = self._deny_if_worker(chat, "set_presence")
         if denied is not None:
             return denied
-        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
-            return {"error": "shared rooms and other participants cannot change your presence"}
+        commons_room = self._commons_room_of(chat)
+        is_local_commons = bool(commons_room and self.commons_space is not None)
+        if (self.levels.get(chat) == "other" or self._is_shared_chat(chat)) and not is_local_commons:
+            return {"error": "external shared rooms and other participants cannot change your presence"}
         req = request if isinstance(request, dict) else {"text": request}
-        text = str(req.get("text") or "").strip()
+        raw_text = str(req.get("text") or "")
+        text = " ".join("".join(ch if ch.isprintable() else " " for ch in raw_text).split()).strip()[:120]
+        if is_local_commons:
+            denied_gate = self._gate_commons_action(
+                chat,
+                op="set_presence",
+                target="presence",
+                summary=(
+                    f"Update presence in Commons #{commons_room}"
+                    if text
+                    else f"Clear presence in Commons #{commons_room}"
+                ),
+                detail=text,
+            )
+            if denied_gate:
+                return {"error": denied_gate}
         pres = self.identity.set_presence(text, now=self.clock())
         if self.commons_space is not None:
             place_obj = self.places.get("commons")
@@ -1752,7 +1769,7 @@ class _LifeCommonsMixin:
 
     def commons_action(self, chat, request) -> dict:
         """Interact with the local multi-agent Commons space from any private or room chat:
-        op='rooms' | 'read' | 'send' | 'react' | 'create_room' | 'files' | 'read_file' | 'write_file' | 'delete_file'."""
+        op='rooms' | 'read' | 'send' | 'react' | 'set_presence' | 'create_room' | 'files' | 'read_file' | 'write_file' | 'delete_file' | 'feeds' | 'feed_items'."""
         denied = self._deny_if_worker(chat, "commons")
         if denied is not None:
             return denied
@@ -1764,6 +1781,8 @@ class _LifeCommonsMixin:
         current_room_guard = self._commons_room_of(chat)
         if current_room_guard is None and self._is_shared_chat(chat):
             return {"error": "external shared rooms cannot access local Commons"}
+        if op == "set_presence":
+            return self.set_presence(chat, req)
         room = str(req.get("room") or current_room_guard or COMMONS_DEFAULT_ROOM).strip()
         place_obj = self.places.get("commons")
         presence = getattr(place_obj, "presence", None)
@@ -2211,7 +2230,7 @@ class _LifeCommonsMixin:
             return {"ok": True, "reaction": rec}
         return {
             "error": (
-                f"unknown commons op {op!r} (expected rooms, read, send, react, create_room, "
+                f"unknown commons op {op!r} (expected rooms, read, send, react, set_presence, create_room, "
                 "files, read_file, write_file, delete_file, feeds, feed_items)"
             )
         }

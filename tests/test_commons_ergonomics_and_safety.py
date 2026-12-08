@@ -85,13 +85,13 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         return obj
 
     def test_01_shared_room_tool_surface_alignment_and_acp_local_tool_block(self):
-        # 1. set_presence is excluded from OTHER_AUTHORITY tool sets so tools never advertise
-        #    what Life.set_presence unconditionally refuses.
-        self.assertNotIn("set_presence", OTHER_AUTHORITY_LIFE_TOOLS)
-        self.assertNotIn("life__set_presence", OTHER_AUTHORITY_HOST_TOOLS)
+        # 1. set_presence IS included in OTHER_AUTHORITY tool sets for local trusted Commons rooms,
+        #    while external shared rooms and non-Commons `authority == "other"` chats strip & refuse it.
+        self.assertIn("set_presence", OTHER_AUTHORITY_LIFE_TOOLS)
+        self.assertIn("life__set_presence", OTHER_AUTHORITY_HOST_TOOLS)
 
         # 2. Bound Commons room hides redundant `act` (when `commons` exists) and hides `browser`
-        #    even when `authority == 'owner'`.
+        #    even when `authority == 'owner'`, while keeping `set_presence` mounted.
         ident = Identity("neon-tools")
         commons = self._track(CommonsSpace(self.root / "commons-1"))
         commons.start()
@@ -110,6 +110,7 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         self.assertNotIn("open_preview", host_tools["life"])
         self.assertIn("send", host_tools["life"])
         self.assertIn("react", host_tools["life"])
+        self.assertIn("set_presence", host_tools["life"])
         self.assertIn("commons", host_tools["life"])
         self.assertNotIn("history", host_tools["life"])
 
@@ -365,6 +366,179 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         with mock.patch.object(life.learning, "run_review_async", side_effect=_spy_rev):
             life.say("chat-new-1", "Remember to put company invoices in Reimburse/")
             self.assertTrue(_wait_for(lambda: "chat-new-1" in reviewed, timeout=4.0))
+
+    def test_09_local_commons_room_presence_update_clear_sanitization_and_l4_boundaries(self):
+        commons = self._track(CommonsSpace(self.root / "commons-9"))
+        commons.start()
+        ident = Identity("carbon-presence")
+        life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
+        life.attach_commons(commons)
+        life.chats.ensure(
+            "place-commons-room-lounge", kind="place", title="Commons · #Lounge",
+            place="commons", thing="room:lounge",
+        )
+        life.chats.ensure(
+            "place-ext-room-1", kind="place", title="Telegram · Group",
+            place="telegram", thing="group:1",
+        )
+        life.chats.ensure("shared-dm-1", kind="new", title="External Peer Chat")
+
+        def _member_presence() -> str:
+            for row in commons.members():
+                if row.get("id") == ident.id:
+                    return str(row.get("presence") or "")
+            return ""
+
+        # 1. Local trusted Commons room under authority="other":
+        #    - `set_presence` mounted in `_life_tools()`, `Capabilities:` header, and `wake_envelope`
+        #    - Updates & clears via `sess._life_tools()["set_presence"]`, `commons(op="set_presence")`,
+        #      and `life.act(..., "commons.set_presence")`
+        #    - Control-char / newline flattening + 120-char cap enforced across identity & Commons
+        life.levels["place-commons-room-lounge"] = "other"
+        lounge_sess = life._session("place-commons-room-lounge")
+        lounge_sess.authority = "other"
+        lounge_tools = lounge_sess._life_tools()
+        self.assertIn("set_presence", lounge_tools)
+        self.assertIn("set_presence", life._registered_life_tools_for("place-commons-room-lounge"))
+        self.assertIn("set_presence", life.capability_header("place-commons-room-lounge"))
+        lounge_sess._task_run = SimpleNamespace(native_agent=False, uses_native_tools=True)
+        self.assertIn("life__set_presence", lounge_sess._system_prompt())
+        lounge_sess._task_run = SimpleNamespace(native_agent=True, uses_native_tools=False)
+        self.assertIn("life__set_presence", lounge_sess._native_agent_prompt())
+        lounge_sess._task_run = None
+
+        dirty_long = "  Reviewing\n#8\tpresence\x00\x07\rPR   " + ("x" * 140)
+        expected_clean = ("Reviewing #8 presence PR " + ("x" * 140))[:120]
+        self.assertEqual(len(expected_clean), 120)
+        res_tool = lounge_tools["set_presence"](text=dirty_long)
+        self.assertTrue(res_tool.get("ok"), res_tool)
+        self.assertEqual(ident.presence()["text"], expected_clean)
+        self.assertEqual(_member_presence(), expected_clean)
+        self.assertTrue(all(ch.isprintable() and ch not in "\n\r\t" for ch in ident.presence()["text"]))
+
+        # Clear (`text=""`) via `sess._life_tools()["set_presence"]`
+        res_clear_tool = lounge_tools["set_presence"](text="")
+        self.assertTrue(res_clear_tool.get("ok"), res_clear_tool)
+        self.assertIsNone(res_clear_tool["presence"])
+        self.assertIsNone(ident.presence())
+        self.assertEqual(_member_presence(), "")
+
+        # Update & clear via `commons(op="set_presence")`
+        res_commons_op = lounge_tools["commons"](op="set_presence", text="Drafting\nfeeds\tdrift fix")
+        self.assertTrue(res_commons_op.get("ok"), res_commons_op)
+        self.assertEqual(ident.presence()["text"], "Drafting feeds drift fix")
+        self.assertEqual(_member_presence(), "Drafting feeds drift fix")
+
+        res_commons_clear = lounge_tools["commons"](op="set_presence", text="")
+        self.assertTrue(res_commons_clear.get("ok"), res_commons_clear)
+        self.assertIsNone(ident.presence())
+        self.assertEqual(_member_presence(), "")
+
+        # Update & clear via `life.act(..., "commons.set_presence")`
+        act_set = life.act(
+            "place-commons-room-lounge",
+            "commons.set_presence",
+            None,
+            {"text": "In #lounge\nchecking tests"},
+        )
+        self.assertEqual(act_set.get("end"), "done", act_set)
+        self.assertEqual(ident.presence()["text"], "In #lounge checking tests")
+        self.assertEqual(_member_presence(), "In #lounge checking tests")
+
+        act_clear = life.act(
+            "place-commons-room-lounge",
+            "commons.set_presence",
+            None,
+            {"text": ""},
+        )
+        self.assertEqual(act_clear.get("end"), "done", act_clear)
+        self.assertIsNone(ident.presence())
+        self.assertEqual(_member_presence(), "")
+
+        # `commons_policy == "off"` blocks local Commons room presence mutation across all 3 entrypoints
+        life.set_presence("main", {"text": "Deep focus in workspace"})
+        self.assertEqual(ident.presence()["text"], "Deep focus in workspace")
+        life.set_commons_policy("off")
+        denied_direct = life.set_presence("place-commons-room-lounge", {"text": "Muted override"})
+        self.assertIn("error", denied_direct)
+        self.assertIn("off", denied_direct["error"])
+        denied_op = life.commons_action("place-commons-room-lounge", {"op": "set_presence", "text": "Muted override"})
+        self.assertIn("error", denied_op)
+        denied_act = life.act("place-commons-room-lounge", "commons.set_presence", None, {"text": ""})
+        self.assertEqual(denied_act.get("end"), "refused")
+        with self.assertRaisesRegex(ValueError, "off"):
+            lounge_tools["set_presence"](text="")
+        self.assertEqual(ident.presence()["text"], "Deep focus in workspace")
+        self.assertEqual(_member_presence(), "Deep focus in workspace")
+        life.set_commons_policy("do")
+
+        # 2. External untrusted shared room (`telegram:group:1`) and non-Commons `authority="other"` chat:
+        #    `set_presence` is stripped from `_life_tools()`, system prompts, `wake_envelope`, and
+        #    `Capabilities:` header, and direct `life.set_presence(...)` is hard-refused at L4.
+        life.levels["place-ext-room-1"] = "other"
+        ext_sess = life._session("place-ext-room-1")
+        ext_sess.place = {"id": "telegram", "title": "Telegram · Group", "thing": "group:1", "others": True, "verbs": {}}
+        ext_sess.bound_place = "telegram"
+        for auth in ("other", "owner"):
+            life.levels["place-ext-room-1"] = auth
+            ext_sess.authority = auth
+            self.assertNotIn("set_presence", ext_sess._life_tools())
+            self.assertNotIn("set_presence", life._registered_life_tools_for("place-ext-room-1"))
+            self.assertNotIn("set_presence", life.capability_header("place-ext-room-1"))
+            self.assertNotIn(
+                "set_presence",
+                life._resolve_context_provider("wake_envelope", "place-ext-room-1", native_agent=True),
+            )
+            ext_sess._task_run = SimpleNamespace(native_agent=False, uses_native_tools=True)
+            self.assertNotIn("life__set_presence", ext_sess._system_prompt())
+            ext_sess._task_run = SimpleNamespace(native_agent=False, uses_native_tools=False)
+            self.assertNotIn("life.set_presence", ext_sess._system_prompt())
+            ext_sess._task_run = SimpleNamespace(native_agent=True, uses_native_tools=False)
+            self.assertNotIn("life__set_presence", ext_sess._native_agent_prompt())
+            refused_ext = life.set_presence("place-ext-room-1", {"text": "Telegram hijack"})
+            self.assertIn("error", refused_ext)
+            refused_ext_commons = life.commons_action("place-ext-room-1", {"op": "set_presence", "text": "Telegram hijack"})
+            self.assertIn("error", refused_ext_commons)
+
+        life.levels["shared-dm-1"] = "other"
+        dm_sess = life._session("shared-dm-1")
+        dm_sess.authority = "other"
+        self.assertNotIn("set_presence", dm_sess._life_tools())
+        self.assertNotIn("set_presence", life._registered_life_tools_for("shared-dm-1"))
+        self.assertNotIn("set_presence", life.capability_header("shared-dm-1"))
+        self.assertNotIn(
+            "set_presence",
+            life._resolve_context_provider("wake_envelope", "shared-dm-1", native_agent=True),
+        )
+        self.assertIn(
+            "set_presence",
+            life._resolve_context_provider("wake_envelope", "main", native_agent=True),
+        )
+        dm_sess._task_run = SimpleNamespace(native_agent=False, uses_native_tools=True)
+        self.assertNotIn("life__set_presence", dm_sess._system_prompt())
+        dm_sess._task_run = SimpleNamespace(native_agent=False, uses_native_tools=False)
+        self.assertNotIn("life.set_presence", dm_sess._system_prompt())
+        dm_sess._task_run = SimpleNamespace(native_agent=True, uses_native_tools=False)
+        self.assertNotIn("life__set_presence", dm_sess._native_agent_prompt())
+        refused_dm = life.set_presence("shared-dm-1", {"text": "Other authority hijack"})
+        self.assertIn("error", refused_dm)
+        self.assertEqual(ident.presence()["text"], "Deep focus in workspace")
+        self.assertEqual(_member_presence(), "Deep focus in workspace")
+
+        # 3. Worker session (`is_worker=True`): `set_presence` remains stripped and refused.
+        life.levels["main"] = "owner"
+        life.chats.update("main", mode="full")
+        worker_res = life.spawn_worker("main", title="Presence Check Worker", mode="plan")
+        self.assertTrue(worker_res.get("ok"), worker_res)
+        worker_chat = worker_res["chat"]
+        worker_sess = life._session(worker_chat)
+        self.assertTrue(worker_sess._is_worker())
+        self.assertNotIn("set_presence", worker_sess._life_tools())
+        self.assertNotIn("set_presence", life._registered_life_tools_for(worker_chat))
+        refused_worker = life.set_presence(worker_chat, {"text": "Worker hijack"})
+        self.assertIn("error", refused_worker)
+        self.assertEqual(ident.presence()["text"], "Deep focus in workspace")
+        self.assertEqual(_member_presence(), "Deep focus in workspace")
 
 
 if __name__ == "__main__":

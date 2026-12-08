@@ -385,6 +385,8 @@ class _LifeContextMixin:
                     names.discard("act")
             else:
                 names.discard("commons")
+        if (level == "other" or is_shared) and not is_commons:
+            names.discard("set_presence")
         return names
 
     def _resolve_context_provider(
