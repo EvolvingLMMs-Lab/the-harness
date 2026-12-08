@@ -647,13 +647,22 @@ class FeedsArticleReaderTests(TestCase):
                     self.assertIn("TheHarness-FeedWatch", req["user_agent"] or "")
 
                 # Verify HTTPS pinned-IP connection wraps raw socket with server_hostname="secure.example"
+                import ssl
                 from harness_agent.places.feeds import _PinnedHTTPSConnection
 
                 sni_seen: list[str | None] = []
                 https_connects: list[tuple[str, int]] = []
+                real_ssl_ctx = ssl.create_default_context()
 
                 class _FakeSSLContext:
-                    def wrap_socket(self, sock, server_hostname=None):
+                    def __init__(self) -> None:
+                        self.verify_mode = ssl.CERT_REQUIRED
+                        self.check_hostname = True
+
+                    def __getattr__(self, name: str):
+                        return getattr(real_ssl_ctx, name)
+
+                    def wrap_socket(self, sock, server_hostname=None, *args, **kwargs):
                         sni_seen.append(server_hostname)
                         return sock
 
