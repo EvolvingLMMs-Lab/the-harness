@@ -84,6 +84,7 @@ _SIDECAR_FILENAMES: tuple[str, ...] = (
 _BUILTIN_CONTEXT_LEAVES: frozenset[str] = frozenset({
     "base_context",
     "wake_context",
+    "wake_spaces_context",
     "wake_calendar_context",
     "plan_mode_context",
     "shared_space_context",

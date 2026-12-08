@@ -2104,6 +2104,7 @@ class Life(
                 extra["wait_for_chat"] = wait_src
             if isinstance(event, dict) and (
                 event.get("kind") in (
+                    "world.ready",
                     "turn.settled",
                     "skill.escalated",
                     "skill.unachieved",
@@ -3796,10 +3797,18 @@ class Life(
                 }
                 session.wake(["quiet learning review"], [review_ev], silent_only=True)
                 return {"answer": None, "chat": chat, "review_only": True}
+            trigger_evs = list(job.data.get("trigger_events") or ())
+            waiting_evs = self.waiting.pop(chat, [])
+            if trigger_evs and waiting_evs:
+                trig_ids = {id(e) for e in trigger_evs if isinstance(e, dict)}
+                waiting_evs = [
+                    e for e in waiting_evs
+                    if not (isinstance(e, dict) and (id(e) in trig_ids or e in trigger_evs))
+                ]
             events = (
                 list(job.data.get("resume_events") or ())
-                + list(job.data.get("trigger_events") or ())
-                + self.waiting.pop(chat, [])
+                + trigger_evs
+                + waiting_evs
             )
             if isinstance(job.data.get("matched_path"), list) and job.data["matched_path"]:
                 mpath_run = [str(p) for p in job.data["matched_path"] if str(p)]
@@ -4050,8 +4059,14 @@ class Life(
                 )
                 and not has_substantive_work
             )
+            ev_kinds_all = {
+                str(e.get("kind") or "")
+                for e in (events or ())
+                if isinstance(e, dict) and e.get("kind")
+            }
+            is_initial_orientation = ev_kinds_all == {"world.ready"}
             if has_substantive_work:
-                if not self._is_shared_chat(chat):
+                if not self._is_shared_chat(chat) and not is_initial_orientation:
                     self._mark_active()
             elif idle_quiet:
                 # Rising-edge idle invariant: once an autonomous wake marked `settle_on_quiet`
@@ -4062,7 +4077,11 @@ class Life(
                 self._persist()
             settled_extra = (
                 {"_settled_source": "send" if answer else "action"}
-                if (has_substantive_work and job.data.get("emit_settled", True))
+                if (
+                    has_substantive_work
+                    and job.data.get("emit_settled", True)
+                    and not is_initial_orientation
+                )
                 else {}
             )
             if commons_room:

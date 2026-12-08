@@ -442,7 +442,7 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         for name in (
             "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
             "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
-            "experience_context", "shadow_habits_ctx", "hot_memory_context", "context_assembly",
+            "experience_context", "shadow_habits_ctx", "hot_memory_context", "wake_spaces_context", "context_assembly",
         ):
             p = tree_dir / "nodes" / f"{name}.json"
             if p.exists():
@@ -784,7 +784,7 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         for name in (
             "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
             "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
-            "experience_context", "shadow_habits_ctx", "hot_memory_context", "context_assembly",
+            "experience_context", "shadow_habits_ctx", "hot_memory_context", "wake_spaces_context", "context_assembly",
         ):
             p = tree_dir / "nodes" / f"{name}.json"
             if p.exists():
@@ -916,7 +916,7 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         for name in (
             "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
             "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
-            "experience_context", "shadow_habits_ctx", "hot_memory_context", "context_assembly",
+            "experience_context", "shadow_habits_ctx", "hot_memory_context", "wake_spaces_context", "context_assembly",
         ):
             p = tree_dir / "nodes" / f"{name}.json"
             if p.exists():
@@ -1065,7 +1065,7 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         for name in (
             "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
             "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
-            "experience_context", "shadow_habits_ctx", "hot_memory_context", "context_assembly",
+            "experience_context", "shadow_habits_ctx", "hot_memory_context", "wake_spaces_context", "context_assembly",
         ):
             p = tree_dir / "nodes" / f"{name}.json"
             if p.exists():
@@ -1164,7 +1164,7 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         for name in (
             "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
             "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
-            "experience_context", "shadow_habits_ctx", "hot_memory_context", "context_assembly",
+            "experience_context", "shadow_habits_ctx", "hot_memory_context", "wake_spaces_context", "context_assembly",
         ):
             p = tree_dir / "nodes" / f"{name}.json"
             if p.exists():
@@ -1289,7 +1289,7 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         for nname in (
             "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
             "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
-            "experience_context", "shadow_habits_ctx", "hot_memory_context", "context_assembly",
+            "experience_context", "shadow_habits_ctx", "hot_memory_context", "wake_spaces_context", "context_assembly",
         ):
             p = tree_dir / "nodes" / f"{nname}.json"
             if p.exists():

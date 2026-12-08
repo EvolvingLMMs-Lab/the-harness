@@ -115,6 +115,8 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         nodes_dir = ident.directory / "tree" / "nodes"
         for fname in (
             "context_assembly.json",
+            "hot_memory_context.json",
+            "wake_spaces_context.json",
             "experience_context.json",
             "shared_room_exp.json",
             "private_exp.json",
