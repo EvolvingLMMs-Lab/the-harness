@@ -565,6 +565,7 @@ class MaintenanceEngine:
         self._lock_path = self.directory / ".maintenance.lock"
         self._lock = threading.RLock()
         self._compacting = False
+        self._state_cache: tuple[tuple[int, int, int] | None, dict[str, Any]] | None = None
 
     def _read_state_unlocked(self) -> dict[str, Any]:
         base = _default_state()
@@ -602,6 +603,7 @@ class MaintenanceEngine:
             json.dumps(st, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             private=True,
         )
+        self._state_cache = None
 
     def _tree_head_sha(self) -> str:
         try:
@@ -722,10 +724,34 @@ class MaintenanceEngine:
         }
         return self._upsert_batch_and_verify_unlocked(st, batch)
 
+    def _state_readonly(self) -> dict[str, Any]:
+        """Stat-cached read-only view of persisted maintenance state (do not mutate returned dict)."""
+        with self._lock:
+            try:
+                st = self.state_path.stat()
+                sig: tuple[int, int, int] | None = (st.st_size, st.st_mtime_ns, st.st_ino)
+            except OSError:
+                sig = None
+            cached = self._state_cache
+            if cached is not None and cached[0] == sig:
+                return cached[1]
+            if sig is None:
+                data = _default_state()
+                self._state_cache = (None, data)
+                return data
+            with file_lock(self._lock_path):
+                data = self._read_state_unlocked()
+            try:
+                st2 = self.state_path.stat()
+                sig2: tuple[int, int, int] | None = (st2.st_size, st2.st_mtime_ns, st2.st_ino)
+            except OSError:
+                sig2 = None
+            self._state_cache = (sig2, data)
+            return data
+
     def state_snapshot(self) -> dict[str, Any]:
         """Read-only copy of persisted maintenance state."""
-        with self._lock, file_lock(self._lock_path):
-            return self._read_state_unlocked()
+        return copy.deepcopy(self._state_readonly())
 
     def list_consolidation_batches(self, *, limit: int = 20) -> list[dict[str, Any]]:
         """Read-only list of persisted ConsolidationBatch records (newest first)."""
@@ -840,7 +866,7 @@ class MaintenanceEngine:
 
     def blackboard_facts(self, now: float, *, chat: str | None = None) -> dict[str, Any]:
         """Objective Blackboard measurements for Plane 4 (`self_maintenance`)."""
-        st = self.state_snapshot()
+        st = self._state_readonly()
         cursors = st["cursors"]
         comp = st["compaction"]
         try:

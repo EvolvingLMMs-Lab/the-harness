@@ -4613,18 +4613,18 @@ class Identity:
                 raise ValueError(f"workspace_path cannot overlap internal identity folder {sub!r}")
         return resolved
 
-    def workspace_dir(self, *, create: bool = True) -> Path:
+    def workspace_dir(self, *, create: bool = True, settings: dict | None = None) -> Path:
         """The identity's personal space folder bound to its main chat.
         Strictly isolated from internal runtime state (`tree/`, `memory/`, `settings.toml`)."""
-        raw = str(self.settings().get("workspace_path") or "").strip()
+        raw = str((settings if settings is not None else self.settings()).get("workspace_path") or "").strip()
         ws = self._validate_workspace_path(raw) if raw else (self.directory / "workspace").resolve()
         if create:
             ws.mkdir(parents=True, exist_ok=True)
         return ws
 
-    def workspace_quota_mb(self) -> int:
+    def workspace_quota_mb(self, *, settings: dict | None = None) -> int:
         """Configured disk quota in MB for the personal space (0 = unlimited)."""
-        raw = self.settings().get("workspace_quota_mb", 1024)
+        raw = (settings if settings is not None else self.settings()).get("workspace_quota_mb", 1024)
         if raw is None:
             return 1024
         try:
@@ -4659,10 +4659,10 @@ class Identity:
                 continue
         return total
 
-    def workspace_usage_bytes(self, *, force: bool = False) -> int:
+    def workspace_usage_bytes(self, *, force: bool = False, settings: dict | None = None) -> int:
         """Recursive byte count inside `workspace_dir` (skipping symlinks; 30s TTL with
         non-blocking stale-while-revalidate refresh once primed)."""
-        ws = self.workspace_dir(create=False)
+        ws = self.workspace_dir(create=False, settings=settings)
         key = str(ws)
         now = time.monotonic()
         cached = getattr(self, "_ws_usage_cache", None)
@@ -4687,11 +4687,12 @@ class Identity:
         self._ws_usage_cache = (key, now, total)
         return total
 
-    def workspace_snapshot(self, *, force: bool = False) -> dict:
+    def workspace_snapshot(self, *, force: bool = False, settings: dict | None = None) -> dict:
         """Objective snapshot of the personal space path, disk usage, and quota."""
-        ws = self.workspace_dir(create=False)
-        used_bytes = self.workspace_usage_bytes(force=force)
-        quota_mb = self.workspace_quota_mb()
+        eff_settings = settings if settings is not None else self.settings()
+        ws = self.workspace_dir(create=False, settings=eff_settings)
+        used_bytes = self.workspace_usage_bytes(force=force, settings=eff_settings)
+        quota_mb = self.workspace_quota_mb(settings=eff_settings)
         quota_bytes = quota_mb * 1024 * 1024 if quota_mb > 0 else 0
         used_mb = round(used_bytes / (1024 * 1024), 2)
         usage_ratio = round(used_bytes / quota_bytes, 4) if quota_bytes > 0 else 0.0

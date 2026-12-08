@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import threading
 import time
 from typing import Any
 
@@ -494,6 +495,8 @@ class ExperienceStream:
         self.meta_path = self.directory / "experience-meta.json"
         self.curated_path = self.directory / "curated-experience.jsonl"
         self._lock_path = self.directory / ".experience.lock"
+        self._cache_lock = threading.Lock()
+        self._entries_cache: tuple[tuple[int, int, int], tuple[dict[str, Any], ...]] | None = None
         self.clock = clock
         self.max_entries = max(1, int(max_entries))
         self.dedupe_window_seconds = max(0.0, float(dedupe_window_seconds))
@@ -555,13 +558,17 @@ class ExperienceStream:
         """Return persisted non-maintenance entries strictly newer than `after_seq` (G9 anti-self-loop)."""
         cursor = int(after_seq or 0)
         return [
-            r for r in self.entries()
+            dict(r) for r in self._entries_cached()
             if int(r.get("seq") or 0) > cursor and r.get("kind") != "maintenance"
         ]
 
     def count_uncurated_business(self, after_seq: int = 0) -> int:
         """Count persisted non-maintenance entries strictly newer than `after_seq`."""
-        return len(self.uncurated_business_entries(after_seq=after_seq))
+        cursor = int(after_seq or 0)
+        return sum(
+            1 for r in self._entries_cached()
+            if int(r.get("seq") or 0) > cursor and r.get("kind") != "maintenance"
+        )
 
     def _read_entries_unlocked(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -583,17 +590,40 @@ class ExperienceStream:
                 entries.append(row)
         return entries
 
+    def _entries_cached(self) -> tuple[dict[str, Any], ...]:
+        """Return stat-cached parsed entries without re-reading disk on idle ticks."""
+        try:
+            st = self.path.stat()
+        except OSError:
+            with self._cache_lock:
+                self._entries_cache = None
+            return ()
+        sig = (st.st_size, st.st_mtime_ns, st.st_ino)
+        with self._cache_lock:
+            cached = self._entries_cache
+            if cached is not None and cached[0] == sig:
+                return cached[1]
+        if not self._lock_path.exists():
+            rows = tuple(self._read_entries_unlocked())
+        else:
+            with file_lock(self._lock_path):
+                rows = tuple(self._read_entries_unlocked())
+        try:
+            st2 = self.path.stat()
+            sig2 = (st2.st_size, st2.st_mtime_ns, st2.st_ino)
+        except OSError:
+            sig2 = None
+        if sig2 is not None:
+            with self._cache_lock:
+                self._entries_cache = (sig2, rows)
+        return rows
+
     def entries(self) -> list[dict[str, Any]]:
         """Read a snapshot of all retained experience entries in chronological order."""
-        if not self.path.exists():
-            return []
-        if not self._lock_path.exists():
-            return list(self._read_entries_unlocked())
-        with file_lock(self._lock_path):
-            return list(self._read_entries_unlocked())
+        return [dict(r) for r in self._entries_cached()]
 
     def latest_seq(self) -> int:
-        rows = self.entries()
+        rows = self._entries_cached()
         return int(rows[-1]["seq"]) if rows else 0
 
     def reanchor_cursor(self, *, for_chat: str, keep_entries: int = 12) -> int:
@@ -727,6 +757,13 @@ class ExperienceStream:
             self._append_archive_unlocked(dropped)
         body = "\n".join(json.dumps(r, ensure_ascii=False) for r in kept) + "\n"
         atomic_write(self.path, body, private=True)
+        try:
+            st = self.path.stat()
+            sig = (st.st_size, st.st_mtime_ns, st.st_ino)
+        except OSError:
+            sig = None
+        with self._cache_lock:
+            self._entries_cache = (sig, tuple(dict(r) for r in kept)) if sig is not None else None
 
     def record_self_action(
         self,

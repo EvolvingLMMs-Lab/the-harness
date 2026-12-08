@@ -2409,7 +2409,7 @@ class Life:
         own_left_usd = budget_snap["own_left_usd"]
         own_budget_ratio = budget_snap["own_budget_ratio"]
         try:
-            ws_snap = self.identity.workspace_snapshot()
+            ws_snap = self.identity.workspace_snapshot(settings=own_settings)
         except (OSError, ValueError):
             ws_snap = {"used_mb": 0.0, "quota_mb": 0, "usage_ratio": 0.0}
         try:
