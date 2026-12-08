@@ -304,6 +304,18 @@ def install(allowed: set, writable: list, ask, sending=(), *, check_local_writes
             decide("network", name, f"{name}:{port}")
         elif event.startswith(_PROCESS_EVENTS):
             command(event, args)
+        elif event in ("tempfile.mkdtemp", "tempfile.mkstemp"):
+            # Intercept before tempfile's `try: os.mkdir/os.open except PermissionError:` loop:
+            # on Windows, Python's stdlib treats PermissionError on an existing writable parent dir
+            # as a name collision and retries TMP_MAX (10,000) times. Failing here aborts on try #1;
+            # approving stores a one-shot exact-path token so the immediate os.mkdir/os.open does not
+            # double-ask.
+            path = args[0] if args else None
+            beyond = outside(path) if isinstance(path, (str, bytes, os.PathLike)) else None
+            asking.temp_allowed = None
+            if beyond is not None and not getattr(asking, "busy", False) and threading.get_ident() not in own:
+                decide("write", os.path.dirname(beyond), beyond)
+                asking.temp_allowed = beyond
         elif event == "open":
             path, mode, flags = args
             if isinstance(path, int) or path is None:
@@ -316,7 +328,10 @@ def install(allowed: set, writable: list, ask, sending=(), *, check_local_writes
             elif writes:
                 beyond = outside(path)
                 if beyond is not None:
-                    decide("write", os.path.dirname(beyond), beyond)
+                    if getattr(asking, "temp_allowed", None) == beyond:
+                        asking.temp_allowed = None
+                    else:
+                        decide("write", os.path.dirname(beyond), beyond)
         elif event in _DELETES:
             beyond = outside(args[0])
             if beyond is not None:
@@ -325,6 +340,9 @@ def install(allowed: set, writable: list, ask, sending=(), *, check_local_writes
             for path in args[:2] if event in ("os.rename", "os.link") else args[:1]:
                 beyond = outside(path) if isinstance(path, (str, bytes, os.PathLike)) else None
                 if beyond is not None:
-                    decide("write", os.path.dirname(beyond), beyond)
+                    if event == "os.mkdir" and getattr(asking, "temp_allowed", None) == beyond:
+                        asking.temp_allowed = None
+                    else:
+                        decide("write", os.path.dirname(beyond), beyond)
 
     sys.addaudithook(hook)

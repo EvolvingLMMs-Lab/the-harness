@@ -34,6 +34,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import secrets
 import shutil
 import subprocess
 import sys
@@ -69,7 +70,7 @@ def kernel_python(runtime: dict) -> str:
 INLINE_CHARS, PREVIEW_CHARS, FAILED_CHARS = 30_000, 2_000, 10_000
 # Program output is a bounded stream, including when a program never returns.
 MAX_PROGRAM_OUTPUT_CHARS = 1024 * 1024
-_saved = SimpleNamespace(directory=None)
+_saved = SimpleNamespace(directory=None, lock=threading.Lock())
 
 
 def told(text: str, name: str, failed: bool = False) -> str:
@@ -81,9 +82,28 @@ def told(text: str, name: str, failed: bool = False) -> str:
     if failed:
         half = FAILED_CHARS // 2
         return text[:half] + f"\n... [{len(text) - FAILED_CHARS} characters omitted] ...\n" + text[-half:]
-    if _saved.directory is None:
-        _saved.directory = Path(tempfile.mkdtemp(prefix="harness-output-"))
-    path = _saved.directory / f"{name}.txt"
+    with _saved.lock:
+        if _saved.directory is None:
+            # Register the unique candidate in `_saved.directory` *before* creating it so the
+            # `internal_writable` callback recognizes it during `os.mkdir` (otherwise under
+            # `check_local_writes=True` on Windows, `tempfile.mkdtemp()` catches PermissionError
+            # and loops TMP_MAX=10,000 times, flooding events.jsonl).
+            base = Path(tempfile.gettempdir())
+            for _ in range(16):
+                candidate = base / f"harness-output-{secrets.token_hex(6)}"
+                _saved.directory = candidate
+                try:
+                    os.mkdir(candidate, 0o700)
+                    break
+                except FileExistsError:
+                    _saved.directory = None
+                except OSError:
+                    _saved.directory = None
+                    raise
+            else:
+                raise FileExistsError("No usable output directory name found")
+        directory = _saved.directory
+    path = directory / f"{name}.txt"
     path.write_text(text, encoding="utf-8")
     return (f"Output too large ({len(text)} characters). Full output saved to: {path}\n"
             f"Preview (first {PREVIEW_CHARS} characters):\n{text[:PREVIEW_CHARS]}")
