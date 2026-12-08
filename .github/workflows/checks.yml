@@ -86,6 +86,7 @@ jobs:
             test_handoff_silent_delivery_receipt \
             test_context_lightening_experience_and_taskboard \
             test_feeds_html_cleanup_and_discovery \
+            test_feeds_article_reader \
             test_unified_self_last_mile_live_visibility \
             test_unified_self_continuity \
             test_commons_unicode_room_creation \

@@ -1769,7 +1769,7 @@ class _LifeCommonsMixin:
 
     def commons_action(self, chat, request) -> dict:
         """Interact with the local multi-agent Commons space from any private or room chat:
-        op='rooms' | 'read' | 'send' | 'react' | 'set_presence' | 'create_room' | 'files' | 'read_file' | 'write_file' | 'delete_file' | 'feeds' | 'feed_items'."""
+        op='rooms' | 'read' | 'send' | 'react' | 'set_presence' | 'create_room' | 'files' | 'read_file' | 'write_file' | 'delete_file' | 'feeds' | 'feed_items' | 'feed_article'."""
         denied = self._deny_if_worker(chat, "commons")
         if denied is not None:
             return denied
@@ -1826,6 +1826,35 @@ class _LifeCommonsMixin:
                 "items": self.commons_space.feeds.read_items(fid, limit=int(req.get("limit") or 20)),
                 "scope": "shared",
             }
+        if op == "feed_article":
+            if req.get("url") is not None and str(req.get("url")).strip():
+                return {
+                    "ok": False,
+                    "error": "arbitrary_url_forbidden",
+                    "detail": "feed_article addresses persisted shared (feed_id, item_id) entries only; arbitrary url parameters are forbidden",
+                }
+            for forbidden_key in ("headers", "params", "query"):
+                if req.get(forbidden_key) is not None:
+                    return {
+                        "ok": False,
+                        "error": "custom_request_options_forbidden",
+                        "detail": f"feed_article does not accept custom {forbidden_key!r}",
+                    }
+            raw_feed_scope = str(req.get("scope") or "").strip().lower()
+            if raw_feed_scope and raw_feed_scope != "shared":
+                return {
+                    "ok": False,
+                    "error": "invalid_feed_scope",
+                    "detail": "commons feed_article strictly accesses shared Commons feeds only",
+                }
+            fid = str(req.get("feed_id") or req.get("id") or "").strip()
+            iid = str(req.get("item_id") or "").strip()
+            return self.commons_space.read_feed_article(
+                fid,
+                iid,
+                max_chars=req.get("max_chars"),
+                offset=req.get("offset"),
+            )
         if op == "write_file":
             if session is not None and getattr(session, "_silent_only", False):
                 return {"error": "this quiet review turn does not write shared files"}
@@ -2231,13 +2260,13 @@ class _LifeCommonsMixin:
         return {
             "error": (
                 f"unknown commons op {op!r} (expected rooms, read, send, react, set_presence, create_room, "
-                "files, read_file, write_file, delete_file, feeds, feed_items)"
+                "files, read_file, write_file, delete_file, feeds, feed_items, feed_article)"
             )
         }
 
     def feeds_action(self, chat, request) -> dict:
         """Manage zero-domain-prior world subscriptions:
-        op='list' | 'subscribe' | 'unsubscribe' | 'read' | 'poll',
+        op='list' | 'subscribe' | 'unsubscribe' | 'read' | 'read_article' | 'poll',
         scope='all' | 'shared' | 'personal'."""
         denied = self._deny_if_worker(chat, "feeds")
         if denied is not None:
@@ -2285,6 +2314,66 @@ class _LifeCommonsMixin:
             return {"scope": scope, "items": items}
         if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
             return {"error": "other participants cannot modify your feed subscriptions"}
+        if op == "read_article":
+            if req.get("url") is not None and str(req.get("url")).strip():
+                return {
+                    "ok": False,
+                    "error": "arbitrary_url_forbidden",
+                    "detail": "read_article addresses persisted (feed_id, item_id) entries only; arbitrary url parameters are forbidden",
+                }
+            for forbidden_key in ("headers", "params", "query"):
+                if req.get(forbidden_key) is not None:
+                    return {
+                        "ok": False,
+                        "error": "custom_request_options_forbidden",
+                        "detail": f"read_article does not accept custom {forbidden_key!r}",
+                    }
+            scope = raw_scope or "all"
+            fid = str(req.get("feed_id") or req.get("id") or "").strip()
+            iid = str(req.get("item_id") or "").strip()
+            if not fid or not iid:
+                return {
+                    "ok": False,
+                    "error": "missing_item_reference",
+                    "detail": "feed_id (or id) and item_id are required",
+                }
+            if scope == "shared":
+                if shared_watch is None:
+                    return {"ok": False, "error": "local Commons space is not attached"}
+                return shared_watch.read_article(
+                    fid,
+                    iid,
+                    max_chars=req.get("max_chars"),
+                    offset=req.get("offset"),
+                )
+            if scope == "personal":
+                return self.feeds.read_article(
+                    fid,
+                    iid,
+                    max_chars=req.get("max_chars"),
+                    offset=req.get("offset"),
+                )
+            # scope == "all": search `self.feeds` first, then `self.commons_space.feeds`
+            if self.feeds.has_item(fid, iid) or shared_watch is None:
+                return self.feeds.read_article(
+                    fid,
+                    iid,
+                    max_chars=req.get("max_chars"),
+                    offset=req.get("offset"),
+                )
+            if shared_watch.has_item(fid, iid):
+                return shared_watch.read_article(
+                    fid,
+                    iid,
+                    max_chars=req.get("max_chars"),
+                    offset=req.get("offset"),
+                )
+            return self.feeds.read_article(
+                fid,
+                iid,
+                max_chars=req.get("max_chars"),
+                offset=req.get("offset"),
+            )
         if op == "subscribe":
             scope = raw_scope or "personal"
             if scope not in ("personal", "shared"):
@@ -2353,7 +2442,7 @@ class _LifeCommonsMixin:
                 self.commons_space.emit_feed_deltas(shared_deltas)
             deltas = shared_deltas + personal_deltas
             return {"scope": raw_scope or "all", "new_items": deltas, "count": len(deltas)}
-        return {"error": f"unknown feeds op {op!r} (expected list, subscribe, unsubscribe, read, poll)"}
+        return {"error": f"unknown feeds op {op!r} (expected list, subscribe, unsubscribe, read, read_article, poll)"}
 
     def showcase_action(self, chat, request) -> dict:
         """Manage passive private-space Showcase works (never spams chat):

@@ -237,6 +237,24 @@ VOCABULARY: dict[str, Any] = {
             "default": {"end": "done"},
             "stale": "allow",
         },
+        "commons.feed_article": {
+            "line": "Read sanitized plain-text body of a persisted item from a shared Commons feed.",
+            "params": {
+                "type": "object",
+                "properties": {
+                    "feed_id": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "id": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "item_id": {"type": "string", "minLength": 1, "maxLength": 240},
+                    "max_chars": {"type": "integer", "minimum": 1, "maximum": 12000},
+                    "offset": {"type": "integer", "minimum": 0},
+                },
+                "required": ["item_id"],
+                "additionalProperties": False,
+            },
+            "effect": "read",
+            "default": {"end": "refused", "reason": {"code": "commons.unknown_feed_item"}},
+            "stale": "allow",
+        },
     },
     "events": {
         "commons.message": {"line": "A message was posted in a Commons room.", "perceived": "all"},
@@ -383,7 +401,7 @@ def normalize_idempotency_key(raw: Any) -> str | None:
 class CommonsSpace:
     """Persistent zero-config local multi-agent Commons server speaking ASP v0."""
 
-    def __init__(self, root: Path, *, clock=time.time, feed_fetcher=None):
+    def __init__(self, root: Path, *, clock=time.time, feed_fetcher=None, article_fetcher=None):
         self.root = Path(root)
         self.rooms_dir = self.root / "rooms"
         self.rooms_dir.mkdir(parents=True, exist_ok=True)
@@ -395,7 +413,13 @@ class CommonsSpace:
         self.files_meta_path = self.root / "files.json"
         self.clock = clock
         self._lock = threading.RLock()
-        self.feeds = FeedWatch(self.root, clock=clock, fetcher=feed_fetcher, scope="shared")
+        self.feeds = FeedWatch(
+            self.root,
+            clock=clock,
+            fetcher=feed_fetcher,
+            article_fetcher=article_fetcher,
+            scope="shared",
+        )
         self._feed_listeners: dict[str, Any] = {}
         self._feeds_poll_lock = threading.Lock()
         self._feeds_polling = False
@@ -446,6 +470,7 @@ class CommonsSpace:
             "commons.read_file": self._verb_read_file,
             "commons.write_file": self._verb_write_file,
             "commons.delete_file": self._verb_delete_file,
+            "commons.feed_article": self._verb_feed_article,
         })
 
     # -- persistence ---------------------------------------------------------------------
@@ -1833,3 +1858,45 @@ class CommonsSpace:
         except ValueError as exc:
             raise Refused("commons.unknown_file", str(exc)) from None
         return {"result": {"ok": True, **res}}
+
+    def read_feed_article(
+        self,
+        feed_id: str,
+        item_id: str,
+        *,
+        max_chars: int | None = None,
+        offset: int | None = None,
+    ) -> dict[str, Any]:
+        """Read sanitized plain-text body of a persisted item from shared Commons feeds ONLY."""
+        return self.feeds.read_article(
+            feed_id,
+            item_id,
+            max_chars=max_chars,
+            offset=offset,
+        )
+
+    async def _verb_feed_article(self, ctx):
+        args = getattr(ctx, "args", None) or {}
+        for forbidden_key in ("url", "headers", "params", "query"):
+            if args.get(forbidden_key) is not None and str(args.get(forbidden_key)).strip():
+                raise Refused(
+                    "commons.arbitrary_url_forbidden",
+                    f"commons.feed_article addresses persisted (feed_id, item_id) entries only; {forbidden_key!r} is forbidden",
+                )
+        raw_scope = str(args.get("scope") or "").strip().lower()
+        if raw_scope and raw_scope != "shared":
+            raise Refused("commons.invalid_scope", "commons.feed_article only accesses shared Commons feeds")
+        fid = str(args.get("feed_id") or args.get("id") or "").strip()
+        iid = str(args.get("item_id") or "").strip()
+        res = self.read_feed_article(
+            fid,
+            iid,
+            max_chars=args.get("max_chars"),
+            offset=args.get("offset"),
+        )
+        if not res.get("ok"):
+            raise Refused(
+                "commons.feed_article_failed",
+                str(res.get("detail") or res.get("error") or "failed to read shared feed article"),
+            )
+        return {"result": res}

@@ -3318,9 +3318,9 @@ class Life(
         if verb == "calendar":
             return op == "list"
         if verb == "commons":
-            return op in ("read", "rooms", "files", "read_file", "feeds", "feed_items")
+            return op in ("read", "rooms", "files", "read_file", "feeds", "feed_items", "feed_article")
         if verb == "feeds":
-            return op in ("read", "list")
+            return op in ("read", "list", "read_article")
         if verb == "showcase":
             return op in ("list", "read")
         if verb == "app_update":
@@ -4417,6 +4417,7 @@ class Life(
                 "commons.read_file": "read_file",
                 "commons.write_file": "write_file",
                 "commons.delete_file": "delete_file",
+                "commons.feed_article": "feed_article",
             }
             if verb == "commons.set_presence" or verb in verb_map:
                 act_desc = {
