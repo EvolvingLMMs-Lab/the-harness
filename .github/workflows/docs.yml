@@ -1,0 +1,101 @@
+name: docs
+
+# Deploys harness.lmms-lab.com (the documentation of every release, the homepage, the
+# package pages and the package registry) to the Vercel project harness-site, exactly as
+# `deno task deploy` does from docs/ (docs/README.md, Deployment):
+#   - after the release workflow has published a version (its tag is then the newest
+#     release, served at /docs/);
+#   - when the registry branch moves (a package version was published with
+#     tools/release.py --commit and pushed);
+#   - by hand (Actions > docs > Run workflow), as a production or a preview deployment.
+# The Vercel project has no Git connection: this job builds the site and uploads dist/.
+# It needs the repository secret VERCEL_TOKEN, a token of a member of the team
+# luodians-projects.
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  push:
+    branches: [registry]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "production or preview"
+        type: choice
+        options: [production, preview]
+        default: production
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer request waits and replaces any older waiting one.
+concurrency:
+  group: docs-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # After a release only when it succeeded: a failed release published nothing.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ inputs.target || 'production' }}
+    defaults:
+      run:
+        # bash -eo pipefail, so a failed deploy is not hidden by the tee after it.
+        shell: bash
+    steps:
+      # The layout the docs expect: the repository in harness/, the registry branch next
+      # to it in registry/ (the default REGISTRY_DIR of docs/tools/registry.ts). The site
+      # is always built from the default branch, whatever triggered the run; every
+      # release tag is needed, since each release is built from its own tree.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: harness
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          ref: registry
+          path: registry
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Build and deploy
+        working-directory: harness/docs
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          HARNESS_REGISTRY_DIR: ${{ github.workspace }}/registry
+        run: |
+          [ -n "$VERCEL_TOKEN" ] || { echo "the repository secret VERCEL_TOKEN is not set"; exit 1; }
+          if [ "$TARGET" = preview ]; then
+            deno task deploy:preview 2>&1 | tee ../../deploy.log
+          else
+            deno task deploy 2>&1 | tee ../../deploy.log
+          fi
+      - name: The deployment serves this build
+        working-directory: harness/docs
+        run: |
+          if [ "$TARGET" = preview ]; then
+            site=$(grep -oE 'https://harness-site-[a-z0-9]+-luodians-projects\.vercel\.app' ../../deploy.log | tail -1)
+            echo "preview: $site (behind Vercel authentication; not checked here)"
+            exit 0
+          fi
+          site=https://harness.lmms-lab.com
+          latest=$(git tag --list 'v*.*.*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1)
+          served=$(curl -fsS "$site/docs/versions.json?run=$GITHUB_RUN_ID" | python -c "import json, sys; print(next(v['id'] for v in json.load(sys.stdin)['versions'] if v.get('latest')))")
+          echo "newest release $latest, /docs/ serves $served"
+          [ "$served" = "$latest" ]
+          want=$(sha256sum dist/registry/index.json | cut -d' ' -f1)
+          got=$(curl -fsS "$site/registry/index.json?run=$GITHUB_RUN_ID" | sha256sum | cut -d' ' -f1)
+          echo "registry index: built $want, served $got"
+          [ "$want" = "$got" ]
+          for page in / /zh-cn/ /docs/ /packages/; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$site$page")
+            echo "$page $code"
+            [ "$code" = 200 ]
+          done

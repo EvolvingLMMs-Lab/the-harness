@@ -22,7 +22,8 @@ For a package:
 4. adds it to the registry directory (a worktree of this repository's `registry` branch,
    which only grows): the file,
    README.md, CHANGELOG.md and its entry in index.json; with --commit, commits that;
-5. says how to put the registry on the site (docs: HARNESS_REGISTRY_DIR=DIR deno task deploy).
+5. says how to put the registry on the site: pushing the registry branch runs the docs
+   workflow, which deploys it (by hand: HARNESS_REGISTRY_DIR=DIR deno task deploy).
 
 Exit status 0 when it was published.
 """
@@ -192,8 +193,8 @@ def main(argv=None) -> int:
         subprocess.run(["git", "commit", "-m", f"Publish {package.name} {package.version}"], cwd=args.registry,
                        check=True)
     print(f"published {package.name} {package.version}: {row['file']} ({row['sha256'][:12]})")
-    print("put it on the site: cd docs && "
-          f"HARNESS_REGISTRY_DIR={args.registry.resolve()} deno task deploy")
+    print("put it on the site: push the registry branch (the docs workflow deploys it), or "
+          f"cd docs && HARNESS_REGISTRY_DIR={args.registry.resolve()} deno task deploy")
     return 0
 
 

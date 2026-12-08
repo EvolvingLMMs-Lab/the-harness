@@ -121,6 +121,14 @@ earlier build left in `dist/`. Deploy with the tasks; uploading `dist/` by hand 
 The deploy runs as the Vercel CLI user, who must be a member of the team (`VERCEL_TOKEN`,
 or `vercel whoami`); the team and project IDs are in the `deno.json` tasks.
 
+The workflow `.github/workflows/docs.yml` runs `deno task deploy` on its own: after the
+release workflow has published a version, when the `registry` branch moves (a package was
+published and pushed), and by hand from the Actions tab (production or preview). It builds
+from the default branch with the `registry` branch checked out next to it, uses the
+repository secret `VERCEL_TOKEN`, and then checks that `/docs/` serves the newest release and
+that `/registry/index.json` is the one it built. The commands below are for a deployment by
+hand.
+
 From this directory, with `HARNESS_REGISTRY_DIR` naming the registry checkout:
 
 ```sh
