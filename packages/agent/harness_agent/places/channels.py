@@ -63,7 +63,7 @@ import time
 
 from harness.sdk import Credentials, Problem, data
 
-from .state import read, save
+from harness_agent.memory.state import read, save
 
 STEPS = ("policies", "login", "groups", "owner")
 KINDS_OF_FIELD = ("choice", "text", "bool", "secret")
@@ -263,7 +263,7 @@ def _serve(declaration, account, identity, config, values) -> list:
 
 
 def accounts(life) -> list:
-    from . import places as places_module
+    from harness_agent.places import places as places_module
 
     return [row for row in places_module.load(life.identity) if row.get("channel")]
 
@@ -279,7 +279,7 @@ def _row(life, account) -> dict:
 def add(life, body) -> dict:
     """Step 1: an account of the kind `kind` for this identity, with the values of its
     fields; its space starts and the login begins. {account, state, login}."""
-    from . import places as places_module
+    from harness_agent.places import places as places_module
 
     declaration = _declaration(str(body.get("kind") or ""))
     kind = declaration["kind"]
@@ -498,7 +498,7 @@ def channels(server, body):
     the identity's accounts (`channels`; one named by `account` also has its groups and what
     its login shows). POST {action: add | set | groups | leave_group | owner_code | pair |
     unpair | remove, ...}: one step; `result` is what it gave."""
-    from .host import _life, _one
+    from harness_agent.host import _life, _one
 
     life = _life(server, body)
     action = _one(body.get("action"))

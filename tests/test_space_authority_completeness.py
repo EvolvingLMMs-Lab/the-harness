@@ -42,16 +42,16 @@ from harness.runtime.safety.authority import (
     combine_verdicts,
     evaluate_policy,
 )
-from harness_agent import state as agent_state
-from harness_agent.life import Life
-from harness_agent.places import FolderPlace
-from harness_agent.scope import (
+from harness_agent.memory import state as agent_state
+from harness_agent.runtime.life import Life
+from harness_agent.places.places import FolderPlace
+from harness_agent.runtime.scope import (
     Space,
     SpaceTable,
     UNCONNECTED_SPACE,
     resolve_action_targets,
 )
-from harness_agent.state import Identity
+from harness_agent.memory.state import Identity
 
 
 class _DummyChat:

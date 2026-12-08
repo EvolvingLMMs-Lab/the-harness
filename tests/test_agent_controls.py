@@ -64,8 +64,8 @@ class Tasks:
 
 class ControlTests(Base):
     def life(self, model, tasks=None):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
         from test_agent_frontends import FakeHost
 
         life = Life(Identity("default"), model=lambda: model, tasks=lambda row: tasks or Tasks())
@@ -96,7 +96,7 @@ class ControlTests(Base):
                          ["The tide comes in at seven tonight."])
 
     def test_an_action_that_is_no_reply_shows_no_text(self):
-        from harness_agent.session import reply_so_far
+        from harness_agent.runtime.session import reply_so_far
 
         self.assertIsNone(reply_so_far("<py"))
         self.assertIsNone(reply_so_far("<python>\nprint(1)\n</python>"))
@@ -105,8 +105,8 @@ class ControlTests(Base):
 
     def test_queued_messages_are_edited_removed_and_sent_now_and_a_stop_can_hold_them(self):
         from harness.sdk import Agent
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         gate = threading.Event()
         model = Streaming(["a long enough answer to be stopped in"], gate)

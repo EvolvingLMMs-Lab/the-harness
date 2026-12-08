@@ -461,8 +461,8 @@ class TaskRunCompactionAndRecoveryTests(unittest.TestCase):
 
 class SessionCompactAndWakeBackoffTests(unittest.TestCase):
     def test_session_compact_preserves_tool_pairs_and_chunks_oversized_history(self):
-        from harness_agent.session import Session
-        from harness_agent.state import Identity
+        from harness_agent.runtime.session import Session
+        from harness_agent.memory.state import Identity
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "agents"
@@ -510,8 +510,8 @@ class SessionCompactAndWakeBackoffTests(unittest.TestCase):
                 session.close()
 
     def test_life_work_applies_exponential_backoff_on_failed_autonomous_wakes(self):
-        from harness_agent.life import Job, Life, MAIN
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Job, Life, MAIN
+        from harness_agent.memory.state import Identity
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "agents"

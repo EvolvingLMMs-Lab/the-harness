@@ -107,7 +107,7 @@ class AgentAutomatonTier1Tests(unittest.TestCase):
             {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name},
         )
         self.env.start()
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         self.identity = Identity("default")
 
@@ -116,7 +116,7 @@ class AgentAutomatonTier1Tests(unittest.TestCase):
         self.folder.cleanup()
 
     def _life(self, *, chat=None, clock=None, start: bool = False, commons_space=None):
-        from harness_agent.life import Life
+        from harness_agent.runtime.life import Life
 
         life = Life(
             self.identity,
@@ -130,7 +130,7 @@ class AgentAutomatonTier1Tests(unittest.TestCase):
         return life
 
     def _connect_commons(self, life):
-        from harness_agent.commons import CommonsSpace
+        from harness_agent.places.commons import CommonsSpace
 
         space = CommonsSpace(Path(self.folder.name) / "commons")
         space.ensure_room("lounge", title="Lounge")
@@ -215,7 +215,7 @@ class AgentAutomatonTier1Tests(unittest.TestCase):
     # ── 2. Session._life_tools() & ACP ToolBridge BT stop + action.refused event ──
 
     def test_2_session_life_tools_bt_stop_mcp_bridge_and_action_refused_event(self):
-        from harness_agent.state import AuthorityRefusalError
+        from harness_agent.memory.state import AuthorityRefusalError
         from harness_external_agents.tool_bridge import HostToolServer
 
         life = self._life()
@@ -546,8 +546,8 @@ class AgentAutomatonTier1Tests(unittest.TestCase):
     # ── 6. Policy compiler tombstone prevents resurrecting removed mute_* and auto_* nodes ──
 
     def test_6_policy_compiler_distill_respects_removed_node_tombstones(self):
-        from harness_agent.policy_compiler import PolicyCompiler
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.policy_compiler import PolicyCompiler
+        from harness_agent.tree.reactions import Tree
 
         life = self._life()
         try:

@@ -15,9 +15,9 @@ import secrets
 import threading
 import time
 
-from .chats import MAIN, outcome_fields
-from .experience import scrub_secrets
-from .state import read, save
+from harness_agent.places.chats import MAIN, outcome_fields
+from harness_agent.memory.experience import scrub_secrets
+from harness_agent.memory.state import read, save
 
 NOTIFY = ("approval", "limit", "failed", "login")
 KEEP = 200

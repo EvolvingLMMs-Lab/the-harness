@@ -25,7 +25,7 @@ from typing import Any
 
 from harness.sdk import atomic_read_text, atomic_write, file_lock
 
-from .experience import scrub_secrets
+from harness_agent.memory.experience import scrub_secrets
 
 TASK_STATES = ("queued", "running", "blocked", "completed", "failed", "cancelled")
 _VALID_TASK_STATES = frozenset(TASK_STATES)

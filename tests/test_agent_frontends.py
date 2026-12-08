@@ -75,8 +75,8 @@ class Base(TestCase):
         self.folder.cleanup()
 
     def life(self, replies=()):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         life = Life(Identity("default"), model=lambda: Recorder(list(replies)), tasks=lambda row: NoTasks())
         life.start()
@@ -232,7 +232,7 @@ class ChannelTests(Base):
     def test_a_channel_is_added_with_identity_and_policy_first_then_groups_owner_and_pairing(self):
         from harness_agent.frontends import channels_main
         from harness_agent.sdk import Agent
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         config = Identity("default").directory / "channels" / "qq.json"
         config.parent.mkdir(parents=True, exist_ok=True)
@@ -309,7 +309,7 @@ class ChannelTests(Base):
             self.assertIn("no installed package provides a channel called 'pigeon'", err)
 
     def test_channels_kinds_works_with_multiple_identities_without_host(self):
-        from harness_agent import state
+        from harness_agent.memory import state
         from harness_agent.frontends import channels_main
 
         state.create("second")
@@ -335,7 +335,7 @@ class DeclarationTests(TestCase):
         "messages": {"event": "example.message", "reply": "example.reply", "send": "example.send"}}}
 
     def test_a_declaration_gives_names_fields_steps_and_verbs(self):
-        from harness_agent import channels
+        from harness_agent.places import channels
 
         found = channels.checked("example", "example-chat", self.SPACE)
         self.assertEqual((found["name"], found["package"]), ({"en": "Example chat", "zh": "示例聊天"}, "example-chat"))
@@ -359,7 +359,7 @@ class DeclarationTests(TestCase):
             self.assertEqual(refused.exception.code, code)
 
     def test_a_declaration_that_does_not_read_says_what_is_wrong(self):
-        from harness_agent import channels
+        from harness_agent.places import channels
 
         broken = {"entry": "x:main", "channel": {"serve": ["--key", "{token}"], "messages": {},
                                                  "fields": [{"id": "token", "kind": "secret"}],

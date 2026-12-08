@@ -43,7 +43,7 @@ class Take(TestCase):
         self.env.start()
 
     def tearDown(self):
-        from harness_agent import state
+        from harness_agent.memory import state
 
         state._release_all()
         state._LIVES.clear()
@@ -54,8 +54,8 @@ class Take(TestCase):
         """`yu`: persona, avatar, a skill with its test, a reaction naming a QQ group, a memory,
         a channel account with its token, and a model key on this computer."""
         from harness.sdk import Credentials
-        from harness_agent import state
-        from harness_agent.reactions import Tree
+        from harness_agent.memory import state
+        from harness_agent.tree.reactions import Tree
 
         Credentials(self.here).keep("OPENROUTER_API_KEY", MODEL_KEY)
         identity = state.create("yu", display="小鱼")
@@ -84,7 +84,7 @@ class Take(TestCase):
         return identity, seed
 
     def shared(self, identity, **options):
-        from harness_agent import take
+        from harness_agent.identity import take
 
         seen = []
         result = take.share(identity, str(self.root / "out"), confirm=lambda preview: seen.append(preview) or True,
@@ -121,7 +121,7 @@ class Take(TestCase):
         self.assertTrue(result["install"].startswith("the-harness agent adopt "))
 
     def test_nothing_goes_without_consent_and_a_credential_stops_it(self):
-        from harness_agent import take
+        from harness_agent.identity import take
 
         identity, _ = self.identity()
         refused = take.share(identity, str(self.root / "out"), confirm=lambda preview: False, log=lambda text: None)
@@ -132,7 +132,7 @@ class Take(TestCase):
             take.share(identity, str(self.root / "out"), confirm=lambda preview: True, log=lambda text: None)
 
     def test_character_card_holds_only_name_and_persona(self):
-        from harness_agent import cards, take
+        from harness_agent.identity import cards, take
 
         identity, seed = self.identity()
         for name in ("yu.json", "yu.png"):
@@ -145,9 +145,9 @@ class Take(TestCase):
                 self.assertNotIn(secret.encode(), raw)
 
     def test_adopted_identity_is_new_with_skills_proposed_and_reactions_off(self):
-        from harness_agent import take
-        from harness_agent.reactions import Tree
-        from harness_agent.state import Identity
+        from harness_agent.identity import take
+        from harness_agent.tree.reactions import Tree
+        from harness_agent.memory.state import Identity
 
         identity, _ = self.identity()
         result, _, _ = self.shared(identity)
@@ -169,9 +169,9 @@ class Take(TestCase):
         self.assertEqual((skill / "program.py").read_text(encoding="utf-8"), SKILL_CODE)
 
     def test_backup_restored_elsewhere_carries_on_and_wrong_passphrase_fails(self):
-        from harness_agent import take
+        from harness_agent.identity import take
         from harness_agent.sdk import Agent
-        from harness_agent import keys
+        from harness_agent.safety import keys
 
         identity, seed = self.identity()
         made = take.backup(identity, self.root / "yu.harness-backup", "correct horse", with_keys=True)
@@ -198,9 +198,10 @@ class Take(TestCase):
             agent._identity.live()  # it lives there now
 
     def test_retired_identity_says_it_moved(self):
-        from harness_agent import state, take
+        from harness_agent.identity import take
+        from harness_agent.memory import state
         from harness_agent.sdk import Agent
-        from harness_agent.state import IdentityError
+        from harness_agent.memory.state import IdentityError
 
         identity, _ = self.identity()
         take.retire(identity)
@@ -215,9 +216,10 @@ class Take(TestCase):
         self.assertEqual(cli.main(["about", "--identity", "yu"]), 2)
 
     def test_unretire_restores_retired_identity_and_clears_paused(self):
-        from harness_agent import state, take
+        from harness_agent.identity import take
+        from harness_agent.memory import state
         from harness_agent.sdk import Agent
-        from harness_agent.state import IdentityError
+        from harness_agent.memory.state import IdentityError
 
         identity, _ = self.identity()
         state.save(identity.directory / "life-state.json", {"paused": True, "paused_since": 123.0})
@@ -242,7 +244,8 @@ class Take(TestCase):
         self.assertFalse(again["was_retired"])
 
     def test_cli_and_sdk_unretire(self):
-        from harness_agent import cli, take
+        from harness_agent import cli
+        from harness_agent.identity import take
         from harness_agent.sdk import Agent
 
         identity, _ = self.identity()
@@ -257,8 +260,9 @@ class Take(TestCase):
 
     def test_host_take_retire_and_unretire_lifecycle(self):
         from types import SimpleNamespace
-        from harness_agent import host, state
-        from harness_agent.state import IdentityError
+        from harness_agent import host
+        from harness_agent.memory import state
+        from harness_agent.memory.state import IdentityError
 
         identity, _ = self.identity()
         closed = []
@@ -308,8 +312,8 @@ class Take(TestCase):
         self.assertFalse((identity.directory / state.RETIRED).exists())
 
     def test_openclaw_comes_over_without_tokens(self):
-        from harness_agent import take
-        from harness_agent.state import Identity
+        from harness_agent.identity import take
+        from harness_agent.memory.state import Identity
 
         workspace = self.root / ".openclaw" / "workspace"
         (workspace / "memory").mkdir(parents=True)
@@ -340,8 +344,8 @@ class Take(TestCase):
         self.assertIn("openclaw gateway stop", result["suggest"])
 
     def test_hermes_comes_over_without_tokens(self):
-        from harness_agent import take
-        from harness_agent.state import Identity
+        from harness_agent.identity import take
+        from harness_agent.memory.state import Identity
 
         profile = self.root / ".hermes" / "profiles" / "coder"
         (profile / "memories").mkdir(parents=True)
@@ -370,8 +374,8 @@ class Take(TestCase):
         self.assertNotIn(MODEL_KEY.encode(), raw)
 
     def test_earlier_core_chats_are_listed_under_default(self):
-        from harness_agent.chats import Chats
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.memory.state import Identity
 
         run = self.here / "runs" / "old"
         run.mkdir(parents=True)

@@ -17,8 +17,8 @@ class RewindTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.env = mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name})
         self.env.start()
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         self.life = Life(Identity("default"), model=lambda *a, **k: None, orient_on_start=False)
         chats = self.life.chats
@@ -28,7 +28,7 @@ class RewindTests(unittest.TestCase):
         self.second = chats.record("c", "user", text="My secret code is 4471.", msg_index=2)["seq"]
         chats.record("c", "reply", text="I will remember 4471.")
         chats.record("c", "compacted", summary="Earlier: the owner's code is 4471 and the cat is Mochi.", messages=4)
-        from harness_agent.state import save
+        from harness_agent.memory.state import save
 
         self.state = chats.folder("c") / "state.json"
         self.save = save
@@ -41,7 +41,7 @@ class RewindTests(unittest.TestCase):
         self.folder.cleanup()
 
     def summary(self):
-        from harness_agent.state import read
+        from harness_agent.memory.state import read
 
         return read(self.state, {}).get("summary") or ""
 
@@ -63,8 +63,8 @@ class RewindTests(unittest.TestCase):
 
 class RewindAfterPruningTests(RewindTests):
     def test_a_summary_from_before_every_kept_record_stays_when_the_records_were_pruned(self):
-        from harness_agent.chats import rewound_summary
-        from harness_agent.state import save
+        from harness_agent.places.chats import rewound_summary
+        from harness_agent.memory.state import save
 
         chats = self.life.chats
         chats.ensure("p", kind="new", title="p")
@@ -75,7 +75,7 @@ class RewindAfterPruningTests(RewindTests):
         save(chats.folder("p") / "state.json", {"schema": 1, "messages": [], "pending": None,
                                                  "summary": "The owner lives in Pittsburgh."})
         self.life.chat_change("p", "rewind", seq=later)
-        from harness_agent.state import read
+        from harness_agent.memory.state import read
 
         summary = read(chats.folder("p") / "state.json", {})["summary"]
         self.assertIn("Pittsburgh", summary)
@@ -101,7 +101,7 @@ if __name__ == "__main__":
 
 class RewindSummaryTests(unittest.TestCase):
     def test_the_exchange_a_compaction_kept_and_attachments_stay(self):
-        from harness_agent.chats import rewound_summary
+        from harness_agent.places.chats import rewound_summary
 
         rows = [{"event": "user", "text": "old one"}, {"event": "reply", "text": "old answer"},
                 {"event": "user", "text": "kept question"}, {"event": "reply", "text": "kept answer"},
@@ -119,7 +119,7 @@ class RewindSummaryTests(unittest.TestCase):
 
 class RewindTwiceTests(RewindTests):
     def test_a_second_rewind_after_pruning_does_not_keep_the_first_rewinds_summary(self):
-        from harness_agent.state import read
+        from harness_agent.memory.state import read
 
         chats = self.life.chats
         chats.update("c", pruned_before=1.0)

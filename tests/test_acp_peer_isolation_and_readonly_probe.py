@@ -27,11 +27,11 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.sdk import approval as approval_ssot
-from harness_agent.chats import MAIN
-from harness_agent.life import Life
-from harness_agent.places import add as add_place
-from harness_agent.scope import Space, SpaceTable, resolve_action_targets
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.life import Life
+from harness_agent.places.places import add as add_place
+from harness_agent.runtime.scope import Space, SpaceTable, resolve_action_targets
+from harness_agent.memory.state import Identity
 from harness_external_agents.acp_runtime import SharedPeerPool
 from harness_external_agents.conversation import AcpConversationRun
 from harness_external_agents.tool_bridge import DEFAULT_MAX_TOOL_SCHEMA_BYTES, HostToolServer

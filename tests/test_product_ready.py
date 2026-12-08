@@ -27,7 +27,9 @@ for pkg in ("agent", "app"):
 from harness import paths as harness_paths, settings  # noqa: E402
 from harness.problems import Problem  # noqa: E402
 from harness.runtime.safety import permissions  # noqa: E402
-from harness_agent import approvals as agent_approvals, chats as agent_chats, places as agent_places, reactions  # noqa: E402
+from harness_agent.places import chats as agent_chats, places as agent_places  # noqa: E402
+from harness_agent.safety import approvals as agent_approvals  # noqa: E402
+from harness_agent.tree import reactions  # noqa: E402
 from harness_agent import host as agent_host  # noqa: E402
 from harness_app import host as app_host, terminal  # noqa: E402
 
@@ -60,8 +62,8 @@ class DefaultsAndApprovalsTests(TestCase):
         self.assertEqual(permissions.DEFAULT_LEVEL, "allow")
 
     def test_four_level_execution_modes_and_hard_safety_floor(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -102,8 +104,8 @@ class DefaultsAndApprovalsTests(TestCase):
 
     def test_default_permission_mode_inherited_in_listing_and_plan_notes(self):
         from harness.sdk import Settings, data
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -178,8 +180,8 @@ class DefaultsAndApprovalsTests(TestCase):
 
     def test_session_turn_emits_user_before_checkpoint_and_preserves_rewind(self):
         from harness.tui import agent as tui_agent
-        from harness_agent.session import Session
-        from harness_agent.state import Identity
+        from harness_agent.runtime.session import Session
+        from harness_agent.memory.state import Identity
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -518,7 +520,7 @@ class BehaviorTreeAndStreamTests(TestCase):
         self.assertIn("stream", agent_host.api)
 
     def test_first_run_identity_setup_replaces_untouched_default_and_persists_persona(self):
-        from harness_agent import state as agent_state
+        from harness_agent.memory import state as agent_state
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -646,7 +648,7 @@ class BehaviorTreeAndStreamTests(TestCase):
     def test_task_live_steps_and_effort_forwarding(self):
         from harness.host.tasks import TaskHost
         from harness.runtime.decision.model import ScriptedChat
-        from harness_agent.life import Life
+        from harness_agent.runtime.life import Life
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -701,7 +703,7 @@ class BehaviorTreeAndStreamTests(TestCase):
             self.assertTrue(conv.config.runtime.get("lazy_kernel"))
 
     def test_quiet_workspace_events_and_local_markdown_artifacts(self):
-        from harness_agent.life import Life
+        from harness_agent.runtime.life import Life
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -751,9 +753,9 @@ class BehaviorTreeAndStreamTests(TestCase):
 
     def test_reboot_recovery_clears_orphaned_pending_task_and_allows_stop(self):
         from harness.runtime.decision.model import ChatReply
-        from harness_agent.life import Life
-        from harness_agent.session import Interrupted, Session
-        from harness_agent.state import Identity, read as state_read, save as state_save
+        from harness_agent.runtime.life import Life
+        from harness_agent.runtime.session import Interrupted, Session
+        from harness_agent.memory.state import Identity, read as state_read, save as state_save
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -834,8 +836,8 @@ class BehaviorTreeAndStreamTests(TestCase):
         """Typing '继续' after restart restores the single-brain TaskRun conversation.json directly,
         and Life.close() during an active turn never emits a false red error card."""
         from harness.runtime.decision.model import ChatReply
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -891,7 +893,7 @@ class BehaviorTreeAndStreamTests(TestCase):
         """MEMORY.md does not cut mid-word at 100 chars, and /api/app/rules exposes full memory/*.md CRUD."""
         from types import SimpleNamespace
         from unittest import mock
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
         from harness_app.host import rules
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

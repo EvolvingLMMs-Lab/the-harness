@@ -19,7 +19,7 @@ from agent_space import generate_key
 from agent_space.testing.test_space import create_test_space
 
 from harness.space.environment import SpaceEnvironment
-from harness_agent.places import SpacePlace
+from harness_agent.places.places import SpacePlace
 
 
 def wait_for(check, seconds=15.0):
@@ -243,8 +243,8 @@ class TheCallers(unittest.TestCase):
 
     def test_the_models_act_tool_gets_the_outcome_as_the_space_gave_it(self):
         from harness.runtime.decision.model import ScriptedChat
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         space = TestSpace()
         self.addCleanup(space.close)
@@ -264,8 +264,8 @@ class TheCallers(unittest.TestCase):
                          {"code": "harness.paused", "text": "the identity is paused"})
 
     def test_a_recorded_outcome_keeps_the_chats_numbering_and_shows_its_reason_as_a_line(self):
-        from harness_agent.chats import Chats, outcome_fields
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats, outcome_fields
+        from harness_agent.memory.state import Identity
 
         chats = Chats(Identity("default"))
         chats.ensure("c", kind="new", title="c")
@@ -280,9 +280,9 @@ class TheCallers(unittest.TestCase):
     def test_an_approval_the_channel_did_not_take_is_recorded_in_the_main_conversation(self):
         from types import SimpleNamespace
 
-        from harness_agent.approvals import Approvals
-        from harness_agent.chats import MAIN, Chats
-        from harness_agent.state import Identity
+        from harness_agent.safety.approvals import Approvals
+        from harness_agent.places.chats import MAIN, Chats
+        from harness_agent.memory.state import Identity
 
         unknown = {"id": "a.1", "end": "unknown", "unconfirmed": ["delivered", "finished"],
                    "reason": {"code": "harness.no_outcome", "text": "no outcome within 90 s; the action may still "

@@ -106,10 +106,10 @@ class AcpSilentDoneRegressionTests(unittest.TestCase):
         self.assertEqual(len([r for r in trace if r.get("event") == "agent_message"]), 1)
 
     def test_session_on_trace_defense_in_depth_and_wake_prompt_contract(self):
-        from harness_agent.chats import Chats
-        from harness_agent.life import WAKE
-        from harness_agent.session import Session
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.runtime.life import WAKE
+        from harness_agent.runtime.session import Session
+        from harness_agent.memory.state import Identity
 
         self.assertIn("end_turn_silent", WAKE)
         self.assertIn("<done>", WAKE)

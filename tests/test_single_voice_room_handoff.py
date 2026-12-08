@@ -44,10 +44,10 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.chats import MAIN
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 from harness_external_agents.tool_bridge import (
     DEFAULT_MAX_TOOL_SCHEMA_BYTES,
     HostToolServer,

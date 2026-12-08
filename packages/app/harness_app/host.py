@@ -79,7 +79,7 @@ def _identity_row(server, identity):
 
 def _elsewhere() -> list:
     try:
-        from harness_agent.take import found_elsewhere
+        from harness_agent.identity.take import found_elsewhere
     except ImportError:
         return []
     return found_elsewhere()
@@ -90,7 +90,7 @@ def elsewhere(server, body):
     identity from one: persona, memory and skills, never its channel tokens or keys."""
     kind = _one(body, "kind")
     if kind:
-        from harness_agent.take import import_from
+        from harness_agent.identity.take import import_from
 
         return import_from(str(kind))
     return {"found": _elsewhere()}
@@ -268,7 +268,7 @@ def about(server, body):
     fingerprint = None
     workspace = None
     try:
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         ident = Identity(row["id"], create=False)
         fingerprint = ident.to_dict(verbose=True).get("fingerprint")
@@ -673,7 +673,7 @@ def place_changes(server, body):
     life = _life(server, identity)
     if life is not None and chat:
         try:
-            from harness_agent import places as agent_places
+            from harness_agent.places import places as agent_places
 
             worktree = agent_places.worktree_status(life.chats.meta(chat))
         except Exception:
@@ -800,7 +800,7 @@ def rules(server, body):
     """GET/POST {identity, chat?, scope?, file?, text?, action?, mem_scope?, place?}:
     read or edit Global, Project, Persona, and Scoped Memory files."""
     from harness import paths as harness_paths
-    from harness_agent.state import Identity
+    from harness_agent.memory.state import Identity
 
     row = _identity_row(server, _one(body, "identity"))
     chat = _one(body, "chat") or None
@@ -884,8 +884,8 @@ def rules(server, body):
     arch_dir = mem_dir / "archive"
     mount_index: dict[str, list[dict]] = {}
     try:
-        from harness_agent.reactions import Tree
-        from harness_agent.state import classify_memory_provenance
+        from harness_agent.tree.reactions import Tree
+        from harness_agent.memory.state import classify_memory_provenance
 
         live_life = _life(server, row["id"])
         live_tree = getattr(live_life, "tree", None) if live_life is not None else None

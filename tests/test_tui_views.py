@@ -445,7 +445,7 @@ class LibraryTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from types import SimpleNamespace
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         # Empty extension slot and empty gate both render as folders, never as leaf rules
         rows = library.tree_rows({"nodes": [

@@ -10,9 +10,9 @@ from unittest import mock
 import helpers  # noqa: F401
 from harness.sdk import Problem, data
 from harness_agent import host as agent_host
-from harness_agent.chats import MAIN, Chats
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN, Chats
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 
 
 class ChatSessionLifecycleTests(unittest.TestCase):
@@ -274,7 +274,7 @@ class ChatSessionLifecycleTests(unittest.TestCase):
 
     def test_session_startup_timeout_closes_run_and_releases_waiting_driver(self):
         import threading
-        from harness_agent.session import Session
+        from harness_agent.runtime.session import Session
 
         closed = threading.Event()
         released = threading.Event()

@@ -188,7 +188,7 @@ def proactive_setting_for(mode: str | None) -> str:
 
 def read_owner_profile(root: Path | None = None) -> dict[str, Any]:
     """Read global default owner profile (`agents/.owner.json`, e.g. preferred nickname)."""
-    from . import state
+    from harness_agent.memory import state
 
     path = state.agents_root(root) / ".owner.json"
     data = state.read(path, {})
@@ -197,7 +197,7 @@ def read_owner_profile(root: Path | None = None) -> dict[str, Any]:
 
 def save_owner_profile(owner_name: str, *, root: Path | None = None) -> dict[str, Any]:
     """Persist global default owner nickname so subsequent bots auto-prefill it."""
-    from . import state
+    from harness_agent.memory import state
 
     clean = str(owner_name or "").strip()[:80]
     current = read_owner_profile(root)
@@ -360,7 +360,7 @@ def synthesize_soul(spec: dict[str, Any] | None, *, name: str = "", lang: str = 
 
 def catalog_payload(root: Path | None = None) -> dict[str, Any]:
     """Full SSOT catalog returned by `GET /api/agent/presets` for Web App & CLI/TUI."""
-    from . import state
+    from harness_agent.memory import state
 
     used_presets: list[str] = []
     for ident_id in state.identities(root):

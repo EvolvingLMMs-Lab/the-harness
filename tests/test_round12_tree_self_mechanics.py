@@ -43,18 +43,18 @@ from unittest import mock
 
 import helpers  # noqa: F401
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.chats import MAIN
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import Life
-from harness_agent.places import FolderPlace
-from harness_agent.reactions import Tree
-from harness_agent.session import (
+from harness_agent.places.chats import MAIN
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import Life
+from harness_agent.places.places import FolderPlace
+from harness_agent.tree.reactions import Tree
+from harness_agent.runtime.session import (
     SHARED_ROOM_ALLOWED_LIFE_TOOLS,
     SHARED_ROOM_BLOCKED_LIFE_TOOLS,
     _LIFE_TOOL_METADATA,
     _SHARED_ROOM_INTEND_METADATA,
 )
-from harness_agent.state import Identity
+from harness_agent.memory.state import Identity
 
 
 class _StubChat:
@@ -204,8 +204,8 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
         custom_repo = ident.directory / "tree"
         node_dir = custom_repo / "nodes"
         # Write a legacy pre-upgrade `unhandled_world.json` directly into a fresh minimal git repo
-        from harness_agent.state import rmtree_force
-        from harness_agent.tree_git import _run_git, write_node_file
+        from harness_agent.memory.state import rmtree_force
+        from harness_agent.tree.tree_git import _run_git, write_node_file
 
         saved_nodes = {}
         for p in node_dir.glob("*.json"):
@@ -297,7 +297,7 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
 
         # (b) Untrusted payload spoofing `data={"own": True}` MUST NOT satisfy `match: {"own": True}`
         #     or hide an external edit from `unhandled_world`!
-        from harness_agent.reactions import holds
+        from harness_agent.tree.reactions import holds
         self.assertFalse(
             holds(
                 {"event": "folder.changed", "match": {"own": True}},
@@ -864,7 +864,7 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
         self.assertEqual(seqs, sorted(seqs))
 
     def test_13_own_edit_requires_explicit_opt_in_and_never_fires_existing_branches(self):
-        from harness_agent.reactions import holds
+        from harness_agent.tree.reactions import holds
 
         life, _ident, _stub, _ = self._make_life("own-opt-in")
         proj = self.root / "proj-opt-in"

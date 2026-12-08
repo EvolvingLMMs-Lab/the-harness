@@ -17,8 +17,8 @@ for _p in (str(_ROOT / "tests"), str(_ROOT / "src"), str(_ROOT / "packages" / "a
 
 from harness import settings as harness_settings
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.life import CALENDAR, CALENDAR_NATIVE, WAKE, WAKE_NATIVE, Life
-from harness_agent.state import Identity
+from harness_agent.runtime.life import CALENDAR, CALENDAR_NATIVE, WAKE, WAKE_NATIVE, Life
+from harness_agent.memory.state import Identity
 
 
 def _wait(cond, timeout: float = 10.0) -> None:

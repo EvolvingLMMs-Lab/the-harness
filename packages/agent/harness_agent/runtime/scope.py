@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .chats import MAIN
+from harness_agent.places.chats import MAIN
 
 # Shell command prefixes that are strictly read-only inspection (allowed downward via Axiom 1).
 _READONLY_CMD_HEADS = frozenset({

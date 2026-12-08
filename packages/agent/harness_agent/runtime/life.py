@@ -59,14 +59,14 @@ import traceback
 
 from harness.sdk import Problem, SpendingLimit
 from datetime import date as Date, datetime, timezone
-from . import channels as channels_module
-from . import places as places_module
-from .chats import MAIN, Chats, _format_elapsed, outcome_fields
-from .reactions import FACTS, PRIVATE_CONTEXT_PROVIDERS, Tree, extract_matched_condition, is_executable_skill_row
+from harness_agent.places import channels as channels_module
+from harness_agent.places import places as places_module
+from harness_agent.places.chats import MAIN, Chats, _format_elapsed, outcome_fields
+from harness_agent.tree.reactions import FACTS, PRIVATE_CONTEXT_PROVIDERS, Tree, extract_matched_condition, is_executable_skill_row
 from harness.sdk import authority as safety
-from .approvals import Approvals, parse as parse_code
-from .calendar import Calendar, iso as calendar_iso
-from .commons import (
+from harness_agent.safety.approvals import Approvals, parse as parse_code
+from harness_agent.places.calendar import Calendar, iso as calendar_iso
+from harness_agent.places.commons import (
     CommonsFileConflict,
     CommonsSpace,
     CommonsStaleConflict,
@@ -74,9 +74,9 @@ from .commons import (
     parse_bool_flag,
     slugify_room,
 )
-from .experience import ExperienceStream
-from .feeds import FeedWatch
-from .task_board import (
+from harness_agent.memory.experience import ExperienceStream
+from harness_agent.places.feeds import FeedWatch
+from harness_agent.memory.task_board import (
     OutboxTransitionError,
     TaskAuthError,
     TaskBoard,
@@ -84,7 +84,7 @@ from .task_board import (
     _ACTIVE_TASK_STATES,
     _clean_text as _clean_board_text,
 )
-from .worker import (
+from harness_agent.runtime.worker import (
     WORKER_ALLOWED_LIFE_TOOLS,
     CapabilityCeiling,
     WorkerEscalationError,
@@ -92,22 +92,22 @@ from .worker import (
     WorkerRegistry,
     derive_child_ceiling,
 )
-from .learning import (
+from harness_agent.memory.learning import (
     Learning,
     _WRITE_ATTRS,
     _WRITE_BUILTINS,
     _WRITE_MODULES,
     check_read_only_python_source,
 )
-from .maintenance import MAINTENANCE_SKILLS, MaintenanceEngine, arbitrate_tick
-from .policy_compiler import (
+from harness_agent.runtime.maintenance import MAINTENANCE_SKILLS, MaintenanceEngine, arbitrate_tick
+from harness_agent.tree.policy_compiler import (
     PolicyCompiler,
     classify_error,
     classify_error_kind,
     is_error_recoverable,
     snapshot_trace_facts,
 )
-from .scope import (
+from harness_agent.runtime.scope import (
     ActionTarget,
     Space,
     SpaceTable,
@@ -118,7 +118,7 @@ from .scope import (
     resolve_action_targets,
     scope_of,
 )
-from .session import (
+from harness_agent.runtime.session import (
     Interrupted,
     Session,
     _GENERIC_SILENT_NOTES,
@@ -127,8 +127,8 @@ from .session import (
     format_capability_header,
     is_self_update_restart_event,
 )
-from .showcase import Showcase
-from .state import Identity, IdentityError, agents_root, first, identities, read, save, release
+from harness_agent.places.showcase import Showcase
+from harness_agent.memory.state import Identity, IdentityError, agents_root, first, identities, read, save, release
 
 # Seconds between the life's looks at time (what comes due, timeouts).
 TICK_SECONDS = 1.0
@@ -1317,7 +1317,7 @@ class Life:
         """Resolve an HTTP one-shot title model config. For ACP chats, falls back to a
         configured HTTP `learning.review_model` or global default HTTP model without ever
         spawning a secondary ACP subprocess."""
-        from .titles import build_title_model_config
+        from harness_agent.identity.titles import build_title_model_config
 
         if not callable(self.model_config_fn):
             return None
@@ -1354,7 +1354,7 @@ class Life:
 
     def _maybe_auto_title(self, chat: str, seed_text: str) -> bool:
         """Asynchronously generate a first-turn title when `title_source == 'default'`."""
-        from .titles import complete_title_from_config, generate_title_with_source
+        from harness_agent.identity.titles import complete_title_from_config, generate_title_with_source
 
         snippet = str(seed_text or "").strip()
         if not snippet or chat not in self.chats.ids():
@@ -1389,7 +1389,7 @@ class Life:
     def commands(self, chat=MAIN) -> dict:
         """Unified slash command catalog for `chat`: built-in workflows, built-in actions,
         identity skills, project/user custom Markdown commands, and any live ACP commands."""
-        from . import commands as slash_commands
+        from harness_agent.identity import commands as slash_commands
 
         if chat not in self.chats.ids():
             chat = MAIN
@@ -1413,7 +1413,7 @@ class Life:
     def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None):
         """The owner said `text` in `chat` (any frontend, or their private chat in a channel),
         with `files`: ids of attachments of that chat (chats.attach)."""
-        from . import commands as slash_commands
+        from harness_agent.identity import commands as slash_commands
 
         if not isinstance(text, str) or (not text.strip() and not files):
             raise ValueError("say something to the agent")
@@ -2560,7 +2560,7 @@ class Life:
                 finally:
                     sess.authority = prev_auth
             return set(sess._registered_life_tools())
-        from .session import SHARED_ROOM_ALLOWED_LIFE_TOOLS, SHARED_ROOM_BLOCKED_LIFE_TOOLS
+        from harness_agent.runtime.session import SHARED_ROOM_ALLOWED_LIFE_TOOLS, SHARED_ROOM_BLOCKED_LIFE_TOOLS
 
         is_shared = self._is_shared_chat(chat)
         meta = self.chats.meta(chat)
@@ -3247,8 +3247,8 @@ class Life:
                 },
             }
 
-        from . import state as _state_mod
-        from .state import (
+        from harness_agent.memory import state as _state_mod
+        from harness_agent.memory.state import (
             MEMORY_RESOLUTION_PRIORITY,
             _norm_memory_scope,
             canonical_address_for_row,
@@ -3591,8 +3591,8 @@ class Life:
                 blocks.append(f"- [{tag}] memory entry not found")
 
         if assembled["memory"]:
-            from . import state as _state_mod
-            from .state import (
+            from harness_agent.memory import state as _state_mod
+            from harness_agent.memory.state import (
                 MEMORY_RESOLUTION_PRIORITY,
                 _entry_public_text,
                 _memory_file,
@@ -5845,8 +5845,8 @@ class Life:
           (b) `verified_action_id` / `verified_action_seq` co-matching an on-disk `ExperienceStream`
               `self_action` row already classified as `goal_completion`, OR
           (c) `host_verified=True` with `signal_source` in `_TRUSTED_GOAL_SIGNAL_SOURCES`."""
-        from .experience import classify_action_signal
-        from .maintenance import _resolve_verified_action_row
+        from harness_agent.memory.experience import classify_action_signal
+        from harness_agent.runtime.maintenance import _resolve_verified_action_row
 
         target_id = str(commitment_id or "").strip()
         sig = str(signal_kind or "").strip().lower()
@@ -6766,7 +6766,7 @@ class Life:
 
     def _user_profile_populated(self) -> bool:
         """True if USER.md contains real owner information beyond the blank default template."""
-        from .state import TEMPLATES
+        from harness_agent.memory.state import TEMPLATES
 
         path = self.identity.directory / "USER.md"
         if not path.is_file():
@@ -8610,7 +8610,7 @@ class Life:
             workspace = None
         is_private_owner = self._is_verified_private_owner_audience(chat)
         try:
-            from .migration import doctor as _doctor_identity
+            from harness_agent.tree.migration import doctor as _doctor_identity
             schema_health = _doctor_identity(self.identity)
             if not is_private_owner and isinstance(schema_health, dict):
                 schema_health = {k: v for k, v in schema_health.items() if k != "topology_audit"}
@@ -9081,7 +9081,7 @@ class Life:
             raw_ref = ref_id
 
         if raw_ref.startswith("memory:"):
-            from .state import read_sealed_payload
+            from harness_agent.memory.state import read_sealed_payload
 
             mkey = raw_ref.split(":", 1)[1].strip()
             if not mkey:
@@ -9276,7 +9276,7 @@ class Life:
             return denied
         if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
             return {"error": "contribute is only available in private owner-scoped chats"}
-        from .contribute import handle_contribute
+        from harness_agent.safety.contribute import handle_contribute
 
         res = handle_contribute(self.identity, request)
         if isinstance(res, dict) and res.get("ok") and res.get("kind") in ("issue", "pr"):
@@ -10131,7 +10131,7 @@ class Life:
 
     def send_message(self, chat, request) -> dict:
         """Explicitly send a visible message to `chat` (decouples thinking from overt speech)."""
-        from .session import _format_clock
+        from harness_agent.runtime.session import _format_clock
 
         denied = self._deny_if_worker(chat, "send")
         if denied is not None:
@@ -10266,7 +10266,7 @@ class Life:
 
     def react_message(self, chat, request, *, from_owner: bool = False) -> dict:
         """Attach a lightweight non-turn-taking reaction onto a message in `chat`."""
-        from .session import _format_clock
+        from harness_agent.runtime.session import _format_clock
 
         if not from_owner:
             denied = self._deny_if_worker(chat, "react")
@@ -11561,8 +11561,8 @@ class Life:
     ) -> tuple[dict, str | None]:
         """Resolve one `do.inject.memory` ref for `tree_evolve` write-time echo & L4 redaction.
         Returns `(summary_dict, active_canonical_address_or_None)`."""
-        from . import state as _state_mod
-        from .state import (
+        from harness_agent.memory import state as _state_mod
+        from harness_agent.memory.state import (
             MEMORY_RESOLUTION_PRIORITY,
             _norm_memory_scope,
             canonical_address_for_row,
@@ -12777,7 +12777,7 @@ class Life:
         is_precheck: bool = False,
     ) -> dict:
         """Evaluate a CDL `check` or `assert_pre` specification against real host/place state."""
-        from .learning import _SAFE_CHECK_SCRIPT_RE, run_check_program
+        from harness_agent.memory.learning import _SAFE_CHECK_SCRIPT_RE, run_check_program
 
         kind = str(check_spec.get("kind") or "").strip().lower()
         if kind == "program":
@@ -13902,7 +13902,7 @@ class Life:
         Runs the hole's host read-only `check` (`program` | `observe` | `receipt`) — NEVER
         trusting `model_self_report` — enforces bounded `max_attempts`, and on `achieved`
         automatically resumes the remaining deterministic `steps` to completion."""
-        from .learning import _normalize_cdl_check, _slug
+        from harness_agent.memory.learning import _normalize_cdl_check, _slug
 
         slug = _slug(name)
         hid = str(hole_id or "").strip()
@@ -14372,7 +14372,7 @@ class Life:
             )
         # CDL hybrid `steps` execution (`sequential` / `unordered` / `promotable` + local `achieve` holes).
         if row is not None and not row.get("archived") and cdl_steps:
-            from .learning import flatten_cdl_steps
+            from harness_agent.memory.learning import flatten_cdl_steps
 
             if place is not None and place_policy == "off":
                 outcome = {"end": "refused", "reason": f"place {place.id!r} proactive policy is 'off'"}
@@ -14426,7 +14426,7 @@ class Life:
         if is_manual and row is not None and not row.get("archived") and not program_path.exists() and skill_md_path.exists():
             instructions = self.learning.read_skill(name)
             if cdl_achieves and cdl_check is not None:
-                from .learning import DEFAULT_ACHIEVE_MAX_ATTEMPTS
+                from harness_agent.memory.learning import DEFAULT_ACHIEVE_MAX_ATTEMPTS
 
                 call_args = dict(args) if isinstance(args, dict) else {}
                 resolved_goal = str(self._substitute_cdl_args(cdl_achieves, call_args)).strip() or str(cdl_achieves)
@@ -14935,7 +14935,7 @@ class Life:
         read-only observation evidence (either an inline host-executed L4 read-only `observe`
         spec that matches live state, or a persisted host-verified read-only `ExperienceStream`
         observation row). Rejects empty or unverified verbal claims fail-closed."""
-        from .learning import _normalize_cdl_check, _slug
+        from harness_agent.memory.learning import _normalize_cdl_check, _slug
 
         denied = self._deny_if_worker(chat, "run_skill")
         if denied is not None:
@@ -15096,7 +15096,7 @@ class Life:
         """Read a skill/behavior's SKILL.md AND trigger 0-LLM Behavior Tree reflection on
         `action == name` so reading or activating a learned behavior immediately mounts its
         matching situated context branches."""
-        from .learning import _slug
+        from harness_agent.memory.learning import _slug
 
         raw_name = request.get("name") if isinstance(request, dict) else request
         if not str(raw_name or "").strip():
@@ -15148,7 +15148,7 @@ class Life:
             return {"error": "other participants cannot execute identity skills directly"}
         if not isinstance(request, dict) or not str(request.get("name") or "").strip():
             return {"error": "run_skill requires the skill name"}
-        from .learning import _slug
+        from harness_agent.memory.learning import _slug
         name = _slug(request.get("name"))
         if name.startswith("builtin"):
             return {"error": "builtin lifecycle skills are invoked by the behavior tree only"}
@@ -16652,7 +16652,7 @@ class Life:
                         if target is not None and not target.is_symlink():
                             body = _read_bounded_file(target, remaining)
                 elif kind == "memory":
-                    from .state import _entry_visible, _parse_entry
+                    from harness_agent.memory.state import _entry_visible, _parse_entry
                     chat_meta = self.chats.meta(chat)
                     chat_place = chat_meta.get("place")
                     chat_private = not bool(chat_meta.get("thing") and not str(chat_meta["thing"]).startswith("private:"))
@@ -17239,7 +17239,7 @@ class Service:
         return Host(f"http://127.0.0.1:{port}", self.server.token)
 
     def make(self, identity) -> Life:
-        from .cli import model_config
+        from harness_agent.cli import model_config
 
         connection = self._connection()
         models = {}
@@ -17331,7 +17331,7 @@ class Service:
                     app_update_handler=app_update_handler)
 
     def start(self) -> None:
-        from .recover import heal_identity
+        from harness_agent.runtime.recover import heal_identity
 
         first()  # a new user has the identity `default` from the first start on
         for name in identities():

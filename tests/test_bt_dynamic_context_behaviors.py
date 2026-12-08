@@ -24,8 +24,8 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 
 
 class _StubChat:
@@ -705,7 +705,7 @@ class BehaviorTreeDynamicContextTests(unittest.TestCase):
 
             # 3. ACP parity: quiet_learning_review wake event carries `scoped_memories` & `custom_tree`
             #    on private chats and withholds them on shared chats.
-            from harness_agent.life import Job
+            from harness_agent.runtime.life import Job
 
             captured_events: list[dict] = []
 

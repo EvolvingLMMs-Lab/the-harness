@@ -50,17 +50,17 @@ for _p in (
 
 import helpers  # noqa: F401, E402
 from harness.sdk import file_lock  # noqa: E402
-from harness_agent.chats import MAIN  # noqa: E402
-from harness_agent.commons import CommonsSpace  # noqa: E402
-from harness_agent.experience import classify_action_signal  # noqa: E402
-from harness_agent.life import Life  # noqa: E402
-from harness_agent import migration  # noqa: E402
-from harness_agent.reactions import Tree  # noqa: E402
-from harness_agent.session import (  # noqa: E402
+from harness_agent.places.chats import MAIN  # noqa: E402
+from harness_agent.places.commons import CommonsSpace  # noqa: E402
+from harness_agent.memory.experience import classify_action_signal  # noqa: E402
+from harness_agent.runtime.life import Life  # noqa: E402
+from harness_agent.tree import migration  # noqa: E402
+from harness_agent.tree.reactions import Tree  # noqa: E402
+from harness_agent.runtime.session import (  # noqa: E402
     _LIFE_TOOL_METADATA,
     _SHARED_ROOM_INTEND_METADATA,
 )
-from harness_agent.state import Identity  # noqa: E402
+from harness_agent.memory.state import Identity  # noqa: E402
 from test_unified_experience_stream import _StubChat  # noqa: E402
 
 
@@ -925,7 +925,7 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         """A1: Legacy trees omitting `stage` on hard nodes load and fire normally; setting
         non-active `stage` on hard invariants via edit/add/batch/tree_evolve/disk-load is
         rejected fail-closed, and `_eval_node` never skips hard nodes."""
-        from harness_agent.reactions import validate_tree_invariants
+        from harness_agent.tree.reactions import validate_tree_invariants
 
         life, ident, _, _ = self._make_life("a1-hard-stage")
 
@@ -1538,7 +1538,7 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         source `multi-pack-index` or `multi-pack-index-<hex>.bitmap` SHA-256, and lock exact
         `_is_hardlink_allowed_git_rel` positive/negative regex boundaries for 40/64-hex bitmap/rev."""
         import hashlib
-        from harness_agent.migration import _assert_subtree_no_links, _is_hardlink_allowed_git_rel
+        from harness_agent.tree.migration import _assert_subtree_no_links, _is_hardlink_allowed_git_rel
 
         def _sha256(p: Path) -> str:
             return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -1723,7 +1723,7 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         registered unknown `kind='mystery'` (H11c), and `kind='new'` chats bound to unregistered
         or `space` places; positively accepts registered `{folder, ssh, browser, desktop}` places
         (C11/C12) and discloses once in a registered `folder` place."""
-        from harness_agent.places import Place
+        from harness_agent.places.places import Place
 
         def _setup_promoted(tag: str):
             lf, _, _, _ = self._make_life(tag)
@@ -1846,7 +1846,7 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         """PR #417 follow-up: `_chat_of` treats `kind in ('commons', 'space')` consistently with
         `_is_shared_chat` (`others=True` for shared spaces including top-level events & non-channel
         private sub-things), while preserving `others=False` for channel `private:` DMs and folders."""
-        from harness_agent.places import Place
+        from harness_agent.places.places import Place
 
         life, _, _, _ = self._make_life("pr417-chat-of")
         life.places["myspace"] = Place(

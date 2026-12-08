@@ -38,8 +38,8 @@ class ThroughTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
-            from harness_agent.chats import Chats
-            from harness_agent.state import Identity
+            from harness_agent.places.chats import Chats
+            from harness_agent.memory.state import Identity
 
             chats = Chats(Identity("default"))
             chats.ensure("c", kind="new", title="c")
@@ -66,8 +66,8 @@ class RestartTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
-            from harness_agent.chats import Chats
-            from harness_agent.state import Identity
+            from harness_agent.places.chats import Chats
+            from harness_agent.memory.state import Identity
 
             chats = Chats(Identity("default"))
             chats.ensure("c", kind="new", title="c")

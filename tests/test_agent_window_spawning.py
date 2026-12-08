@@ -94,9 +94,9 @@ class AgentWindowSpawningTests(TestCase):
         self._tmp.cleanup()
 
     def _make_life(self, *, model_factory=None, clock=None, start=False):
-        from harness_agent.life import Life
-        from harness_agent.places import FolderPlace
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.places.places import FolderPlace
+        from harness_agent.memory.state import Identity
 
         life = Life(
             Identity("default"),
@@ -124,7 +124,7 @@ class AgentWindowSpawningTests(TestCase):
         return life
 
     def test_scope_hierarchy_nested_subwindow_and_note_parent(self):
-        from harness_agent.scope import can_read_scope, nesting_depth, parent_scope_chat
+        from harness_agent.runtime.scope import can_read_scope, nesting_depth, parent_scope_chat
 
         life = self._make_life()
         u1 = life.chats.new("User thread", title_source="user")
@@ -286,7 +286,7 @@ class AgentWindowSpawningTests(TestCase):
         })
         self.assertTrue(res.get("ok"), res)
         child_id = res["chat"]
-        from harness_agent.state import read as read_json
+        from harness_agent.memory.state import read as read_json
         st = read_json(life.chats.folder(child_id) / "state.json", {})
         self.assertIn("Context forked from parent conversation", st.get("summary") or "")
         self.assertIn("max_depth=1", st.get("summary") or "")
@@ -496,7 +496,7 @@ class AgentWindowSpawningTests(TestCase):
     def test_archive_cancels_queued_review_only_job_without_reviewing_leak(self):
         """Archiving an idle standalone agent window with ONLY a queued `review_only` wake
         cancels that wake, clears `learning.reviews`, and decrements `learning._reviewing` to 0."""
-        from harness_agent.life import Job
+        from harness_agent.runtime.life import Job
 
         life = self._make_life()
         life.levels["main"] = "owner"
@@ -573,7 +573,7 @@ class AgentWindowSpawningTests(TestCase):
 
     def test_archive_still_refuses_active_or_queued_real_work(self):
         """`op='archive'` must still refuse when any non-`review_only` job is running or queued."""
-        from harness_agent.life import Job
+        from harness_agent.runtime.life import Job
 
         gate = threading.Event()
         entered = threading.Event()

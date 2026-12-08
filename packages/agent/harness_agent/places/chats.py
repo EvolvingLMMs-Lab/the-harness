@@ -37,7 +37,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from harness.sdk import Problem, atomic_write
-from .state import identifier, read, save
+from harness_agent.memory.state import identifier, read, save
 
 MAIN = "main"
 KINDS = ("main", "place", "new", "earlier")
@@ -1022,7 +1022,7 @@ class Chats:
     def search_history(self, query: str = "", limit: int = 8) -> list[dict]:
         """Search user/reply messages across non-archived chats (recency-first, tokenized).
         When `query` is empty, returns the latest turns across recent conversations."""
-        from .state import _memory_tokens, _query_tokens
+        from harness_agent.memory.state import _memory_tokens, _query_tokens
 
         raw_q = str(query or "").strip()
         needle = raw_q.casefold()

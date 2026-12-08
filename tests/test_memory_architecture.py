@@ -10,9 +10,9 @@ from unittest import TestCase, mock
 import helpers  # noqa: F401  (source paths)
 
 from harness.runtime.decision.model import ChatReply, ScriptedChat
-from harness_agent.life import Life
-from harness_agent.session import Session
-from harness_agent.state import (
+from harness_agent.runtime.life import Life
+from harness_agent.runtime.session import Session
+from harness_agent.memory.state import (
     ENTRY_CHARS,
     HOT_GLOBAL_CHARS,
     HOT_INDEX_CHARS,

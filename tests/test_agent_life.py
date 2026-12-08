@@ -123,13 +123,13 @@ class LifeTests(TestCase):
         self.folder.cleanup()
 
     def life(self, chat, connect=True):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         identity = Identity("default")
         life = Life(identity, model=lambda: chat, tasks=lambda row: NoTasks())
         life.start()
-        if connect and not any(p.get("kind") == "space" for p in __import__("harness_agent.places", fromlist=["load"]).load(identity)):
+        if connect and not any(p.get("kind") == "space" for p in __import__("harness_agent.places.places", fromlist=["load"]).load(identity)):
             life.connect("space", id="qq", title="QQ", address=self.qq.address, channel="qq")
         wait_for(lambda: life.places["qq"].online)
         return life
@@ -185,7 +185,7 @@ class LifeTests(TestCase):
         life.close()
 
     def test_after_a_restart_queued_work_is_done_and_old_events_come_as_one_summary(self):
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         chat = Recorder(["<done>nothing worth answering now</done>"])
         life = self.life(chat)
@@ -271,8 +271,8 @@ class ServiceLifecycleConcurrencyTests(TestCase):
         self.folder.cleanup()
 
     def test_concurrent_service_life_starts_single_instance_without_turn_lock_errors(self):
-        from harness_agent.life import Life, Service
-        from harness_agent import state as agent_state
+        from harness_agent.runtime.life import Life, Service
+        from harness_agent.memory import state as agent_state
 
         agent_state.create("claude")
         chat = Recorder(["<done>nothing to do</done>"])
@@ -328,8 +328,8 @@ class ServiceLifecycleConcurrencyTests(TestCase):
                     item.close()
 
     def test_service_life_locks_per_identity_without_blocking_other_identities(self):
-        from harness_agent.life import Service
-        from harness_agent import state as agent_state
+        from harness_agent.runtime.life import Service
+        from harness_agent.memory import state as agent_state
 
         agent_state.create("alpha")
         agent_state.create("beta")

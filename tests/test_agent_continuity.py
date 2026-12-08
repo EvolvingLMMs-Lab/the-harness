@@ -11,9 +11,9 @@ from unittest import mock
 import helpers  # noqa: F401  (source paths)
 import harness  # noqa: F401  (package paths)
 
-from harness_agent.life import MAIN, Job, Life
-from harness_agent.reactions import Tree
-from harness_agent.state import Identity
+from harness_agent.runtime.life import MAIN, Job, Life
+from harness_agent.tree.reactions import Tree
+from harness_agent.memory.state import Identity
 from test_agent_life import NoTasks, Recorder
 
 

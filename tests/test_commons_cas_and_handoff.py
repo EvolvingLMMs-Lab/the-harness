@@ -30,10 +30,10 @@ for _p in (
 from harness.runtime.decision.model import USAGE, ChatReply
 from harness.runtime.decision.tools import build_native_tools
 from harness_agent import host
-from harness_agent.chats import MAIN
-from harness_agent.commons import VOCABULARY, CommonsFileConflict, CommonsSpace
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.places.commons import VOCABULARY, CommonsFileConflict, CommonsSpace
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 from harness_external_agents.tool_bridge import (
     DEFAULT_MAX_SCHEMA_BYTES,
     DEFAULT_MAX_TOOL_SCHEMA_BYTES,

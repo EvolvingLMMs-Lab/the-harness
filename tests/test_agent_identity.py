@@ -15,8 +15,10 @@ import zlib
 
 import helpers  # noqa: F401  (source paths)
 sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
-from harness_agent import cards, keys, state
-from harness_agent.state import Identity, IdentityError
+from harness_agent.identity import cards
+from harness_agent.memory import state
+from harness_agent.safety import keys
+from harness_agent.memory.state import Identity, IdentityError
 
 
 def png_card(path, card, keyword="chara"):
@@ -203,7 +205,7 @@ class IdentityTests(TestCase):
 HOLD = """
 import sys, time
 sys.path[:0] = {paths!r}
-from harness_agent.state import Identity
+from harness_agent.memory.state import Identity
 Identity("work", root={root!r}).live()
 print("holding", flush=True)
 time.sleep(60)

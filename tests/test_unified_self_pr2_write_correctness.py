@@ -45,10 +45,10 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness_agent.commons import CommonsSpace, CommonsStaleConflict
-from harness_agent.life import MAIN, Life
-from harness_agent.state import Identity
-from harness_agent.task_board import (
+from harness_agent.places.commons import CommonsSpace, CommonsStaleConflict
+from harness_agent.runtime.life import MAIN, Life
+from harness_agent.memory.state import Identity
+from harness_agent.memory.task_board import (
     OutboxTransitionError,
     TaskAuthError,
     TaskBoard,
@@ -887,7 +887,7 @@ class TestUnifiedSelfPR2WriteCorrectness(unittest.TestCase):
         self.assertEqual(send_res["current_auth_rev"], 2)
 
         # 8. worker_registry.register & life.spawn_worker omitting expected_auth_rev -> auth_rev_required
-        from harness_agent.worker import CapabilityCeiling
+        from harness_agent.runtime.worker import CapabilityCeiling
 
         with self.assertRaises(TaskAuthError) as wrk_err:
             life.worker_registry.register(

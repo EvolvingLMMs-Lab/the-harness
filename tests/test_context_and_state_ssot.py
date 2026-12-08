@@ -52,8 +52,8 @@ class ContextAndStateSsotTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_intra_turn_system_prompt_is_frozen_after_life_remember_and_state_ssot_is_live(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         work = Path(self._tmp.name) / "demo_repo"
         work.mkdir()
@@ -93,7 +93,7 @@ class ContextAndStateSsotTests(unittest.TestCase):
             #    and ambient notices MUST NOT gaslight with "Reflex tree: empty".
             msg2_dump = json.dumps(chat.calls[1]["messages"], ensure_ascii=False)
             self.assertIn("PROACTIVE: on on", msg2_dump)
-            from harness_agent.reactions import BUILTIN
+            from harness_agent.tree.reactions import BUILTIN
             expected_count = len(BUILTIN)
             self.assertIn(f"TREE_COUNT: {expected_count} {expected_count}", msg2_dump)
             self.assertIn("MEM_REV: 1", msg2_dump)
@@ -102,8 +102,8 @@ class ContextAndStateSsotTests(unittest.TestCase):
             life.close()
 
     def test_place_chat_notes_include_bound_folder_and_proactive_policy(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         work = Path(self._tmp.name) / "proj"
         work.mkdir()
@@ -121,8 +121,8 @@ class ContextAndStateSsotTests(unittest.TestCase):
             life.close()
 
     def test_native_life_end_turn_silent_ends_silently_without_reply(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         chat = _ScriptedTurnChat([
             "<python>\nlife.end_turn_silent('nothing urgent in repo')\n</python>",
@@ -144,8 +144,8 @@ class ContextAndStateSsotTests(unittest.TestCase):
             life.close()
 
     def test_acp_thin_client_context_layering_state_tool_and_streamed_done_parity(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
         from harness_external_agents.conversation import AcpConversationRun
         from harness_external_agents.tool_bridge import HostToolServer
 
@@ -212,7 +212,7 @@ class ContextAndStateSsotTests(unittest.TestCase):
                 self.assertTrue(res["ok"])
                 snap = json.loads(res["text"])
                 self.assertEqual(snap["proactive_mode"], "on")
-                from harness_agent.reactions import BUILTIN
+                from harness_agent.tree.reactions import BUILTIN
                 self.assertEqual(snap["tree"]["total"], len(BUILTIN))
             finally:
                 server.close()
@@ -294,8 +294,8 @@ class ContextAndStateSsotTests(unittest.TestCase):
         self.assertEqual(len(sess.env.calls), 1)
 
     def test_record_wake_trace_classifies_introspective_silent_done_for_policy_compiler(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         work = Path(self._tmp.name) / "demo"
         work.mkdir()
@@ -330,8 +330,8 @@ class ContextAndStateSsotTests(unittest.TestCase):
     def test_api_native_tools_and_acp_share_prompt_and_core_pack_ssot(self):
         from harness.paths import ROOT
         from harness.runtime.decision.prompts import assemble_prompt, features_for
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         # 1. Core prompt pack adapts cleanly to native_tools vs legacy text mode
         core_dir = ROOT / "prompts" / "core"

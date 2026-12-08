@@ -33,16 +33,16 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness_agent.chats import MAIN
-from harness_agent.life import Job, Life
-from harness_agent.policy_compiler import (
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.life import Job, Life
+from harness_agent.tree.policy_compiler import (
     TRACE_SNAPSHOT_FACTS,
     _trace_to_view,
     classify_error_kind,
     replay_check,
 )
-from harness_agent.reactions import holds, holds_tri
-from harness_agent.state import Identity
+from harness_agent.tree.reactions import holds, holds_tri
+from harness_agent.memory.state import Identity
 from harness_external_agents.tool_bridge import DEFAULT_MAX_TOOL_SCHEMA_BYTES, HostToolServer
 
 

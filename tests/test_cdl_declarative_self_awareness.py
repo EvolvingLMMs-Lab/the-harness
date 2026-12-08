@@ -44,13 +44,13 @@ for _p in (
         sys.path.insert(0, _p)
 
 import helpers  # noqa: F401, E402
-from harness_agent.chats import MAIN  # noqa: F402
-from harness_agent.experience import classify_action_signal  # noqa: F402
-from harness_agent.life import Life  # noqa: F402
-from harness_agent.state import Identity  # noqa: F402
+from harness_agent.places.chats import MAIN  # noqa: F402
+from harness_agent.memory.experience import classify_action_signal  # noqa: F402
+from harness_agent.runtime.life import Life  # noqa: F402
+from harness_agent.memory.state import Identity  # noqa: F402
 from harness.runtime.decision.model import ScriptedChat  # noqa: E402
-from harness_agent.commons import CommonsSpace  # noqa: E402
-from harness_agent.places import FolderPlace  # noqa: E402
+from harness_agent.places.commons import CommonsSpace  # noqa: E402
+from harness_agent.places.places import FolderPlace  # noqa: E402
 from test_unified_experience_stream import _StubChat  # noqa: F402
 
 
@@ -730,7 +730,7 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
         # Simulate an older repo snapshot that never had `skill_unachieved_model_step` in git history.
         import shutil
         import stat
-        from harness_agent.tree_git import _run_git
+        from harness_agent.tree.tree_git import _run_git
 
         def _force_rm(func, path, _exc_info):
             try:
@@ -914,7 +914,7 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
 
     # 8. Separate factual bookkeeping from demotion/0-LLM-promotion guards for declarative behaviors
     def test_08_declarative_stats_separated_from_demotion_and_zero_llm_promotion(self):
-        from harness_agent.reactions import is_executable_skill_row
+        from harness_agent.tree.reactions import is_executable_skill_row
 
         clk = _FakeClock(1_700_080_000.0)
         life, ident = self._make_life("decl-stats-sep", clock=clk)
@@ -1001,7 +1001,7 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
             },
         )
         self.assertEqual(r_flaky.get("learned"), "decl_flaky", r_flaky)
-        from harness_agent.tree_git import _run_git
+        from harness_agent.tree.tree_git import _run_git
 
         tree_head_before = _run_git(ident.directory / "tree", "rev-parse", "HEAD").stdout.strip()
         tree_struct_before = [

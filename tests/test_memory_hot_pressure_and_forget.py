@@ -24,10 +24,10 @@ from pathlib import Path
 from unittest import mock
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.chats import MAIN
-from harness_agent.life import Life
-from harness_agent.session import _LIFE_TOOL_METADATA
-from harness_agent.state import (
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.life import Life
+from harness_agent.runtime.session import _LIFE_TOOL_METADATA
+from harness_agent.memory.state import (
     AuthorityRefusalError,
     HOT_GLOBAL_CHARS,
     HOT_MEMORY_CHARS,
@@ -35,7 +35,7 @@ from harness_agent.state import (
     compute_hot_view_pressure,
     compute_hot_view_pressure_detail,
 )
-from harness_agent.worker import WorkerPolicyError
+from harness_agent.runtime.worker import WorkerPolicyError
 from harness_external_agents.tool_bridge import DEFAULT_MAX_TOOL_SCHEMA_BYTES, HostToolServer
 
 

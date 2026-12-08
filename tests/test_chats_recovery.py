@@ -10,9 +10,9 @@ from unittest import mock
 
 import helpers  # noqa: F401
 from harness.core import atomic_write
-from harness_agent.chats import Chats, MAIN
-from harness_agent.learning import Learning
-from harness_agent.state import Identity
+from harness_agent.places.chats import Chats, MAIN
+from harness_agent.memory.learning import Learning
+from harness_agent.memory.state import Identity
 
 
 class AtomicWriteAndRecoveryTests(unittest.TestCase):

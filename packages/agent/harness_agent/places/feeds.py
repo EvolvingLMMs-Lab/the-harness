@@ -28,7 +28,7 @@ from typing import Any
 
 from agent_space.space import Refused, Space
 
-from .state import read, save
+from harness_agent.memory.state import read, save
 
 DEFAULT_INTERVAL_SECONDS = 900.0
 MIN_INTERVAL_SECONDS = 5.0

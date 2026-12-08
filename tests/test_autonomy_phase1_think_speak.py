@@ -27,9 +27,9 @@ import helpers  # noqa: F401
 sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.chats import MAIN
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 
 
 def _wait(pred, timeout: float = 25.0):
@@ -274,7 +274,7 @@ class AutonomyPhase1ThinkSpeakTests(TestCase):
         self.assertIsNone(lf.status()["presence"])
 
     def test_07_conversational_presence_lives_on_ghost_bot_only_and_is_evolvable(self):
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         ident = Identity("p1_tree")
         tree = Tree(ident)

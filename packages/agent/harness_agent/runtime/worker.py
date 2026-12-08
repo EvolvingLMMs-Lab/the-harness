@@ -34,8 +34,8 @@ from typing import Any
 
 from harness.sdk import atomic_read_text, atomic_write, file_lock
 
-from .experience import scrub_secrets
-from .task_board import TaskAuthError, TaskBoard
+from harness_agent.memory.experience import scrub_secrets
+from harness_agent.memory.task_board import TaskAuthError, TaskBoard
 
 MODE_RANK: dict[str, int] = {"plan": 0, "ask": 1, "auto": 2, "full": 3}
 AUTHORITY_RANK: dict[str, int] = {"other": 0, "own": 1, "owner": 2}

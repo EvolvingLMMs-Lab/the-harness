@@ -46,11 +46,11 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.chats import MAIN
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import Job, Life
-from harness_agent.session import _LIFE_TOOL_METADATA, _SHARED_ROOM_INTEND_METADATA
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import Job, Life
+from harness_agent.runtime.session import _LIFE_TOOL_METADATA, _SHARED_ROOM_INTEND_METADATA
+from harness_agent.memory.state import Identity
 
 
 class _StubChat:

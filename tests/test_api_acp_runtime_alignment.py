@@ -162,8 +162,8 @@ class ApiAcpRuntimeAlignmentTests(unittest.TestCase):
 
     def test_native_python_sync_default_and_explicit_background_concurrency(self):
         import os
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         with tempfile.TemporaryDirectory() as td:
             old_data = os.environ.get("HARNESS_DATA")
@@ -248,7 +248,7 @@ class ApiAcpRuntimeAlignmentTests(unittest.TestCase):
                     os.environ["HARNESS_DATA"] = old_data
 
     def test_learning_extract_json_object_handles_extra_data_and_fences(self):
-        from harness_agent.learning import _extract_json_object
+        from harness_agent.memory.learning import _extract_json_object
 
         # Two JSON objects back-to-back (previously crashed with JSONDecodeError: Extra data)
         two_blocks = '{"propose": "memory", "key": "k1", "text": "v1"}\n{"propose": "nothing"}'
@@ -267,7 +267,7 @@ class ApiAcpRuntimeAlignmentTests(unittest.TestCase):
         self.assertEqual(_extract_json_object(""), {"propose": "nothing"})
 
     def test_prompts_enforce_background_and_no_scheduler_leak_ssot(self):
-        from harness_agent import life
+        from harness_agent.runtime import life
 
         core_md = (Path(__file__).resolve().parents[1] / "src" / "harness" / "builtin" / "prompts" / "core" / "core.md").read_text(encoding="utf-8")
         self.assertIn("background=true", core_md)

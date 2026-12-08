@@ -13,11 +13,11 @@ these by name, harness/extensions.py, and imports nothing of this package):
     identity   the identity a terminal chat runs as (harness --identity)
     Ghost / Agent  harness.sdk.Ghost (alias harness.sdk.Agent)"""
 from harness.sdk import Host, Problem
-from . import state
-from .cli import model
-from .sdk import Agent, Ghost  # noqa: F401  (harness.sdk.Ghost / harness.sdk.Agent)
-from .state import Identity
-from .session import Session
+from harness_agent.memory import state
+from harness_agent.cli import model
+from harness_agent.sdk import Agent, Ghost  # noqa: F401  (harness.sdk.Ghost / harness.sdk.Agent)
+from harness_agent.memory.state import Identity
+from harness_agent.runtime.session import Session
 
 # Transparent HTTP/SSE API prefix alias: /api/ghost/* routes to the exact same handlers as /api/agent/*.
 api_aliases = ("ghost",)
@@ -34,20 +34,20 @@ def _identity(body, *, allow_retired: bool = False):
 
 def elsewhere() -> list:
     """The agents of other products on this computer that can be brought over (take.py)."""
-    from .take import found_elsewhere
+    from harness_agent.identity.take import found_elsewhere
 
     return found_elsewhere()
 
 
 def bring_over(kind: str) -> dict:
     """A new identity from one of them: persona, memory and skills, never its tokens or keys."""
-    from .take import import_from
+    from harness_agent.identity.take import import_from
 
     return import_from(str(kind))
 
 
 def background(server):
-    from .life import Service
+    from harness_agent.runtime.life import Service
 
     return Service(server)
 
@@ -68,7 +68,7 @@ def recover(server, body):
     """POST {identity?, diagnose?}: deterministically self-heal corrupt runtime state and
     restart the agent background service in-process; when `diagnose` is true and the
     service is still down, run a bounded Life-free agent diagnosis/repair turn."""
-    from .recover import recover_host
+    from harness_agent.runtime.recover import recover_host
 
     ident = body.get("identity")
     if isinstance(ident, list):
@@ -119,7 +119,7 @@ def _close_life(server, ident_id: str) -> None:
 
 
 def _is_untouched_default(ident_id: str) -> bool:
-    from .chats import Chats
+    from harness_agent.places.chats import Chats
 
     if ident_id != "default":
         return False
@@ -212,7 +212,7 @@ def presets(server, body):
     """GET: SSOT presets catalog (8 cute ghost avatars, proactivity modes, base styles,
     3-way characteristics, trait tags, defaults, global owner_name).
     POST {action: 'synthesize', spec, name?, lang?}: synthesize a SOUL.md draft."""
-    from . import presets as presets_mod
+    from harness_agent.identity import presets as presets_mod
 
     if body.get("action") == "synthesize":
         spec = body.get("spec") if isinstance(body.get("spec"), dict) else {}
@@ -282,7 +282,7 @@ def identity_change(server, body):
     soul?, user?, owner_name?, avatar_preset?, avatar_png_b64?, ...}:
     what harness agent new, use, rename, delete and first-run setup do; returns the identities after it."""
     import time as _time
-    from . import presets as presets_mod
+    from harness_agent.identity import presets as presets_mod
 
     action, name = body.get("action"), body.get("id")
     owner_name = str(body.get("owner_name") or "").strip()
@@ -380,7 +380,7 @@ def usage(server, body):
     spent over that stretch (spending.Account.span), split by conversation (`by_chat`) and by
     what else it was for (`by_task`: tasks, learning), with `today`: today's budget and what
     is left of it. POST {raise_today: dollars} raises today's limit only."""
-    from .chats import Chats
+    from harness_agent.places.chats import Chats
 
     identity = _identity(body)
     account = identity.account()
@@ -1057,7 +1057,7 @@ def settings(server, body):
         spaces   {place: off | learn | do}
         agent, learning   the same values by section, as before"""
     from harness.sdk import describe_setting, settings_schema
-    from . import places as places_module
+    from harness_agent.places import places as places_module
 
     is_write = bool(_one(body.get("key")))
     if not is_write:
@@ -1189,7 +1189,7 @@ def take(server, body):
     frontend shows share's preview first: preview true). restore takes the backup's file as the
     page read it ({name, data: its content in base64, passphrase, replace}), as harness agent
     restore FILE takes the file."""
-    from . import take as taking
+    from harness_agent.identity import take as taking
 
     action = _one(body.get("action"))
     if action == "adopt":
@@ -1238,7 +1238,7 @@ def _restore(server, body, taking):
     import tempfile
     from pathlib import Path
 
-    from .state import IdentityError
+    from harness_agent.memory.state import IdentityError
 
     try:
         blob = base64.b64decode(str(body.get("data") or ""), validate=True)
@@ -1284,7 +1284,7 @@ def commands(server, body):
 
 def worktree(server, body):
     """GET/POST {identity, chat, action: status | list | merge | discard}: inspect or manage a chat's git worktree."""
-    from . import places as places_module
+    from harness_agent.places import places as places_module
 
     found = _life(server, body)
     name = _one(body.get("chat")) or "main"
@@ -1333,7 +1333,7 @@ def _commons_space(server):
     service = (getattr(server, "background", None) or {}).get("agent")
     if service is not None and hasattr(service, "get_commons"):
         return service.get_commons()
-    from .commons import CommonsSpace
+    from harness_agent.places.commons import CommonsSpace
     return CommonsSpace(state.agents_root().parent / "commons")
 
 
@@ -1401,7 +1401,7 @@ def commons(server, body):
             raise Problem(str(err), "provide an existing room and message_id to delete", code="no_message") from None
         return {"ok": True, **res}
     if action == "send":
-        from .commons import CommonsStaleConflict
+        from harness_agent.places.commons import CommonsStaleConflict
 
         text = str(body.get("text") or "").strip()
         if not text:
@@ -1447,7 +1447,7 @@ def commons(server, body):
         except ValueError as err:
             raise Problem(str(err), "pick an existing file in Commons", code="no_file") from None
     if action == "write_file":
-        from .commons import CommonsFileConflict, parse_bool_flag
+        from harness_agent.places.commons import CommonsFileConflict, parse_bool_flag
 
         owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
         try:
@@ -1623,9 +1623,9 @@ def identity(name=None, ask=None) -> dict:
 
 # The channels (harness channels, /channels, Settings › Connectors) and harness library's
 # skills, tree and memory (the core's harness library calls library_command).
-from .channels import channels as _channels  # noqa: E402
-from .frontends import library_main as library_command  # noqa: E402
-from .sources import skill_sources as _skill_sources  # noqa: E402
+from harness_agent.places.channels import channels as _channels  # noqa: E402
+from harness_agent.frontends import library_main as library_command  # noqa: E402
+from harness_agent.memory.sources import skill_sources as _skill_sources  # noqa: E402
 
 api["channels"] = _channels
 api["skill_sources"] = _skill_sources

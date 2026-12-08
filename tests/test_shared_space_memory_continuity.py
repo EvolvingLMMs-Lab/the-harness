@@ -26,10 +26,10 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.chats import Chats
-from harness_agent.life import Life
-from harness_agent.session import OTHER_AUTHORITY_LIFE_TOOLS, Session
-from harness_agent.state import Identity
+from harness_agent.places.chats import Chats
+from harness_agent.runtime.life import Life
+from harness_agent.runtime.session import OTHER_AUTHORITY_LIFE_TOOLS, Session
+from harness_agent.memory.state import Identity
 
 
 class _StubChat:

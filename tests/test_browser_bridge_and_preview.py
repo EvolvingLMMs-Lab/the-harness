@@ -13,9 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from harness.host.environment_tools import BrowserTools, validate_http_url
-from harness_agent.chats import Chats
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.places.chats import Chats
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 from harness_external_agents.tool_bridge import DEFAULT_MAX_SCHEMA_BYTES, HostToolServer
 from harness.tui.agent import lines as tui_record_lines, preview_lines
 

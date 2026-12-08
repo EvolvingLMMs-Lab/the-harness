@@ -15,7 +15,7 @@ class CurrentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
             from harness_agent.sdk import Agent
-            from harness_agent.state import Identity
+            from harness_agent.memory.state import Identity
 
             Identity("default")
             self.assertEqual([(row["id"], row["current"]) for row in Agent.list()], [("default", True)])

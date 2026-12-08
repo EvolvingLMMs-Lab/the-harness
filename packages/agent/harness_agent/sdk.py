@@ -10,8 +10,8 @@
 
 Ghost() (or Agent()) with no id is the current Ghost Bot (or the only one); with several and
 none chosen it raises, as a script does: nothing is guessed."""
-from . import state
-from .state import Identity
+from harness_agent.memory import state
+from harness_agent.memory.state import Identity
 
 
 class Ghost:
@@ -187,8 +187,8 @@ class Ghost:
                 # `files`: paths here, given to the model with the message (images as images).
                 return self._client().say(text, chat, False, timeout, files)
             return self._client().say(text, chat, wait, timeout)
-        from .cli import model as chat_model
-        from .session import Session
+        from harness_agent.cli import model as chat_model
+        from harness_agent.runtime.session import Session
 
         self._identity.live()
         dialogue = Session(self._identity, chat_model(model), session=session)
@@ -249,7 +249,7 @@ class Ghost:
     # Over the session host, one to one with harness library, calendar and channels.
 
     def _client(self):
-        from .frontends import Client
+        from harness_agent.frontends import Client
 
         return Client(self.id)
 
@@ -308,7 +308,7 @@ class Ghost:
         about, fields: [{id, kind, label, help, default, choices}], steps, login, groups, owner,
         pairing, messages}] (harness channels kinds). Empty when no package provides one: channels
         come from packages (harness install NAME)."""
-        from .channels import kinds
+        from harness_agent.places.channels import kinds
 
         return list(kinds()[0].values())
 
@@ -393,7 +393,7 @@ class Ghost:
         Character Card V3 file. `confirm(preview)` sees every text that becomes public first;
         without it nothing is sent ({"needs_consent": True, ...}). The private key and
         credentials never go; a GitHub repository it creates is private unless `public`."""
-        from . import take
+        from harness_agent.identity import take
 
         if card:
             return take.share_card(self._identity, to, confirm=confirm)
@@ -403,7 +403,7 @@ class Ghost:
     def adopt(cls, source, *, id=None, test=False) -> "Agent":
         """A new identity (new id, new key) from a shared one or a character card; its skills are
         proposed until their own tests pass here (`test` runs them now), its reactions off."""
-        from . import take
+        from harness_agent.identity import take
 
         adopted = cls(take.adopt(source, id=id)["identity"])
         if test:
@@ -412,34 +412,34 @@ class Ghost:
 
     def test_adopted(self, names=None) -> list:
         """Run the own tests of its adopted skills that wait for them."""
-        from . import take
+        from harness_agent.identity import take
 
         return take.test_adopted(self._identity, names)
 
     def backup(self, path, passphrase, *, with_keys=False) -> dict:
         """A full backup at `path` encrypted with `passphrase`: its folder, private key, memory and
         channel credentials; the model keys only `with_keys`."""
-        from . import take
+        from harness_agent.identity import take
 
         return take.backup(self._identity, path, passphrase, with_keys=with_keys)
 
     @classmethod
     def restore(cls, path, passphrase, *, replace=False) -> "Agent":
         """The identity of a backup, restored here; log in to its channels again."""
-        from . import take
+        from harness_agent.identity import take
 
         return cls(take.restore(path, passphrase, replace=replace)["identity"])
 
     def retire(self) -> dict:
         """Stop it on this computer after it moved; opening it here then says so."""
-        from . import take
+        from harness_agent.identity import take
 
         return take.retire(self._identity)
 
     @classmethod
     def unretire(cls, id) -> dict:
         """Re-enable a retired identity on this computer."""
-        from . import take
+        from harness_agent.identity import take
 
         return take.unretire(Identity(state.resolve(id, allow_retired=True), create=False))
 
@@ -447,7 +447,7 @@ class Ghost:
     def import_from(cls, kind, folder=None, *, id=None) -> "Ghost":
         """A new Ghost Bot from an OpenClaw workspace or a Hermes profile: persona, memory and
         skills, never channel tokens or keys."""
-        from . import take
+        from harness_agent.identity import take
 
         return cls(take.import_from(kind, folder, id=id)["identity"])
 

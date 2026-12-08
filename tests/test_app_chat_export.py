@@ -27,8 +27,8 @@ sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
 
 from harness.host.http import Server  # noqa: E402
 from harness_agent import host as agent_host  # noqa: E402
-from harness_agent.chats import Chats  # noqa: E402
-from harness_agent.state import Identity  # noqa: E402
+from harness_agent.places.chats import Chats  # noqa: E402
+from harness_agent.memory.state import Identity  # noqa: E402
 from harness_app import host as app_host  # noqa: E402
 
 

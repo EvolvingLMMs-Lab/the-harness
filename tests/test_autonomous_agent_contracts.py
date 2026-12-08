@@ -29,12 +29,12 @@ import helpers  # noqa: F401
 sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent import places as places_mod
+from harness_agent.places import places as places_mod
 from harness.runtime.safety import authority as safety_mod
-from harness_agent.chats import MAIN
-from harness_agent.life import Life
-from harness_agent.reactions import FAILURE, FORMAT, RUNNING, SUCCESS, Tree
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.life import Life
+from harness_agent.tree.reactions import FAILURE, FORMAT, RUNNING, SUCCESS, Tree
+from harness_agent.memory.state import Identity
 
 
 def _wait(pred, timeout: float = 10.0):
@@ -319,7 +319,7 @@ class AutonomousAgentContractTests(TestCase):
         self.assertIn("place-feed", lf2.learning.reviews)
 
         # Causal dreaming triggers without fixed-duration idle timer -> 0-LLM dream/distill runs even on ACP backend!
-        from harness_agent.tree_git import SEED_NODE_NAMES
+        from harness_agent.tree.tree_git import SEED_NODE_NAMES
         now[0] += 1.0
         lf2._tick()
         _wait(lambda: any(n["name"] not in SEED_NODE_NAMES for n in lf2.tree.data["nodes"]), timeout=10.0)
@@ -604,7 +604,7 @@ class AutonomousAgentContractTests(TestCase):
         # Causal consolidation organically compiles {"skill": "normalize_drop"} into Behavior Tree
         now[0] += 1.0
         lf._tick()
-        from harness_agent.tree_git import SEED_NODE_NAMES
+        from harness_agent.tree.tree_git import SEED_NODE_NAMES
         _wait(
             lambda: any(
                 n["name"] not in SEED_NODE_NAMES and isinstance(n.get("do"), dict) and n["do"].get("skill") == "normalize_drop"
@@ -1001,7 +1001,7 @@ class AutonomousAgentContractTests(TestCase):
         """
         from datetime import datetime
         import json
-        from harness_agent.reactions import PRIVATE_CONTEXT_PROVIDERS
+        from harness_agent.tree.reactions import PRIVATE_CONTEXT_PROVIDERS
 
         now = [datetime(2026, 12, 1, 14, 0).timestamp()]
         lf = self._make_life(_StubChat("<done>ok</done>"), clock=lambda: now[0])
@@ -1118,7 +1118,7 @@ class AutonomousAgentContractTests(TestCase):
            on tampered remote `git pull` / `git checkout` (automatic rollback to healthy commit).
         """
         import subprocess
-        from harness_agent.tree_git import git_available
+        from harness_agent.tree.tree_git import git_available
 
         if not git_available():
             self.skipTest("git binary not installed")

@@ -59,8 +59,9 @@ import time
 
 from harness.sdk import Problem
 from harness.sdk import atomic_write, data
-from . import cards, state
-from .state import Identity, IdentityError, read, save
+from harness_agent.identity import cards
+from harness_agent.memory import state
+from harness_agent.memory.state import Identity, IdentityError, read, save
 
 # What a share leaves out, as the preview says it.
 LEFT_OUT = ("private key", "channel credentials (channels/, places.json)", "model keys", "conversations",
@@ -205,7 +206,7 @@ def skills_of(identity) -> dict:
     with the current program and test of a learned one from its learning library; archived,
     failed and waiting ones stay."""
     from harness.runtime.learning.library import Library
-    from .learning import skill_md
+    from harness_agent.memory.learning import skill_md
 
     found = {}
     root = identity.directory / "skills"
@@ -263,8 +264,8 @@ def collect(identity, *, with_memory=False) -> dict:
                 text(f"skills/{name}/{relative}", raw.decode("utf-8"))
             except UnicodeDecodeError:
                 files[f"skills/{name}/{relative}"] = raw
-    from .reactions import FORMAT as TREE_FORMAT, Tree
-    from .tree_git import SEED_NODE_NAMES
+    from harness_agent.tree.reactions import FORMAT as TREE_FORMAT, Tree
+    from harness_agent.tree.tree_git import SEED_NODE_NAMES
     live_tree = Tree(identity)
     nodes = [
         node for node in live_tree.data.get("nodes", [])
@@ -307,7 +308,7 @@ def write_package(identity, folder, *, name, version, found, source) -> dict:
 
     folder = Path(folder)
     target = folder / "identity" / name
-    from .state import rmtree_force
+    from harness_agent.memory.state import rmtree_force
     rmtree_force(target, ignore_errors=True)
     for relative, raw in found["files"].items():
         path = target / relative
@@ -404,7 +405,7 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
     adopted.json (where it came from); its skills are proposed with their programs waiting
     for their own tests, its reactions disabled, the other owner's USER.md left behind."""
     from harness.packages import sources
-    from .reactions import Tree
+    from harness_agent.tree.reactions import Tree
 
     text = str(source).strip()
     local = Path(os.path.expanduser(text))
@@ -497,7 +498,7 @@ def test_adopted(identity, names=None) -> list:
     its program is used and it is "own test passed"; failed or without a test, it stays
     proposed and its program is not used."""
     from harness.runtime.learning.learner import Learner, candidate
-    from .learning import parse_skill_md, run_test
+    from harness_agent.memory.learning import parse_skill_md, run_test
 
     results = []
     root = identity.directory / "skills"
@@ -636,7 +637,7 @@ def backup(identity, path, passphrase, *, with_keys=False) -> dict:
                 add("identity/" + rel, file.read_bytes())
                 count += 1
         if (sessions_dir / "chats.db").is_file():
-            from .chats import Chats
+            from harness_agent.places.chats import Chats
 
             with tempfile.TemporaryDirectory(prefix="harness-db-backup-") as db_tmp:
                 snap = Path(db_tmp) / "chats.db"

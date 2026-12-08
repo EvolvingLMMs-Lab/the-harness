@@ -35,9 +35,9 @@ from datetime import datetime
 from pathlib import Path
 
 from harness.sdk import SpendingLimit, atomic_write, hidden_window_kwargs
-from . import state as state_mod
-from .chats import MAIN
-from .state import (
+from harness_agent.memory import state as state_mod
+from harness_agent.places.chats import MAIN
+from harness_agent.memory.state import (
     ENTRY_CHARS,
     MemoryFullError,
     classify_memory_provenance,
@@ -1176,7 +1176,7 @@ class Learning:
         Phase 1a compatibility: `store_memory_ratio` is explicitly pinned to `hot_memory_ratio`
         (never `store_chars / 64000`) so legacy custom trees containing `store_memory_ratio >= 0.85`
         never loop on >64KB unbounded `scoped` blackboards."""
-        from .state import HOT_GLOBAL_CHARS, compute_hot_view_pressure
+        from harness_agent.memory.state import HOT_GLOBAL_CHARS, compute_hot_view_pressure
 
         last_rev_raw = self.state.get("last_consolidated_memory_rev")
         last_rev = int(last_rev_raw) if last_rev_raw is not None else 0
@@ -1437,7 +1437,7 @@ class Learning:
             self.life.chats.record(MAIN, "error", quiet=True, error=f"learning: {type(error).__name__}: {error}")
 
     def _model(self):
-        from .cli import model as chat_model
+        from harness_agent.cli import model as chat_model
 
         chosen = self.identity.effective().get("learning.review_model") or self.identity.model_entry()
         return self.life.review_model() if hasattr(self.life, "review_model") and self.life.review_model else chat_model(chosen)
@@ -2186,7 +2186,7 @@ class Learning:
 
     def delete(self, name) -> dict:
         """Remove a skill for good (its folder too)."""
-        from .state import rmtree_force
+        from harness_agent.memory.state import rmtree_force
 
         slug = _slug(name)
         self.learner().remove(f"skills/{slug}.py", why="deleted by the owner")
@@ -2199,7 +2199,7 @@ class Learning:
     def forget_skill(self, chat, name) -> dict:
         """Cleanly delete/retire a learned behavior or executable skill from disk and catalog,
         disabling any dangling enabled soft Behavior Tree leaves that invoke it."""
-        from .state import rmtree_force
+        from harness_agent.memory.state import rmtree_force
 
         raw_name = str(name or "").strip()
         if not raw_name:
@@ -2567,7 +2567,7 @@ class Learning:
         1) 0-LLM deterministic dedup (identical text within same scope/place/chat);
         2) Bounded 1-call LLM consolidation covering private/project/chat + cold scoped entries,
            returning a structured change receipt (`merged`, `moved`, `archived`, `summary`)."""
-        from .state import ENTRY_CHARS, HOT_MEMORY_CHARS
+        from harness_agent.memory.state import ENTRY_CHARS, HOT_MEMORY_CHARS
 
         merged: list[str] = []
         moved: list[dict] = []
@@ -2617,7 +2617,7 @@ class Learning:
         # 1b. No calendar-age auto-archival (Invariant 8: never silently discard memories by fixed days).
 
         # 2. Bounded LLM consolidation covering private, project, AND chat scopes.
-        from .state import compute_hot_view_pressure_detail
+        from harness_agent.memory.state import compute_hot_view_pressure_detail
 
         active = self.identity._all_entries(archived=False)
         hot_active = [r for r in active if r.get("scope", "private") in ("private", "project", "chat")]
@@ -3245,7 +3245,7 @@ class Learning:
             and self.mode() in ("on", "review_first", "replay_always")
             and self.life.proactive_allows("learn")
         ):
-            from .state import ENTRY_CHARS, HOT_MEMORY_CHARS, compute_hot_view_pressure_detail
+            from harness_agent.memory.state import ENTRY_CHARS, HOT_MEMORY_CHARS, compute_hot_view_pressure_detail
 
             turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
             active = self.identity._all_entries(archived=False) if hasattr(self.identity, "_all_entries") else []

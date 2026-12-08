@@ -322,8 +322,8 @@ class SkillSourceTests(Base):
         return folder
 
     def life(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
         from test_agent_life import NoTasks, Recorder
 
         life = Life(Identity("default"), model=lambda: Recorder([]), tasks=lambda row: NoTasks())
@@ -333,7 +333,7 @@ class SkillSourceTests(Base):
 
     def test_a_source_brings_its_skills_as_proposed_and_takes_them_with_it_when_removed(self):
         sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
-        from harness_agent import sources
+        from harness_agent.memory import sources
 
         life, folder = self.life(), self.source()
         held = sources.test(life, str(folder))

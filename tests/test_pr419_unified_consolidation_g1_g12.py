@@ -43,17 +43,17 @@ for _p in (
         sys.path.insert(0, _p)
 
 import helpers  # noqa: F401, E402
-from harness_agent.chats import MAIN  # noqa: E402
-from harness_agent.commons import CommonsSpace  # noqa: E402
-from harness_agent.life import Life  # noqa: E402
-from harness_agent.maintenance import MAINTENANCE_SKILLS, arbitrate_tick  # noqa: E402
-from harness_agent import migration  # noqa: E402
-from harness_agent.reactions import Tree  # noqa: E402
-from harness_agent.session import (  # noqa: E402
+from harness_agent.places.chats import MAIN  # noqa: E402
+from harness_agent.places.commons import CommonsSpace  # noqa: E402
+from harness_agent.runtime.life import Life  # noqa: E402
+from harness_agent.runtime.maintenance import MAINTENANCE_SKILLS, arbitrate_tick  # noqa: E402
+from harness_agent.tree import migration  # noqa: E402
+from harness_agent.tree.reactions import Tree  # noqa: E402
+from harness_agent.runtime.session import (  # noqa: E402
     _LIFE_TOOL_METADATA,
     _SHARED_ROOM_INTEND_METADATA,
 )
-from harness_agent.state import ENTRY_CHARS, MEMORY_CHARS, Identity  # noqa: E402
+from harness_agent.memory.state import ENTRY_CHARS, MEMORY_CHARS, Identity  # noqa: E402
 from harness_external_agents.conversation import AcpConversationRun  # noqa: E402
 from test_unified_experience_stream import _StubChat  # noqa: E402
 
@@ -832,7 +832,7 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
 
         # 2. L4 red-line immunity: even a sealed synthetic batch targeting a hard node (`safety`)
         #    or `SOUL.md` is blocked even when `force=True`!
-        from harness_agent.maintenance import _seal_batch
+        from harness_agent.runtime.maintenance import _seal_batch
         raw2 = json.loads(st_path.read_text(encoding="utf-8"))
         synthetic = _seal_batch({
             "batch_id": "cb-redline-probe",
@@ -886,7 +886,7 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
         #    to write a new hot key near `HOT_GLOBAL_CHARS` (4000 chars), rollback MUST be strictly
         #    LIFO (removing `new_maint` BEFORE restoring `old_maint`). Prove order sensitivity
         #    directly via a spy recording exact restore call order!
-        from harness_agent.state import HOT_GLOBAL_CHARS
+        from harness_agent.memory.state import HOT_GLOBAL_CHARS
 
         life2, ident2, _, _ = self._make_life("g04c-evict")
         ev2 = life2.experience.append(

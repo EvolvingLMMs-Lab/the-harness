@@ -15,9 +15,9 @@ for _p in (str(_ROOT / "src"), str(_ROOT / "packages" / "agent"), str(_ROOT / "p
 
 from harness import settings as harness_settings
 from harness_agent import host as agent_host
-from harness_agent import state as agent_state
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.memory import state as agent_state
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 from harness_app import host as app_host
 
 
@@ -290,7 +290,7 @@ class TestMainWorkspaceAndPrompt(unittest.TestCase):
 
             # world.ready routed through unhandled_world should NOT receive reflex_miss=True.
             life.waiting["main"] = [{"kind": "world.ready", "scope": "world", "time": life.clock(), "data": {"first_start": True}}]
-            from harness_agent.life import Job
+            from harness_agent.runtime.life import Job
             life._run("main", Job("wake", "main", why=["unhandled_world"], whose="own", node="unhandled_world"))
             self.assertEqual(seen_extra[-1], None)
 

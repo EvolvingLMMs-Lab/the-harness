@@ -26,9 +26,9 @@ from harness.sdk import (
     file_lock,
     sha256,
 )
-from .chats import ATTACHMENT_BYTES, Chats
-from .state import read, save
-from .titles import INLINE_TITLE_PROMPT, extract_inline_title, strip_inline_title_stream
+from harness_agent.places.chats import ATTACHMENT_BYTES, Chats
+from harness_agent.memory.state import read, save
+from harness_agent.identity.titles import INLINE_TITLE_PROMPT, extract_inline_title, strip_inline_title_stream
 
 # Unified inline attachment/image size cap (SSOT from chats.ATTACHMENT_BYTES).
 IMAGE_BYTES = ATTACHMENT_BYTES
@@ -2147,7 +2147,7 @@ class Session:
                 _record_context_block_error("experience", exc)
         if callable(self.assemble_context) and isinstance(self._current_action, dict):
             try:
-                from .state import format_memory_address
+                from harness_agent.memory.state import format_memory_address
 
                 sig = inspect.signature(self.assemble_context)
                 has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
@@ -2258,7 +2258,7 @@ class Session:
         Never warns or blocks for `scoped` writes."""
         if eff_scope not in ("private", "project", "chat"):
             return None
-        from .state import HOT_GLOBAL_CHARS
+        from harness_agent.memory.state import HOT_GLOBAL_CHARS
 
         pub_scope = "global" if eff_scope == "private" else eff_scope
         stats = self.memory.get("stats") or {}
@@ -2318,7 +2318,7 @@ class Session:
         w_ratio = float(worst.get("ratio") or 0.0)
         if w_ratio < 0.75:
             return None
-        from .state import HOT_GLOBAL_CHARS
+        from harness_agent.memory.state import HOT_GLOBAL_CHARS
 
         stats = self.memory.get("stats") or {}
         cur_limit = max(1, int(stats.get("hot_limit") or HOT_GLOBAL_CHARS))
@@ -2345,8 +2345,8 @@ class Session:
     ):
         """Host-owned memory write, atomic scope move & proposed-queue primitive (fail-closed for
         workers and shared-room boundaries)."""
-        from .state import AuthorityRefusalError, _bt_refs_for_entry, _entry_has_sealed_payload, parse_memory_address
-        from .worker import WorkerPolicyError
+        from harness_agent.memory.state import AuthorityRefusalError, _bt_refs_for_entry, _entry_has_sealed_payload, parse_memory_address
+        from harness_agent.runtime.worker import WorkerPolicyError
 
         if self._is_worker():
             raise WorkerPolicyError(
@@ -2615,7 +2615,7 @@ class Session:
             )
         except ValueError as exc:
             self.memory = self._load_memory()
-            from .state import MemoryFullError
+            from harness_agent.memory.state import MemoryFullError
             if isinstance(exc, MemoryFullError):
                 raise MemoryFullError(f"{exc}\n{self._memory_full_measure(exc)}\n{self._memory_full_table()}", used=exc.used, limit=exc.limit) from exc
             raise
@@ -2648,7 +2648,7 @@ class Session:
     def _memory_full_table(self) -> str:
         """The entries this chat may see, with sizes and use, for a write refused as full. In a
         shared room only what the room may see is listed (L4: private entries stay hidden)."""
-        from .state import _entry_visible, memory_full_table
+        from harness_agent.memory.state import _entry_visible, memory_full_table
 
         try:
             rows = [
@@ -2662,8 +2662,8 @@ class Session:
 
     def forget(self, key, scope=None, chat=None):
         """Host-owned memory deletion primitive (fail-closed for workers and shared-room boundaries)."""
-        from .state import AuthorityRefusalError, _entry_has_sealed_payload, parse_memory_address
-        from .worker import WorkerPolicyError
+        from harness_agent.memory.state import AuthorityRefusalError, _entry_has_sealed_payload, parse_memory_address
+        from harness_agent.runtime.worker import WorkerPolicyError
 
         if self._is_worker():
             raise WorkerPolicyError(
@@ -2854,7 +2854,7 @@ class Session:
         }
 
     def _life_tools(self) -> dict:
-        from .worker import WORKER_ALLOWED_LIFE_TOOLS
+        from harness_agent.runtime.worker import WORKER_ALLOWED_LIFE_TOOLS
 
         def remember(
             key=None,
@@ -2907,7 +2907,7 @@ class Session:
 
         def history(query="", limit=8):
             if self.authority == "other" or self._is_shared_room():
-                from .state import AuthorityRefusalError
+                from harness_agent.memory.state import AuthorityRefusalError
 
                 raise AuthorityRefusalError("shared rooms and other participants cannot search private conversation history")
             return {"matches": self.identity.history(str(query or ""), limit=int(limit or 8))}
@@ -3041,7 +3041,7 @@ class Session:
                         ):
                             return res
                         if res.get("refused") is True or res.get("end") == "refused":
-                            from .state import AuthorityRefusalError
+                            from harness_agent.memory.state import AuthorityRefusalError
 
                             raise AuthorityRefusalError(str(res["error"]))
                         if tool_name == "tree_evolve" and len(res) > 1:
@@ -3100,7 +3100,7 @@ class Session:
                     }
                     blocked, _assembled = reflex(act_desc)
                     if isinstance(blocked, dict) and blocked.get("end") == "refused":
-                        from .state import AuthorityRefusalError
+                        from harness_agent.memory.state import AuthorityRefusalError
 
                         raise AuthorityRefusalError(
                             str(blocked.get("reason") or f"blocked by Behavior Tree on life__{tname}")

@@ -41,13 +41,13 @@ for _p in (
 import helpers  # noqa: F401, E402
 from harness.runtime.decision.model import USAGE, ChatReply  # noqa: E402
 from harness.runtime.task.run import TaskRun  # noqa: E402
-from harness_agent.chats import MAIN  # noqa: E402
-from harness_agent.commons import CommonsSpace  # noqa: E402
-from harness_agent.experience import ExperienceStream, REDACTED_SECRET  # noqa: E402
-from harness_agent.life import Life  # noqa: E402
-from harness_agent.reactions import CONTEXT_PROVIDERS, PRIVATE_CONTEXT_PROVIDERS, Tree  # noqa: E402
-from harness_agent.state import Identity  # noqa: E402
-from harness_agent.tree_git import BUILTIN_NODE_LABELS, SEED_NODE_NAMES, T_MIN_NODES  # noqa: E402
+from harness_agent.places.chats import MAIN  # noqa: E402
+from harness_agent.places.commons import CommonsSpace  # noqa: E402
+from harness_agent.memory.experience import ExperienceStream, REDACTED_SECRET  # noqa: E402
+from harness_agent.runtime.life import Life  # noqa: E402
+from harness_agent.tree.reactions import CONTEXT_PROVIDERS, PRIVATE_CONTEXT_PROVIDERS, Tree  # noqa: E402
+from harness_agent.memory.state import Identity  # noqa: E402
+from harness_agent.tree.tree_git import BUILTIN_NODE_LABELS, SEED_NODE_NAMES, T_MIN_NODES  # noqa: E402
 
 
 def _wait(pred, timeout: float = 10.0):
@@ -230,8 +230,8 @@ class AgentAutomatonProvidersAndCapsTests(TestCase):
         tree = Tree(ident)
         self.assertIsNotNone(tree.node("hot_memory_context"))
         # Simulate pre-upgrade repo without git history for hot_memory_context.
-        from harness_agent.state import rmtree_force
-        from harness_agent.tree_git import _run_git
+        from harness_agent.memory.state import rmtree_force
+        from harness_agent.tree.tree_git import _run_git
         hm_file = tree_dir / "nodes" / "hot_memory_context.json"
         hm_file.unlink()
         rmtree_force(tree_dir / ".git")

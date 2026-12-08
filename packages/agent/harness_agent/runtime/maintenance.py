@@ -25,10 +25,10 @@ import time
 from typing import Any
 
 from harness.sdk import atomic_read_text, atomic_write, file_lock, sha256
-from .chats import MAIN
-from .experience import classify_action_signal
-from .state import read as read_json_file, save as save_json_file
-from .tree_git import T_MIN_HARD_NODES, _canonical_node_payload
+from harness_agent.places.chats import MAIN
+from harness_agent.memory.experience import classify_action_signal
+from harness_agent.memory.state import read as read_json_file, save as save_json_file
+from harness_agent.tree.tree_git import T_MIN_HARD_NODES, _canonical_node_payload
 
 _LOG = logging.getLogger(__name__)
 

@@ -16,9 +16,9 @@ from harness.host.server import HostServer
 from harness.host.tasks import TaskHost
 from harness.sdk import Problem
 from harness_agent import host as agent_host
-from harness_agent import state
-from harness_agent.life import Service
-from harness_agent.recover import heal_identity, log_tail, recover_host
+from harness_agent.memory import state
+from harness_agent.runtime.life import Service
+from harness_agent.runtime.recover import heal_identity, log_tail, recover_host
 
 
 class _FakeLife:

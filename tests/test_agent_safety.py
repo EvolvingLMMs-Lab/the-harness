@@ -113,7 +113,7 @@ class RulesTests(TestCase):
         self.assertFalse(sess._sends(["gh", "pr", "create", "--title", "x"]))
 
     def test_the_short_code(self):
-        from harness_agent.approvals import parse
+        from harness_agent.safety.approvals import parse
 
         self.assertEqual(parse("A7 approve"), ("A7", True))
         self.assertEqual(parse("a12 同意"), ("A12", True))
@@ -134,8 +134,8 @@ class ApprovalTests(TestCase):
         self.folder.cleanup()
 
     def life(self, chat, *, runner_factory=None):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         life = Life(Identity("default"), model=lambda: chat, runner_factory=runner_factory)
         life.start()
@@ -218,8 +218,8 @@ class ApprovalTests(TestCase):
             life.close()
 
     def test_unanswered_for_the_timeout_it_is_cancelled_never_done(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         life = Life(Identity("default"), model=lambda: None)
         life.start()

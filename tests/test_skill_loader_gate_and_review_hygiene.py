@@ -20,10 +20,10 @@ from harness.runtime.decision.model import ScriptedChat
 from harness.runtime.execution.noenv import NoEnvironment
 from harness.runtime.learning.learner import Learner, candidate
 from harness.runtime.learning.library import Library
-from harness_agent.chats import MAIN
-from harness_agent.learning import NEAR_LIMIT_SCOPED_CHARS, REVIEW, TOPOLOGY_CONSOLIDATE
-from harness_agent.life import Job, Life
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.memory.learning import NEAR_LIMIT_SCOPED_CHARS, REVIEW, TOPOLOGY_CONSOLIDATE
+from harness_agent.runtime.life import Job, Life
+from harness_agent.memory.state import Identity
 
 
 _BAD_MODULE_CALL_CODE = (

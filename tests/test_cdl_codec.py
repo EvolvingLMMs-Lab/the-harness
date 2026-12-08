@@ -45,7 +45,7 @@ for _p in (
 import helpers  # noqa: F401
 from test_agent_life import NoTasks, Recorder
 
-from harness_agent.cdl_codec import (  # noqa: E402
+from harness_agent.tree.cdl_codec import (  # noqa: E402
     compile_cdl_to_harness,
     export_cdl,
     format_cdl,
@@ -56,10 +56,10 @@ from harness_agent.cdl_codec import (  # noqa: E402
     verify_closed_world,
 )
 from harness_agent.cli import cdl_main  # noqa: E402
-from harness_agent.learning import parse_skill_md  # noqa: E402
-from harness_agent.life import Life  # noqa: E402
-from harness_agent.reactions import ANSWERS, NODE_KINDS, validate_tree_invariants  # noqa: E402
-from harness_agent.state import Identity  # noqa: E402
+from harness_agent.memory.learning import parse_skill_md  # noqa: E402
+from harness_agent.runtime.life import Life  # noqa: E402
+from harness_agent.tree.reactions import ANSWERS, NODE_KINDS, validate_tree_invariants  # noqa: E402
+from harness_agent.memory.state import Identity  # noqa: E402
 
 
 BLOCKS_WORLD_CDL = """\

@@ -41,11 +41,11 @@ for _p in (
         sys.path.insert(0, _p)
 
 import helpers  # noqa: F401, E402
-from harness_agent.chats import MAIN  # noqa: F402
-from harness_agent.experience import classify_action_signal  # noqa: F402
-from harness_agent.learning import parse_skill_md, skill_md  # noqa: F402
-from harness_agent.life import Life  # noqa: F402
-from harness_agent.state import Identity  # noqa: F402
+from harness_agent.places.chats import MAIN  # noqa: F402
+from harness_agent.memory.experience import classify_action_signal  # noqa: F402
+from harness_agent.memory.learning import parse_skill_md, skill_md  # noqa: F402
+from harness_agent.runtime.life import Life  # noqa: F402
+from harness_agent.memory.state import Identity  # noqa: F402
 from harness_external_agents.tool_bridge import HostToolServer  # noqa: F402
 from test_unified_experience_stream import _StubChat  # noqa: F402
 

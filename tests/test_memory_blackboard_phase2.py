@@ -45,10 +45,10 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent import state as state_mod
-from harness_agent.chats import MAIN
-from harness_agent.life import Life
-from harness_agent.state import MEMORY_USE_THROTTLE, Identity, sealed_payload_read_probe
+from harness_agent.memory import state as state_mod
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import MEMORY_USE_THROTTLE, Identity, sealed_payload_read_probe
 
 
 class _StubChat:

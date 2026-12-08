@@ -29,9 +29,9 @@ sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
 from harness.core.http import Preempted
 from harness.runtime.decision.model import USAGE, ChatReply, ScriptedChat
 from harness.sdk import NoEnvironment, SpendingLimit, TaskConfig, TaskRun, saved_conversation
-from harness_agent.life import Life
-from harness_agent.session import Session, stream_reply_text
-from harness_agent.state import Identity
+from harness_agent.runtime.life import Life
+from harness_agent.runtime.session import Session, stream_reply_text
+from harness_agent.memory.state import Identity
 
 
 def wait_for(predicate, timeout=20.0):

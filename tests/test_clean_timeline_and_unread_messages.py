@@ -39,8 +39,8 @@ class CleanTimelineAndUnreadBackendTests(unittest.TestCase):
         self.assertIn("general.background_activity", general_page["keys"])
 
     def test_dialogue_first_pagination_ignores_hundreds_of_silent_background_wakes(self):
-        from harness_agent.chats import Chats
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.memory.state import Identity
 
         chats = Chats(Identity("bg-pag", root=self.root))
         try:
@@ -91,8 +91,8 @@ class CleanTimelineAndUnreadBackendTests(unittest.TestCase):
             chats.close()
 
     def test_dialogue_pagination_preserves_substantive_wake_outputs_and_multi_page_cursor(self):
-        from harness_agent.chats import Chats
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.memory.state import Identity
 
         chats = Chats(Identity("bg-multi", root=self.root))
         try:

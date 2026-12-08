@@ -1121,7 +1121,7 @@ def _build_seed_template() -> Path:
             _TEMPLATE_DIR = cache_dir
             return cache_dir
 
-        from .state import rmtree_force
+        from harness_agent.memory.state import rmtree_force
         tmp = Path(tempfile.mkdtemp(prefix=f"harness-bt-seed-tmp-{os.getpid()}-"))
         try:
             write_manifest(tmp, root="root")
@@ -1218,7 +1218,7 @@ def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
     if git_available():
         template = _build_seed_template()
         if repo_dir.exists():
-            from .state import rmtree_force
+            from harness_agent.memory.state import rmtree_force
             rmtree_force(repo_dir)
         shutil.copytree(template, repo_dir, ignore=shutil.ignore_patterns(".ready"))
         if initial_branch and initial_branch != "main":

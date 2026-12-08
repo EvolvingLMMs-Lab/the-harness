@@ -24,12 +24,12 @@ for _p in (
 from harness.runtime.decision.model import USAGE, ChatReply
 from harness.runtime.task.run import TaskRun
 from harness.sdk import NoEnvironment, TaskConfig
-from harness_agent.chats import MAIN
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import Job, Life
-from harness_agent.places import FolderPlace
-from harness_agent.session import OTHER_AUTHORITY_LIFE_TOOLS, SHARED_ROOM_BLOCKED_LIFE_TOOLS
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import Job, Life
+from harness_agent.places.places import FolderPlace
+from harness_agent.runtime.session import OTHER_AUTHORITY_LIFE_TOOLS, SHARED_ROOM_BLOCKED_LIFE_TOOLS
+from harness_agent.memory.state import Identity
 from harness_external_agents.conversation import (
     AcpConversationRun,
     OTHER_AUTHORITY_HOST_TOOLS,

@@ -29,7 +29,7 @@ class TreeTests(TestCase):
         self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.env = mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name})
         self.env.start()
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         self.identity = Identity("default")
 
@@ -38,7 +38,7 @@ class TreeTests(TestCase):
         self.folder.cleanup()
 
     def test_minimal_initial_tree_nodes_can_be_disabled_not_deleted(self):
-        from harness_agent.reactions import FORMAT, Tree
+        from harness_agent.tree.reactions import FORMAT, Tree
 
         tree = Tree(self.identity)
         self.assertEqual(FORMAT, 8)
@@ -74,7 +74,7 @@ class TreeTests(TestCase):
         self.assertEqual(tree.judge({"event": event, "facts": {}})["node"], "named")
 
     def test_format2_tree_migrates_cleanly_to_format3_dropping_cron_builtins(self):
-        from harness_agent.reactions import FORMAT, Tree
+        from harness_agent.tree.reactions import FORMAT, Tree
 
         legacy_v2 = {
             "format": 2,
@@ -113,7 +113,7 @@ class TreeTests(TestCase):
         self.assertEqual(tree.node("my_learned_rx")["uses"], 7)
 
     def test_idle_pressure_consolidation_respects_owner_active_and_zero_idle_burn(self):
-        from harness_agent import learning
+        from harness_agent.memory import learning
 
         clock = Clock(1_700_000_000.0)
         life = self.life(Recorder([]), clock)
@@ -173,7 +173,7 @@ class TreeTests(TestCase):
         life.close()
 
     def test_format1_reactions_migrate_cleanly_to_format2_t0(self):
-        from harness_agent.reactions import FORMAT, Tree
+        from harness_agent.tree.reactions import FORMAT, Tree
 
         legacy = {
             "format": 1,
@@ -203,7 +203,7 @@ class TreeTests(TestCase):
         self.assertIsNotNone(tree.node("awake_own"))
 
     def test_match_reads_payload_kind_without_envelope_collision(self):
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         tree = Tree(self.identity)
         facts = {"asleep": False, "pace_ok": True, "proactive_mode": "learn_only", "learning_mode": "on"}
@@ -215,7 +215,7 @@ class TreeTests(TestCase):
         self.assertIsNone(tree.judge({"event": act_ev, "facts": facts}))
 
     def test_a_node_under_a_situation_answers_only_in_it_and_the_path_is_lit(self):
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         tree = Tree(self.identity)
         tree.add("desktop", {"fact": "working_in", "has": "desktop"}, None, about="working on the desktop")
@@ -234,7 +234,7 @@ class TreeTests(TestCase):
         self.assertEqual([n["name"] for n in tree.level(["desktop"])["nodes"]], ["refused input"])
 
     def test_the_earlier_node_takes_over(self):
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         tree = Tree(self.identity)
         tree.add("low battery", {"fact": "battery", "below": 20}, {"stop": True, "remind": "plug in"}, before="named")
@@ -248,7 +248,7 @@ class TreeTests(TestCase):
         self.assertEqual(tree.judge({"event": event, "facts": {"battery": 15}})["node"], "named")
 
     def test_tree_evolve_enforces_anti_lobotomy_non_shadowing_and_r11_evidence_gate(self):
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         tree = Tree(self.identity)
         places = {"repo": {"kind": "folder"}, "group": {"kind": "space"}}
@@ -310,7 +310,7 @@ class TreeTests(TestCase):
         self.assertIsNone(tree.node("auto_faq"))
 
     def test_failing_learned_node_auto_demotes_and_audit_promotes_effective(self):
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         tree = Tree(self.identity)
         tree.evolve(authority="own", op="add", name="flaky", parent="dispatch",
@@ -334,7 +334,7 @@ class TreeTests(TestCase):
                     when={"event": "folder.changed", "place": "repo"}, do={"nothing": True})
 
     def test_a_long_good_record_does_not_shield_a_node_that_now_keeps_failing(self):
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         tree = Tree(self.identity)
         self._learned(tree)
@@ -349,7 +349,7 @@ class TreeTests(TestCase):
         self.assertEqual((tree.node("habit")["done"], tree.node("habit")["failed"]), (100, 8))
 
     def test_a_node_that_fails_now_and_then_stays_enabled(self):
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         tree = Tree(self.identity)
         self._learned(tree)
@@ -359,7 +359,7 @@ class TreeTests(TestCase):
         self.assertTrue(tree.node("habit")["enabled"])
 
     def test_the_recent_record_survives_a_restart(self):
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         tree = Tree(self.identity)
         self._learned(tree)
@@ -368,7 +368,7 @@ class TreeTests(TestCase):
         self.assertTrue(Tree(self.identity).counted("habit", False))
 
     def test_a_repaired_node_starts_a_new_record(self):
-        from harness_agent.reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         def demoted(tree, name):
             self._learned(tree, name)
@@ -399,7 +399,7 @@ class TreeTests(TestCase):
         self.assertTrue(tree.counted("by_edit", False))  # same behavior, same record
 
     def life(self, chat, clock=None):
-        from harness_agent.life import Life
+        from harness_agent.runtime.life import Life
 
         life = Life(self.identity, model=lambda: chat, tasks=lambda row: NoTasks(), clock=clock or time.time)
         life.start()
@@ -544,7 +544,7 @@ class TreeTests(TestCase):
         life.close()
 
     def test_format3_migrates_backlog_piled_to_unhandled_world_and_prevents_scope_spoofing(self):
-        from harness_agent.reactions import FORMAT, Tree
+        from harness_agent.tree.reactions import FORMAT, Tree
 
         legacy_v3 = {
             "format": 3,
@@ -625,7 +625,7 @@ class TreeTests(TestCase):
 
     def test_owner_active_decays_after_idle_and_orient_on_start_fires_once(self):
         from harness.sdk import authority as safety
-        from harness_agent.life import Life
+        from harness_agent.runtime.life import Life
 
         clock = Clock(1_700_000_000.0)
         chat = Recorder(["<done>oriented silently</done>"])
@@ -674,7 +674,7 @@ class TreeTests(TestCase):
         proj = os.path.join(self.folder.name, "proj_pol")
         os.makedirs(proj)
         life.connect("folder", id="proj_pol", title="ProjPol", folder=proj)
-        from harness_agent import places as places_module
+        from harness_agent.places import places as places_module
         self.assertEqual(places_module.proactive(self.identity, life.places["proj_pol"].row), "do")
 
         # Downgrade do -> off applies immediately WITHOUT approval
@@ -698,9 +698,9 @@ class TreeTests(TestCase):
         life.close()
 
     def test_git_ref_parity_batch_rollback_and_subprocess_budget(self):
-        from harness_agent import tree_git
-        from harness_agent.reactions import Tree
-        from harness_agent.state import Identity
+        from harness_agent.tree import tree_git
+        from harness_agent.tree.reactions import Tree
+        from harness_agent.memory.state import Identity
 
         if not tree_git.git_available():
             self.skipTest("git binary not installed")
@@ -781,9 +781,9 @@ class TreeTests(TestCase):
         `thought_momentum`, `quiet_review`, `dreaming`, and `unhandled_world` lack
         `settle_on_quiet` / event-driven guards auto-upgrade on load while preserving
         `enabled` flags and custom nodes, and remain idempotent on subsequent loads."""
-        from harness_agent.reactions import Tree
-        from harness_agent.state import Identity
-        from harness_agent.tree_git import write_node_file
+        from harness_agent.tree.reactions import Tree
+        from harness_agent.memory.state import Identity
+        from harness_agent.tree.tree_git import write_node_file
 
         ident = Identity("legacy-f8-agent")
         tree = Tree(ident)
@@ -899,8 +899,8 @@ class TreeTests(TestCase):
         wake with zero triggering events that finishes with zero substantive work MUST
         latch `_idle_settled = True` and never spin in an infinite loop — even if the node's
         `do.wake` omitted `settle_on_quiet`."""
-        from harness_agent.life import Job, Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Job, Life
+        from harness_agent.memory.state import Identity
         from test_agent_life import NoTasks, Recorder
 
         chat = Recorder(["<python>\nlife.end_turn_silent(reason='nothing new')\n</python>"])

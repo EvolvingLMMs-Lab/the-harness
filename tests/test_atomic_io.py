@@ -11,7 +11,7 @@ import helpers  # noqa: F401
 from harness import config, core, model_list, providers, settings
 from harness.sdk import atomic_read_bytes, atomic_read_text, atomic_write
 from harness_agent import cli as agent_cli
-from harness_agent import state as agent_state
+from harness_agent.memory import state as agent_state
 
 
 class AtomicIOTests(unittest.TestCase):

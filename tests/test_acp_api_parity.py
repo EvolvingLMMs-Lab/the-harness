@@ -31,8 +31,8 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness_agent.life import Life, MAIN
-from harness_agent.state import Identity
+from harness_agent.runtime.life import Life, MAIN
+from harness_agent.memory.state import Identity
 from harness_external_agents.conversation import (
     AcpConversationRun,
     OTHER_AUTHORITY_HOST_TOOLS,

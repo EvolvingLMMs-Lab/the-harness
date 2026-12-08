@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 import helpers  # noqa: F401
-from harness_agent import places
+from harness_agent.places import places
 
 
 class FolderWatcherTests(unittest.TestCase):

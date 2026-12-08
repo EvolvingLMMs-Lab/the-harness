@@ -26,9 +26,9 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness_agent.chats import MAIN
-from harness_agent.life import Life
-from harness_agent.state import ENTRY_CHARS, Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import ENTRY_CHARS, Identity
 from harness_app import host as app_host
 
 

@@ -10,9 +10,9 @@ import unittest
 
 import helpers  # noqa: F401
 from harness.sdk import Problem
-from harness_agent import places as places_module
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.places import places as places_module
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 
 
 def _git(cwd: Path, *args: str) -> str:

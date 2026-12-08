@@ -18,8 +18,10 @@ from unittest.mock import patch
 import helpers  # noqa: F401
 from harness import settings as core_settings
 from harness.tui import settings as tui_settings
-from harness_agent import contribute, host as agent_host, state
-from harness_agent.life import Life, MAIN
+from harness_agent import host as agent_host
+from harness_agent.memory import state
+from harness_agent.safety import contribute
+from harness_agent.runtime.life import Life, MAIN
 from harness_app import github_star, update as app_update
 from harness_external_agents.tool_bridge import HostToolServer
 

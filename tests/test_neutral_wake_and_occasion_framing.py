@@ -20,11 +20,11 @@ from unittest import TestCase, mock
 import helpers  # noqa: F401  (adds src/ and packages/* to sys.path)
 
 from harness.runtime.decision.model import ScriptedChat
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import Life, MAIN
-from harness_agent.places import FolderPlace
-from harness_agent.session import format_capability_header
-from harness_agent.state import Identity
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import Life, MAIN
+from harness_agent.places.places import FolderPlace
+from harness_agent.runtime.session import format_capability_header
+from harness_agent.memory.state import Identity
 
 
 _FORBIDDEN_VENTRILOQUISM = (

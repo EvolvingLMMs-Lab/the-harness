@@ -19,12 +19,12 @@ from unittest import mock
 import helpers  # noqa: F401
 from harness.runtime.decision.model import ChatReply
 from harness_agent import host as agent_host
-from harness_agent.chats import Chats
-from harness_agent.life import Life, MAIN
-from harness_agent.policy_compiler import TRACE_SNAPSHOT_FACTS, snapshot_trace_facts
-from harness_agent.reactions import FACTS
-from harness_agent.session import Session
-from harness_agent.state import Identity
+from harness_agent.places.chats import Chats
+from harness_agent.runtime.life import Life, MAIN
+from harness_agent.tree.policy_compiler import TRACE_SNAPSHOT_FACTS, snapshot_trace_facts
+from harness_agent.tree.reactions import FACTS
+from harness_agent.runtime.session import Session
+from harness_agent.memory.state import Identity
 from harness_external_agents.conversation import AcpConversationRun
 
 

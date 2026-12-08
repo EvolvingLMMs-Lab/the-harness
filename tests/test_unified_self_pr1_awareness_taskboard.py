@@ -38,10 +38,10 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import MAIN, Life
-from harness_agent.session import SHARED_ROOM_METACOGNITION_ANCHOR
-from harness_agent.state import (
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import MAIN, Life
+from harness_agent.runtime.session import SHARED_ROOM_METACOGNITION_ANCHOR
+from harness_agent.memory.state import (
     Identity,
     SealedPayloadAccessError,
     read_sealed_payload,
@@ -127,7 +127,7 @@ class TestUnifiedSelfPR1AwarenessAndTaskBoard(unittest.TestCase):
         # Identical shared baseline in both worlds (seeded at the exact same timestamp)
         from unittest import mock
 
-        with mock.patch("harness_agent.state.time.time", return_value=fixed_ts):
+        with mock.patch("harness_agent.memory.state.time.time", return_value=fixed_ts):
             for ident in (ident_a, ident_b):
                 ident.remember(
                     "shared_style",

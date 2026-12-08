@@ -41,8 +41,8 @@ class ThinkingSettingTests(unittest.TestCase):
 
 class ThinkingTimingMetadataTests(unittest.TestCase):
     def test_life_live_tracks_thinking_since_and_seconds(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         now = [1000.0]
         with tempfile.TemporaryDirectory() as tmp:
@@ -69,8 +69,8 @@ class ThinkingTimingMetadataTests(unittest.TestCase):
                 self.assertEqual(parsed["thinking_seconds"], 4.3)
 
     def test_session_reply_emits_thinking_seconds_when_reasoning_present(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"HARNESS_HOME": tmp, "HARNESS_DATA": tmp}):
@@ -83,7 +83,7 @@ class ThinkingTimingMetadataTests(unittest.TestCase):
                 life.busy.add(chat)
 
                 ticks = iter([10.0, 14.2])
-                with patch("harness_agent.session.time.monotonic", side_effect=lambda: next(ticks)):
+                with patch("harness_agent.runtime.session.time.monotonic", side_effect=lambda: next(ticks)):
                     sess._on_live_chunk("reasoning", "Checking invariants...")
                     sess._on_live_chunk("text", "All clear.")
                     sess._on_trace({"seq": 1, "event": "agent_message", "text": "All clear."})

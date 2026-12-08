@@ -8,7 +8,7 @@ from unittest import mock
 
 class TestProjectReorder(unittest.TestCase):
     def test_reorder_persists_project_order_and_preserves_non_projects_and_unlisted(self):
-        from harness_agent import places as places_module
+        from harness_agent.places import places as places_module
 
         with tempfile.TemporaryDirectory() as tmp:
             identity_dir = Path(tmp) / "id"
@@ -33,8 +33,9 @@ class TestProjectReorder(unittest.TestCase):
                 places_module.reorder(identity, "not-a-list")
 
     def test_host_places_reorder_updates_live_life_order(self):
-        from harness_agent import host as agent_host, places as places_module
-        from harness_agent.life import Life
+        from harness_agent import host as agent_host
+        from harness_agent.places import places as places_module
+        from harness_agent.runtime.life import Life
 
         with tempfile.TemporaryDirectory() as tmp:
             identity_dir = Path(tmp) / "id"

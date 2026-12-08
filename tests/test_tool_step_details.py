@@ -491,8 +491,8 @@ class TestToolStepEndToEnd(unittest.TestCase):
         import os
         import tempfile
         from harness.core import spans
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
         from harness_workspace.session import WorkspaceSession, WorkspaceSkills
         from harness_workspace.worker import WorkspaceEnvironment
 
@@ -803,8 +803,8 @@ class TestLiveStepAndReload(unittest.TestCase):
     def setUp(self):
         import os
         import tempfile
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
@@ -936,7 +936,7 @@ class TestLiveStepAndReload(unittest.TestCase):
         t.join(3.0)
 
     def test_reload_preserves_structured_task_steps_from_disk(self):
-        from harness_agent.chats import Chats
+        from harness_agent.places.chats import Chats
 
         self.life.chats.record(self.chat, "action", verb="task", goal="check reload")
         self.seen({

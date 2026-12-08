@@ -35,9 +35,9 @@ from harness.sdk import data
 from harness.sdk import chat_model
 from harness.sdk import Credentials, Settings
 from harness.sdk import SpendingLimit, spending
-from . import state
-from .state import Identity, IdentityError
-from .session import Session
+from harness_agent.memory import state
+from harness_agent.memory.state import Identity, IdentityError
+from harness_agent.runtime.session import Session
 
 COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "memory", "chats", "queue", "stop", "compact", "doctor", "upgrade")
 # Taking it with you (take.py).
@@ -231,7 +231,7 @@ def _print(args, value, text):
 def _run(args):
     command = args.command
     if command == "doctor":
-        from . import migration
+        from harness_agent.tree import migration
 
         identity = open_identity(args.identity)
         report = migration.doctor(identity)
@@ -264,7 +264,7 @@ def _run(args):
         _print(args, report, "\n".join(lines))
         return 1 if (not report.get("ok", True) or report.get("status") == "upgrade_interrupted") else 0
     if command == "upgrade":
-        from . import migration
+        from harness_agent.tree import migration
 
         identity = open_identity(args.identity)
         try:
@@ -314,7 +314,7 @@ def _run(args):
                     print(f"  remediation: {step}", file=sys.stderr)
             return 2
     if command == "new":
-        from . import presets
+        from harness_agent.identity import presets
 
         init_settings = {}
         soul_text = args.soul
@@ -401,7 +401,7 @@ def _through_host(args) -> bool:
 
 def _life_command(args):
     """say, chats, queue and stop: what the terminal chat and the app do too, over the session host."""
-    from .frontends import Client, clock
+    from harness_agent.frontends import Client, clock
 
     client = Client(open_identity(args.identity).id)
     if args.command == "say":
@@ -709,7 +709,7 @@ def _show_preview(preview, *, destination, private=None):
 
 
 def _take(args):
-    from . import take
+    from harness_agent.identity import take
 
     try:
         return _take_run(args, take)
@@ -854,7 +854,7 @@ def usage(arguments=None):
     else:
         print("\n".join(spending.report(account)))
     if span["range"] != "today":
-        from .chats import Chats
+        from harness_agent.places.chats import Chats
 
         chats = Chats(identity)
         titles = {chat: chats.meta(chat).get("title") for chat in chats.ids()}
@@ -886,7 +886,7 @@ def _parse_cdl_bindings(pairs: list[str] | None) -> dict[str, object]:
 
 def cdl_main(arguments=None, *, prog: str = "the-harness cdl") -> int:
     """harness cdl: validate, import, or export CDL-Core (.cdl) behavior specifications."""
-    from . import cdl_codec
+    from harness_agent.tree import cdl_codec
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="output JSON")

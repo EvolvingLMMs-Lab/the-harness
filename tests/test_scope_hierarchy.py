@@ -20,7 +20,7 @@ from test_agent_life import NoTasks, Recorder
 
 class ScopeLatticeUnitTests(TestCase):
     def test_one_way_downward_read_visibility_and_external_isolation(self):
-        from harness_agent.scope import can_read_scope, parent_scope_chat, scope_of
+        from harness_agent.runtime.scope import can_read_scope, parent_scope_chat, scope_of
 
         root = scope_of("main", {"kind": "main"})
         place_a = scope_of("place-a", {"kind": "place", "place": "a"})
@@ -66,7 +66,7 @@ class ScopeLatticeUnitTests(TestCase):
         self.assertIsNone(parent_scope_chat(shared, finder))
 
     def test_write_locality_and_shell_command_detection(self):
-        from harness_agent.scope import can_write_folder, find_command_foreign_place, scope_of
+        from harness_agent.runtime.scope import can_write_folder, find_command_foreign_place, scope_of
 
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp) / "workspace"
@@ -115,9 +115,9 @@ class ScopeHierarchyLifeTests(TestCase):
         self.folder.cleanup()
 
     def _make_life(self, *, clock=None, model=None, orient_on_start=False):
-        from harness_agent.life import Life
-        from harness_agent.places import FolderPlace
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.places.places import FolderPlace
+        from harness_agent.memory.state import Identity
 
         life = Life(
             Identity("default"),

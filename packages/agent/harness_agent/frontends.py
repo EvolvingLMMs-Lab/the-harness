@@ -35,9 +35,9 @@ import time
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import state
-from .channels import channels  # noqa: F401  (the host route /api/agent/channels)
-from .state import IdentityError
+from harness_agent.memory import state
+from harness_agent.places.channels import channels  # noqa: F401  (the host route /api/agent/channels)
+from harness_agent.memory.state import IdentityError
 
 # What an evidence level is called wherever it is shown.
 EVIDENCE = {"builtin": "built in", "owner": "added by owner", "proposed": "proposed", "own_test": "own test",
@@ -574,7 +574,7 @@ def channels_main(arguments=None):
     def run():
         values = _field_values(rest)
         if args.command == "kinds":
-            from . import channels as channels_module
+            from harness_agent.places import channels as channels_module
 
             found_kinds, problems = channels_module.kinds()
             found = {"kinds": list(found_kinds.values()), "problems": problems, "from": channels_module.FROM}

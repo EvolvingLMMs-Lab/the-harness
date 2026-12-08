@@ -49,7 +49,7 @@ class BotCreatorSsotTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_presets_catalog_defaults_custom_hex_and_synthesis(self):
-        from harness_agent import presets
+        from harness_agent.identity import presets
 
         cat = presets.catalog_payload()
         self.assertEqual(cat["defaults"]["proactive_mode"], "active")
@@ -93,7 +93,9 @@ class BotCreatorSsotTests(unittest.TestCase):
             self.assertNotIn(forbidden, soul_quiet_en)
 
     def test_avatar_presets_custom_hex_png_upload_clone_and_card_v3(self):
-        from harness_agent import cards, host, presets, state
+        from harness_agent import host
+        from harness_agent.identity import cards, presets
+        from harness_agent.memory import state
 
         # Bot 1 with custom hex color
         b1 = state.create("nova", display="Nova", avatar_preset="#ff6b9d")
@@ -141,7 +143,9 @@ class BotCreatorSsotTests(unittest.TestCase):
             state.create("bad", avatar_bytes=b"not a png at all")
 
     def test_multiline_soul_global_nickname_and_atomic_write_before_wake(self):
-        from harness_agent import host, presets, state
+        from harness_agent import host
+        from harness_agent.identity import presets
+        from harness_agent.memory import state
 
         # Seed untouched default identity (first-run scenario)
         state.first()
@@ -225,8 +229,8 @@ class BotCreatorSsotTests(unittest.TestCase):
         self.assertEqual(svc.lives["echo"].triggered, 0)
 
     def test_life_trigger_initial_orientation_is_idempotent(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         ident = Identity("nova")
         ident.set_setting("proactive", "on")
@@ -250,7 +254,9 @@ class BotCreatorSsotTests(unittest.TestCase):
             life.alive = False
 
     def test_cli_agent_new_consumes_presets_owner_nickname_and_custom_avatar(self):
-        from harness_agent import cli, presets, state
+        from harness_agent import cli
+        from harness_agent.identity import presets
+        from harness_agent.memory import state
 
         png_path = Path(self._tmp.name) / "custom.png"
         png_path.write_bytes(_make_tiny_png())

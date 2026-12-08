@@ -22,9 +22,9 @@ for _p in (str(_ROOT / "tests"), str(_ROOT / "src"), str(_ROOT / "packages" / "a
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness_agent.life import Life
-from harness_agent.state import Identity
-from harness_agent.tree_git import SEED_NODE_NAMES
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
+from harness_agent.tree.tree_git import SEED_NODE_NAMES
 
 from harness import settings as harness_settings
 

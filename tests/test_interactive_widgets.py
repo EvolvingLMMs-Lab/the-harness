@@ -54,8 +54,8 @@ class TestInteractiveWidgetArtifacts(unittest.TestCase):
 
     def test_write_artifact_html_roundtrip_and_app_host_json_api(self):
         from harness.core.artifacts import CHAT_ARTIFACT_MAX_BYTES
-        from harness_agent.chats import Chats
-        from harness_agent.life import Life
+        from harness_agent.places.chats import Chats
+        from harness_agent.runtime.life import Life
         from harness_app import host as app_host
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,7 +131,7 @@ class TestInteractiveWidgetArtifacts(unittest.TestCase):
                     app_host.artifact(srv, {"identity": "default", "chat": "main", "name": "evil.js"})
 
     def test_mcp_write_artifact_schema_exposes_display_and_html_support(self):
-        from harness_agent.session import _LIFE_TOOL_METADATA
+        from harness_agent.runtime.session import _LIFE_TOOL_METADATA
 
         desc, schema = _LIFE_TOOL_METADATA["write_artifact"]
         self.assertIn(".html", desc)

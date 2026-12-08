@@ -19,8 +19,8 @@ from harness import spending
 from harness.runtime.decision.model import ChatModel, ChatReply, ScriptedChat
 from harness.runtime.decision.thoughts import Thought
 from harness.spending import Account, SpendingLimit
-from harness_agent import state
-from harness_agent.session import Session
+from harness_agent.memory import state
+from harness_agent.runtime.session import Session
 
 
 class Counting(ScriptedChat):

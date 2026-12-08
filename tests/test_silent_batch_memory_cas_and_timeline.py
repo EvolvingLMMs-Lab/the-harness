@@ -78,8 +78,8 @@ class ParallelEndTurnSilentTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _run_batch_order_case(self, *, silent_first: bool):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         first_batch = (
             [
@@ -135,8 +135,8 @@ class ParallelEndTurnSilentTests(unittest.TestCase):
         self._run_batch_order_case(silent_first=True)
 
     def test_parallel_end_turn_silent_with_all_succeeding_tools_ends_silently_in_one_call(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         chat = _ScriptedNativeChat([
             {
@@ -170,7 +170,7 @@ class MemoryCrossScopeCasTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_cross_scope_same_key_create_has_no_false_cas_conflict(self):
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         ident = Identity("grok", root=self.root)
         # Writer A writes `receipt_gate_test` in project scope (bumps revision 0 -> 1).
@@ -204,7 +204,7 @@ class MemoryCrossScopeCasTests(unittest.TestCase):
         self.assertEqual(scopes["scoped"], "scoped note")
 
     def test_same_file_concurrent_update_and_tombstone_still_conflict_with_actionable_message(self):
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         ident = Identity("grok", root=self.root)
         ident.remember("receipt_gate_test", "v1", source="s1", expected=0, scope="global")
@@ -228,7 +228,7 @@ class MemoryCrossScopeCasTests(unittest.TestCase):
         self.assertIn(f"entry revision {rev3} > expected {rev2}", str(del_ctx.exception))
 
     def test_legacy_state_without_entry_revs_still_protects_existing_entry(self):
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         legacy_state = {"revision": 4, "key_revs": {"foo": 4}, "entry_revs": {}}
         with self.assertRaises(ValueError):
@@ -263,8 +263,8 @@ class HostToolOutcomeClassificationTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_native_host_tool_cas_and_validation_errors_emit_failed_not_refused(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         life_box: list = []
 
@@ -318,8 +318,8 @@ class HostToolOutcomeClassificationTests(unittest.TestCase):
             life.close()
 
     def test_host_tool_authority_and_policy_denials_emit_refused(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         chat = _ScriptedNativeChat([
             {
@@ -352,8 +352,8 @@ class HostToolOutcomeClassificationTests(unittest.TestCase):
             life.close()
 
     def test_acp_host_tool_server_propagates_refused_vs_failed_parity(self):
-        from harness_agent.state import AuthorityRefusalError
-        from harness_agent.worker import WorkerPolicyError
+        from harness_agent.memory.state import AuthorityRefusalError
+        from harness_agent.runtime.worker import WorkerPolicyError
         from harness_external_agents.tool_bridge import HostToolServer
 
         seen = []
@@ -390,7 +390,7 @@ class HostToolOutcomeClassificationTests(unittest.TestCase):
 
 class StripSilentBackgroundRecordsTests(unittest.TestCase):
     def test_strip_keeps_paired_action_when_meta_verb_fails_in_wake_and_turn(self):
-        from harness_agent.chats import _strip_silent_background_records
+        from harness_agent.places.chats import _strip_silent_background_records
 
         # 1. Inside a background wake
         wake_records = [
@@ -424,7 +424,7 @@ class StripSilentBackgroundRecordsTests(unittest.TestCase):
         ])
 
     def test_strip_suppresses_transient_meta_failure_when_same_key_succeeds_later(self):
-        from harness_agent.chats import _strip_silent_background_records
+        from harness_agent.places.chats import _strip_silent_background_records
 
         # Same verb + same key retries and succeeds -> whole silent wake strips cleanly!
         resolved_wake = [
@@ -468,7 +468,7 @@ class StripSilentBackgroundRecordsTests(unittest.TestCase):
         )
 
     def test_strip_preserves_boundary_done_after_flushed_wake_for_distant_wakes(self):
-        from harness_agent.chats import _strip_silent_background_records
+        from harness_agent.places.chats import _strip_silent_background_records
 
         records = [
             # Wake 1 at t=1000..1004 (unresolved failure)

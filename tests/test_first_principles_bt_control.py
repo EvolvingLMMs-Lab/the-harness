@@ -17,11 +17,11 @@ from pathlib import Path
 
 import helpers  # noqa: F401
 import harness  # noqa: F401
-from harness_agent import learning as learning_mod
-from harness_agent import life as life_mod
-from harness_agent import state as state_mod
-from harness_agent.life import MAIN, Life
-from harness_agent.state import Identity
+from harness_agent.memory import learning as learning_mod
+from harness_agent.runtime import life as life_mod
+from harness_agent.memory import state as state_mod
+from harness_agent.runtime.life import MAIN, Life
+from harness_agent.memory.state import Identity
 
 
 class _Clock:

@@ -11,9 +11,9 @@ from unittest.mock import patch
 import helpers  # noqa: F401
 from harness import model_list, onboarding, providers
 from harness.config import dumps
-from harness_agent.chats import Chats
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.places.chats import Chats
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 from harness_external_agents import host as ext_host
 from harness_external_agents.acp import AcpSession
 

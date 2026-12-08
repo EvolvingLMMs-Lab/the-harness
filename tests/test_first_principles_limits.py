@@ -24,7 +24,9 @@ from harness.runtime.decision.thoughts import Thought, ThoughtQueue
 from harness.runtime.learning import active as active_learning, fixtures
 from harness.runtime.task import delegation
 from harness.runtime.task.run import TaskRun
-from harness_agent import approvals as agent_approvals, chats, session
+from harness_agent.places import chats
+from harness_agent.runtime import session
+from harness_agent.safety import approvals as agent_approvals
 from harness_app import terminal as app_terminal
 
 

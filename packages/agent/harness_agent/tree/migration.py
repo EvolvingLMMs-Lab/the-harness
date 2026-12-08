@@ -37,9 +37,9 @@ import time
 from typing import Any, Iterable
 
 from harness.sdk import atomic_write
-from .experience import ExperienceStream
-from .reactions import PRIVATE_CONTEXT_PROVIDERS, Tree, audit_nodes_topology
-from .tree_git import (
+from harness_agent.memory.experience import ExperienceStream
+from harness_agent.tree.reactions import PRIVATE_CONTEXT_PROVIDERS, Tree, audit_nodes_topology
+from harness_agent.tree.tree_git import (
     ACTION_BEFORE_REPLY_NODE,
     COMMONS_ETIQUETTE_NODE,
     CONVERSATIONAL_PRESENCE_NODE,
@@ -206,7 +206,7 @@ def _read_trace_rows_readonly(identity_dir: Path, limit: int = 200) -> list[dict
 def _read_skills_readonly(identity) -> dict[str, dict[str, Any]]:
     """Pure read-only skill & CDL check-stats loader for `doctor()` (never creates directories,
     lock files, or mutates disk state)."""
-    from .learning import CDL_FRONTMATTER_KEYS, parse_skill_md
+    from harness_agent.memory.learning import CDL_FRONTMATTER_KEYS, parse_skill_md
 
     identity_dir = identity.directory if hasattr(identity, "directory") else Path(identity)
     library_dir = identity.library if hasattr(identity, "library") else (identity_dir / "library")

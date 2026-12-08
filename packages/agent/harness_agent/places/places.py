@@ -40,7 +40,7 @@ import threading
 import time
 from pathlib import Path
 
-from .state import identifier, read, save
+from harness_agent.memory.state import identifier, read, save
 
 KINDS = ("space", "folder", "ssh", "browser", "desktop")
 # Environments with one body: one chat at a time.
@@ -609,7 +609,7 @@ def restore_folder(folder: Path | str | None, checkpoint: dict | None) -> bool:
             target = (base / rel).resolve()
             if base in target.parents and target.exists():
                 if target.is_dir():
-                    from .state import rmtree_force
+                    from harness_agent.memory.state import rmtree_force
                     rmtree_force(target, ignore_errors=True)
                 else:
                     try:

@@ -23,11 +23,11 @@ from unittest import mock
 
 from harness.runtime.decision.model import USAGE, ChatReply
 from harness.runtime.decision.tools import build_native_tools
-from harness_agent.chats import MAIN
-from harness_agent.commons import CommonsFileConflict, CommonsSpace, parse_bool_flag
-from harness_agent.life import Life, OWNER_REACTION, OWNER_REACTION_NATIVE
-from harness_agent.policy_compiler import is_owner_row, replay_check
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.places.commons import CommonsFileConflict, CommonsSpace, parse_bool_flag
+from harness_agent.runtime.life import Life, OWNER_REACTION, OWNER_REACTION_NATIVE
+from harness_agent.tree.policy_compiler import is_owner_row, replay_check
+from harness_agent.memory.state import Identity
 from harness_external_agents.tool_bridge import (
     DEFAULT_MAX_SCHEMA_BYTES,
     DEFAULT_MAX_TOOL_SCHEMA_BYTES,

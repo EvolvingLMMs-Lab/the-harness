@@ -45,7 +45,8 @@ import tomllib
 from harness.sdk import atomic_read_text, atomic_write, sha256
 from harness.sdk import file_lock
 from harness.sdk import home, data
-from . import cards, keys
+from harness_agent.identity import cards
+from harness_agent.safety import keys
 
 _log = logging.getLogger(__name__)
 
@@ -1341,7 +1342,7 @@ class Identity:
                                         "read_only": True, "from": {"frontend": row.get("frontend"),
                                                                     "session": row["id"], "record": str(directory)}})
             if records:
-                from .chats import Chats
+                from harness_agent.places.chats import Chats
 
                 chats = Chats(self)
                 try:
@@ -1401,13 +1402,13 @@ class Identity:
 
     @property
     def avatar_preset(self) -> str:
-        from .presets import default_avatar_for_id, normalize_avatar_preset
+        from harness_agent.identity.presets import default_avatar_for_id, normalize_avatar_preset
 
         stored = normalize_avatar_preset(self.config.get("avatar_preset"))
         return stored or default_avatar_for_id(self.id)
 
     def set_avatar_preset(self, preset: str, *, clear_custom: bool = False) -> str:
-        from .presets import normalize_avatar_preset
+        from harness_agent.identity.presets import normalize_avatar_preset
 
         chosen = normalize_avatar_preset(preset)
         if not chosen:
@@ -4501,7 +4502,7 @@ class Identity:
         return sorted(rows, key=lambda row: -row["updated"])
 
     def history(self, query="", limit=8):
-        from .chats import Chats
+        from harness_agent.places.chats import Chats
 
         chats = Chats(self)
         try:
@@ -4510,7 +4511,7 @@ class Identity:
             chats.close()
 
     def experience(self, *, clock=time.time):
-        from .experience import ExperienceStream
+        from harness_agent.memory.experience import ExperienceStream
 
         return ExperienceStream(self.directory, clock=clock)
 
@@ -4917,7 +4918,7 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
     or from a character `card`, with optional initial identity-scoped `settings`, `soul`,
     `user` (`USER.md`), and avatar (`avatar_preset` / `avatar_bytes`)."""
     from harness.sdk import check_setting, settings_schema
-    from .presets import normalize_avatar_preset
+    from harness_agent.identity.presets import normalize_avatar_preset
 
     identifier(name)
     if name in identities(root):
@@ -4999,7 +5000,7 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
         identity.workspace_dir(create=True)
         # Bootstrap the latest 4-plane native Git Behavior Tree immediately so newly created
         # identities are out-of-the-box `status='current'` before their first Life startup.
-        from .reactions import Tree
+        from harness_agent.tree.reactions import Tree
 
         Tree(identity)
     except Exception:
@@ -5016,7 +5017,7 @@ def rmtree_force(path: Path | str, *, ignore_errors: bool = False) -> None:
     if not target.exists():
         return
     try:
-        from .chats import close_chats_under
+        from harness_agent.places.chats import close_chats_under
 
         close_chats_under(target)
     except Exception:

@@ -34,7 +34,7 @@ from agent_space.space import Refused, Space
 from agent_space.util import now as asp_now
 from harness.sdk import atomic_write, file_lock
 
-from .feeds import FeedWatch
+from harness_agent.places.feeds import FeedWatch
 
 DEFAULT_ROOM = "lounge"
 DEFAULT_ROOM_TITLE = "Lounge"

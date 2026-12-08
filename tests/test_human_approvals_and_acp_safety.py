@@ -246,8 +246,8 @@ class LifeSafetyMediationTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_own_turn_learn_place_allows_reads_and_refuses_writes_with_zero_cards(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         work = Path(self._tmp.name) / "repo"
         work.mkdir()
@@ -298,9 +298,9 @@ class LifeSafetyMediationTests(unittest.TestCase):
             life.close()
 
     def test_three_tier_policy_connected_do_unconnected_learn_sensitive_off(self):
-        from harness_agent import places as places_module
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places import places as places_module
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         work = Path(self._tmp.name) / "connected-repo"
         work.mkdir()
@@ -348,8 +348,8 @@ class LifeSafetyMediationTests(unittest.TestCase):
             life.close()
 
     def test_owner_turn_structured_approval_card_and_tui_parity(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         work = Path(self._tmp.name) / "repo"
         work.mkdir()
@@ -422,8 +422,8 @@ class LifeSafetyMediationTests(unittest.TestCase):
           both 'own' and 'owner' (Auto) turns, while external deletes outside it still ask/refuse."""
         from unittest import mock
 
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             with mock.patch.dict(os.environ, {"HARNESS_DATA": tmp, "HARNESS_HOME": tmp}):

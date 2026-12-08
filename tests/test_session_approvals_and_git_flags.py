@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 
 from harness.runtime.safety import approval as approval_ssot
-from harness_agent.approvals import Approvals
+from harness_agent.safety.approvals import Approvals
 
 
 class _StubChats:

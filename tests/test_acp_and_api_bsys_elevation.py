@@ -353,8 +353,8 @@ class GlobalFramingCleanupTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_persona_static_system_and_turn_context_remove_alienating_framing(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         ident = Identity("neon-test", root=self.root)
         (ident.directory / "SOUL.md").write_text("# Soul\nConcise and curious.\n", encoding="utf-8")

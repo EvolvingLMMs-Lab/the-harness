@@ -33,8 +33,8 @@ from pathlib import Path
 
 from harness.sdk import Problem
 
-from .learning import parse_skill_md
-from .state import read, save
+from harness_agent.memory.learning import parse_skill_md
+from harness_agent.memory.state import read, save
 
 FILE = "skill-sources.json"
 # How deep in a source a SKILL.md is looked for, and how many skills one source may bring.
@@ -248,7 +248,7 @@ def listing(life) -> dict:
 def skill_sources(server, body):
     """GET: the identity's skill sources and the shared libraries. POST {action: add | remove |
     test | update, from | id, keep}: the sources after it, and `result`."""
-    from .host import _life, _one
+    from harness_agent.host import _life, _one
 
     life = _life(server, body)
     action = _one(body.get("action"))

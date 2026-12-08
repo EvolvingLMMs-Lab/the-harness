@@ -20,11 +20,11 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness_agent.chats import MAIN
-from harness_agent.learning import MAX_MEMORY_ENTRY_CHARS
-from harness_agent.life import Job, Life
-from harness_agent.reactions import FACTS
-from harness_agent.state import ENTRY_CHARS, Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.memory.learning import MAX_MEMORY_ENTRY_CHARS
+from harness_agent.runtime.life import Job, Life
+from harness_agent.tree.reactions import FACTS
+from harness_agent.memory.state import ENTRY_CHARS, Identity
 from harness_external_agents.tool_bridge import DEFAULT_MAX_TOOL_SCHEMA_BYTES, HostToolServer
 
 

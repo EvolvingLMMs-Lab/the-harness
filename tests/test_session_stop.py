@@ -9,8 +9,8 @@ from unittest import TestCase, mock
 import helpers  # noqa: F401  (source paths)
 import harness  # noqa: F401  (a checkout's packages on the import path)
 
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 from test_agent_life import Recorder, wait_for
 
 

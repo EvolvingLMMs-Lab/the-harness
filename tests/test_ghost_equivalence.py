@@ -17,9 +17,9 @@ from harness import terminal
 from harness.host import http as host_http
 from harness.sdk import Agent, Ghost
 from harness_agent import cli as agent_cli
-from harness_agent import commands as slash_commands
+from harness_agent.identity import commands as slash_commands
 from harness_agent import host as agent_host
-from harness_agent import state as agent_state
+from harness_agent.memory import state as agent_state
 
 
 class GhostEquivalenceTests(unittest.TestCase):

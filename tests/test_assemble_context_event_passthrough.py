@@ -15,9 +15,9 @@ import unittest
 from unittest import mock
 
 import helpers  # noqa: F401
-from harness_agent.chats import Chats
-from harness_agent.life import MAIN, Life
-from harness_agent.state import Identity
+from harness_agent.places.chats import Chats
+from harness_agent.runtime.life import MAIN, Life
+from harness_agent.memory.state import Identity
 
 
 class AssembleContextEventPassthroughTests(unittest.TestCase):

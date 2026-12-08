@@ -7,7 +7,8 @@ from unittest import TestCase
 
 import helpers  # noqa: F401  (source paths)
 
-from harness_agent import state, tree_git
+from harness_agent.memory import state
+from harness_agent.tree import tree_git
 
 
 class IdentityDeleteReadOnlyTests(TestCase):

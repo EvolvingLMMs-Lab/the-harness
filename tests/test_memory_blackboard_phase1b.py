@@ -54,9 +54,9 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.chats import MAIN
-from harness_agent.life import Life
-from harness_agent.state import (
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import (
     MEMORY_INDEX_SCHEMA,
     Identity,
     _entry_text,

@@ -122,8 +122,8 @@ class TaskRunNativeToolsAndConcurrencyTests(unittest.TestCase):
         self.assertEqual(state_decl["function"]["parameters"], {"type": "object", "properties": {}})
 
     def test_host_tools_zero_kernel_startup_parallel_and_silent_followup(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         chat = _ScriptedNativeChat([
             # Turn 1, Call 1: parallel host tool calls (`life__state` + `life__remember`) with reasoning_details
@@ -198,8 +198,8 @@ class TaskRunNativeToolsAndConcurrencyTests(unittest.TestCase):
             life.close()
 
     def test_think_while_act_async_python_decide_and_wait(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         chat = _ScriptedNativeChat([
             # Call 1: launch a Python unit that takes > grace (0.05s) and calls decide("proceed?")
@@ -321,8 +321,8 @@ class TaskRunNativeToolsAndConcurrencyTests(unittest.TestCase):
         self.assertIn("reasoning_details", msgs[1])
 
     def test_tool_calling_text_fallback_unchanged(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         chat = _ScriptedNativeChat(
             [

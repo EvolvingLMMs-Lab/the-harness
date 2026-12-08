@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .state import read, save
+from harness_agent.memory.state import read, save
 
 MAX_ITEM_BYTES = 10 * 1024 * 1024
 MAX_ITEMS = 120

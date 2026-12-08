@@ -13,7 +13,7 @@ class InboxStateTest(unittest.TestCase):
         self.root = Path(self._tmp.name)
 
     def tearDown(self):
-        from harness_agent.chats import close_chats_under
+        from harness_agent.places.chats import close_chats_under
 
         close_chats_under(self._tmp.name)
         self._tmp.cleanup()
@@ -25,7 +25,7 @@ class InboxStateTest(unittest.TestCase):
         return SimpleNamespace(id="inbox-test", name="inbox-test", directory=d)
 
     def test_listing_derives_waiting_approval_count_and_restores_waiting(self):
-        from harness_agent.chats import Chats
+        from harness_agent.places.chats import Chats
 
         with patch("harness.sdk.data", return_value=self.root):
             chats = Chats(self._make_identity())
@@ -52,7 +52,7 @@ class InboxStateTest(unittest.TestCase):
             self.assertEqual(rows_after[c1]["preview"], "Ready to deploy.")
 
     def test_record_tracks_preview_plan_approval_and_last_error(self):
-        from harness_agent.chats import Chats
+        from harness_agent.places.chats import Chats
 
         with patch("harness.sdk.data", return_value=self.root):
             chats = Chats(self._make_identity())
@@ -84,7 +84,7 @@ class InboxStateTest(unittest.TestCase):
             self.assertEqual(row["preview"], "Recovered after retry.")
 
     def test_opened_clears_unread_and_last_error_without_dropping_plan_approval(self):
-        from harness_agent.chats import Chats
+        from harness_agent.places.chats import Chats
 
         with patch("harness.sdk.data", return_value=self.root):
             chats = Chats(self._make_identity())
@@ -118,7 +118,7 @@ class InboxStateTest(unittest.TestCase):
             self.assertTrue(row_c2["needs_plan_approval"])
 
     def test_rewind_clears_last_error_and_recomputes_plan_and_preview(self):
-        from harness_agent.chats import Chats
+        from harness_agent.places.chats import Chats
 
         with patch("harness.sdk.data", return_value=self.root):
             chats = Chats(self._make_identity())
@@ -138,7 +138,7 @@ class InboxStateTest(unittest.TestCase):
             self.assertEqual(row["preview"], "First answer")
 
     def test_legacy_preview_fallback_reads_existing_events_jsonl(self):
-        from harness_agent.chats import Chats
+        from harness_agent.places.chats import Chats
 
         with patch("harness.sdk.data", return_value=self.root):
             chats = Chats(self._make_identity())
@@ -154,8 +154,8 @@ class InboxStateTest(unittest.TestCase):
             self.assertEqual(row["preview"], "Legacy reply line")
 
     def test_approvals_ask_attaches_authority_from_life_levels(self):
-        from harness_agent.approvals import Approvals
-        from harness_agent.chats import Chats
+        from harness_agent.safety.approvals import Approvals
+        from harness_agent.places.chats import Chats
 
         with patch("harness.sdk.data", return_value=self.root):
             ident = self._make_identity()

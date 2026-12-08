@@ -161,7 +161,7 @@ class TraceAppendTailReadTests(unittest.TestCase):
 
 class IdleTickDiskCacheTests(unittest.TestCase):
     def test_experience_stream_caches_entries_by_file_stat(self):
-        from harness_agent import experience as exp_mod
+        from harness_agent.memory import experience as exp_mod
 
         with TemporaryDirectory() as temporary:
             stream = exp_mod.ExperienceStream(Path(temporary))
@@ -211,8 +211,8 @@ class IdleTickDiskCacheTests(unittest.TestCase):
                 self.assertEqual(read_calls - read_calls_before_check, 1)
 
     def test_maintenance_blackboard_facts_caches_state_by_file_stat(self):
-        from harness_agent import experience as exp_mod
-        from harness_agent import maintenance as maint_mod
+        from harness_agent.memory import experience as exp_mod
+        from harness_agent.runtime import maintenance as maint_mod
 
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -278,7 +278,7 @@ class IdleTickDiskCacheTests(unittest.TestCase):
                 self.assertEqual(facts2["uncurated_experience"], 0)
 
     def test_workspace_snapshot_reuses_passed_settings_without_rereading(self):
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         with TemporaryDirectory() as temporary:
             ident = Identity("perf-test", root=Path(temporary))

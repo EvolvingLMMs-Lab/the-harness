@@ -39,9 +39,9 @@ class CommonsPolicySyncAndOwnerGateTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _make_life(self, ident_id: str):
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         commons = CommonsSpace(Path(self.tmp.name) / f"commons_{ident_id}")
         commons.start()
@@ -56,7 +56,7 @@ class CommonsPolicySyncAndOwnerGateTests(unittest.TestCase):
     def test_01_settings_and_place_policy_sync_clears_stale_commons_policy_off(self):
         """Setting spaces.commons.proactive back to 'do' via Settings or place_policy must clear policy='off'."""
         from harness_agent import host
-        from harness_agent import places as places_module
+        from harness_agent.places import places as places_module
 
         commons, life = self._make_life("astra-sync")
         life.set_commons_policy("off")

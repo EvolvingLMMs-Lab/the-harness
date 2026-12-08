@@ -28,15 +28,15 @@ for _p in (
         sys.path.insert(0, _p)
 
 import helpers  # noqa: F401, E402
-from harness_agent.chats import MAIN  # noqa: E402
-from harness_agent.commons import CommonsSpace  # noqa: E402
-from harness_agent.experience import ExperienceStream  # noqa: E402
-from harness_agent.life import Job, Life  # noqa: E402
-from harness_agent.maintenance import MAINTENANCE_SKILLS, arbitrate_tick  # noqa: E402
-from harness_agent import migration  # noqa: E402
-from harness_agent.reactions import PRIVATE_CONTEXT_PROVIDERS, Tree  # noqa: E402
-from harness_agent.state import Identity  # noqa: E402
-from harness_agent.tree_git import write_node_file  # noqa: E402
+from harness_agent.places.chats import MAIN  # noqa: E402
+from harness_agent.places.commons import CommonsSpace  # noqa: E402
+from harness_agent.memory.experience import ExperienceStream  # noqa: E402
+from harness_agent.runtime.life import Job, Life  # noqa: E402
+from harness_agent.runtime.maintenance import MAINTENANCE_SKILLS, arbitrate_tick  # noqa: E402
+from harness_agent.tree import migration  # noqa: E402
+from harness_agent.tree.reactions import PRIVATE_CONTEXT_PROVIDERS, Tree  # noqa: E402
+from harness_agent.memory.state import Identity  # noqa: E402
+from harness_agent.tree.tree_git import write_node_file  # noqa: E402
 from test_unified_experience_stream import _StubChat  # noqa: E402
 
 
@@ -962,8 +962,8 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         # test-only monkeypatch of `shutil.copy2` (no production test env switches!).
         writer_code = (
             "import shutil, time; from pathlib import Path; "
-            "from harness_agent.state import Identity; "
-            "from harness_agent import migration; "
+            "from harness_agent.memory.state import Identity; "
+            "from harness_agent.tree import migration; "
             f"sentinel = Path({str(sentinel)!r}); "
             "orig_copy2 = shutil.copy2; count = [0]\n"
             "def paused_copy2(src, dst, *a, **kw):\n"
@@ -1002,9 +1002,9 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
             # Subprocess #2: second window opens `Tree(identity)` while writer is STILL ALIVE holding lock.
             reader_code = (
                 "import json, time; "
-                "from harness_agent.state import Identity; "
-                "from harness_agent.reactions import Tree; "
-                "from harness_agent import migration; "
+                "from harness_agent.memory.state import Identity; "
+                "from harness_agent.tree.reactions import Tree; "
+                "from harness_agent.tree import migration; "
                 "ident = Identity('mig-sigkill'); "
                 "t = Tree(ident); "
                 "v = {'event': {'kind': 'probe.sigkill', 'scope': 'world', 'data': {}}, 'facts': {}, 'now': time.time()}; "
@@ -1197,8 +1197,8 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
 
         reader_code = (
             "import json, time; from pathlib import Path; "
-            "from harness_agent.state import Identity; "
-            "from harness_agent import reactions; "
+            "from harness_agent.memory.state import Identity; "
+            "from harness_agent.tree import reactions; "
             f"sentinel = Path({str(sentinel)!r}); "
             "orig_load = reactions.load_nodes_from_dir; paused_once = [False]\n"
             "def paused_load(repo_dir):\n"
@@ -1213,8 +1213,8 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         )
         writer_code = (
             "import json; "
-            "from harness_agent.state import Identity; "
-            "from harness_agent import migration; "
+            "from harness_agent.memory.state import Identity; "
+            "from harness_agent.tree import migration; "
             "rep = migration.upgrade(Identity('mig-reader-first'), dry_run=False); "
             "print(json.dumps({'ok': rep.get('ok'), 'changed': rep.get('changed')}))"
         )
@@ -1411,8 +1411,8 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
                             time.sleep(0.05)
                 return res
             shutil.copy2 = gated
-            from harness_agent.state import Identity
-            from harness_agent import migration
+            from harness_agent.memory.state import Identity
+            from harness_agent.tree import migration
             out = migration.upgrade(Identity("mig-w2a"), dry_run=False)
             print(json.dumps({{"ok": out["ok"], "changed": out["changed"]}}))
             """
@@ -1633,7 +1633,7 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         - Layer 3 (X8/X8b): `.git/HEAD` removed or Git binary unavailable (`_GIT_BIN = None`) with intact backup files.
         Every single case MUST be refused by all 3 entry points with `.upgrade-pending.json` and live files unchanged."""
         import hashlib
-        from harness_agent import tree_git
+        from harness_agent.tree import tree_git
 
         def _recompute_digest(bdir: Path) -> None:
             mp = bdir / "manifest.json"
@@ -1843,8 +1843,8 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
             import base64, json, os, sys, time
             from pathlib import Path
             sys.path[:0] = {repo_paths!r}
-            from harness_agent import migration
-            from harness_agent.state import Identity
+            from harness_agent.tree import migration
+            from harness_agent.memory.state import Identity
 
             orig_atomic = migration.atomic_write
             def hooked_atomic(path, content, *a, **k):
@@ -1985,7 +1985,7 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
            within the timeout, kill & reap the hanging subprocess tree (zero orphan grandchildren),
            release `tree_migration_lock`, and leave `.upgrade-pending.json` and all live files untouched."""
         import inspect
-        from harness_agent import tree_git
+        from harness_agent.tree import tree_git
 
         self.assertIsNone(
             inspect.signature(tree_git._run_git).parameters["timeout"].default,

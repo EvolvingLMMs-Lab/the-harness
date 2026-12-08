@@ -30,18 +30,18 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent import experience as exp_mod
-from harness_agent.chats import MAIN
-from harness_agent.commons import CommonsSpace
-from harness_agent.experience import (
+from harness_agent.memory import experience as exp_mod
+from harness_agent.places.chats import MAIN
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.memory.experience import (
     ExperienceStream,
     MAX_ENTRY_TEXT_CHARS,
     MAX_EXTERNAL_PROJECTION_CHARS,
 )
-from harness_agent.life import Life
-from harness_agent.session import _LIFE_TOOL_METADATA
-from harness_agent.state import Identity, sealed_payload_read_probe
-from harness_agent.task_board import TaskBoard
+from harness_agent.runtime.life import Life
+from harness_agent.runtime.session import _LIFE_TOOL_METADATA
+from harness_agent.memory.state import Identity, sealed_payload_read_probe
+from harness_agent.memory.task_board import TaskBoard
 
 
 class _StubChat:

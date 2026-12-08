@@ -19,8 +19,8 @@ for _p in (str(_ROOT / "tests"), str(_ROOT / "src"), str(_ROOT / "packages" / "a
         sys.path.insert(0, _p)
 
 from harness import settings as harness_settings
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 
 
 class _DummyChat:

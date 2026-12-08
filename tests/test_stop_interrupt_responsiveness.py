@@ -23,8 +23,8 @@ from harness.runtime.execution.kernel import DEFAULT_BOOTSTRAP, Kernel, KernelDi
 from harness.runtime.execution.noenv import NoEnvironment
 from harness.runtime.task.run import TaskRun
 from harness.runtime.decision.model import ChatReply
-from harness_agent.life import Life, Identity
-from harness_agent.session import Session, Interrupted
+from harness_agent.runtime.life import Life, Identity
+from harness_agent.runtime.session import Session, Interrupted
 from harness_external_agents.acp_runtime import SharedPeerPool
 from harness_external_agents.conversation import AcpConversationRun
 
@@ -493,7 +493,7 @@ class StopInterruptResponsivenessTests(unittest.TestCase):
 
     def test_life_stop_while_body_lock_held_bails_without_turn_or_releasing_other_lock(self):
         """Stop while waiting on a held desktop body lock bails to interrupted without calling session.turn."""
-        from harness_agent.life import Job
+        from harness_agent.runtime.life import Job
 
         with tempfile.TemporaryDirectory() as tmp:
             identity = Identity("test-body-stop", root=Path(tmp))
@@ -544,7 +544,7 @@ class StopInterruptResponsivenessTests(unittest.TestCase):
 
     def test_life_stop_before_bind_and_next_job_not_stuck_in_stopping(self):
         """Stop during _model() before bind bails cleanly; stale session.stopping never sticks the next job."""
-        from harness_agent.life import Job
+        from harness_agent.runtime.life import Job
 
         with tempfile.TemporaryDirectory() as tmp:
             identity = Identity("test-bind-stale", root=Path(tmp))

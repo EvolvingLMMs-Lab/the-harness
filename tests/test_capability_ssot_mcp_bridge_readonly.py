@@ -28,11 +28,11 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.messages import strip_clock_header
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import Life
-from harness_agent.places import FolderPlace
-from harness_agent.scope import is_readonly_shell_command, resolve_action_targets
-from harness_agent.state import Identity
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import Life
+from harness_agent.places.places import FolderPlace
+from harness_agent.runtime.scope import is_readonly_shell_command, resolve_action_targets
+from harness_agent.memory.state import Identity
 from harness_external_agents.conversation import AcpConversationRun
 from harness_external_agents.tool_bridge import ConnectorBridgeServer, HostToolServer
 

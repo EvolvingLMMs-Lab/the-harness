@@ -29,8 +29,8 @@ import uuid
 from datetime import datetime, timedelta
 
 from harness.sdk import Problem, atomic_write
-from .chats import MAIN
-from .state import read, save
+from harness_agent.places.chats import MAIN
+from harness_agent.memory.state import read, save
 
 KINDS = ("goal", "task", "reminder", "plan")
 REPEATS = (None, "daily", "weekly")

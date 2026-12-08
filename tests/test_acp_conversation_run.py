@@ -588,9 +588,9 @@ class AcpConversationRunTests(unittest.TestCase):
             t3.join(timeout=5)
 
     def test_session_integration_parity_and_clean_reference_context(self):
-        from harness_agent.chats import Chats
-        from harness_agent.session import Session
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.runtime.session import Session
+        from harness_agent.memory.state import Identity
 
         env_home = str(self.root / "home")
         with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
@@ -751,9 +751,9 @@ class AcpConversationRunTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "not_signed_in")
 
     def test_acp_compact_and_session_info_title_never_spawn_acp_model(self):
-        from harness_agent.chats import Chats
-        from harness_agent.session import Session
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.runtime.session import Session
+        from harness_agent.memory.state import Identity
 
         env_home = str(self.root / "home-compact")
         with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
@@ -824,9 +824,9 @@ class AcpConversationRunTests(unittest.TestCase):
                 sess2.close()
 
     def test_background_learning_guards_against_acp_backend(self):
-        from harness_agent.chats import Chats
-        from harness_agent.learning import Learning
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.memory.learning import Learning
+        from harness_agent.memory.state import Identity
 
         env_home = str(self.root / "home-learn")
         with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
@@ -858,10 +858,10 @@ class AcpConversationRunTests(unittest.TestCase):
 
     def test_chronological_thought_segments_single_active_phase_and_acp_arg_normalization(self):
         from harness.tui import agent as tui_agent
-        from harness_agent.chats import Chats
-        from harness_agent.life import Life
-        from harness_agent.session import Session
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.runtime.life import Life
+        from harness_agent.runtime.session import Session
+        from harness_agent.memory.state import Identity
 
         env_home = str(self.root / "home-chrono")
         with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
@@ -1070,8 +1070,8 @@ class AcpConversationRunTests(unittest.TestCase):
             thread.join(timeout=5)
 
     def test_life_extra_tools_expose_mcp_schemas_and_native_acp_artifact_notes(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
         from harness_external_agents.tool_bridge import DEFAULT_MAX_SCHEMA_BYTES, HostToolServer
 
         env_home = str(self.root / "home-schema")
@@ -1203,10 +1203,10 @@ class AcpConversationRunTests(unittest.TestCase):
 
     def test_chronological_commentary_flushes_before_tools_and_clears_live_text(self):
         from harness.tui import agent as tui_agent
-        from harness_agent.chats import Chats
-        from harness_agent.life import Life
-        from harness_agent.session import Session
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.runtime.life import Life
+        from harness_agent.runtime.session import Session
+        from harness_agent.memory.state import Identity
 
         env_home = str(self.root / "home-commentary")
         with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
@@ -1407,9 +1407,9 @@ class AcpConversationRunTests(unittest.TestCase):
         """ACP sessions resume via `session/resume` only when `tools_hash` matches; schema
         upgrades or legacy pre-hash sessions open a fresh `session/new` carrying conversation
         continuity so adapters re-query `tools/list`, and warm Session runs recycle on drift."""
-        from harness_agent.chats import Chats
-        from harness_agent.session import Session
-        from harness_agent.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.runtime.session import Session
+        from harness_agent.memory.state import Identity
 
         project_dir = self.root / "proj-tools-hash"
         project_dir.mkdir()

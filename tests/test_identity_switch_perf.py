@@ -38,7 +38,7 @@ class WorkspaceUsageCacheTests(unittest.TestCase):
     def test_workspace_usage_stale_while_revalidate_and_force(self):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
-            from harness_agent.state import Identity
+            from harness_agent.memory.state import Identity
 
             ident = Identity("perf-ws")
             ws = ident.workspace_dir(create=True)
@@ -91,8 +91,8 @@ class ChatsSqlitePaginationAndSseTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
-            from harness_agent.chats import Chats, close_chats_under
-            from harness_agent.state import Identity
+            from harness_agent.places.chats import Chats, close_chats_under
+            from harness_agent.memory.state import Identity
 
             ident = Identity("perf-sqlite")
             chats = Chats(ident)
@@ -161,8 +161,8 @@ class ChatsSqlitePaginationAndSseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
             from harness_agent import host as agent_host
-            from harness_agent.chats import Chats, close_chats_under
-            from harness_agent.state import Identity
+            from harness_agent.places.chats import Chats, close_chats_under
+            from harness_agent.memory.state import Identity
 
             ident = Identity("perf-sse")
             chats = Chats(ident)
@@ -238,9 +238,9 @@ class ChatsSqlitePaginationAndSseTests(unittest.TestCase):
     def test_backup_and_restore_preserves_live_sqlite_wal_records(self):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
-            from harness_agent import take
-            from harness_agent.chats import Chats, close_chats_under
-            from harness_agent.state import Identity
+            from harness_agent.identity import take
+            from harness_agent.places.chats import Chats, close_chats_under
+            from harness_agent.memory.state import Identity
 
             self.addCleanup(lambda: close_chats_under(folder))
             ident = Identity("wal-bot")

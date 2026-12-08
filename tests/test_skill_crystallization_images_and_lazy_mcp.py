@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 
 import helpers  # noqa: F401  (registers workspace package source paths)
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 from harness_app import host as app_host
 from harness_external_agents.tool_bridge import ConnectorBridgeServer
 

@@ -52,11 +52,11 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent import state as state_mod
-from harness_agent.chats import MAIN
-from harness_agent.life import Life
-from harness_agent.reactions import Tree
-from harness_agent.state import (
+from harness_agent.memory import state as state_mod
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.life import Life
+from harness_agent.tree.reactions import Tree
+from harness_agent.memory.state import (
     ENTRY_CHARS,
     HOT_GLOBAL_CHARS,
     HOT_MEMORY_CHARS,

@@ -30,11 +30,12 @@ sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
 
 from harness.host.http import Server  # noqa: E402
 from harness.runtime.decision.model import ChatModel, ChatReply  # noqa: E402
-from harness_agent import host as agent_host, titles  # noqa: E402
-from harness_agent.chats import Chats  # noqa: E402
-from harness_agent.life import Life  # noqa: E402
-from harness_agent.session import Session  # noqa: E402
-from harness_agent.state import Identity  # noqa: E402
+from harness_agent import host as agent_host  # noqa: E402
+from harness_agent.identity import titles  # noqa: E402
+from harness_agent.places.chats import Chats  # noqa: E402
+from harness_agent.runtime.life import Life  # noqa: E402
+from harness_agent.runtime.session import Session  # noqa: E402
+from harness_agent.memory.state import Identity  # noqa: E402
 from harness_app import host as app_host, overview as overview_mod  # noqa: E402
 
 
@@ -619,7 +620,7 @@ class AppUiPolishTests(TestCase):
 
     def test_inline_title_parser_and_stream_filter(self):
         """Pure inline `<chat_title>` parser handles plain text, blocks, partial chunks, refusals, and unclosed tags."""
-        from harness_agent import titles
+        from harness_agent.identity import titles
 
         # Plain text & block extraction
         t, rest = titles.extract_inline_title("<chat_title>排查附件预览问题</chat_title>\n好的，我来看看。")

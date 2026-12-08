@@ -39,8 +39,8 @@ from typing import Any, Callable, Iterable
 
 from harness.runtime.reactive.tree import Reflexes
 from harness.sdk import atomic_write
-from .state import read
-from .tree_git import (
+from harness_agent.memory.state import read
+from harness_agent.tree.tree_git import (
     CANONICAL_CONTROL_NODES,
     FORMAT,
     SEED_NODE_NAMES,
@@ -2099,7 +2099,7 @@ class Tree:
         with tree_migration_lock(identity.directory):
             with self._lock:
                 if (identity.directory / ".upgrade-pending.json").is_file():
-                    from .migration import _recover_pending_upgrade_locked
+                    from harness_agent.tree.migration import _recover_pending_upgrade_locked
 
                     _recover_pending_upgrade_locked(identity.directory)
                 fresh = not (self.repo_dir / "manifest.json").exists()
@@ -2446,7 +2446,7 @@ class Tree:
         with tree_migration_lock(self.identity.directory):
             with self._lock:
                 if (self.identity.directory / ".upgrade-pending.json").is_file():
-                    from .migration import _recover_pending_upgrade_locked
+                    from harness_agent.tree.migration import _recover_pending_upgrade_locked
 
                     _recover_pending_upgrade_locked(self.identity.directory)
                 prev_data = getattr(self, "data", None)
@@ -2567,7 +2567,7 @@ class Tree:
                 return self.data.get("head", "")
         with self._mutation_lock(sync_disk=False):
             if (self.identity.directory / ".upgrade-pending.json").is_file():
-                from .migration import _recover_pending_upgrade_locked
+                from harness_agent.tree.migration import _recover_pending_upgrade_locked
 
                 _recover_pending_upgrade_locked(self.identity.directory)
             if self._batch_depth == 0:
@@ -2737,7 +2737,7 @@ class Tree:
 
         def _node_ever_in_git_history(node_name: str) -> bool:
             if self.git is not None and self.git.is_repo():
-                from .tree_git import _run_git
+                from harness_agent.tree.tree_git import _run_git
                 proc = _run_git(
                     self.repo_dir,
                     "log",
@@ -3058,7 +3058,7 @@ class Tree:
         if not name:
             return False
         if self.git is not None and self.git.is_repo():
-            from .tree_git import _run_git
+            from harness_agent.tree.tree_git import _run_git
 
             proc = _run_git(
                 self.repo_dir,
@@ -3722,7 +3722,7 @@ class Tree:
             return
         if self.identity is None or not hasattr(self.identity, "_all_entries"):
             return
-        from .state import (
+        from harness_agent.memory.state import (
             _entry_has_sealed_payload,
             canonical_address_for_row,
             parse_memory_address,

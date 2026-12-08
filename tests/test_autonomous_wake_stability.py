@@ -43,10 +43,10 @@ from unittest import mock
 
 from harness.runtime.decision.model import ChatReply
 from harness.sdk import spending
-from harness_agent.chats import MAIN
-from harness_agent.life import Job, Life
-from harness_agent.policy_compiler import classify_error_kind
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.life import Job, Life
+from harness_agent.tree.policy_compiler import classify_error_kind
+from harness_agent.memory.state import Identity
 
 
 def _wait(predicate, timeout: float = 5.0) -> None:
@@ -132,7 +132,7 @@ class TestErrorClassificationAndContextOverflowBreaker(unittest.TestCase):
         return lf
 
     def test_error_classification_and_trace_recoverable_flag(self):
-        from harness_agent.policy_compiler import classify_error, is_error_recoverable
+        from harness_agent.tree.policy_compiler import classify_error, is_error_recoverable
 
         # Non-recoverable errors
         for err, expected_kind in (

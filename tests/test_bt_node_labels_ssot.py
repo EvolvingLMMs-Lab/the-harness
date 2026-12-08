@@ -7,10 +7,10 @@ import tempfile
 import unittest
 
 from harness.tui import library
-from harness_agent.reactions import Tree
-from harness_agent.session import _LIFE_TOOL_METADATA
-from harness_agent.state import Identity
-from harness_agent.tree_git import (
+from harness_agent.tree.reactions import Tree
+from harness_agent.runtime.session import _LIFE_TOOL_METADATA
+from harness_agent.memory.state import Identity
+from harness_agent.tree.tree_git import (
     BUILTIN_NODE_LABELS,
     SEED_NODE_NAMES,
     node_display_label,

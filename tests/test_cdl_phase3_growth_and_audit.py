@@ -72,7 +72,7 @@ class TestCdlPhase3GrowthAndAudit(unittest.TestCase):
             {"HARNESS_HOME": str(self.root / "home"), "HARNESS_DATA": str(self.root / "data")},
         )
         self._env.start()
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         self.identity = Identity("default")
 
@@ -81,7 +81,7 @@ class TestCdlPhase3GrowthAndAudit(unittest.TestCase):
         self._tmp.cleanup()
 
     def _life(self, *, clock=None, chat=None):
-        from harness_agent.life import Life
+        from harness_agent.runtime.life import Life
 
         life = Life(
             self.identity,
@@ -634,8 +634,8 @@ class TestCdlPhase3GrowthAndAudit(unittest.TestCase):
 
     # 5. End-to-end propagation: read-only doctor + CLI, life__state (L4 privacy), API dream/review, ACP dream/quiet_review
     def test_05_propagation_doctor_state_l4_privacy_api_and_acp_dream_quiet_review(self):
-        from harness_agent.migration import doctor
-        from harness_agent.life import Job
+        from harness_agent.tree.migration import doctor
+        from harness_agent.runtime.life import Job
 
         life = self._life()
         try:

@@ -16,8 +16,8 @@ class ReplyTargetTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.env = mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name})
         self.env.start()
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         self.life = Life(Identity("default"), model=lambda *a, **k: None, orient_on_start=False)
         self.jobs, self.replies = [], []
@@ -35,7 +35,7 @@ class ReplyTargetTests(unittest.TestCase):
         self.folder.cleanup()
 
     def test_two_queued_messages_each_get_their_own_answer(self):
-        from harness_agent.chats import MAIN
+        from harness_agent.places.chats import MAIN
 
         for message, text in (("msg:1", "first question"), ("msg:2", "second question")):
             self.life._event("qq", {"type": "qq.message", "source": "outside",
@@ -49,7 +49,7 @@ class ReplyTargetTests(unittest.TestCase):
     def test_an_action_in_a_turn_goes_to_its_own_messages_place(self):
         from types import SimpleNamespace
 
-        from harness_agent.chats import MAIN
+        from harness_agent.places.chats import MAIN
 
         other = SimpleNamespace(id="qq2", kind="space", presence=None, row={"id": "qq2", "kind": "space"}, online=True)
         self.life.places["qq2"] = other

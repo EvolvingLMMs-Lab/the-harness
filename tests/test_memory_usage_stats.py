@@ -16,9 +16,9 @@ import unittest
 from unittest import mock
 
 import helpers  # noqa: F401
-from harness_agent.chats import Chats
-from harness_agent.life import MAIN, Life
-from harness_agent.state import (
+from harness_agent.places.chats import Chats
+from harness_agent.runtime.life import MAIN, Life
+from harness_agent.memory.state import (
     MEMORY_USE_THROTTLE,
     Identity,
     least_recently_used_first,
@@ -227,7 +227,7 @@ class MemoryFullTableTests(unittest.TestCase):
 
     def setUp(self):
         from harness.runtime.decision.model import USAGE, ChatReply
-        from harness_agent.session import Session
+        from harness_agent.runtime.session import Session
 
         self.tmp = tempfile.TemporaryDirectory()
         self.ident = Identity("default", root=self.tmp.name)
@@ -267,7 +267,7 @@ class MemoryFullTableTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _refused(self, sess):
-        from harness_agent.state import MemoryFullError
+        from harness_agent.memory.state import MemoryFullError
 
         # Whole-store 64KB cap is removed in Phase 1a; verify Session still formats the L4-safe
         # MemoryFullError table if an underlying storage/quota guard raises MemoryFullError.

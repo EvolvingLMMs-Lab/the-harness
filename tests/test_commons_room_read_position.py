@@ -24,9 +24,9 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 
 ROOM_CHAT = "place-commons-room-lounge"
 

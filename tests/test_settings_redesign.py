@@ -12,7 +12,7 @@ from harness import settings as core_settings, spending
 from harness.runtime.decision.model import ChatReply
 from harness.runtime.decision.thoughts import Thought
 from harness.tui import settings as tui_settings, usage as tui_usage
-from harness_agent import state
+from harness_agent.memory import state
 
 
 class SettingsCatalogSSOTTests(unittest.TestCase):

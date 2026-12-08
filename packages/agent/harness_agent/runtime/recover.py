@@ -21,7 +21,7 @@ import shutil
 import time
 
 from harness.sdk import atomic_read_text, data
-from . import state
+from harness_agent.memory import state
 
 # Recoverable runtime state files whose corruption can safely be quarantined and rebuilt.
 # Persistent user content (SOUL.md, USER.md, memory/, sessions/, identity.json) is never touched here.
@@ -154,7 +154,7 @@ def _recovery_prompt(identity_id: str | None, problems: dict, identity_errors: d
 def _agent_diagnose(server, *, identity_id: str | None, problems: dict, identity_errors: dict,
                     healed: list[str], tail: str) -> str:
     """Run a single bounded Life-free diagnosis/repair turn using the configured model."""
-    from .cli import model_config
+    from harness_agent.cli import model_config
 
     agents_dir = state.agents_root()
     model_entry = None

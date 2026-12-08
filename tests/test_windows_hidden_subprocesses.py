@@ -376,7 +376,7 @@ class HiddenWindowHelperTests(unittest.TestCase):
 
 class RuntimeSubprocessRegressionTests(unittest.TestCase):
     def test_tree_git_run_git_passes_create_no_window_and_new_process_group(self):
-        from harness_agent import tree_git
+        from harness_agent.tree import tree_git
 
         fake_proc = mock.MagicMock()
         fake_proc.communicate.return_value = ("ok", "")
@@ -407,7 +407,7 @@ class RuntimeSubprocessRegressionTests(unittest.TestCase):
         )
 
     def test_tree_git_terminate_process_tree_taskkill_passes_create_no_window(self):
-        from harness_agent import tree_git
+        from harness_agent.tree import tree_git
 
         fake_proc = mock.MagicMock()
         fake_proc.poll.return_value = None

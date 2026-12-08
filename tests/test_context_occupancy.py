@@ -13,10 +13,10 @@ from unittest import mock
 
 import helpers  # noqa: F401
 from harness.tui import control as tui_control
-from harness_agent.chats import Chats
-from harness_agent.life import Life
-from harness_agent.session import Session
-from harness_agent.state import Identity
+from harness_agent.places.chats import Chats
+from harness_agent.runtime.life import Life
+from harness_agent.runtime.session import Session
+from harness_agent.memory.state import Identity
 from harness_app import overview as app_overview
 
 

@@ -23,8 +23,8 @@ class CalendarTests(TestCase):
         self.folder.cleanup()
 
     def life(self, chat, clock=None):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         life = Life(Identity("default"), model=lambda: chat, tasks=lambda row: NoTasks(), clock=clock or time.time)
         life.start()
@@ -180,7 +180,7 @@ class CalendarTests(TestCase):
 
     def test_week_projects_live_running_turn_until_it_finishes(self):
         import threading
-        from harness_agent.life import Job
+        from harness_agent.runtime.life import Job
 
         now = [datetime(2026, 12, 2, 0, 1, 0).timestamp()]
         entered = threading.Event()
@@ -234,7 +234,7 @@ class CalendarTests(TestCase):
             life.close()
 
     def test_week_excludes_compact_and_review_only_live_jobs(self):
-        from harness_agent.life import Job
+        from harness_agent.runtime.life import Job
 
         now = [datetime(2026, 12, 2, 0, 5, 0).timestamp()]
         life = self.life(Recorder([]), lambda: now[0])

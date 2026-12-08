@@ -12,8 +12,8 @@ from harness import settings
 from harness.core.http import Preempted
 from harness.host import login
 from harness.runtime.decision.model import ChatReply
-from harness_agent.life import Life, MAX_AUTO_RESUME_ATTEMPTS
-from harness_agent.state import Identity, save as state_save
+from harness_agent.runtime.life import Life, MAX_AUTO_RESUME_ATTEMPTS
+from harness_agent.memory.state import Identity, save as state_save
 
 
 def wait_for(predicate, timeout=10.0):

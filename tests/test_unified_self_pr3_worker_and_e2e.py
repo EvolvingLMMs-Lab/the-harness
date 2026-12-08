@@ -44,11 +44,11 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import MAIN, Job, Life
-from harness_agent.state import Identity, sealed_payload_read_probe
-from harness_agent.task_board import OutboxTransitionError, TaskBoard
-from harness_agent.worker import (
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import MAIN, Job, Life
+from harness_agent.memory.state import Identity, sealed_payload_read_probe
+from harness_agent.memory.task_board import OutboxTransitionError, TaskBoard
+from harness_agent.runtime.worker import (
     WORKER_ALLOWED_LIFE_TOOLS,
     WORKER_IDENTITY_WRITE_TOOLS,
     CapabilityCeiling,

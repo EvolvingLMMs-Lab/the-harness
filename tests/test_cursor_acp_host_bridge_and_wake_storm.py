@@ -13,8 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from harness.runtime.safety import approval as approval_ssot
-from harness_agent.experience import ExperienceStream
-from harness_agent.life import MAIN, Life
+from harness_agent.memory.experience import ExperienceStream
+from harness_agent.runtime.life import MAIN, Life
 from harness_external_agents.conversation import AcpConversationRun
 
 

@@ -29,7 +29,7 @@ class TreeEvolveTargetAliasTests(unittest.TestCase):
             {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name},
         )
         self.env.start()
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         self.identity = Identity("default")
 
@@ -38,7 +38,7 @@ class TreeEvolveTargetAliasTests(unittest.TestCase):
         self.folder.cleanup()
 
     def _life(self):
-        from harness_agent.life import Life
+        from harness_agent.runtime.life import Life
 
         life = Life(
             self.identity,

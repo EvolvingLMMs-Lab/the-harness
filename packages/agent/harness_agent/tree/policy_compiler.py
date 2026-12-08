@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from harness.sdk import atomic_write
-from . import places as places_module
-from .reactions import EVIDENCE_RANK, FACTS, holds, holds_tri, is_executable_skill_row, is_fallback_leaf
+from harness_agent.places import places as places_module
+from harness_agent.tree.reactions import EVIDENCE_RANK, FACTS, holds, holds_tri, is_executable_skill_row, is_fallback_leaf
 
 DECISION_TRACE_MAX = 200
 REPLAY_MIN_PRECISION = 0.80
@@ -1102,7 +1102,7 @@ class PolicyCompiler:
            before `paced_own`.
         2. Skill takeover compilation: eligible skill invoked & succeeded >= 2 times on the same
            (place, event_kind) -> compile `{"skill": s}` under `awake_own` before `paced_own`."""
-        from .tree_git import SEED_NODE_NAMES
+        from harness_agent.tree.tree_git import SEED_NODE_NAMES
 
         mode = self.life.learning.mode()
         if mode in ("frozen", "off"):

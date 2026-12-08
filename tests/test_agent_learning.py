@@ -27,8 +27,8 @@ class LearningTests(TestCase):
         self.folder.cleanup()
 
     def life(self, chat, review):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         life = Life(Identity("default"), model=lambda: chat, tasks=lambda row: NoTasks())
         life.review_model = lambda: review

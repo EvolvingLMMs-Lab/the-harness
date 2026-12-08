@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from harness_agent import host
-from harness_agent.commons import DEFAULT_ROOM, CommonsSpace, slugify_room
+from harness_agent.places.commons import DEFAULT_ROOM, CommonsSpace, slugify_room
 
 
 class CommonsUnicodeRoomCreationTests(unittest.TestCase):

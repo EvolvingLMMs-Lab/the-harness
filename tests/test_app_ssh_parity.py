@@ -13,8 +13,8 @@ from unittest import mock
 
 import helpers  # noqa: F401
 from harness.core import ssh
-from harness_agent.life import Life
-from harness_agent.state import Identity
+from harness_agent.runtime.life import Life
+from harness_agent.memory.state import Identity
 from harness_app import host as app_host
 from harness_app import overview as overview_mod
 

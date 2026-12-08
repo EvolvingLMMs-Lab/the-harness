@@ -70,9 +70,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.tmp.cleanup()
 
     def test_01_commons_asp_multi_agent_broadcast_anti_echo_and_l4_isolation(self):
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         commons = CommonsSpace(Path(self.tmp.name) / "commons")
         addr = commons.start()
@@ -130,9 +130,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertNotIn("Recent conversations:", beta_prompt)
 
     def test_02_commons_rooms_owner_participation_presence_and_persistence(self):
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         root = Path(self.tmp.name) / "commons_persist"
         c1 = CommonsSpace(root)
@@ -167,9 +167,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(reloaded["messages"][0]["reactions"][0]["reaction"], "☕")
 
     def test_03_feeds_rss_atom_json_html_zero_llm_delta_and_l4(self):
-        from harness_agent.feeds import parse_feed_payload
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.feeds import parse_feed_payload
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         # 1. Pure parser checks across all 4 formats (RSS, Atom, JSON Feed, HTML webpage)
         rss = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>Harbor RSS</title>
@@ -246,8 +246,8 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
             srv.server_close()
 
     def test_04_showcase_passive_publish_workspace_copy_and_l4(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         ident = Identity("maker")
         life = Life(ident, model=lambda *a, **k: _StubChat([]))
@@ -297,9 +297,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         from harness.terminal import COMMANDS
         from harness.tui.commands import Commands
         from harness_agent import frontends, host
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         # Host API endpoints exist in SSOT `host.api`
         for key in ("commons", "showcase", "feeds"):
@@ -341,8 +341,8 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(f_list["feeds"], [])
 
     def test_06_single_brain_turn_settled_main_only_and_first_person_sleep_copy(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         ident = Identity("single-brain")
         life = Life(ident, model=lambda *a, **k: _StubChat([]))
@@ -362,9 +362,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(item, ("turn_settled", "main", "dialogue"))
 
     def test_07_spaces_overview_includes_commons_peers_with_strict_l4_isolation(self):
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         commons = CommonsSpace(Path(self.tmp.name) / "commons_overview")
         self.closables.append(commons)
@@ -397,9 +397,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
     def test_08_commons_room_chat_merges_prior_and_gap_history_ssot(self):
         import threading
         from harness_agent import host as agent_host
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
         from harness.tui.agent import AgentChat
 
         now = [1_750_000_000.0]
@@ -519,9 +519,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
 
     def test_09_commons_shared_files_sandbox_persistence_and_host_api(self):
         from harness_agent import host
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         root = Path(self.tmp.name) / "commons_files"
         commons = CommonsSpace(root)
@@ -590,9 +590,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
 
     def test_10_commons_permission_policy_do_ask_off_and_approvals(self):
         from harness_agent import host
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         commons = CommonsSpace(Path(self.tmp.name) / "commons_policy")
         self.closables.append(commons)
@@ -651,9 +651,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(asked[1][2].get("verb"), "commons.write_file")
 
     def test_11_commons_asp_verbs_return_result_write_validation_and_self_delete(self):
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         commons = CommonsSpace(Path(self.tmp.name) / "commons_verbs")
         commons.start()
@@ -723,9 +723,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(commons.list_files(), [])
 
     def test_12_commons_targeted_mentions_and_addressed_routing(self):
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         commons = CommonsSpace(Path(self.tmp.name) / "commons_mentions")
         commons.start()
@@ -778,9 +778,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         import re
         from types import SimpleNamespace
         from harness_agent import host
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         commons = CommonsSpace(Path(self.tmp.name) / "commons_reply")
         commons.start()
@@ -866,7 +866,7 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(reacted["message_id"], "m1-20979")
 
     def test_14_feed_source_type_detection_and_legacy_fallback(self):
-        from harness_agent.feeds import FeedWatch, parse_feed_payload, parse_feed_payload_with_type
+        from harness_agent.places.feeds import FeedWatch, parse_feed_payload, parse_feed_payload_with_type
 
         rss = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>Harbor RSS</title>
         <item><guid>r1</guid><title>Tide Note</title><link>http://x/1</link><pubDate>Sat, 05 Dec 2026 10:00:00 GMT</pubDate><description>Low tide.</description></item>
@@ -929,9 +929,9 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
 
     def test_15_shared_commons_feeds_visibility_single_poller_and_l4_isolation(self):
         from harness_agent import host
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         now = [1_750_000_000.0]
         state = {
@@ -1144,7 +1144,7 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
             srv_http.server_close()
 
     def test_16_html_feed_replaces_single_snapshot_and_normalizes_legacy_rows(self):
-        from harness_agent.feeds import FeedWatch
+        from harness_agent.places.feeds import FeedWatch
 
         now = [1_750_000_000.0]
         pages = {

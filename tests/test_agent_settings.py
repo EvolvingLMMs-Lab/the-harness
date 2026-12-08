@@ -150,7 +150,8 @@ class TakeTests(Base):
     def test_a_backup_sent_as_a_file_is_restored_and_a_refusal_says_what_to_do(self):
         import base64
 
-        from harness_agent import state, take
+        from harness_agent.identity import take
+        from harness_agent.memory import state
 
         life = self.life()
         other = state.create("travel", display="Travel")
@@ -310,8 +311,8 @@ class RetentionTests(Base):
 
 class ModelTests(Base):
     def test_a_chat_can_have_a_model_of_its_own(self):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
         from test_agent_life import NoTasks, Recorder
 
         asked = []

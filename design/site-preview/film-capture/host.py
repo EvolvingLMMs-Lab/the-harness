@@ -27,8 +27,8 @@ from harness.host.server import HostServer, TaskHost, mark_data  # noqa: E402
 from harness.paths import data  # noqa: E402
 from harness.sdk import approval  # noqa: E402
 from harness.settings import Settings, change  # noqa: E402
-import harness_agent.chats as chats_module  # noqa: E402
-import harness_agent.life as life_module  # noqa: E402
+import harness_agent.places.chats as chats_module  # noqa: E402
+import harness_agent.runtime.life as life_module  # noqa: E402
 
 
 def L(en, zh):

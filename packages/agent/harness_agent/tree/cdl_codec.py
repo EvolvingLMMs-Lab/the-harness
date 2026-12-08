@@ -39,19 +39,19 @@ import re
 from typing import Any
 
 from harness.sdk import atomic_write
-from .learning import (
+from harness_agent.memory.learning import (
     CDL_FRONTMATTER_KEYS,
     _slug,
     parse_skill_md,
     skill_md,
     validate_cdl_metadata,
 )
-from .reactions import (
+from harness_agent.tree.reactions import (
     Tree,
     validate_tree_invariants,
 )
-from .state import read as read_json, save as save_json
-from .tree_git import CANONICAL_CONTROL_NODES, SEED_NODE_NAMES, T_MIN_HARD_NODES
+from harness_agent.memory.state import read as read_json, save as save_json
+from harness_agent.tree.tree_git import CANONICAL_CONTROL_NODES, SEED_NODE_NAMES, T_MIN_HARD_NODES
 
 # Built-in primitive types always recognized by CDL-Core static validation.
 BUILTIN_TYPES = frozenset({

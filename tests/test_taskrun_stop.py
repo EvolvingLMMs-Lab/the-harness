@@ -11,8 +11,8 @@ import helpers  # noqa: F401  (source paths)
 import harness  # noqa: F401  (a checkout's packages on the import path)
 
 from harness.sdk import TaskRun
-from harness_agent.session import Interrupted, Session
-from harness_agent.state import Identity
+from harness_agent.runtime.session import Interrupted, Session
+from harness_agent.memory.state import Identity
 from test_unified_agent_invariants import ScriptedStreamChat
 
 

@@ -49,10 +49,10 @@ for _p in (
 
 from harness.runtime.decision.model import USAGE, ChatReply
 from harness_agent import host as agent_host
-from harness_agent.chats import MAIN, Chats
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import Job, Life
-from harness_agent.state import Identity
+from harness_agent.places.chats import MAIN, Chats
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import Job, Life
+from harness_agent.memory.state import Identity
 
 
 class _StubChat:

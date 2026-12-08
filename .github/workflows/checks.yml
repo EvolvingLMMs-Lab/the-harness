@@ -58,6 +58,7 @@ jobs:
           PYTHONPATH: src:packages/agent:packages/external-agents:packages/workspace:tests
         run: |
           python -m unittest -v \
+            test_agent_package_layout \
             test_commons_ergonomics_and_safety \
             test_memory_usage_stats \
             test_memory_full_consolidation_deadlock \

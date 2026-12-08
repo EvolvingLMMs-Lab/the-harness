@@ -72,8 +72,8 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         self.tmp.cleanup()
 
     def _make_ghost_life(self, model, *, persona: str = "I am curious and reflective.", name: str = "ghost"):
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         identity = Identity(name)
         (identity.directory / "SOUL.md").write_text(persona, encoding="utf-8")
@@ -232,8 +232,8 @@ class Phase2ContinuousThoughtContractTests(TestCase):
 
     def test_04_thought_momentum_lives_only_on_ghost_bot_and_is_evolvable(self):
         """thought_momentum is a soft evolvable node on agent/ghost-bot only, never in t_min."""
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         # Plain default identity on t_min has NO thought_momentum
         plain_id = Identity("plain-t-min")
@@ -255,8 +255,8 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         fixed-day expiry, updates touched_at, and renders as 'Still on my mind:'."""
         now = 1_750_000_000.0
         clock = [now]
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         identity = Identity("ghost-threads")
         life = Life(identity, model=lambda *a, **k: RecordingChat([]), clock=lambda: clock[0])

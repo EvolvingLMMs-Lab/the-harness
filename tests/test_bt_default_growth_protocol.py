@@ -53,7 +53,7 @@ class GrowingBehaviorTreeProtocolTests(unittest.TestCase):
             {"HARNESS_HOME": str(self.root / "home"), "HARNESS_DATA": str(self.root / "data")},
         )
         self._env.start()
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         self.identity = Identity("default")
 
@@ -62,7 +62,7 @@ class GrowingBehaviorTreeProtocolTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _life(self, *, clock=None, chat=None):
-        from harness_agent.life import Life
+        from harness_agent.runtime.life import Life
 
         life = Life(
             self.identity,
@@ -596,8 +596,8 @@ class GrowingBehaviorTreeProtocolTests(unittest.TestCase):
             life.close()
 
     def test_08_audit_doctor_state_l4_privacy_api_acp_dreaming_and_mcp_schema_cap(self):
-        from harness_agent.migration import doctor
-        from harness_agent.session import _LIFE_TOOL_METADATA
+        from harness_agent.tree.migration import doctor
+        from harness_agent.runtime.session import _LIFE_TOOL_METADATA
 
         life = self._life()
         try:
@@ -689,7 +689,7 @@ class GrowingBehaviorTreeProtocolTests(unittest.TestCase):
             life._session = lambda c: fake_sess
             try:
                 life._run("main", dream_jobs[0])
-                from harness_agent.life import Job
+                from harness_agent.runtime.life import Job
                 rev_job_priv = Job("wake", "main", why=["quiet learning review"], whose="own",
                                    node="quiet_review", review_only=True)
                 life._run("main", rev_job_priv)
@@ -790,7 +790,7 @@ class GrowingBehaviorTreeProtocolTests(unittest.TestCase):
             life.close()
 
     def test_10_nontree_wake_omits_stale_matched_path_while_tree_wake_persists(self):
-        from harness_agent.life import Job
+        from harness_agent.runtime.life import Job
 
         life = self._life()
         try:

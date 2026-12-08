@@ -236,8 +236,8 @@ class CapabilityGatingContracts(unittest.TestCase):
         self.assertIn("delegate(", run_agents_on.config.system_prompt)
 
     def test_resident_session_dynamic_system_advertises_only_active_capabilities(self):
-        from harness_agent.session import Session
-        from harness_agent.state import Identity
+        from harness_agent.runtime.session import Session
+        from harness_agent.memory.state import Identity
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

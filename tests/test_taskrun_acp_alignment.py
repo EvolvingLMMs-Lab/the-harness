@@ -60,9 +60,9 @@ from harness.runtime.execution.skills import resolve as resolve_skills
 from harness.runtime.safety.permissions import Programs
 from harness.runtime.task.run import TaskRun
 from harness.sdk import NoEnvironment, TaskConfig
-from harness_agent.life import Life, MAIN, OWNER_REACTION, OWNER_REACTION_NATIVE
-from harness_agent.session import OTHER_AUTHORITY_LIFE_TOOLS, Session
-from harness_agent.state import Identity
+from harness_agent.runtime.life import Life, MAIN, OWNER_REACTION, OWNER_REACTION_NATIVE
+from harness_agent.runtime.session import OTHER_AUTHORITY_LIFE_TOOLS, Session
+from harness_agent.memory.state import Identity
 from harness_external_agents.conversation import AcpConversationRun
 from harness_external_agents.tool_bridge import ConnectorBridgeServer
 from harness_workspace.session import WorkspaceSession

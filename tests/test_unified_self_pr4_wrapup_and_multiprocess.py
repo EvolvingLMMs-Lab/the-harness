@@ -32,12 +32,13 @@ import unittest
 
 from harness.runtime.decision.model import ChatReply, USAGE
 from harness.sdk import hidden_window_kwargs
-from harness_agent import migration, state as agent_state
-from harness_agent.commons import CommonsSpace
-from harness_agent.life import Life, MAIN
-from harness_agent.state import Identity, rmtree_force
-from harness_agent.task_board import TaskBoard
-from harness_agent.worker import WorkerPolicyError
+from harness_agent.memory import state as agent_state
+from harness_agent.tree import migration
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.runtime.life import Life, MAIN
+from harness_agent.memory.state import Identity, rmtree_force
+from harness_agent.memory.task_board import TaskBoard
+from harness_agent.runtime.worker import WorkerPolicyError
 
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -373,7 +374,7 @@ class TestUnifiedSelfWrapupAndMultiprocess(unittest.TestCase):
             self.assertTrue(opened2["ok"])
             life.task_board.bump_auth("tsk-drift", reason="tightened")
             # Simulate direct completion callback for that sub-window
-            from harness_agent.life import Job
+            from harness_agent.runtime.life import Job
 
             fake_job = Job("delegated", opened2["chat"], whose="own")
             fake_job.result = {"answer": "Should not overwrite drifted task"}
@@ -472,7 +473,7 @@ class TestUnifiedSelfWrapupAndMultiprocess(unittest.TestCase):
         def blocking_handler(_system, _messages, **_kw):
             started_ev.set()
             release_ev.wait(timeout=5.0)
-            from harness_agent.session import Interrupted
+            from harness_agent.runtime.session import Interrupted
             raise Interrupted("the host quit")
 
         # Phase 1: open sub-window with notify_parent="on_done" and bound task_id; simulate host restart mid-turn
@@ -548,7 +549,7 @@ class TestUnifiedSelfWrapupAndMultiprocess(unittest.TestCase):
             self.assertIn("all checks green", tb_after["result_summary"])
 
             # Verify idempotency: re-invoking _on_delegated_finished for the same delegation does NOT double-notify
-            from harness_agent.life import Job
+            from harness_agent.runtime.life import Job
 
             dup_job = Job("wake", child_chat, why=["resumed_after_restart"], resumed_delegated=True)
             dup_job.result = {"answer": "duplicate"}
@@ -607,7 +608,7 @@ class TestUnifiedSelfWrapupAndMultiprocess(unittest.TestCase):
         worker = (
             "import json, sys, time\n"
             "from pathlib import Path\n"
-            "from harness_agent.task_board import TaskBoard, TaskStaleError\n"
+            "from harness_agent.memory.task_board import TaskBoard, TaskStaleError\n"
             "barrier, idir, wid = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]\n"
             "tb = TaskBoard(idir)\n"
             "while not barrier.exists():\n"
@@ -635,7 +636,7 @@ class TestUnifiedSelfWrapupAndMultiprocess(unittest.TestCase):
         worker = (
             "import json, sys, time\n"
             "from pathlib import Path\n"
-            "from harness_agent.task_board import TaskBoard\n"
+            "from harness_agent.memory.task_board import TaskBoard\n"
             "barrier, idir, wid = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]\n"
             "tb = TaskBoard(idir)\n"
             "while not barrier.exists():\n"
@@ -658,7 +659,7 @@ class TestUnifiedSelfWrapupAndMultiprocess(unittest.TestCase):
         worker = (
             "import json, sys, time\n"
             "from pathlib import Path\n"
-            "from harness_agent.commons import CommonsSpace\n"
+            "from harness_agent.places.commons import CommonsSpace\n"
             "barrier, cdir, wid = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]\n"
             "cs = CommonsSpace(cdir)\n"
             "while not barrier.exists():\n"

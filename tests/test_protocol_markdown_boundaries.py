@@ -69,7 +69,7 @@ class ProtocolMarkdownBoundaryTests(unittest.TestCase):
         self.assertEqual(parsed.body, "print(42)")
 
     def test_stream_reply_text_does_not_blank_prose_quoting_tags(self):
-        from harness_agent.session import stream_reply_text
+        from harness_agent.runtime.session import stream_reply_text
 
         quoted = '规则原文是 `<done>brief reason</done>` 以及 `<python>print(1)</python>`。'
         self.assertEqual(stream_reply_text(quoted), quoted)
@@ -79,7 +79,7 @@ class ProtocolMarkdownBoundaryTests(unittest.TestCase):
 
     def test_zero_width_dsml_and_ascii_pipe_never_leak_as_prose(self):
         from harness import transcript
-        from harness_agent.session import stream_reply_text
+        from harness_agent.runtime.session import stream_reply_text
 
         # Exact byte pattern captured from real DeepSeek V4.1 Flash OpenRouter traces:
         # U+FF5C + U+200B (ZERO WIDTH SPACE) + DSML + U+FF5C

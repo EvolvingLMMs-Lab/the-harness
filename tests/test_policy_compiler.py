@@ -26,7 +26,7 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.env = mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name})
         self.env.start()
-        from harness_agent.state import Identity
+        from harness_agent.memory.state import Identity
 
         self.identity = Identity("default")
 
@@ -35,7 +35,7 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
         self.folder.cleanup()
 
     def _life(self, chat=None, clock=None):
-        from harness_agent.life import Life
+        from harness_agent.runtime.life import Life
 
         life = Life(self.identity, model=lambda: (chat or Recorder([])), tasks=lambda row: NoTasks(),
                     clock=clock or Clock())
@@ -146,7 +146,7 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
             life.close()
 
     def test_policy_compiler_replay_precision_gate_and_deterministic_distillation(self):
-        from harness_agent.policy_compiler import replay_check
+        from harness_agent.tree.policy_compiler import replay_check
 
         # Replay gate rejects low precision and negative feedback
         traces_mixed = [
@@ -386,7 +386,7 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
             expected_last_non_owner_times = [
                 life.compiler.trace.read()[8 + i]["time"] for i in range(15, 25)
             ]
-            from harness_agent.policy_compiler import _fmt_trace_time
+            from harness_agent.tree.policy_compiler import _fmt_trace_time
 
             self.assertEqual(
                 [c["time"] for c in non_owner_slice],

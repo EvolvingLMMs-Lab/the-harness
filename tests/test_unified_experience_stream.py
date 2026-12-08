@@ -39,16 +39,16 @@ for _p in (
 
 from harness.runtime.decision import loop as decisions
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent.chats import MAIN
-from harness_agent.commons import CommonsSpace
-from harness_agent.experience import ExperienceStream, scrub_secrets
-from harness_agent.life import Life
-from harness_agent.session import (
+from harness_agent.places.chats import MAIN
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.memory.experience import ExperienceStream, scrub_secrets
+from harness_agent.runtime.life import Life
+from harness_agent.runtime.session import (
     OTHER_AUTHORITY_LIFE_TOOLS,
     SHARED_ROOM_ALLOWED_LIFE_TOOLS,
     Session,
 )
-from harness_agent.state import Identity
+from harness_agent.memory.state import Identity
 
 
 class _StubChat:
@@ -1056,7 +1056,7 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         ident = Identity("neon-backfill")
         now = 1796420000.0
         # Seed chats DB BEFORE Life starts (simulating upgrade from pre-#410 identity)
-        from harness_agent.chats import Chats
+        from harness_agent.places.chats import Chats
 
         chats = self._track(Chats(ident))
         chats.ensure(MAIN, kind="main", title="Main")
@@ -1294,7 +1294,7 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         self.assertNotIn("Your tree of reactions:", ext_notes)
 
     def test_generous_projection_a_bounds_preserve_900_char_entry(self):
-        from harness_agent.experience import MAX_RENDERED_PRIVATE_ENTRY_CHARS
+        from harness_agent.memory.experience import MAX_RENDERED_PRIVATE_ENTRY_CHARS
 
         ident = Identity("neon-900")
         stream = ExperienceStream(ident.directory, clock=lambda: 1796440000.0)

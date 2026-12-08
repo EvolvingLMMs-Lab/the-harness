@@ -11,8 +11,8 @@ import helpers  # noqa: F401
 sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
 
 from harness.runtime.decision.model import ChatReply, ScriptedChat
-from harness_agent.session import Session
-from harness_agent.state import Identity
+from harness_agent.runtime.session import Session
+from harness_agent.memory.state import Identity
 
 
 class PersistentAgentTests(TestCase):

@@ -24,7 +24,7 @@ for _p in (
 
 from harness.sdk import Problem
 from harness_agent import host as agent_host
-from harness_agent.commons import CommonsSpace, DEFAULT_ROOM
+from harness_agent.places.commons import CommonsSpace, DEFAULT_ROOM
 
 
 class _StubServer:
@@ -250,7 +250,7 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
             self.assertIn(name, hint)
 
     def test_05_room_and_message_mgmt_events_are_internal_no_spurious_wakes(self):
-        from harness_agent.life import Life
+        from harness_agent.runtime.life import Life
 
         for ev in ("commons.room_renamed", "commons.room_deleted", "commons.message_deleted"):
             self.assertIn(ev, Life._INTERNAL_KINDS)

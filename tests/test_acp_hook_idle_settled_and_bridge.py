@@ -38,9 +38,9 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.sdk import TaskConfig, approval  # noqa: E402
-from harness_agent.life import Job, Life, MAIN  # noqa: E402
-from harness_agent.places import FolderPlace, _ignored_rel  # noqa: E402
-from harness_agent.state import Identity  # noqa: E402
+from harness_agent.runtime.life import Job, Life, MAIN  # noqa: E402
+from harness_agent.places.places import FolderPlace, _ignored_rel  # noqa: E402
+from harness_agent.memory.state import Identity  # noqa: E402
 from harness_external_agents.bt_hook import BTHookSessionConfig, SUPPORTED_VENDORS  # noqa: E402
 from harness_external_agents.conversation import AcpConversationRun  # noqa: E402
 from test_agent_life import NoTasks, Recorder  # noqa: E402

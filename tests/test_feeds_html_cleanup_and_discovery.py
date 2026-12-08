@@ -72,7 +72,7 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.tmp.cleanup()
 
     def test_01_strip_html_removes_non_content_blocks_comments_unclosed_and_decodes_entities(self):
-        from harness_agent.feeds import _strip_html, parse_feed_payload_with_type
+        from harness_agent.places.feeds import _strip_html, parse_feed_payload_with_type
 
         raw = (
             "<!-- secret comment -->"
@@ -135,7 +135,7 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.assertEqual(i_jf[0]["summary"], "Hello & welcome—clean summary.")
 
     def test_02_webpage_html_boilerplate_stability_and_main_content_preference(self):
-        from harness_agent.feeds import FeedWatch, parse_feed_payload_with_type
+        from harness_agent.places.feeds import FeedWatch, parse_feed_payload_with_type
 
         def _render_page(sponsor_banner: str, main_text: str) -> bytes:
             return (
@@ -233,7 +233,7 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.assertEqual(h_items[0]["summary"], "Announcement Banner")
 
     def test_03_discover_alternate_feeds_filtering_resolution_and_dedup(self):
-        from harness_agent.feeds import discover_alternate_feeds
+        from harness_agent.places.feeds import discover_alternate_feeds
 
         html = b"""<!doctype html>
         <html><head>
@@ -260,7 +260,7 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         )
 
     def test_04_subscribe_auto_discovery_upgrade_persistence_and_custom_title(self):
-        from harness_agent.feeds import FeedWatch
+        from harness_agent.places.feeds import FeedWatch
 
         pages = {
             "https://site-rss.example/": (
@@ -323,7 +323,7 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.assertEqual(by_url["https://cdn.example/feed.json"]["discovered_from"], "https://site-json.example/")
 
     def test_05_broken_or_html_alternates_fallback_warning_candidate_cap_and_error_behavior(self):
-        from harness_agent.feeds import FeedWatch
+        from harness_agent.places.feeds import FeedWatch
 
         fetched: list[str] = []
 
@@ -404,7 +404,7 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.assertNotIn("warning", res_err)
 
     def test_06_duplicate_discovery_merges_without_duplicate_rows_and_seed_false_is_offline(self):
-        from harness_agent.feeds import FeedWatch
+        from harness_agent.places.feeds import FeedWatch
 
         fetched: list[str] = []
         pages = {
@@ -459,9 +459,9 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.assertNotIn("discovered_from", offline)
 
     def test_07_l4_shared_room_subscribe_refusal_remains_intact(self):
-        from harness_agent.commons import CommonsSpace
-        from harness_agent.life import Life
-        from harness_agent.state import Identity
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
 
         commons = CommonsSpace(Path(self.tmp.name) / "commons_l4")
         self.closables.append(commons)
