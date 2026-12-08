@@ -3318,27 +3318,26 @@ class Session:
                     )
                     if not schema_drifted:
                         return self._task_run
-                old_run = self._task_run
-                old_thread = self._task_thread
-                self._task_run = None
-                self._task_thread = None
-                self._release_env = None
-                self._close_browser_bridge()
-                try:
-                    old_run.close()
-                except Exception:
-                    pass
-                try:
-                    if old_thread is not None:
-                        old_thread.join(timeout=3.0)
-                except Exception:
-                    pass
 
-            # Clean up any previous exited handle.
+            # Clean up any previous run/thread — including a still-alive ERROR/FINISHED
+            # thread finishing teardown — before launching a replacement in the same run_dir.
+            old_run = self._task_run
+            old_thread = self._task_thread
             self._task_run = None
             self._task_thread = None
             self._release_env = None
             self._close_browser_bridge()
+            if old_thread is not None and old_thread.is_alive():
+                if old_run is not None:
+                    try:
+                        old_run.close()
+                    except Exception:
+                        pass
+                if old_thread is not threading.current_thread():
+                    try:
+                        old_thread.join(timeout=5.0)
+                    except Exception:
+                        pass
 
             kept = saved_conversation(self.run_dir)
             if kept is None and self.run_dir.exists():

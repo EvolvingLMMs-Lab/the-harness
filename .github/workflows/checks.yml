@@ -81,6 +81,7 @@ jobs:
             test_agent_automaton_providers_and_caps \
             test_agent_automaton_acp_tier2 \
             test_acp_hook_idle_settled_and_bridge \
+            test_acp_error_teardown_recovery \
             test_agent_window_spawning \
             test_commons_room_read_position \
             test_handoff_silent_delivery_receipt \

@@ -1889,6 +1889,13 @@ class AcpConversationRun:
                 kind = item.get("kind")
                 if kind == "turn":
                     self._run_turn(str(item.get("text") or ""), tuple(item.get("files") or ()))
+                    if self.status == "ERROR":
+                        self.trace.emit(
+                            "state",
+                            status="ERROR",
+                            reason=self.summary.get("error") or "turn failed",
+                        )
+                        break
                 elif kind == "compact":
                     done_ev = item["done"]
                     box = item["box"]

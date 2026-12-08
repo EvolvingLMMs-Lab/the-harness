@@ -143,8 +143,20 @@ def classify_error_kind(error: BaseException | str | None, *, code: str | None =
         "bad gateway", "service unavailable", "http_error",
     )):
         return "http_error"
+    if any(tok in text for tok in (
+        "acp connection ended",
+        "acp agent disconnected",
+        "acp session is not connected",
+    )):
+        return "acp_error"
     if any(tok in text for tok in ("connection", "network", "dns", "refused", "reset by peer")):
         return "network_error"
+    if exc_name == "AcpError" or any(tok in text for tok in (
+        "acperror",
+        "acp request failed",
+        "acp_error",
+    )):
+        return "acp_error"
     if code and isinstance(code, str) and code.strip():
         return _slug(code)[:32]
     return "exception"
