@@ -34,7 +34,7 @@ the-harness agent list
 ```
 
 `the-harness agent new ID --from OTHER` copies another identity's persona, skills and
-reactions, never its memory or conversations. `--card FILE` takes a character card
+custom Growing Behavior Tree branches, never its memory or conversations. `--card FILE` takes a character card
 (Character Card V3, V2 or V1, as `.png` or `.json`): its name goes into `IDENTITY.md`, its
 description, personality and system prompt into `SOUL.md`, and a PNG card becomes the
 avatar. Other fields of the card are ignored.
@@ -65,14 +65,19 @@ Each identity lives in `$HARNESS_HOME/agents/ID/` (`~/.cache/harness/agents/ID/`
 | `IDENTITY.md` | the display name and the avatar |
 | `SOUL.md` | personality, tone and limits, read at the start of every turn |
 | `USER.md` | what it knows about you, read at the start of every turn |
-| `MEMORY.md`, `memory/` | its memory: one file per entry and an index |
-| `library/` | its own learning library |
+| `MEMORY.md`, `memory/`, `memory/.index.json` | its unbounded addressable memory store (`memory/*.md` and `memory/archive/*.md`) and self-healing `O(1)` index |
+| `tree/`, `tree-stats.json` | its Git-backed Growing Behavior Tree (`manifest.json` + `nodes/<name>.json`, Format 8) and runtime counters outside Git |
+| `skills/`, `library/` | its `SKILL.md` behaviors/skills and learning library |
 | `sessions/` | its conversations |
 | `identity.json` | machine data: its public key, model choice and format |
 
 Edit `SOUL.md`, `USER.md` and the files in `memory/` with any editor; the next turn
-reads them. A memory entry holds at most 1200 characters. Identities share nothing by
-default: one never sees another's memory, conversations or library.
+reads them (and `memory/.index.json` self-heals on external edits). Each memory entry holds
+at most 2,000 characters, with no whole-store size cap: `global` and `chat` entries share a
+4,000-character always-loaded hot register (8,000 characters combined with a bound `project`
+place), while `scoped` entries stay at zero prompt tokens until mounted by a Growing Behavior
+Tree `inject` branch. Identities share nothing by default: one never sees another's memory,
+conversations or library.
 
 Each identity also has a key pair, which environments use to recognise it. The private
 key is kept next to the folders, readable only by you, and never goes into a share. You

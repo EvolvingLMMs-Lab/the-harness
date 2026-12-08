@@ -173,6 +173,15 @@ the service is not available, the skill is turned off and its text leaves the pr
 
 ## Agent Skills
 
-A folder with a `SKILL.md` (the Agent Skills format) needs no code: the agent sees its
-name and description, and reads its instructions and files when a task needs them.
-[Connect MCP servers and Agent Skills](/docs/extend/mcp/) describes them.
+A folder with a `SKILL.md` (the Agent Skills format, [agentskills.io](https://agentskills.io))
+needs no code: the agent sees its name and description, and reads its instructions and files
+when a task needs them ([Connect MCP servers and Agent Skills](/docs/extend/mcp/)).
+
+In a [Ghost Bot](/docs/concepts/resident-agent/) identity (`skills/<name>/`), a `SKILL.md`
+folder can either carry an executable stdlib skill (`program.py` + `test.py`, which promotes
+to `effective` once verified in real use so 0-LLM Growing Behavior Tree `skill` nodes can
+invoke it directly) or stay a declarative or hybrid behavior with optional CDL `achieves` and
+an L4-verified read-only `check` (`program`, `observe`, or `receipt`). Invoking a behavior
+with `achieves` and `check` suspends an `achieve_hole` until verification passes via
+`resume_hole`; declarative behaviors record usage statistics on closure without auto-demoting
+or promoting to 0-LLM tree `skill` nodes.

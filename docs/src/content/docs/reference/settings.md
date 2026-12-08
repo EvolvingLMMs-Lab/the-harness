@@ -219,8 +219,8 @@ may be an identity's own in the same way.
 | `agent.daily_budget` | US dollars, 0 to 10000 (default `0.0`: no limit) | what an identity's model calls may cost a day, reset at 0:00 local time (0: no limit); checked before every call; a call already made finishes. `the-harness usage --raise-today DOLLARS` raises it for today only ([Limit what an identity spends](/docs/use/spending/)) |
 | `agent.daily_calls` | 0 to 1000000 (default `0`: no limit) | an identity's model calls a day that have no price (0: no limit): a model on this computer or this network, or a provider that reports no cost and has no `prices` in the model list |
 | `agent.reserve` | US dollars (default `0.0`: none) | the part of the daily budget kept for what you ask; its own work cannot use it |
-| `agent.proactive` | `on`, `learn_only`, `off` (default `off`) | whether it acts on its own when something is due: always, only to learn, or only when something calls for it |
-| `agent.stale_hours` | 0 to 720 (default `6`) | on waking, events older than this reach the model as one summary |
+| `agent.proactive` | `on`, `learn_only`, `off` (default `on`) | whether it acts on its own when the world changes, an intention or calendar entry is due, or practice is ready: on (`on`), only to learn (`learn_only`), or only when invoked (`off`) |
+| `agent.stale_hours` | 0 to 720 (default `0`: keep real timestamps) | on waking, events older than this reach the model as one summary (`0`: keep all events with their real timestamps) |
 | `agent.keep_days` | 0 to 3650 (default `0`: for good) | days the raw record of its conversations is kept (0: for good); what it learned and its summaries stay, and an item whose record is gone shows it as expired |
 | `agent.model` | an entry of the model list (default: empty) | the identity's model; empty: the default model. One chat may use another for itself |
 | `agent.autostart` | `true`, `false` (default `true`) | start the session host at login; the value is whether the login item exists, and changing it installs or removes the item |

@@ -138,7 +138,7 @@ button). The main conversation is neither archived nor deleted.
 ## Calendar
 
 **Calendar**, in the left column, shows what the agent did and what is planned: what you
-asked for, what it did on its own, what it learned, the reactions that ran, and when it was
+asked for, what it did on its own, what it learned, the Growing Behavior Tree actions that ran, and when it was
 asleep. Each looks different, and each carries a mark for how it ended.
 
 - **Views.** Day, Week, Month and Year, from the buttons at the top right or the keys below.
@@ -179,7 +179,7 @@ with **Edit…**, where rules are added and removed.
 | Usage | What was spent and how many calls were made, by day, by chat, by kind and by model, for today, 7 days or 30 days; today's limit with **Raise today's limit** (see [Limit what an identity spends](/docs/use/spending/)) |
 | Permissions and limits | What waits for you, what it asks before doing, the daily limit and the part kept for you, pause, and how much it does on its own |
 | Packages | Installed packages (switch, update, remove) and the registry to search and install from |
-| What it learned | Skills, the tree of reactions and memory: what each is from, how often it was used, the change against the version before, undo, delete; shared libraries, read only |
+| What it learned | Skills, the Growing Behavior Tree and memory: what each is from, how often it was used, the change against the version before, undo, delete; shared libraries, read only |
 | Connectors | Channels, MCP servers, external agents and skill sources, each with add, test and remove |
 | Computer | The places it can work in and how much it does on its own in each; the real mouse and keyboard, what it learns of your other windows, where a new chat works, the background browser and a display of its own |
 | Personalization | Its name, the files that describe who it is, and which instruction files a new chat reads |

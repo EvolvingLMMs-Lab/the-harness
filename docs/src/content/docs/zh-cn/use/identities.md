@@ -26,7 +26,7 @@ the-harness agent rename "小林" --identity work
 the-harness agent list
 ```
 
-`the-harness agent new ID --from OTHER` 复制另一个身份的人设、技能和反应，不复制记忆和对话。`--card FILE` 读取角色卡（Character Card V3、V2 或 V1，`.png` 或 `.json`）：名字写进 `IDENTITY.md`，描述、性格和 system prompt 写进 `SOUL.md`，PNG 角色卡本身作为头像。角色卡的其他字段忽略。
+`the-harness agent new ID --from OTHER` 复制另一个身份的人设、技能和生长行为树自定义分支，不复制记忆和对话。`--card FILE` 读取角色卡（Character Card V3、V2 或 V1，`.png` 或 `.json`）：名字写进 `IDENTITY.md`，描述、性格和 system prompt 写进 `SOUL.md`，PNG 角色卡本身作为头像。角色卡的其他字段忽略。
 
 ## 命令作用于哪个身份
 
@@ -49,12 +49,13 @@ the-harness --identity work
 | `IDENTITY.md` | 显示名和头像 |
 | `SOUL.md` | 性格、语气和界限，每轮开始时读取 |
 | `USER.md` | 它对你的了解，每轮开始时读取 |
-| `MEMORY.md`、`memory/` | 记忆：每条一个文件，外加索引 |
-| `library/` | 它自己的学习库 |
+| `MEMORY.md`、`memory/`、`memory/.index.json` | 无总容量上限的可寻址记忆库（`memory/*.md` 与 `memory/archive/*.md`）及自动自愈的 `O(1)` 索引 |
+| `tree/`、`tree-stats.json` | Git 版本化的生长行为树（`manifest.json` + `nodes/<name>.json`，Format 8）及存放在 Git 之外的运行期计数 |
+| `skills/`、`library/` | `SKILL.md` 行为/技能与学习库 |
 | `sessions/` | 它的对话 |
 | `identity.json` | 机器数据：公钥、模型选择和格式版本 |
 
-`SOUL.md`、`USER.md` 和 `memory/` 里的文件可以用任何编辑器修改，下一轮就会读到。一条记忆最多 1200 个字符。身份之间默认什么都不共享：一个身份看不到另一个的记忆、对话和学习库。
+`SOUL.md`、`USER.md` 和 `memory/` 里的文件可以用任何编辑器修改，下一轮就会读到（外部修改后 `memory/.index.json` 会自动自愈）。每条记忆最多 2,000 个字符，整个记忆库无总容量上限：`global` 与 `chat` 共享 4,000 字符的常驻热寄存器（绑定 `project` 空间时合并上限为 8,000 字符），`scoped` 条目在被生长行为树的 `inject` 分支按需挂载前占用零提示词 token。身份之间默认什么都不共享：一个身份看不到另一个的记忆、对话和学习库。
 
 每个身份还有一对密钥，环境用它来认出这个身份。私钥放在身份文件夹旁边，只有你能读，永远不会进入分享包。你不需要管理它；`the-harness agent about -v` 显示它的指纹。
 

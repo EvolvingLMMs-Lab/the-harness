@@ -6,8 +6,9 @@ description: "The reactive layer is one tree: a behaviour tree whose nodes say w
 An agent does two kinds of things. It answers what happens to it and around it, and is
 then where it was. And it sets out to make something the case that is not. The first is
 the **reactive layer**: a tree of reflexes that acts by itself, all the time, without the
-model. The second is the model's, done by its programs and over when it is done. The tree
-never sets out for anything.
+model. The second is the model's, done by its programs and over when it is done. The tree never sets out for anything. (This page covers per-run episode reflexes set with
+`set_reflex`; for a resident Ghost Bot identity's persistent Git-backed **Growing Behavior
+Tree** under `<identity>/tree/`, see [Ghost Bot](/docs/concepts/resident-agent/).)
 
 What decides which kind a behaviour is, is how it begins, not what comes of it: a reflex
 begins because a condition came to hold by itself (the agent is hurt, something it needs

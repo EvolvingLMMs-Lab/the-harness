@@ -9,7 +9,7 @@ Python (`harness.sdk.Agent`):
 
 | Command | What it does | Its key and credentials |
 |---|---|---|
-| `the-harness agent share ID --to PLACE` | shares persona, avatar, skills and reactions | never go |
+| `the-harness agent share ID --to PLACE` | shares persona, avatar, skills and custom Growing Behavior Tree branches | never go |
 | `the-harness agent adopt SOURCE` | makes a new identity from a shared one | a new key |
 | `the-harness agent backup ID` | a full backup, encrypted with a passphrase | go, encrypted |
 | `the-harness agent restore FILE` | restores a backup on this computer | come back |
@@ -22,13 +22,15 @@ the-harness agent share default --to github:you/yu-agent
 ```
 
 The package carries the persona (`SOUL.md`, `IDENTITY.md`), the avatar, the skills with their
-programs and tests, and the reactions you or it added. Memory and `USER.md` (what it knows
-about you) stay unless you add `--with-memory`. The private key, channel credentials, model
-keys, conversations, calendar and spending never go.
+programs and tests, and the custom `soft` nodes you or it added to its Growing Behavior Tree
+(exported as a portable `reactions.json` without seed or `hard` nodes and without runtime
+counters). Memory and `USER.md` (what it knows about you) stay unless you add
+`--with-memory`. The private key, channel credentials, model keys, conversations, calendar
+and spending never go.
 
 Before anything is sent, the command prints every text that will become public, file by
 file, and asks `Publish? [y/N]`. Places of this computer become names (your home folder
-becomes `~`), and the groups its reactions name become placeholders such as `<group>`. If a
+becomes `~`), and the groups its Growing Behavior Tree nodes name become placeholders such as `<group>`. If a
 model key or a channel token appears in any of it, the share stops and says which file holds
 it. A script that has checked the output gives `--yes`.
 
@@ -51,8 +53,8 @@ the-harness agent share default --card --to yu.json
 ```
 
 `--card` writes a Character Card V3 with only the name and the persona: as JSON, or inside
-the avatar PNG (which needs `avatar.png` in the identity folder). Skills, reactions and memory
-are not in a card.
+the avatar PNG (which needs `avatar.png` in the identity folder). Skills, Growing Behavior
+Tree branches and memory are not in a card.
 
 ## Adopt an identity
 
@@ -72,9 +74,9 @@ the-harness agent adopt --test --identity buddy
 ```
 
 A skill whose test passes is *own test passed* and is used from then on; one that fails or has
-no test stays proposed. Adopted reactions start **disabled**; enable them one by one in
-Settings › What it learned or with `the-harness library`. A character card gives a name, a persona
-(`SOUL.md`) and, for a PNG card, the avatar; its other fields are ignored.
+no test stays proposed. Adopted Growing Behavior Tree nodes start **disabled**; enable them one
+by one in Settings › What it learned or with `the-harness library`. A character card gives a
+name, a persona (`SOUL.md`) and, for a PNG card, the avatar; its other fields are ignored.
 
 ## Back up and restore
 
@@ -83,7 +85,8 @@ the-harness agent backup default -o yu.harness-backup
 ```
 
 The backup holds the whole identity: persona, memory, conversations, learning library,
-reactions, calendar, spending record, its private key and this identity's channel credentials.
+Growing Behavior Tree (`tree/` and `tree-stats.json`), calendar, spending record, its private
+key and this identity's channel credentials.
 The model keys are shared by all identities and go only with `--with-keys`. It asks for a
 passphrase twice; a script sets `HARNESS_BACKUP_PASSPHRASE`. Keep the file private: anyone
 with it and the passphrase can be this identity.
@@ -118,7 +121,8 @@ it, a running host pauses it, and opening it there afterwards (`the-harness agen
 backup on that computer brings it back.
 
 To change the model instead, pick another one for the identity in Settings › Model, or tell it;
-`/model` changes the model of one chat only. Persona, memory, skills and reactions stay.
+`/model` changes the model of one chat only. Persona, memory, skills and its Growing Behavior
+Tree stay.
 
 ## Bring an agent over from OpenClaw or Hermes
 
@@ -136,7 +140,7 @@ else `~/.hermes`). The first opening of the app offers the same as "bring it ove
 | OpenClaw | `SOUL.md`, `IDENTITY.md` (name), `AGENTS.md` (as instructions in `SOUL.md`), `USER.md` | `MEMORY.md` and `memory/*.md` | `skills/*/SKILL.md` |
 | Hermes | `SOUL.md`, `profile.yaml` (display name), `memories/USER.md` | `memories/MEMORY.md` | `skills/**/SKILL.md` |
 
-Memory becomes entries in `memory/`, private, at most 1200 characters each. Skills come as
+Memory becomes entries in `memory/`, private, at most 2,000 characters each. Skills come as
 *proposed*. Configuration, `.env`, `auth.json`, OpenClaw's `credentials/` and Hermes's platform
 state are never read, so no channel token or key comes along and one token is never used by
 two agents at once. Afterwards it suggests stopping the original agent (`openclaw gateway

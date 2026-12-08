@@ -148,5 +148,6 @@ file = "guides/rigging.md"    # 没有函数等它的页
 
 ## Agent Skills
 
-包含 `SKILL.md` 的文件夹（Agent Skills 格式）不需要代码：agent 看到它的名字和描述，在任务需要时读取它的说明和文件。
-[接入 MCP 服务器和 Agent Skills](/docs/zh-cn/extend/mcp/) 介绍了它们。
+包含 `SKILL.md` 的文件夹（Agent Skills 格式，[agentskills.io](https://agentskills.io)）不需要代码：agent 看到它的名字和描述，在任务需要时读取它的说明和文件（[接入 MCP 服务器和 Agent Skills](/docs/zh-cn/extend/mcp/)）。
+
+在 [Ghost Bot](/docs/zh-cn/concepts/resident-agent/) 身份（`skills/<name>/`）中，`SKILL.md` 文件夹既可以附带可执行的标准库技能（`program.py` + `test.py`，经真实执行验证晋升为 `effective` 后，可供生长行为树的零模型成本 `skill` 节点直接调用），也可以作为声明式或混合行为，可选声明 CDL `achieves` 目标与经 L4 只读校验的 `check`（`program`、`observe` 或 `receipt`）。调用带 `achieves` 与 `check` 的行为会挂起 `achieve_hole`，直到通过 `resume_hole` 完成验证；声明式行为在闭环结束时记录使用统计，不会自动降级，也不会晋升为零模型成本生长行为树 `skill` 节点。
