@@ -150,8 +150,9 @@
 .life-mid .lc-pair .lc{padding:16px 18px}
 .life-mid .lc-k{margin:0;font:11px/1.3 var(--ar-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ar-muted)}
 .life-mid .lc-t{display:block;margin:4px 0 14px;font:600 22px var(--ar-display)}
-.life-mid .lc-mem{opacity:.6}
-.life-mid .lc-note s{display:block;height:7px;margin:0 0 11px;border-radius:4px;background:color-mix(in srgb,var(--ar-muted) 30%,transparent)}
+.life-mid .lc-mem{opacity:.8}
+.life-mid .lc-note span{display:block;padding:7px 0;border-bottom:1px solid var(--hair);font-size:13px;line-height:1.3;color:var(--ar-muted)}
+.life-mid .lc-note span:last-child{border-bottom:0}
 .life-mid .lc-skill{border-color:color-mix(in srgb,var(--ar-accent) 60%,transparent)}
 .life-mid .lc-skill .lc-t{color:var(--ar-accent)}
 .life-mid .lc-tree{display:block;width:100%;max-width:240px;height:auto;margin-inline:auto;overflow:visible}
@@ -170,7 +171,8 @@
 .life-mid .lc-r{display:flex;align-items:center;gap:10px;min-height:38px;border-bottom:1px solid var(--hair)}
 .life-mid .lc-r time{flex:none;width:42px;font:11px var(--ar-mono);color:var(--ar-muted)}
 .life-mid .lc-ok{flex:none;display:grid;place-items:center;width:20px;height:20px;border-radius:50%;font:600 11px/1 var(--ar-mono);font-style:normal;color:var(--ok);background:color-mix(in srgb,var(--ok) 16%,transparent)}
-.life-mid .lc-r s{display:block;height:8px;margin-right:auto;border-radius:4px;background:color-mix(in srgb,var(--ar-muted) 28%,transparent)}
+.life-mid .lc-run{display:inline-flex;align-items:center;gap:8px;margin-right:auto;min-width:0;font-size:13.5px;line-height:1.3;color:var(--ar-fg)}
+.life-mid .lc-run i{flex:none;width:0;height:0;border-style:solid;border-width:4px 0 4px 6px;border-color:transparent transparent transparent var(--ar-accent)}
 .life-mid .lc-r em{flex:none;font:500 11px/1 var(--ar-mono);font-style:normal;padding:4px 7px;border-radius:5px;color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
 .life-mid .lc-foot{display:flex;justify-content:space-between;align-items:center;margin:4px -16px -8px;padding:12px 16px;border-radius:0 0 14px 14px;background:var(--raise)}
 .life-mid .lc-foot span{font:11px var(--ar-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ar-muted)}

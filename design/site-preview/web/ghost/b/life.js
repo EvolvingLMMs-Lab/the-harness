@@ -23,7 +23,7 @@ const day = () => {
 /* 2 · a memory is a note to read; an ability is a new branch on the growing behavior tree.
    Left: a page of grey text lines. Right: the tree, its newest branch lit and runnable. */
 const learn = () => {
-  const lines = [92, 78, 86, 60, 82, 44].map(w => `<s style="width:${w}%"></s>`).join('');
+  const lines = [L('Your preferences', '你的偏好'), L('Your habits', '你的习惯'), L('Where you left off', '上次聊到哪'), L('Project context', '项目背景'), L('Names you use', '常用的称呼')].map(t => `<span>${t}</span>`).join('');
   const n = (x, y, cls = '') => `<rect class="${cls}" x="${x - 15}" y="${y - 7}" width="30" height="14" rx="5"/>`;
   const e = (x1, y1, x2, y2, cls = '') => `<path class="${cls}" d="M${x1} ${y1 + 7}V${(y1 + y2) / 2}H${x2}V${y2 - 7}"/>`;
   return `<div class="lc-pair">
@@ -39,8 +39,8 @@ const learn = () => {
 /* 3 · the night's runs as the app's list: each one done, grey bars where its name would be,
    and the model counter at the foot staying at zero */
 const night = () => `<div class="lc lc-log">
-  <div class="lc-lh"><b>${L('Autonomous', '自主运行')}</b><span>00:00–07:00</span></div>
-  ${[['01:00', 64], ['02:30', 48], ['04:00', 70], ['05:30', 56]].map(([t, w]) => `<div class="lc-r"><time>${t}</time><i class="lc-ok">✓</i><s style="width:${w}%"></s><em>${L('done', '完成')}</em></div>`).join('')}
+  <div class="lc-lh"><b>${L('Autonomous', '自主运行')}</b></div>
+  ${[L('Back up the workspace', '备份工作区'), L('File new downloads', '归档新下载的文件'), L('Check services are up', '检查服务是否在线'), L('Sync the calendar', '同步日历')].map(job => `<div class="lc-r"><i class="lc-ok">✓</i><span class="lc-run"><i></i>${job}</span><em>${L('done', '完成')}</em></div>`).join('')}
   <div class="lc-foot"><span>${L('Model calls', '调用模型')}</span><b>0</b></div></div>`;
 
 /* 4 · yours waits on the app's approval card; its own is simply done */
