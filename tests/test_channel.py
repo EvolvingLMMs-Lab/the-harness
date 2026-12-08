@@ -6,6 +6,8 @@ import importlib
 import importlib.util
 import json
 import os
+import runpy
+import subprocess
 from pathlib import Path
 import struct
 import sys
@@ -274,6 +276,7 @@ class MacSigningTests(unittest.TestCase):
             with self.subTest(label), mock.patch.object(self.build.sys, "platform", "darwin"):
                 with self.build.apple_signing_env({"APPLE_API_KEY": "KEY1234567", "APPLE_API_PRIVATE_KEY": value}) as env:
                     key_path = Path(env["APPLE_API_KEY_PATH"])
+                    self.assertTrue(os.access(Path(env["PATH"].split(os.pathsep)[0]) / "xcrun", os.X_OK))
                     self.assertNotIn("APPLE_API_PRIVATE_KEY", env)
                     self.assertTrue(key_path.is_file())
                     self.assertEqual(key_path.name, "AuthKey_KEY1234567.p8")
@@ -294,6 +297,45 @@ class MacSigningTests(unittest.TestCase):
             with self.subTest(plat), mock.patch.object(self.build.sys, "platform", plat):
                 with self.build.apple_signing_env(raw) as env:
                     self.assertEqual(env, {"APPLE_API_KEY": "KEY1234567", "PATH": "/usr/bin"})
+
+    def test_notary_timeout_resumes_same_submission_for_app_and_dmg(self):
+        wrapper = helpers.ROOT / "tools/installers/macos/xcrun"
+        main = runpy.run_path(str(wrapper))["main"]
+        auth = ["--key", "/test.p8", "--key-id", "K", "--issuer", "I"]
+        for target in ("The Harness.zip", "The Harness.dmg"):
+            with self.subTest(target):
+                submit = ["notarytool", "submit", target, "--output-format", "json", "--wait", *auth]
+                responses = [
+                    subprocess.CompletedProcess([], 0, '{"id":"sub-1","message":"Uploaded"}', ""),
+                    subprocess.CompletedProcess([], 1, "", 'Code=-1001 "The request timed out."'),
+                    subprocess.CompletedProcess([], 0, '{"id":"sub-1","status":"Accepted"}', ""),
+                ]
+                with mock.patch("subprocess.run", side_effect=responses) as run, mock.patch("time.sleep"), \
+                        mock.patch("builtins.print") as output:
+                    self.assertEqual(main(submit), 0)
+                calls = [call.args[0] for call in run.call_args_list]
+                self.assertNotIn("--wait", calls[0])
+                self.assertEqual(calls[1:], [["/usr/bin/xcrun", "notarytool", "wait", "sub-1",
+                                              "--output-format", "json", *auth]] * 2)
+                payload = json.loads(output.call_args.args[0])
+                self.assertEqual((payload["id"], payload["status"]), ("sub-1", "Accepted"))
+                self.assertIn("message", payload)  # Tauri's JSON contract
+
+    def test_notary_wait_propagates_invalid_status_and_bounds_timeout_retries(self):
+        main = runpy.run_path(str(helpers.ROOT / "tools/installers/macos/xcrun"))["main"]
+        submit = ["notarytool", "submit", "app.zip", "--wait", "--output-format", "json"]
+        uploaded = subprocess.CompletedProcess([], 0, '{"id":"sub-1","message":"Uploaded"}', "")
+        invalid = subprocess.CompletedProcess([], 0, '{"id":"sub-1","status":"Invalid"}', "")
+        with mock.patch("subprocess.run", side_effect=[uploaded, invalid]), mock.patch("builtins.print") as output:
+            self.assertEqual(main(submit), 0)
+            self.assertEqual(json.loads(output.call_args.args[0])["status"], "Invalid")
+        for error, attempts in (("Code=-1001", 4), ("Unauthorized", 1)):
+            failure = subprocess.CompletedProcess([], 1, "", error)
+            with self.subTest(error), mock.patch("time.sleep"), mock.patch("builtins.print") as output, \
+                    mock.patch("subprocess.run", side_effect=[uploaded] + [failure] * attempts) as run:
+                self.assertEqual(main(submit), 1)
+                self.assertEqual(run.call_count, attempts + 1)
+                self.assertIn("sub-1", output.call_args.args[0])
 
     def test_notarytool_auth_and_notarize_mac_bundles_handles_team_individual_and_errors(self):
         # Team key (with issuer)

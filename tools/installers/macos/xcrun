@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Keep Tauri's submit --wait JSON interface while allowing a failed wait to resume."""
+import json
+import os
+import subprocess
+import sys
+import time
+
+XCRUN = "/usr/bin/xcrun"
+
+
+def main(args):
+    json_output = any(pair == ("--output-format", "json") for pair in zip(args, args[1:]))
+    if (args[:2] != ["notarytool", "submit"] or "--wait" not in args or not json_output):
+        os.execv(XCRUN, [XCRUN, *args])
+
+    # Both callers pass the archive immediately after "submit", followed by named options.
+    options = args[3:].copy()
+    options.remove("--wait")
+    submitted = subprocess.run([XCRUN, *args[:3], *options], capture_output=True, text=True)
+    if submitted.returncode:
+        sys.stderr.write(submitted.stderr or submitted.stdout)
+        return submitted.returncode
+    receipt = json.loads(submitted.stdout)
+    submission_id = receipt["id"]
+    wait = [XCRUN, "notarytool", "wait", submission_id, *options]
+    for attempt in range(4):
+        result = subprocess.run(wait, capture_output=True, text=True)
+        if result.returncode == 0:
+            response = json.loads(result.stdout)
+            # Tauri expects submit's message as well as the final status in stdout.
+            print(json.dumps({**receipt, **response, "status": response["status"]}))
+            return 0
+        detail = result.stderr or result.stdout
+        if attempt == 3 or not ("Code=-1001" in detail or "timed out" in detail.lower()):
+            print(f"notarytool wait {submission_id}: {detail}", file=sys.stderr)
+            sys.stdout.write(result.stdout)
+            return result.returncode
+        time.sleep(15 * 2**attempt)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

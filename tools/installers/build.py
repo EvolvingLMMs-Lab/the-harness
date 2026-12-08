@@ -316,6 +316,12 @@ def apple_signing_env(environ: dict | None = None):
             key_file.chmod(0o600)
             env["APPLE_API_KEY_PATH"] = str(key_file)
 
+        if notarytool_auth(env):
+            # Keep the app stapled before Tauri copies it into the DMG and updater archive.
+            # Both Tauri and our DMG notarization use the same resumable xcrun wait.
+            shim_dir = Path(__file__).resolve().parent / "macos"
+            env["PATH"] = os.pathsep.join((str(shim_dir), env.get("PATH", os.defpath)))
+
         cert_b64 = env.pop("APPLE_CERTIFICATE", "").strip()
         cert_pw = env.pop("APPLE_CERTIFICATE_PASSWORD", "")
         if not cert_b64:
