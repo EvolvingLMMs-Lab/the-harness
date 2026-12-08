@@ -296,6 +296,12 @@ def apple_signing_env(environ: dict | None = None):
     """Prepare ephemeral macOS signing credentials (optional base64 .p12 keychain and/or inline
     .p8 App Store Connect API private key) and clean them up on exit."""
     env = dict(os.environ if environ is None else environ)
+    # GitHub Actions expands unset secrets to empty strings; Rust's std::env::var treats "" as
+    # present (e.g. passing `--team-id ""` to notarytool), so strip empty signing variables.
+    for key in list(env):
+        if (key.startswith("APPLE_") or key in ("TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
+                                                "TAURI_UPDATER_PUBKEY")) and not str(env[key]).strip():
+            env.pop(key)
     if sys.platform != "darwin":
         yield env
         return

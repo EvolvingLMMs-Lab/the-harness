@@ -280,6 +280,21 @@ class MacSigningTests(unittest.TestCase):
                     self.assertEqual(key_path.read_text(encoding="utf-8"), pem + "\n")
                 self.assertFalse(key_path.exists())
 
+    def test_apple_signing_env_strips_empty_github_actions_secret_vars(self):
+        raw = {
+            "APPLE_API_KEY": "KEY1234567",
+            "APPLE_TEAM_ID": "",
+            "APPLE_ID": "",
+            "APPLE_PASSWORD": "   ",
+            "APPLE_SIGNING_IDENTITY": "",
+            "TAURI_SIGNING_PRIVATE_KEY": "",
+            "PATH": "/usr/bin",
+        }
+        for plat in ("darwin", "linux"):
+            with self.subTest(plat), mock.patch.object(self.build.sys, "platform", plat):
+                with self.build.apple_signing_env(raw) as env:
+                    self.assertEqual(env, {"APPLE_API_KEY": "KEY1234567", "PATH": "/usr/bin"})
+
     def test_notarytool_auth_and_notarize_mac_bundles_handles_team_individual_and_errors(self):
         # Team key (with issuer)
         self.assertEqual(
