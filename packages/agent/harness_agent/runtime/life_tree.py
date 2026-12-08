@@ -1,0 +1,1161 @@
+"""Behavior Tree evolution/introspection, rollback, state snapshot, quiet review, and self-update hooks for Life."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import fnmatch
+import json
+
+from harness_agent.memory.state import save
+from harness_agent.places import places as places_module
+from harness_agent.places.chats import MAIN
+from harness_agent.tree.reactions import FACTS, is_executable_skill_row
+
+
+class _LifeTreeMixin:
+    """Behavior Tree evolution, memory echo, consolidation rollback, state snapshot, and quiet review."""
+
+    def state_snapshot(self, chat: str = MAIN) -> dict:
+        """Single source of truth read-only snapshot of live resident Life state,
+        consumed identically by API (`life.state`, `facts`, `reflexes()`) and ACP (`life_state`)."""
+        if self._pending_checks:
+            try:
+                self.reconcile_pending_checks()
+            except Exception:
+                pass
+        view_facts = dict(self._view(chat=chat).get("facts") or {})
+        nodes = list(self.tree.data.get("nodes") or ())
+        try:
+            budget = self.identity.account().day()
+        except Exception:
+            budget = {}
+        try:
+            has_mem = bool((self.identity.memory(private=True) or {}).get("entries"))
+        except Exception:
+            has_mem = False
+        try:
+            workspace = self.identity.workspace_snapshot()
+        except (OSError, ValueError):
+            workspace = None
+        is_private_owner = self._is_verified_private_owner_audience(chat)
+        try:
+            from harness_agent.tree.migration import doctor as _doctor_identity
+            schema_health = _doctor_identity(self.identity)
+            if not is_private_owner and isinstance(schema_health, dict):
+                schema_health = {k: v for k, v in schema_health.items() if k != "topology_audit"}
+        except Exception:
+            schema_health = None
+        try:
+            maint_summary = self.maintenance.snapshot() if hasattr(self, "maintenance") else None
+        except Exception:
+            maint_summary = None
+        proposed_memories_out = None
+        if is_private_owner and hasattr(self.identity, "list_proposed_memories"):
+            try:
+                raw_prop = self.identity.list_proposed_memories()
+                proposed_memories_out = [
+                    {
+                        "key": str(p.get("key") or ""),
+                        "scope": str(p.get("scope") or "global"),
+                        "provenance": str(p.get("provenance") or "peer"),
+                        "recorded_at": p.get("recorded_at"),
+                        **({"source_place": p["source_place"]} if p.get("source_place") else {}),
+                        "text": " ".join(str(p.get("text") or "").split())[:160],
+                    }
+                    for p in raw_prop[:20]
+                ]
+            except Exception:
+                proposed_memories_out = []
+        tree_memory_ledger_out = None
+        topology_audit_out = None
+        pending_checks_out = None
+        active_holes_out = None
+        with self._lock:
+            pending_count = len(self._pending_checks)
+            if is_private_owner:
+                pending_checks_out = [
+                    {
+                        "check_id": p.get("check_id"),
+                        "skill": p.get("skill"),
+                        **({"achieves": p["achieves"]} if p.get("achieves") else {}),
+                        "event": p.get("event"),
+                        **({"match": p["match"]} if p.get("match") else {}),
+                        **({"place": p["place"]} if p.get("place") else {}),
+                        "created_at": p.get("created_at"),
+                        **({"deadline_at": p["deadline_at"]} if p.get("deadline_at") is not None else {}),
+                        **({"hole_id": p["hole_id"]} if p.get("hole_id") else {}),
+                    }
+                    for p in self._pending_checks[:30]
+                ]
+                active_holes_out = [
+                    {
+                        "hole_id": h.get("hole_id"),
+                        "parent_skill": h.get("parent_skill"),
+                        "step_kind": h.get("step_kind") or "achieve_hole",
+                        "step_index": h.get("step_index"),
+                        "goal": h.get("goal"),
+                        "status": h.get("status"),
+                        "attempts": h.get("attempts", 0),
+                        "max_attempts": h.get("max_attempts", 3),
+                        **({"pending_check_id": h["pending_check_id"]} if h.get("pending_check_id") else {}),
+                    }
+                    for h in list(self._active_holes.values())[:20]
+                    if h.get("status") in ("open", "pending_receipt")
+                ]
+        all_skills_state = self.learning.skills()
+        if is_private_owner:
+            try:
+                tree_memory_ledger_out = self.tree_memory_ledger(chat=chat)
+            except Exception:
+                tree_memory_ledger_out = None
+            try:
+                recent_traces = self.compiler.trace.read() if hasattr(self, "compiler") else None
+                topology_audit_out = self.tree.topology_audit(
+                    recent_traces=recent_traces,
+                    skills={s["name"]: s for s in all_skills_state},
+                )
+            except Exception:
+                topology_audit_out = None
+        return {
+            "identity": self.identity.id,
+            "name": self.identity.name,
+            "chat": chat,
+            "scope": self.scope(chat).label,
+            "visible_scopes": self._visible_scopes(chat),
+            "chat_mode": self._chat_mode(chat),
+            "authority": self.levels.get(chat, "own"),
+            "proactive_mode": view_facts.get("proactive_mode"),
+            "learning_mode": view_facts.get("learning_mode"),
+            "paused": bool(self.paused),
+            "paused_own": bool(self.paused_own),
+            "asleep": bool(view_facts.get("asleep")),
+            "pace_ok": bool(view_facts.get("pace_ok")),
+            "has_user_profile": self._user_profile_populated(),
+            "has_memory": has_mem,
+            **(
+                {
+                    "proposed_memories": proposed_memories_out,
+                    "proposed_memories_count": len(proposed_memories_out),
+                }
+                if proposed_memories_out is not None
+                else {}
+            ),
+            "workspace": workspace,
+            **({"schema_health": schema_health} if schema_health is not None else {}),
+            **({"maintenance": maint_summary} if maint_summary is not None else {}),
+            **({"tree_memory_ledger": tree_memory_ledger_out} if tree_memory_ledger_out is not None else {}),
+            **({"topology_audit": topology_audit_out} if topology_audit_out is not None else {}),
+            "pending_checks_count": pending_count,
+            **({"pending_checks": pending_checks_out} if pending_checks_out is not None else {}),
+            **(
+                {
+                    "active_achieve_holes": active_holes_out,
+                    "active_achieve_holes_count": len(active_holes_out),
+                }
+                if active_holes_out is not None
+                else {}
+            ),
+            "presence": self.identity.presence(),
+            "facts": view_facts,
+            "places": [
+                {
+                    "id": p.id,
+                    "kind": p.kind,
+                    "title": p.row.get("title") or p.id,
+                    **({"folder": p.row.get("folder")} if p.row.get("folder") else {}),
+                    "online": bool(p.online),
+                    "proactive": places_module.proactive(self.identity, p.row),
+                }
+                for p in self.places.values()
+            ],
+            "intentions": [row for row in self.intentions if row.get("chat") == chat],
+            "tree": {
+                "total": len(nodes),
+                "enabled": sum(1 for n in nodes if n.get("enabled", True)),
+                "learned": sum(1 for n in nodes if n.get("source") == "learned"),
+                "summary": self.tree.describe(),
+            },
+            "tree_nodes": [
+                {
+                    "name": n.get("name"),
+                    "under": n.get("under"),
+                    "enabled": bool(n.get("enabled", True)),
+                    "source": n.get("source", "builtin"),
+                    "about": n.get("about", ""),
+                    "when": n.get("when"),
+                    "do": n.get("do"),
+                    **({"decorator": n["decorator"]} if n.get("decorator") else {}),
+                }
+                for n in nodes
+            ],
+            "skills": [
+                {
+                    "name": s["name"],
+                    "evidence": s.get("evidence"),
+                    "description": (s.get("description") or "")[:120],
+                    **({"achieves": str(s["achieves"]).strip()[:120]} if s.get("achieves") else {}),
+                    **({"check_needs_repair": True} if is_private_owner and s.get("check_needs_repair") else {}),
+                }
+                for s in all_skills_state
+                if not s.get("archived")
+            ],
+            "budget": budget,
+        }
+
+    def _local_commons_reflex_introspection(
+        self,
+        chat: str,
+        *,
+        assembled_nodes: tuple[str, ...] | list[str] = (),
+        current_job=None,
+    ) -> str:
+        """Compact read-only 2-3 line reflex introspection for local Commons rooms ONLY.
+        Shows which own reflexes fired for this turn and relevant Commons-only reflexes
+        without granting `tree_evolve` or exposing any private workspace/project details."""
+        if self._commons_room_of(chat) is None:
+            return ""
+        fired_branch = ""
+        fired_why = ""
+        if current_job is not None and isinstance(getattr(current_job, "data", None), dict):
+            fired_branch = str(current_job.data.get("node") or "").strip()
+            whys = [str(w).strip() for w in (current_job.data.get("why") or ()) if str(w).strip()]
+            if whys:
+                fired_why = whys[-1][:100]
+        ctx_nodes = [str(n).strip() for n in (assembled_nodes or ()) if str(n).strip()]
+        room_reflexes: list[str] = []
+        try:
+            for node in self.tree._in_order():
+                if not node.get("enabled", True) or not node.get("do"):
+                    continue
+                nname = str(node.get("name") or "").strip()
+                if not nname or nname in ctx_nodes:
+                    continue
+                when_txt = json.dumps(node.get("when") or {}, ensure_ascii=False)
+                # Strictly include ONLY Commons-scoped reflexes (never private places/folders/memories).
+                if (
+                    '"commons"' in when_txt
+                    or '"commons.' in when_txt
+                    or '"room_addressed' in when_txt
+                ):
+                    room_reflexes.append(nname)
+        except Exception:
+            pass
+        lines = ["Your active reflexes in this room (read-only):"]
+        turn_bits: list[str] = []
+        if fired_branch:
+            turn_bits.append(f"triggered={fired_branch}" + (f" ({fired_why})" if fired_why else ""))
+        if ctx_nodes:
+            turn_bits.append("context=" + ", ".join(ctx_nodes[:6]))
+        if turn_bits:
+            lines.append("- " + " | ".join(turn_bits))
+        if room_reflexes:
+            shown = ", ".join(room_reflexes[:6])
+            more = f" (+{len(room_reflexes) - 6})" if len(room_reflexes) > 6 else ""
+            lines.append(f"- Room reflexes: {shown}{more} (read-only here; full tree editable in private space)")
+        else:
+            lines.append("- Tree edits stay in private space (read-only here).")
+        return "\n".join(lines)
+
+    def app_update(self, chat, request) -> dict:
+        """L4-guarded desktop self-update control (`life__app_update`, private chats only)."""
+        denied = self._deny_if_worker(chat, "app_update")
+        if denied is not None:
+            return denied
+        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
+            return {"error": "app_update is only available in private owner-scoped chats"}
+        if self.app_update_handler is None:
+            return {"error": "desktop app updater is not connected in this host"}
+        req = request if isinstance(request, dict) else {}
+        op = str(req.get("op") or "status").strip().lower()
+        reason = str(req.get("reason") or "").strip()[:300]
+        res = self.app_update_handler(op=op, identity=self.identity.id, chat=chat, reason=reason)
+        if isinstance(res, dict) and res.get("ok") and op == "restart":
+            self.chats.record(
+                chat,
+                "life",
+                state="self_update_queued",
+                target_version=res.get("target_version"),
+                reason=reason,
+            )
+        return res
+
+    def contribute(self, chat, request) -> dict:
+        """L4-guarded opt-in Agent Experience Improvement Program (`life__contribute`, private chats only)."""
+        denied = self._deny_if_worker(chat, "contribute")
+        if denied is not None:
+            return denied
+        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
+            return {"error": "contribute is only available in private owner-scoped chats"}
+        from harness_agent.safety.contribute import handle_contribute
+
+        res = handle_contribute(self.identity, request)
+        if isinstance(res, dict) and res.get("ok") and res.get("kind") in ("issue", "pr"):
+            self.chats.record(
+                chat,
+                "life",
+                state="upstream_contributed",
+                kind=res.get("kind"),
+                url=res.get("url") or "",
+                repo=res.get("repo") or "",
+            )
+        return res
+
+    def notify_self_update_resumed(self, chat: str, info: dict) -> bool:
+        """Wake the initiating chat after a verified agent-initiated self-update restart."""
+        target = str(chat or MAIN)
+        version = str((info or {}).get("version") or "")
+        from_version = str((info or {}).get("from_version") or "")
+        reason = str((info or {}).get("reason") or "agent self-update")
+        dedup_key = (target, version, from_version)
+        with self._lock:
+            if dedup_key in self._self_update_resumed_keys:
+                return False
+            self._self_update_resumed_keys.add(dedup_key)
+        self.chats.record(
+            target,
+            "life",
+            state="self_updated",
+            version=version,
+            from_version=from_version,
+            reason=reason,
+        )
+        if not self.alive or self.closing.is_set() or self.paused or self.paused_own:
+            return False
+        resume_event = {
+            "kind": "resumed_after_restart",
+            "scope": "life",
+            "time": self.clock(),
+            "self_update": True,
+            "version": version,
+            "from_version": from_version,
+            "reason": reason,
+        }
+        from harness_agent.runtime.life import Job
+
+        self._submit(
+            Job(
+                "wake",
+                target,
+                why=["resumed_after_restart"],
+                whose="own",
+                resume_events=[resume_event],
+            ),
+            persist=True,
+        )
+        return True
+
+    def notify_self_update_tripped(self, info: dict) -> None:
+        """Record an owner-visible alert in `main` when the L4 self-update circuit breaker trips."""
+        target = str((info or {}).get("target_version") or "the target version")
+        running = str((info or {}).get("running_version") or "unknown")
+        attempts = int((info or {}).get("attempts") or 0)
+        chat = (info or {}).get("chat")
+        self.chats.record(
+            MAIN,
+            "life",
+            state="self_update_circuit_breaker",
+            target_version=target,
+            running_version=running,
+            attempts=attempts,
+        )
+        self.remind(
+            f"Agent self-update was automatically turned off after {attempts} failed restart(s) "
+            f"attempting to reach {target} (still running {running}). "
+            "Re-enable 'Agent self-update' in Settings > Data & About once resolved.",
+            chat=chat,
+            kind="reminder",
+        )
+
+    def persona(self, chat, request) -> dict:
+        """What the owner said it should be called and be like: into IDENTITY.md and SOUL.md.
+        Supports mode='append' (default) or mode='replace' for clean SOUL.md revision."""
+        from harness.sdk import atomic_write
+
+        denied = self._deny_if_worker(chat, "persona")
+        if denied is not None:
+            return denied
+        if chat != MAIN or self.levels.get(chat) != "owner":
+            return {"error": "only your owner, in the main conversation, decides your name and persona"}
+        mode = str(request.get("mode") or "append").strip().lower()
+        if mode not in ("append", "replace"):
+            return {"error": "persona mode must be 'append' or 'replace'"}
+        done = {}
+        if str(request.get("name") or "").strip():
+            self.identity.rename(str(request["name"]).strip())
+            done["name"] = self.identity.name
+        if str(request.get("soul") or "").strip():
+            path = self.identity.directory / "SOUL.md"
+            body = str(request["soul"]).strip()[:4000]
+            if mode == "replace":
+                content = body if body.startswith("#") else f"# Soul\n\n{body}"
+                atomic_write(path, content.rstrip("\n") + "\n")
+            else:
+                text = path.read_text(encoding="utf-8") if path.exists() else "# Soul\n"
+                atomic_write(path, text.rstrip("\n") + "\n\n" + body + "\n")
+            done["soul"] = mode
+        save(self.identity.directory / "named.json", {"time": self.clock(), **done})
+        return {"persona": done}
+
+    def place_policy(self, chat, request) -> dict:
+        """Asymmetric place autonomy policy (`off` | `learn` | `do`):
+        - Downgrades (`do -> learn -> off`) or no-ops apply immediately.
+        - Upward escalations (`off -> learn`, `learn -> do`, `off -> do`) ALWAYS require
+          explicit owner approval via `approvals.ask`, preventing silent privilege escalation."""
+        denied = self._deny_if_worker(chat, "place_policy")
+        if denied is not None:
+            return denied
+        authority = self.levels.get(chat, "own")
+        if authority == "other":
+            return {"error": "other participants cannot change place autonomy policies"}
+        place_id = str(request.get("place") or "").strip()
+        wanted = str(request.get("proactive") or "").strip().lower()
+        if not place_id or place_id not in self.places:
+            return {"error": f"no connected place {place_id!r}"}
+        if wanted not in places_module.PROACTIVE:
+            return {"error": f"proactive policy must be one of {', '.join(places_module.PROACTIVE)}"}
+        place_obj = self.places[place_id]
+        current = places_module.proactive(self.identity, place_obj.row)
+        rank = {"off": 0, "learn": 1, "do": 2}
+        if rank[wanted] > rank[current]:
+            from harness.sdk import approval as approval_ssot
+
+            place_label = place_obj.row.get("name") or place_id
+            state, why = self.approvals.ask(
+                chat,
+                f"Upgrade place {place_id!r} autonomy from {current!r} to {wanted!r}",
+                verb="place_policy",
+                place=place_id,
+                effect="irreversible",
+                title={"en": f"Change autonomy for {place_label}", "zh": f"提升 {place_label} 的自主权限"},
+                target=f"{current} → {wanted}",
+                effect_label=approval_ssot.EFFECT_LABELS["policy"],
+            )
+            if state != "approved":
+                return {"approved": False, "state": state, "reason": why, "place": place_id, "proactive": current}
+        if place_id == "commons":
+            self.sync_commons_proactive(wanted)
+        else:
+            spaces = self.identity.settings_section("spaces")
+            spaces.setdefault(place_id, {})["proactive"] = wanted
+            self.identity.set_section("spaces", spaces)
+            if isinstance(getattr(place_obj, "row", None), dict):
+                place_obj.row["proactive"] = wanted
+        self.chats.record(chat, "policy", place=place_id, before=current, after=wanted)
+        return {"ok": True, "place": place_id, "before": current, "proactive": wanted}
+
+    def owner_reaction(self, chat, request) -> dict:
+        """What the owner explicitly asked to add as a protected reaction rule."""
+        return self.tree_evolve(chat, {**request, "op": "add", "_owner_authored": True})
+
+    def _tree_error_hints(self) -> dict:
+        """Compact live vocabulary attached to `tree_evolve` validation errors so bad fields
+        or typos can be corrected in one shot without guessing."""
+        traces = self.compiler.trace.read() if hasattr(self, "compiler") else []
+        observed_events = sorted({str(r.get("event_kind")) for r in traces if r.get("event_kind")})[-30:]
+        return {
+            "valid_places": sorted(self.places.keys()),
+            "observed_events": observed_events,
+            "valid_skills": sorted(
+                str(s["name"]) for s in self.learning.skills()
+                if is_executable_skill_row(s) and s.get("name")
+            ),
+            "valid_facts": list(FACTS),
+            "parent_nodes": self.tree.parent_nodes(),
+        }
+
+    def _event_inject_warnings(self, row: dict) -> list[str]:
+        """Return non-blocking warnings when an enabled pure `inject` leaf gates on an explicit
+        event (other than `*`) that no enabled wake/dispatch leaf in the active tree matches."""
+        if not isinstance(row, dict) or not row.get("enabled", True) or row.get("kind") != "leaf":
+            return []
+        do = row.get("do")
+        if not isinstance(do, dict) or "inject" not in do:
+            return []
+        if any(k in do for k in ("wake", "skill", "stop", "remind", "nothing")):
+            return []
+
+        def _extract_event_clauses(expr) -> list[dict]:
+            if not isinstance(expr, dict) or "not" in expr:
+                return []
+            found: list[dict] = []
+            if "event" in expr:
+                found.append(expr)
+            for branch_key in ("all", "any"):
+                sub = expr.get(branch_key)
+                if isinstance(sub, list):
+                    for child in sub:
+                        found.extend(_extract_event_clauses(child))
+            return found
+
+        explicit_events: list[str] = []
+        seen_ev: set[str] = set()
+        for clause in _extract_event_clauses(row.get("when")):
+            raw = clause.get("event")
+            items = raw if isinstance(raw, list) else [raw]
+            for item in items:
+                s = str(item or "").strip()
+                if s and s != "*" and s not in seen_ev:
+                    seen_ev.add(s)
+                    explicit_events.append(s)
+        if not explicit_events:
+            return []
+
+        nodes = [n for n in (self.tree.data.get("nodes") or ()) if isinstance(n, dict) and n.get("name")]
+        by_name = {str(n["name"]): n for n in nodes}
+
+        def _chain_enabled(node: dict) -> bool:
+            cur: dict | None = node
+            visited: set[str] = set()
+            while cur is not None:
+                cname = str(cur.get("name") or "")
+                if cname in visited:
+                    break
+                visited.add(cname)
+                if cur.get("enabled", True) is False:
+                    return False
+                pname = cur.get("parent")
+                cur = by_name.get(str(pname)) if pname else None
+            return True
+
+        def _infer_scope(ev_name: str) -> str:
+            if (
+                ev_name.startswith((
+                    "session.", "turn.", "chat.", "intention.", "calendar.",
+                    "learning.", "room.", "skill.", "sleep.", "life.",
+                ))
+                or ev_name in ("world.ready", "resumed_after_restart")
+            ):
+                return "internal"
+            if ev_name.startswith("owner."):
+                return "owner"
+            return "world"
+
+        def _has_dispatcher(ev_name: str, ev_scope: str) -> bool:
+            for cand in nodes:
+                if cand.get("kind") != "leaf" or not _chain_enabled(cand):
+                    continue
+                cdo = cand.get("do")
+                if not isinstance(cdo, dict) or not any(k in cdo for k in ("wake", "skill", "remind", "stop")):
+                    continue
+                # Collect positive event clauses on this leaf and its ancestors.
+                clauses: list[dict] = []
+                cur: dict | None = cand
+                visited: set[str] = set()
+                while cur is not None:
+                    cname = str(cur.get("name") or "")
+                    if cname in visited:
+                        break
+                    visited.add(cname)
+                    clauses.extend(_extract_event_clauses(cur.get("when")))
+                    pname = cur.get("parent")
+                    cur = by_name.get(str(pname)) if pname else None
+                for cl in clauses:
+                    m = cl.get("match") if isinstance(cl.get("match"), dict) else {}
+                    req_scope = m.get("scope")
+                    if req_scope is not None and str(req_scope) != ev_scope:
+                        continue
+                    raw = cl.get("event")
+                    pats = raw if isinstance(raw, list) else [raw]
+                    for pat in pats:
+                        ps = str(pat or "").strip()
+                        if not ps:
+                            continue
+                        if ps == "*":
+                            # A wildcard event catcher (e.g. `unhandled_world`) only covers arbitrary
+                            # events when its match filter adds no extra required predicates beyond
+                            # `scope` (so `named` with `match={'addressed': True}` never masks unaddressed
+                            # internal events like `session.compacted`).
+                            if set(m.keys()) <= {"scope"}:
+                                return True
+                        elif fnmatch.fnmatchcase(ev_name, ps):
+                            return True
+            return False
+
+        warnings: list[str] = []
+        for ev_name in explicit_events:
+            ev_scope = _infer_scope(ev_name)
+            if not _has_dispatcher(ev_name, ev_scope):
+                warnings.append(
+                    f"Event {ev_name!r} (scope={ev_scope}) has no enabled wake/dispatch node in the active tree; "
+                    f"pure inject leaf {row['name']!r} will not wake on its own unless another branch handles {ev_name!r}."
+                )
+        return warnings
+
+    def _resolve_mem_ref_status_for_echo(
+        self,
+        mem_ref: str,
+        *,
+        idx: dict | None,
+        chat: str,
+        place_id: str | None,
+        is_shared: bool,
+    ) -> tuple[dict, str | None]:
+        """Resolve one `do.inject.memory` ref for `tree_evolve` write-time echo & L4 redaction.
+        Returns `(summary_dict, active_canonical_address_or_None)`."""
+        from harness_agent.memory import state as _state_mod
+        from harness_agent.memory.state import (
+            MEMORY_RESOLUTION_PRIORITY,
+            _norm_memory_scope,
+            canonical_address_for_row,
+            parse_memory_address,
+            resolve_memory_ref,
+        )
+
+        _, _, _, ref_key = parse_memory_address(mem_ref)
+        if not ref_key:
+            return (
+                {"ref": "[redacted]" if is_shared else mem_ref, "status": "private_or_unavailable" if is_shared else "missing"},
+                None,
+            )
+        if idx is not None and hasattr(self.identity, "_index_metas_for_ref"):
+            active_metas = self.identity._index_metas_for_ref(idx, mem_ref, archived=False)
+            arch_metas = self.identity._index_metas_for_ref(idx, mem_ref, archived=True)
+            if not active_metas and not arch_metas and hasattr(self.identity, "_disk_fallback_for_ref"):
+                healed, _ = self.identity._disk_fallback_for_ref(
+                    mem_ref, place=place_id, chat=chat, include_archive=True
+                )
+                if healed is not None:
+                    active_metas = self.identity._index_metas_for_ref(healed, mem_ref, archived=False)
+                    arch_metas = self.identity._index_metas_for_ref(healed, mem_ref, archived=True)
+        else:
+            active_metas = [
+                r for r in self.identity._all_entries(archived=False) if str(r.get("key") or "") == ref_key
+            ]
+            arch_metas = [
+                r for r in self.identity._all_entries(archived=True) if str(r.get("key") or "") == ref_key
+            ]
+
+        vis_active = [
+            m for m in active_metas
+            if _state_mod._entry_visible(
+                m, chat=chat, place=place_id, private=not is_shared, allow_cross_project=True, allow_cross_chat=not is_shared
+            )
+        ]
+        vis_arch = [
+            m for m in arch_metas
+            if _state_mod._entry_visible(
+                m, chat=chat, place=place_id, private=not is_shared, allow_cross_project=True, allow_cross_chat=not is_shared
+            )
+        ]
+        target_active = resolve_memory_ref(mem_ref, vis_active, place=place_id, chat=chat)
+        target_arch = resolve_memory_ref(mem_ref, vis_arch, place=place_id, chat=chat)
+        arch_prio = (
+            MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(target_arch.get("scope", "private")), 0)
+            if target_arch is not None
+            else -1
+        )
+        active_prio = (
+            MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(target_active.get("scope", "private")), 0)
+            if target_active is not None
+            else -1
+        )
+
+        if is_shared:
+            # Strict L4 shared-room gate: NEVER leak private key names, paths, or private existence.
+            if target_arch is not None and (target_active is None or arch_prio > active_prio):
+                return {"ref": mem_ref, "status": "archived"}, None
+            if target_active is not None:
+                return {"ref": mem_ref, "status": "active"}, canonical_address_for_row(target_active)
+            return {"ref": "[redacted]", "status": "private_or_unavailable"}, None
+
+        if target_arch is not None and (target_active is None or arch_prio > active_prio):
+            return {
+                "ref": mem_ref,
+                "status": "archived",
+                "address": canonical_address_for_row(target_arch),
+            }, None
+        if target_active is not None:
+            addr = canonical_address_for_row(target_active)
+            sc = _norm_memory_scope(target_active.get("scope", "private"))
+            rec: dict = {
+                "ref": mem_ref,
+                "status": "active",
+                "address": addr,
+                "scope": "global" if sc == "private" else sc,
+            }
+            upd = target_active.get("updated")
+            if isinstance(upd, (int, float)) and not isinstance(upd, bool) and float(upd) > 0:
+                try:
+                    rec["updated"] = datetime.fromtimestamp(float(upd), tz=timezone.utc).strftime("%Y-%m-%d")
+                except (OverflowError, OSError, ValueError):
+                    pass
+            return rec, addr
+        return {"ref": mem_ref, "status": "missing"}, None
+
+    def _tree_evolve_memory_echo(
+        self,
+        chat: str,
+        op: str,
+        row,
+        *,
+        before_enabled_refs: dict[str, list[str]],
+    ) -> dict:
+        """Build write-time same-node & sibling `inject.memory` echo + `detached_memory_keys`
+        receipt for `tree_evolve`, strictly enforcing L4 redaction in shared rooms."""
+        is_shared = self._is_shared_chat(chat)
+        place_id = self.chats.meta(chat).get("place")
+        idx = self.identity.load_memory_index() if hasattr(self.identity, "load_memory_index") else None
+        extra: dict = {}
+
+        # 1. Detached memory keys (fan-in safe across identical refs AND active canonical addresses).
+        after_enabled_refs = self.tree.enabled_memory_refs()
+        dropped_candidates = sorted(ref for ref in before_enabled_refs if ref not in after_enabled_refs)
+        if dropped_candidates:
+            remaining_active_addrs: set[str] = set()
+            for rem_ref in after_enabled_refs:
+                _, rem_addr = self._resolve_mem_ref_status_for_echo(
+                    rem_ref, idx=idx, chat=chat, place_id=place_id, is_shared=False
+                )
+                if rem_addr:
+                    remaining_active_addrs.add(rem_addr)
+            detached: list[str] = []
+            for cand_ref in dropped_candidates:
+                _, cand_addr = self._resolve_mem_ref_status_for_echo(
+                    cand_ref, idx=idx, chat=chat, place_id=place_id, is_shared=False
+                )
+                if cand_addr and cand_addr in remaining_active_addrs:
+                    continue
+                if is_shared:
+                    pub_info, _ = self._resolve_mem_ref_status_for_echo(
+                        cand_ref, idx=idx, chat=chat, place_id=place_id, is_shared=True
+                    )
+                    if pub_info.get("status") != "private_or_unavailable":
+                        detached.append(cand_ref)
+                else:
+                    detached.append(cand_ref)
+            if detached:
+                extra["detached_memory_keys"] = detached
+
+        # 2. Write-time mounted_memory_summary & sibling_inject_summary on add/edit/wrap/move/batch/enable.
+        if op not in ("add", "edit", "wrap", "move", "batch", "enable"):
+            return extra
+
+        modified_nodes: list[dict] = []
+        if op == "batch" and isinstance(row, dict) and isinstance(row.get("nodes"), list):
+            modified_nodes = [n for n in row["nodes"] if isinstance(n, dict) and n.get("name")]
+        elif isinstance(row, dict) and row.get("name"):
+            modified_nodes = [row]
+            if op == "wrap":
+                # Also inspect direct children of the newly created wrapper so wrapped inject nodes echo cleanly.
+                for child in self.tree.sibling_inject_nodes(str(row["name"])):
+                    cnode = self.tree.node(child["node"])
+                    if isinstance(cnode, dict):
+                        modified_nodes.append(cnode)
+
+        if not modified_nodes:
+            return extra
+
+        mounted_summary: list[dict] = []
+        mounted_omitted = 0
+        seen_mounted: set[tuple[str, str]] = set()
+        for node in modified_nodes:
+            nname = str(node.get("name") or "")
+            do = node.get("do")
+            inj = do.get("inject") if isinstance(do, dict) else None
+            mem_refs = inj.get("memory") if isinstance(inj, dict) else None
+            if not isinstance(mem_refs, list) or not mem_refs:
+                continue
+            for raw_ref in mem_refs:
+                mref = str(raw_ref or "").strip()
+                if not mref or (nname, mref) in seen_mounted:
+                    continue
+                seen_mounted.add((nname, mref))
+                if len(mounted_summary) >= 32:
+                    mounted_omitted += 1
+                    continue
+                info, _ = self._resolve_mem_ref_status_for_echo(
+                    mref, idx=idx, chat=chat, place_id=place_id, is_shared=is_shared
+                )
+                mounted_summary.append({"node": nname, **info})
+
+        if mounted_summary:
+            extra["mounted_memory_summary"] = mounted_summary
+            if mounted_omitted > 0:
+                extra["mounted_memory_omitted"] = mounted_omitted
+
+        modified_names = {str(n.get("name") or "") for n in modified_nodes if n.get("name")}
+        parent_names: list[str] = []
+        for node in modified_nodes:
+            p = str(node.get("parent") or "").strip()
+            if p and p not in parent_names:
+                parent_names.append(p)
+
+        siblings_out: list[dict] = []
+        siblings_omitted = 0
+        seen_sib: set[str] = set()
+        for pname in parent_names:
+            for sib in self.tree.sibling_inject_nodes(pname, exclude=modified_names):
+                sname = str(sib.get("node") or "")
+                if not sname or sname in seen_sib:
+                    continue
+                seen_sib.add(sname)
+                if len(siblings_out) >= 12:
+                    siblings_omitted += 1
+                    continue
+                raw_mems = list(sib.get("memory") or ())
+                if is_shared:
+                    safe_mems: list[str] = []
+                    for mref in raw_mems[:12]:
+                        pub_info, _ = self._resolve_mem_ref_status_for_echo(
+                            mref, idx=idx, chat=chat, place_id=place_id, is_shared=True
+                        )
+                        safe_mems.append(str(pub_info.get("ref") or "[redacted]"))
+                    sib_entry = {
+                        "node": sname,
+                        "parent": pname,
+                        "enabled": bool(sib.get("enabled", True)),
+                        "when": str(sib.get("when") or "always")[:100],
+                        "memory": safe_mems,
+                        **({"memory_omitted": len(raw_mems) - 12} if len(raw_mems) > 12 else {}),
+                    }
+                else:
+                    sib_entry = {
+                        "node": sname,
+                        "parent": pname,
+                        "enabled": bool(sib.get("enabled", True)),
+                        "when": str(sib.get("when") or "always")[:100],
+                        "memory": raw_mems[:12],
+                        **({"memory_omitted": len(raw_mems) - 12} if len(raw_mems) > 12 else {}),
+                    }
+                siblings_out.append(sib_entry)
+
+        if siblings_out:
+            extra["sibling_inject_summary"] = siblings_out
+            if siblings_omitted > 0:
+                extra["sibling_inject_omitted"] = siblings_omitted
+
+        return extra
+
+    def _resolve_default_anchor_leaf(self, chat: str, request: dict) -> str | None:
+        """Resolve the narrowest matched anchor leaf for default Growing Behavior Tree `add`
+        growth (explicit `anchor_leaf`, else current non-review job's tick-time matched leaf,
+        else the chat's last matched leaf; returns None when explicit placement is specified)."""
+        if not isinstance(request, dict):
+            return None
+        explicit = str(request.get("anchor_leaf") or "").strip()
+        if explicit:
+            return explicit
+        if any(request.get(k) is not None for k in ("parent", "under", "before", "after", "order")):
+            return None
+        if request.get("_owner_authored"):
+            return None
+        cur_job = self.current.get(chat)
+        if cur_job is not None and isinstance(getattr(cur_job, "data", None), dict):
+            if not cur_job.data.get("review_only"):
+                mpath = cur_job.data.get("matched_path")
+                if isinstance(mpath, (list, tuple)) and mpath:
+                    leaf = str(mpath[-1] or "").strip()
+                    if leaf and leaf not in ("quiet_review", "dreaming"):
+                        return leaf
+                jnode = str(cur_job.data.get("node") or "").strip()
+                if jnode and jnode not in ("quiet_review", "dreaming"):
+                    return jnode
+        last_leaf = str(self._last_matched_leaf.get(chat) or "").strip()
+        return last_leaf or None
+
+    def tree_evolve(self, chat, request) -> dict:
+        """Governed evolution of the single-root Standard Behavior Tree (add | edit | move |
+        wrap | enable | disable | remove | batch | preview | git_*), backed by native Git with
+        Invariant Gate."""
+        denied = self._deny_if_worker(chat, "tree_evolve")
+        if denied is not None:
+            return denied
+        authority = self.levels.get(chat, "own")
+        op = str(request.get("op") or "add").lower()
+        if op.startswith("git_"):
+            if authority not in ("owner", "own"):
+                return {"error": "only the owner or the agent's own initiative may inspect or branch the behavior tree"}
+            try:
+                if op == "git_status":
+                    return self.tree.git_status()
+                if op == "git_branches":
+                    return {"branches": self.tree.git_branches(), "branch": self.tree.git.current_branch()}
+                if op == "git_log":
+                    return {"log": self.tree.git_log(int(request.get("limit") or 12))}
+                if op == "git_diff":
+                    return {"diff": self.tree.git_diff(request.get("ref_a"), request.get("ref_b"))}
+                if op == "git_branch":
+                    return self.tree.git_branch(
+                        str(request.get("name") or ""),
+                        start_point=request.get("start_point"),
+                        delete=bool(request.get("delete")),
+                    )
+                if op == "git_checkout":
+                    return self.tree.git_checkout(
+                        str(request.get("ref") or request.get("name") or ""),
+                        create=bool(request.get("create")),
+                        start_point=request.get("start_point"),
+                    )
+                if op == "git_merge":
+                    return self.tree.git_merge(
+                        str(request.get("ref") or request.get("name") or ""),
+                        strategy_option=request.get("strategy_option"),
+                    )
+                if op == "git_rebase":
+                    return self.tree.git_rebase(str(request.get("ref") or request.get("name") or ""))
+                if op == "git_cherry_pick":
+                    return self.tree.git_cherry_pick(str(request.get("ref") or request.get("name") or ""))
+                if op == "git_revert":
+                    return self.tree.git_revert(str(request.get("ref") or request.get("name") or ""))
+                return {"error": f"unknown git tree op {op!r}"}
+            except (ValueError, TypeError, RuntimeError) as error:
+                return {"error": str(error)}
+
+        origin_by = "owner" if (authority == "owner" and request.get("_owner_authored")) else "agent"
+        skills_map = {r["name"]: r for r in self.learning.skills()}
+        places_map = {pid: {"kind": p.kind} for pid, p in self.places.items()}
+        if op == "preview":
+            if authority not in ("owner", "own"):
+                return {
+                    "preview": True,
+                    "valid": False,
+                    "invariant_ok": False,
+                    "error": "only the owner or the agent's own initiative may preview or evolve the behavior tree",
+                }
+            try:
+                return self.compiler.preview_evolve(
+                    authority=authority,
+                    request=request,
+                    chat=chat,
+                    skills=skills_map,
+                    places=places_map,
+                    origin={"chat": chat, "time": self.clock(), "by": origin_by},
+                )
+            except (ValueError, TypeError) as error:
+                return {
+                    "preview": True,
+                    "valid": False,
+                    "invariant_ok": False,
+                    "error": str(error),
+                    **self._tree_error_hints(),
+                }
+        if op == "promote":
+            target_cand = str(request.get("target") or request.get("name") or "").strip()
+            return self.maintenance.promote_shadow_candidate(
+                target_cand,
+                authority=authority,
+                confirm=(authority == "owner"),
+                chat=chat,
+            )
+        before_enabled_refs = self.tree.enabled_memory_refs()
+        eff_anchor = self._resolve_default_anchor_leaf(chat, request) if op == "add" else None
+        try:
+            row = self.tree.evolve(
+                authority=authority,
+                op=op,
+                name=str(request.get("name") or ""),
+                when=request.get("when"),
+                do=request.get("do"),
+                parent=request.get("parent"),
+                under=request.get("under"),
+                before=request.get("before"),
+                after=request.get("after"),
+                order=request.get("order"),
+                target=request.get("target"),
+                anchor_leaf=eff_anchor,
+                about=str(request.get("about") or "") if request.get("about") is not None else None,
+                kind=request.get("kind"),
+                policy=request.get("policy"),
+                decorator=request.get("decorator"),
+                stage=request.get("stage"),
+                ops=request.get("ops"),
+                skills=skills_map,
+                places=places_map,
+                origin={"chat": chat, "time": self.clock(), "by": origin_by},
+            )
+        except (ValueError, TypeError, RuntimeError) as error:
+            if authority not in ("owner", "own"):
+                return {"error": str(error)}
+            return {"error": str(error), **self._tree_error_hints()}
+        ctx_tree = self.tree.describe_custom_context()
+        ctx_extra = {"custom_context_tree": ctx_tree} if ctx_tree else {}
+        mem_echo = self._tree_evolve_memory_echo(chat, op, row, before_enabled_refs=before_enabled_refs)
+        if isinstance(row, dict) and row.get("name"):
+            self.chats.record(chat, "learned", kind="reaction", name=row["name"],
+                              evidence=row.get("evidence", authority), under=row.get("parent"), op=op)
+            warnings = self._event_inject_warnings(row) if op in ("add", "edit") else []
+            return ({
+                **({"added": row} if op == "add" else {"evolved": row, "op": op}),
+                **ctx_extra,
+                **mem_echo,
+                **({"warnings": warnings} if warnings else {}),
+            })
+        rec_name = str(
+            (row.get("removed") if isinstance(row, dict) else None)
+            or request.get("name")
+            or request.get("target")
+            or op
+        )
+        self.chats.record(chat, "learned", kind="reaction", name=rec_name,
+                          evidence=authority, op=op)
+        return {"evolved": row, "op": op, **ctx_extra, **mem_echo}
+
+    def _check_action_stop(self, chat: str, act_desc: dict) -> dict | None:
+        """Run canonical 0-LLM Behavior Tree action-scoped `stop` guardrails.
+
+        Returns `{"end": "refused", "node": ..., "reason": ...}` and emits an internal
+        `action.refused` event (`own=True`, never causing unsolicited `unhandled_world`
+        wakes) when a matching `stop` node refuses the action; otherwise returns `None`."""
+        def _is_action_stop(node: dict) -> bool:
+            if not (isinstance(node.get("do"), dict) and "stop" in node["do"]):
+                return False
+            if hasattr(self.tree, "is_action_scoped"):
+                return self.tree.is_action_scoped(node["name"])
+            return '"action"' in json.dumps(node.get("when"))
+
+        guard_res = self.tree.tick(
+            self._view(chat=chat, action=act_desc),
+            accept=_is_action_stop,
+            record_use=False,
+        )
+        if guard_res.primary and "stop" in (guard_res.primary.get("answer") or {}):
+            node_name = guard_res.primary["node"]
+            note = (
+                (guard_res.primary.get("answer") or {}).get("remind")
+                or guard_res.primary.get("about")
+                or node_name
+            )
+            reason = f"blocked by Behavior Tree node {node_name}: {note}"
+            try:
+                self._emit_internal_event(
+                    chat,
+                    "action.refused",
+                    {
+                        "action": act_desc.get("name") or act_desc.get("verb"),
+                        "verb": act_desc.get("verb"),
+                        "tool": act_desc.get("tool"),
+                        "node": node_name,
+                        "reason": reason,
+                        "chat": chat,
+                        **({"source": act_desc["source"]} if act_desc.get("source") else {}),
+                    },
+                    place=act_desc.get("place"),
+                    own=True,
+                )
+            except Exception:
+                pass
+            return {"end": "refused", "node": node_name, "reason": reason}
+        return None
+
+    def _assemble_action_reflex(self, chat: str, act_desc: dict) -> tuple[dict | None, dict]:
+        """Run canonical 0-LLM Behavior Tree action-scoped `stop` guardrails and incremental
+        `inject` context assembly (deduplicated per active turn on `Session._turn_injected_nodes`)."""
+        blocked = self._check_action_stop(chat, act_desc)
+        if blocked is not None:
+            return blocked, {}
+        sess = self.sessions.get(chat)
+        excluded = set(getattr(sess, "_turn_injected_nodes", ()) or ()) if sess is not None else None
+        assembled = self.assemble_context(
+            chat,
+            act_desc,
+            record_use=True,
+            exclude_nodes=excluded,
+        )
+        if sess is not None and hasattr(sess, "_turn_injected_nodes"):
+            sess._turn_injected_nodes.update(assembled.get("nodes") or ())
+        return None, assembled
+
+    def rollback_consolidation_batch(
+        self,
+        batch_id: str,
+        *,
+        authority: str = "owner",
+        force: bool = False,
+        chat: str = MAIN,
+    ) -> dict:
+        """Owner-gated dual-mode rollback for a persisted ConsolidationBatch (I6 / G4a + G4b):
+        journal-level atomic commit + surgical inverse patches (not cross-store 2PC; store writes
+        occur before batch journal commit)."""
+        return self.maintenance.rollback_consolidation_batch(
+            batch_id,
+            authority=authority,
+            force=force,
+            chat=chat,
+        )
+
+    def list_consolidation_batches(self, *, limit: int = 20) -> list[dict]:
+        """Read-only list of persisted ConsolidationBatch records (newest first)."""
+        return self.maintenance.list_consolidation_batches(limit=limit)
+
+    def get_consolidation_batch(self, batch_id: str) -> dict | None:
+        """Read-only lookup of a single ConsolidationBatch record with integrity check."""
+        return self.maintenance.get_consolidation_batch(batch_id)
+
+    def submit_quiet_review(self, chat: str) -> None:
+        """Schedule a silent, bounded reflection wake on an existing chat session (used for ACP
+        backends without a separate HTTP `learning.review_model`, avoiding hidden batch spawns)."""
+        if self.closing.is_set() or self.paused or self.asleep_since:
+            return
+        if self.chats.meta(chat).get("archived"):
+            self._clear_pending_review(chat)
+            return
+        if chat in self.busy:
+            return
+        if self.learning.mode() not in ("on", "review_first", "replay_always"):
+            return
+        with self._ready:
+            # Avoid duplicate queued review jobs for the same chat.
+            if any(j.data.get("review_only") for j in self.queues.get(chat, ())):
+                return
+        with self.learning._lock:
+            self.learning._reviewing += 1
+        from harness_agent.runtime.life import Job
+        job = Job("wake", chat, why=["quiet learning review"], whose="own", node="quiet_review", review_only=True)
+        self._submit(job, persist=False)
+
+    def submit_quiet_dream(
+        self,
+        *,
+        hot_memories=(),
+        scoped_memories=(),
+        recent_turns=(),
+        hot_memories_total: int | None = None,
+        hot_memories_omitted: int = 0,
+        scoped_memories_total: int | None = None,
+        scoped_memories_omitted: int = 0,
+        hot_worst_view: dict | None = None,
+        tree_memory_ledger: dict | None = None,
+        topology_audit: dict | None = None,
+    ) -> bool:
+        """Schedule a silent dreaming consolidation wake on MAIN (ACP parity with HTTP
+        `consolidate_memory` + `consolidate_topology` + daily review when no separate HTTP
+        `learning.review_model` is set)."""
+        if self.closing.is_set() or self.paused or self.asleep_since:
+            return False
+        if MAIN in self.busy:
+            return False
+        if self.learning.mode() not in ("on", "review_first", "replay_always"):
+            return False
+        with self._ready:
+            if any(j.data.get("dream_only") for j in self.queues.get(MAIN, ())):
+                return False
+        with self.learning._lock:
+            self.learning._reviewing += 1
+        hot_list = list(hot_memories or ())
+        scoped_list = list(scoped_memories or ())
+        eff_hot_total = len(hot_list) if hot_memories_total is None else max(len(hot_list), int(hot_memories_total))
+        eff_hot_omitted = max(int(hot_memories_omitted or 0), max(0, eff_hot_total - len(hot_list)))
+        eff_scoped_total = len(scoped_list) if scoped_memories_total is None else max(len(scoped_list), int(scoped_memories_total))
+        eff_scoped_omitted = max(int(scoped_memories_omitted or 0), max(0, eff_scoped_total - len(scoped_list)))
+        from harness_agent.runtime.life import Job
+        job = Job(
+            "wake",
+            MAIN,
+            why=["quiet dreaming consolidation"],
+            whose="own",
+            node="dreaming",
+            review_only=True,
+            dream_only=True,
+            hot_memories=hot_list,
+            scoped_memories=scoped_list,
+            recent_turns=list(recent_turns or ()),
+            hot_memories_total=eff_hot_total,
+            hot_memories_omitted=eff_hot_omitted,
+            scoped_memories_total=eff_scoped_total,
+            scoped_memories_omitted=eff_scoped_omitted,
+            hot_worst_view=dict(hot_worst_view) if isinstance(hot_worst_view, dict) else None,
+            tree_memory_ledger=dict(tree_memory_ledger) if isinstance(tree_memory_ledger, dict) else None,
+            topology_audit=dict(topology_audit) if isinstance(topology_audit, dict) else None,
+        )
+        self._submit(job, persist=False)
+        return True

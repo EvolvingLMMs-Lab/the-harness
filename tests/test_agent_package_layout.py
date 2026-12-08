@@ -43,9 +43,19 @@ _APP_CODE_DIR = _ROOT / "packages" / "app" / "harness_app"
 
 EXPECTED_ROOT_FILES = frozenset({"__init__.py", "cli.py", "frontends.py", "host.py", "sdk.py"})
 
+LIFE_MIXIN_MODULES: dict[str, str] = {
+    "life_context": "_LifeContextMixin",
+    "life_skills": "_LifeSkillsMixin",
+    "life_commons": "_LifeCommonsMixin",
+    "life_chats": "_LifeChatsMixin",
+    "life_tree": "_LifeTreeMixin",
+}
+
 EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     "tree": frozenset({"reactions", "tree_git", "policy_compiler", "cdl_codec", "migration"}),
-    "runtime": frozenset({"life", "session", "worker", "maintenance", "recover", "scope"}),
+    "runtime": frozenset(
+        {"life", "session", "worker", "maintenance", "recover", "scope"} | set(LIFE_MIXIN_MODULES)
+    ),
     "memory": frozenset({"state", "experience", "learning", "sources", "task_board"}),
     "places": frozenset({"places", "chats", "commons", "channels", "feeds", "calendar", "showcase"}),
     "safety": frozenset({"approvals", "keys", "contribute"}),
@@ -53,7 +63,10 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
 }
 
 MOVED_TO_SUBPKG: dict[str, str] = {
-    mod: subpkg for subpkg, mods in EXPECTED_SUBPACKAGES.items() for mod in mods
+    mod: subpkg
+    for subpkg, mods in EXPECTED_SUBPACKAGES.items()
+    for mod in mods
+    if mod not in LIFE_MIXIN_MODULES
 }
 
 
@@ -244,6 +257,62 @@ class TestAgentPackageLayout(unittest.TestCase):
             self.assertIn(f"harness_agent/{subpkg}/__init__.py", archived)
             for mod in mods:
                 self.assertIn(f"harness_agent/{subpkg}/{mod}.py", archived)
+
+    def test_life_runtime_decomposition_and_mro_hygiene(self) -> None:
+        from harness_agent.runtime import life as life_mod
+
+        life_py = _AGENT_CODE_DIR / "runtime" / "life.py"
+        line_count = len(life_py.read_text(encoding="utf-8").splitlines())
+        self.assertLess(
+            line_count,
+            6000,
+            f"runtime/life.py grew back to {line_count} lines; keep domain logic in runtime/life_*.py mixins",
+        )
+
+        mixin_classes = []
+        for mod_stem, cls_name in LIFE_MIXIN_MODULES.items():
+            mod_path = _AGENT_CODE_DIR / "runtime" / f"{mod_stem}.py"
+            self.assertTrue(mod_path.is_file(), f"Missing runtime mixin module: {mod_path}")
+            mod = importlib.import_module(f"harness_agent.runtime.{mod_stem}")
+            mixin_cls = getattr(mod, cls_name, None)
+            self.assertIsNotNone(mixin_cls, f"Missing {cls_name} in harness_agent.runtime.{mod_stem}")
+            self.assertIn(
+                mixin_cls,
+                life_mod.Life.__mro__,
+                f"Life does not inherit {cls_name} from runtime/{mod_stem}.py",
+            )
+            mixin_classes.append(mixin_cls)
+
+        # Ensure zero duplicate or accidentally shadowed methods/attributes across Life and its mixins.
+        owners: dict[str, str] = {}
+        conflicts: list[str] = []
+        for cls in [life_mod.Life, *mixin_classes]:
+            for attr_name in cls.__dict__:
+                if attr_name.startswith("__") and attr_name.endswith("__") and attr_name != "__init__":
+                    continue
+                if attr_name in owners:
+                    conflicts.append(f"{attr_name}: defined in both {owners[attr_name]} and {cls.__name__}")
+                else:
+                    owners[attr_name] = cls.__name__
+        self.assertEqual(conflicts, [], "Life mixin MRO shadowing/duplicate definitions:\n" + "\n".join(conflicts))
+
+        # Preserve all public & test-imported exports on harness_agent.runtime.life.
+        for export in (
+            "Life",
+            "Job",
+            "Service",
+            "MAIN",
+            "Identity",
+            "WAKE",
+            "WAKE_NATIVE",
+            "CALENDAR",
+            "CALENDAR_NATIVE",
+            "OWNER_REACTION",
+            "OWNER_REACTION_NATIVE",
+            "ROOM_TO_PERSONAL_WAKE_COOLDOWN_SECONDS",
+            "MAX_AUTO_RESUME_ATTEMPTS",
+        ):
+            self.assertTrue(hasattr(life_mod, export), f"Missing expected export {export!r} on runtime.life")
 
 
 if __name__ == "__main__":
