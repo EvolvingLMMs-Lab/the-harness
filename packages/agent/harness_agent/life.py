@@ -4229,7 +4229,12 @@ class Life:
             and isinstance(answer.get("skill"), str)
             and answer["skill"].startswith("builtin.")
         )
-        if matched_node and not is_builtin_lifecycle_skill:
+        is_pure_nothing = (
+            isinstance(answer, dict)
+            and bool(answer.get("nothing"))
+            and not any(k in answer for k in ("wake", "skill", "stop", "remind"))
+        )
+        if matched_node and not is_builtin_lifecycle_skill and not is_pure_nothing:
             self._last_matched_leaf[target_chat] = matched_node
             if matched_path:
                 self._last_matched_path[target_chat] = list(matched_path)
@@ -16078,18 +16083,18 @@ class Life:
             raw_job_path = job.data.get("matched_path")
             if isinstance(raw_job_path, (list, tuple)) and raw_job_path:
                 persisted_matched_path = [str(p) for p in raw_job_path if str(p)]
-            else:
+            elif trigger_node:
                 cached_path = self._last_matched_path.get(chat)
                 if (
                     isinstance(cached_path, list)
                     and cached_path
-                    and (not trigger_node or cached_path[-1] == str(trigger_node))
+                    and cached_path[-1] == str(trigger_node)
                 ):
                     persisted_matched_path = list(cached_path)
-                elif trigger_node:
-                    persisted_matched_path = self.tree.path_of(str(trigger_node))
                 else:
-                    persisted_matched_path = []
+                    persisted_matched_path = self.tree.path_of(str(trigger_node))
+            else:
+                persisted_matched_path = []
             self.compiler.trace.append({
                 "time": self.clock(),
                 "chat": chat,

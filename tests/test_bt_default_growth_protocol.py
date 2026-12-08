@@ -723,6 +723,144 @@ class GrowingBehaviorTreeProtocolTests(unittest.TestCase):
         finally:
             life.close()
 
+    def test_09_nothing_reflex_preserves_last_matched_anchor(self):
+        life = self._life()
+        try:
+            life.tree.evolve(
+                authority="own",
+                op="batch",
+                ops=[
+                    {
+                        "op": "add",
+                        "name": "feed_wake_leaf",
+                        "about": "important feed -> wake",
+                        "when": {"event": "feed.new_item", "place": "rss_good"},
+                        "do": {"wake": True},
+                        "parent": "awake_own",
+                        "before": "paced_own",
+                    },
+                    {
+                        "op": "add",
+                        "name": "feed_browse_skip_excess",
+                        "about": "excess feed -> nothing",
+                        "when": {"event": "feed.new_item", "place": "rss_noisy"},
+                        "do": {"nothing": True},
+                        "parent": "awake_own",
+                        "before": "paced_own",
+                    },
+                ],
+            )
+            good_ev = {"kind": "feed.new_item", "scope": "world", "place": "rss_good", "data": {"title": "signal"}}
+            good_view = life._view(good_ev, chat="main")
+            good_taken = life.tree.judge(good_view, record_use=False)
+            self.assertEqual(good_taken["node"], "feed_wake_leaf")
+            expected_good_path = ["root", "dispatch", "awake_own", "feed_wake_leaf"]
+            self.assertEqual(good_taken["path"], expected_good_path)
+
+            orig_submit = life._submit
+            life._submit = lambda job, persist=True: None
+            try:
+                life._answer("main", good_taken, good_ev, view=good_view)
+            finally:
+                life._submit = orig_submit
+
+            self.assertEqual(life._last_matched_leaf.get("main"), "feed_wake_leaf")
+            self.assertEqual(life._last_matched_path.get("main"), expected_good_path)
+
+            # Pure `{"nothing": True}` suppression reflex firing in _answer MUST NOT overwrite
+            # _last_matched_leaf or _last_matched_path for target_chat.
+            noisy_ev = {"kind": "feed.new_item", "scope": "world", "place": "rss_noisy", "data": {"title": "noise"}}
+            noisy_view = life._view(noisy_ev, chat="main")
+            noisy_taken = life.tree.judge(noisy_view, record_use=False)
+            self.assertEqual(noisy_taken["node"], "feed_browse_skip_excess")
+            self.assertEqual(noisy_taken["answer"], {"nothing": True})
+
+            life._answer("main", noisy_taken, noisy_ev, view=noisy_view)
+            self.assertEqual(
+                life._last_matched_leaf.get("main"),
+                "feed_wake_leaf",
+                "pure nothing reflex must not overwrite _last_matched_leaf",
+            )
+            self.assertEqual(
+                life._last_matched_path.get("main"),
+                expected_good_path,
+                "pure nothing reflex must not overwrite _last_matched_path",
+            )
+        finally:
+            life.close()
+
+    def test_10_nontree_wake_omits_stale_matched_path_while_tree_wake_persists(self):
+        from harness_agent.life import Job
+
+        life = self._life()
+        try:
+            life.tree.evolve(
+                authority="own",
+                op="add",
+                name="feed_wake_leaf",
+                about="important feed -> wake",
+                when={"event": "feed.new_item", "place": "rss_good"},
+                do={"wake": True},
+                parent="awake_own",
+                before="paced_own",
+            )
+            good_ev = {"kind": "feed.new_item", "scope": "world", "place": "rss_good", "data": {"title": "signal"}}
+            good_view = life._view(good_ev, chat="main")
+            good_taken = life.tree.judge(good_view, record_use=False)
+            expected_good_path = ["root", "dispatch", "awake_own", "feed_wake_leaf"]
+            self.assertEqual(good_taken["path"], expected_good_path)
+
+            captured_jobs = []
+            orig_submit = life._submit
+            life._submit = lambda job, persist=True: captured_jobs.append(job)
+            try:
+                life._answer("main", good_taken, good_ev, view=good_view)
+            finally:
+                life._submit = orig_submit
+
+            self.assertEqual(life._last_matched_path.get("main"), expected_good_path)
+
+            # Non-tree wakes (node=None, no matched_path, e.g. chat.child_done / resumed_after_restart)
+            # MUST NOT steal stale _last_matched_path[chat] into decision-trace.jsonl.
+            for kind, why in (
+                ("chat.child_done", ["child window completed"]),
+                ("resumed_after_restart", ["resumed after restart"]),
+            ):
+                nontree_ev = {"kind": kind, "scope": "life", "data": {"source": kind}}
+                nontree_job = Job("wake", "main", why=why, whose="own", node=None)
+                life._record_wake_trace("main", nontree_job, [nontree_ev], answer=None, start_seq=0, ended_silently=True)
+
+            rows = life.compiler.trace.read()
+            self.assertEqual(len(rows), 2)
+            for row, expected_kind in zip(rows, ("chat.child_done", "resumed_after_restart")):
+                self.assertEqual(row.get("event_kind"), expected_kind)
+                self.assertIsNone(row.get("trigger_node"))
+                self.assertNotIn(
+                    "matched_path",
+                    row,
+                    f"non-tree wake ({expected_kind}) must not inherit stale matched_path",
+                )
+
+            # Tree-routed wakes (node set) STILL persist accurate matched_path, both when
+            # job carries tick-time matched_path and when falling back via cached path / tree.path_of.
+            job_with_path = captured_jobs[0]
+            life._record_wake_trace("main", job_with_path, [good_ev], answer=None, start_seq=0, ended_silently=True)
+            job_node_only = Job("wake", "main", why=["tree wake"], whose="own", node="feed_wake_leaf")
+            life._record_wake_trace("main", job_node_only, [good_ev], answer=None, start_seq=0, ended_silently=True)
+
+            # Also verify fallback to tree.path_of(trigger_node) when cache has a different leaf
+            life._last_matched_path["main"] = ["root", "dispatch", "unhandled_world"]
+            job_node_uncached = Job("wake", "main", why=["tree wake"], whose="own", node="feed_wake_leaf")
+            life._record_wake_trace("main", job_node_uncached, [good_ev], answer=None, start_seq=0, ended_silently=True)
+
+            rows_after = life.compiler.trace.read()
+            self.assertEqual(len(rows_after), 5)
+            for idx in (2, 3, 4):
+                self.assertEqual(rows_after[idx].get("trigger_node"), "feed_wake_leaf")
+                self.assertEqual(rows_after[idx].get("matched_path"), expected_good_path)
+        finally:
+            life.close()
+
 
 if __name__ == "__main__":
     unittest.main()
