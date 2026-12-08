@@ -445,12 +445,32 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
     {
+        "name": "skill_unachieved_model_step",
+        "parent": "awake_own",
+        "order": 150.5,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": (
+            "a model-dependent achieve_hole or declarative_behavior step exhausted retries without reaching "
+            "achieves -> wake on own budget to stop without demoting, mutating the tree, or lowering the "
+            "target, and report achieves, step, attempts, and last check failure"
+        ),
+        "when": {
+            "event": "skill.unachieved",
+            "match": {
+                "step_kind": ["achieve_hole", "declarative_behavior"],
+                "reason": "achieve_hole_exhausted",
+            },
+        },
+        "do": {"wake": {"whose": "own", "mode": "wake"}},
+    },
+    {
         "name": "skill_unachieved",
         "parent": "awake_own",
         "order": 151.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "a skill ran cleanly but host real-state check returned unachieved -> wake on own budget to replan",
+        "about": "a program skill or non-exhausted check returned unachieved -> wake on own budget to replan or repair",
         "when": {"event": "skill.unachieved"},
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
@@ -979,6 +999,7 @@ BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
     "awake_own": {"zh": "自主额度可用", "en": "Awake with own budget"},
     "deferred_wakeup": {"zh": "额度恢复后处理积压", "en": "Catch up deferred events"},
     "skill_escalated": {"zh": "技能求助模型唤醒", "en": "Skill escalation wake"},
+    "skill_unachieved_model_step": {"zh": "模型步未达成停下汇报", "en": "Model step unachieved stop & report"},
     "skill_unachieved": {"zh": "技能检查未达成唤醒", "en": "Skill check unachieved wake"},
     "skill_achieve_hole": {"zh": "技能目标空洞补齐唤醒", "en": "Skill achieve hole wake"},
     "learning_evolution": {"zh": "学习与演进", "en": "Learning and evolution"},
@@ -1058,7 +1079,7 @@ def node_display_label(node: dict[str, Any]) -> dict[str, str] | None:
 CANONICAL_CONTROL_NODES: dict[str, dict[str, Any]] = {
     n["name"]: _canonical_node_payload(n)
     for n in (*T_MIN_NODES, *EXT_LEARNING_NODES, *RULE_AUTONOMOUS_NODES, THOUGHT_MOMENTUM_NODE)
-    if n["name"] in ("active_idle", "thought_momentum", "quiet_review", "dreaming", "unhandled_world", "skill_escalated", "skill_unachieved", "skill_achieve_hole", "hot_memory_context")
+    if n["name"] in ("active_idle", "thought_momentum", "quiet_review", "dreaming", "unhandled_world", "skill_escalated", "skill_unachieved_model_step", "skill_unachieved", "skill_achieve_hole", "hot_memory_context")
 }
 
 

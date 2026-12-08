@@ -4122,9 +4122,25 @@ class Life:
         if kind == "skill.escalated":
             return f"skill {data.get('skill') or 'reflex'} escalated: {data.get('reason') or ''}"
         if kind == "skill.unachieved":
+            skill_name = data.get("skill") or "reflex"
             ach = f" ({data.get('achieves')})" if data.get("achieves") else ""
             out = str(data.get("check_output") or "").strip()[:160]
-            return f"skill {data.get('skill') or 'reflex'} unachieved{ach}: {out}" if out else f"skill {data.get('skill') or 'reflex'} unachieved{ach}"
+            skind = str(data.get("step_kind") or "").strip()
+            if skind in ("achieve_hole", "declarative_behavior") and data.get("reason") == "achieve_hole_exhausted":
+                sidx = data.get("step_index")
+                att = data.get("attempts")
+                max_att = data.get("max_attempts")
+                parts = [skind]
+                if sidx is not None:
+                    parts.append(f"step={sidx}")
+                if att is not None and max_att is not None:
+                    parts.append(f"attempts={att}/{max_att}")
+                elif att is not None:
+                    parts.append(f"attempts={att}")
+                meta_s = ", ".join(parts)
+                base = f"skill {skill_name} unachieved [{meta_s}]{ach}"
+                return f"{base}: {out}" if out else base
+            return f"skill {skill_name} unachieved{ach}: {out}" if out else f"skill {skill_name} unachieved{ach}"
         if kind == "skill.achieve_hole":
             goal = str(data.get("goal") or "").strip()[:160]
             hid = str(data.get("hole_id") or "").strip()
@@ -8626,6 +8642,7 @@ class Life:
                     {
                         "hole_id": h.get("hole_id"),
                         "parent_skill": h.get("parent_skill"),
+                        "step_kind": h.get("step_kind") or "achieve_hole",
                         "step_index": h.get("step_index"),
                         "goal": h.get("goal"),
                         "status": h.get("status"),
@@ -12914,6 +12931,11 @@ class Life:
         place_id: str | None = None,
         check_id: str | None = None,
         reason: str | None = None,
+        step_kind: str | None = None,
+        step_index: int | None = None,
+        attempts: int | None = None,
+        max_attempts: int | None = None,
+        hole_id: str | None = None,
     ) -> None:
         mpath = [str(p) for p in (matched_path or ()) if str(p)]
         unach_ev = {
@@ -12930,6 +12952,11 @@ class Life:
                 **({"matched_path": mpath} if mpath else {}),
                 **({"check_id": check_id} if check_id else {}),
                 **({"reason": reason} if reason else {}),
+                **({"step_kind": str(step_kind)} if step_kind else {}),
+                **({"step_index": int(step_index)} if step_index is not None else {}),
+                **({"attempts": int(attempts)} if attempts is not None else {}),
+                **({"max_attempts": int(max_attempts)} if max_attempts is not None else {}),
+                **({"hole_id": str(hole_id)} if hole_id else {}),
                 "manual": bool(manual),
                 "chat": chat,
             },
@@ -12955,6 +12982,7 @@ class Life:
             "data": {
                 "skill": hole.get("parent_skill"),
                 "hole_id": hole.get("hole_id"),
+                "step_kind": hole.get("step_kind") or "achieve_hole",
                 "step_index": hole.get("step_index"),
                 "goal": hole.get("goal"),
                 "check": hole.get("check"),
@@ -13149,17 +13177,29 @@ class Life:
             except Exception:
                 pass
             hole_id = item.get("hole_id")
+            unach_step_kind = "program"
+            unach_step_index: int | None = None
+            unach_attempts: int | None = 1
+            unach_max_attempts: int | None = None
             if hole_id:
                 with self._lock:
                     hole = self._active_holes.get(str(hole_id))
-                    if isinstance(hole, dict) and hole.get("status") == "pending_receipt":
-                        if int(hole.get("attempts") or 0) >= int(hole.get("max_attempts") or 3):
-                            hole["status"] = "exhausted"
-                        else:
-                            hole["status"] = "open"
-                        hole["last_check_output"] = "receipt_deadline_expired"
-                        hole.pop("pending_check_id", None)
-                        save(self.active_holes_path, self._active_holes)
+                    if isinstance(hole, dict):
+                        unach_step_kind = str(hole.get("step_kind") or "achieve_hole")
+                        if hole.get("step_index") is not None:
+                            unach_step_index = int(hole.get("step_index") or 0)
+                        unach_attempts = int(hole.get("attempts") or 0)
+                        unach_max_attempts = int(hole.get("max_attempts") or 3)
+                        if hole.get("status") == "pending_receipt":
+                            if unach_attempts >= unach_max_attempts:
+                                hole["status"] = "exhausted"
+                            else:
+                                hole["status"] = "open"
+                            hole["last_check_output"] = "receipt_deadline_expired"
+                            hole.pop("pending_check_id", None)
+                            save(self.active_holes_path, self._active_holes)
+                    else:
+                        unach_step_kind = "achieve_hole"
             self._emit_skill_unachieved_event(
                 chat,
                 skill=skill,
@@ -13171,6 +13211,11 @@ class Life:
                 place_id=place_id,
                 check_id=check_id,
                 reason="receipt_deadline_expired",
+                step_kind=unach_step_kind,
+                step_index=unach_step_index,
+                attempts=unach_attempts,
+                max_attempts=unach_max_attempts,
+                hole_id=str(hole_id) if hole_id else None,
             )
             expired_out.append({
                 "check_id": check_id,
@@ -13206,6 +13251,35 @@ class Life:
 
         chat = str(hole.get("chat") or MAIN)
         parent_skill = str(hole.get("parent_skill") or "")
+        step_kind = str(hole.get("step_kind") or "achieve_hole")
+        if step_kind == "declarative_behavior":
+            step_index = int(hole.get("step_index") or 0)
+            outcome = {
+                "end": "done",
+                "status": "completed",
+                "behavior": parent_skill,
+                "skill": parent_skill,
+                "step_kind": "declarative_behavior",
+                "step_index": step_index,
+                "hole_id": hole_id,
+                "achieves": hole.get("goal"),
+                "check_status": "achieved",
+                "check_id": check_id,
+                "attempts": int(hole.get("attempts") or 0),
+                "max_attempts": int(hole.get("max_attempts") or 3),
+            }
+            self.chats.record(
+                chat,
+                "outcome",
+                verb=f"skill {parent_skill}",
+                node=hole.get("node"),
+                **outcome,
+            )
+            return {
+                "hole_id": hole_id,
+                "parent_skill": parent_skill,
+                "outcome": outcome,
+            }
         meta = self.chats.meta(chat)
         place = self.places.get(hole.get("place") or meta.get("place"))
         skill_dir = self.learning.skills_root / parent_skill
@@ -13392,6 +13466,8 @@ class Life:
                 matched_path=raw_mpath,
                 manual=is_manual,
                 place_id=getattr(place, "id", None),
+                step_kind="program",
+                attempts=1,
             )
         if is_manual and assembled.get("rendered"):
             outcome = {
@@ -13587,6 +13663,7 @@ class Life:
                                 "parent_achieves": cdl.get("achieves"),
                                 "chat": chat,
                                 "place": getattr(place, "id", None),
+                                "step_kind": "achieve_hole",
                                 "step_index": idx,
                                 "goal": resolved_goal,
                                 "check": hole_check,
@@ -13632,6 +13709,7 @@ class Life:
                             "parent_achieves": cdl.get("achieves"),
                             "chat": chat,
                             "place": getattr(place, "id", None),
+                            "step_kind": "achieve_hole",
                             "step_index": idx,
                             "goal": resolved_goal,
                             "check": None,
@@ -13691,6 +13769,7 @@ class Life:
                     "parent_achieves": cdl.get("achieves"),
                     "chat": chat,
                     "place": getattr(place, "id", None),
+                    "step_kind": "achieve_hole",
                     "step_index": idx,
                     "goal": resolved_goal,
                     "check": hole_check,
@@ -13717,6 +13796,7 @@ class Life:
                     "status": "achieve_hole",
                     "hole_id": hole_id,
                     "parent_skill": name,
+                    "step_kind": "achieve_hole",
                     "step_index": idx,
                     "goal": resolved_goal,
                     **({"check": hole_check} if hole_check is not None else {}),
@@ -13782,11 +13862,15 @@ class Life:
         if str(hole.get("parent_skill") or "") != slug:
             return {"end": "refused", "error": f"achieve hole {hid!r} belongs to {hole.get('parent_skill')!r}, not {slug!r}"}
         h_status = str(hole.get("status") or "open")
+        step_kind = str(hole.get("step_kind") or "achieve_hole")
+        step_index = int(hole.get("step_index") or 0)
         if h_status == "exhausted":
             return {
                 "end": "unachieved",
                 "status": "hole_exhausted",
                 "hole_id": hid,
+                "step_kind": step_kind,
+                "step_index": step_index,
                 "goal": hole.get("goal"),
                 "attempts": hole.get("attempts", 0),
                 "max_attempts": hole.get("max_attempts", 3),
@@ -13798,6 +13882,8 @@ class Life:
                 "status": "pending",
                 "check_status": "pending",
                 "hole_id": hid,
+                "step_kind": step_kind,
+                "step_index": step_index,
                 "check_id": hole.get("pending_check_id"),
                 "goal": hole.get("goal"),
             }
@@ -13812,6 +13898,8 @@ class Life:
                 "end": "unachieved",
                 "status": "hole_exhausted",
                 "hole_id": hid,
+                "step_kind": step_kind,
+                "step_index": step_index,
                 "goal": hole.get("goal"),
                 "attempts": attempts - 1,
                 "max_attempts": max_attempts,
@@ -13844,16 +13932,37 @@ class Life:
                 try:
                     hole_check = _normalize_cdl_check({"kind": "observe", **obs_raw}, allow_receipt=False)
                 except ValueError as exc:
+                    exhausted = attempts >= max_attempts
                     with self._lock:
                         if hid in self._active_holes:
                             self._active_holes[hid]["attempts"] = attempts
-                            if attempts >= max_attempts:
+                            self._active_holes[hid]["last_check_output"] = f"invalid observe evidence: {exc}"[:500]
+                            if exhausted:
                                 self._active_holes[hid]["status"] = "exhausted"
                             save(self.active_holes_path, self._active_holes)
+                    if exhausted:
+                        self._emit_skill_unachieved_event(
+                            chat,
+                            skill=slug,
+                            node=hole.get("node"),
+                            achieves=hole.get("goal"),
+                            check_output=f"invalid observe evidence: {exc}",
+                            matched_path=hole.get("matched_path"),
+                            manual=bool(hole.get("manual")),
+                            place_id=hole.get("place"),
+                            reason="achieve_hole_exhausted",
+                            step_kind=step_kind,
+                            step_index=step_index,
+                            attempts=attempts,
+                            max_attempts=max_attempts,
+                            hole_id=hid,
+                        )
                     return {
                         "end": "unachieved",
-                        "status": "hole_exhausted" if attempts >= max_attempts else "achieve_hole",
+                        "status": "hole_exhausted" if exhausted else "achieve_hole",
                         "hole_id": hid,
+                        "step_kind": step_kind,
+                        "step_index": step_index,
                         "goal": hole.get("goal"),
                         "attempts": attempts,
                         "max_attempts": max_attempts,
@@ -13880,7 +13989,7 @@ class Life:
                             chat,
                             slug,
                             flat_steps=list(hole.get("steps") or ()),
-                            start_index=int(hole.get("step_index") or 0) + 1,
+                            start_index=step_index + 1,
                             completed_steps=completed,
                             call_args=dict(hole.get("call_args") or {}),
                             event=dict(hole.get("event") or {}),
@@ -13892,22 +14001,43 @@ class Life:
                         )
                 # Fail-closed: NEVER trust `model_self_report` or unverified claim.
                 exhausted = attempts >= max_attempts
+                fail_reason = "achieve hole requires a host read-only check, read-only observe evidence, or a verified skill achieving the goal; model_self_report is never trusted"
                 with self._lock:
                     if hid in self._active_holes:
                         self._active_holes[hid]["attempts"] = attempts
+                        self._active_holes[hid]["last_check_output"] = fail_reason[:500]
                         if exhausted:
                             self._active_holes[hid]["status"] = "exhausted"
                         save(self.active_holes_path, self._active_holes)
+                if exhausted:
+                    self._emit_skill_unachieved_event(
+                        chat,
+                        skill=slug,
+                        node=hole.get("node"),
+                        achieves=hole.get("goal"),
+                        check_output=fail_reason,
+                        matched_path=hole.get("matched_path"),
+                        manual=bool(hole.get("manual")),
+                        place_id=hole.get("place"),
+                        reason="achieve_hole_exhausted",
+                        step_kind=step_kind,
+                        step_index=step_index,
+                        attempts=attempts,
+                        max_attempts=max_attempts,
+                        hole_id=hid,
+                    )
                 return {
                     "end": "unachieved",
                     "status": "hole_exhausted" if exhausted else "achieve_hole",
                     "hole_id": hid,
+                    "step_kind": step_kind,
+                    "step_index": step_index,
                     "goal": hole.get("goal"),
                     "check_status": "unachieved",
                     "attempts": attempts,
                     "max_attempts": max_attempts,
                     "attempts_remaining": max(0, max_attempts - attempts),
-                    "reason": "achieve hole requires a host read-only check, read-only observe evidence, or a verified skill achieving the goal; model_self_report is never trusted",
+                    "reason": fail_reason,
                 }
 
         # Evaluate host read-only `check` (`program` | `observe` | `receipt`).
@@ -13952,10 +14082,12 @@ class Life:
                 "check_id": p_entry["check_id"],
                 **({"deadline_at": p_entry["deadline_at"]} if p_entry.get("deadline_at") is not None else {}),
                 "hole_id": hid,
+                "step_kind": step_kind,
+                "step_index": step_index,
                 "goal": hole.get("goal"),
                 "attempts": attempts,
                 "max_attempts": max_attempts,
-                "remaining_steps_count": len(hole.get("steps") or ()) - int(hole.get("step_index") or 0) - 1,
+                "remaining_steps_count": max(0, len(hole.get("steps") or ()) - step_index - 1),
             }
 
         if cstatus != "achieved":
@@ -13978,11 +14110,18 @@ class Life:
                     manual=bool(hole.get("manual")),
                     place_id=hole.get("place"),
                     reason="achieve_hole_exhausted",
+                    step_kind=step_kind,
+                    step_index=step_index,
+                    attempts=attempts,
+                    max_attempts=max_attempts,
+                    hole_id=hid,
                 )
             return {
                 "end": "unachieved",
                 "status": "hole_exhausted" if exhausted else "achieve_hole",
                 "hole_id": hid,
+                "step_kind": step_kind,
+                "step_index": step_index,
                 "goal": hole.get("goal"),
                 "check_status": "unachieved",
                 "check_output": coutput,
@@ -14017,6 +14156,29 @@ class Life:
             )
         except Exception:
             pass
+        if step_kind == "declarative_behavior":
+            outcome = {
+                "end": "done",
+                "status": "completed",
+                "behavior": slug,
+                "skill": slug,
+                "step_kind": "declarative_behavior",
+                "step_index": step_index,
+                "hole_id": hid,
+                "achieves": hole.get("goal"),
+                "check_status": "achieved",
+                "check_output": coutput,
+                "attempts": attempts,
+                "max_attempts": max_attempts,
+            }
+            self.chats.record(
+                chat,
+                "outcome",
+                verb=f"skill {slug}",
+                node=hole.get("node") or (taken or {}).get("node"),
+                **outcome,
+            )
+            return outcome
         completed = list(hole.get("completed_steps") or ())
         completed.append({
             "step_index": hole.get("step_index"),
@@ -14030,7 +14192,7 @@ class Life:
             chat,
             slug,
             flat_steps=list(hole.get("steps") or ()),
-            start_index=int(hole.get("step_index") or 0) + 1,
+            start_index=step_index + 1,
             completed_steps=completed,
             call_args=dict(hole.get("call_args") or {}),
             event=dict(hole.get("event") or {}),
@@ -14153,8 +14315,81 @@ class Life:
                 )
         # Learned non-code behavior (`SKILL.md` without `program.py`): activating it loads its
         # universal instructions, records real usage, and returns Behavior Tree situated context.
+        # When both `achieves` and `check` are declared, wire into a single-step host-verified
+        # `achieve_hole` (`step_kind='declarative_behavior'`) rather than returning `end='done'`
+        # immediately.
         if is_manual and row is not None and not row.get("archived") and not program_path.exists() and skill_md_path.exists():
             instructions = self.learning.read_skill(name)
+            if cdl_achieves and cdl_check is not None:
+                from .learning import DEFAULT_ACHIEVE_MAX_ATTEMPTS
+
+                call_args = dict(args) if isinstance(args, dict) else {}
+                resolved_goal = str(self._substitute_cdl_args(cdl_achieves, call_args)).strip() or str(cdl_achieves)
+                raw_path = (taken or {}).get("path") if isinstance(taken, dict) else None
+                matched_path = [str(p) for p in raw_path if str(p)] if isinstance(raw_path, (list, tuple)) else []
+                hole_id = f"hole-{secrets.token_hex(6)}"
+                max_attempts = DEFAULT_ACHIEVE_MAX_ATTEMPTS
+                hole_rec = {
+                    "hole_id": hole_id,
+                    "parent_skill": name,
+                    "parent_achieves": cdl_achieves,
+                    "step_kind": "declarative_behavior",
+                    "step_index": 0,
+                    "goal": resolved_goal,
+                    "check": copy.deepcopy(cdl_check),
+                    "steps": [],
+                    "completed_steps": [],
+                    "attempts": 0,
+                    "max_attempts": max_attempts,
+                    "status": "open",
+                    "created_at": self.clock(),
+                    "manual": True,
+                    "chat": chat,
+                    "place": getattr(place, "id", None),
+                    "call_args": call_args,
+                    "step_args": dict(call_args),
+                    "event": dict(event) if isinstance(event, dict) else {},
+                    "node": str((taken or {}).get("node") or "") or None,
+                    "matched_path": matched_path,
+                }
+                with self._lock:
+                    self._active_holes[hole_id] = hole_rec
+                    save(self.active_holes_path, self._active_holes)
+                outcome = {
+                    "end": "achieve_hole",
+                    "status": "achieve_hole",
+                    "behavior": name,
+                    "instructions": instructions,
+                    "achieves": cdl_achieves,
+                    "hole_id": hole_id,
+                    "step_kind": "declarative_behavior",
+                    "step_index": 0,
+                    "goal": resolved_goal,
+                    "check": copy.deepcopy(cdl_check),
+                    "attempts": 0,
+                    "max_attempts": max_attempts,
+                    "resume_hint": (
+                        f"Achieve {resolved_goal!r} and call run_skill(name={name!r}, "
+                        f"op='resume_hole', args={{'hole_id': {hole_id!r}}}) "
+                        f"(or args={{'_resume_hole': {hole_id!r}}}) for host read-only verification."
+                    ),
+                    **({"situated_context": assembled["rendered"]} if assembled.get("rendered") else {}),
+                    **({"context_nodes": assembled["nodes"]} if assembled.get("nodes") else {}),
+                }
+                self.chats.record(
+                    chat,
+                    "outcome",
+                    verb=f"skill {name}",
+                    node=(taken or {}).get("node"),
+                    end="achieve_hole",
+                    status="achieve_hole",
+                    hole_id=hole_id,
+                    step_kind="declarative_behavior",
+                    step_index=0,
+                    goal=resolved_goal,
+                    achieves=cdl_achieves,
+                )
+                return outcome
             try:
                 self.learning.record_skill_use(name, True)
             except Exception:
@@ -14534,32 +14769,18 @@ class Life:
         elif executed and outcome.get("end") == "unachieved":
             node_name = str((taken or {}).get("node") or "") or None
             raw_mpath = (taken or {}).get("path") if isinstance(taken, dict) else None
-            mpath = [str(p) for p in raw_mpath if str(p)] if isinstance(raw_mpath, (list, tuple)) else []
-            unach_ev = {
-                "kind": "skill.unachieved",
-                "scope": "internal",
-                "place": getattr(place, "id", None),
-                "time": self.clock(),
-                "addressed": False,
-                "data": {
-                    "skill": name,
-                    "node": node_name,
-                    "achieves": cdl_achieves,
-                    "check_output": check_output[:500],
-                    **({"matched_path": mpath} if mpath else {}),
-                    "manual": bool(is_manual),
-                    "chat": chat,
-                },
-            }
-            unach_view = self._view(unach_ev, chat=chat)
-            unach_taken = self.tree.judge(unach_view)
-            if unach_taken is not None:
-                self._answer(chat, unach_taken, unach_ev, view=unach_view)
-            elif self.asleep_since or chat in self.busy:
-                self.waiting.setdefault(chat, []).append(
-                    {**unach_ev, **({"deferred": True} if self.asleep_since else {})}
-                )
-                self._persist()
+            self._emit_skill_unachieved_event(
+                chat,
+                skill=name,
+                node=node_name,
+                achieves=cdl_achieves,
+                check_output=check_output,
+                matched_path=raw_mpath,
+                manual=bool(is_manual),
+                place_id=getattr(place, "id", None),
+                step_kind="program",
+                attempts=1,
+            )
         elif executed and outcome.get("end") == "done":
             prev_depth = 0
             if isinstance(event, dict) and event.get("kind") == "skill.completed":
