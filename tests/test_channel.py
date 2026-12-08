@@ -308,6 +308,7 @@ class MacSigningTests(unittest.TestCase):
                 responses = [
                     subprocess.CompletedProcess([], 0, '{"id":"sub-1","message":"Uploaded"}', ""),
                     subprocess.CompletedProcess([], 1, "", 'Code=-1001 "The request timed out."'),
+                    subprocess.CompletedProcess([], 1, "", "Error Domain=NSURLErrorDomain Code=-1009"),
                     subprocess.CompletedProcess([], 0, '{"id":"sub-1","status":"Accepted"}', ""),
                 ]
                 with mock.patch("subprocess.run", side_effect=responses) as run, mock.patch("time.sleep"), \
@@ -316,7 +317,7 @@ class MacSigningTests(unittest.TestCase):
                 calls = [call.args[0] for call in run.call_args_list]
                 self.assertNotIn("--wait", calls[0])
                 self.assertEqual(calls[1:], [["/usr/bin/xcrun", "notarytool", "wait", "sub-1",
-                                              "--output-format", "json", *auth]] * 2)
+                                              "--output-format", "json", *auth]] * 3)
                 payload = json.loads(output.call_args.args[0])
                 self.assertEqual((payload["id"], payload["status"]), ("sub-1", "Accepted"))
                 self.assertIn("message", payload)  # Tauri's JSON contract
@@ -329,7 +330,9 @@ class MacSigningTests(unittest.TestCase):
         with mock.patch("subprocess.run", side_effect=[uploaded, invalid]), mock.patch("builtins.print") as output:
             self.assertEqual(main(submit), 0)
             self.assertEqual(json.loads(output.call_args.args[0])["status"], "Invalid")
-        for error, attempts in (("Code=-1001", 4), ("Unauthorized", 1)):
+        for error, attempts in (("Code=-1001", 4),
+                                ('Error Domain=NSURLErrorDomain Code=-1009 "The Internet connection appears to be offline."', 4),
+                                ("Unauthorized", 1)):
             failure = subprocess.CompletedProcess([], 1, "", error)
             with self.subTest(error), mock.patch("time.sleep"), mock.patch("builtins.print") as output, \
                     mock.patch("subprocess.run", side_effect=[uploaded] + [failure] * attempts) as run:

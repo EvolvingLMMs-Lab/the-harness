@@ -32,7 +32,9 @@ def main(args):
             print(json.dumps({**receipt, **response, "status": response["status"]}))
             return 0
         detail = result.stderr or result.stdout
-        if attempt == 3 or not ("Code=-1001" in detail or "timed out" in detail.lower()):
+        # URL loading can fail while Apple continues to process the uploaded file.
+        transient = "Code=-1001" in detail or "NSURLErrorDomain Code=-1009" in detail or "timed out" in detail.lower()
+        if attempt == 3 or not transient:
             print(f"notarytool wait {submission_id}: {detail}", file=sys.stderr)
             sys.stdout.write(result.stdout)
             return result.returncode
