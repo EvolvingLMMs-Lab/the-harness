@@ -33,6 +33,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -93,10 +94,43 @@ def _ignored_rel(rel: str, extra: frozenset[str] = frozenset()) -> bool:
     return any(_ignored_dir_name(part, extra) for part in parts if part)
 
 
+_MOUNT_POINT_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def _lstat_rel(root: Path, norm: str) -> os.stat_result | None:
+    """lstat a normalized relative path without following symlinks or junctions at any level."""
+    parts = [part for part in norm.split("/") if part]
+    if not parts or any(part in (".", "..") for part in parts):
+        return None
+    cur = root
+    for part in parts[:-1]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return None
+        if not stat.S_ISDIR(st.st_mode) or getattr(st, "st_reparse_tag", 0) == _MOUNT_POINT_TAG:
+            return None
+    target = cur / parts[-1]
+    try:
+        st = os.lstat(target)
+    except OSError:
+        return None
+    if getattr(st, "st_reparse_tag", 0) == _MOUNT_POINT_TAG:
+        return None
+    return st
+
+
 class _WinDirWatcher:
     """Zero-polling Windows directory watcher backed by overlapped ReadDirectoryChangesW.
     Blocks cleanly in kernel space (0% CPU while idle) and wakes immediately on file
     changes or close()."""
+
+    FILE_ACTION_ADDED = 1
+    FILE_ACTION_REMOVED = 2
+    FILE_ACTION_MODIFIED = 3
+    FILE_ACTION_RENAMED_OLD_NAME = 4
+    FILE_ACTION_RENAMED_NEW_NAME = 5
 
     _FILE_LIST_DIRECTORY = 0x0001
     _FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
@@ -108,6 +142,7 @@ class _WinDirWatcher:
     _INFINITE = 0xFFFFFFFF
     _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
     _ERROR_IO_PENDING = 997
+    _ERROR_NOTIFY_ENUM_DIR = 1022
     _BUF_SIZE = 65536
 
     def __init__(self, folder: Path):
@@ -188,24 +223,28 @@ class _WinDirWatcher:
                 raise OSError(err, "ReadDirectoryChangesW failed")
         self._armed = True
 
-    def _parse(self, nbytes: int) -> list[str]:
+    def _parse_events(self, nbytes: int) -> list[tuple[int, str]]:
         raw = self._buf.raw[:nbytes]
         offset = 0
-        paths: list[str] = []
+        events: list[tuple[int, str]] = []
         while offset + 12 <= len(raw):
-            next_off, _action, name_len = struct.unpack_from("<III", raw, offset)
+            next_off, action, name_len = struct.unpack_from("<III", raw, offset)
             name_start = offset + 12
             name_end = min(len(raw), name_start + name_len)
             name = raw[name_start:name_end].decode("utf-16-le", errors="ignore")
             if name:
-                paths.append(name)
+                events.append((int(action), name))
             if not next_off:
                 break
             offset += next_off
-        return paths
+        return events
 
-    def wait_changes(self, timeout: float | None = None) -> list[str] | None:
-        """Return changed relative paths, [] on timeout, or None when closed."""
+    def _parse(self, nbytes: int) -> list[str]:
+        return [name for _action, name in self._parse_events(nbytes) if name]
+
+    def wait_events(self, timeout: float | None = None) -> list[tuple[int, str]] | None:
+        """Return [(action, rel_path), ...], [(0, "")] on kernel buffer overflow,
+        [] on timeout, or None when closed."""
         if self._closed:
             return None
         self._arm()
@@ -222,8 +261,20 @@ class _WinDirWatcher:
         if not self._k32.GetOverlappedResult(self._handle, ctypes.byref(self._ov), ctypes.byref(transferred), False):
             if self._closed:
                 return None
-            raise OSError(ctypes.get_last_error(), "GetOverlappedResult failed")
-        return self._parse(int(transferred.value)) if transferred.value else []
+            err = ctypes.get_last_error()
+            if err == self._ERROR_NOTIFY_ENUM_DIR:
+                return [(0, "")]
+            raise OSError(err, "GetOverlappedResult failed")
+        if not transferred.value:
+            return [(0, "")]
+        return self._parse_events(int(transferred.value))
+
+    def wait_changes(self, timeout: float | None = None) -> list[str] | None:
+        """Return changed relative paths, [] on timeout, or None when closed."""
+        events = self.wait_events(timeout=timeout)
+        if events is None:
+            return None
+        return [name for _action, name in events if name]
 
     def close(self) -> None:
         with self._lock:
@@ -902,16 +953,13 @@ class FolderPlace(Place):
             self._git = repository(self.folder) is not None
         return {**super().describe(), "folder": str(self.folder), "git": self._git}
 
-    def _snapshot(self) -> dict:
-        """Fast recursive os.scandir snapshot skipping VCS, caches, build artifacts, worktrees,
-        Harness-managed ephemeral ACP hook configs, and top-level .gitignore directories."""
+    def _walk_files(self, start_dir: Path, rel_prefix: str, extra: frozenset[str]) -> dict[str, int]:
         from harness.sdk import approval as approval_ssot
 
         found: dict[str, int] = {}
-        extra = _gitignore_dirs(self.folder)
-        stack: list[tuple[str, str]] = [(str(self.folder), "")]
+        stack: list[tuple[str, str]] = [(str(start_dir), rel_prefix)]
         while stack and not self._stop.is_set():
-            cur_dir, rel_prefix = stack.pop()
+            cur_dir, prefix = stack.pop()
             try:
                 with os.scandir(cur_dir) as it:
                     for entry in it:
@@ -919,9 +967,9 @@ class FolderPlace(Place):
                         try:
                             if entry.is_dir(follow_symlinks=False):
                                 if not _ignored_dir_name(name, extra):
-                                    stack.append((entry.path, f"{rel_prefix}{name}/"))
+                                    stack.append((entry.path, f"{prefix}{name}/"))
                             elif entry.is_file(follow_symlinks=False):
-                                rel = f"{rel_prefix}{name}"
+                                rel = f"{prefix}{name}"
                                 if approval_ssot.is_ephemeral_acp_hook_path(rel):
                                     continue
                                 found[rel] = entry.stat(follow_symlinks=False).st_mtime_ns
@@ -930,6 +978,83 @@ class FolderPlace(Place):
             except OSError:
                 pass
         return found
+
+    def _snapshot(self) -> dict[str, int]:
+        """Fast recursive os.scandir snapshot skipping VCS, caches, build artifacts, worktrees,
+        Harness-managed ephemeral ACP hook configs, and top-level .gitignore directories."""
+        return self._walk_files(self.folder, "", _gitignore_dirs(self.folder))
+
+    def _snapshot_subtree(self, rel_dir: str, extra: frozenset[str]) -> dict[str, int]:
+        """Snapshot non-ignored regular files inside a relative subdirectory `rel_dir`."""
+        norm = rel_dir.replace("\\", "/").strip("/")
+        if not norm or _ignored_rel(norm, extra):
+            return {}
+        st = _lstat_rel(self.folder, norm)
+        if st is None or not stat.S_ISDIR(st.st_mode):
+            return {}
+        return self._walk_files(self.folder / norm, f"{norm}/", extra)
+
+    def _reconcile_win_events(
+        self,
+        events: list[tuple[int, str]],
+        seen: dict[str, int],
+        extra: frozenset[str],
+    ) -> tuple[set[str], frozenset[str]]:
+        """Reconcile raw ReadDirectoryChangesW (action, rel_path) events against `seen`
+        with 100% POSIX `_snapshot()` regular-file parity."""
+        if any(action == 0 and not raw for action, raw in events):
+            extra = _gitignore_dirs(self.folder)
+            now = self._snapshot()
+            changed = {path for path in set(now) | set(seen) if now.get(path) != seen.get(path)}
+            seen.clear()
+            seen.update(now)
+            return changed, extra
+
+        real_changes: set[str] = set()
+        for action, raw in events:
+            norm = raw.replace("\\", "/").strip("/")
+            if not norm:
+                continue
+            if norm == ".gitignore":
+                extra = _gitignore_dirs(self.folder)
+                for key in [k for k in seen if _ignored_rel(k, extra)]:
+                    del seen[key]
+            if _ignored_rel(norm, extra):
+                seen.pop(norm, None)
+                continue
+
+            st = _lstat_rel(self.folder, norm)
+            if st is not None and stat.S_ISREG(st.st_mode):
+                prefix = f"{norm}/"
+                for key in [k for k in seen if k.startswith(prefix)]:
+                    del seen[key]
+                    real_changes.add(key)
+                seen[norm] = st.st_mtime_ns
+                real_changes.add(norm)
+            elif st is not None and stat.S_ISDIR(st.st_mode):
+                if norm in seen:
+                    del seen[norm]
+                    real_changes.add(norm)
+                if action == _WinDirWatcher.FILE_ACTION_MODIFIED:
+                    continue
+                sub = self._snapshot_subtree(norm, extra)
+                prefix = f"{norm}/"
+                for key in [k for k in seen if k.startswith(prefix) and k not in sub]:
+                    del seen[key]
+                    real_changes.add(key)
+                for key, mtime_ns in sub.items():
+                    if seen.get(key) != mtime_ns:
+                        seen[key] = mtime_ns
+                        real_changes.add(key)
+            else:
+                if norm in seen:
+                    del seen[norm]
+                    real_changes.add(norm)
+                prefix = f"{norm}/"
+                for key in [k for k in seen if k.startswith(prefix)]:
+                    del seen[key]
+                    real_changes.add(key)
+        return real_changes, extra
 
     def start(self) -> None:
         # Non-blocking startup: never stall host/life boot walking huge repositories synchronously.
@@ -980,19 +1105,24 @@ class FolderPlace(Place):
         if self.row.get("check") and not all(fnmatch.fnmatch(f, "*.md") for f in files):
             self.check()
 
-    def _watch_windows(self) -> bool:
+    def _watch_windows(self, watcher_factory=None) -> bool:
         """Use native Windows ReadDirectoryChangesW when available (0% idle CPU)."""
-        if os.name != "nt" or not self.folder.is_dir():
+        if (watcher_factory is None and os.name != "nt") or not self.folder.is_dir():
             return False
+        factory = _WinDirWatcher if watcher_factory is None else watcher_factory
         try:
-            watcher = _WinDirWatcher(self.folder)
+            watcher = factory(self.folder)
         except OSError:
             return False
         self._watcher = watcher
-        extra = _gitignore_dirs(self.folder)
-        pending: set[str] = set()
-        since = 0.0
         try:
+            if hasattr(watcher, "_arm"):
+                watcher._arm()
+            extra = _gitignore_dirs(self.folder)
+            seen = self._snapshot()
+            self._seen = seen
+            pending: set[str] = set()
+            since = 0.0
             while not self._stop.is_set():
                 wait_for = None
                 if pending:
@@ -1003,17 +1133,22 @@ class FolderPlace(Place):
                         self._emit_changes(batch)
                         continue
                     wait_for = left
-                changed = watcher.wait_changes(timeout=wait_for)
-                if changed is None:
+                if hasattr(watcher, "wait_events"):
+                    events = watcher.wait_events(timeout=wait_for)
+                else:
+                    raw_changes = watcher.wait_changes(timeout=wait_for)
+                    events = (
+                        None
+                        if raw_changes is None
+                        else [(_WinDirWatcher.FILE_ACTION_MODIFIED, p) for p in raw_changes]
+                    )
+                if events is None:
                     break
-                if changed:
-                    for raw in changed:
-                        norm = raw.replace("\\", "/")
-                        if norm == ".gitignore":
-                            extra = _gitignore_dirs(self.folder)
-                        if not _ignored_rel(norm, extra):
-                            pending.add(norm)
-                            since = time.monotonic()
+                if events:
+                    real_changes, extra = self._reconcile_win_events(events, seen, extra)
+                    if real_changes:
+                        pending |= real_changes
+                        since = time.monotonic()
         except OSError:
             return False
         finally:
