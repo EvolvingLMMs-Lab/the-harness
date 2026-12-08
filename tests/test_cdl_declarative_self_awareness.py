@@ -256,11 +256,20 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
         self.assertEqual(a3["attempts"], 3)
         self.assertEqual(a3["max_attempts"], 3)
 
-        # Zero demotion in skill stats.
+        # Truthful closure bookkeeping on exhaustion, with zero demotion.
         srow_ex = next(r for r in life.learning.skills() if r["name"] == "write_report")
-        self.assertEqual(srow_ex.get("checked", 0), 0)
-        self.assertEqual(srow_ex.get("unachieved", 0), 0)
+        self.assertEqual(srow_ex.get("uses"), 1)
+        self.assertEqual(srow_ex.get("checked"), 1)
+        self.assertEqual(srow_ex.get("achieved"), 0)
+        self.assertEqual(srow_ex.get("unachieved"), 1)
+        self.assertEqual(srow_ex.get("achieve_rate"), 0.0)
+        self.assertIsNotNone(srow_ex.get("last_used"))
         self.assertFalse(bool(srow_ex.get("demoted")))
+        origin_ex = json.loads((ident.directory / "skills" / "write_report" / "origin.json").read_text(encoding="utf-8"))
+        self.assertNotIn("demoted", origin_ex)
+        self.assertEqual(origin_ex.get("uses"), 1)
+        self.assertEqual(origin_ex.get("unachieved"), 1)
+        self.assertIsNotNone(origin_ex.get("last_used"))
 
         # Routed to `skill_unachieved_model_step` with objective event fields & factual wake reason.
         self.assertEqual(len(wakes), 1)
@@ -315,6 +324,15 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
         self.assertIs(exp[-1]["goal_verified"], True)
         self.assertEqual(classify_action_signal(exp[-1]), "goal_completion")
 
+        # Positive closure updates truthful uses/achieved/checked/achieve_rate/last_used.
+        srow_ok = next(r for r in life.learning.skills() if r["name"] == "write_report")
+        self.assertEqual(srow_ok.get("uses"), 2)
+        self.assertEqual(srow_ok.get("checked"), 2)
+        self.assertEqual(srow_ok.get("achieved"), 1)
+        self.assertEqual(srow_ok.get("unachieved"), 1)
+        self.assertEqual(srow_ok.get("achieve_rate"), 0.5)
+        self.assertIsNotNone(srow_ok.get("last_used"))
+
     # 2. Declarative SKILL.md with `observe` and `receipt` checks
     def test_02_declarative_skill_with_observe_and_receipt_checks(self):
         clk = _FakeClock(1_700_060_000.0)
@@ -346,6 +364,9 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
         fail_obs = life._run_skill_action(chat, {"name": "verify_green", "op": "resume_hole", "args": {"hole_id": hid_obs}})
         self.assertEqual(fail_obs["end"], "unachieved")
         self.assertEqual(fail_obs["attempts"], 1)
+        srow_obs_open = next(r for r in life.learning.skills() if r["name"] == "verify_green")
+        self.assertEqual(srow_obs_open.get("uses", 0), 0)
+        self.assertEqual(srow_obs_open.get("checked", 0), 0)
 
         place.state["green"] = True
         ok_obs = life._run_skill_action(chat, {"name": "verify_green", "op": "resume_hole", "args": {"hole_id": hid_obs}})
@@ -353,6 +374,13 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
         self.assertEqual(ok_obs["step_kind"], "declarative_behavior")
         self.assertEqual(ok_obs["check_status"], "achieved")
         self.assertNotIn(hid_obs, life._active_holes)
+        srow_obs_ok = next(r for r in life.learning.skills() if r["name"] == "verify_green")
+        self.assertEqual(srow_obs_ok.get("uses"), 1)
+        self.assertEqual(srow_obs_ok.get("checked"), 1)
+        self.assertEqual(srow_obs_ok.get("achieved"), 1)
+        self.assertEqual(srow_obs_ok.get("unachieved"), 0)
+        self.assertEqual(srow_obs_ok.get("achieve_rate"), 1.0)
+        self.assertIsNotNone(srow_obs_ok.get("last_used"))
 
         # (b) Receipt check: settle on matching event without re-registering a second pending check
         r_rcpt = life.learning.learn_skill(
@@ -395,8 +423,17 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
         exp_r = [r for r in life.experience.entries() if r.get("skill") == "ship_release" and r.get("check_status") == "achieved"]
         self.assertTrue(exp_r)
         self.assertIs(exp_r[-1]["goal_verified"], True)
+        srow_r_ok = next(r for r in life.learning.skills() if r["name"] == "ship_release")
+        self.assertEqual(srow_r_ok.get("uses"), 1)
+        self.assertEqual(srow_r_ok.get("checked"), 1)
+        self.assertEqual(srow_r_ok.get("achieved"), 1)
+        self.assertEqual(srow_r_ok.get("unachieved"), 0)
+        self.assertEqual(srow_r_ok.get("achieve_rate"), 1.0)
+        self.assertEqual(srow_r_ok.get("pending", 0), 0)
+        self.assertIsNotNone(srow_r_ok.get("last_used"))
 
-        # (c) Receipt check expiring on declarative_behavior hole carries objective hole fields & zero demotion
+        # (c) Receipt check expiring on declarative_behavior hole carries objective hole fields & zero demotion:
+        #     non-exhausted attempt 1/3 expiry leaves unachieved==0; exhausted 3/3 expiry records unachieved==1.
         wakes: list[tuple] = []
         life.wake = lambda c, why, **kw: wakes.append((c, why, kw))
 
@@ -415,7 +452,30 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
         self.assertEqual(ev_data["max_attempts"], 3)
         self.assertEqual(ev_data["hole_id"], hid_r2)
         srow_r = next(r for r in life.learning.skills() if r["name"] == "ship_release")
+        self.assertEqual(srow_r.get("uses"), 1)
         self.assertEqual(srow_r.get("unachieved", 0), 0)
+        self.assertEqual(srow_r.get("pending", 0), 0)
+
+        # Attempts 2/3 (still open) and 3/3 (exhausted) expire -> records unachieved==1 once, no demotion.
+        life._run_skill_action(chat, {"name": "ship_release", "op": "resume_hole", "args": {"hole_id": hid_r2}})
+        clk.advance(301.0)
+        life.reconcile_pending_checks()
+        srow_r_2 = next(r for r in life.learning.skills() if r["name"] == "ship_release")
+        self.assertEqual(srow_r_2.get("uses"), 1)
+        self.assertEqual(srow_r_2.get("unachieved", 0), 0)
+
+        life._run_skill_action(chat, {"name": "ship_release", "op": "resume_hole", "args": {"hole_id": hid_r2}})
+        clk.advance(301.0)
+        life.reconcile_pending_checks()
+        srow_r_3 = next(r for r in life.learning.skills() if r["name"] == "ship_release")
+        self.assertEqual(srow_r_3.get("uses"), 2)
+        self.assertEqual(srow_r_3.get("checked"), 2)
+        self.assertEqual(srow_r_3.get("achieved"), 1)
+        self.assertEqual(srow_r_3.get("unachieved"), 1)
+        self.assertEqual(srow_r_3.get("achieve_rate"), 0.5)
+        self.assertEqual(srow_r_3.get("pending", 0), 0)
+        origin_r = json.loads((_ident.directory / "skills" / "ship_release" / "origin.json").read_text(encoding="utf-8"))
+        self.assertNotIn("demoted", origin_r)
 
     # 3. Declarative SKILL.md without `check` (or without `achieves`) stays 100% unchanged
     def test_03_declarative_skill_without_check_or_achieves_unchanged(self):
@@ -851,6 +911,217 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
         self.assertNotIn("[Matched branch:", prompt_room_direct)
         self.assertNotIn("direct_secret_node", prompt_room_direct)
         self.assertNotIn("DIRECT_SECRET_ABOUT", prompt_room_direct)
+
+    # 8. Separate factual bookkeeping from demotion/0-LLM-promotion guards for declarative behaviors
+    def test_08_declarative_stats_separated_from_demotion_and_zero_llm_promotion(self):
+        from harness_agent.reactions import is_executable_skill_row
+
+        clk = _FakeClock(1_700_080_000.0)
+        life, ident = self._make_life("decl-stats-sep", clock=clk)
+        place = _FakePlace(
+            "ops_space",
+            verbs={
+                "read_ready": {"effect": "read", "line": "Read readiness"},
+                "read_flaky": {"effect": "read", "line": "Read flaky state"},
+                "read_sub": {"effect": "read", "line": "Read sub-step state"},
+            },
+            state={"ready": False, "flaky_ok": False, "sub_ok": False},
+        )
+        chat = self._attach_fake_place(life, place, chat="place-ops")
+        wakes: list[tuple] = []
+        life.wake = lambda c, why, **kw: wakes.append((c, why, kw))
+
+        # (a) Positive declarative closure updates uses/last_used/achieved/checked/achieve_rate/evidence,
+        #     ranks in find_skills_achieving(..., executable_only=False), while default executable_only=True
+        #     continues excluding instructions-only skills for 0-LLM auto-fill.
+        r1 = life.learning.learn_skill(
+            chat,
+            {
+                "name": "decl_deploy_a",
+                "description": "Declarative deploy checklist A",
+                "body": "Follow steps to make service ready.",
+                "achieves": "service.ready(api)",
+                "check": {"kind": "observe", "verb": "read_ready", "expect": {"ready": True}},
+            },
+        )
+        self.assertEqual(r1.get("learned"), "decl_deploy_a", r1)
+        r2 = life.learning.learn_skill(
+            chat,
+            {
+                "name": "decl_deploy_b",
+                "description": "Declarative deploy checklist B",
+                "body": "Alternative steps to make service ready.",
+                "achieves": "service.ready(api)",
+                "check": {"kind": "observe", "verb": "read_ready", "expect": {"ready": True}},
+            },
+        )
+        self.assertEqual(r2.get("learned"), "decl_deploy_b", r2)
+
+        # Close decl_deploy_a twice positively (achieve_rate=1.0, uses=2)
+        place.state["ready"] = True
+        for _ in range(2):
+            clk.advance(10.0)
+            h = life.run_skill(chat, "decl_deploy_a", {}, {}, {"manual": True})
+            res = life._run_skill_action(chat, {"name": "decl_deploy_a", "op": "resume_hole", "args": {"hole_id": h["hole_id"]}})
+            self.assertEqual(res["end"], "done")
+
+        # Close decl_deploy_b once positively (achieve_rate=1.0, uses=1)
+        clk.advance(10.0)
+        hb = life.run_skill(chat, "decl_deploy_b", {}, {}, {"manual": True})
+        res_b = life._run_skill_action(chat, {"name": "decl_deploy_b", "op": "resume_hole", "args": {"hole_id": hb["hole_id"]}})
+        self.assertEqual(res_b["end"], "done")
+
+        row_a = next(r for r in life.learning.skills() if r["name"] == "decl_deploy_a")
+        self.assertEqual(row_a["uses"], 2)
+        self.assertEqual(row_a["achieved"], 2)
+        self.assertEqual(row_a["checked"], 2)
+        self.assertEqual(row_a["unachieved"], 0)
+        self.assertEqual(row_a["achieve_rate"], 1.0)
+        self.assertEqual(row_a["evidence"], "effective")
+        self.assertIsNotNone(row_a.get("last_used"))
+        self.assertEqual(row_a["last_used"], row_a["source"]["last_used"])
+
+        # Default executable_only=True excludes instructions-only skills (0-LLM auto-fill guard).
+        self.assertEqual(life.learning.find_skills_achieving("service.ready(api)"), [])
+        # executable_only=False returns declarative skills ranked by achieve_rate then uses.
+        decl_matches = life.learning.find_skills_achieving("service.ready(api)", executable_only=False)
+        self.assertEqual([r["name"] for r in decl_matches], ["decl_deploy_a", "decl_deploy_b"])
+
+        # (b) Repeated exhausted declarative failures (4 consecutive exhaustions, exceeding DEMOTE_USES=3
+        #     and < DEMOTE_RATE=0.25) record truthful stats WITHOUT demotion, WITHOUT writing `demoted`
+        #     to origin.json, and WITHOUT mutating the Behavior Tree.
+        r_flaky = life.learning.learn_skill(
+            chat,
+            {
+                "name": "decl_flaky",
+                "description": "Declarative checklist that repeatedly fails check",
+                "body": "Attempt flaky remediation.",
+                "achieves": "flaky.fixed(main)",
+                "check": {"kind": "observe", "verb": "read_flaky", "expect": {"flaky_ok": True}},
+            },
+        )
+        self.assertEqual(r_flaky.get("learned"), "decl_flaky", r_flaky)
+        from harness_agent.tree_git import _run_git
+
+        tree_head_before = _run_git(ident.directory / "tree", "rev-parse", "HEAD").stdout.strip()
+        tree_struct_before = [
+            (n["name"], n.get("enabled", True), n.get("parent"), n.get("order"), n.get("when"), n.get("do"))
+            for n in life.tree.data["nodes"]
+        ]
+        place.state["flaky_ok"] = False
+
+        for _ in range(4):
+            clk.advance(5.0)
+            hf = life.run_skill(chat, "decl_flaky", {}, {}, {"manual": True})
+            hid_f = hf["hole_id"]
+            for _attempt in range(3):
+                out_f = life._run_skill_action(chat, {"name": "decl_flaky", "op": "resume_hole", "args": {"hole_id": hid_f}})
+            self.assertEqual(out_f["status"], "hole_exhausted")
+
+        row_f = next(r for r in life.learning.skills() if r["name"] == "decl_flaky")
+        self.assertEqual(row_f["uses"], 4)
+        self.assertEqual(row_f["checked"], 4)
+        self.assertEqual(row_f["achieved"], 0)
+        self.assertEqual(row_f["unachieved"], 4)
+        self.assertEqual(row_f["achieve_rate"], 0.0)
+        self.assertIsNotNone(row_f.get("last_used"))
+        self.assertFalse(bool(row_f.get("demoted")))
+        origin_f = json.loads((ident.directory / "skills" / "decl_flaky" / "origin.json").read_text(encoding="utf-8"))
+        self.assertNotIn("demoted", origin_f)
+        self.assertEqual(_run_git(ident.directory / "tree", "rev-parse", "HEAD").stdout.strip(), tree_head_before)
+        tree_struct_after = [
+            (n["name"], n.get("enabled", True), n.get("parent"), n.get("order"), n.get("when"), n.get("do"))
+            for n in life.tree.data["nodes"]
+        ]
+        self.assertEqual(tree_struct_after, tree_struct_before)
+
+        # Also verify Learner-level `allow_demote=False` guard directly on a provisional own_test program skill.
+        r_prog = life.learning.learn_skill(
+            chat,
+            {
+                "name": "guarded_prog",
+                "description": "Executable skill testing allow_demote=False",
+                "body": "Run guarded_prog.",
+                "code": "def main(event=None, **kw):\n    return {'ok': True}\n",
+                "test": "assert main()['ok'] is True\n",
+                "achieves": "guarded.done",
+                "check": {"kind": "observe", "verb": "read_flaky", "expect": {"flaky_ok": True}},
+            },
+        )
+        self.assertEqual(r_prog.get("learned"), "guarded_prog", r_prog)
+        for _ in range(4):
+            life.learning.record_skill_use(
+                "guarded_prog",
+                False,
+                reason="simulated unachieved",
+                check_status="unachieved",
+                has_check=True,
+                allow_demote=False,
+            )
+        prog_entry = next(e for e in life.learning.learner().entries() if e["name"] == "guarded_prog")
+        self.assertEqual(prog_entry["uses"], 4)
+        self.assertEqual(prog_entry["checked"], 4)
+        self.assertEqual(prog_entry["unachieved"], 4)
+        self.assertFalse(prog_entry["demoted"])
+        self.assertFalse(prog_entry["waiting"])
+        # And settle_pending_check(..., allow_demote=False) also preserves no-demotion.
+        life.learning.record_skill_use("guarded_prog", True, check_status="pending", has_check=True, allow_demote=False)
+        settled_guard = life.learning.settle_pending_check("guarded_prog", "unachieved", allow_demote=False)
+        self.assertTrue(settled_guard.get("ok"), settled_guard)
+        self.assertFalse(settled_guard.get("demoted"))
+        self.assertEqual(settled_guard.get("unachieved"), 5)
+
+        # (c) Even after reaching evidence="effective" with achieve_rate=1.0, an instructions-only
+        #     declarative skill is STILL blocked from zero-LLM BT `do: {"skill": ...}` reflex promotion.
+        self.assertFalse(is_executable_skill_row(row_a))
+        skills_map = {r["name"]: r for r in life.learning.skills()}
+        with self.assertRaises(ValueError) as ctx_err:
+            life.tree.evolve(
+                op="add",
+                name="auto_decl_deploy_a",
+                kind="leaf",
+                parent="paced_own",
+                when={"event": "folder.changed"},
+                do={"skill": "decl_deploy_a"},
+                about="attempt forbidden 0-LLM promotion of declarative behavior",
+                authority="own",
+                skills=skills_map,
+            )
+        self.assertIn("instruction-only", str(ctx_err.exception).lower())
+        self.assertIsNone(life.tree.node("auto_decl_deploy_a"))
+
+        # (d) Exhausting an intermediate `achieve_hole` sub-step inside a hybrid parent skill
+        #     does NOT corrupt parent skill stats (`uses==0, checked==0`).
+        r_hyb = life.learning.learn_skill(
+            chat,
+            {
+                "name": "hybrid_parent_clean",
+                "description": "Hybrid skill with intermediate achieve hole",
+                "body": "Hybrid parent.",
+                "achieves": "parent.done",
+                "steps": {
+                    "sequential": [
+                        {
+                            "achieve": {
+                                "goal": "sub.ready",
+                                "check": {"kind": "observe", "verb": "read_sub", "expect": {"sub_ok": True}},
+                                "max_attempts": 2,
+                            }
+                        }
+                    ]
+                },
+            },
+        )
+        self.assertEqual(r_hyb.get("learned"), "hybrid_parent_clean", r_hyb)
+        hh = life.run_skill(chat, "hybrid_parent_clean", {}, {}, {"manual": True})
+        self.assertEqual(hh["step_kind"], "achieve_hole")
+        for _ in range(2):
+            ex_h = life._run_skill_action(chat, {"name": "hybrid_parent_clean", "op": "resume_hole", "args": {"hole_id": hh["hole_id"]}})
+        self.assertEqual(ex_h["status"], "hole_exhausted")
+        row_hyb = next(r for r in life.learning.skills() if r["name"] == "hybrid_parent_clean")
+        self.assertEqual(row_hyb.get("uses", 0), 0)
+        self.assertEqual(row_hyb.get("checked", 0), 0)
+        self.assertEqual(row_hyb.get("unachieved", 0), 0)
 
 
 if __name__ == "__main__":

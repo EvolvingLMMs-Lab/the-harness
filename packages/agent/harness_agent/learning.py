@@ -2078,6 +2078,7 @@ class Learning:
                 "evidence": origin.get("evidence", "proposed"),
                 "uses": int(origin.get("uses") or 0),
                 "success_rate": origin.get("rate"),
+                **({"last_used": origin["last_used"]} if origin.get("last_used") is not None else {}),
                 "loaded": self.mode() != "off",
                 "instructions_only": not has_program,
                 "kind": "program" if has_program else (origin.get("kind") or "behavior"),
@@ -2304,6 +2305,7 @@ class Learning:
         check_status: str | None = None,
         has_check: bool | None = None,
         commit_policy: str | None = None,
+        allow_demote: bool = True,
     ) -> int:
         """Record a real runtime skill or behavior activation and check promotion."""
         if self.mode() in ("frozen", "off"):
@@ -2327,6 +2329,7 @@ class Learning:
                 revision=row.get("revision"),
                 has_check=eff_has_check,
                 commit_policy=eff_policy,
+                allow_demote=allow_demote,
             )
             if ok and check_status not in ("unachieved", "pending", "already_satisfied"):
                 self.promote()
@@ -2402,6 +2405,7 @@ class Learning:
         *,
         reason: str = "",
         commit_policy: str | None = None,
+        allow_demote: bool = True,
     ) -> dict:
         """Settle one `pending` receipt check for `name` into `achieved` or `unachieved`
         (decrementing `pending`, updating `checked`/`achieve_rate`, promoting on achievement,
@@ -2423,6 +2427,7 @@ class Learning:
                 clean_outcome,
                 reason=reason,
                 commit_policy=eff_policy,
+                allow_demote=allow_demote,
             )
             if res.get("ok") and clean_outcome == "achieved":
                 self.promote()
@@ -2468,9 +2473,13 @@ class Learning:
         *,
         exclude: str | None = None,
         promoted_only: bool = True,
+        executable_only: bool = True,
     ) -> list[dict]:
-        """Find active executable skills whose declared `achieves` matches `goal`
-        (canonical predicate or normalized string match), ranked by verified achieve/success rate."""
+        """Find active skills whose declared `achieves` matches `goal`
+        (canonical predicate or normalized string match), ranked by verified achieve/success rate.
+        When `executable_only=True` (default, used by 0-LLM hybrid hole auto-fill), only executable
+        program or hybrid `steps` skills are included; when `executable_only=False`, declarative
+        instructions-only skills are also included."""
         excl = _slug(exclude) if exclude else ""
         matches: list[dict] = []
         for row in self.skills():
@@ -2479,9 +2488,10 @@ class Learning:
                 continue
             if promoted_only and row.get("evidence") not in ("effective", "validated"):
                 continue
-            has_exec = (not row.get("instructions_only")) or bool(row.get("steps"))
-            if not has_exec:
-                continue
+            if executable_only:
+                has_exec = (not row.get("instructions_only")) or bool(row.get("steps"))
+                if not has_exec:
+                    continue
             if not cdl_goal_matches(row.get("achieves"), goal, params=row.get("params")):
                 continue
             matches.append(row)

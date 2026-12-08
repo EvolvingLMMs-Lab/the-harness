@@ -619,7 +619,8 @@ class Learner:
         )
 
     def record_uses(self, key, results, digest=None, *, revision=None, run=None,
-                    has_check: bool = False, commit_policy: str = "soft"):
+                    has_check: bool = False, commit_policy: str = "soft",
+                    allow_demote: bool = True):
         """Record outcomes once under the version that ran, including replaced versions."""
         with _LOCK, file_lock(self.directory / ".library.lock"):
             index = self.index()
@@ -657,7 +658,8 @@ class Learner:
             index[key] = row
             policy = str(commit_policy or "soft").strip().lower()
             can_demote = (
-                policy != "manual"
+                bool(allow_demote)
+                and policy != "manual"
                 and self.settings["learn"] == "on"
                 and executable(key)
                 and row.get("revision") == revision
@@ -715,6 +717,7 @@ class Learner:
         revision=None,
         reason: str = "",
         commit_policy: str = "soft",
+        allow_demote: bool = True,
     ) -> dict:
         """Settle one `pending` receipt check into `achieved` or `unachieved` without
         double-counting `ok`/`failed`, updating `checked`/`achieve_rate` and triggering
@@ -741,7 +744,8 @@ class Learner:
             demoted = False
             policy = str(commit_policy or "soft").strip().lower()
             can_demote = (
-                is_active
+                bool(allow_demote)
+                and is_active
                 and clean_outcome == "unachieved"
                 and policy != "manual"
                 and self.settings["learn"] == "on"

@@ -13204,6 +13204,7 @@ class Life:
             unach_step_index: int | None = None
             unach_attempts: int | None = 1
             unach_max_attempts: int | None = None
+            hole_exhausted_declarative = False
             if hole_id:
                 with self._lock:
                     hole = self._active_holes.get(str(hole_id))
@@ -13216,6 +13217,8 @@ class Life:
                         if hole.get("status") == "pending_receipt":
                             if unach_attempts >= unach_max_attempts:
                                 hole["status"] = "exhausted"
+                                if unach_step_kind == "declarative_behavior":
+                                    hole_exhausted_declarative = True
                             else:
                                 hole["status"] = "open"
                             hole["last_check_output"] = "receipt_deadline_expired"
@@ -13223,6 +13226,19 @@ class Life:
                             save(self.active_holes_path, self._active_holes)
                     else:
                         unach_step_kind = "achieve_hole"
+            if hole_exhausted_declarative and skill:
+                try:
+                    self.learning.record_skill_use(
+                        skill,
+                        False,
+                        reason="receipt_deadline_expired",
+                        check_status="unachieved",
+                        has_check=True,
+                        commit_policy=item.get("commit_policy"),
+                        allow_demote=False,
+                    )
+                except Exception:
+                    pass
             self._emit_skill_unachieved_event(
                 chat,
                 skill=skill,
@@ -13277,6 +13293,21 @@ class Life:
         step_kind = str(hole.get("step_kind") or "achieve_hole")
         if step_kind == "declarative_behavior":
             step_index = int(hole.get("step_index") or 0)
+            skill_dir = self.learning.skills_root / parent_skill
+            cdl = self.learning.skill_cdl(parent_skill) if (skill_dir / "SKILL.md").exists() else {}
+            if parent_skill:
+                try:
+                    self.learning.record_skill_use(
+                        parent_skill,
+                        True,
+                        reason=f"receipt matched ({check_id})",
+                        check_status="achieved",
+                        has_check=True,
+                        commit_policy=str(cdl.get("commit_policy") or "soft"),
+                        allow_demote=False,
+                    )
+                except Exception:
+                    pass
             outcome = {
                 "end": "done",
                 "status": "completed",
@@ -13964,6 +13995,19 @@ class Life:
                                 self._active_holes[hid]["status"] = "exhausted"
                             save(self.active_holes_path, self._active_holes)
                     if exhausted:
+                        if step_kind == "declarative_behavior":
+                            try:
+                                self.learning.record_skill_use(
+                                    slug,
+                                    False,
+                                    reason=f"invalid observe evidence: {exc}",
+                                    check_status="unachieved",
+                                    has_check=True,
+                                    commit_policy=str(cdl.get("commit_policy") or "soft"),
+                                    allow_demote=False,
+                                )
+                            except Exception:
+                                pass
                         self._emit_skill_unachieved_event(
                             chat,
                             skill=slug,
@@ -14033,6 +14077,19 @@ class Life:
                             self._active_holes[hid]["status"] = "exhausted"
                         save(self.active_holes_path, self._active_holes)
                 if exhausted:
+                    if step_kind == "declarative_behavior":
+                        try:
+                            self.learning.record_skill_use(
+                                slug,
+                                False,
+                                reason=fail_reason,
+                                check_status="unachieved",
+                                has_check=True,
+                                commit_policy=str(cdl.get("commit_policy") or "soft"),
+                                allow_demote=False,
+                            )
+                        except Exception:
+                            pass
                     self._emit_skill_unachieved_event(
                         chat,
                         skill=slug,
@@ -14123,6 +14180,19 @@ class Life:
                         self._active_holes[hid]["status"] = "exhausted"
                     save(self.active_holes_path, self._active_holes)
             if exhausted:
+                if step_kind == "declarative_behavior":
+                    try:
+                        self.learning.record_skill_use(
+                            slug,
+                            False,
+                            reason=coutput or "achieve hole exhausted max_attempts",
+                            check_status="unachieved",
+                            has_check=True,
+                            commit_policy=str(cdl.get("commit_policy") or "soft"),
+                            allow_demote=False,
+                        )
+                    except Exception:
+                        pass
                 self._emit_skill_unachieved_event(
                     chat,
                     skill=slug,
@@ -14180,6 +14250,18 @@ class Life:
         except Exception:
             pass
         if step_kind == "declarative_behavior":
+            try:
+                self.learning.record_skill_use(
+                    slug,
+                    True,
+                    reason=coutput or f"declarative behavior {slug} achieved",
+                    check_status="achieved",
+                    has_check=True,
+                    commit_policy=str(cdl.get("commit_policy") or "soft"),
+                    allow_demote=False,
+                )
+            except Exception:
+                pass
             outcome = {
                 "end": "done",
                 "status": "completed",
