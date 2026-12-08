@@ -43,6 +43,14 @@ Most agents wait for a prompt, run on a fixed cron script, or drown you in appro
 
 Download the latest macOS, Windows, or Linux installer from [GitHub Releases](https://github.com/EvolvingLMMs-Lab/the-harness/releases/latest), or launch the desktop UI from the CLI with `the-harness app`.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/desktop-app-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/readme/desktop-app-light.png">
+    <img alt="The Harness Desktop App" src="docs/readme/desktop-app-dark.png" width="960">
+  </picture>
+</p>
+
 ### CLI & Terminal
 
 Requires Python 3.11 or newer.
