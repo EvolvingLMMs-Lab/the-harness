@@ -30,12 +30,15 @@ jobs:
         include:
           - os: windows-latest
             bundles: nsis,msi
+            timeout: 60
           - os: macos-latest
             bundles: app,dmg
+            timeout: 360
           - os: ubuntu-22.04
             bundles: appimage,deb
+            timeout: 60
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
