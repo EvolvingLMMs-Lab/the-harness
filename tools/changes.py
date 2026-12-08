@@ -46,6 +46,14 @@ LEVELS = ("patch", "minor", "major")
 CORE_VERSION = "src/harness/__init__.py"
 CORE_LOG = "docs/src/content/docs/changelog.md"
 CORE_LOG_ZH = "docs/src/content/docs/zh-cn/changelog.md"
+GHOST_SCRIPT = "design/site-preview/web/ghost/ghost.js"
+GHOST_PAGES = (
+    "design/site-preview/web/ghost/index.html",
+    "design/site-preview/web/ghost/posts/index.html",
+    "design/site-preview/web/ghost/faq/index.html",
+)
+GHOST_VERSION = re.compile(r"^(const version = )(['\"])([^'\"]+)(\2;)", re.M)
+GHOST_CACHE = re.compile(r"(ghost\.js\?v=)(\d+)")
 NOTES, PRIVATE_NOTES = "changes", "private/changes"
 UNTRANSLATED = "<!-- untranslated -->"
 ZH = "<!-- zh -->"
@@ -156,6 +164,37 @@ def add_section(path: Path, version: str, entries: list[str], title: str = "") -
     _write(path, text.rstrip("\n") + "\n", raw)
 
 
+def _sync_ghost_site(root: Path, version: str) -> bool:
+    """Keep the Ghost Bot site's installer version and published script cache-busters aligned with core."""
+    script = root / GHOST_SCRIPT
+    if not script.is_file():
+        return False
+    raw = script.read_bytes()
+    text = raw.decode("utf-8").replace("\r\n", "\n")
+    match = GHOST_VERSION.search(text)
+    if not match or match.group(3) == version:
+        return False
+    updated = text[:match.start()] + f"{match.group(1)}{match.group(2)}{version}{match.group(4)}" + text[match.end():]
+    _write(script, updated, raw)
+    pages = []
+    highest = -1
+    for rel in GHOST_PAGES:
+        page = root / rel
+        if not page.is_file():
+            continue
+        page_raw = page.read_bytes()
+        page_text = page_raw.decode("utf-8").replace("\r\n", "\n")
+        found = [int(hit.group(2)) for hit in GHOST_CACHE.finditer(page_text)]
+        if found:
+            highest = max(highest, *found)
+            pages.append((page, page_raw, page_text))
+    if highest >= 0:
+        next_v = highest + 1
+        for page, page_raw, page_text in pages:
+            _write(page, GHOST_CACHE.sub(lambda m: f"{m.group(1)}{next_v}", page_text), page_raw)
+    return True
+
+
 def prepare(root: Path = ROOT, *, dry_run: bool = False, log=print) -> dict:
     """The release's versions, {component: (old, new)}; unless dry_run, written with the
     changelogs, and the notes removed. ValueError when a note does not check."""
@@ -186,6 +225,7 @@ def prepare(root: Path = ROOT, *, dry_run: bool = False, log=print) -> dict:
                                 raw.decode("utf-8").replace("\r\n", "\n"), count=1, flags=re.M), raw)
             add_section(root / CORE_LOG, new, [note.text for note in entries[name]])
             add_section(root / CORE_LOG_ZH, new, [note.zh or f"{note.text} {UNTRANSLATED}" for note in entries[name]])
+            _sync_ghost_site(root, new)
         else:
             folder = public.get(name) or private[name]
             path = folder / "package.toml"

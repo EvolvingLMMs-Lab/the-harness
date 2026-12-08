@@ -165,6 +165,85 @@ class ReleaseNotesTests(unittest.TestCase):
         changes.prepare(self.root, log=lambda message: None)
         self.assertEqual(path.read_bytes(), b"# Changelog\r\n\r\n## 0.7.4\r\n\r\n- A fix.\r\n\r\n## 0.7.3\r\n\r\n- Old.\r\n")
 
+    def _add_ghost_site(self, *, version="0.81.2", quote="'", index_v=16, other_v=15, crlf=False):
+        eol = "\r\n" if crlf else "\n"
+        js = f"const repo = 'x';{eol}const version = {quote}{version}{quote};{eol}"
+        files = {
+            "design/site-preview/web/ghost/ghost.js": js,
+            "design/site-preview/web/ghost/index.html": f'<script src="/ghost/ghost.js?v={index_v}" defer></script>{eol}',
+            "design/site-preview/web/ghost/posts/index.html": f'<script src="/ghost/ghost.js?v={other_v}" defer></script>{eol}',
+            "design/site-preview/web/ghost/faq/index.html": f'<script src="/ghost/ghost.js?v={other_v}" defer></script>{eol}',
+            "design/site-preview/web/ghost/a/index.html": f'<script src="/ghost/ghost.js?v=7" defer></script>{eol}',
+        }
+        for rel, content in files.items():
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content.encode("utf-8"))
+
+    def test_prepare_core_syncs_ghost_version_and_cache_busters(self):
+        self._add_ghost_site(version="0.81.2", quote="'", index_v=16, other_v=15, crlf=True)
+        self.write("changes/feat.md", note("core: minor", "A feature.", "一个功能。"))
+        changes.prepare(self.root, log=lambda message: None)
+        self.assertEqual(
+            (self.root / "design/site-preview/web/ghost/ghost.js").read_bytes(),
+            b"const repo = 'x';\r\nconst version = '0.82.0';\r\n",
+        )
+        for rel in (
+            "design/site-preview/web/ghost/index.html",
+            "design/site-preview/web/ghost/posts/index.html",
+            "design/site-preview/web/ghost/faq/index.html",
+        ):
+            self.assertEqual(
+                (self.root / rel).read_bytes(),
+                b'<script src="/ghost/ghost.js?v=17" defer></script>\r\n',
+            )
+        # Historical unpublished option prototypes stay untouched.
+        self.assertEqual(
+            (self.root / "design/site-preview/web/ghost/a/index.html").read_bytes(),
+            b'<script src="/ghost/ghost.js?v=7" defer></script>\r\n',
+        )
+
+    def test_prepare_core_preserves_double_quotes_in_ghost_version(self):
+        self._add_ghost_site(version="0.81.2", quote='"', index_v=3, other_v=3)
+        self.write("changes/fix.md", note("core: patch", "A fix.", "一个修复。"))
+        changes.prepare(self.root, log=lambda message: None)
+        self.assertEqual(
+            self.read("design/site-preview/web/ghost/ghost.js"),
+            'const repo = \'x\';\nconst version = "0.81.3";\n',
+        )
+        self.assertIn("ghost.js?v=4", self.read("design/site-preview/web/ghost/index.html"))
+
+    def test_prepare_dry_run_and_package_only_do_not_touch_ghost_site(self):
+        self._add_ghost_site(version="0.81.2", index_v=16, other_v=15)
+        self.write("changes/feat.md", note("core: minor", "A feature."))
+        changes.prepare(self.root, dry_run=True, log=lambda message: None)
+        self.assertIn("const version = '0.81.2';", self.read("design/site-preview/web/ghost/ghost.js"))
+        self.assertIn("ghost.js?v=16", self.read("design/site-preview/web/ghost/index.html"))
+        self.assertIn("ghost.js?v=15", self.read("design/site-preview/web/ghost/faq/index.html"))
+
+        (self.root / "changes/feat.md").unlink()
+        self.write("changes/pkg.md", note("computer: patch", "Package fix."))
+        changes.prepare(self.root, log=lambda message: None)
+        self.assertIn("const version = '0.81.2';", self.read("design/site-preview/web/ghost/ghost.js"))
+        self.assertIn("ghost.js?v=16", self.read("design/site-preview/web/ghost/index.html"))
+        self.assertIn("ghost.js?v=15", self.read("design/site-preview/web/ghost/faq/index.html"))
+
+    def test_prepare_core_noops_cache_buster_when_ghost_version_already_matches(self):
+        self._add_ghost_site(version="0.82.0", index_v=16, other_v=15)
+        self.write("changes/feat.md", note("core: minor", "A feature."))
+        changes.prepare(self.root, log=lambda message: None)
+        self.assertIn("const version = '0.82.0';", self.read("design/site-preview/web/ghost/ghost.js"))
+        self.assertIn("ghost.js?v=16", self.read("design/site-preview/web/ghost/index.html"))
+        self.assertIn("ghost.js?v=15", self.read("design/site-preview/web/ghost/faq/index.html"))
+
+    def test_check_pr_still_allows_site_pr_to_edit_ghost_js(self):
+        self._add_ghost_site(version="0.81.2", index_v=16, other_v=15)
+        self.commit("add site")
+        self.git("checkout", "-q", "-B", "main")
+        self.git("checkout", "-q", "-b", "site-update")
+        self._add_ghost_site(version="0.81.3", index_v=17, other_v=17)
+        self.assertEqual(self.check("site: update preview installer version"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
