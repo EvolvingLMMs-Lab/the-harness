@@ -1,0 +1,38 @@
+name: Channel / Space / Package request
+description: Request or propose a new integration package (e.g. Telegram, Discord, Slack, Feishu, Notion)
+labels: ["channel-request", "area:packages"]
+body:
+  - type: input
+    id: service
+    attributes:
+      label: Target service or environment
+      placeholder: e.g. Telegram Bot, Discord, Slack, Feishu, Notion
+    validations:
+      required: true
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Integration type
+      options:
+        - Chat channel (two-way messaging with an identity)
+        - Space (events and verbs from an external service)
+        - Environment / Embodiment
+        - Skill / Tool package
+    validations:
+      required: true
+
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Key capabilities and use cases
+      description: What events should the agent observe and what actions should it be able to take?
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Implementation
+      options:
+        - label: I am interested in building or co-maintaining this package

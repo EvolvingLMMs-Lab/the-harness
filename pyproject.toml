@@ -10,6 +10,21 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
+authors = [
+    { name = "LMMs-Lab" },
+]
+keywords = ["agent", "autonomous-agent", "ghost-bot", "harness", "behavior-tree", "mcp", "acp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
 # The harness itself is the standard library; what a run needs beyond it (a service's
 # model, a benchmark's code) is installed in an environment of its own on first use.
 # Its one dependency is the Agent Space Protocol's Python SDK, whose base is the standard
@@ -18,8 +33,33 @@ dependencies = [
     "agent-space-protocol>=0.1,<0.2",
 ]
 
+[project.urls]
+Homepage = "https://agent.lmms-lab.com"
+Documentation = "https://harness.lmms-lab.com/docs/"
+Repository = "https://github.com/EvolvingLMMs-Lab/the-harness"
+Issues = "https://github.com/EvolvingLMMs-Lab/the-harness/issues"
+Changelog = "https://harness.lmms-lab.com/docs/changelog/"
+
 [project.optional-dependencies]
 openai = ["openai>=2,<3"]
+tui = [
+    "prompt-toolkit==3.0.52",
+    "rich==15.0.0",
+    "wcwidth==0.2.14",
+    "markdown-it-py==4.2.0",
+    "mdurl==0.1.2",
+    "pygments==2.21.0",
+]
+dev = [
+    "ruff==0.14.4",
+    "build",
+    "prompt-toolkit==3.0.52",
+    "rich==15.0.0",
+    "wcwidth==0.2.14",
+    "markdown-it-py==4.2.0",
+    "mdurl==0.1.2",
+    "pygments==2.21.0",
+]
 
 [project.scripts]
 the-harness = "harness.cli:main"

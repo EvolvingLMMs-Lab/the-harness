@@ -117,6 +117,7 @@ The core install (`pip` / `npm`) stays small and standard-library Python. Enviro
 | [mcp-server](https://harness.lmms-lab.com/packages/mcp-server/) | The Harness as an MCP server (harness mcp), for apps, editors and agents that are MCP clients | – | commands mcp |
 | [perception](https://harness.lmms-lab.com/packages/perception/) | See: segmentation, pointing, scenes, generic vision and vision-language models | local-models | skills pointing, scene, segmentation, vision, vlm; services molmo2, sam3, vision |
 | [qq](https://harness.lmms-lab.com/packages/qq/) | A QQ account as a space: its groups and private chats over OneBot 11, through the Agent Space Protocol | – | – |
+| [watch](https://harness.lmms-lab.com/packages/watch/) | Overleaf commits, Hugging Face notifications and Weights & Biases runs as spaces, read with the logins their own tools keep | – | – |
 | [workspace](https://harness.lmms-lab.com/packages/workspace/) | Operate project files and processes in a bound working directory | – | embodiments workspace; skills workspace; benches workspace |
 <!-- /generated: packages -->
 
@@ -129,15 +130,22 @@ The core install (`pip` / `npm`) stays small and standard-library Python. Enviro
 - [Interrupt and take over](https://harness.lmms-lab.com/docs/use/interrupt/)
 - [Write a skill](https://harness.lmms-lab.com/docs/extend/skills/), [write a package](https://harness.lmms-lab.com/docs/extend/packages/), [add an environment](https://harness.lmms-lab.com/docs/extend/environments/)
 
-## Development
+## Development & Contributing
 
 ```bash
-pip install -e .
+pip install -e ".[dev]"
 the-harness install ./packages/agent ./packages/app ./packages/external-agents ./packages/workspace --link --yes
 the-harness doctor
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [docs/TESTING.md](docs/TESTING.md).
+Contributions from both humans and autonomous agents are welcome:
+
+- **Pick up an issue**: Browse [open issues](https://github.com/EvolvingLMMs-Lab/the-harness/issues) (`good first issue`, `help wanted`, `ready-for-dev`) or start a topic in [GitHub Discussions](https://github.com/EvolvingLMMs-Lab/the-harness/discussions).
+- **Build an extension**: Add a chat channel, space, skill, or environment package ([write a package](https://harness.lmms-lab.com/docs/extend/packages/), [write a chat channel](https://harness.lmms-lab.com/docs/extend/channels/)).
+- **Improve desktop & terminal UX**: Work on the desktop web UI (`packages/app`) or terminal TUI (`src/harness/tui`).
+- **Improve docs & translations**: Keep English and Chinese guides clear and up to date (`docs/`).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), [docs/TESTING.md](docs/TESTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## Citation
 

@@ -18,18 +18,10 @@ python -m unittest discover -s tests -p test_session_recovery.py
 python -m unittest discover -s tests -p test_provider_feedback.py
 python -m unittest discover -s tests -p test_cli_prepare.py
 python -m unittest discover -s tests -p test_release_notes.py
-node --test packages/app/ui/static/js/*.test.mjs
+node --test packages/app/ui/static/js/*.test.mjs tests/markdown.test.mjs
+# Run the targeted agent contract test modules you touched (see `.github/workflows/checks.yml` for the full CI list)
 PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests \
-  python -m unittest -v \
-    test_commons_ergonomics_and_safety \
-    test_memory_usage_stats \
-    test_memory_full_consolidation_deadlock \
-    test_commons_room_read_position \
-    test_handoff_silent_delivery_receipt \
-    test_unified_self_last_mile_live_visibility \
-    test_unified_self_continuity \
-    test_commons_unicode_room_creation \
-    test_commons_room_and_message_mgmt
+  python -m unittest -v test_agent_package_layout test_commons_ergonomics_and_safety
 python tools/release.py check-pr --base origin/main
 ```
 

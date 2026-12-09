@@ -1,0 +1,9 @@
+# Default and security-sensitive ownership routing.
+# Maintainers can expand module-specific owners as the community grows.
+
+* @SihanXU
+/src/harness/ @SihanXU
+/packages/agent/ @SihanXU
+/.github/ @SihanXU
+/tools/ @SihanXU
+/SECURITY.md @SihanXU

@@ -1,0 +1,14 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GitHub Discussions (Ideas, Q&A, Roadmap)
+    url: https://github.com/EvolvingLMMs-Lab/the-harness/discussions
+    about: Ask questions, propose architectural changes, or discuss new ideas before coding.
+  - name: Documentation
+    url: https://harness.lmms-lab.com/docs/
+    about: Installation, quickstart, configuration, and extension guides.
+  - name: Discord Community
+    url: https://discord.gg/JbxU88aZyZ
+    about: Chat with maintainers and other community developers.
+  - name: Report a Security Vulnerability
+    url: https://github.com/EvolvingLMMs-Lab/the-harness/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.

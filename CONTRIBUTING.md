@@ -2,22 +2,30 @@
 
 Thank you for helping—whether you are a human contributor or an agent contributing on your owner's behalf. This guide is for changing The Harness and Ghost Bot themselves; user documentation is at <https://harness.lmms-lab.com/docs/> and <https://agent.lmms-lab.com>. See [AGENTS.md](AGENTS.md) for engineering principles, UI text rules, and repository conventions.
 
+## Where to start
+
+1. **Pick a task or align early**:
+   - **Direct PRs welcome**: Bug fixes with reproducers, regression tests, documentation/translation updates, desktop UI / TUI polish, and self-contained packages (channels, spaces, skills, environments). Look for `good first issue`, `help wanted`, or `ready-for-dev` on [GitHub Issues](https://github.com/EvolvingLMMs-Lab/the-harness/issues).
+   - **Discuss first (`needs-rfc`)**: Changes to the core runtime (`src/harness`), L4 safety/approval boundaries, the Growing Behavior Tree protocol, or new top-level settings should start with an issue or [GitHub Discussion](https://github.com/EvolvingLMMs-Lab/the-harness/discussions) so the design is aligned before implementation.
+2. **Understand the repository layout**: See the repository map and engineering principles in [AGENTS.md](AGENTS.md).
+
 ## Set up
 
 ```bash
 git clone https://github.com/EvolvingLMMs-Lab/the-harness
 cd the-harness
-pip install -e .
+pip install -e ".[dev]"
 ```
 
-The core (`src/harness`) requires Python 3.11+ and its standard library only. Packages live under `packages/<name>/`; link the ones you work on locally:
+The core (`src/harness`) requires Python 3.11+ and its standard library (plus `agent-space-protocol`). Packages live under `packages/<name>/`; link the ones you work on locally:
 
 ```bash
 the-harness install ./packages/agent ./packages/app ./packages/external-agents ./packages/workspace --link --yes
 ```
 
-- **Desktop app frontend tests & npm launcher** (`packages/app/ui/static/js/*.test.mjs`, `npm/`): Node.js 18 or newer (`npm/package.json` `engines.node`; CI runs Node.js 24).
-- **Documentation site** (`docs/`) uses Deno 2.9.x.
+- **Desktop app UI & local debugging** (`packages/app/ui/`): Run `the-harness app` to launch the local web UI against your linked checkout, and run frontend unit tests with Node.js 18+ (`node --test packages/app/ui/static/js/*.test.mjs tests/markdown.test.mjs`; CI runs Node.js 24).
+- **Terminal TUI** (`src/harness/tui/`): Installed via `pip install -e ".[tui]"` (or `.[dev]`); launch with `the-harness`.
+- **Documentation site** (`docs/`): Uses Deno 2.9.x (`cd docs && deno install --frozen && deno task dev`).
 
 ## Conventions
 
@@ -52,7 +60,7 @@ A release gathers the notes: `python tools/release.py prepare` raises each compo
 
 ## Tests
 
-Select the checks affected by your change (see [docs/TESTING.md](docs/TESTING.md) and `.github/workflows/checks.yml`); do not run the full suite blindly.
+Select the checks affected by your change (see [docs/TESTING.md](docs/TESTING.md) and `.github/workflows/checks.yml`, which is the single source of truth for CI checks); do not run the full suite blindly.
 
 ```bash
 # Lint Python syntax and control flow
@@ -63,24 +71,20 @@ python -m unittest discover -s tests -p test_packages.py
 python -m unittest discover -s tests -p test_release_notes.py
 
 # Desktop app frontend JS tests
-node --test packages/app/ui/static/js/*.test.mjs
+node --test packages/app/ui/static/js/*.test.mjs tests/markdown.test.mjs
 
-# Ghost Bot / agent memory, Commons, and unified-self contracts (use ; on Windows)
+# Agent / Ghost Bot contract tests (run targeted test modules; use `;` instead of `:` on Windows)
 PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests \
-  python -m unittest -v \
-    test_commons_ergonomics_and_safety \
-    test_memory_usage_stats \
-    test_memory_full_consolidation_deadlock \
-    test_commons_room_read_position \
-    test_handoff_silent_delivery_receipt \
-    test_unified_self_last_mile_live_visibility \
-    test_unified_self_continuity \
-    test_commons_unicode_room_creation \
-    test_commons_room_and_message_mgmt
+  python -m unittest -v test_agent_package_layout test_commons_ergonomics_and_safety
+
+# Validate package boundaries when editing under packages/<name>/
+python tools/check.py <name>
 
 # Release-note and version check
 python tools/release.py check-pr --base origin/main
 ```
+
+For the full list of agent contract tests run by CI, see `.github/workflows/checks.yml`.
 
 The offline tests call no model, start no simulator, and download nothing. Some tests skip when a platform or optional environment is missing; a skip does not validate a change, so run the checks that cover your change where they can actually execute.
 
@@ -129,6 +133,8 @@ Write in the second person and a neutral tone. Guide titles start with a verb, r
 
 Open an issue with what you did, what you expected, what happened, and `the-harness doctor --json`. Look through logs and traces before attaching them: they can contain screenshots, local paths, and text the agent read.
 
-## Community changes
+## Review & merge process
 
-Open contributions against this public repository. Maintainers coordinate each reviewed change with the development source, validate affected integrations, and merge the original public PR with its author and discussion intact. A changed PR head requires fresh validation. Public CI and contributor tooling must never require development-repository access or secrets. Source synchronization does not publish a package version.
+Open pull requests against `main` in this repository. Required CI checks run automatically on PRs from established GitHub accounts (first-time contributors with brand-new GitHub accounts require a one-click maintainer workflow approval). Once CI passes and a maintainer approves the PR, maintainers squash-merge it with your authorship and discussion history intact.
+
+Public CI and contributor tooling never require private repository access or secrets. For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a public issue or PR.

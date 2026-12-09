@@ -1,0 +1,53 @@
+name: Bug report
+description: Report a bug in The Harness or Ghost Bot
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including any error output.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `...`
+        2. Trigger `...`
+        3. Observe `...`
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core runtime / CLI (`src/harness`)
+        - Ghost Bot / Agent (`packages/agent`)
+        - Desktop App (`packages/app`)
+        - Terminal TUI (`src/harness/tui`)
+        - Packages / Channels / Spaces (`packages/`)
+        - Documentation (`docs/`)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Paste `the-harness --version`, OS, Python version, and relevant output from `the-harness doctor --json`. Strip any private paths, tokens, or personal chat logs before posting.
+      render: shell
+    validations:
+      required: false
