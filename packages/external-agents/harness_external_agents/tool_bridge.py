@@ -339,6 +339,7 @@ class HostToolServer:
         self,
         host_tools: dict | None = None,
         *,
+        on_start: Callable[[str, dict], None] | None = None,
         on_call: Callable[[str, dict, bool, Any, str | None], None] | None = None,
         max_schema_bytes: int = DEFAULT_MAX_SCHEMA_BYTES,
         max_tool_schema_bytes: int | None = DEFAULT_MAX_TOOL_SCHEMA_BYTES,
@@ -346,6 +347,7 @@ class HostToolServer:
     ):
         self._lock = threading.RLock()
         self._tools: dict[str, tuple[str, str, Callable]] = _flatten_tools(host_tools)
+        self._on_start = on_start
         self._on_call = on_call
         self._on_call_accepts_refused = False
         if callable(on_call):
@@ -480,6 +482,11 @@ class HostToolServer:
         if entry is None:
             return {"ok": False, "error": f"unknown host tool: {mcp_name}"}
         _, short_name, fn = entry
+        if callable(self._on_start):
+            try:
+                self._on_start(short_name, arguments)
+            except Exception:
+                pass
         try:
             output = fn(**arguments)
             blocks = _normalize_mcp_content(output.get("_mcp_content")) if isinstance(output, dict) else []
