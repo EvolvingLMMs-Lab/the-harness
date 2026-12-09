@@ -13,15 +13,18 @@ const base = new URL('.', document.currentScript.src).pathname;
 const root = location.pathname.startsWith(base) ? base : '/';
 const href = path => root + path + (zh ? '?lang=zh' : '');
 const repo = 'https://github.com/EvolvingLMMs-Lab/the-harness';
-// The current Preview release (before 1.0 every release is a Preview, apart from the daily dev builds).
-// Its installers have the version in their names (see .github/workflows/installers.yml), so bump this with each release.
+const latestApi = 'https://api.github.com/repos/EvolvingLMMs-Lab/the-harness/releases/latest';
+const releaseCacheKey = 'ghost-latest-release-v1';
+const releaseCacheTtl = 5 * 60 * 1000;
+// Fallback Preview release version (live pages upgrade automatically from GitHub's latest release API
+// once the visitor's platform installer asset is published, so patch/minor releases need no site redeploy).
 const version = '0.89.0';
 const releases = `${repo}/releases/tag/v${version}`;
 const asset = file => `${repo}/releases/download/v${version}/${file}`;
 const platforms = [
-  {id: 'mac', name: 'macOS', logo: 'apple', file: `The.Harness_${version}_aarch64.dmg`, note: L('Apple silicon · .dmg', 'Apple 芯片 · .dmg')},
-  {id: 'windows', name: 'Windows', logo: 'windows', file: `The.Harness_${version}_x64-setup.exe`, note: '.exe · .msi'},
-  {id: 'linux', name: 'Linux', logo: 'linux', file: `The.Harness_${version}_amd64.AppImage`, note: '.AppImage · .deb'},
+  {id: 'mac', name: 'macOS', logo: 'apple', file: `The.Harness_${version}_aarch64.dmg`, suffix: '_aarch64.dmg', note: L('Apple silicon · .dmg', 'Apple 芯片 · .dmg')},
+  {id: 'windows', name: 'Windows', logo: 'windows', file: `The.Harness_${version}_x64-setup.exe`, suffix: '_x64-setup.exe', note: '.exe · .msi'},
+  {id: 'linux', name: 'Linux', logo: 'linux', file: `The.Harness_${version}_amd64.AppImage`, suffix: '_amd64.AppImage', note: '.AppImage · .deb'},
 ];
 const detectOS = () => { const p = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent).toLowerCase(); return p.includes('win') ? 'windows' : p.includes('linux') || p.includes('x11') ? 'linux' : 'mac'; };
 const harness = 'https://harness.lmms-lab.com/';
@@ -183,7 +186,7 @@ ${postsSection(0)}${faqSection(1)}${ctaSection()}`,
 <h1 class="ar-h1">Ghost Bot</h1>
 <p class="ar-tagline">${L('<em>Stronger with every use</em>', '<em>越用越强</em>')}</p>
 <div class="hero-cta">${download()}</div>
-<p class="alt ar-meta">THE HARNESS AGENT · <a href="${releases}" ${ext}>${L(`PREVIEW ${version}`, `预览版 ${version}`)}</a> · ${L('OPEN SOURCE · FREE', '开源 · 免费')}</p>
+<p class="alt ar-meta">THE HARNESS AGENT · <a data-release-link href="${releases}" ${ext}>${L(`PREVIEW ${version}`, `预览版 ${version}`)}</a> · ${L('OPEN SOURCE · FREE', '开源 · 免费')}</p>
 <div class="demo-wrap"><figure class="ar-panel window app-frame"><video data-stronger muted loop playsinline preload="metadata" aria-label="${L('Ghost Bot, stronger with every use', 'Ghost Bot，越用越强')}"></video></figure></div></section>
 <section class="models"><p class="ar-meta">${L('WORKS WITH', '支持')}</p><ul>${[['claudecode', 'Claude Code'], ['codex', 'Codex'], ['gemini', 'Antigravity'], ['openrouter', 'OpenRouter'], ['openai', 'OpenAI'], ['claude', 'Anthropic'], ['deepseek', 'DeepSeek'], ['qwen', 'Qwen'], ['ollama', 'Ollama']].map(([k, n]) => `<li>${logo(k)}${n}</li>`).join('')}</ul></section>
 <section class="statement"><p class="ar-h2 life-title">${L("Ghost Bot is the world's first<br><em>Autonomous Agent.</em>", 'Ghost Bot 是世界上第一个<br><em>真正自动运行的 Agent。</em>')}</p><a class="ar-link ar-link--accent" href="${automaton}" ${ext}>${L('What is an autonomous agent?', '什么是真正自动运行的 Agent？')} <span>${arrow}</span></a></section>
@@ -257,6 +260,53 @@ const tablist = (buttons, select) => buttons.forEach((tab, i) => {
 });
 const os = platforms.find(p => p.id === detectOS());
 document.querySelectorAll('[data-download]').forEach(a => { a.href = asset(os.file); a.title = `${os.name} · ${os.note}`; a.querySelector('.os').innerHTML = osIcon(os.logo); a.querySelector('[data-download-label]').textContent = L(`Download for ${os.name}`, `下载 ${os.name} 版`); });
+const parseLatestRelease = data => {
+  if (!data || typeof data !== 'object') return null;
+  const tag = String(data.tag_name || '').trim();
+  const ver = tag.replace(/^v/, '');
+  if (!/^\d+\.\d+\.\d+/.test(ver)) return null;
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const urls = {};
+  for (const p of platforms) {
+    const hit = assets.find(a => a && typeof a.name === 'string' && a.name.endsWith(p.suffix)
+      && typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith(`${repo}/releases/download/`));
+    if (hit) urls[p.id] = hit.browser_download_url;
+  }
+  if (!Object.keys(urls).length) return null;
+  const htmlUrl = typeof data.html_url === 'string' && data.html_url.startsWith(`${repo}/releases/`) ? data.html_url : `${repo}/releases/tag/${tag}`;
+  return {version: ver, htmlUrl, urls};
+};
+const applyLatestRelease = info => {
+  if (!info || !info.urls || !info.urls[os.id]) return;
+  document.querySelectorAll('[data-download]').forEach(a => { a.href = info.urls[os.id]; });
+  document.querySelectorAll('[data-release-link]').forEach(a => {
+    a.href = info.htmlUrl;
+    a.textContent = L(`PREVIEW ${info.version}`, `预览版 ${info.version}`);
+  });
+};
+const loadLatestRelease = () => {
+  try {
+    const raw = sessionStorage.getItem(releaseCacheKey);
+    if (raw) {
+      const cached = JSON.parse(raw);
+      if (cached && cached.ts && Date.now() - cached.ts < releaseCacheTtl && cached.info) {
+        applyLatestRelease(cached.info);
+        return;
+      }
+    }
+  } catch {}
+  if (typeof fetch !== 'function') return;
+  fetch(latestApi, {headers: {Accept: 'application/vnd.github+json'}})
+    .then(r => r.ok ? r.json() : null)
+    .then(data => {
+      const info = parseLatestRelease(data);
+      if (!info) return;
+      try { sessionStorage.setItem(releaseCacheKey, JSON.stringify({ts: Date.now(), info})); } catch {}
+      applyLatestRelease(info);
+    })
+    .catch(() => {});
+};
+loadLatestRelease();
 // The short plays while it is on screen, from the start each time it comes into view.
 const stronger = document.querySelector('[data-stronger]');
 if (stronger) {
