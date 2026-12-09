@@ -4,6 +4,26 @@ title: 变更记录
 
 以下记录各个公开版本的变更。
 
+## 0.90.0
+
+- Scoped shell interpreter detection in approval prose stripping to outer command text outside heredocs and benign prose flags, unified PowerShell/POSIX heredoc stripping into a single left-to-right pass, added PowerShell `iex`/`invoke-expression` detection, and hardened shell credential token scanning for inline interpreter code. <!-- untranslated -->
+- 停止对话时自动清空排队中的后台唤醒任务，禁止已中断回合继续触发后续复盘或重新唤醒，隐藏零输出后台中断在前台对话中的幽灵提示，并在桌面端与终端对话中本地化中断原因显示。
+- Decouple background learning review and dreaming consolidation onto an invisible internal maintenance lane (`__maintenance__`), enforce a strict L4 host tool boundary, and expose unified background status and cancellation across the desktop app and terminal TUI. <!-- untranslated -->
+- 在「自定义」中用事件和事实仿真行为树，查看命中路径及是否会唤醒模型，不执行动作，也不记录使用次数。
+- 支持在对话内直接播放视频（原生视频产物、自包含 HTML 交互卡片与本地 Markdown 媒体，带 HTTP Range 分片拖动），并修复桌面端中相对路径、文档内相对链接、带行号链接与跨项目本地文件点击打开时的路径解析。
+- 当该身份尚无任何对话时，`the-harness --continue` 现在会给出清晰的用法错误提示，而不再以内部的 `max() arg is an empty sequence` 回溯报错。
+- Preserve the main model's KV-cache prefix (`system_extra`, active `tools`, and prior-turn reasoning stripping) during background and synchronous context compaction, and align `Thought._complete()` option forwarding (`cancellation` and `tools`) with `TaskRun._complete()` for wrapped chat models. <!-- untranslated -->
+- 修复宿主对话进入终态且未生成 summary 文件时 `/api/stream` SSE 流无法结束的问题，并让 `api_limits` 同样作用于 `api_aliases` 别名路由（如 `/api/ghost/attach`）。
+- 修复 `permissions.py` 与 `isolation.py` 中的内核审计钩子绕过漏洞：基于解析后路径检测凭证访问、校验 `os.symlink` 目标路径、为 `os.exec*`/`os.spawn*`/`os.posix_spawn` 还原完整 `argv`、在 `install_private_guard` 中规范化 Windows `\\?\` 扩展路径，并在 `install_network_guard` 中拦截未授权 UDP 与 DNS 解析调用。
+- 加固 L4 审批分类逻辑：防止外部工具通过嵌套参数或自由文本伪造 `harness-host` 桥接工具，阻止带管道/换行/命令替换/危险标志的 Shell 命令被误判为只读或绕过凭证检测，并在规范动词中保留 `irreversible` 效应类型。
+- 对 MCP OAuth 本地回调页进行 HTML 转义并添加严格 CSP，校验所有发现的 OAuth 元数据与端点仅允许 `http://`/`https://` 协议，使用恒定时间比对 `state`，并在客户端注册失败时关闭监听套接字防止泄漏。
+- 对无需分块 `cache_control` 标记的 OpenAI 兼容接口将纯文本消息块数组展平为普通字符串、移除与其他内容并存的空文本块，并将提供商 HTTP 错误详情截断上限从 500 提升至 2000 字符，避免校验报错丢失关键分支信息。
+- 当周期性反应处在尚未成立的条件之下时，不再让反应循环满速空转；它会退避等待，并在条件成立时立即触发。
+- Ignored data-less SSE events (such as `event: ping\n\n`) in `read_sse()` and skipped empty data payloads in `_read_sse()` to prevent `JSONDecodeError` stream aborts, and preserved streamed `annotations` (`url_citation`) in `_read_sse()`. <!-- untranslated -->
+- 拒绝以 `-` 开头的 SSH 主机名和用户名，并在 OpenSSH 命令参数中于目标主机前添加 `--` 选项终止符。
+- Enforced `action_guard("python", ...)` in `TaskRun._out_program` so XML `<python>` blocks cannot bypass Behavior Tree `action_stop` rules, and changed native `verify` `ThoughtCancelled` fallback reason from invalid `"event"` to `"verify"` (in `decisions.REASONS`). <!-- untranslated -->
+- Removed `"merge"` and `"steer"` from TUI `SESSION`-only command restriction so `AgentChat` worktree `/merge` and live `/steer` are reachable, and aligned TUI `/calendar` repeat options with backend `(None, "daily", "weekly")` while coercing `"does not repeat"` (`""`) to `None`. <!-- untranslated -->
+
 ## 0.89.0
 
 - ACP 会话优先通过协议原生 `systemPrompt` 追加（标准 `sessionCapabilities.systemPrompt` 与 Antigravity `_meta.antigravity.systemPrompt.append`）或隔离会话目录内统一的 `AGENTS.md`（Gemini CLI 通过 `.gemini/settings.json` 指向同一份 `AGENTS.md`，绝不写入用户项目目录）交付静态身份与行为准则；原生 API 会话将每轮动态上下文按时间顺序以对话中 `system` 消息交付（对仅支持首条 `system` 的模型自动折叠），并移除外部附件式与磁盘文件名提示的异化包装。

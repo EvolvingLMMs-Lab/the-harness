@@ -4,6 +4,26 @@ title: Changelog
 
 Changes in each public release are recorded below.
 
+## 0.90.0
+
+- Scoped shell interpreter detection in approval prose stripping to outer command text outside heredocs and benign prose flags, unified PowerShell/POSIX heredoc stripping into a single left-to-right pass, added PowerShell `iex`/`invoke-expression` detection, and hardened shell credential token scanning for inline interpreter code.
+- Stopping a chat atomically clears queued background wakes, prevents interrupted turns from chaining follow-up reviews or re-wakes, hides zero-output background stop notices from foreground chat feeds, and localizes interruption reasons across the desktop app and terminal chat.
+- Decouple background learning review and dreaming consolidation onto an invisible internal maintenance lane (`__maintenance__`), enforce a strict L4 host tool boundary, and expose unified background status and cancellation across the desktop app and terminal TUI.
+- Dry-run Behavior Tree events and facts from Customizations. See which paths match and whether Ghost Bot would wake the model, without running actions or recording usage.
+- Play videos inline in chat (via native video artifacts, self-contained HTML widgets, and local Markdown media with HTTP Range seeking) and resolve relative, doc-relative, line-anchored, and cross-project local file links reliably in the desktop app.
+- `the-harness --continue` now reports a clear usage error when the identity has no chats yet, instead of failing with an internal `max() arg is an empty sequence` traceback.
+- Preserve the main model's KV-cache prefix (`system_extra`, active `tools`, and prior-turn reasoning stripping) during background and synchronous context compaction, and align `Thought._complete()` option forwarding (`cancellation` and `tools`) with `TaskRun._complete()` for wrapped chat models.
+- End `/api/stream` SSE responses promptly when a host conversation reaches a terminal state without a summary file, and apply package `api_limits` to `api_aliases` routes such as `/api/ghost/attach`.
+- Close kernel audit-hook bypasses in `permissions.py` and `isolation.py`: check resolved paths for credentials, validate `os.symlink` destinations, include full `argv` for `os.exec*`/`os.spawn*`/`os.posix_spawn`, normalize Windows `\\?\` paths in `install_private_guard`, and guard UDP/DNS (`socket.sendto`/`sendmsg`/`gethostbyname`/`getnameinfo`) in `install_network_guard`.
+- Harden L4 approval classification against host-bridge spoofing in nested tool arguments or free-text fields, prevent chained/mutating shell commands from misclassifying as read-only or bypassing credential detection, and keep `irreversible` effects distinct in canonical verbs.
+- HTML-escape OAuth loopback callback responses with a restrictive CSP, validate that discovered OAuth metadata and endpoints use `http://` or `https://` schemes, use constant-time `state` comparison, and close the loopback socket if client registration fails.
+- Flatten text-only message part arrays to plain strings for non-cache-marked OpenAI-compatible endpoints, strip empty text blocks alongside non-empty parts, and raise provider HTTP error detail retention from 500 to 2000 characters so multi-branch validation errors are not truncated.
+- A periodic reaction waiting under a condition that does not yet hold no longer spins the reactive tick at full speed; it backs off and fires as soon as its condition holds.
+- Ignored data-less SSE events (such as `event: ping\n\n`) in `read_sse()` and skipped empty data payloads in `_read_sse()` to prevent `JSONDecodeError` stream aborts, and preserved streamed `annotations` (`url_citation`) in `_read_sse()`.
+- Reject SSH hosts and usernames starting with `-` and terminate OpenSSH options with `--` before the target in SSH command builders.
+- Enforced `action_guard("python", ...)` in `TaskRun._out_program` so XML `<python>` blocks cannot bypass Behavior Tree `action_stop` rules, and changed native `verify` `ThoughtCancelled` fallback reason from invalid `"event"` to `"verify"` (in `decisions.REASONS`).
+- Removed `"merge"` and `"steer"` from TUI `SESSION`-only command restriction so `AgentChat` worktree `/merge` and live `/steer` are reachable, and aligned TUI `/calendar` repeat options with backend `(None, "daily", "weekly")` while coercing `"does not repeat"` (`""`) to `None`.
+
 ## 0.89.0
 
 - ACP conversations negotiate protocol-native system prompt append (`sessionCapabilities.systemPrompt` and Antigravity `_meta.antigravity.systemPrompt.append`) or unified isolated `AGENTS.md` (with `.gemini/settings.json` for Gemini CLI, never writing into user project folders), while native API conversations deliver per-turn dynamic context chronologically via mid-conversation system messages (folding transparently for providers that restrict system messages to index 0) and remove alienating reference-attachment and disk-filename framing.
