@@ -26,7 +26,7 @@ import * as keys from './keys.js'
 import { openPalette, closePalette, paletteOpen, openShortcuts } from './palette.js'
 import * as sidebar from './sidebar.js'
 import * as thread from './thread.js'
-import { reconcilePending, collectPreviewHandoff, mergeChatRecords } from './chat.js'
+import { reconcilePending, collectPreviewHandoff, mergeChatRecords, inspectErrorTurn, formatErrorCopy } from './chat.js'
 import { attachmentUrl } from './attachments.js'
 import * as composer from './composer.js'
 import * as statusbar from './statusbar.js'
@@ -1225,21 +1225,18 @@ async function regenerate(seq) {
 function retry(seq) {
     const recs = app.records[app.chat] || []
     const errIdx = recs.findIndex((r) => String(r.seq) === String(seq))
-    let i = errIdx
-    let hadActions = false
-    while (i >= 0 && recs[i].event !== 'user') {
-        if (recs[i].event === 'action' || recs[i].event === 'outcome') hadActions = true
-        i--
-    }
-    if (hadActions) return composer.send(app, tt('继续', 'Continue'))
-    if (i < 0) return toast(tt('未找到对应消息记录，无法重试，请重新发送。', 'Original message not found; please send it again.'), { error: true })
-    return composer.send(app, recs[i].text)
+    const { canContinue, canRetry, retryText, retryFiles } = inspectErrorTurn(recs, errIdx)
+    if (canContinue) return composer.send(app, tt('继续', 'Continue'), { files: [], skipSlash: true, place: null })
+    if (!canRetry) return toast(tt('未找到对应消息记录，无法重试，请重新发送。', 'Original message not found; please send it again.'), { error: true })
+    return composer.send(app, retryText, { files: retryFiles, skipSlash: true, place: null })
 }
 function copyError(seq) {
-    const r = record(seq) || {}, model = composer.modelOf(app)
-    return copy([tt('The Harness：执行失败', 'The Harness: Turn failed'), `${tt('原因', 'reason')}: ${r.error || ''}`, r.fix ? `${tt('建议', 'suggestion')}: ${r.fix}` : '', r.code ? `code: ${r.code}` : '',
-        `${tt('模型', 'model')}: ${model.id || model.name}${model.source ? ` (${model.source})` : ''}`, `${tt('对话', 'chat')}: ${app.chat}`, r.time ? `${tt('时间', 'time')}: ${new Date(r.time * 1000).toISOString()}` : '', r.log ? `${tt('日志', 'log')}: ${r.log}` : ''].filter(Boolean).join('\n'),
-    tt('错误已复制', 'Error copied'))
+    const r = record(seq) || {}
+    return copy(formatErrorCopy(r, {
+        chat: app.chat,
+        fallbackModel: composer.modelOf(app),
+        formatProvider: (provider) => models.providerDisplay(provider).title || provider,
+    }), tt('错误已复制', 'Error copied'))
 }
 // Open logs: the end of the host's log, in the window (the page may be on another computer than the log).
 async function openLogs(seq) {
@@ -1474,7 +1471,7 @@ function actions() {
         if (!r.ok) return said(r)
         toast(tt('已批准', 'Approved'))
     })
-    on('turn-continue', () => composer.send(app, tt('继续', 'Continue')))
+    on('turn-continue', () => composer.send(app, tt('继续', 'Continue'), { files: [], skipSlash: true, place: null }))
     on('turn-retry', (n) => retry(n.dataset.arg))
     on('turn-model', () => composer.pickModel(app))
     on('turn-logs', (n) => openLogs(n.dataset.arg))

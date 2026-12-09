@@ -800,18 +800,21 @@ function restoreFailedDraft(app, origin, originKey, text) {
     drafts.set(origin, kept ? `${text}\n${kept}` : text)
 }
 
-export async function send(app, given) {
+export async function send(app, given, opts = null) {
     closeAc()
     const a = area(), identity = app.identity.id, chat = app.chat
     const origin = { identity: { id: identity }, chat }
     const originKey = `${identity}/${chat}`
     const mine = of(origin)
     const text = (typeof given === 'string' ? given : a.value).trim()
-    const files = mine.files.slice()
+    const explicitFiles = Boolean(opts && Array.isArray(opts.files))
+    const skipSlash = Boolean(opts && opts.skipSlash)
+    const explicitPlace = opts && Object.prototype.hasOwnProperty.call(opts, 'place')
+    const files = explicitFiles ? opts.files.slice() : mine.files.slice()
     if (sending.has(originKey) || (!text && !files.length)) return
     const typed = typeof given !== 'string'
     if (typed && shown === null) shown = originKey
-    if (!files.length && text.startsWith('/')) {
+    if (!skipSlash && !files.length && text.startsWith('/')) {
         const handled = await tryRunTypedSlash(app, text)
         if (handled) {
             if (typed) {
@@ -832,7 +835,7 @@ export async function send(app, given) {
     const isIdle = !(app.busy && app.busy(chat)) && !(q && (q.held || (Array.isArray(q.queued) && q.queued.length > 0)))
     // the main conversation says where with each message; a chat opened on a place works there by itself
     const at = whereOf(app)
-    const place = at && at.kind === 'main' && at.place ? at.place : null
+    const place = explicitPlace ? (opts.place || null) : (at && at.kind === 'main' && at.place ? at.place : null)
     const toPendingFiles = (list) => list.map((f) => ({
         id: f.id || null,
         name: f.name,
@@ -854,7 +857,7 @@ export async function send(app, given) {
             drafts.set(origin, '')
         }
     }
-    if (sentFiles.length) {
+    if (!explicitFiles && sentFiles.length) {
         mine.files = mine.files.filter((f) => !sentFiles.includes(f))
         if (key(app) === originKey) drawFiles(app)
     }
@@ -895,7 +898,7 @@ export async function send(app, given) {
             })
             if (!created.ok || !created.data || !created.data.chat) {
                 if (pendingAdded && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
-                if (sentFiles.length) {
+                if (!explicitFiles && sentFiles.length) {
                     mine.files = [...sentFiles, ...mine.files]
                     if (key(app) === originKey) drawFiles(app)
                 }
@@ -913,8 +916,10 @@ export async function send(app, given) {
                         await agent.chatsAct(identity, 'delete', targetChat)
                         for (const u of newlyUploaded) { u.id = null; u.url = null; u.state = 'local' }
                         if (pendingAdded && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
-                        mine.files = [...sentFiles, ...mine.files]
-                        if (key(app) === originKey) drawFiles(app)
+                        if (!explicitFiles) {
+                            mine.files = [...sentFiles, ...mine.files]
+                            if (key(app) === originKey) drawFiles(app)
+                        }
                         if (typed) restoreFailedDraft(app, origin, originKey, text)
                         return said(up, tt('附件上传失败', 'Attachment upload failed'))
                     }
@@ -943,7 +948,7 @@ export async function send(app, given) {
         const failOrigin = { identity: { id: identity }, chat: targetChat }
         const failKey = `${identity}/${targetChat}`
         if (pendingAdded && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(targetChat, clientId)
-        if (sentFiles.length) {
+        if (!explicitFiles && sentFiles.length) {
             const targetMine = of(failOrigin)
             targetMine.files = [...sentFiles, ...targetMine.files]
             if (key(app) === failKey) drawFiles(app)

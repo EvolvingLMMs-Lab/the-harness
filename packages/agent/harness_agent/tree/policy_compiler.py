@@ -104,6 +104,12 @@ NON_RECOVERABLE_ERROR_KINDS = frozenset({
 
 def classify_error_kind(error: BaseException | str | None, *, code: str | None = None) -> str:
     """Return a concise, privacy-safe error category for `decision-trace.jsonl`."""
+    exc_name = type(error).__name__ if isinstance(error, BaseException) else ""
+    text = f"{code or ''} {exc_name} {error or ''}".lower()
+    if re.search(r"\b(?:http\s*)?429\b", text) or any(tok in text for tok in (
+        "rate limit", "too many requests", "quota",
+    )):
+        return "rate_limit"
     try:
         from harness.runtime.decision.model import is_context_overflow
 
@@ -111,8 +117,23 @@ def classify_error_kind(error: BaseException | str | None, *, code: str | None =
             return "context_overflow"
     except Exception:
         pass
-    exc_name = type(error).__name__ if isinstance(error, BaseException) else ""
-    text = f"{code or ''} {exc_name} {error or ''}".lower()
+    if (
+        re.search(r"\bset\s+[a-z0-9_]*_?api_key\b", text)
+        or re.search(r"\b[a-z0-9_]*_?api_key\s+is\s+not\s+set\b", text)
+        or re.search(r"\bmissing\s+(?:api\s+key|[a-z0-9_]*_?api_key)\b", text)
+        or any(tok in text for tok in (
+            "no such model", "model not found", "unsupported model",
+            "invalid_model", "not configured", "config_error",
+            "before selecting the",
+            "requires an enabled language model", "requires base_url",
+        ))
+    ):
+        return "config_error"
+    if re.search(r"\b(?:http\s*)?(?:401|403)\b", text) or any(tok in text for tok in (
+        "unauthorized", "invalid api key", "invalid_api_key", "api key",
+        "authentication", "forbidden", "auth_error",
+    )):
+        return "auth_error"
     if any(tok in text for tok in (
         "maximum context length",
         "context_length_exceeded",
@@ -124,18 +145,6 @@ def classify_error_kind(error: BaseException | str | None, *, code: str | None =
         "context_overflow",
     )):
         return "context_overflow"
-    if any(tok in text for tok in (
-        "unauthorized", "invalid api key", "invalid_api_key", "api key",
-        "authentication", "401", "403", "forbidden", "auth_error",
-    )):
-        return "auth_error"
-    if any(tok in text for tok in (
-        "no such model", "model not found", "unsupported model",
-        "invalid_model", "not configured", "config_error",
-    )):
-        return "config_error"
-    if any(tok in text for tok in ("rate limit", "too many requests", "http 429", "429", "quota")):
-        return "rate_limit"
     if any(tok in text for tok in ("timeout", "timed out")):
         return "timeout"
     if any(tok in text for tok in (

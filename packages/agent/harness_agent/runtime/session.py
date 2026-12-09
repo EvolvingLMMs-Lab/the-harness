@@ -4205,11 +4205,14 @@ class Session:
                 raise Interrupted(self.stopping)
             msg_index = len(self.state.get("messages") or ())
             cid = str(client_id).strip() if client_id else None
+            job_obj = getattr(self, "job", None)
+            job_id = str(getattr(job_obj, "id", "") or "").strip() or None
             user_row = self._event(
                 "user",
                 text=text,
                 from_owner=bool(from_owner),
                 msg_index=msg_index,
+                **({"job": job_id} if job_id else {}),
                 **({"delegated": True} if not from_owner else {}),
                 **({"sender": str(sender).strip()} if sender else {}),
                 **({"from_chat": str(from_chat).strip()} if from_chat else {}),

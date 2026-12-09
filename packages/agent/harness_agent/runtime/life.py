@@ -144,12 +144,24 @@ class Life(
 
     def __init__(self, identity: Identity, *, connection=None, model=None, model_config=None, tasks=None,
                  runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False,
+                 model_ready=None,
                  commons_space: CommonsSpace | None = None, feed_fetcher=None, app_update_handler=None):
         self.identity = identity
         self.connection = connection          # the host (harness.sdk.Host)
         self.is_run_alive = is_run_alive      # (run_id) -> bool: whether the host currently runs it
         self.model_factory = model            # () -> ChatModel of this identity
         self.model_config_fn = model_config   # (name?) -> ChatModel config dict for dedicated calls
+        self.model_ready_fn = model_ready     # (chat?) -> bool: whether a configured model & key are ready
+        self._model_ready_takes_chat = False
+        if callable(model_ready):
+            try:
+                params = list(inspect.signature(model_ready).parameters.values())
+                self._model_ready_takes_chat = any(
+                    p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
+                    for p in params
+                )
+            except (TypeError, ValueError):
+                self._model_ready_takes_chat = False
         self.tasks_factory = tasks            # retained optional parameter (unused in single-brain mode)
         self.runner_factory = runner_factory  # (chat, row, meta, authority, mode) -> runner_factory for Session
         self.app_update_handler = app_update_handler  # optional L4-guarded desktop updater bridge
@@ -236,6 +248,7 @@ class Life(
         self.paused_own_since = saved.get("paused_own_since") or (self.clock() if self.paused_own else None)
         self.asleep_since = saved.get("asleep_since")
         self._oriented = bool(saved.get("oriented"))
+        self._pending_orient_routed = False
         self._started_at = self.clock()
         self._last_activity_at = float(saved.get("last_activity_at") or self._started_at)
         self._idle_settled = bool(saved.get("idle_settled", True))
@@ -313,15 +326,52 @@ class Life(
         self._loop_thread.start()
         resume_jobs = self._recover_interrupted()
         # What was queued and not done before a restart, in its order.
+        deferred_queued = False
+        queued_wake_chats: set[str] = set()
         for row in list(self._queued.values()):
+            job_chat = row.get("chat") or MAIN
+            is_unready_auto_wake = (
+                row.get("kind") == "wake"
+                and not row.get("resume_events")
+                and not self._has_ready_model(job_chat)
+            )
+            if is_unready_auto_wake:
+                trig = [e for e in (row.get("trigger_events") or ()) if isinstance(e, dict)]
+                if trig:
+                    existing_wait = self.waiting.setdefault(job_chat, [])
+                    for ev in trig:
+                        if ev not in existing_wait:
+                            existing_wait.append(ev)
+                self._queued.pop(row.get("id"), None)
+                deferred_queued = True
+                continue
+            if row.get("kind") == "wake":
+                queued_wake_chats.add(job_chat)
             self._submit(Job(row["kind"], row["chat"], **{k: v for k, v in row.items() if k not in ("kind", "chat")}),
                          persist=False)
+        if deferred_queued:
+            self._persist()
         for job in resume_jobs:
+            if job.kind == "wake":
+                queued_wake_chats.add(job.chat)
             self._submit(job, persist=True)
+        has_pending_world_ready = any(
+            isinstance(e, dict) and e.get("kind") == "world.ready"
+            for e in (self.waiting.get(MAIN) or ())
+        )
         for chat in list(self.waiting):
-            if self.waiting[chat] and not self.paused:
+            if chat in queued_wake_chats:
+                continue
+            if self.waiting.get(chat) and not self.paused and self._has_ready_model(chat):
                 self.inbox.put(("route_waiting", chat))
-        if self.orient_on_start and not self._oriented and not self.paused:
+        if (
+            self.orient_on_start
+            and not self._oriented
+            and not self.paused
+            and not has_pending_world_ready
+            and MAIN not in queued_wake_chats
+            and self._has_ready_model(MAIN)
+        ):
             self.inbox.put(("orient",))
         self._prune()
 
@@ -1548,11 +1598,93 @@ class Life(
             return "muted"
         return "world"
 
+    def _has_ready_model(self, chat: str = MAIN) -> bool:
+        """Whether a real configured model & its required credentials are ready for autonomous wakes."""
+        if not callable(self.model_factory):
+            return False
+        if callable(self.model_ready_fn):
+            try:
+                return bool(self.model_ready_fn(chat) if self._model_ready_takes_chat else self.model_ready_fn())
+            except Exception:
+                return False
+        return True
+
+    def _resolve_target_model_info(self, chat: str) -> dict:
+        """Resolve the `{model, provider}` configured for `chat` BEFORE binding/constructing a model,
+        so a model-switch initialization error is attributed to the newly requested model."""
+        if not callable(self.model_config_fn):
+            return {}
+        model_id = None
+        provider_id = None
+        meta = {}
+        try:
+            meta = self.chats.meta(chat) or {}
+        except Exception:
+            meta = {}
+        chat_model = meta.get("model")
+        try:
+            cfg = self.model_config_fn(chat_model)
+            if isinstance(cfg, dict):
+                model_id = cfg.get("model")
+                provider_id = cfg.get("agent") or cfg.get("provider") or cfg.get("backend")
+        except Exception:
+            pass
+        if not model_id or provider_id in (None, "", "openai_chat"):
+            try:
+                from harness.sdk import data as harness_data, model_list
+
+                ident = chat_model or self.identity.model_entry()
+                entry = model_list.resolve_entry(harness_data(), ident)
+                if isinstance(entry, dict):
+                    if not model_id and entry.get("model"):
+                        model_id = entry["model"]
+                    if provider_id in (None, "", "openai_chat") and entry.get("provider"):
+                        if not model_id or entry.get("model") == model_id:
+                            provider_id = entry["provider"]
+            except Exception:
+                pass
+        out = {}
+        if isinstance(model_id, str) and model_id.strip():
+            out["model"] = model_id.strip()
+        if isinstance(provider_id, str) and provider_id.strip():
+            out["provider"] = provider_id.strip()
+        return out
+
+    def _error_model_info(
+        self,
+        chat: str,
+        session=None,
+        *,
+        target_info: dict | None = None,
+        model_bound: bool = False,
+    ) -> dict:
+        """Best-effort `{model, provider}` snapshot of the model targeted by a failed turn,
+        so UI error copies do not attribute a failure to an earlier or later model."""
+        model_id = None
+        provider_id = None
+        if model_bound and session is not None:
+            chat_obj = getattr(session, "chat", None)
+            if chat_obj is not None:
+                model_id = getattr(chat_obj, "model", None)
+                provider_id = getattr(chat_obj, "agent", None) or getattr(chat_obj, "provider", None)
+        info = target_info if isinstance(target_info, dict) else self._resolve_target_model_info(chat)
+        if not model_id and info.get("model"):
+            model_id = info["model"]
+        if provider_id in (None, "", "openai_chat") and info.get("provider"):
+            if not model_id or not info.get("model") or info.get("model") == model_id:
+                provider_id = info["provider"]
+        out = {}
+        if isinstance(model_id, str) and model_id.strip():
+            out["model"] = model_id.strip()
+        if isinstance(provider_id, str) and provider_id.strip():
+            out["provider"] = provider_id.strip()
+        return out
+
     def _maybe_orient(self) -> None:
         """Inject one initial `scope="world"` observation on first ready boot (when MAIN has
         zero user/reply turns and a real model is configured), never hardcoding any greeting
         script — the Ghost Bot's SOUL.md governs whether it speaks, explores, or stays silent."""
-        if self._oriented or self.paused:
+        if self._oriented or self.paused or not self._has_ready_model(MAIN):
             return
         try:
             existing = self.chats.read(MAIN, after=0, limit=50)
@@ -1562,6 +1694,11 @@ class Life(
                 return
         except (OSError, ValueError):
             pass
+        if any(isinstance(e, dict) and e.get("kind") == "world.ready" for e in (self.waiting.get(MAIN) or ())):
+            self._oriented = True
+            self._persist()
+            self._route_waiting(MAIN)
+            return
         try:
             has_mem = bool((self.identity.memory(private=True) or {}).get("entries"))
         except Exception:
@@ -1599,7 +1736,21 @@ class Life(
         """Idempotently schedule first-start `world.ready` orientation once setup & model are ready.
         The Behavior Tree itself decides whether `world.ready` wakes the model (zero Python
         proactive-mode gating behind the tree)."""
-        if not self.alive or self.paused or self._oriented:
+        if not self.alive or self.paused or not self._has_ready_model(MAIN):
+            return False
+        has_pending_world_ready = any(
+            isinstance(e, dict) and e.get("kind") == "world.ready"
+            for e in (self.waiting.get(MAIN) or ())
+        )
+        if self._oriented:
+            if (
+                has_pending_world_ready
+                and not self._pending_orient_routed
+                and not self._chat_has_active_or_queued_work(MAIN)
+            ):
+                self._pending_orient_routed = True
+                self.inbox.put(("route_waiting", MAIN))
+                return True
             return False
         try:
             existing = self.chats.read(MAIN, limit=50)
@@ -2048,6 +2199,8 @@ class Life(
         first_fire_prov = None
         if "skill" not in answer and taken.get("node"):
             first_fire_prov = self._consume_authorized_first_fire_provenance(str(taken["node"]), target_chat)
+        if "wake" in answer and not self._has_ready_model(target_chat):
+            return False
         self.chats.record(
             target_chat,
             "reaction",
@@ -2177,11 +2330,26 @@ class Life(
 
     def _route_waiting(self, chat) -> None:
         if self._is_departed(chat):
+            if chat == MAIN:
+                self._pending_orient_routed = False
             return
-        for event in list(self.waiting.get(chat) or ()):
-            self._route(chat, event)
-        if not self._chat_has_active_or_queued_work(chat) and not self._is_departed(chat):
-            self._settle_departures_for(chat)
+        try:
+            events = list(self.waiting.get(chat) or ())
+            if (
+                chat == MAIN
+                and self._has_ready_model(MAIN)
+                and any(isinstance(e, dict) and e.get("kind") == "world.ready" for e in events)
+            ):
+                if not self._oriented:
+                    self._oriented = True
+                    self._persist()
+            for event in events:
+                self._route(chat, event)
+            if not self._chat_has_active_or_queued_work(chat) and not self._is_departed(chat):
+                self._settle_departures_for(chat)
+        finally:
+            if chat == MAIN:
+                self._pending_orient_routed = False
 
     def _emit_internal_event(
         self,
@@ -2998,6 +3166,8 @@ class Life(
             acquired_body = False
             waiting_desktop = False
             session = None
+            target_model_info = None
+            model_bound = False
             queued_review = False
             is_resumed_delegated = bool(
                 job.kind == "wake"
@@ -3047,6 +3217,7 @@ class Life(
                     job.result = self._record_interrupted(chat, job, reason)
                 else:
                     self.busy.add(chat)
+                    target_model_info = self._resolve_target_model_info(chat)
                     session = self._session(chat)
                     if job.stopped or self.closing.is_set():
                         reason = job.stopped or "the host quit"
@@ -3054,6 +3225,7 @@ class Life(
                     else:
                         # The model as it is chosen now: the identity's, or this chat's own.
                         session.chat = self._model(chat)
+                        model_bound = True
                         started = self.clock()
                         with self._ready:
                             stopped_why = job.stopped or ("the host quit" if self.closing.is_set() else None)
@@ -3140,9 +3312,13 @@ class Life(
 
                     problem = problems.explain(error)
                     err_kind, err_recoverable = classify_error(error, code=problem.code)
-                    self.chats.record(chat, "error", job=job.id, error=problem.reason, kind=type(error).__name__,
+                    err_model = self._error_model_info(
+                        chat, session, target_info=target_model_info, model_bound=model_bound
+                    )
+                    self.chats.record(chat, "error", job=job.id, job_kind=job.kind, error=problem.reason, kind=type(error).__name__,
                                       **({"fix": problem.fix} if problem.fix else {}), code=problem.code,
-                                      **({"log": problem.log} if problem.log else {}))
+                                      **({"log": problem.log} if problem.log else {}),
+                                      **err_model)
                     job.result = {"error": str(error), "error_kind": err_kind, "error_recoverable": err_recoverable}
                     if job.kind == "wake":
                         now_ts = self.clock()
@@ -4664,7 +4840,7 @@ class Service:
         return Host(f"http://127.0.0.1:{port}", self.server.token)
 
     def make(self, identity) -> Life:
-        from harness_agent.cli import model_config
+        from harness_agent.cli import model_config, model_ready
 
         connection = self._connection()
         models = {}
@@ -4732,10 +4908,18 @@ class Service:
                 authority=authority, mode=mode,
             )
 
+        chats_view = Chats(identity)
+
+        def chat_model_ready(chat_id: str = MAIN) -> bool:
+            try:
+                chat_model = chats_view.meta(chat_id).get("model")
+            except Exception:
+                return False
+            return bool(model_ready(chat_model or identity.model_entry()))
+
         has_model = False
         try:
-            model_config(identity.model_entry())
-            has_model = True
+            has_model = chat_model_ready(MAIN)
         except Exception:
             has_model = False
 
@@ -4752,6 +4936,7 @@ class Service:
                     runner_factory=runner_factory,
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
                     orient_on_start=has_model,
+                    model_ready=chat_model_ready,
                     commons_space=self.get_commons(),
                     app_update_handler=app_update_handler)
 

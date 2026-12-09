@@ -677,12 +677,8 @@ export function deriveFeedModel(records, ctx = {}) {
             // a turn that failed gets the card; a failure of work in the background is one line
             if (r.job) {
                 const idx = records.indexOf(r)
-                let hadActions = false
-                for (let k = idx - 1; k >= 0; k--) {
-                    if (records[k].event === 'user') break
-                    if (records[k].event === 'action' || records[k].event === 'outcome') { hadActions = true; break }
-                }
-                push({ kind: 'failed', failed: r, hadActions })
+                const info = inspectErrorTurn(records, idx)
+                push({ kind: 'failed', failed: r, hadActions: info.canContinue, canRetry: info.canRetry })
             }
             else push({ kind: 'html', html: line('failed', tt('出错', 'error'), esc(r.error)) })
         } else if (ev === 'life') {
@@ -766,7 +762,7 @@ export function deriveFeedModel(records, ctx = {}) {
         if (row.html) return row.html
         if (row.approval) return approvalCard(row.data, ctx)
         if (row.childChat) return childChatCard(row.data, ctx)
-        if (row.failed) return failedCard(row.failed, row.hadActions)
+        if (row.failed) return failedCard(row.failed, row.hadActions, row.canRetry)
         return activity(row.actions, phase === 'activity_group' && row === last, rowIdx, ctx)
     })
 
@@ -1674,10 +1670,172 @@ export function approvalCard(a, ctx) {
         + `</div>`
 }
 
+const isTurnExecutionRecord = (r) => Boolean(
+    r && (
+        r.event === 'action'
+        || r.event === 'outcome'
+        || r.event === 'artifact'
+        || r.event === 'child_chat'
+        || (r.event === 'task_step' && (r.kind === 'skill' || r.kind === 'cell'))
+    )
+)
+
+const isOwnerUserRecord = (r) => Boolean(r && r.event === 'user' && r.from_owner !== false && !r.delegated && !r.steered)
+
+const extractRetryPayload = (userRec) => {
+    if (!isOwnerUserRecord(userRec)) return { ok: false, text: '', files: [] }
+    const text = String(userRec.text || '').trim()
+    const rawFiles = Array.isArray(userRec.files) ? userRec.files : []
+    const files = rawFiles.filter((f) => f && typeof f === 'object' && f.id)
+    if (rawFiles.length > 0 && files.length !== rawFiles.length) {
+        return { ok: false, text: '', files: [] }
+    }
+    if (!text && files.length === 0) return { ok: false, text: '', files: [] }
+    return { ok: true, text, files }
+}
+
+// Inspect the turn immediately preceding an error record so non-owner/autonomous/delegated
+// failures never show broken "Retry" or owner-escalating "Continue" buttons, and owner turns
+// that already executed actions/tools/artifacts offer "Continue" instead of re-sending.
+export function inspectErrorTurn(records, errIdx) {
+    const recs = Array.isArray(records) ? records : []
+    const err = errIdx >= 0 && errIdx < recs.length ? recs[errIdx] : null
+    if (!err) {
+        return { hadActions: false, canContinue: false, userIdx: -1, canRetry: false, retryText: '', retryFiles: [] }
+    }
+
+    const errJob = err.job ? String(err.job) : ''
+    const isOwnerJob = err.job_kind
+        ? err.job_kind === 'owner'
+        : Boolean(errJob && errJob.startsWith('owner-'))
+
+    // Locate turn_started / queued markers belonging to this exact job when available.
+    let turnStartIdx = -1
+    let queuedIdx = -1
+    if (errJob) {
+        for (let k = errIdx - 1; k >= 0; k--) {
+            const rec = recs[k]
+            if (!rec || String(rec.job || '') !== errJob) continue
+            if (rec.event === 'turn_started' && turnStartIdx < 0) turnStartIdx = k
+            if ((rec.event === 'queued' || rec.event === 'wake_queued') && queuedIdx < 0) queuedIdx = k
+            if (turnStartIdx >= 0 && queuedIdx >= 0) break
+        }
+    }
+
+    let hadActions = false
+    let userIdx = -1
+    let fallbackUserIdx = -1
+
+    if (turnStartIdx >= 0) {
+        // Authoritative job window: turn_started(errJob) .. errIdx.
+        // Interleaved background queued/wake_queued markers and mid-turn steered messages are skipped.
+        for (let k = errIdx - 1; k > turnStartIdx; k--) {
+            const rec = recs[k]
+            if (!rec) continue
+            if (isTurnExecutionRecord(rec)) hadActions = true
+            if (isOwnerJob && isOwnerUserRecord(rec)) {
+                if (errJob && String(rec.job || '') === errJob && userIdx < 0) userIdx = k
+                else if (!rec.job && fallbackUserIdx < 0) fallbackUserIdx = k
+            }
+        }
+        if (userIdx < 0) userIdx = fallbackUserIdx
+        if (isOwnerJob && userIdx < 0 && errJob) {
+            for (let k = turnStartIdx - 1; k >= 0; k--) {
+                const rec = recs[k]
+                if (isOwnerUserRecord(rec) && String(rec.job || '') === errJob) {
+                    userIdx = k
+                    break
+                }
+            }
+        }
+    } else if (queuedIdx >= 0) {
+        // This job was queued and failed before turn_started ever ran (no user record for it yet).
+        if (isOwnerJob && errJob) {
+            for (let k = errIdx - 1; k >= 0; k--) {
+                const rec = recs[k]
+                if (isOwnerUserRecord(rec) && String(rec.job || '') === errJob) {
+                    userIdx = k
+                    break
+                }
+            }
+        }
+    } else {
+        // Legacy / paginated record slice without turn_started or queued markers for errJob.
+        // First try an exact job-ID owner user match (surviving interleaved wake_queued),
+        // then scan backward stopping at true turn boundaries.
+        for (let k = errIdx - 1; k >= 0; k--) {
+            const rec = recs[k]
+            if (!rec) continue
+            const ev = rec.event
+            if (ev === 'reply' || ev === 'done' || ev === 'interrupted' || ev === 'error'
+                || ev === 'turn_started' || ev === 'woken') {
+                break
+            }
+            if ((ev === 'queued' || ev === 'wake_queued') && (!rec.job || String(rec.job) === errJob)) {
+                break
+            }
+            if (isTurnExecutionRecord(rec)) hadActions = true
+            if (ev === 'user') {
+                if (isOwnerJob && isOwnerUserRecord(rec)) {
+                    if (errJob && String(rec.job || '') === errJob) {
+                        userIdx = k
+                        break
+                    }
+                    if (!rec.job && fallbackUserIdx < 0) fallbackUserIdx = k
+                }
+                if (!rec.steered) break
+            }
+        }
+        if (userIdx < 0) userIdx = fallbackUserIdx
+    }
+
+    const payload = userIdx >= 0 ? extractRetryPayload(recs[userIdx]) : { ok: false, text: '', files: [] }
+    return {
+        hadActions,
+        canContinue: isOwnerJob && hadActions,
+        userIdx: payload.ok ? userIdx : -1,
+        canRetry: isOwnerJob && !hadActions && payload.ok,
+        retryText: payload.text,
+        retryFiles: payload.files,
+    }
+}
+
+// Format a failed-turn record for clipboard sharing. Prefer the model/provider recorded on
+// the error event itself so switching models after a failure does not misattribute it;
+// for legacy records lacking both fields, label the composer fallback explicitly as current
+// and omit the line when no real model is selected (avoiding placeholder labels).
+export function formatErrorCopy(r, { chat = '', fallbackModel = null, formatProvider = null } = {}) {
+    const rec = r || {}
+    const fmtProv = (prov) => (typeof formatProvider === 'function' ? formatProvider(prov) : prov)
+    let modelLine = ''
+    if (rec.model) {
+        const prov = rec.provider ? String(rec.provider) : ''
+        const source = prov ? fmtProv(prov) : ''
+        modelLine = `${tt('模型', 'model')}: ${rec.model}${source ? ` (${source})` : ''}`
+    } else if (rec.provider) {
+        const prov = String(rec.provider)
+        modelLine = `${tt('模型提供方', 'provider')}: ${fmtProv(prov) || prov}`
+    } else if (fallbackModel && fallbackModel.id) {
+        modelLine = `${tt('当前模型', 'current model')}: ${fallbackModel.id}${fallbackModel.source ? ` (${fallbackModel.source})` : ''}`
+    }
+    return [
+        tt('The Harness：执行失败', 'The Harness: Turn failed'),
+        `${tt('原因', 'reason')}: ${rec.error || ''}`,
+        rec.fix ? `${tt('建议', 'suggestion')}: ${rec.fix}` : '',
+        rec.code ? `code: ${rec.code}` : '',
+        modelLine,
+        chat ? `${tt('对话', 'chat')}: ${chat}` : '',
+        rec.time ? `${tt('时间', 'time')}: ${new Date(rec.time * 1000).toISOString()}` : '',
+        rec.log ? `${tt('日志', 'log')}: ${rec.log}` : '',
+    ].filter(Boolean).join('\n')
+}
+
 // A turn that failed: what went wrong, what to do, and the ways on from here.
-function failedCard(r, hadActions = false) {
+function failedCard(r, hadActions = false, canRetry = true) {
     const act = (name, glyph, zh, en) => `<button type="button" data-act="${name}" data-arg="${r.seq}">${icon(glyph, 14)}${tt(zh, en)}</button>`
-    const primary = hadActions ? act('turn-continue', 'play', '继续', 'Continue') : act('turn-retry', 'retry', '重试', 'Retry')
+    const primary = hadActions
+        ? act('turn-continue', 'play', '继续', 'Continue')
+        : (canRetry ? act('turn-retry', 'retry', '重试', 'Retry') : '')
     return `<div class="pe card fail" role="group" aria-label="${tt('执行失败', 'Failed')}"><div class="ah"><b>${icon('alert')}<span>${tt('执行失败', 'Failed')}</span></b>${r.code ? `<span class="code">${esc(r.code)}</span>` : ''}</div>`
         + `<p class="why">${esc(r.error || tt('未返回具体原因。', 'No details returned.'))}</p>`
         + (r.fix ? `<p class="fix">${esc(r.fix)}</p>` : '')

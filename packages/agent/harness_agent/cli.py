@@ -28,6 +28,7 @@ none chosen a terminal asks and a script fails. `harness agent "TEXT"` is the ea
 of say and keeps working for one release."""
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 from harness.sdk import providers, model_list
@@ -45,12 +46,7 @@ TAKE = ("share", "adopt", "backup", "restore", "retire", "unretire", "import")
 COMMANDS += TAKE
 
 
-def model_config(identifier=None) -> dict:
-    """The model role (chat_model's configuration) of the model list's entry `identifier`
-    (None: the default model), as the settings stand now."""
-    directory = data()
-    Credentials(directory).load()
-    chosen = model_list.select(directory, identifier, native=True) or providers.load(directory)
+def _role_from_chosen(directory, chosen: dict) -> dict:
     # A provider's model, or an agent signed in here that runs its own turns (acp:<id>).
     if chosen.get("provider") not in providers.PROVIDERS and not providers.is_agent(chosen.get("provider")):
         raise ValueError("the persistent agent requires an enabled language model")
@@ -62,6 +58,41 @@ def model_config(identifier=None) -> dict:
     if effort and effort != "default" and effort not in levels and (levels or providers.is_agent(chosen.get("provider"))):
         advanced["reasoning_effort"] = "default"
     return providers.model_role(chosen, advanced)
+
+
+def model_config(identifier=None) -> dict:
+    """The model role (chat_model's configuration) of the model list's entry `identifier`
+    (None: the default model), as the settings stand now."""
+    directory = data()
+    Credentials(directory).load()
+    chosen = model_list.select(directory, identifier, native=True) or providers.load(directory)
+    return _role_from_chosen(directory, chosen)
+
+
+def model_ready(identifier=None) -> bool:
+    """Whether `identifier` (None: the global default model) resolves to an enabled native
+    provider or ACP agent whose required credentials are present right now."""
+    directory = data()
+    try:
+        Credentials(directory).load()
+        chosen = model_list.select(directory, identifier, native=True)
+    except (model_list.SelectionError, ValueError, OSError):
+        return False
+    if chosen is None:
+        return False
+    provider_id = chosen.get("provider")
+    if provider_id in providers.PROVIDERS:
+        if providers.requires_key(provider_id):
+            key_env = providers.PROVIDERS[provider_id].key_env
+            if key_env and not str(os.environ.get(key_env) or "").strip():
+                return False
+    elif not providers.is_agent(provider_id):
+        return False
+    try:
+        _role_from_chosen(directory, chosen)
+    except (model_list.SelectionError, ValueError, OSError):
+        return False
+    return True
 
 
 def model(identifier=None):
