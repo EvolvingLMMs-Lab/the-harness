@@ -42,7 +42,7 @@ def run_git(args: list[str], cwd: Path | None = None) -> str:
         raise WatchError("watch.unreachable", f"git {args[0]} did not finish within {GIT_SECONDS} s") from None
     if done.returncode != 0:
         text = (done.stderr or done.stdout).strip()
-        code = "watch.missing" if re.search(r"authentication|could not read username|403", text, re.I) else "watch.failed"
+        code = "watch.missing" if re.search(r"authentication|could not read username|terminal prompts disabled|\b40[13]\b", text, re.I) else "watch.failed"
         raise WatchError(code, f"git {args[0]}: {text[-300:]}")
     return done.stdout
 
@@ -71,6 +71,7 @@ class Overleaf:
                   "`git clone https://git@git.overleaf.com/<project id>` once so your credential helper keeps it.")
     wakes = ("all", "off")
     poll = POLL_SECONDS
+    problem = None
 
     def __init__(self, projects: dict[str, str], mirrors: Path | None = None, git=run_git, remote: str = REMOTE):
         self.projects, self.git, self.remote = projects, git, remote
@@ -104,6 +105,7 @@ class Overleaf:
             raise WatchError("watch.missing", "no Overleaf projects to watch: give their ids in `projects`")
         heads = seen.setdefault("heads", {})
         items, failed = [], []
+        self.problem = None
         for name, project in self.projects.items():
             try:
                 head = self._head(project)
@@ -116,11 +118,12 @@ class Overleaf:
                 mirror = self._mirror(project)
                 if self._has(mirror, before):
                     log = self.git(["log", "--format=%an\t%s", "-n", "50", f"{before}..{head}"], cwd=mirror)
-                    files = self.git(["diff", "--name-only", before, head], cwd=mirror).split()
+                    names = self.git(["diff", "--name-only", before, head], cwd=mirror)
+                    files = [line for line in names.splitlines() if line]   # names may hold spaces
                 else:                     # the old head is beyond the shallow copy
                     log, files = self.git(["log", "--format=%an\t%s", "-n", "1", head], cwd=mirror), []
             except WatchError as error:
-                failed.append(error)
+                failed.append((name, error))
                 continue
             heads[project] = head
             rows = [row for row in log.splitlines() if row]
@@ -132,8 +135,11 @@ class Overleaf:
                 text=text + (f"; changed {shown}" if shown else ""),
                 data={"project": name, "overleaf": project, "head": head, "commits": len(rows), "authors": authors,
                       "files": files, "url": f"https://www.overleaf.com/project/{project}"}))
-        if failed and len(failed) == len(self.projects):
-            raise WatchError(failed[0].code, "; ".join(str(e) for e in failed)[:400])
+        if failed:
+            text = "; ".join(f"{name}: {error}" for name, error in failed)[:400]
+            if len(failed) == len(self.projects):
+                raise WatchError(failed[0][1].code, text)
+            self.problem = f"{len(failed)} of {len(self.projects)} projects failed: {text}"
         return items
 
 

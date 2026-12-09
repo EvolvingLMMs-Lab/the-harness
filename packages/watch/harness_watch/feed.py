@@ -59,6 +59,7 @@ class Source(Protocol):
     login_text: str         # how to sign in, said by <namespace>.login while it is not
     wakes: tuple[str, ...]  # the account's wake policies: "all", "off" and at most one narrower one
     poll: float
+    problem: str | None     # set by take() when some of what it watches failed but the poll went on
 
     def take(self, seen: dict[str, Any]) -> list[Item]:
         """One poll, blocking: what is new since `seen`, which it updates; WatchError if it fails."""
@@ -211,7 +212,7 @@ class WatchSpace:
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             self._set_online(False, f"{type(error).__name__}: {error}")
             return False
-        self._set_online(True)
+        self._set_online(True, getattr(self.source, "problem", None))
         for item in items:
             self._record(item)
         return True

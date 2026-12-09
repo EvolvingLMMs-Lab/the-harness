@@ -6,8 +6,8 @@ project's chat (`wandb:<project>`). A run that ended before it first connected i
 default only a failed or crashed run wakes the agent (`wake = failed`); `all` wakes it for every
 ended run, `off` for none.
 
-It signs in as `wandb login` does: WANDB_API_KEY, or the key `wandb login` keeps in ~/.netrc for
-api.wandb.ai. The space keeps no key and sends it only to W&B.
+It signs in as `wandb login` does: WANDB_API_KEY, or the key `wandb login` keeps for api.wandb.ai
+in ~/.netrc (~/_netrc on Windows). The space keeps no key and sends it only to W&B.
 
     python -m harness.space.serve wandb --config wandb.json
 """
@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import netrc
 import os
+from pathlib import Path
 
 from harness_watch.feed import Item, WatchError, chat_of, serve_main
 from harness_watch.huggingface import get_json
@@ -41,10 +42,14 @@ def wandb_key() -> str:
     key = os.environ.get("WANDB_API_KEY")
     if key:
         return key
-    try:
-        entry = netrc.netrc().authenticators("api.wandb.ai")
-    except (OSError, netrc.NetrcParseError):
-        entry = None
+    entry = None
+    for file in (None, Path.home() / "_netrc"):  # ~/.netrc, then _netrc, where `wandb login` writes on Windows
+        try:
+            entry = netrc.netrc(file and str(file)).authenticators("api.wandb.ai")
+        except (OSError, netrc.NetrcParseError):
+            entry = None
+        if entry and entry[2]:
+            break
     if not entry or not entry[2]:
         raise WatchError("watch.missing", "Weights & Biases is not signed in: run `wandb login`")
     return entry[2]
@@ -57,9 +62,11 @@ class WandB:
     login_text = "Run `wandb login` (or set WANDB_API_KEY), then wait for the next poll."
     wakes = ("failed", "all", "off")
     poll = POLL_SECONDS
+    problem = None
 
     def __init__(self, entity: str | None = None, get=get_json, key=wandb_key):
         self.entity, self.get, self.key = entity or None, get, key
+        self.viewer: str | None = None          # the key's own entity, asked once
 
     def _query(self, query: str, variables: dict) -> dict:
         auth = base64.b64encode(f"api:{self.key()}".encode()).decode()
@@ -69,21 +76,30 @@ class WandB:
         return found.get("data") or {}
 
     def take(self, seen: dict) -> list[Item]:
-        entity = self.entity
+        self.problem = None
+        entity = self.entity or self.viewer
         if not entity:
             entity = (self._query("query { viewer { entity } }", {}).get("viewer") or {}).get("entity")
             if not entity:
                 raise WatchError("watch.failed", "W&B gave no entity for this key")
+            self.viewer = entity
         edges = (self._query(PROJECTS, {"entity": entity}).get("models") or {}).get("edges") or []
+        projects = [edge["node"]["name"] for edge in edges]
         runs_seen = seen.setdefault("runs", {})
-        items = []
-        for project in [edge["node"]["name"] for edge in edges]:
+        items, failed = [], []
+        for project in projects:
+            try:
+                runs = ((self._query(RUNS, {"entity": entity, "project": project}).get("project") or {})
+                        .get("runs") or {}).get("edges") or []
+            except WatchError as error:          # the other projects still count, and are saved
+                failed.append((project, error))
+                continue
             first = project not in seen.setdefault("projects", [])
-            runs = ((self._query(RUNS, {"entity": entity, "project": project}).get("project") or {})
-                    .get("runs") or {}).get("edges") or []
+            prefix, shown = f"{entity}/{project}/", set()
             for edge in reversed(runs):                  # oldest first
                 run = edge.get("node") or {}
-                path, state = f"{entity}/{project}/{run.get('name')}", run.get("state")
+                path, state = prefix + str(run.get("name")), run.get("state")
+                shown.add(path)
                 if state not in ENDED or runs_seen.get(path) == state:
                     continue
                 runs_seen[path] = state
@@ -95,13 +111,18 @@ class WandB:
                     text=f"W&B {project}: run {name} {state}", important=state in FAILED,
                     data={"entity": entity, "project": project, "run": run.get("name"), "name": name, "state": state,
                           "url": f"https://wandb.ai/{entity}/{project}/runs/{run.get('name')}"}))
+            # A run that left the project's latest runs never comes back into them, so only the
+            # runs shown now are kept: `seen` stays bounded and nothing still shown is forgotten.
+            for path in [path for path in runs_seen if path.startswith(prefix) and path not in shown]:
+                del runs_seen[path]
             if first:
                 seen["projects"].append(project)
-        if len(runs_seen) > 2000:
-            for path in list(runs_seen)[:1000]:
-                runs_seen.pop(path, None)
+        if failed:
+            text = "; ".join(f"{project}: {error}" for project, error in failed)[:400]
+            if len(failed) == len(projects):
+                raise WatchError(failed[0][1].code, text)
+            self.problem = f"{len(failed)} of {len(projects)} projects failed: {text}"
         return items
-
 
 def main(argv=None) -> int:
     def make(args, settings):

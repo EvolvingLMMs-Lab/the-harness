@@ -3,18 +3,20 @@ told once, what wakes the agent, and how a service that does not answer is told.
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 
 from agent_space import Participant, generate_key
 
 from harness_watch import feed
 from harness_watch.huggingface import HuggingFace
-from harness_watch.overleaf import Overleaf, parse_projects
-from harness_watch.wandb import WandB
+from harness_watch.overleaf import Overleaf, parse_projects, run_git
+from harness_watch.wandb import WandB, wandb_key
 
 PACKAGE = Path(__file__).resolve().parents[1]
 PROJECT = "0123456789abcdef01234567"
@@ -61,10 +63,44 @@ class OverleafTest(unittest.TestCase):
         [item] = self.source.take(seen)
         self.assertEqual(item.data["files"], ["main.tex"], "a later change is fetched into the same copy")
 
+    def test_file_names_with_spaces_stay_whole(self):
+        seen = {}
+        self.source.take(seen)
+        self.commit("figures/arch overview.png", "png")
+        [item] = self.source.take(seen)
+        self.assertEqual(item.data["files"], ["figures/arch overview.png"])
+
     def test_an_unreachable_project_fails_the_poll(self):
         self.source.projects = {"gone": "f" * 24}
         with self.assertRaises(feed.WatchError):
             self.source.take({})
+
+    def test_one_failing_project_is_told_and_the_others_still_count(self):
+        seen = {}
+        self.source.projects = {"paint": PROJECT, "gone": "f" * 24}
+        self.assertEqual(self.source.take(seen), [])
+        self.assertIn("1 of 2 projects failed: gone:", self.source.problem)
+        self.commit("main.tex", "second")
+        [item] = self.source.take(seen)
+        self.assertEqual(item.data["project"], "paint")
+        self.source.projects = {"paint": PROJECT}
+        self.source.take(seen)
+        self.assertIsNone(self.source.problem, "a poll with no failure clears it")
+
+    def test_git_without_credentials_is_not_signed_in(self):
+        for text in ("fatal: could not read Username for 'https://git.overleaf.com': terminal prompts disabled",
+                     "remote: HTTP Basic: Access denied\nfatal: unable to access: The requested URL returned error: 401",
+                     "fatal: unable to access: The requested URL returned error: 403"):
+            failed = subprocess.CompletedProcess([], 128, "", text)
+            with patch("harness_watch.overleaf.subprocess.run", return_value=failed):
+                with self.assertRaises(feed.WatchError) as caught:
+                    run_git(["ls-remote", "x"])
+            self.assertEqual(caught.exception.code, "watch.missing", text)
+        failed = subprocess.CompletedProcess([], 128, "", "fatal: repository 'x' not found (4013 bytes)")
+        with patch("harness_watch.overleaf.subprocess.run", return_value=failed):
+            with self.assertRaises(feed.WatchError) as caught:
+                run_git(["ls-remote", "x"])
+        self.assertEqual(caught.exception.code, "watch.failed")
 
     def test_projects_are_ids_links_or_named(self):
         self.assertEqual(parse_projects(f"paint={PROJECT}, https://www.overleaf.com/project/{'a' * 24}"),
@@ -137,6 +173,50 @@ class WandBTest(unittest.TestCase):
             WandB(get=None, key=key).take({})
         self.assertEqual(caught.exception.code, "watch.missing")
 
+    def test_a_failing_project_keeps_the_others_runs(self):
+        projects = {"data": {"models": {"edges": [{"node": {"name": "paint"}}, {"node": {"name": "hidden"}}]}}}
+        answers = {"paint": [runs(("r1", "running")), runs(("r1", "failed")), runs(("r1", "failed"))],
+                   "hidden": [runs(), {"errors": ["permission denied"]}, runs()]}
+        asked = []
+
+        def get(url, headers, body=None):
+            if "viewer" in body["query"]:
+                asked.append("viewer")
+                return {"data": {"viewer": {"entity": "ji"}}}
+            if "models" in body["query"]:
+                return projects
+            return answers[body["variables"]["project"]].pop(0)
+
+        source, seen = WandB(get=get, key=lambda: "k"), {}
+        self.assertEqual(source.take(seen), [])
+        [r1] = source.take(seen)
+        self.assertEqual(r1.text, "W&B paint: run r1 failed")
+        self.assertIn("1 of 2 projects failed: hidden:", source.problem)
+        self.assertEqual(source.take(seen), [], "the run told while another project failed is not told again")
+        self.assertIsNone(source.problem)
+        self.assertEqual(asked, ["viewer"], "the key's entity is asked once")
+
+    def test_runs_still_shown_are_never_forgotten(self):
+        projects = {"data": {"models": {"edges": [{"node": {"name": f"p{i}"}} for i in range(3)]}}}
+        window = runs(*[(f"r{i}", "finished") for i in range(20)])
+
+        def get(url, headers, body=None):
+            return projects if "models" in body["query"] else window
+
+        source, seen = WandB(entity="ji", get=get, key=lambda: "k"), {}
+        seen["runs"] = {f"ji/p0/old{i}": "finished" for i in range(3000)}
+        source.take(seen)
+        self.assertEqual(len(seen["runs"]), 60, "runs that left a project's window are dropped")
+        self.assertEqual(source.take(seen), [], "nothing still shown is told again")
+
+    def test_wandb_login_on_windows_writes_underscore_netrc(self):
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / "_netrc").write_text("machine api.wandb.ai\n  login user\n  password k3y\n")
+            with patch.dict("os.environ", {"HOME": home, "USERPROFILE": home}, clear=False), \
+                    patch("harness_watch.wandb.Path.home", return_value=Path(home)):
+                os.environ.pop("WANDB_API_KEY", None)
+                self.assertEqual(wandb_key(), "k3y")
+
 
 class FakeSource:
     namespace, event, poll = "fake", "fake.thing", 0.05
@@ -144,7 +224,7 @@ class FakeSource:
     wakes = ("failed", "all", "off")
 
     def __init__(self):
-        self.next, self.error = [], None
+        self.next, self.error, self.problem = [], None, None
 
     def take(self, seen):
         if self.error:
@@ -197,6 +277,9 @@ class SpaceTest(unittest.TestCase):
                 self.assertTrue(failed["message"].startswith("msg:fake-"))
                 self.assertGreater(json.loads(config.read_text())["seen"]["n"], 0)
                 self.assertEqual(json.loads(config.read_text())["identity"], "default")
+                source.problem = "1 of 2 projects failed: gone"
+                await until(lambda: of("fake.online") and of("fake.online")[-1].get("reason"))
+                self.assertEqual(of("fake.online")[-1], {"online": True, "reason": "1 of 2 projects failed: gone"})
                 source.error = feed.WatchError("watch.missing", "not signed in")
                 await until(lambda: of("fake.online") and of("fake.online")[-1]["online"] is False)
                 self.assertIn("not signed in", of("fake.online")[-1]["reason"])
