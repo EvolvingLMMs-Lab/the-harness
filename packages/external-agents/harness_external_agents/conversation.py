@@ -1028,7 +1028,23 @@ class AcpConversationRun:
                     self._reply_permission(identifier, reject_id)
                 return
             if is_bridge:
-                self._reply_permission(identifier, allow_id)
+                if bridge_allowed:
+                    self._reply_permission(identifier, allow_id)
+                else:
+                    with self._lock:
+                        self._turn_refusals.append(
+                            {
+                                "id": str(tool.get("toolCallId") or identifier),
+                                "target": self._tool_refusal_target(tool, "ACP tool"),
+                                "effect": "",
+                                "reason": (
+                                    "worker sessions allow only read-only host tools"
+                                    if self.is_worker
+                                    else self._restricted_refusal_reason()
+                                ),
+                            }
+                        )
+                    self._reply_permission(identifier, reject_id)
                 return
 
             raw_input = tool.get("rawInput")
