@@ -4662,10 +4662,12 @@ class Identity:
                 continue
         return total
 
-    def workspace_usage_bytes(self, *, force: bool = False, settings: dict | None = None) -> int:
+    def workspace_usage_bytes(self, *, force: bool = False, settings: dict | None = None, cache: bool = True) -> int:
         """Recursive byte count inside `workspace_dir` (skipping symlinks; 30s TTL with
         non-blocking stale-while-revalidate refresh once primed)."""
         ws = self.workspace_dir(create=False, settings=settings)
+        if not cache:
+            return self._scan_workspace_bytes(ws)
         key = str(ws)
         now = time.monotonic()
         cached = getattr(self, "_ws_usage_cache", None)
@@ -4690,11 +4692,11 @@ class Identity:
         self._ws_usage_cache = (key, now, total)
         return total
 
-    def workspace_snapshot(self, *, force: bool = False, settings: dict | None = None) -> dict:
+    def workspace_snapshot(self, *, force: bool = False, settings: dict | None = None, cache: bool = True) -> dict:
         """Objective snapshot of the personal space path, disk usage, and quota."""
         eff_settings = settings if settings is not None else self.settings()
         ws = self.workspace_dir(create=False, settings=eff_settings)
-        used_bytes = self.workspace_usage_bytes(force=force, settings=eff_settings)
+        used_bytes = self.workspace_usage_bytes(force=force, settings=eff_settings, cache=cache)
         quota_mb = self.workspace_quota_mb(settings=eff_settings)
         quota_bytes = quota_mb * 1024 * 1024 if quota_mb > 0 else 0
         used_mb = round(used_bytes / (1024 * 1024), 2)

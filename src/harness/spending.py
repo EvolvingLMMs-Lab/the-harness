@@ -124,6 +124,7 @@ class Account:
 
     def __init__(self, directory):
         self.directory = Path(directory)
+        self._limits_override = None
 
     def _read(self, name, default):
         path = self.directory / name
@@ -132,17 +133,20 @@ class Account:
         except ValueError:
             return default
 
-    def set_limits(self, daily_budget: float, daily_calls: int, reserve: float = 0.0) -> None:
-        self.directory.mkdir(parents=True, exist_ok=True)
+    def set_limits(self, daily_budget: float, daily_calls: int, reserve: float = 0.0, *, persist: bool = True) -> None:
         limits = {"daily_budget": float(daily_budget), "daily_calls": int(daily_calls),
                   **({"reserve": float(reserve)} if reserve else {})}
+        self._limits_override = None if persist else limits
+        if not persist:
+            return
+        self.directory.mkdir(parents=True, exist_ok=True)
         if self._read("limits.json", None) != limits:
             atomic_write(self.directory / "limits.json", json.dumps(limits) + "\n")
 
     def limits(self, day: str | None = None) -> dict:
         """{daily_budget, daily_calls, raised}: today's (or `day`'s) limits."""
         day = day or today()
-        saved = self._read("limits.json", {})
+        saved = self._limits_override or self._read("limits.json", {})
         budget = float(saved.get("daily_budget", DAILY_BUDGET))
         raised = self._read("raised.json", {})
         lifted = raised.get("date") == day and float(raised.get("daily_budget") or 0) > budget

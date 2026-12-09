@@ -12,11 +12,14 @@ these by name, harness/extensions.py, and imports nothing of this package):
     background the resident life of every identity (life.Service): keeps the host up
     identity   the identity a terminal chat runs as (harness --identity)
     Ghost / Agent  harness.sdk.Ghost (alias harness.sdk.Agent)"""
+import time
+
 from harness.sdk import Host, Problem
 from harness_agent.memory import state
 from harness_agent.cli import model
 from harness_agent.sdk import Agent, Ghost  # noqa: F401  (harness.sdk.Ghost / harness.sdk.Agent)
 from harness_agent.memory.state import Identity
+from harness_agent.places.chats import INTERNAL_CHATS, MAIN
 from harness_agent.runtime.session import Session
 
 # Transparent HTTP/SSE API prefix alias: /api/ghost/* routes to the exact same handlers as /api/agent/*.
@@ -896,16 +899,63 @@ def _one(value):
     return value[0] if isinstance(value, list) else value
 
 
+def _simulate_tree(found, body):
+    event = body.get("event")
+    action_desc = body.get("action_desc", body.get("probe_action"))
+    facts = body.get("facts")
+    for field, value in (("event", event), ("action_desc", action_desc), ("facts", facts)):
+        if value is not None and not isinstance(value, dict):
+            raise Problem(f"{field} must be an object", "send a JSON object or omit the field", code="bad_request")
+    chat = body.get("chat")
+    if chat is None:
+        chat = MAIN
+    if not isinstance(chat, str) or chat not in INTERNAL_CHATS:
+        chat = state.identifier(chat)
+    view = found._view(event, chat=chat, action=action_desc, read_only=True)
+    if facts is not None:
+        view["facts"] = {**view["facts"], **facts}
+
+    tree = found.tree
+
+    def _sim_node(match):
+        node = tree.node(match["node"])
+        return {"name": node["name"], "about": node.get("about") or "", "kind": node.get("kind") or "leaf",
+                "do": node.get("do"), "path": tree.path_of(node["name"])}
+
+    t0 = time.perf_counter()
+    with tree._lock:
+        tick = tree.judge_tick if event else tree.tick
+        tick_res = tick(view, record_use=False)
+        ctx_res = tree.tick(view, accept=lambda node: isinstance(node.get("do"), dict) and "inject" in node["do"],
+                            record_use=False)
+        taken = [_sim_node(match) for match in tick_res.taken]
+        contexts = [_sim_node(match) for match in ctx_res.contexts]
+    wakes_llm = any("wake" in node["do"] for node in taken)
+    lit_paths = dict.fromkeys(tuple(path) for path in tick_res.lit_paths + ctx_res.lit_paths)
+    return {
+        "status": tick_res.status,
+        "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
+        "zero_llm": not wakes_llm,
+        "wakes_llm": wakes_llm,
+        "primary": taken[0] if taken else None,
+        "taken": taken,
+        "contexts": contexts,
+        "lit_paths": [list(path) for path in lit_paths],
+        "halted": tick_res.halted,
+        "next_cooldown_at": tick_res.next_cooldown_at,
+    }
+
+
 def tree(server, body):
     """GET {path: "a/b"}: one level of the tree of reactions, like a folder; POST {action: add
     | move | enable | disable | remove, name, when, do, under, before}: the level `path`
     after it. The node an action is for is `name`; or, as a page that browses the tree has
     it, the `path` to the node itself (its last part is the node, and the level answered is
-    the one it is in)."""
+    the one it is in). POST {action: simulate, event, action_desc, chat, facts}: a dry-run tick."""
     found = _life(server, body)
     action = _one(body.get("action"))
     name = _one(body.get("name"))
-    if action and action != "add" and not name and _one(body.get("path")):
+    if action and action not in ("add", "simulate") and not name and _one(body.get("path")):
         # The node by its path: the level shown afterwards is its parent's.
         parts = [part for part in str(_one(body.get("path"))).split("/") if part]
         name, body = parts[-1], {**body, "path": "/".join(parts[:-1])}
@@ -939,6 +989,8 @@ def tree(server, body):
         found.tree.enable(name, action == "enable", authority="owner")
     elif action == "remove":
         found.tree.remove(name, authority="owner")
+    elif action == "simulate":
+        return _simulate_tree(found, body)
     elif action == "git_checkout":
         found.tree.git_checkout(
             str(body.get("ref") or name or ""),
@@ -966,7 +1018,7 @@ def tree(server, body):
     elif action:
         raise Problem(
             f"no action {action!r} for the tree",
-            "the actions are add, edit, move, wrap, enable, disable, remove, and git_*",
+            "the actions are add, edit, move, wrap, enable, disable, remove, simulate, and git_*",
             code="no_action",
         )
     if body.get("all") is True or _flag(body.get("all")):

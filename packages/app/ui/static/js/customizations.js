@@ -40,6 +40,9 @@ let treeNodes = [] // full recursive tree from /api/agent/tree?all=1
 let addingNode = false
 let dragNode = null
 let editorDirty = false
+let simOpen = false
+let simResult = null
+let simDraft = { preset: 'owner', event: 'owner.message', place: 'main', addressed: true, facts: '' }
 
 function highlight(text, lang) {
     if (window.hljs) {
@@ -715,7 +718,42 @@ function matchesFilter(node, q) {
 const KIND_GLYPH = { selector: '?', sequence: '→', parallel: '⇉' }
 const nodeLabel = (n) => treeNodeLabel(n)
 
-function renderTreeNodesHtml(nodes, depth, q) {
+const SIM_PRESETS = {
+    owner: { event: 'owner.message', place: 'main', addressed: true },
+    folder: { event: 'folder.changed', place: 'repo', addressed: false },
+    commons: { event: 'commons.message', place: 'commons', addressed: true },
+    idle: { event: 'world.idle', place: '', addressed: false },
+    facts: { event: '', place: '', addressed: false },
+}
+
+function simFormHtml() {
+    return `<form class="bt-sim" data-bt-sim-form>
+        <div class="bt-sim-grid">
+            <label><span>${tt('预设', 'Preset')}</span><select class="field" name="sim_preset" data-bt-sim-preset>${Object.entries(SIM_PRESETS).map(([key, preset]) =>
+                `<option value="${key}"${simDraft.preset === key ? ' selected' : ''}>${preset.event || tt('仅事实', 'Facts only')}</option>`).join('')}</select></label>
+            <label><span>${tt('事件', 'Event')}</span><input class="field" name="sim_event" value="${esc(simDraft.event)}"></label>
+            <label><span>${tt('位置', 'Place')}</span><input class="field" name="sim_place" value="${esc(simDraft.place)}"></label>
+            <label class="bt-sim-check"><input type="checkbox" name="sim_addressed"${simDraft.addressed ? ' checked' : ''}>${tt('被点名', 'Addressed')}</label>
+            <label><span>${tt('事实 JSON', 'Facts JSON')}</span><input class="field" name="sim_facts" value="${esc(simDraft.facts)}" placeholder='{"battery": 15}'></label>
+            <button type="submit" class="b pri" name="sim_run">${tt('运行', 'Run')}</button>
+        </div>
+        <div class="bt-sim-res" data-bt-sim-result aria-live="polite"></div>
+    </form>`
+}
+
+function simResultHtml() {
+    if (!simResult) return ''
+    const { primary, zero_llm, duration_ms, contexts, lit_paths } = simResult
+    return `<span class="bt-sim-badge${zero_llm ? ' zero' : ''}">${zero_llm ? '0-LLM' : 'LLM'}</span>
+        <span>${esc(duration_ms)} ms</span>
+        ${primary ? `<button type="button" class="bt-sim-path" data-bt-sel="${esc(primary.name)}">${esc(primary.name)}</button>` : ''}
+        <span>${tt(`${contexts.length} 个上下文`, `Contexts: ${contexts.length}`)}</span>
+        <button type="button" class="b quiet" data-bt-sim-clear>${tt('清除', 'Clear')}</button>
+        ${lit_paths.length ? `<div class="bt-sim-paths">${lit_paths.map((path) =>
+            `<button type="button" class="bt-sim-path" data-bt-sel="${esc(path.at(-1))}">${esc(path.join(' › '))}</button>`).join('')}</div>` : ''}`
+}
+
+function renderTreeNodesHtml(nodes, depth, q, pathSet, hitName, ctxSet) {
     const visible = (nodes || []).filter((n) => matchesFilter(n, q))
     return visible.map((n, idx) => {
         const hasChildren = !!(n.children && n.children.length > 0)
@@ -725,7 +763,7 @@ function renderTreeNodesHtml(nodes, depth, q) {
         const pad = 8 + depth * 16
         const selected = !addingNode && selectedNode === n.name
         const glyph = KIND_GLYPH[kind] || ''
-        const rowHtml = `<div class="bt-row${selected ? ' on' : ''}${n.enabled === false ? ' dim' : ''}${n.lit ? ' lit' : ''}" draggable="true" data-bt-node="${esc(n.name)}" data-bt-folder="${isFolder ? '1' : '0'}" style="padding-left:${pad}px">
+        const rowHtml = `<div class="bt-row${selected ? ' on' : ''}${n.enabled === false ? ' dim' : ''}${n.lit ? ' lit' : ''}${pathSet.has(n.name) ? ' sim-path' : ''}${n.name === hitName ? ' sim-hit' : ''}${ctxSet.has(n.name) ? ' sim-ctx' : ''}" draggable="true" data-bt-node="${esc(n.name)}" data-bt-folder="${isFolder ? '1' : '0'}" style="padding-left:${pad}px">
             <button type="button" class="bt-tw" data-bt-toggle="${esc(n.name)}" aria-label="${isOpen ? tt('折叠', 'Collapse') : tt('展开', 'Expand')}">${isFolder ? icon(isOpen ? 'down' : 'right', 11) : ''}</button>
             <button type="button" class="bt-pick" data-bt-sel="${esc(n.name)}">
                 <span class="bt-ord">${glyph || (idx + 1)}</span>
@@ -742,7 +780,7 @@ function renderTreeNodesHtml(nodes, depth, q) {
         </div>`
         const childrenHtml = isOpen
             ? (hasChildren
-                ? renderTreeNodesHtml(n.children, depth + 1, q)
+                ? renderTreeNodesHtml(n.children, depth + 1, q, pathSet, hitName, ctxSet)
                 : `<div class="bt-row dim" style="padding-left:${pad + 24}px"><span class="bt-off">${tt('空', 'Empty')}</span></div>`)
             : ''
         return rowHtml + childrenHtml
@@ -874,6 +912,7 @@ async function renderTree(app, body) {
     const got = await get('/api/agent/tree', { identity: app.identity.id, all: 1 })
     if (!got) { body.innerHTML = problem(failed.get('/api/agent/tree'), { retry: 'customizations' }); return }
     treeNodes = got.nodes || []
+    simResult = null
     const git = got.git || null
     const flat = flattenNodes(treeNodes)
     const situations = flat.filter((n) => n.situation)
@@ -896,21 +935,32 @@ async function renderTree(app, body) {
             <div class="cu-bar">
                 <input class="field" type="search" data-bt-q value="${esc(treeQuery)}" placeholder="${tt('搜索行为树节点…', 'Search tree…')}">
                 <button type="button" class="b" data-bt-new>${icon('plus', 13)}${tt('新建', 'New')}</button>
+                <button type="button" class="b" data-bt-sim-toggle aria-pressed="${simOpen}">${tt('仿真', 'Simulate')}</button>
             </div>
             ${gitBar}
             <div class="bt-explorer" data-bt-root></div>
         </div>
         ${sashHtml('custom')}
-        <div class="cu-right" data-bt-detail></div>
+        <div class="cu-right">
+            <div data-bt-sim${simOpen ? '' : ' hidden'}>${simFormHtml()}</div>
+            <div data-bt-detail></div>
+        </div>
     </div>`
 
     const exp = body.querySelector('[data-bt-root]')
     const detail = body.querySelector('[data-bt-detail]')
+    const sim = body.querySelector('[data-bt-sim]')
+    const simToggle = body.querySelector('[data-bt-sim-toggle]')
+    const simForm = sim.querySelector('[data-bt-sim-form]')
+    const simStrip = sim.querySelector('[data-bt-sim-result]')
 
     const drawExplorer = () => {
         const q = treeQuery.trim().toLowerCase()
+        const pathSet = new Set(simResult?.lit_paths.flat())
+        const hitName = simResult?.primary?.name
+        const ctxSet = new Set(simResult?.contexts.map((node) => node.name))
         exp.innerHTML = treeNodes.length
-            ? (renderTreeNodesHtml(treeNodes, 0, q) || empty(tt('没有匹配的节点', 'No matching nodes'), ''))
+            ? (renderTreeNodesHtml(treeNodes, 0, q, pathSet, hitName, ctxSet) || empty(tt('没有匹配的节点', 'No matching nodes'), ''))
             : empty(tt('行为树为空', 'No nodes'))
     }
 
@@ -969,6 +1019,53 @@ async function renderTree(app, body) {
         }
     }
 
+    const { sim_preset: preset, sim_event: eventIn, sim_place: placeIn, sim_addressed: addressedIn,
+        sim_facts: factsIn, sim_run: run } = simForm.elements
+    simForm.oninput = () => {
+        factsIn.setCustomValidity('')
+        simDraft = { preset: preset.value, event: eventIn.value, place: placeIn.value,
+            addressed: addressedIn.checked, facts: factsIn.value }
+    }
+    preset.onchange = () => {
+        const sample = SIM_PRESETS[preset.value]
+        eventIn.value = sample.event
+        placeIn.value = sample.place
+        addressedIn.checked = sample.addressed
+        simForm.oninput()
+    }
+    simForm.onsubmit = async (e) => {
+        e.preventDefault()
+        const kind = eventIn.value.trim()
+        const event = kind ? { kind, place: placeIn.value.trim(), addressed: addressedIn.checked } : null
+        const rawFacts = factsIn.value.trim()
+        let facts = null
+        if (rawFacts) {
+            try { facts = JSON.parse(rawFacts) } catch { facts = null }
+            if (!facts || typeof facts !== 'object' || Array.isArray(facts)) {
+                factsIn.setCustomValidity(tt('需要 JSON 对象', 'Expected a JSON object'))
+                factsIn.reportValidity()
+                return
+            }
+        }
+        run.disabled = true
+        const r = await post('/api/agent/tree', { identity: app.identity.id, action: 'simulate', event, facts })
+        run.disabled = false
+        if (!simForm.isConnected) return
+        if (!r.ok) return said(r)
+        simResult = r.data
+        for (const path of simResult.lit_paths) {
+            for (const ancestor of path.slice(0, -1)) treeExpanded.add(ancestor)
+        }
+        if (simResult.primary) {
+            selectedNode = simResult.primary.name
+            addingNode = false
+        }
+        drawExplorer()
+        exp.querySelector('.sim-hit')?.scrollIntoView({ block: 'nearest' })
+        drawInspector()
+        simStrip.innerHTML = simResultHtml()
+    }
+
     const qIn = body.querySelector('[data-bt-q]')
     if (qIn) qIn.oninput = () => { treeQuery = qIn.value; drawExplorer() }
     const branchSel = body.querySelector('[data-bt-branch]')
@@ -1003,6 +1100,18 @@ async function renderTree(app, body) {
     }
 
     body.onclick = async (e) => {
+        if (e.target.closest('[data-bt-sim-toggle]')) {
+            simOpen = !simOpen
+            sim.hidden = !simOpen
+            simToggle.setAttribute('aria-pressed', String(simOpen))
+            return
+        }
+        if (e.target.closest('[data-bt-sim-clear]')) {
+            simResult = null
+            simStrip.innerHTML = ''
+            drawExplorer()
+            return
+        }
         if (e.target.closest('[data-bt-new]')) { addingNode = true; drawExplorer(); drawInspector(); return }
         if (e.target.closest('[data-bt-cancel]')) { addingNode = false; drawExplorer(); drawInspector(); return }
         const tog = e.target.closest('[data-bt-toggle]')

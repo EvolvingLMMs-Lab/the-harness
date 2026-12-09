@@ -928,7 +928,7 @@ class Life(
             pass
         return None
 
-    def _is_context_overflow_halted(self, chat: str) -> bool:
+    def _is_context_overflow_halted(self, chat: str, *, read_only: bool = False) -> bool:
         """True while `chat` is halted after an unrecovered context-window overflow.
         Automatically clears when session history genuinely shrinks below the latched message count."""
         entry = self._context_overflow_halted.get(chat)
@@ -938,7 +938,8 @@ class Life(
         if isinstance(latched_count, int) and latched_count > 0:
             cur_count = self._session_message_count(chat)
             if isinstance(cur_count, int) and 0 < cur_count < latched_count:
-                self._clear_context_overflow_halt(chat)
+                if not read_only:
+                    self._clear_context_overflow_halt(chat)
                 return False
         return True
 
@@ -1820,7 +1821,8 @@ class Life(
                     return True
         return False
 
-    def _view(self, event=None, *, chat: str | None = None, action: dict | None = None, now: float | None = None) -> dict:
+    def _view(self, event=None, *, chat: str | None = None, action: dict | None = None,
+              now: float | None = None, read_only: bool = False) -> dict:
         """Build the unified objective Blackboard snapshot read by the Standard Behavior Tree.
         Contains pure objective measurements only (zero hidden threshold logic)."""
         t = self.clock() if now is None else float(now)
@@ -1832,7 +1834,7 @@ class Life(
         # boolean override when no hardware timestamp was recorded.
         if desktop_seen is not None:
             desktop_input_active = bool(self.facts.get("owner_active")) and (t - float(desktop_seen) < safety.OWNER_SECONDS)
-            if not desktop_input_active:
+            if not desktop_input_active and not read_only:
                 self.facts["owner_active"] = False
         else:
             desktop_input_active = bool(self.facts.get("owner_active"))
@@ -1862,13 +1864,13 @@ class Life(
         idle_seconds = round(max(0.0, t - last_act), 2)
         lt = time.localtime(t)
         hours_left_today = round(max(0.0, 24.0 - lt.tm_hour - lt.tm_min / 60.0), 2)
-        budget_snap = self._budget_snapshot(t, settings=own_settings)
+        budget_snap = self._budget_snapshot(t, settings=own_settings, read_only=read_only)
         pace_ok = budget_snap["pace_ok"]
         daily_budget = budget_snap["daily_budget"]
         own_left_usd = budget_snap["own_left_usd"]
         own_budget_ratio = budget_snap["own_budget_ratio"]
         try:
-            ws_snap = self.identity.workspace_snapshot(settings=own_settings)
+            ws_snap = self.identity.workspace_snapshot(settings=own_settings, cache=not read_only)
         except (OSError, ValueError):
             ws_snap = {"used_mb": 0.0, "quota_mb": 0, "usage_ratio": 0.0}
         try:
@@ -1877,7 +1879,7 @@ class Life(
             cal_slot = {"calendar_active_block": False, "upcoming_blocks_today": 0, "free_slot_minutes": 0}
         idle_settled = bool(getattr(self, "_idle_settled", False))
         halted_chat = chat if chat is not None else MAIN
-        context_overflow_halted = self._is_context_overflow_halted(halted_chat)
+        context_overflow_halted = self._is_context_overflow_halted(halted_chat, read_only=read_only)
         fault_backoff_active = bool(
             context_overflow_halted or (t < float(getattr(self, "_fault_backoff_until", 0.0)))
         )
@@ -2676,6 +2678,7 @@ class Life(
         now: float | None = None,
         *,
         settings: dict | None = None,
+        read_only: bool = False,
     ) -> dict:
         """Compute pure objective budget & pacing telemetry in a single account read so the
         Behavior Tree can govern pacing directly from Blackboard measurements."""
@@ -2689,15 +2692,18 @@ class Life(
             "own_calls_1h": 0,
             "own_hourly_calls_allowance": None,
         }
-        budget_ok = self._budget_available()
+        budget_ok = self.identity.budget_available() if read_only else self._budget_available()
         try:
-            if settings is not None:
+            if settings is not None or read_only:
                 from harness.sdk import spending
+                if settings is None:
+                    settings = self.identity.settings()
                 account = spending.Account(self.identity.directory / "usage")
                 account.set_limits(
                     settings.get("daily_budget", spending.DAILY_BUDGET),
                     settings.get("daily_calls", spending.DAILY_CALLS),
                     settings.get("reserve", 0.0),
+                    persist=not read_only,
                 )
             else:
                 account = self.identity.account()

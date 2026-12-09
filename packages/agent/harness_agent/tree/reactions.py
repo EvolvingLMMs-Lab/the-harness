@@ -3083,10 +3083,11 @@ class Tree:
     def _raw_nodes_map(self) -> dict[str, dict[str, Any]]:
         return {n["name"]: _canonical_node_payload(n) for n in self.data["nodes"]}
 
-    def _halt_subtree(self, name: str, halted: list[str], on_halt: Callable[[str], None] | None = None) -> None:
+    def _halt_subtree(self, name: str, halted: list[str], running: set[str],
+                      on_halt: Callable[[str], None] | None) -> None:
         for member in self.subtree_names(name):
-            if member in self._running:
-                self._running.discard(member)
+            if member in running:
+                running.discard(member)
                 halted.append(member)
                 if on_halt is not None:
                     on_halt(member)
@@ -3167,14 +3168,15 @@ class Tree:
         halted_out: list[str],
         lit_out: list[list[str]],
         call_stack: set[str],
+        running: set[str],
         cooldown_blocked_out: list[float] | None = None,
     ) -> str:
         name = node["name"]
         if not node.get("enabled", True):
-            self._halt_subtree(name, halted_out, on_halt)
+            self._halt_subtree(name, halted_out, running, on_halt)
             return FAILURE
         if node.get("invariant") != "hard" and str(node.get("stage") or "active").strip().lower() in ("proposed", "shadow"):
-            self._halt_subtree(name, halted_out, on_halt)
+            self._halt_subtree(name, halted_out, running, on_halt)
             return FAILURE
 
         dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
@@ -3194,7 +3196,7 @@ class Tree:
         # Guard (`when`) condition evaluation
         cond_ok = eval_when(node, view) if eval_when is not None else holds(node["when"], view)
         if not cond_ok:
-            self._halt_subtree(name, halted_out, on_halt)
+            self._halt_subtree(name, halted_out, running, on_halt)
             status = FAILURE
             if dec.get("inverter") or dec.get("force_success"):
                 return SUCCESS
@@ -3212,7 +3214,7 @@ class Tree:
                     target, view, executor=executor, on_halt=on_halt, accept=accept,
                     eval_when=eval_when, record_use=record_use, taken_out=taken_out,
                     contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
-                    call_stack=call_stack, cooldown_blocked_out=cooldown_blocked_out,
+                    call_stack=call_stack, running=running, cooldown_blocked_out=cooldown_blocked_out,
                 )
             finally:
                 call_stack.discard(target_name)
@@ -3232,7 +3234,7 @@ class Tree:
                         ch, view, executor=executor, on_halt=on_halt, accept=accept,
                         eval_when=eval_when, record_use=record_use, taken_out=taken_out,
                         contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
-                        call_stack=call_stack, cooldown_blocked_out=cooldown_blocked_out,
+                        call_stack=call_stack, running=running, cooldown_blocked_out=cooldown_blocked_out,
                     )
                     child_statuses.append(st)
                 if policy == "all":
@@ -3263,11 +3265,11 @@ class Tree:
                         ch, view, executor=executor, on_halt=on_halt, accept=accept,
                         eval_when=eval_when, record_use=record_use, taken_out=taken_out,
                         contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
-                        call_stack=call_stack, cooldown_blocked_out=cooldown_blocked_out,
+                        call_stack=call_stack, running=running, cooldown_blocked_out=cooldown_blocked_out,
                     )
                     if st != SUCCESS:
                         for rest in kids[idx + 1:]:
-                            self._halt_subtree(rest["name"], halted_out, on_halt)
+                            self._halt_subtree(rest["name"], halted_out, running, on_halt)
                         status = st
                         break
             elif kind == "selector" and kids:
@@ -3277,17 +3279,17 @@ class Tree:
                         ch, view, executor=executor, on_halt=on_halt, accept=accept,
                         eval_when=eval_when, record_use=record_use, taken_out=taken_out,
                         contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
-                        call_stack=call_stack, cooldown_blocked_out=cooldown_blocked_out,
+                        call_stack=call_stack, running=running, cooldown_blocked_out=cooldown_blocked_out,
                     )
                     if st in (SUCCESS, RUNNING):
                         for rest in kids[idx + 1:]:
-                            self._halt_subtree(rest["name"], halted_out, on_halt)
+                            self._halt_subtree(rest["name"], halted_out, running, on_halt)
                         status = st
                         break
                 if status == FAILURE and node.get("do") is not None:
                     status = self._exec_leaf(
                         node, view, executor=executor, accept=accept, record_use=record_use,
-                        taken_out=taken_out, contexts_out=contexts_out, lit_out=lit_out,
+                        taken_out=taken_out, contexts_out=contexts_out, lit_out=lit_out, running=running,
                     )
             else:
                 if node.get("do") is None:
@@ -3298,7 +3300,7 @@ class Tree:
                 else:
                     status = self._exec_leaf(
                         node, view, executor=executor, accept=accept, record_use=record_use,
-                        taken_out=taken_out, contexts_out=contexts_out, lit_out=lit_out,
+                        taken_out=taken_out, contexts_out=contexts_out, lit_out=lit_out, running=running,
                     )
 
             if status != FAILURE:
@@ -3338,6 +3340,7 @@ class Tree:
         taken_out: list[dict[str, Any]],
         contexts_out: list[dict[str, Any]],
         lit_out: list[list[str]],
+        running: set[str],
     ) -> str:
         if accept is not None and not accept(node):
             return FAILURE
@@ -3367,9 +3370,9 @@ class Tree:
         if status not in STATUSES:
             status = SUCCESS if status else FAILURE
         if status == RUNNING:
-            self._running.add(node["name"])
+            running.add(node["name"])
         else:
-            self._running.discard(node["name"])
+            running.discard(node["name"])
         if status in (SUCCESS, RUNNING):
             if record_use:
                 st = self._node_stats(node["name"])
@@ -3427,6 +3430,7 @@ class Tree:
                 halted_out=res.halted,
                 lit_out=res.lit_paths,
                 call_stack=set(),
+                running=self._running if record_use else self._running.copy(),
                 cooldown_blocked_out=cooldown_blocked,
             )
             if cooldown_blocked:

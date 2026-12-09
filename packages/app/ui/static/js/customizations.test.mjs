@@ -13,18 +13,33 @@ class MockEl {
         this.disabled = false
         this.value = ''
         this.dataset = {}
+        this.attributes = {}
+        this.parts = {}
         this.onclick = null
         this.oninput = null
         this.classList = { toggle() {}, add() {}, remove() {}, contains: () => false }
     }
     querySelector(sel) {
+        if (this.parts[sel]) return this.parts[sel]
         if (sel === '.cu-body') return this._body || (this._body = new MockEl('div'))
         if (sel === '[data-mem-list]') return this._list || (this._list = new MockEl('div'))
         if (sel === '[data-mem-detail]') return this._detail || (this._detail = new MockEl('div'))
         return null
     }
     querySelectorAll() { return [] }
+    setAttribute(name, value) { this.attributes[name] = value }
+    setCustomValidity(message) { this.validationMessage = message }
+    reportValidity() {}
 }
+
+const reflex = { name: 'mute_folder', kind: 'leaf', do: { nothing: true } }
+const context = { name: 'folder_hint', kind: 'leaf', do: { inject: { text: 'Hint' } } }
+const reflexPath = ['root', 'dispatch', 'folders', reflex.name]
+const contextPath = ['root', 'context_assembly', context.name]
+const treeNodes = [{ name: 'root', kind: 'parallel', children: [
+    { name: 'dispatch', kind: 'selector', children: [{ name: 'folders', kind: 'selector', children: [reflex] }] },
+    { name: 'context_assembly', kind: 'parallel', children: [context] },
+] }]
 
 const hostEl = new MockEl('section')
 const updEl = new MockEl('div')
@@ -55,10 +70,16 @@ globalThis.setTimeout = (...args) => {
 }
 
 globalThis.fetch = async (url, init = {}) => {
-    requests.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null })
-    const payload = String(url).startsWith('/api/app/rules')
+    const body = init.body ? JSON.parse(init.body) : null
+    requests.push({ url: String(url), method: init.method || 'GET', body })
+    let payload = String(url).startsWith('/api/app/rules')
         ? { identity: 'gemini', project: null, place: null, files: [{ scope: 'global', name: 'AGENTS.md', path: '/AGENTS.md', exists: true, text: '' }] }
         : { version: '0.87.0', mode: 'auto', installer: 'desktop', shell: { phase: 'idle' } }
+    if (String(url).startsWith('/api/agent/tree')) {
+        payload = body?.action === 'simulate'
+            ? { zero_llm: true, wakes_llm: false, duration_ms: 1.25, primary: reflex, contexts: [context], lit_paths: [reflexPath, contextPath] }
+            : { nodes: treeNodes }
+    }
     return {
         ok: true,
         status: 200,
@@ -121,4 +142,58 @@ test('update polling never sends chat=__draft__', async () => {
     await update.about(makeApp({ chat: '__draft__' }), () => '')
     assert.equal(requests.length, 1)
     assert.equal(requests[0].url, '/api/app/update?chat=main')
+})
+
+test('Behavior Tree dry run posts the probe, expands and highlights paths, and clears highlights', async () => {
+    requests.length = 0
+    const body = hostEl.querySelector('.cu-body')
+    const explorer = new MockEl()
+    const inspector = new MockEl()
+    const panel = new MockEl()
+    const toggle = new MockEl('button')
+    const form = new MockEl('form')
+    const strip = new MockEl()
+    body.parts = { '[data-bt-root]': explorer, '[data-bt-detail]': inspector,
+        '[data-bt-sim]': panel, '[data-bt-sim-toggle]': toggle }
+    panel.parts = { '[data-bt-sim-form]': form, '[data-bt-sim-result]': strip }
+    panel.hidden = true
+    form.isConnected = true
+    form.elements = Object.fromEntries(['preset', 'event', 'place', 'addressed', 'facts', 'run']
+        .map((name) => [`sim_${name}`, new MockEl('input')]))
+    const click = (selector, dataset = {}) => body.onclick({ target: { closest: (key) => key === selector ? { dataset } : null } })
+
+    await customizations.open(makeApp(), 'tree')
+    assert.equal(requests[0].url, '/api/agent/tree?identity=gemini&all=1')
+    assert.match(body.innerHTML, /data-bt-sim-toggle aria-pressed="false"/)
+    assert.doesNotMatch(explorer.innerHTML, /data-bt-node="mute_folder"/)
+    await click('[data-bt-sim-toggle]')
+    assert.equal(toggle.attributes['aria-pressed'], 'true')
+    assert.equal(panel.hidden, false)
+
+    form.elements.sim_preset.value = 'folder'
+    form.elements.sim_preset.onchange()
+    form.elements.sim_facts.value = '[15]'
+    await form.onsubmit({ preventDefault() {} })
+    assert.equal(requests.length, 1)
+    assert.ok(form.elements.sim_facts.validationMessage)
+    form.elements.sim_facts.value = '{"battery": 15}'
+    form.oninput()
+    await form.onsubmit({ preventDefault() {} })
+    assert.deepEqual(requests[1], { url: '/api/agent/tree', method: 'POST', body: {
+        identity: 'gemini', action: 'simulate', event: { kind: 'folder.changed', place: 'repo', addressed: false },
+        facts: { battery: 15 },
+    } })
+    assert.match(explorer.innerHTML, /class="bt-row sim-path"[^>]+data-bt-node="folders"/)
+    assert.match(explorer.innerHTML, /class="bt-row on sim-path sim-hit"[^>]+data-bt-node="mute_folder"/)
+    assert.match(explorer.innerHTML, /class="bt-row sim-path sim-ctx"[^>]+data-bt-node="folder_hint"/)
+    assert.match(inspector.innerHTML, /data-bt-edit="mute_folder"/)
+    assert.match(strip.innerHTML, /0-LLM/)
+    assert.match(strip.innerHTML, /1\.25 ms/)
+    assert.match(strip.innerHTML, /data-bt-sel="folder_hint"/)
+
+    await click('[data-bt-sel]', { btSel: context.name })
+    assert.match(inspector.innerHTML, /data-bt-edit="folder_hint"/)
+    await click('[data-bt-sim-clear]')
+    assert.equal(strip.innerHTML, '')
+    assert.doesNotMatch(explorer.innerHTML, /sim-(?:path|hit|ctx)/)
 })
