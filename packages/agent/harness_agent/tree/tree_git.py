@@ -1300,6 +1300,35 @@ def _resolve_ref(git_dir: Path, ref_name: str, depth: int = 0) -> str:
     return _read_packed_refs(git_dir).get(ref_name, "")
 
 
+def _validate_git_ref(value: str, label: str = "ref", *, allow_range: bool = False) -> str:
+    """Validate a Git ref, branch, or tag argument to block option injection (leading `-`)
+    and control/whitespace characters."""
+    clean = str(value or "").strip()
+    if not clean or len(clean) > 256:
+        raise ValueError(f"invalid {label}: must be a non-empty Git ref")
+    if clean.startswith("-"):
+        raise ValueError(f"invalid {label}: must not start with '-'")
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in clean):
+        raise ValueError(f"invalid {label}: contains whitespace or control characters")
+    if not allow_range and ".." in clean:
+        raise ValueError(f"invalid {label}: '..' is not allowed")
+    return clean
+
+
+def _validate_git_remote(value: str) -> str:
+    """Validate a Git remote name/URL against option injection and `ext::` helper execution."""
+    clean = str(value or "").strip()
+    if not clean or len(clean) > 512:
+        raise ValueError("invalid remote: must be non-empty")
+    if clean.startswith("-"):
+        raise ValueError("invalid remote: must not start with '-'")
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in clean):
+        raise ValueError("invalid remote: contains whitespace or control characters")
+    if clean.lower().startswith("ext::"):
+        raise ValueError("invalid remote: ext:: transport is not allowed")
+    return clean
+
+
 class TreeGitRepo:
     """Thin, zero-wheel wrapper executing real native `git` commands over `<identity>/tree/`
     with atomic Invariant Gate verification on every branch/merge/rebase/pull transition.
@@ -1454,9 +1483,12 @@ class TreeGitRepo:
             return ""
         args = ["diff"]
         if ref_a and ref_b:
-            args.append(f"{ref_a}..{ref_b}")
+            a = _validate_git_ref(ref_a, "ref_a")
+            b = _validate_git_ref(ref_b, "ref_b")
+            args.append(f"{a}..{b}")
         elif ref_a:
-            args.append(ref_a)
+            args.append(_validate_git_ref(ref_a, "ref_a", allow_range=True))
+        args.append("--")
         res = _run_git(self.dir, *args, check=False)
         return res.stdout
 
@@ -1489,16 +1521,19 @@ class TreeGitRepo:
     def branch(self, name: str, *, start_point: str | None = None, delete: bool = False) -> dict[str, Any]:
         if not self.is_repo():
             raise RuntimeError("git repository not available")
+        clean_name = _validate_git_ref(name, "branch")
         if delete:
-            res = _run_git(self.dir, "branch", "-D", name, check=False)
+            res = _run_git(self.dir, "branch", "-D", "--", clean_name, check=False)
             if res.returncode != 0:
                 raise ValueError((res.stderr or res.stdout).strip())
-            return {"deleted": name, "branches": self.branches()}
-        args = ["branch", name] + ([start_point] if start_point else [])
+            return {"deleted": clean_name, "branches": self.branches()}
+        args = ["branch", "--", clean_name]
+        if start_point:
+            args.append(_validate_git_ref(start_point, "start_point"))
         res = _run_git(self.dir, *args, check=False)
         if res.returncode != 0:
             raise ValueError((res.stderr or res.stdout).strip())
-        return {"created": name, "branches": self.branches()}
+        return {"created": clean_name, "branches": self.branches()}
 
     def _conflicted_files(self) -> list[str]:
         res = _run_git(self.dir, "diff", "--name-only", "--diff-filter=U", check=False)
@@ -1514,9 +1549,15 @@ class TreeGitRepo:
     ) -> dict[str, Any]:
         if not self.is_repo():
             raise RuntimeError("git repository not available")
+        clean_ref = _validate_git_ref(ref, "ref")
+        clean_start = _validate_git_ref(start_point, "start_point") if start_point else None
         prev_branch = self.current_branch()
         prev_sha = self.head_sha()
-        args = ["checkout", "-q"] + (["-b", ref] + ([start_point] if start_point else []) if create else [ref])
+        args = (
+            ["checkout", "-q", "-b", clean_ref] + ([clean_start] if clean_start else [])
+            if create
+            else ["checkout", "-q", clean_ref]
+        )
         res = _run_git(self.dir, *args, check=False)
         if res.returncode != 0:
             raise ValueError((res.stderr or res.stdout).strip())
@@ -1527,8 +1568,8 @@ class TreeGitRepo:
             except Exception as err:
                 _run_git(self.dir, "checkout", "-q", prev_branch or prev_sha, check=False)
                 if create:
-                    _run_git(self.dir, "branch", "-D", ref, check=False)
-                raise ValueError(f"invariant gate rejected checkout of {ref!r}: {err}") from None
+                    _run_git(self.dir, "branch", "-D", "--", clean_ref, check=False)
+                raise ValueError(f"invariant gate rejected checkout of {clean_ref!r}: {err}") from None
         return {"branch": self.current_branch(), "head": self.head_sha()}
 
     def merge(
@@ -1543,11 +1584,12 @@ class TreeGitRepo:
         conflict details; on clean merge, enforces Invariant Gate before keeping the merge."""
         if not self.is_repo():
             raise RuntimeError("git repository not available")
+        clean_source = _validate_git_ref(source_ref, "source_ref")
         prev_sha = self.head_sha()
         args = ["merge", "--no-edit"]
         if strategy_option in ("ours", "theirs"):
             args += ["-X", strategy_option]
-        args.append(source_ref)
+        args.append(clean_source)
         res = _run_git(self.dir, *args, check=False)
         if res.returncode != 0:
             conflicts = self._conflicted_files()
@@ -1561,8 +1603,8 @@ class TreeGitRepo:
                 validator(nodes)
             except Exception as err:
                 _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
-                raise ValueError(f"invariant gate rejected merge of {source_ref!r}: {err}") from None
-        return {"ok": True, "merged": source_ref, "branch": self.current_branch(), "head": self.head_sha()}
+                raise ValueError(f"invariant gate rejected merge of {clean_source!r}: {err}") from None
+        return {"ok": True, "merged": clean_source, "branch": self.current_branch(), "head": self.head_sha()}
 
     def rebase(
         self,
@@ -1573,8 +1615,9 @@ class TreeGitRepo:
         """Native Git rebase onto `onto_ref`, preserving individual growth commits on a new base."""
         if not self.is_repo():
             raise RuntimeError("git repository not available")
+        clean_onto = _validate_git_ref(onto_ref, "onto_ref")
         prev_sha = self.head_sha()
-        res = _run_git(self.dir, "rebase", onto_ref, check=False)
+        res = _run_git(self.dir, "rebase", clean_onto, check=False)
         if res.returncode != 0:
             conflicts = self._conflicted_files()
             _run_git(self.dir, "rebase", "--abort", check=False)
@@ -1587,8 +1630,8 @@ class TreeGitRepo:
                 validator(nodes)
             except Exception as err:
                 _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
-                raise ValueError(f"invariant gate rejected rebase onto {onto_ref!r}: {err}") from None
-        return {"ok": True, "rebased_onto": onto_ref, "branch": self.current_branch(), "head": self.head_sha()}
+                raise ValueError(f"invariant gate rejected rebase onto {clean_onto!r}: {err}") from None
+        return {"ok": True, "rebased_onto": clean_onto, "branch": self.current_branch(), "head": self.head_sha()}
 
     def cherry_pick(
         self,
@@ -1599,8 +1642,9 @@ class TreeGitRepo:
         """Native Git cherry-pick of a single subtree evolution commit."""
         if not self.is_repo():
             raise RuntimeError("git repository not available")
+        clean_commit = _validate_git_ref(commit_ref, "commit_ref")
         prev_sha = self.head_sha()
-        res = _run_git(self.dir, "cherry-pick", commit_ref, check=False)
+        res = _run_git(self.dir, "cherry-pick", clean_commit, check=False)
         if res.returncode != 0:
             conflicts = self._conflicted_files()
             _run_git(self.dir, "cherry-pick", "--abort", check=False)
@@ -1613,8 +1657,8 @@ class TreeGitRepo:
                 validator(nodes)
             except Exception as err:
                 _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
-                raise ValueError(f"invariant gate rejected cherry-pick {commit_ref!r}: {err}") from None
-        return {"ok": True, "cherry_picked": commit_ref, "head": self.head_sha()}
+                raise ValueError(f"invariant gate rejected cherry-pick {clean_commit!r}: {err}") from None
+        return {"ok": True, "cherry_picked": clean_commit, "head": self.head_sha()}
 
     def revert(
         self,
@@ -1624,8 +1668,9 @@ class TreeGitRepo:
     ) -> dict[str, Any]:
         if not self.is_repo():
             raise RuntimeError("git repository not available")
+        clean_commit = _validate_git_ref(commit_ref, "commit_ref")
         prev_sha = self.head_sha()
-        res = _run_git(self.dir, "revert", "--no-edit", commit_ref, check=False)
+        res = _run_git(self.dir, "revert", "--no-edit", clean_commit, check=False)
         if res.returncode != 0:
             _run_git(self.dir, "revert", "--abort", check=False)
             raise ValueError((res.stderr or res.stdout).strip())
@@ -1635,17 +1680,15 @@ class TreeGitRepo:
                 validator(nodes)
             except Exception as err:
                 _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
-                raise ValueError(f"invariant gate rejected revert of {commit_ref!r}: {err}") from None
-        return {"ok": True, "reverted": commit_ref, "head": self.head_sha()}
+                raise ValueError(f"invariant gate rejected revert of {clean_commit!r}: {err}") from None
+        return {"ok": True, "reverted": clean_commit, "head": self.head_sha()}
 
     def create_tag(self, tag_name: str, message: str = "") -> dict[str, Any]:
         """Create an immutable Git tag pointing at current HEAD (used for pre-upgrade backups)."""
-        clean_tag = str(tag_name or "").strip()
-        if not clean_tag:
-            raise ValueError("tag_name is required")
+        clean_tag = _validate_git_ref(tag_name, "tag_name")
         if not self.is_repo():
             return {"ok": False, "git": False, "tag": clean_tag}
-        args = ["tag", "-a", clean_tag, "-m", message or f"backup {clean_tag}"] if message else ["tag", clean_tag]
+        args = ["tag", "-a", "-m", message or f"backup {clean_tag}", "--", clean_tag] if message else ["tag", "--", clean_tag]
         res = _run_git(self.dir, *args, check=False)
         if res.returncode != 0:
             raise ValueError((res.stderr or res.stdout).strip())
@@ -1654,7 +1697,12 @@ class TreeGitRepo:
     def list_tags(self, prefix: str = "") -> list[str]:
         if not self.is_repo():
             return []
-        args = ["tag", "--list"] + ([f"{prefix}*"] if prefix else [])
+        clean_prefix = str(prefix or "").strip()
+        if clean_prefix:
+            clean_prefix = _validate_git_ref(clean_prefix, "prefix")
+            args = ["tag", "--list", "--", f"{clean_prefix}*"]
+        else:
+            args = ["tag", "--list"]
         res = _run_git(self.dir, *args, check=False)
         if res.returncode != 0:
             return []
@@ -1668,8 +1716,9 @@ class TreeGitRepo:
     ) -> dict[str, Any]:
         if not self.is_repo():
             raise RuntimeError("git repository not available")
+        clean_ref = _validate_git_ref(ref, "ref")
         prev_sha = self.head_sha()
-        res = _run_git(self.dir, "reset", "--hard", ref, check=False)
+        res = _run_git(self.dir, "reset", "--hard", clean_ref, "--", check=False)
         if res.returncode != 0:
             raise ValueError((res.stderr or res.stdout).strip())
         if validator is not None:
@@ -1678,8 +1727,8 @@ class TreeGitRepo:
                 validator(nodes)
             except Exception as err:
                 _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
-                raise ValueError(f"invariant gate rejected reset to {ref!r}: {err}") from None
-        return {"ok": True, "reset": ref, "head": self.head_sha()}
+                raise ValueError(f"invariant gate rejected reset to {clean_ref!r}: {err}") from None
+        return {"ok": True, "reset": clean_ref, "head": self.head_sha()}
 
     def pull(
         self,
@@ -1691,8 +1740,10 @@ class TreeGitRepo:
         """Pull remote updates with load-time Invariant Gate protection (Theorem 4.5)."""
         if not self.is_repo():
             raise RuntimeError("git repository not available")
+        clean_remote = _validate_git_remote(remote)
+        clean_branch = _validate_git_ref(branch, "branch") if branch else None
         prev_sha = self.head_sha()
-        args = ["pull", "--no-edit", remote] + ([branch] if branch else [])
+        args = ["pull", "--no-edit", "--", clean_remote] + ([clean_branch] if clean_branch else [])
         res = _run_git(self.dir, *args, check=False)
         if res.returncode != 0:
             conflicts = self._conflicted_files()
@@ -1706,5 +1757,5 @@ class TreeGitRepo:
                 validator(nodes)
             except Exception as err:
                 _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
-                raise ValueError(f"invariant gate rejected pull from {remote!r}: {err}") from None
+                raise ValueError(f"invariant gate rejected pull from {clean_remote!r}: {err}") from None
         return {"ok": True, "head": self.head_sha(), "branch": self.current_branch()}
