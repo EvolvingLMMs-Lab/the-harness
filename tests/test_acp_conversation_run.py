@@ -139,6 +139,28 @@ for raw in sys.stdin:
         text = "\n".join(b.get("text", "") for b in params.get("prompt") or [] if b.get("type") == "text")
         sess = sessions.get(sid) or {}
 
+        if "DO_INTERLEAVED_PROGRESS" in text:
+            def chunk(text, message_id=None):
+                update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+                if message_id:
+                    update["messageId"] = message_id
+                return update
+
+            tool = {"sessionUpdate": "tool_call_update", "toolCallId": "scan", "title": "Scan", "kind": "read"}
+            for update in [
+                chunk("Starting scan."),
+                {**tool, "status": "in_progress"},
+                chunk("扫描中", "status"),
+                {**tool, "status": "in_progress"},
+                chunk("。", "status"),
+                chunk("已扫描 72", "result"),
+                {**tool, "status": "completed"},
+                chunk("%。\n\nNext batch.", "result"),
+            ]:
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": update}})
+            send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
+            continue
+
         if "DO_COMMENTARY_ONLY_WITH_TOOL" in text:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Running the check now."},
@@ -1298,6 +1320,21 @@ class AcpConversationRunTests(unittest.TestCase):
                     [r.get("event") for r in recs2 if r.get("event") in ("commentary", "task_step", "reply")],
                     ["commentary", "task_step"],
                 )
+
+                # A tool may keep reporting while distinct assistant messages stream.
+                before_seq = recs2[-1]["seq"]
+                live_snapshots.clear()
+                reply = sess.turn("DO_INTERLEAVED_PROGRESS")
+                expected_texts = ["Starting scan.", "扫描中。", "已扫描 72%。\n\nNext batch."]
+                self.assertEqual(reply, "\n\n".join(expected_texts))
+                rows = chats.read("main", after=before_seq, limit=100)
+                self.assertEqual(
+                    [(r["event"], r["text"]) for r in rows if r["event"] in ("commentary", "reply")],
+                    list(zip(["commentary", "commentary", "reply"], expected_texts)),
+                )
+                live_texts = [snap.get("text") for snap in live_snapshots]
+                for text in expected_texts:
+                    self.assertIn(text, live_texts)
             finally:
                 sess.close()
 

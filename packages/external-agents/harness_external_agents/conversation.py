@@ -2298,7 +2298,8 @@ class AcpConversationRun:
             saw_tools = False
             emitted_thought_segments = 0
             emitted_commentary_segments = 0
-            had_text_before_tool = False
+            current_message_id: str | None = None
+            turn_tool_ids: set[str] = set()
             lost_error: str | None = None
 
             def _emit_live_text(piece_text: str) -> None:
@@ -2376,12 +2377,16 @@ class AcpConversationRun:
                             if ukind == "agent_message_chunk":
                                 if saw_tools and current_thought:
                                     _flush_thought_segment()
-                                if had_text_before_tool:
-                                    if reply_chunks and not reply_chunks[-1].endswith("\n") and not piece.startswith("\n"):
+                                message_id = update.get("messageId")
+                                if message_id:
+                                    if current_message_id and message_id != current_message_id:
+                                        _flush_commentary_segment()
+                                    current_message_id = message_id
+                                if reply_chunks and not current_reply_chunks:
+                                    if not reply_chunks[-1].endswith("\n") and not piece.startswith("\n"):
                                         reply_chunks.append("\n\n")
                                         if not emitted_commentary_segments:
                                             _emit_live_text("\n\n")
-                                    had_text_before_tool = False
                                 reply_chunks.append(piece)
                                 current_reply_chunks.append(piece)
                                 _emit_live_text(piece)
@@ -2394,10 +2399,14 @@ class AcpConversationRun:
                                     self.on_live("reasoning", piece)
                     elif ukind in ("tool_call", "tool_call_update"):
                         _flush_thought_segment()
-                        _flush_commentary_segment()
+                        # A running tool can report progress between text deltas.
+                        # Some peers introduce a new call with tool_call_update.
+                        call_id = str(update.get("toolCallId") or "")
+                        if call_id and call_id not in turn_tool_ids:
+                            turn_tool_ids.add(call_id)
+                            _flush_commentary_segment()
+                            current_message_id = None
                         saw_tools = True
-                        if reply_chunks:
-                            had_text_before_tool = True
                         self._emit_tool_update(update)
                     elif ukind == "usage_update":
                         self._apply_usage_update(update, emit=True)
