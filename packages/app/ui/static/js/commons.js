@@ -396,7 +396,8 @@ function renderFileViewer(file) {
         const doc = file.content.includes('</head>') ? file.content.replace('</head>', `${themeCss}</head>`) : `${themeCss}${file.content}`
         bodyHtml = `<iframe class="cm-sc-iframe" sandbox="allow-scripts" srcdoc="${esc(doc)}"></iframe>`
     } else if (file.mime === 'image/svg+xml' && typeof file.content === 'string') {
-        bodyHtml = `<div class="cm-sc-img">${file.content}</div>`
+        const svgSrc = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(file.content)}`
+        bodyHtml = `<div class="cm-sc-img"><img src="${esc(svgSrc)}" alt="${esc(file.name || file.path || '')}"></div>`
     } else if (isBinaryImg) {
         bodyHtml = `<div class="cm-sc-img"><img src="data:${esc(file.mime)};base64,${file.content_b64}" alt="${esc(file.name)}"></div>`
     } else {
@@ -922,7 +923,8 @@ function renderShowcaseBody() {
         } else if (it.kind === 'markdown' && typeof it.content === 'string') {
             body = `<div class="cm-sc-md md">${renderMarkdown(it.content)}</div>`
         } else if (it.mime === 'image/svg+xml' && typeof it.content === 'string') {
-            body = `<div class="cm-sc-img">${it.content}</div>`
+            const svgSrc = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(it.content)}`
+            body = `<div class="cm-sc-img"><img src="${esc(svgSrc)}" alt="${esc(it.title || it.name || '')}"></div>`
         } else if (it.kind === 'image' && it.content_b64) {
             body = `<div class="cm-sc-img"><img src="data:${esc(it.mime)};base64,${it.content_b64}" alt="${esc(it.title)}"></div>`
         } else {

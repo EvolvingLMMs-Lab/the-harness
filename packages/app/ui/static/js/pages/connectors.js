@@ -254,7 +254,7 @@ ${(k.fields || []).map((f) => field(f)).join('')}` + foot(tt('添加', 'Add')))
             await new Promise((ok) => setTimeout(ok, 1500))
             const got = await get('/api/agent/channels', { identity: who, account })
             const row = got && (got.channels || []).find((x) => x.account === account)
-            if (d.isConnected && row && row.owner) { d.querySelector('[data-bound]').innerHTML = `<span class="c-done">✓ ${tt(`已绑定：${row.owner}。你在那里和它的私聊就是主对话。`, `Bound: ${row.owner}. Your private chat with it there is the main conversation.`)}</span>`; return }
+            if (d.isConnected && row && row.owner) { d.querySelector('[data-bound]').innerHTML = `<span class="c-done">✓ ${tt(`已绑定：${esc(row.owner)}。你在那里和它的私聊就是主对话。`, `Bound: ${esc(row.owner)}. Your private chat with it there is the main conversation.`)}</span>`; return }
         }
     }
 }

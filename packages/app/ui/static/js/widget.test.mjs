@@ -190,3 +190,38 @@ test('hydrateWidgets mounts inline video artifacts and local Markdown media via 
         globalThis.document.createElement = prevCreate
     }
 })
+
+test('buildSrcdoc ignores decoy <head>/<html> inside comments, raw-text tags, and attributes and hardens bridge', async () => {
+    const commentDecoy = '<!-- <head> --><html><body>hi</body></html>'
+    const out1 = buildSrcdoc(commentDecoy, { theme: 'dark', locale: 'en', mode: 'inline', token: 'tok-c' })
+    const cspIdx1 = out1.indexOf('http-equiv="Content-Security-Policy"')
+    const commentEnd1 = out1.indexOf('-->')
+    assert.ok(cspIdx1 > commentEnd1 && commentEnd1 !== -1, 'CSP meta must be injected outside HTML comments')
+
+    const styleDecoy = '<style>/* <head> */</style><html><body>hi</body></html>'
+    const out2 = buildSrcdoc(styleDecoy, { theme: 'dark', locale: 'en', mode: 'inline', token: 'tok-s' })
+    const cspIdx2 = out2.indexOf('http-equiv="Content-Security-Policy"')
+    const styleEnd2 = out2.indexOf('</style>')
+    assert.ok(cspIdx2 > styleEnd2 && styleEnd2 !== -1, 'CSP meta must not be injected inside <style>')
+
+    const attrDecoy = '<div title="<head>">hi</div>'
+    const out3 = buildSrcdoc(attrDecoy, { theme: 'light', locale: 'en', mode: 'inline', token: 'tok-a' })
+    assert.ok(out3.indexOf('http-equiv="Content-Security-Policy"') < out3.indexOf('<div title="<head>">'))
+
+    // Bridge script must not leak TOKEN through mutable Object.assign and must bind native getters
+    assert.doesNotMatch(out1, /Object\.assign\s*\(/)
+    assert.match(out1, /window\.parent\.postMessage\.bind\(window\.parent\)/)
+    assert.match(out1, /Navigator\.prototype,\s*'userActivation'/)
+
+    // Guard against regressions of raw SVG innerHTML XSS in Commons/Showcase and unescaped DOM interpolations
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const dir = path.dirname(fileURLToPath(import.meta.url))
+    const commonsSrc = fs.readFileSync(path.join(dir, 'commons.js'), 'utf8')
+    assert.doesNotMatch(commonsSrc, /<div class="cm-sc-img">\$\{(?:file|it)\.content\}<\/div>/)
+    const connectorsSrc = fs.readFileSync(path.join(dir, 'pages', 'connectors.js'), 'utf8')
+    assert.doesNotMatch(connectorsSrc, /\$\{row\.owner\}/)
+    const calendarSrc = fs.readFileSync(path.join(dir, 'calendar.js'), 'utf8')
+    assert.doesNotMatch(calendarSrc, /for "\$\{query\}"/)
+})

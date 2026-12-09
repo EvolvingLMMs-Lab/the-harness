@@ -20,9 +20,50 @@ export const SEND_COOLDOWN_MS = 1000
 const CACHE_LIMIT = 32
 
 const META_CSP_RE = /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi
-const HEAD_OPEN_RE = /<head\b[^>]*>/i
-const HTML_OPEN_RE = /<html\b([^>]*)>/i
 const DOCTYPE_RE = /^\s*<!doctype\b[^>]*>/i
+
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp'])
+
+function findRealOpenTag(html, tagName) {
+    const target = tagName.toLowerCase()
+    const len = html.length
+    let i = 0
+    while (i < len) {
+        const lt = html.indexOf('<', i)
+        if (lt === -1) return null
+        if (html.startsWith('<!--', lt)) {
+            const end = html.indexOf('-->', lt + 4)
+            if (end === -1) return null
+            i = end + 3
+            continue
+        }
+        if (html.startsWith('<!', lt) || html.startsWith('<?', lt)) {
+            const gt = html.indexOf('>', lt + 2)
+            if (gt === -1) return null
+            i = gt + 1
+            continue
+        }
+        const m = /^<([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/.exec(html.slice(lt))
+        if (!m) {
+            i = lt + 1
+            continue
+        }
+        const name = m[1].toLowerCase()
+        const tagEnd = lt + m[0].length
+        if (name === target) {
+            return { start: lt, end: tagEnd, full: m[0], attrs: m[2] }
+        }
+        if (RAW_TEXT_TAGS.has(name)) {
+            const closeRe = new RegExp(`</${name}\\b[^>]*>`, 'i')
+            const closeMatch = closeRe.exec(html.slice(tagEnd))
+            if (!closeMatch) return null
+            i = tagEnd + closeMatch.index + closeMatch[0].length
+            continue
+        }
+        i = tagEnd
+    }
+    return null
+}
 
 const FALLBACK_DARK = {
     bg: '#0e1726',
@@ -176,7 +217,32 @@ const MODE = ${JSON.stringify(safeMode)};
 let curTheme = ${JSON.stringify(safeTheme)};
 const curLocale = ${JSON.stringify(safeLocale)};
 const listeners = new Set();
-const post = (payload) => { try { window.parent.postMessage(Object.assign({ ch: 'harness-widget', token: TOKEN }, payload), '*'); } catch {} };
+const _postMessage = window.parent && typeof window.parent.postMessage === 'function'
+  ? window.parent.postMessage.bind(window.parent)
+  : null;
+const _navUA = typeof Navigator !== 'undefined'
+  ? (Object.getOwnPropertyDescriptor(Navigator.prototype, 'userActivation') || {}).get
+  : null;
+const _uaActive = typeof UserActivation !== 'undefined'
+  ? (Object.getOwnPropertyDescriptor(UserActivation.prototype, 'isActive') || {}).get
+  : null;
+const _hasUserGesture = () => {
+  try {
+    const ua = _navUA ? _navUA.call(navigator) : navigator.userActivation;
+    if (!ua) return false;
+    return Boolean(_uaActive ? _uaActive.call(ua) : ua.isActive);
+  } catch { return false; }
+};
+const post = (payload) => {
+  if (!_postMessage) return;
+  try {
+    const msg = { ch: 'harness-widget', token: TOKEN, type: payload.type };
+    if (payload.text !== undefined) msg.text = payload.text;
+    if (payload.userGesture !== undefined) msg.userGesture = payload.userGesture;
+    if (payload.height !== undefined) msg.height = payload.height;
+    _postMessage(msg, '*');
+  } catch {}
+};
 Object.defineProperty(window, 'harness', {
   configurable: false,
   enumerable: true,
@@ -186,8 +252,7 @@ Object.defineProperty(window, 'harness', {
     get mode() { return MODE; },
     draft(text) { post({ type: 'draft', text: String(text == null ? '' : text) }); },
     send(text) {
-      const active = !!(navigator.userActivation && navigator.userActivation.isActive);
-      post({ type: 'send', text: String(text == null ? '' : text), userGesture: active });
+      post({ type: 'send', text: String(text == null ? '' : text), userGesture: _hasUserGesture() });
     },
     onThemeChange(fn) {
       if (typeof fn === 'function') listeners.add(fn);
@@ -252,20 +317,27 @@ if (MODE === 'inline') {
     const safeBridgeJs = bridgeJs.replace(/<\/script/gi, '<\\/script')
     const headInjection = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${WIDGET_CSP}"><style data-harness-host>${hostCss}</style><script data-harness-host>${safeBridgeJs}</script>`
 
-    if (HEAD_OPEN_RE.test(cleaned)) {
-        const withTheme = HTML_OPEN_RE.test(cleaned)
-            ? cleaned.replace(HTML_OPEN_RE, (full, attrs) => {
-                if (/data-theme=/i.test(attrs)) return full
-                return `<html${attrs} data-theme="${safeTheme}" class="${safeTheme}">`
-            })
-            : cleaned
-        return withTheme.replace(HEAD_OPEN_RE, (m) => `${m}\n${headInjection}\n`)
+    const headTag = findRealOpenTag(cleaned, 'head')
+    if (headTag) {
+        let withTheme = cleaned
+        let offset = 0
+        const htmlTag = findRealOpenTag(cleaned, 'html')
+        if (htmlTag && !/data-theme=/i.test(htmlTag.attrs)) {
+            const replacement = `<html${htmlTag.attrs} data-theme="${safeTheme}" class="${safeTheme}">`
+            withTheme = cleaned.slice(0, htmlTag.start) + replacement + cleaned.slice(htmlTag.end)
+            if (htmlTag.end <= headTag.start) {
+                offset = replacement.length - htmlTag.full.length
+            }
+        }
+        const insertAt = headTag.end + offset
+        return `${withTheme.slice(0, insertAt)}\n${headInjection}\n${withTheme.slice(insertAt)}`
     }
-    if (HTML_OPEN_RE.test(cleaned)) {
-        return cleaned.replace(HTML_OPEN_RE, (full, attrs) => {
-            const open = /data-theme=/i.test(attrs) ? full : `<html${attrs} data-theme="${safeTheme}" class="${safeTheme}">`
-            return `${open}<head>${headInjection}</head>`
-        })
+    const htmlTag = findRealOpenTag(cleaned, 'html')
+    if (htmlTag) {
+        const open = /data-theme=/i.test(htmlTag.attrs)
+            ? htmlTag.full
+            : `<html${htmlTag.attrs} data-theme="${safeTheme}" class="${safeTheme}">`
+        return `${cleaned.slice(0, htmlTag.start)}${open}<head>${headInjection}</head>${cleaned.slice(htmlTag.end)}`
     }
     const bodyContent = cleaned.replace(DOCTYPE_RE, '')
     return `<!DOCTYPE html><html lang="${safeLocale}" data-theme="${safeTheme}" class="${safeTheme}"><head>${headInjection}</head><body>${bodyContent}</body></html>`

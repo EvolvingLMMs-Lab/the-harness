@@ -396,7 +396,7 @@ function results(body) {
     if (!found || found.q !== query) { body.innerHTML = loading(tt('搜索中…', 'Searching…')); if (!found) search(); return }
     if (!found.entries) { body.innerHTML = problem(failed.get('/api/agent/calendar'), { title: tt('搜索失败', 'Search failed'), retry: 'cal-refresh' }); return }
     const hits = found.entries.filter((e) => cls(e) !== 'sleep' && cls(e) !== 'hidden')
-    body.innerHTML = `<div class="pc-found"><p>${tt(`共找到 ${hits.length} 项包含“${query}”的日程（前后一年内）`, `${hits.length} matching entr${hits.length === 1 ? 'y' : 'ies'} for "${query}" (±1 year)`)}</p>`
+    body.innerHTML = `<div class="pc-found"><p>${tt(`共找到 ${hits.length} 项包含“${esc(query)}”的日程（前后一年内）`, `${hits.length} matching entr${hits.length === 1 ? 'y' : 'ies'} for "${esc(query)}" (±1 year)`)}</p>`
         + (hits.length ? hits.map((e) => `<button type="button" class="hit" data-act="cal-hit" data-arg="${esc(e.id)}" data-start="${e.start}"><i class="sw ${cls(e)}"></i><span class="when">${esc(span(e))}</span><b>${esc(e.title)}</b>${mark(e)}<span class="who">${esc(who(e))}</span></button>`).join('')
             : `<div class="st st-empty"><b>${tt('没有找到', 'Nothing found')}</b><span>${tt('标题和备注里都没有这段文字。', 'Neither a title nor a note has this text.')}</span></div>`) + `</div>`
 }
