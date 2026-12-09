@@ -5,6 +5,7 @@ from pathlib import Path
 import io
 import tempfile
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
@@ -25,6 +26,17 @@ from harness.tui.chat import Chat, LOST
 from harness.tui.history import History
 
 HISTORY = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+
+
+async def _wait_until(predicate, *, timeout: float = 3.0, interval: float = 0.01):
+    """Poll `predicate()` until truthy or raise AssertionError on timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if predicate():
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError("condition did not become true before timeout")
+        await asyncio.sleep(interval)
 
 
 def chat(**fields):
@@ -155,10 +167,13 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()), \
                 patch.object(views, 'Application', side_effect=application):
             task = asyncio.create_task(views.read('Long', '汉' * 5000 + 'TAIL_SENTINEL'))
-            await asyncio.sleep(.05)
+            await _wait_until(lambda: apps and apps[0].is_running and apps[0].render_counter > 0)
             body = apps[0].layout.container.children[1]
             pipe.send_text('\x1b[6~' * 10)
-            await asyncio.sleep(.05)
+            def at_tail():
+                content = body.content.create_content(80, 22)
+                return content.line_count > 100 and content.cursor_position.y == content.line_count - 1
+            await _wait_until(at_tail)
             content = body.content.create_content(80, 22)
             self.assertGreater(content.line_count, 100)
             self.assertEqual(content.cursor_position.y, content.line_count - 1)
@@ -221,7 +236,7 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
         found.app.create_background_task = lambda coroutine: tasks.append(asyncio.create_task(coroutine))
         found.do_resume('parser')
         await tasks[0]
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: found._follow.called)
         found._follow.assert_called_once_with(resumed)
         self.assertFalse(any('Stopped waiting' in note for note in found.notes))
 
@@ -287,15 +302,21 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
             release.set()
 
     async def test_full_selected_option_is_keyboard_accessible(self):
+        real, apps = views.Application, []
+        def application(*args, **kwargs):
+            app = real(*args, **kwargs)
+            apps.append(app)
+            return app
         explanation = 'Environment explanation ' + 'very long ' * 50 + 'TAIL'
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()), \
+                patch.object(views, 'Application', side_effect=application), \
                 patch.object(views, 'read', new_callable=AsyncMock) as reader:
             task = asyncio.create_task(views.choose('Environment', ['short', explanation]))
-            await asyncio.sleep(.03)
+            await _wait_until(lambda: apps and apps[0].is_running and apps[0].render_counter > 0)
             pipe.send_text('Environment')
-            await asyncio.sleep(.03)
+            await _wait_until(lambda: apps[0].current_buffer.text == 'Environment')
             pipe.send_text('\x1bOQ')  # F2
-            await asyncio.sleep(.03)
+            await _wait_until(lambda: reader.await_count == 1 and not apps[0]._running_in_terminal)
             reader.assert_awaited_once()
             self.assertEqual(reader.call_args.args[1], explanation)
             pipe.send_text('\r')
@@ -312,10 +333,10 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(views, 'Application', side_effect=application), \
                 patch.object(views, 'timeline_lines', return_value=lines):
             task = asyncio.create_task(views.timeline_view(object()))
-            await asyncio.sleep(.03)
+            await _wait_until(lambda: apps and apps[0].is_running and apps[0].render_counter > 0)
             pipe.send_text('\x1b[6~' * 10)
-            await asyncio.sleep(.03)
             body = apps[0].layout.container.children[1]
+            await _wait_until(lambda: body.content.create_content(80, 22).cursor_position.y == 99 and body.vertical_scroll > 0)
             content = body.content.create_content(80, 22)
             self.assertEqual(content.cursor_position.y, 99)
             self.assertGreater(body.vertical_scroll, 0)
@@ -328,10 +349,17 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
             entered.set()
             release.wait(2)
             return 'late result'
-        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        real, apps = views.Application, []
+        def application(*args, **kwargs):
+            app = real(*args, **kwargs)
+            apps.append(app)
+            return app
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()), \
+                patch.object(views, 'Application', side_effect=application):
             task = asyncio.create_task(views.working('Reading', wait, cancellable=True))
             try:
-                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                await _wait_until(lambda: apps and apps[0].is_running and apps[0].render_counter > 0)
                 pipe.send_text('\x1b')
                 result, error = await asyncio.wait_for(task, 2)
                 self.assertIsNone(result)
@@ -504,16 +532,18 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=output), \
                 patch.object(views, 'Application', side_effect=application):
             task = asyncio.create_task(views.choose('Pick', ['alpha', 'target one', 'target two']))
-            await asyncio.sleep(.03)
+            await _wait_until(lambda: apps and apps[0].is_running and apps[0].render_counter > 0)
             pipe.send_text('target\x1b[B')
-            await asyncio.sleep(.03)
+            await _wait_until(lambda: apps[0].current_buffer.text == 'target'
+                              and apps[0].layout.container.children[3].content.get_cursor_position().y == 1)
             pipe.send_text('\x1bOQ')  # F2 opens the actual nested reader
-            await asyncio.sleep(.03)
+            await _wait_until(lambda: len(apps) == 2 and apps[1].is_running and apps[1].render_counter > 0
+                              and apps[0]._running_in_terminal)
             self.assertEqual(len(apps), 2)
             self.assertTrue(apps[0]._running_in_terminal)
             self.assertEqual(output.screens, ['enter', 'exit', 'enter'])
             pipe.send_text('q')
-            await asyncio.sleep(.03)
+            await _wait_until(lambda: not apps[0]._running_in_terminal and len(output.screens) >= 5)
             self.assertFalse(apps[0]._running_in_terminal)
             self.assertEqual(apps[0].current_buffer.text, 'target')
             self.assertEqual(output.screens, ['enter', 'exit', 'enter', 'exit', 'enter'])
@@ -595,7 +625,8 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(views, 'Application', side_effect=application):
             task = asyncio.create_task(views.working('Install workspace', operation, dismissible=True))
             try:
-                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                await _wait_until(lambda: apps and apps[0].is_running and apps[0].render_counter > 0)
                 title = apps[0].layout.container.children[0].content.create_content(100, 1)
                 self.assertIn('Esc return; operation keeps running', ''.join(text for _, text in title.get_line(0)))
                 pipe.send_text('\x1b')
@@ -605,7 +636,7 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(finished.is_set())
                 self.assertEqual(apps[0].exit.call_count, 1)
                 release.set()
-                self.assertTrue(await asyncio.to_thread(finished.wait, 1))
+                self.assertTrue(await asyncio.to_thread(finished.wait, 2))
                 await asyncio.sleep(.03)
                 self.assertEqual(apps[0].exit.call_count, 1)
                 logs = apps[0].layout.container.children[1].content.create_content(100, 10)
