@@ -43,7 +43,13 @@ Most agents wait for a prompt, run on a fixed cron script, or drown you in appro
 
 ### Desktop App
 
-Download the latest macOS, Windows, or Linux installer from [GitHub Releases](https://github.com/EvolvingLMMs-Lab/the-harness/releases/latest), or launch the desktop UI from the CLI with `the-harness app`.
+Download the latest macOS, Windows, or Linux installer from [GitHub Releases](https://github.com/EvolvingLMMs-Lab/the-harness/releases/latest), install on macOS (Apple Silicon) with Homebrew, or launch the desktop UI from the CLI with `the-harness app`:
+
+```bash
+brew tap EvolvingLMMs-Lab/tap
+brew trust --cask EvolvingLMMs-Lab/tap/the-harness   # Homebrew 7+
+brew install --cask EvolvingLMMs-Lab/tap/the-harness
+```
 
 <p align="center">
   <picture>

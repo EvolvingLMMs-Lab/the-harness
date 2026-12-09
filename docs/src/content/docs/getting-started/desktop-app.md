@@ -17,6 +17,14 @@ Download the installer for your system from the
 | macOS (Apple silicon) | `The.Harness_X.Y.Z_aarch64.dmg` |
 | Linux | `The.Harness_X.Y.Z_amd64.AppImage` or `The.Harness_X.Y.Z_amd64.deb` |
 
+On macOS (Apple silicon), you can also install it with Homebrew:
+
+```bash
+brew tap EvolvingLMMs-Lab/tap
+brew trust --cask EvolvingLMMs-Lab/tap/the-harness   # Homebrew 7+
+brew install --cask EvolvingLMMs-Lab/tap/the-harness
+```
+
 ## First open: the unsigned-app warning
 
 The installers are not code-signed yet, so the system warns the first time you open one.
@@ -131,8 +139,10 @@ Code, so both can be installed and open at the same time:
 | Updates from | the latest release | the [`dev` prerelease](https://github.com/EvolvingLMMs-Lab/the-harness/releases/tag/dev) |
 
 It shares nothing with The Harness: the first time it opens it goes through its own first
-run, with a model of its own. Install it once from the `dev` prerelease; after that it
-offers **Restart to update** whenever a newer build is there. It is unstable by design.
+run, with a model of its own. Install it once from the `dev` prerelease (or on macOS Apple
+silicon with `brew trust --cask EvolvingLMMs-Lab/tap/the-harness@dev` and
+`brew install --cask EvolvingLMMs-Lab/tap/the-harness@dev`); after that it offers
+**Restart to update** whenever a newer build is there. It is unstable by design.
 
 ## Install without a window
 
@@ -153,8 +163,7 @@ sudo loginctl enable-linger "$USER"
 ## Remove it
 
 Uninstall it the way your system removes apps (Windows: **Settings › Apps**; macOS: move it
-from **Applications** to the Bin; Linux: `sudo apt remove the-harness` or delete the
-AppImage). On Windows this also removes the login item and the PATH entry. On macOS and Linux
+from **Applications** to the Bin, or run `brew uninstall --cask the-harness`; Linux: `sudo apt remove the-harness` or delete the AppImage). On Windows this also removes the login item and the PATH entry. On macOS and Linux
 run `the-harness host uninstall` first to remove the login item, and on macOS choose **Uninstall
 'harness' command from PATH** first to remove the link. Your data stays in `~/.harness/`, as
 with `pip uninstall`.

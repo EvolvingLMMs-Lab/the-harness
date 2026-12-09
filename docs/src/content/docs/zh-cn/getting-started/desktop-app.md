@@ -13,6 +13,14 @@ description: "在 Windows、macOS 或 Linux 上安装 The Harness 桌面应用�
 | macOS（Apple 芯片） | `The.Harness_X.Y.Z_aarch64.dmg` |
 | Linux | `The.Harness_X.Y.Z_amd64.AppImage` 或 `The.Harness_X.Y.Z_amd64.deb` |
 
+macOS（Apple 芯片）也可以用 Homebrew 安装：
+
+```bash
+brew tap EvolvingLMMs-Lab/tap
+brew trust --cask EvolvingLMMs-Lab/tap/the-harness   # Homebrew 7+
+brew install --cask EvolvingLMMs-Lab/tap/the-harness
+```
+
 ## 第一次打开：未签名提示
 
 安装包暂未做代码签名，所以第一次打开时系统会提示。只会出现一次。
@@ -95,7 +103,7 @@ The Harness 启动不了时，窗口里会直接说明，而不是一直停在�
 | 它安装的东西 | `~/.cache/harness` | `~/.cache/harness-dev` |
 | 更新来源 | 最新的正式发布 | [`dev` prerelease](https://github.com/EvolvingLMMs-Lab/the-harness/releases/tag/dev) |
 
-它和 The Harness 不共用任何东西：第一次打开时走它自己的首次引导，模型要单独配置。从 `dev` prerelease 手动安装一次，之后每当有更新的构建，它会提示 **重启以更新**。它本来就不稳定。
+它和 The Harness 不共用任何东西：第一次打开时走它自己的首次引导，模型要单独配置。从 `dev` prerelease 手动安装一次（macOS Apple 芯片也可以用 `brew trust --cask EvolvingLMMs-Lab/tap/the-harness@dev` 和 `brew install --cask EvolvingLMMs-Lab/tap/the-harness@dev`），之后每当有更新的构建，它会提示 **重启以更新**。它本来就不稳定。
 
 ## 不开窗口安装
 
@@ -115,4 +123,4 @@ sudo loginctl enable-linger "$USER"
 
 ## 卸载
 
-按系统删除应用的方式卸载（Windows：**设置 › 应用**；macOS：把它从 **应用程序** 移到废纸篓；Linux：`sudo apt remove the-harness`，或删掉 AppImage）。在 Windows 上，登录项和 PATH 里的那一项会一起移除。在 macOS 和 Linux 上先运行 `the-harness host uninstall` 删掉登录项；在 macOS 上还要先选 **从 PATH 中卸载“harness”命令** 删掉链接。你的数据留在 `~/.harness/`，和 `pip uninstall` 一样。
+按系统删除应用的方式卸载（Windows：**设置 › 应用**；macOS：把它从 **应用程序** 移到废纸篓，或运行 `brew uninstall --cask the-harness`；Linux：`sudo apt remove the-harness`，或删掉 AppImage）。在 Windows 上，登录项和 PATH 里的那一项会一起移除。在 macOS 和 Linux 上先运行 `the-harness host uninstall` 删掉登录项；在 macOS 上还要先选 **从 PATH 中卸载“harness”命令** 删掉链接。你的数据留在 `~/.harness/`，和 `pip uninstall` 一样。
