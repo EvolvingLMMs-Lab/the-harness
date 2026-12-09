@@ -720,6 +720,36 @@ _INTERNAL_META_VERBS = frozenset({
 })
 
 
+def _is_silent_interrupted(record: dict) -> bool:
+    """True for zero-output background wake interruptions that should stay silent in foreground feeds."""
+    return (
+        isinstance(record, dict)
+        and record.get("event") == "interrupted"
+        and record.get("silent") is True
+        and not record.get("text")
+        and not record.get("resumable_run")
+    )
+
+
+def _format_interrupted_reason(record: dict) -> str:
+    """Concise SSOT interruption status label matching Desktop UI `formatInterruptedReason`."""
+    code = str(record.get("reason_code") or "").strip()
+    raw = _text(record.get("reason"), 120)
+    if code == "owner_stopped" or raw in ("", "stopped", "the owner stopped it"):
+        return ""
+    if code == "host_quit" or raw == "the host quit":
+        return "host stopped"
+    if code == "unexpected_shutdown" or raw == "interrupted by unexpected shutdown":
+        return "unexpected shutdown"
+    if code == "reaction_stopped" or raw.startswith("the reaction "):
+        if raw.startswith("the reaction ") and raw.endswith(" stopped it"):
+            name = raw[len("the reaction "):-len(" stopped it")].strip()
+            if name:
+                return f"rule {name}"
+        return "stopped by rule"
+    return raw
+
+
 def _is_quiet_bg_record(record: dict) -> bool:
     """True for low-signal background autonomy records that fold together in history
     (1:1 semantic parity with Web `chat.js` `foldQuietBackground`)."""
@@ -845,6 +875,10 @@ def fold_quiet_records(records: list, *, mode: str = "collapsed") -> list:
         ev = row.get("event")
         if ev in QUIET and ev not in ("woken", "done", "event", "reaction", "learned", "review", "task_step", "action", "outcome"):
             # Transparent bookkeeping (turn_started, model_request, etc.) does not break a silent wake.
+            continue
+        if _is_silent_interrupted(row):
+            if wake_buf is not None:
+                _commit_wake()
             continue
         if ev == "woken" and _is_quiet_bg_record(row):
             _commit_wake()
@@ -1105,8 +1139,10 @@ def lines(record, *, thinking: str = "collapsed", background_activity: str = "co
         label = _text(record.get("label"), 90)
         return [(f"  · {label}{dur}", "dim")] if label else []
     if kind == "interrupted":
+        if _is_silent_interrupted(record):
+            return []
         # What it had written when it was stopped stays on the screen (it is not what the model is told).
-        why = _text(record.get("reason"), 120)
+        why = _format_interrupted_reason(record)
         written = [("answer", str(record["text"]))] if record.get("text") else []
         historical = bool(record.get("history")) and not bool(record.get("is_latest"))
         if historical:
@@ -1115,7 +1151,7 @@ def lines(record, *, thinking: str = "collapsed", background_activity: str = "co
             tail = ' · Send "Continue" to resume from checkpoint'
         else:
             tail = " · What should it do instead?"
-        return [*written, ("⎿  Interrupted" + (f" ({why})" if why and why != "stopped" else "") + tail, "dim")]
+        return [*written, ("⎿  Interrupted" + (f" ({why})" if why else "") + tail, "dim")]
     if kind == "compacted" and not record.get("history"):
         count = record.get("messages")
         return [("— compacted: " + (f"{count} earlier messages are" if count else "the earlier part is") + " now a summary", "dim")]

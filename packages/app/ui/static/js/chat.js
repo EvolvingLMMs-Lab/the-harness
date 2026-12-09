@@ -690,6 +690,14 @@ export function deriveFeedModel(records, ctx = {}) {
             const s = { paused: tt('已暂停', 'paused'), resumed: tt('已继续', 'resumed'), 'own paused': tt('已暂停自主运行', 'autonomous mode paused'), 'own resumed': tt('已恢复自主运行', 'autonomous mode resumed') }[r.state] || r.state
             push({ kind: 'html', html: line('quiet', tt('状态', 'state'), esc(s), 'quiet') })
         } else if (ev === 'interrupted') {
+            if (r.silent === true && !r.text && !r.resumable_run) {
+                settleSynthetic()
+                group = null
+                flushLearned()
+                inBackgroundWake = false
+                flushArtifacts()
+                continue
+            }
             unmarkCurrentWakeActivities()
             inBackgroundWake = false
             // what it had written when it was stopped stays on the screen
@@ -697,7 +705,7 @@ export function deriveFeedModel(records, ctx = {}) {
             const idx = records.indexOf(r)
             const canResume = !!r.resumable_run && !ctx.busy && !records.slice(idx + 1).some((x) => x.event === 'user' || x.event === 'woken' || x.event === 'reply')
             const resumeBtn = canResume ? ` <button type="button" class="b" data-act="turn-continue">${icon('play', 12)}${tt('继续未完成任务', 'Continue task')}</button>` : ''
-            push({ kind: 'html', html: line('quiet', tt('已停止', 'stopped'), esc(r.reason || tt('已停止生成，已完成的操作已保留。', 'Generation stopped; completed actions were kept.')) + resumeBtn, 'quiet') })
+            push({ kind: 'html', html: line('quiet', tt('已停止', 'stopped'), esc(formatInterruptedReason(r)) + resumeBtn, 'quiet') })
             flushArtifacts()
         }
     }
@@ -937,6 +945,25 @@ function foldQuietBackground(out, { hide = false } = {}) {
     }
     flushRun()
     return res
+}
+
+function formatInterruptedReason(r) {
+    const code = String((r && r.reason_code) || '').trim()
+    const raw = String((r && r.reason) || '').trim()
+    if (code === 'owner_stopped' || raw === 'the owner stopped it' || raw === 'stopped' || !raw) {
+        return tt('已手动停止', 'Stopped by user')
+    }
+    if (code === 'host_quit' || raw === 'the host quit') {
+        return tt('服务已停止', 'Host stopped')
+    }
+    if (code === 'unexpected_shutdown' || raw === 'interrupted by unexpected shutdown') {
+        return tt('服务异常中断', 'Interrupted by unexpected shutdown')
+    }
+    if (code === 'reaction_stopped' || raw.startsWith('the reaction ')) {
+        const m = raw.match(/^the reaction (.+?) stopped it$/)
+        return m ? tt(`规则「${m[1]}」已停止`, `Stopped by rule "${m[1]}"`) : tt('规则已停止', 'Stopped by rule')
+    }
+    return raw
 }
 
 function line(kind, labelText, html, cls = '') {

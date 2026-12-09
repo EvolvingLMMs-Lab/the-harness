@@ -479,7 +479,13 @@ class Life(
                     if steps_done:
                         entry["steps_done"] = steps_done
         for chat, extra in interrupted_chats.items():
-            self.chats.record(chat, "interrupted", reason="interrupted by unexpected shutdown", **extra)
+            self.chats.record(
+                chat,
+                "interrupted",
+                reason="interrupted by unexpected shutdown",
+                reason_code="unexpected_shutdown",
+                **extra,
+            )
 
         queued_chats = {row.get("chat") for row in self._queued.values()}
         for chat in self.chats.ids():
@@ -807,7 +813,7 @@ class Life(
             state = read(self.chats.folder(chat) / "state.json", {})
             it = state.get("interrupted_task") if isinstance(state, dict) else None
             extra = {"resumable_run": it["run"], **({"goal": it["goal"]} if it.get("goal") else {})} if isinstance(it, dict) and it.get("run") else {}
-            self.chats.record(chat, "interrupted", reason="the host quit", **extra)
+            self.chats.record(chat, "interrupted", reason="the host quit", reason_code="host_quit", **extra)
         for place in self.places.values():
             place.close()
         if self.commons_space is not None:
@@ -1083,23 +1089,52 @@ class Life(
     def stop(self, chat, why="the owner stopped it", *, hold=False, force=False) -> dict:
         """Stop the turn in progress in `chat`: the model call is cut off, a running task
         cancelled, an approval it waits for ends as cancelled; what was done stands and the
-        record says "interrupted". With `hold`, the owner's messages that wait there stay
-        until the queue is resumed (or one is sent now); without, the next one starts.
-        With `force`, escalates to force-stopping a wedged kernel or ACP session.
-        {stopped, stopping, forced, queued, held}."""
+        record says "interrupted". Queued non-owner wake/internal jobs on `chat` are atomically
+        purged so stopping never immediately rolls into a second wake. With `hold`, the owner's
+        messages that wait there stay until the queue is resumed (or one is sent now); without,
+        the next one starts. With `force`, escalates to force-stopping a wedged kernel or ACP
+        session. {stopped, stopping, forced, queued, held}."""
         self._chat(chat)
+        purged: list[Job] = []
         with self._ready:
             job = self.current.get(chat)
+            queued_list = self.queues.get(chat)
+            if queued_list:
+                kept = []
+                for qjob in queued_list:
+                    if qjob.kind == "owner":
+                        kept.append(qjob)
+                    else:
+                        qdata = getattr(qjob, "data", None) or {}
+                        qjob.stopped = why
+                        qjob.result = {
+                            "interrupted": str(why),
+                            "chat": chat,
+                            **({"compacted": False} if qjob.kind == "compact" else {}),
+                            **({"review_only": True} if bool(qdata.get("review_only")) else {}),
+                        }
+                        purged.append(qjob)
+                self.queues[chat] = kept
             waiting = len(self._waiting_owner(chat))
             if hold and waiting:
                 self.holding.add(chat)
             held = chat in self.holding
+            if purged:
+                self._ready.notify_all()
+        for qjob in purged:
+            self._release_review_accounting(qjob)
+            self._forget(qjob)
+            if hasattr(qjob, "done"):
+                qjob.done.set()
         if hold and waiting:
             self._persist()
         if job is not None:
             self._stop(chat, job, why, force=bool(force))
+        elif purged:
+            self.chats.notify(chat)
+        stopped_any = (job is not None) or bool(purged)
         return {
-            "stopped": job is not None,
+            "stopped": stopped_any,
             "queued": waiting,
             "held": held,
             **({"forced": True} if force and job is not None else {}),
@@ -3130,7 +3165,8 @@ class Life(
                                 if not res_dict.get("review_only"):
                                     self._logged(chat, job, started, job.result)
                                 if (
-                                    not res_dict.get("idle_quiet")
+                                    not res_dict.get("interrupted")
+                                    and not res_dict.get("idle_quiet")
                                     and not res_dict.get("review_only")
                                     and not self._commons_room_of(chat)
                                     and not (
@@ -3193,6 +3229,7 @@ class Life(
                     else None
                 )
                 had_error = bool(isinstance(job.result, dict) and job.result.get("error"))
+                was_interrupted = bool(isinstance(job.result, dict) and job.result.get("interrupted"))
                 with self._ready:
                     self._settling.add(chat)
                 try:
@@ -3215,7 +3252,8 @@ class Life(
                         pass
                 # If fresh world events arrived while this chat was busy (coalesced),
                 # re-route them now instead of stranding them in self.waiting[chat].
-                if not self.closing.is_set() and not self.paused and not had_error:
+                # Never chain follow-up wakes/reviews right after an interrupted turn.
+                if not self.closing.is_set() and not self.paused and not had_error and not was_interrupted:
                     if not self._is_departed(chat):
                         pending = list(self.waiting.get(chat) or ())
                         if any(e.get("scope") == "world" and not e.get("own") for e in pending):
@@ -3246,6 +3284,18 @@ class Life(
         self.chats.notify(chat)
         job.done.set()
 
+    @staticmethod
+    def _interrupt_reason_code(reason_str: str) -> str | None:
+        if reason_str == "the owner stopped it":
+            return "owner_stopped"
+        if reason_str == "the host quit":
+            return "host_quit"
+        if reason_str == "interrupted by unexpected shutdown":
+            return "unexpected_shutdown"
+        if reason_str.startswith("the reaction "):
+            return "reaction_stopped"
+        return None
+
     def _record_interrupted(self, chat, job, reason, *, written: str = "") -> dict:
         """Record an interrupted turn consistently whether stopped before bind or mid-turn."""
         reason_str = str(reason or "stopped")
@@ -3258,18 +3308,69 @@ class Life(
             if isinstance(it, dict) and it.get("run")
             else {}
         )
+        reason_code = self._interrupt_reason_code(reason_str)
+        is_silent_interrupt = False
+        if job.kind == "wake" and not written and not extra.get("resumable_run"):
+            jdata = getattr(job, "data", None) or {}
+            if bool(jdata.get("review_only")):
+                is_silent_interrupt = True
+            else:
+                has_visible_output = False
+                try:
+                    recent_rows = self.chats.read(chat)
+                except Exception:
+                    recent_rows = []
+                start_idx = None
+                saw_queued_marker = False
+                for idx in range(len(recent_rows) - 1, -1, -1):
+                    row = recent_rows[idx]
+                    if row.get("job") == job.id:
+                        ev = row.get("event")
+                        if ev == "turn_started":
+                            start_idx = idx + 1
+                            break
+                        if ev == "wake_queued":
+                            saw_queued_marker = True
+                if start_idx is not None:
+                    job_rows = recent_rows[start_idx:]
+                elif saw_queued_marker:
+                    # Stopped before `_run()` even recorded `turn_started`: zero output produced.
+                    job_rows = []
+                else:
+                    started_at = getattr(job, "started", None)
+                    job_rows = (
+                        [r for r in recent_rows if float(r.get("time") or 0.0) >= float(started_at)]
+                        if started_at is not None
+                        else []
+                    )
+                for row in job_rows:
+                    ev = row.get("event")
+                    if ev in ("reply", "commentary", "artifact", "reminder", "approval", "preview"):
+                        has_visible_output = True
+                        break
+                    if ev == "action":
+                        if not self._is_readonly_quiet_action(row, ended_silently=False):
+                            has_visible_output = True
+                            break
+                    elif ev == "outcome":
+                        if row.get("end") == "refused" or not self._is_readonly_quiet_action(row, ended_silently=False):
+                            has_visible_output = True
+                            break
+                is_silent_interrupt = not has_visible_output
         self.chats.record(
             chat,
             "interrupted",
             reason=reason_str,
             job=job.id,
+            **({"reason_code": reason_code} if reason_code else {}),
+            **({"silent": True} if is_silent_interrupt else {}),
             **({"text": written} if written else {}),
             **extra,
         )
         return {
             "interrupted": reason_str,
             "chat": chat,
-            **({"review_only": True} if bool(job.data.get("review_only")) else {}),
+            **({"review_only": True} if bool((getattr(job, "data", None) or {}).get("review_only")) else {}),
         }
 
     def _body(self, chat):

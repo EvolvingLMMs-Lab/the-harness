@@ -2162,3 +2162,58 @@ test('mid-turn learned record does not split an open activity group or falsely m
         setLanguage(prevLang)
     }
 })
+
+test('silent interrupted wake renders nothing in foreground feed and reason_code localizes cleanly in zh and en', () => {
+    const prevLang = language()
+    try {
+        // 1. Silent zero-output wake interrupted -> completely clean blank feed (no ghost 已停止 row)
+        setLanguage('zh')
+        const silentRecords = [
+            { seq: 1, event: 'woken', why: ['quiet learning review'], time: 1000 },
+            { seq: 2, event: 'interrupted', silent: true, reason: 'the owner stopped it', reason_code: 'owner_stopped', time: 1001 },
+        ]
+        const blankHidden = renderFeed(silentRecords, { name: 'Neon', busy: false, backgroundActivity: 'hidden' })
+        assert.deepEqual(blankHidden, [], 'silent zero-output wake interruption must leave blank chat completely clean')
+
+        const blankCollapsed = renderFeed(silentRecords, { name: 'Neon', busy: false, backgroundActivity: 'collapsed' }).join('\n')
+        assert.doesNotMatch(blankCollapsed, /已停止|the owner stopped it/)
+
+        // 2. Non-silent owner_stopped and legacy "the owner stopped it" localize cleanly in Chinese without raw English
+        const zhOwner = renderFeed([
+            { seq: 10, event: 'user', text: '帮我查一下', time: 2000 },
+            { seq: 11, event: 'interrupted', reason: 'the owner stopped it', reason_code: 'owner_stopped', time: 2001 },
+        ], { name: 'Neon', busy: false }).join('\n')
+        assert.match(zhOwner, /已停止/)
+        assert.doesNotMatch(zhOwner, /the owner stopped it/)
+
+        const zhLegacy = renderFeed([
+            { seq: 12, event: 'user', text: '旧记录', time: 2010 },
+            { seq: 13, event: 'interrupted', reason: 'the owner stopped it', time: 2011 },
+        ], { name: 'Neon', busy: false }).join('\n')
+        assert.match(zhLegacy, /已停止/)
+        assert.doesNotMatch(zhLegacy, /the owner stopped it/)
+
+        const zhHostQuit = renderFeed([
+            { seq: 14, event: 'interrupted', reason: 'the host quit', reason_code: 'host_quit', time: 2020 },
+            { seq: 15, event: 'interrupted', reason: 'interrupted by unexpected shutdown', reason_code: 'unexpected_shutdown', time: 2021 },
+            { seq: 16, event: 'interrupted', reason: 'custom <tag> abort', time: 2022 },
+        ], { name: 'Neon', busy: false }).join('\n')
+        assert.match(zhHostQuit, /服务已停止/)
+        assert.match(zhHostQuit, /服务异常中断/)
+        assert.match(zhHostQuit, /custom &lt;tag&gt; abort/)
+
+        // 3. English localization also avoids raw "the owner stopped it"
+        setLanguage('en')
+        const enOwner = renderFeed([
+            { seq: 20, event: 'interrupted', reason: 'the owner stopped it', reason_code: 'owner_stopped', time: 3000 },
+            { seq: 21, event: 'interrupted', reason: 'the host quit', reason_code: 'host_quit', time: 3001 },
+            { seq: 22, event: 'interrupted', reason: 'interrupted by unexpected shutdown', reason_code: 'unexpected_shutdown', time: 3002 },
+        ], { name: 'Neon', busy: false }).join('\n')
+        assert.doesNotMatch(enOwner, /the owner stopped it/)
+        assert.match(enOwner, /Stopped by user/)
+        assert.match(enOwner, /Host stopped/)
+        assert.match(enOwner, /Interrupted by unexpected shutdown/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})
