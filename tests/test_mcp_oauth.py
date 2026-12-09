@@ -312,6 +312,77 @@ class SignInTests(TestCase):
                                                      'scope="read write"'),
                          {"realm": "a, b", "resource_metadata": "https://x/.well-known/p", "scope": "read write"})
 
+    def test_callback_escapes_html_error_and_sets_csp(self):
+        server = self.serve()
+        sign_in = mcp_oauth.SignIn("<b>notes</b>", server.url, self.credentials(), timeout=10.0)
+        self.addCleanup(sign_in.cancel)
+        port = sign_in._server.server_address[1]
+        xss = '<img src=x onerror=alert(1)>'
+        callback_url = f"http://127.0.0.1:{port}/callback?" + urlencode(
+            {"state": sign_in._state, "error": "access_denied", "error_description": xss}
+        )
+        from urllib.error import HTTPError
+
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(callback_url, timeout=5)
+        with ctx.exception as err:
+            body = err.read().decode("utf-8")
+            self.assertEqual(err.headers.get("Content-Security-Policy"), "default-src 'none'")
+            self.assertEqual(err.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertNotIn("<img", body)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", body)
+
+    def test_non_http_oauth_endpoint_schemes_are_rejected_and_register_failure_closes_socket(self):
+        from harness.services.mcp import McpError
+
+        for bad_url in ("file:///etc/passwd", "javascript:alert(1)", "ftp://example.com/meta"):
+            with self.assertRaises(McpError):
+                mcp_oauth._get_json(bad_url, 2.0)
+            with self.assertRaises(McpError):
+                mcp_oauth._post(bad_url, b"{}", "application/json", 2.0)
+            with self.assertRaises(McpError):
+                mcp_oauth.SignIn(
+                    "bad",
+                    "https://example.com/mcp",
+                    self.credentials(),
+                    plan={
+                        "issuer": "https://example.com",
+                        "authorization_endpoint": bad_url,
+                        "token_endpoint": "https://example.com/token",
+                        "client": {"client_id": "cid", "auth_method": "none"},
+                    },
+                )
+
+        # Failed registration must close the bound loopback socket cleanly
+        closed = []
+        orig_listen = mcp_oauth.SignIn._listen
+
+        def tracking_listen(self_obj, redirect):
+            srv = orig_listen(self_obj, redirect)
+            orig_close = srv.server_close
+
+            def wrapped_close():
+                closed.append(True)
+                orig_close()
+
+            srv.server_close = wrapped_close
+            return srv
+
+        with mock.patch.object(mcp_oauth.SignIn, "_listen", tracking_listen):
+            with self.assertRaises(McpError):
+                mcp_oauth.SignIn(
+                    "no-reg",
+                    "https://example.com/mcp",
+                    self.credentials(),
+                    plan={
+                        "issuer": "https://example.com",
+                        "authorization_endpoint": "https://example.com/auth",
+                        "token_endpoint": "https://example.com/token",
+                        "registration_endpoint": None,
+                    },
+                )
+        self.assertEqual(closed, [True])
+
 
 def urlopen_error(url):
     from urllib.error import HTTPError

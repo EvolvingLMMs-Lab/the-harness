@@ -18,6 +18,8 @@ server it runs needs (provider_plan).
 
 import base64
 import hashlib
+import hmac
+import html
 import http.server
 import json
 import os
@@ -26,7 +28,7 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .mcp import PROTOCOL_VERSION, McpError
 
@@ -74,18 +76,43 @@ def _headers(extra=None) -> dict:
     return {"user-agent": "the-harness", "Accept": "application/json", **(extra or {})}
 
 
+def _require_http_url(url, label: str = "OAuth URL") -> str:
+    """Validate that an OAuth discovery/endpoint URL uses http:// or https:// with a host."""
+    clean = str(url or "").strip()
+    parts = urlparse(clean)
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        raise McpError(f"invalid {label}: must be an http:// or https:// URL")
+    return clean
+
+
+class _HttpOnlyRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _require_http_url(newurl, "OAuth redirect URL")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = build_opener(_HttpOnlyRedirectHandler())
+
+
+def _urlopen(request, *, timeout):
+    _require_http_url(request.full_url)
+    return _OPENER.open(request, timeout=timeout)
+
+
 def _get_json(url, timeout) -> dict:
-    with urlopen(Request(url, headers=_headers({"MCP-Protocol-Version": PROTOCOL_VERSION})), timeout=timeout) as answer:
+    clean = _require_http_url(url, "OAuth metadata URL")
+    with _urlopen(Request(clean, headers=_headers({"MCP-Protocol-Version": PROTOCOL_VERSION})), timeout=timeout) as answer:
         found = json.loads(answer.read())
     if not isinstance(found, dict):
-        raise ValueError(f"{url} gave no JSON object")
+        raise ValueError(f"{clean} gave no JSON object")
     return found
 
 
 def _post(url, body: bytes, content_type, timeout, extra=None) -> dict:
-    request = Request(url, data=body, method="POST", headers=_headers({"Content-Type": content_type, **(extra or {})}))
+    clean = _require_http_url(url, "OAuth endpoint URL")
+    request = Request(clean, data=body, method="POST", headers=_headers({"Content-Type": content_type, **(extra or {})}))
     try:
-        with urlopen(request, timeout=timeout) as answer:
+        with _urlopen(request, timeout=timeout) as answer:
             return json.loads(answer.read() or b"{}")
     except HTTPError as error:
         with error:
@@ -95,7 +122,7 @@ def _post(url, body: bytes, content_type, timeout, extra=None) -> dict:
         except ValueError:
             found = {}
         reason = found.get("error_description") or found.get("error") or text.strip()[:200] or error.reason
-        raise McpError(f"HTTP {error.code} from {url}: {reason}") from None
+        raise McpError(f"HTTP {error.code} from {clean}: {reason}") from None
 
 
 def _www_authenticate(text: str) -> dict:
@@ -129,11 +156,11 @@ def _challenge(url, timeout):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                        "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
                                   "clientInfo": {"name": "the-harness", "version": "1"}}}).encode()
-    request = Request(url, data=body, method="POST", headers=_headers({
+    request = Request(_require_http_url(url, "MCP server URL"), data=body, method="POST", headers=_headers({
         "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
         "MCP-Protocol-Version": PROTOCOL_VERSION}))
     try:
-        with urlopen(request, timeout=timeout):
+        with _urlopen(request, timeout=timeout):
             return None
     except HTTPError as error:
         with error:
@@ -157,7 +184,7 @@ def _resource_metadata(url, hint, timeout) -> dict:
             continue
         try:
             return _get_json(candidate, timeout)
-        except (HTTPError, URLError, OSError, ValueError):
+        except (McpError, HTTPError, URLError, OSError, ValueError):
             continue
     return {}
 
@@ -172,7 +199,7 @@ def _server_metadata(issuer, timeout) -> dict:
     for candidate in candidates:
         try:
             found = _get_json(candidate, timeout)
-        except (HTTPError, URLError, OSError, ValueError):
+        except (McpError, HTTPError, URLError, OSError, ValueError):
             continue
         if found.get("authorization_endpoint") and found.get("token_endpoint"):
             return found
@@ -192,9 +219,16 @@ def discover(url, timeout=15.0) -> dict | None:
     methods = found.get("code_challenge_methods_supported")
     if methods and "S256" not in methods:
         raise McpError(f"the authorization server of {url} does not take PKCE with S256, which sign-in needs")
+    auth_endpoint = _require_http_url(found["authorization_endpoint"], "authorization_endpoint")
+    token_endpoint = _require_http_url(found["token_endpoint"], "token_endpoint")
+    reg_endpoint = (
+        _require_http_url(found["registration_endpoint"], "registration_endpoint")
+        if found.get("registration_endpoint")
+        else None
+    )
     return {"resource": resource.get("resource") or url, "issuer": found.get("issuer") or issuer,
-            "authorization_endpoint": found["authorization_endpoint"], "token_endpoint": found["token_endpoint"],
-            "registration_endpoint": found.get("registration_endpoint"),
+            "authorization_endpoint": auth_endpoint, "token_endpoint": token_endpoint,
+            "registration_endpoint": reg_endpoint,
             "scope": challenge.get("scope") or " ".join(resource.get("scopes_supported") or [])}
 
 
@@ -268,31 +302,36 @@ class SignIn:
         self.plan = plan or discover(url)
         if self.plan is None:
             raise McpError(f"{name} lets a client in without signing in")
+        endpoint = _require_http_url(self.plan.get("authorization_endpoint"), "authorization_endpoint")
+        token_endpoint = _require_http_url(self.plan.get("token_endpoint"), "token_endpoint")
         before = _kept(credentials, name)
         self._done = threading.Event()
         self._server = self._listen(before.get("client", {}).get("redirect_uri"))
-        redirect = f"http://127.0.0.1:{self._server.server_address[1]}/callback"
-        if self.plan.get("client"):    # registered by hand: any loopback port is its redirect (RFC 8252)
-            client = {**self.plan["client"], "redirect_uri": redirect}
-        elif before.get("client", {}).get("redirect_uri") == redirect and before.get("issuer") == self.plan["issuer"]:
-            client = before["client"]
-        else:
-            client = self._register(redirect)
-        self._kept = {"client": client, "issuer": self.plan["issuer"], "resource": self.plan.get("resource"),
-                      "token_endpoint": self.plan["token_endpoint"]}
-        self._verifier = secrets.token_urlsafe(48)
-        self._state = secrets.token_urlsafe(24)
-        query = {"response_type": "code", "client_id": client["client_id"], "redirect_uri": redirect,
-                 "code_challenge": _b64(hashlib.sha256(self._verifier.encode()).digest()),
-                 "code_challenge_method": "S256", "state": self._state, **(self.plan.get("params") or {})}
-        if self.plan.get("resource"):
-            query["resource"] = self.plan["resource"]
-        if self.plan.get("scope"):
-            query["scope"] = self.plan["scope"]
-        endpoint = self.plan["authorization_endpoint"]
-        self.url = endpoint + ("&" if "?" in endpoint else "?") + urlencode(query)
-        self._deadline = time.monotonic() + timeout
-        threading.Thread(target=self._serve, name=f"mcp-sign-in-{name}", daemon=True).start()
+        try:
+            redirect = f"http://127.0.0.1:{self._server.server_address[1]}/callback"
+            if self.plan.get("client"):    # registered by hand: any loopback port is its redirect (RFC 8252)
+                client = {**self.plan["client"], "redirect_uri": redirect}
+            elif before.get("client", {}).get("redirect_uri") == redirect and before.get("issuer") == self.plan["issuer"]:
+                client = before["client"]
+            else:
+                client = self._register(redirect)
+            self._kept = {"client": client, "issuer": self.plan["issuer"], "resource": self.plan.get("resource"),
+                          "token_endpoint": token_endpoint}
+            self._verifier = secrets.token_urlsafe(48)
+            self._state = secrets.token_urlsafe(24)
+            query = {"response_type": "code", "client_id": client["client_id"], "redirect_uri": redirect,
+                     "code_challenge": _b64(hashlib.sha256(self._verifier.encode()).digest()),
+                     "code_challenge_method": "S256", "state": self._state, **(self.plan.get("params") or {})}
+            if self.plan.get("resource"):
+                query["resource"] = self.plan["resource"]
+            if self.plan.get("scope"):
+                query["scope"] = self.plan["scope"]
+            self.url = endpoint + ("&" if "?" in endpoint else "?") + urlencode(query)
+            self._deadline = time.monotonic() + timeout
+            threading.Thread(target=self._serve, name=f"mcp-sign-in-{name}", daemon=True).start()
+        except BaseException:
+            self._server.server_close()
+            raise
 
     def _listen(self, redirect):
         sign_in = self
@@ -304,11 +343,15 @@ class SignIn:
                     self.send_error(404)
                     return
                 ok = sign_in._callback({k: v[0] for k, v in parse_qs(parts.query).items()})
-                page = (f"<!doctype html><meta charset=utf-8><title>{CLIENT_NAME}</title>"
-                        f"<p>{'Signed in to ' + sign_in.name + '.' if ok else 'Sign-in failed: ' + sign_in.error}</p>"
+                safe_name = html.escape(str(sign_in.name), quote=True)
+                safe_error = html.escape(str(sign_in.error), quote=True)
+                page = (f"<!doctype html><meta charset=utf-8><title>{html.escape(CLIENT_NAME, quote=True)}</title>"
+                        f"<p>{'Signed in to ' + safe_name + '.' if ok else 'Sign-in failed: ' + safe_error}</p>"
                         "<p>You can close this tab.</p>").encode()
                 self.send_response(200 if ok else 400)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Security-Policy", "default-src 'none'")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Content-Length", str(len(page)))
                 self.end_headers()
                 self.wfile.write(page)
@@ -335,7 +378,7 @@ class SignIn:
                 "auth_method": answer.get("token_endpoint_auth_method") or "none", "redirect_uri": redirect}
 
     def _callback(self, query) -> bool:
-        if query.get("state") != self._state:
+        if not hmac.compare_digest(str(query.get("state") or ""), self._state):
             self.error = "the answer is not to this sign-in"
             return False
         try:
