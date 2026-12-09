@@ -4343,6 +4343,8 @@ dependencies = [
 name = "the-harness"
 version = "0.0.0"
 dependencies = [
+ "muda",
+ "objc2",
  "serde",
  "serde_json",
  "sys-locale",

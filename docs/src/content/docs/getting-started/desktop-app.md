@@ -93,14 +93,16 @@ pip uninstall the-harness        # or: uv tool uninstall the-harness
 
 ## The tray
 
-Closing the window keeps The Harness running in the tray (the menu bar on macOS). The tray
-menu has **Open The Harness**, **Pause** (the agent stops waking and acting; its channels
-stay connected and what happens meanwhile is handled after you resume), **Start at login**
-and **Quit** (work in progress ends as cancelled, then the agent stops until you open the app
-or log in again). System notifications come only for what you must decide or know: an
-approval request, the spending limit reached, an action that failed or ended unknown, and an
-expired channel login. The tray menu and these notifications are in the app's language
-(**Settings › General › Language**), which follows the system's unless you choose one.
+Closing the window keeps The Harness running in the tray (the menu bar on macOS, where the
+Dock icon also keeps its running dot: click the Dock icon to reopen the window, or right-click
+it for **Open The Harness**, **Pause** / **Resume**, and **Quit**). The tray menu has **Open The
+Harness**, **Pause** (the agent stops waking and acting; its channels stay connected and what
+happens meanwhile is handled after you resume), **Start at login** and **Quit** (work in
+progress ends as cancelled, then the agent stops until you open the app or log in again; on
+macOS, `Cmd+Q` and Dock **Quit** do the same). System notifications come only for what you must
+decide or know: an approval request, the spending limit reached, an action that failed or ended
+unknown, and an expired channel login. The tray menu and these notifications are in the app's
+language (**Settings › General › Language**), which follows the system's unless you choose one.
 
 ## If it does not start
 

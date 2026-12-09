@@ -8,9 +8,9 @@ install/uninstall/status`, and pauses, resumes and stops through the host's HTTP
 
 | Part | What it does |
 |---|---|
-| Window | the host's page; closing it hides it into the tray |
+| Window | the host's page; closing it hides it into the tray (on macOS the Dock running dot stays on, and clicking the Dock icon reopens the window) |
 | Start page | `frontend/index.html`, shown while the host starts, with the first start's progress (the bundled packages being installed). A start that fails is said there: the reason, the fix and the log that `harness.host.login page` printed (`{error, fix, code, log}`), or the bundled packages that did not install, with Try again and Open the log (the commands `start_state`, `retry`, `open_log`) |
-| Tray | Open The Harness, Pause/Resume (`/api/agent/pause`, `/api/agent/resume`), Start at login (the login item as the system has it), Quit (`/api/host/stop`, then exit); in Chinese or English by `general.language` (the host's answer to the shell's report), else the system's language |
+| Tray | Open The Harness, Pause/Resume (`/api/agent/pause`, `/api/agent/resume`), Start at login (the login item as the system has it), Quit (`/api/host/stop`, then exit); on macOS the Dock menu also offers Open and Pause/Resume, and quitting from the Dock or `Cmd+Q` stops the host the same way; in Chinese or English by `general.language` (the host's answer to the shell's report), else the system's language |
 | Notifications | `/api/agent/notifications`, only `approval`, `limit`, `failed`, `login`, while the window is not in front |
 | Updater | GitHub Releases `latest.json`, checked by `app.update` (default: at start and every hour; start; manual; none), downloaded and verified with the Tauri updater key (`plugins.updater.pubkey`, filled at build time) in the background; it installs only on Restart to update (the page's button through `/api/app/update`, or the tray), after the agent's work reaches a stopping point or the owner interrupts it; the host is stopped, the update installs, the shell restarts on the chat that was open (`DATA/host/shell-reopen.json`) and runs `harness install --update` |
 | `--host` | the login item's process: the session host, waited for, plus the tray when there is a display; when the host ends on its own with a failure, `harness.host.login run` prints why and the shell raises a notification |

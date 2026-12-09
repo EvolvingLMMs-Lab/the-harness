@@ -1,7 +1,9 @@
 //! The Harness desktop shell: a window over the app page the session host serves, a tray
-//! icon that keeps it running with the window closed, and system notifications for the four
-//! kinds of thing the owner must decide or know (approvals, the spending limit, failed or
-//! unknown actions, an expired channel login).
+//! icon that keeps it running with the window closed (and on macOS, keeps the Dock running
+//! indicator lit, reopens the window on Dock click, exposes Open and Pause/Resume in the Dock
+//! menu, and stops the host on Quit / Cmd+Q just like Quit in the tray), and system
+//! notifications for the four kinds of thing the owner must decide or know (approvals, the
+//! spending limit, failed or unknown actions, an expired channel login).
 //!
 //! The shell holds no state of the agent. Everything goes through the bundled Python and the
 //! host: `python -m harness.host.login page` starts or finds the host, `install` and
@@ -60,6 +62,9 @@ const UPDATE_TICK: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(60 * 60);
 const UPDATE_EVERY_DEV: Duration = Duration::from_secs(10 * 60);
 const PRE_INSTALL_CHECK_TIMEOUT: Duration = Duration::from_secs(6);
+const EXIT_STOP_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const EXIT_STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const EXIT_CHILD_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 // DATA/host/<REOPEN>: what to reopen after the restart of an update.
 const REOPEN: &str = "shell-reopen.json";
 const BROWSER_WEBVIEW: &str = "browser";
@@ -88,6 +93,11 @@ struct Shared {
     /// The session key of the host whose page the window loaded. A host that started again
     /// has another one, which the page in the window cannot use.
     page_key: Option<String>,
+    /// True once this process owns the running desktop shell (never set in `--focus` or
+    /// secondary single-instance forwarders).
+    owns_shell: bool,
+    /// True once exit teardown has claimed stopping the session host.
+    stopping: bool,
 }
 
 /// Why the app could not start, as the start page shows it: the kind (the code of the
@@ -1026,11 +1036,15 @@ fn path_command(args: &[&str]) -> Result<String, String> {
 
 // -- the host's HTTP API -------------------------------------------------------------------
 
-/// The running host's address and session key (DATA/host/host.json), never starting one.
-fn address() -> Option<(String, String)> {
-    let text = std::fs::read_to_string(data_dir().join("host").join("host.json")).ok()?;
+/// The running host's address and session key (`<data>/host/host.json`), never starting one.
+fn address_in(data: &std::path::Path) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(data.join("host").join("host.json")).ok()?;
     let found: Value = serde_json::from_str(&text).ok()?;
     Some((found["url"].as_str()?.to_string(), found["token"].as_str()?.to_string()))
+}
+
+fn address() -> Option<(String, String)> {
+    address_in(&data_dir())
 }
 
 fn agent() -> ureq::Agent {
@@ -1051,6 +1065,55 @@ fn post(path: &str, body: Value) -> Result<Value, String> {
         .map_err(|error| error.to_string())?
         .into_json()
         .map_err(|error| error.to_string())
+}
+
+/// Claim responsibility for stopping the session host on shell exit.
+/// Succeeds at most once for the owning shell process, and skips teardown when a self-update
+/// restart (`update.phase == "installing"`) has already stopped the host.
+fn claim_exit_stop(shared: &mut Shared) -> bool {
+    if !shared.owns_shell || shared.stopping || shared.update.phase == "installing" {
+        return false;
+    }
+    shared.stopping = true;
+    true
+}
+
+/// Ask the session host in `data` to stop (`force: true`) and wait briefly for `child` or
+/// `host.json` to clear so quitting the shell leaves no detached Python host behind.
+fn stop_host_in(data: &std::path::Path, mut child: Option<Child>) {
+    let host_file = data.join("host").join("host.json");
+    let asked = if let Some((url, token)) = address_in(data) {
+        let client = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(1))
+            .timeout(EXIT_STOP_HTTP_TIMEOUT)
+            .build();
+        client
+            .post(&format!("{url}/api/host/stop"))
+            .set("X-Session-API-Key", &token)
+            .send_json(serde_json::json!({"force": true}))
+            .is_ok()
+    } else {
+        false
+    };
+    if let Some(ref mut proc) = child {
+        let _ = proc.wait_timeout_or_kill(EXIT_CHILD_WAIT_TIMEOUT);
+    } else if asked {
+        let began = Instant::now();
+        while host_file.exists() && began.elapsed() < EXIT_STOP_WAIT_TIMEOUT {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn stop_host_on_exit(state: &State) {
+    let child = {
+        let mut shared = state.lock().unwrap();
+        if !claim_exit_stop(&mut shared) {
+            return;
+        }
+        shared.host_child.take()
+    };
+    stop_host_in(&data_dir(), child);
 }
 
 /// The app page (starting the host when none runs, as harness does), or why there is none:
@@ -1202,6 +1265,14 @@ struct Items {
     quit: MenuItem<Wry>,
 }
 
+fn open_label(zh: bool) -> String {
+    if zh {
+        format!("打开 {}", product())
+    } else {
+        format!("Open {}", product())
+    }
+}
+
 fn pause_label(paused: bool, zh: bool) -> &'static str {
     match (paused, zh) {
         (false, false) => "Pause",
@@ -1240,7 +1311,7 @@ fn label(items: &Items, state: &State) {
         let shared = state.lock().unwrap();
         (shared.paused, shared.command, (shared.update.phase == "ready").then(|| shared.update.version.clone().unwrap_or_default()))
     };
-    let _ = items.open.set_text(if zh { format!("打开 {}", product()) } else { format!("Open {}", product()) });
+    let _ = items.open.set_text(open_label(zh));
     let _ = items.pause.set_text(pause_label(paused, zh));
     let _ = items.login.set_text(if zh { "开机时启动" } else { "Start at login" });
     let _ = items.command.set_text(command_label(command, zh, &tagged("the-harness", channel())));
@@ -1306,10 +1377,7 @@ fn tray(app: &AppHandle, state: State) -> tauri::Result<()> {
             }
             "quit" => {
                 // Quitting the host: what runs in it ends as cancelled or unknown, then it stops.
-                let _ = post("/api/host/stop", serde_json::json!({"force": true}));
-                if let Some(mut child) = menu_state.lock().unwrap().host_child.take() {
-                    let _ = child.wait_timeout_or_kill(Duration::from_secs(30));
-                }
+                stop_host_on_exit(&menu_state);
                 app.exit(0);
             }
             _ => {}
@@ -1327,6 +1395,98 @@ fn tray(app: &AppHandle, state: State) -> tauri::Result<()> {
     let app = app.clone();
     thread::spawn(move || poll(app, state, items));
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+mod macos_dock {
+    use std::cell::RefCell;
+    use std::sync::OnceLock;
+
+    use muda::{ContextMenu, Menu, MenuItem};
+    use objc2::ffi::{class_addMethod, class_respondsToSelector, object_getClass};
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::{class, msg_send, sel};
+
+    use super::{chinese, open_label, pause_label, State};
+
+    struct DockMenu {
+        menu: Menu,
+        open: MenuItem,
+        pause: MenuItem,
+    }
+
+    static DOCK_STATE: OnceLock<State> = OnceLock::new();
+
+    thread_local! {
+        static DOCK_MENU: RefCell<Option<DockMenu>> = const { RefCell::new(None) };
+    }
+
+    unsafe extern "C-unwind" fn application_dock_menu(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _sender: *mut AnyObject,
+    ) -> *mut AnyObject {
+        DOCK_MENU.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                let open = MenuItem::with_id("open", "", true, None);
+                let pause = MenuItem::with_id("pause", "", true, None);
+                if let Ok(menu) = Menu::with_items(&[&open, &pause]) {
+                    *slot = Some(DockMenu { menu, open, pause });
+                }
+            }
+            let Some(dock) = slot.as_ref() else {
+                return std::ptr::null_mut();
+            };
+            let zh = chinese();
+            let paused = DOCK_STATE
+                .get()
+                .and_then(|state| state.lock().ok().map(|shared| shared.paused))
+                .unwrap_or(false);
+            dock.open.set_text(open_label(zh));
+            dock.pause.set_text(pause_label(paused, zh));
+            dock.menu.ns_menu() as *mut AnyObject
+        })
+    }
+
+    /// Register `applicationDockMenu:` on `cls` if not already present; returns whether `cls`
+    /// responds to `applicationDockMenu:` afterwards.
+    pub(super) unsafe fn register_on_class(cls: *mut AnyClass) -> bool {
+        if cls.is_null() {
+            return false;
+        }
+        let selector = sel!(applicationDockMenu:);
+        if !class_respondsToSelector(cls, selector).as_bool() {
+            let imp: Imp = std::mem::transmute(
+                application_dock_menu
+                    as unsafe extern "C-unwind" fn(
+                        *mut AnyObject,
+                        Sel,
+                        *mut AnyObject,
+                    ) -> *mut AnyObject,
+            );
+            let _ = class_addMethod(cls, selector, imp, c"@@:@".as_ptr());
+        }
+        class_respondsToSelector(cls, selector).as_bool()
+    }
+
+    /// Attach `applicationDockMenu:` to Tao's `NSApplicationDelegate` so right-clicking the
+    /// Dock icon offers Open and Pause/Resume above macOS's native Quit item.
+    pub(super) fn install(state: State) {
+        let _ = DOCK_STATE.set(state);
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            if app.is_null() {
+                return;
+            }
+            let delegate: *mut AnyObject = msg_send![app, delegate];
+            if delegate.is_null() {
+                return;
+            }
+            let cls = object_getClass(delegate) as *mut AnyClass;
+            let _ = register_on_class(cls);
+        }
+    }
 }
 
 /// The login item as the system has it (`harness host status`), into the tray's check mark.
@@ -1783,9 +1943,13 @@ fn start_host(app: &AppHandle, state: &State) {
     };
     if let Some(mut printed) = child.stdout.take() {
         let app = app.clone();
+        let watch_state = state.clone();
         thread::spawn(move || {
             let mut said = String::new();
             let _ = std::io::Read::read_to_string(&mut printed, &mut said);
+            if watch_state.lock().unwrap().stopping {
+                return;
+            }
             if let Some(failure) = told(&said) {
                 log(&format!("the login item's host ended ({}): {}", failure.code, failure.reason));
                 let name = product();
@@ -1835,7 +1999,7 @@ fn main() {
         std::process::exit(autostart(args.get(at + 1).map(String::as_str).unwrap_or("default")));
     }
     if flag("--stop-host").is_some() {
-        let _ = post("/api/host/stop", serde_json::json!({"force": true}));
+        stop_host_in(&data_dir(), None);
         std::process::exit(0);
     }
     if let Some(at) = flag("--path") {
@@ -1938,6 +2102,9 @@ fn main() {
                 handle(&handle_, &args);
             }
             tray(&handle_, setup_state.clone())?;
+            #[cfg(target_os = "macos")]
+            macos_dock::install(setup_state.clone());
+            setup_state.lock().unwrap().owns_shell = true;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1952,14 +2119,20 @@ fn main() {
         .build(context)
         .expect("the desktop shell");
 
-    app.run(move |_app, event| match event {
+    app.run(move |app, event| match event {
         // Only Quit (an explicit exit code) ends the shell; no open window is not a reason.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
-        RunEvent::Exit => {
-            if let Some(mut child) = state.lock().unwrap().host_child.take() {
-                let _ = child.wait_timeout_or_kill(Duration::from_secs(30));
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { has_visible_windows, .. } => {
+            let main_visible = app
+                .get_window("main")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            if !has_visible_windows || !main_visible {
+                open(app, None);
             }
         }
+        RunEvent::Exit => stop_host_on_exit(&state),
         _ => {}
     });
 }
@@ -2040,6 +2213,7 @@ mod tests {
         assert_eq!(chinese(), system);
         assert_eq!((pause_label(false, true), pause_label(true, true)), ("暂停", "继续"));
         assert_eq!((pause_label(false, false), pause_label(true, false)), ("Pause", "Resume"));
+        assert_eq!((open_label(true), open_label(false)), (format!("打开 {}", product()), format!("Open {}", product())));
         assert!(command_label(false, false, "the-harness").starts_with("Install 'the-harness'") && command_label(true, false, "the-harness-dev").starts_with("Uninstall 'the-harness-dev'"));
     }
 
@@ -2179,5 +2353,151 @@ mod tests {
         assert_eq!((failure.code.as_str(), failure.reason.as_str()), ("packages", "agent, app"));
         assert!(failure.detail.contains("agent\nValueError: bad") && failure.detail.contains("app\nno space"));
         assert!(failure.log.ends_with("shell.log"));
+    }
+
+    #[test]
+    fn claim_exit_stop_fires_once_for_owning_shell_and_skips_helpers_or_updates() {
+        let mut helper = Shared::default();
+        assert!(!claim_exit_stop(&mut helper));
+        assert!(!helper.stopping);
+
+        let mut updating = Shared { owns_shell: true, ..Shared::default() };
+        updating.update.phase = "installing".into();
+        assert!(!claim_exit_stop(&mut updating));
+        assert!(!updating.stopping);
+
+        let mut owner = Shared { owns_shell: true, ..Shared::default() };
+        assert!(claim_exit_stop(&mut owner));
+        assert!(owner.stopping);
+        assert!(!claim_exit_stop(&mut owner));
+    }
+
+    #[test]
+    fn stop_host_in_posts_force_stop_and_waits_for_host_json_cleanup() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp = std::env::temp_dir().join(format!("harness-stop-ok-{}-{nonce}", std::process::id()));
+        let host_dir = temp.join("host");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        let host_file = host_dir.join("host.json");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            &host_file,
+            serde_json::json!({
+                "url": format!("http://127.0.0.1:{port}"),
+                "token": "secret-token",
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let host_file_server = host_file.clone();
+        listener.set_nonblocking(true).unwrap();
+        let server = thread::spawn(move || {
+            let began = Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(began.elapsed() < Duration::from_secs(3), "timed out waiting for /api/host/stop request");
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(err) => panic!("accept failed: {err}"),
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&raw[..pos]).to_lowercase();
+                            let body_len = headers
+                                .lines()
+                                .find_map(|line| line.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if raw.len() >= pos + 4 + body_len {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let text = String::from_utf8_lossy(&raw).to_string();
+            let lower = text.to_lowercase();
+            assert!(text.starts_with("POST /api/host/stop "), "unexpected request: {text}");
+            assert!(lower.contains("x-session-api-key: secret-token"), "missing api key: {text}");
+            assert!(text.contains("\"force\":true"), "missing force flag: {text}");
+            let _ = std::fs::remove_file(&host_file_server);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+            );
+        });
+
+        stop_host_in(&temp, None);
+        server.join().unwrap();
+        assert!(!host_file.exists());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn stop_host_in_returns_quickly_when_host_json_is_stale() {
+        use std::net::TcpListener;
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp = std::env::temp_dir().join(format!("harness-stop-stale-{}-{nonce}", std::process::id()));
+        let host_dir = temp.join("host");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        let host_file = host_dir.join("host.json");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        std::fs::write(
+            &host_file,
+            serde_json::json!({
+                "url": format!("http://127.0.0.1:{port}"),
+                "token": "stale-token",
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let began = Instant::now();
+        stop_host_in(&temp, None);
+        assert!(began.elapsed() < Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_dock_registers_application_dock_menu_selector_idempotently() {
+        use objc2::ffi::{class_respondsToSelector, objc_allocateClassPair, objc_registerClassPair};
+        use objc2::{class, sel};
+        use std::ffi::CString;
+
+        unsafe {
+            assert!(!macos_dock::register_on_class(std::ptr::null_mut()));
+            let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let name = CString::new(format!("HarnessDockMenuTestDelegate_{}_{nonce}", std::process::id())).unwrap();
+            let cls = objc_allocateClassPair(class!(NSObject), name.as_ptr(), 0);
+            assert!(!cls.is_null());
+            objc_registerClassPair(cls);
+            assert!(!class_respondsToSelector(cls, sel!(applicationDockMenu:)).as_bool());
+            assert!(macos_dock::register_on_class(cls));
+            assert!(macos_dock::register_on_class(cls));
+            assert!(class_respondsToSelector(cls, sel!(applicationDockMenu:)).as_bool());
+        }
     }
 }
