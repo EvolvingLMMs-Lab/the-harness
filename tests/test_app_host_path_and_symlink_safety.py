@@ -1,0 +1,143 @@
+"""Regression tests for path containment, Windows drive-relative escapes, UNC blocking, and symlink handling in harness_app.host."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from harness_app import host as app_host
+
+
+class AppHostPathAndSymlinkSafetyTests(unittest.TestCase):
+    def test_artifacts_dir_rejects_drive_relative_and_traversal_chat_ids(self):
+        with tempfile.TemporaryDirectory() as td:
+            row = {"folder": td}
+            for bad_chat in ("C:escaped", "D:foo", "..", ".", "a/b", "a\\b", "foo:bar", "a\x00b"):
+                with self.assertRaises(ValueError, msg=f"chat={bad_chat!r} must be rejected"):
+                    app_host._artifacts_dir_from_row(row, bad_chat)
+            ok = app_host._artifacts_dir_from_row(row, "main")
+            self.assertEqual(ok, (Path(td) / "sessions" / "main" / "artifacts").resolve())
+
+    def test_skill_rejects_parent_dotdot_and_drive_relative_names(self):
+        with tempfile.TemporaryDirectory() as td:
+            ident_dir = Path(td)
+            (ident_dir / "SOUL.md").write_text("private soul", encoding="utf-8")
+            good_skill = ident_dir / "skills" / "demo"
+            good_skill.mkdir(parents=True)
+            (good_skill / "SKILL.md").write_text("# Demo", encoding="utf-8")
+
+            with patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(ident_dir)}):
+                for bad in ("..", ".", "a/b", "a\\b", "C:demo", "demo\x00"):
+                    with self.assertRaises(ValueError, msg=f"skill name={bad!r} must be rejected"):
+                        app_host.skill(None, {"identity": "default", "name": bad})
+                got = app_host.skill(None, {"identity": "default", "name": "demo"})
+                self.assertEqual(got["name"], "demo")
+                self.assertEqual([f["name"] for f in got["files"]], ["SKILL.md"])
+
+    def test_open_path_rejects_raw_unc_and_nul_paths(self):
+        for bad in (r"\\attacker\share\payload.exe", "//attacker/share/payload.exe", "%2f%2fattacker/share/x", "foo\x00bar"):
+            with self.assertRaises(ValueError, msg=f"open_path({bad!r}) must be rejected"):
+                app_host.open_path(None, {"path": bad})
+
+    def test_place_search_skips_symlinks_and_place_changes_handles_untracked_external_symlink(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "secret.txt").write_text("do not leak", encoding="utf-8")
+
+            proj = root / "proj"
+            proj.mkdir()
+            (proj / "README.md").write_text("hello\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=str(proj), check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(proj), check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(proj), check=True)
+            subprocess.run(["git", "add", "README.md"], cwd=str(proj), check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(proj), check=True)
+
+            dir_link = proj / "ext_dir"
+            file_link = proj / "ext_file.txt"
+            broken_link = proj / "broken.txt"
+            try:
+                os.symlink(str(outside), str(dir_link), target_is_directory=True)
+                os.symlink(str(outside / "secret.txt"), str(file_link))
+                os.symlink(str(outside / "missing.txt"), str(broken_link))
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable in this environment")
+
+            with (
+                patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(root)}),
+                patch.object(app_host, "_place_ssh", return_value=None),
+                patch.object(app_host, "_place_folder", return_value=proj),
+                patch.object(app_host, "_life", return_value=None),
+            ):
+                # place() must not crash on broken symlink
+                listed = app_host.place(None, {"identity": "default"})
+                self.assertIn("README.md", [f["name"] for f in listed["files"]])
+
+                # place_search() must not follow directory symlinks outside root
+                searched = app_host.place_search(None, {"identity": "default", "q": ""})
+                paths = [m["path"] for m in searched["matches"]]
+                self.assertIn("README.md", paths)
+                self.assertFalse(any("secret.txt" in p for p in paths), f"symlink leaked external file: {paths}")
+
+                # place_changes() must not fail with ValueError on untracked external symlinks
+                changes = app_host.place_changes(None, {"identity": "default"})
+                self.assertIsInstance(changes["files"], list)
+                for row in changes["files"]:
+                    self.assertNotIn("do not leak", row.get("diff") or "")
+
+    def test_place_endpoints_guard_symlinks_and_stat_errors_without_os_symlink_privilege(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = root / "proj"
+            proj.mkdir()
+            (proj / "ok.txt").write_text("hello", encoding="utf-8")
+            (proj / "link_dir").mkdir()
+            (proj / "link_dir" / "secret.txt").write_text("secret", encoding="utf-8")
+            (proj / "broken.txt").write_text("x", encoding="utf-8")
+
+            orig_is_symlink = Path.is_symlink
+            orig_stat = Path.stat
+
+            def fake_is_symlink(p):
+                if p.name == "link_dir":
+                    return True
+                return orig_is_symlink(p)
+
+            def fake_stat(p, *a, **kw):
+                if p.name == "broken.txt" and kw.get("follow_symlinks", True):
+                    raise FileNotFoundError("broken symlink")
+                return orig_stat(p, *a, **kw)
+
+            with (
+                patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(root)}),
+                patch.object(app_host, "_place_ssh", return_value=None),
+                patch.object(app_host, "_place_folder", return_value=proj),
+                patch.object(app_host, "_life", return_value=None),
+                patch.object(Path, "is_symlink", fake_is_symlink),
+                patch.object(Path, "stat", fake_stat),
+            ):
+                listed = app_host.place(None, {"identity": "default"})
+                names = [f["name"] for f in listed["files"]]
+                self.assertIn("ok.txt", names)
+                self.assertNotIn("broken.txt", names)
+
+                searched = app_host.place_search(None, {"identity": "default", "q": ""})
+                paths = [m["path"] for m in searched["matches"]]
+                self.assertIn("ok.txt", paths)
+                self.assertFalse(any("secret.txt" in p for p in paths))
+
+                with patch.object(app_host, "_git_status_map", return_value={"../escape": "??", "link_dir": "??"}):
+                    changes = app_host.place_changes(None, {"identity": "default"})
+                    self.assertEqual(len(changes["files"]), 2)
+                    for row in changes["files"]:
+                        self.assertEqual(row["diff"], "")
+
+
+if __name__ == "__main__":
+    unittest.main()

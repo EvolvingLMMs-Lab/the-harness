@@ -125,15 +125,33 @@ def skill(server, body):
     """GET {identity, name}: the files of one of the identity's skills, as What it learned shows
     them when the item is opened."""
     row = _identity_row(server, _one(body, "identity"))
-    name = Path(str(_one(body, "name") or "")).name
-    folder = Path(row["folder"]) / "skills" / name
-    if not name or not folder.is_dir():
-        raise ValueError(f"no skill {name!r}")
+    raw_name = str(_one(body, "name") or "").strip()
+    if (
+        not raw_name
+        or raw_name in (".", "..")
+        or "/" in raw_name
+        or "\\" in raw_name
+        or ":" in raw_name
+        or "\x00" in raw_name
+    ):
+        raise ValueError(f"no skill {raw_name!r}")
+    skills_root = (Path(row["folder"]) / "skills").resolve()
+    raw_folder = skills_root / raw_name
+    if raw_folder.is_symlink():
+        raise ValueError(f"no skill {raw_name!r}")
+    folder = raw_folder.resolve()
+    if skills_root not in folder.parents or not folder.is_dir():
+        raise ValueError(f"no skill {raw_name!r}")
     files = []
     for path in sorted(folder.iterdir()):
-        if path.is_file() and path.suffix in (".md", ".py") and path.stat().st_size < 64_000:
-            files.append({"name": path.name, "text": path.read_text(encoding="utf-8", errors="replace")})
-    return {"name": name, "files": files}
+        if path.is_symlink():
+            continue
+        try:
+            if path.is_file() and path.suffix in (".md", ".py") and path.stat().st_size < 64_000:
+                files.append({"name": path.name, "text": path.read_text(encoding="utf-8", errors="replace")})
+        except OSError:
+            continue
+    return {"name": raw_name, "files": files}
 
 
 def _place_folder(server, identity, chat, *, place_id=None):
@@ -213,12 +231,23 @@ def place(server, body):
                               **hidden_window_kwargs()).stdout[:DIFF_LIMIT]
     except (OSError, subprocess.SubprocessError):
         diff = ""
+    def _safe_is_dir(p: Path) -> bool:
+        try:
+            return p.is_dir()
+        except OSError:
+            return False
+
     files = []
-    for path in sorted(folder.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))[:2000]:
+    for path in sorted(folder.iterdir(), key=lambda item: (not _safe_is_dir(item), item.name.lower()))[:2000]:
         if path.name.startswith("."):
             continue
-        files.append({"name": path.name, "dir": path.is_dir(), "size": None if path.is_dir() else path.stat().st_size,
-                      "modified": path.stat().st_mtime})
+        try:
+            is_dir = path.is_dir()
+            st = path.stat()
+        except OSError:
+            continue
+        files.append({"name": path.name, "dir": is_dir, "size": None if is_dir else st.st_size,
+                      "modified": st.st_mtime})
     return {"folder": folder.name, "diff": diff, "files": files}
 
 
@@ -627,7 +656,13 @@ def _unique_suffix_match(root: Path, rel: str, *, max_entries: int = 4000) -> Pa
     while queue and visited < max_entries:
         cur = queue.pop(0)
         try:
-            children = sorted(cur.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+            def _is_dir_safe(p: Path) -> bool:
+                try:
+                    return p.is_dir()
+                except OSError:
+                    return False
+
+            children = sorted(cur.iterdir(), key=lambda p: (not _is_dir_safe(p), p.name.lower()))
         except OSError:
             continue
         for item in children:
@@ -893,15 +928,24 @@ def place_search(server, body):
     while queue and visited < 2000 and len(matches) < 40:
         cur = queue.pop(0)
         try:
-            children = sorted(cur.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+            def _is_dir_safe(p: Path) -> bool:
+                try:
+                    return p.is_dir()
+                except OSError:
+                    return False
+
+            children = sorted(cur.iterdir(), key=lambda p: (not _is_dir_safe(p), p.name.lower()))
         except OSError:
             continue
         for item in children:
-            if item.name in _SKIP_DIRS or item.name.startswith("."):
+            if item.name in _SKIP_DIRS or item.name.startswith(".") or item.is_symlink():
                 continue
             visited += 1
             rel = item.relative_to(base).as_posix()
-            is_dir = item.is_dir()
+            try:
+                is_dir = item.is_dir()
+            except OSError:
+                continue
             if not query or query in rel.lower():
                 matches.append({"path": rel, "name": item.name, "dir": is_dir})
                 if len(matches) >= 40:
@@ -962,16 +1006,22 @@ def place_changes(server, body):
         diff_text = ""
         added = removed = 0
         if code == "??":
-            target = _safe_inside(root, rel)
-            if target.is_file():
+            raw_target = root / rel
+            if not raw_target.is_symlink():
                 try:
-                    raw = target.read_bytes()[:65536]
-                    if b"\x00" not in raw[:2048]:
-                        lines = raw.decode("utf-8", errors="replace").splitlines()
-                        added = len(lines)
-                        diff_text = f"diff --git a/{rel} b/{rel}\nnew file\n@@ -0,0 +1,{added} @@\n" + "\n".join("+" + l for l in lines)
-                except OSError:
-                    pass
+                    target = _safe_inside(root, rel)
+                except ValueError:
+                    target = None
+                if target is not None and target.is_file():
+                    try:
+                        with target.open("rb") as fh:
+                            raw = fh.read(65536)
+                        if b"\x00" not in raw[:2048]:
+                            lines = raw.decode("utf-8", errors="replace").splitlines()
+                            added = len(lines)
+                            diff_text = f"diff --git a/{rel} b/{rel}\nnew file\n@@ -0,0 +1,{added} @@\n" + "\n".join("+" + l for l in lines)
+                    except OSError:
+                        pass
         else:
             try:
                 d = _git_run(root, "diff", "HEAD", "--", rel)
@@ -1060,7 +1110,7 @@ def terminal(server, body):
 def open_path(server, body):
     """POST {path, editor?, identity?, chat?, place?, base_dir?}: open a local file or folder in OS file manager or editor (VS Code)."""
     raw = str(_one(body, "path") or "").strip()
-    if not raw:
+    if not raw or "\x00" in raw:
         raise ValueError("path is required")
     path = raw
     if raw.lower().startswith("file:"):
@@ -1071,6 +1121,9 @@ def open_path(server, body):
             raise ValueError("file URI must name an absolute local path")
         if os.name == "nt" and re.match(r"^/[A-Za-z]:/", path):
             path = path[1:]
+    else:
+        if path.replace("\\", "/").startswith("//") or ("%" in path and unquote(path).replace("\\", "/").startswith("//")):
+            raise ValueError("UNC network paths are not supported")
     target = Path(path).expanduser().resolve()
     if not target.exists():
         stripped = _strip_line_suffix(path)
@@ -1290,9 +1343,20 @@ def rules(server, body):
 
 def _artifacts_dir_from_row(row: dict, chat: str) -> Path:
     chat_id = str(chat or "main").strip() or "main"
-    if "/" in chat_id or "\\" in chat_id or ".." in chat_id:
+    if (
+        chat_id in (".", "..")
+        or "/" in chat_id
+        or "\\" in chat_id
+        or ".." in chat_id
+        or ":" in chat_id
+        or "\x00" in chat_id
+    ):
         raise ValueError("invalid chat id")
-    return Path(row["folder"]) / "sessions" / chat_id / "artifacts"
+    sessions_root = (Path(row["folder"]) / "sessions").resolve()
+    target = (sessions_root / chat_id / "artifacts").resolve()
+    if sessions_root not in target.parents:
+        raise ValueError("invalid chat id")
+    return target
 
 
 def _artifacts_dir(server, identity_id: str, chat: str) -> Path:
