@@ -5,7 +5,8 @@ description: "把 skill、环境、实验、服务或 Agent Skills 打包成一�
 
 **包**是一个包含 `package.toml` 的文件夹。The Harness 在核心之外能做的一切都以包的形式提供：环境及其
 worker、skill 及其 prompt、反应规则、实验、模型服务、Agent Skills、设置，甚至 CLI 命令。你可以从 registry、git
-仓库、压缩包或文件夹安装包（[包](/docs/zh-cn/configure/packages/)）。
+仓库、压缩包或文件夹安装包（[包](/docs/zh-cn/configure/packages/)）。如需从最小可运行模板起步，可直接参考仓库中的
+[`examples/minimal-package`](https://github.com/EvolvingLMMs-Lab/the-harness/tree/main/examples/minimal-package)。
 
 ## package.toml
 

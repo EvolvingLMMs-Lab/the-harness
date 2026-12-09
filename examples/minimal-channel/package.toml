@@ -1,0 +1,6 @@
+[package]
+name = "minimal-channel"
+version = "0.1.0"
+summary = "Minimal declarative chat channel starter built on the Agent Space Protocol"
+harness = ">=0.89.0,<2"
+license = "MIT"

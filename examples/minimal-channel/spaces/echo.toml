@@ -1,0 +1,63 @@
+# A declarative chat channel served via Agent Space Protocol (ASP).
+# Desktop GUI, Terminal TUI, and CLI automatically render the fields and flows below.
+line = "A minimal local echo channel demonstrating owner binding, pairing, groups, and messages"
+entry = "minimal_channel.space:main"
+
+[channel]
+name = { en = "Echo (Starter)", zh = "回声频道（模板）" }
+about = { en = "Local in-memory echo channel starter for building new chat integrations", zh = "用于开发新聊天频道集成的本地最小回声模板" }
+serve = ["--config", "{config}", "--prefix", "{prefix}"]
+
+[[channel.fields]]
+id = "dm"
+kind = "choice"
+label = { en = "Private messages from strangers", zh = "陌生人私聊" }
+help = { en = "The owner and paired people can always talk to it", zh = "主人和已配对的人始终可以和它私聊" }
+default = "pairing"
+choices = [
+    { value = "pairing", en = "Give a pairing code; you approve it", zh = "给一个配对码，由你批准" },
+    { value = "allowlist", en = "Only people already paired", zh = "只有已配对的人" },
+    { value = "open", en = "Anyone", zh = "任何人" },
+    { value = "off", en = "Nobody", zh = "都不接受" },
+]
+
+[[channel.fields]]
+id = "prefix"
+kind = "text"
+label = { en = "Reply prefix", zh = "回复前缀" }
+default = "[echo]"
+
+[[channel.fields]]
+id = "token"
+kind = "secret"
+env = "HARNESS_ECHO_TOKEN"
+label = { en = "Optional access token", zh = "可选访问令牌" }
+help = { en = "Stored as a credential and passed via environment variable, never written to JSON", zh = "作为凭据通过环境变量注入，绝不写入配置文件" }
+
+[channel.login]
+text = { en = "Starts locally with no external account needed.", zh = "本地直接启动，无需外部账号。" }
+online = "echo.online"
+
+[channel.groups]
+list = "echo.groups"
+enter = "echo.enter_group"
+leave = "echo.leave_group"
+modes = [
+    { value = "mention", en = "Wake on @-mention or reply", zh = "被 @ 或被回复时唤醒" },
+    { value = "all", en = "Wake on every message", zh = "每条消息均唤醒" },
+]
+
+[channel.owner]
+code = "echo.owner_code"
+bound = "echo.owner_bound"
+text = { en = "Send this code in a private message to bind yourself as owner.", zh = "私聊发送此配对码即可绑定为主人。" }
+
+[channel.pairing]
+requested = "echo.pairing_requested"
+approve = "echo.pair"
+revoke = "echo.unpair"
+
+[channel.messages]
+event = "echo.message"
+reply = "echo.reply"
+send = "echo.send"

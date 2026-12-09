@@ -1,0 +1,6 @@
+name = "hello"
+summary = "Greet a person or target by name using a minimal custom skill."
+layer = "extra"
+mixin = "skills.hello:HelloSkill"
+exports = ["greet"]
+embodiments = ["*"]

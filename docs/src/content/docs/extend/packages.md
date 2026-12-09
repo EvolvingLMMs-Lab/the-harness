@@ -7,7 +7,9 @@ A **package** is a folder with a `package.toml`. Everything The Harness can do b
 its core comes in one: an environment and its worker, skills and their prompts,
 reactive rules, experiments, model services, Agent Skills, settings, even CLI commands.
 You install a package from the registry, a git repository, an archive or a folder
-([Packages](/docs/configure/packages/)).
+([Packages](/docs/configure/packages/)). To start from a working copy, see
+[`examples/minimal-package`](https://github.com/EvolvingLMMs-Lab/the-harness/tree/main/examples/minimal-package)
+in the repository.
 
 ## package.toml
 

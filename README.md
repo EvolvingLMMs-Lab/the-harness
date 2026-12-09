@@ -151,7 +151,7 @@ Contributions from both humans and autonomous agents are welcome:
 - **Improve desktop & terminal UX**: Work on the desktop web UI (`packages/app`) or terminal TUI (`src/harness/tui`).
 - **Improve docs & translations**: Keep English and Chinese guides clear and up to date (`docs/`).
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), [docs/TESTING.md](docs/TESTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), [GOVERNANCE.md](GOVERNANCE.md), [docs/TESTING.md](docs/TESTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## Citation
 

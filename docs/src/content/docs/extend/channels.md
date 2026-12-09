@@ -11,7 +11,9 @@ that package declares.
 
 With no channel package installed, the list of kinds is empty, and every frontend says where
 channels come from: `the-harness list --available` lists the registry's packages, `harness
-install NAME` installs one.
+install NAME` installs one. To start from a working local template, copy
+[`examples/minimal-channel`](https://github.com/EvolvingLMMs-Lab/the-harness/tree/main/examples/minimal-channel)
+in the repository.
 
 ## What a channel is
 
