@@ -19,7 +19,7 @@ from .agent import MARKS
 
 DAY = 86400
 KINDS = ("task", "goal", "reminder", "plan")
-REPEATS = ("", "daily", "weekdays", "weekly", "monthly")
+REPEATS = ("", "daily", "weekly")
 KEYS = ["d", "w", "m", "t", "n", "j", "p", "k", "left", "right", "c", "a", "e", "x", "delete", "z", "o", "/"]
 HINT = "d w m view · t today · n p next/before · c create · Enter open · e edit · x remove · z undo · / search · o its own work · esc"
 MISSED = "◌"
@@ -279,7 +279,7 @@ async def calendar_view(client, note) -> None:
                 new = await views.ask(label, value, hint="Enter save · Esc cancel")
             if new is None or new == value:
                 continue
-            answer = await post({"action": "update", "id": entry["id"], name: (new.strip() or None) if name == "until"
+            answer = await post({"action": "update", "id": entry["id"], name: (new.strip() or None) if name in ("until", "repeat")
                                  else new.strip() if isinstance(new, str) else new})
             if answer:
                 undo.append(("update", entry["id"], {name: value or None}))

@@ -117,7 +117,7 @@ QUEUE_ROWS = 5
 # The turns the transcript opens on (Ctrl+E there shows them all).
 LAST_TURNS = 3
 # Commands of a session with another agent (a coding agent, a terminal agent).
-SESSION = ("steer", "terminal", "answer", "merge", "handoff")
+SESSION = ("terminal", "answer", "handoff")
 
 
 class Chat(Commands):
