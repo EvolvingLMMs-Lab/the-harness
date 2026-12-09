@@ -393,7 +393,10 @@ class AcpConversationRunTests(unittest.TestCase):
         self.pool = SharedPeerPool()
 
     def tearDown(self):
+        from harness_agent.places.chats import close_chats_under
+
         self.pool.close_all()
+        close_chats_under(self.root)
         self.tmp.cleanup()
 
     def _events(self) -> list[dict]:

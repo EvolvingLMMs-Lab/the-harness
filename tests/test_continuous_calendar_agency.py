@@ -47,15 +47,17 @@ class _ScriptedChat:
 class TestContinuousCalendarAgency(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         self._old_data = os.environ.get("HARNESS_DATA")
         self._old_home = os.environ.get("HARNESS_HOME")
+        self.addCleanup(self._restore_environment)
         os.environ["HARNESS_DATA"] = str(self.root / "data")
         os.environ["HARNESS_HOME"] = str(self.root / "home")
         if hasattr(harness_settings, "reload"):
             harness_settings.reload()
 
-    def tearDown(self):
+    def _restore_environment(self):
         if self._old_data is None:
             os.environ.pop("HARNESS_DATA", None)
         else:
@@ -64,7 +66,6 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             os.environ.pop("HARNESS_HOME", None)
         else:
             os.environ["HARNESS_HOME"] = self._old_home
-        self._tmp.cleanup()
 
     def _make_life(self, chat, *, now_ref):
         ident = Identity("default")
@@ -363,6 +364,7 @@ class TestContinuousCalendarAgency(unittest.TestCase):
         start = time.mktime((2026, 12, 1, 9, 0, 0, 0, 0, -1))
         now = [start - 60]
         life = Life(Identity("legacy"), clock=lambda: now[0], orient_on_start=False)
+        self.addCleanup(life.close)
         row = life.calendar.add("Old report", start, repeat="daily")
         # An older version dispatched day four but left day one's result on the series.
         day_four = start + 3 * 86400

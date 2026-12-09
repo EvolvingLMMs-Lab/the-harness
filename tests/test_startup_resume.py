@@ -1,4 +1,5 @@
 """Regression and contract tests for default-ON autostart and startup auto-resume."""
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import tempfile
@@ -95,9 +96,10 @@ class StartupResumeTests(TestCase):
 
     def test_restart_resolves_stale_approval_cards_in_main_and_requesting_chat(self):
         # Include a previous-version cancellation and a partially written cancellation.
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             identity = Identity("approval-restart", root=tmp)
             first = Life(identity, orient_on_start=False)
+            cleanup.callback(first.chats.close)
             other = first.chats.new("Fixture project")
             requests = []
             reason = "the host restarted while it waited"
@@ -111,6 +113,7 @@ class StartupResumeTests(TestCase):
 
             for boot in range(2):
                 restored = Life(identity, orient_on_start=False)
+                cleanup.callback(restored.chats.close)
                 self.assertEqual(restored.approvals.pending(), [])
                 for chat in ("main", other):
                     for item in requests:
@@ -120,13 +123,15 @@ class StartupResumeTests(TestCase):
                             self.assertEqual(states, ["waiting", "cancelled"])
 
     def test_restart_drops_obsolete_approval_reminders_from_waiting_events(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             identity = Identity("approval-events", root=tmp)
             life = Life(identity, orient_on_start=False)
+            cleanup.callback(life.chats.close)
             approval = {"kind": "approval.waiting", "place": None, "data": {"id": "apr_dropped"}}
             other = {"kind": "fixture.ready", "place": None, "data": {}}
             state_save(life.state_path, {"waiting": {"main": [approval, other]}})
             reopened = Life(identity, orient_on_start=False)
+            cleanup.callback(reopened.chats.close)
             self.assertEqual(reopened.waiting["main"], [other])
 
     def test_explicit_autostart_choice_writes_default_marker(self):
