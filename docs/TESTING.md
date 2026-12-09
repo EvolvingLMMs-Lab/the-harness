@@ -2,30 +2,21 @@
 
 The public repository runs `.github/workflows/checks.yml` on pull requests and pushes to `main`. The `lint-and-tests` job runs on Linux with Python 3.11 and Node.js 24; the `terminal` job runs on macOS and Linux with Python 3.12, Node.js 24, tmux, and pinned UI dependencies. Tests do not require model keys, a simulator, or a foreground desktop.
 
-Run the `lint-and-tests` checks from the repository root:
+Run the `lint-and-tests` checks from the repository root using the shared runner (`tools/dev_check.py`, which handles `PYTHONPATH` across Windows, macOS, and Linux automatically):
 
 ```bash
-python -m ruff check --isolated --select E9,F63,F7 src tests
-python -m unittest discover -s tests -p test_packages.py
-python -m unittest discover -s tests -p test_cli.py
-python -m unittest discover -s tests -p test_model_attribution.py
-python -m unittest discover -s tests -p test_configuration_recovery.py
-python -m unittest discover -s tests -p test_package_recovery.py
-python -m unittest discover -s tests -p test_package_dependency_recovery.py
-python -m unittest discover -s tests -p test_package_source_recovery.py
-python -m unittest discover -s tests -p test_environment_recovery.py
-python -m unittest discover -s tests -p test_session_recovery.py
-python -m unittest discover -s tests -p test_provider_feedback.py
-python -m unittest discover -s tests -p test_cli_prepare.py
-python -m unittest discover -s tests -p test_release_notes.py
-node --test packages/app/ui/static/js/*.test.mjs tests/markdown.test.mjs
-# Run the targeted agent contract test modules you touched (see `.github/workflows/checks.yml` for the full CI list)
-PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests \
-  python -m unittest -v test_agent_package_layout test_commons_ergonomics_and_safety
-python tools/release.py check-pr --base origin/main
+# Run the full offline pre-PR suite (lint, core, js, agent, clean packages, change-note check)
+python tools/dev_check.py
+
+# Or run only the affected groups
+python tools/dev_check.py --only lint core
+python tools/dev_check.py --only js
+python tools/dev_check.py --only agent packages
+python tools/dev_check.py --only windows-core
+python tools/dev_check.py --only pr --base origin/main
 ```
 
-On Windows, separate `PYTHONPATH` entries with `;` instead of `:`.
+Use `python tools/dev_check.py --list` to inspect every check group and test module shared with `.github/workflows/checks.yml`.
 
 For the Windows-specific ConPTY checks, use Python 3.12 with
 `prompt-toolkit==3.0.52`, `rich` and `pywinpty==3.1.2`. On Windows, run:

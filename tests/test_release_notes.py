@@ -266,6 +266,16 @@ class ReleaseNotesTests(unittest.TestCase):
         # Missing prev_ref fails closed (None) instead of firing a spurious release
         self.assertIsNone(changes.detect_core_bump(self.root, "deadbeef" * 5, "HEAD"))
 
+    def test_extract_release_notes_reads_matching_section_and_handles_missing(self):
+        self.write(
+            "docs/src/content/docs/changelog.md",
+            "---\ntitle: Changelog\n---\n\nIntro.\n\n## 0.82.0\n\n- Added feature A.\n- Fixed bug B.\n\n## 0.81.2\n\n- Old.\n",
+        )
+        self.assertEqual(changes.extract_release_notes("0.82.0", self.root), "- Added feature A.\n- Fixed bug B.")
+        self.assertEqual(changes.extract_release_notes("v0.82.0", self.root), "- Added feature A.\n- Fixed bug B.")
+        self.assertEqual(changes.extract_release_notes("0.81.2", self.root), "- Old.")
+        self.assertEqual(changes.extract_release_notes("9.9.9", self.root), "")
+
 
 if __name__ == "__main__":
     unittest.main()

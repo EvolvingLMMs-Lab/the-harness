@@ -60,31 +60,20 @@ A release gathers the notes: `python tools/release.py prepare` raises each compo
 
 ## Tests
 
-Select the checks affected by your change (see [docs/TESTING.md](docs/TESTING.md) and `.github/workflows/checks.yml`, which is the single source of truth for CI checks); do not run the full suite blindly.
+Use `python tools/dev_check.py` (the single source of truth shared with `.github/workflows/checks.yml`) to run offline checks without manual `PYTHONPATH` or platform-specific syntax:
 
 ```bash
-# Lint Python syntax and control flow
-python -m ruff check --isolated --select E9,F63,F7 src tests
+# Run the full offline pre-PR check suite (lint, core, js, agent, clean packages, change notes)
+python tools/dev_check.py
 
-# Core package management & release-note contracts
-python -m unittest discover -s tests -p test_packages.py
-python -m unittest discover -s tests -p test_release_notes.py
-
-# Desktop app frontend JS tests
-node --test packages/app/ui/static/js/*.test.mjs tests/markdown.test.mjs
-
-# Agent / Ghost Bot contract tests (run targeted test modules; use `;` instead of `:` on Windows)
-PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests \
-  python -m unittest -v test_agent_package_layout test_commons_ergonomics_and_safety
-
-# Validate package boundaries when editing under packages/<name>/
-python tools/check.py <name>
-
-# Release-note and version check
-python tools/release.py check-pr --base origin/main
+# Or run only the groups affected by your change
+python tools/dev_check.py --only lint core pr
+python tools/dev_check.py --only js
+python tools/dev_check.py --only agent packages
+python tools/dev_check.py --list
 ```
 
-For the full list of agent contract tests run by CI, see `.github/workflows/checks.yml`.
+When editing a specific package under `packages/<name>/`, you can also validate it directly with `python tools/check.py <name>`. See [docs/TESTING.md](docs/TESTING.md) for TUI, ConPTY, and documentation-site checks.
 
 The offline tests call no model, start no simulator, and download nothing. Some tests skip when a platform or optional environment is missing; a skip does not validate a change, so run the checks that cover your change where they can actually execute.
 
