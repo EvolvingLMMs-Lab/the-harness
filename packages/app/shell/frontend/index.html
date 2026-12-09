@@ -63,11 +63,12 @@
 <script>
   // What the shell has to say while the app starts: that it is starting, or why it did not.
   // The shell keeps the state (start_state: {failure: null | {code, reason, fix, detail, log},
-  // progress: null | [n, of]}) and calls window.sync() when it changes; Try again and Open the
-  // log go back to it (retry, open_log). `progress` is the first start installing what the app
-  // brought. `code` is the kind the harness gave its failure (harness.problems), or the
-  // shell's own `packages` and `runtime`; `reason` and `fix` are the harness's own words, shown
-  // as they are, under a title and an introduction in the system's language.
+  // progress: null | [n, of], starting: boolean, ready: boolean}) and calls window.sync() when it
+  // changes; Try again and Open the log go back to it (retry, open_log). `progress` is the first
+  // start installing what the app brought. `code` is the kind the harness gave its failure
+  // (harness.problems), or the shell's own `packages` and `runtime`; `reason` and `fix` are the
+  // harness's own words, shown as they are, under a title and an introduction in the system's
+  // language.
   const zh = (navigator.language || '').toLowerCase().startsWith('zh')
   const tt = (z, e) => (zh ? z : e)
   const $ = (id) => document.getElementById(id)
@@ -143,14 +144,29 @@
     $('retry').focus()
   }
 
+  let autoReopened = false
   window.sync = async () => {
     const state = await invoke('start_state').catch(() => null)
     if (state && state.product) { product = state.product; document.title = product }
-    if (state && state.failure) showFailure(state.failure)
-    else showStarting(state && state.progress)
+    if (state && state.failure) {
+      autoReopened = false
+      showFailure(state.failure)
+    } else if (state && state.ready && !state.starting && !autoReopened) {
+      autoReopened = true
+      showStarting()
+      invoke('retry').catch(() => {})
+    } else {
+      showStarting(state && state.progress)
+    }
   }
-  $('retry').addEventListener('click', () => { showStarting(); invoke('retry') })
-  $('open-log').addEventListener('click', () => invoke('open_log'))
+  window.addEventListener('pageshow', (event) => {
+    if (event && event.persisted) {
+      autoReopened = false
+      window.sync()
+    }
+  })
+  $('retry').addEventListener('click', () => { autoReopened = false; showStarting(); invoke('retry').catch(() => {}) })
+  $('open-log').addEventListener('click', () => invoke('open_log').catch(() => {}))
   showStarting()
   window.sync()
 

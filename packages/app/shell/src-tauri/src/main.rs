@@ -93,6 +93,9 @@ struct Shared {
     /// The session key of the host whose page the window loaded. A host that started again
     /// has another one, which the page in the window cannot use.
     page_key: Option<String>,
+    /// True once the main window has loaded the host's page (cleared if a later start fails),
+    /// so accidental WebView Back navigation cannot return to the local start page.
+    page_loaded: bool,
     /// True once this process owns the running desktop shell (never set in `--focus` or
     /// secondary single-instance forwarders).
     owns_shell: bool,
@@ -448,12 +451,41 @@ fn start_page() -> Url {
     Url::parse(if cfg!(windows) { "http://tauri.localhost/index.html" } else { "tauri://localhost/index.html" }).unwrap()
 }
 
+/// Whether `url` belongs to the shell's bundled start page (`tauri://localhost/...` on
+/// macOS/Linux, `http://tauri.localhost/...` on Windows). Compares scheme, host and port
+/// directly because `Url::origin()` returns a distinct opaque origin for the non-special
+/// `tauri:` scheme.
+fn is_start_page_url(url: &Url, start: &Url) -> bool {
+    url.scheme() == start.scheme()
+        && url.host_str() == start.host_str()
+        && url.port_or_known_default() == start.port_or_known_default()
+}
+
+/// Allow navigating the main webview unless it tries to return to the local start page after
+/// the host page has already loaded (for example via a trackpad Back swipe or Back shortcut)
+/// while neither startup nor a failure screen is active.
+fn allow_main_navigation(
+    url: &Url,
+    start: &Url,
+    starting: bool,
+    has_failure: bool,
+    page_loaded: bool,
+) -> bool {
+    if !is_start_page_url(url, start) {
+        return true;
+    }
+    starting || has_failure || !page_loaded
+}
+
 /// The start failed: the start page shows why (it asks start_state), instead of a window that
 /// goes on saying it is starting.
 fn fail(app: &AppHandle, failure: Failure) {
     log(&format!("the start failed ({}): {}", failure.code, failure.reason));
     if let Some(state) = app.try_state::<State>() {
-        state.lock().unwrap().failure = Some(failure);
+        let mut shared = state.lock().unwrap();
+        shared.failure = Some(failure);
+        shared.page_loaded = false;
+        shared.starting = false;
     }
     show_start(app);
 }
@@ -463,15 +495,17 @@ fn fail(app: &AppHandle, failure: Failure) {
 fn show_start(app: &AppHandle) {
     let Some(webview) = app.get_webview("main") else { return };
     let start = start_page();
-    if webview.url().map(|now| now.origin() == start.origin()).unwrap_or(true) {
+    if webview.url().map(|now| is_start_page_url(&now, &start)).unwrap_or(true) {
         let _ = webview.eval("window.sync && window.sync()");
     } else {
         let _ = webview.navigate(start);
     }
 }
 
-/// What the start page shows: {"failure": null, "progress": null | [n, of]} while the app
-/// starts (progress: the first start installing what the app brought), else why it did not.
+/// What the start page shows: {"failure": null, "progress": null | [n, of], "starting": bool,
+/// "ready": bool} while the app starts (progress: the first start installing what the app
+/// brought), why it did not, or that the host page is already loaded (so a stray Back
+/// navigation can immediately reopen it instead of stalling on the start screen).
 #[tauri::command]
 fn start_state(state: tauri::State<'_, State>) -> Value {
     let shared = state.lock().unwrap();
@@ -479,6 +513,8 @@ fn start_state(state: tauri::State<'_, State>) -> Value {
         "product": product(),
         "failure": shared.failure,
         "progress": shared.progress.map(|(at, of)| [at, of]),
+        "starting": shared.starting,
+        "ready": !shared.starting && shared.failure.is_none() && shared.page_loaded,
     })
 }
 
@@ -1142,11 +1178,20 @@ fn main_window(app: &AppHandle) -> Window {
     if let Some(window) = app.get_window("main") {
         return window;
     }
+    let nav_state = app.try_state::<State>().map(|state| state.inner().clone());
+    let start = start_page();
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title(product())
         .inner_size(1200.0, 800.0)
         .min_inner_size(380.0, 480.0)
         .disable_drag_drop_handler()
+        .on_navigation(move |url| {
+            let Some(state) = &nav_state else {
+                return true;
+            };
+            let shared = state.lock().unwrap_or_else(|e| e.into_inner());
+            allow_main_navigation(url, &start, shared.starting, shared.failure.is_some(), shared.page_loaded)
+        })
         .on_new_window(|url, _features| {
             open_external_url(&url);
             NewWindowResponse::Deny
@@ -1190,7 +1235,6 @@ fn open(app: &AppHandle, url: Option<Url>) {
     let app = app.clone();
     thread::spawn(move || {
         let found = start(&app, &state, url, reopen.is_some());
-        state.lock().unwrap().starting = false;
         match found {
             Ok(mut url) => {
                 if let Some(reopen) = &reopen {
@@ -1200,6 +1244,8 @@ fn open(app: &AppHandle, url: Option<Url>) {
                         }
                     }
                 }
+                let mut next_page_key: Option<Option<String>> = None;
+                let mut loaded = false;
                 if let Some(webview) = app.get_webview("main") {
                     // The page the window has is this host's when the address and the session
                     // key are the same; a host that started again gets its page loaded anew.
@@ -1207,10 +1253,22 @@ fn open(app: &AppHandle, url: Option<Url>) {
                     let showing = webview.url().map(|now| now.origin() == url.origin()).unwrap_or(false)
                         && state.lock().unwrap().page_key == key;
                     if !showing || reopen.is_some() {
-                        state.lock().unwrap().page_key = key;
-                        let _ = webview.navigate(url);
+                        if webview.navigate(url).is_ok() {
+                            next_page_key = Some(key);
+                            loaded = true;
+                        }
+                    } else {
+                        loaded = true;
                     }
                 }
+                let mut shared = state.lock().unwrap();
+                if let Some(key) = next_page_key {
+                    shared.page_key = key;
+                }
+                if loaded {
+                    shared.page_loaded = true;
+                }
+                shared.starting = false;
             }
             Err(failure) => fail(&app, failure),
         }
@@ -2478,6 +2536,43 @@ mod tests {
         stop_host_in(&temp, None);
         assert!(began.elapsed() < Duration::from_secs(2));
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn start_page_url_matching_handles_opaque_tauri_scheme_and_windows_http() {
+        let mac_start = Url::parse("tauri://localhost/index.html").unwrap();
+        // `Url::origin()` returns a distinct opaque origin per call for `tauri:`, so
+        // `is_start_page_url` must match scheme/host/port directly.
+        assert!(is_start_page_url(&Url::parse("tauri://localhost/index.html").unwrap(), &mac_start));
+        assert!(is_start_page_url(&Url::parse("tauri://localhost/").unwrap(), &mac_start));
+        assert!(!is_start_page_url(&Url::parse("http://127.0.0.1:8780/?token=abc").unwrap(), &mac_start));
+        assert!(!is_start_page_url(&Url::parse("http://localhost:8780/").unwrap(), &mac_start));
+
+        let win_start = Url::parse("http://tauri.localhost/index.html").unwrap();
+        assert!(is_start_page_url(&Url::parse("http://tauri.localhost/index.html").unwrap(), &win_start));
+        assert!(is_start_page_url(&Url::parse("http://tauri.localhost:80/index.html").unwrap(), &win_start));
+        assert!(!is_start_page_url(&Url::parse("http://tauri.localhost:8080/index.html").unwrap(), &win_start));
+        assert!(!is_start_page_url(&Url::parse("https://tauri.localhost/index.html").unwrap(), &win_start));
+        assert!(!is_start_page_url(&Url::parse("http://127.0.0.1:8780/?token=abc").unwrap(), &win_start));
+    }
+
+    #[test]
+    fn main_navigation_blocks_back_to_start_page_once_host_loaded() {
+        let host = Url::parse("http://127.0.0.1:8780/?token=abc").unwrap();
+        for raw_start in ["tauri://localhost/index.html", "http://tauri.localhost/index.html"] {
+            let start = Url::parse(raw_start).unwrap();
+            let target = Url::parse(raw_start).unwrap();
+            // Initial load before the host page has opened is allowed.
+            assert!(allow_main_navigation(&target, &start, false, false, false));
+            // Active startup or failure display may navigate back to the start page.
+            assert!(allow_main_navigation(&target, &start, true, false, true));
+            assert!(allow_main_navigation(&target, &start, false, true, false));
+            assert!(allow_main_navigation(&target, &start, false, true, true));
+            // Once the host page is loaded with no active start/failure, Back to start is blocked.
+            assert!(!allow_main_navigation(&target, &start, false, false, true));
+            // Normal host-page navigation/reload remains allowed.
+            assert!(allow_main_navigation(&host, &start, false, false, true));
+        }
     }
 
     #[cfg(target_os = "macos")]
