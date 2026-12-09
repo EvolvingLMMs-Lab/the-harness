@@ -352,18 +352,29 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _file(self, path: Path, content_type: str):
-        """A file, or the one byte range a Range header asks for (206; 416 outside it), so a video can seek."""
-        data = path.read_bytes()
+    def _send_bytes(self, data: bytes, content_type: str, headers=()):
+        """Send raw bytes with HTTP Range support (206 Partial Content; 416 outside range) so media can seek."""
+        extra = list(headers or ())
+        has_accept = any(str(k).lower() == "accept-ranges" for k, _ in extra)
+        if not has_accept:
+            extra.append(("Accept-Ranges", "bytes"))
         asked = re.fullmatch(r"\s*bytes=(\d*)-(\d*)\s*", self.headers.get("Range") or "")
         first, last, size = *(asked.groups() if asked else ("", "")), len(data)
         if not first and not last:
-            return self._send(HTTPStatus.OK, data, content_type, [("Accept-Ranges", "bytes")])
+            return self._send(HTTPStatus.OK, data, content_type, extra)
+        if size == 0:
+            return self._send(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, b"", content_type,
+                              [("Content-Range", "bytes */0")])
         start, end = (int(first), min(int(last or size - 1), size - 1)) if first else (max(size - int(last), 0), size - 1)
         if start > end or start >= size:
-            return self._send(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, b"", content_type, [("Content-Range", f"bytes */{size}")])
+            return self._send(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, b"", content_type,
+                              [("Content-Range", f"bytes */{size}")])
         self._send(HTTPStatus.PARTIAL_CONTENT, data[start:end + 1], content_type,
-                   [("Accept-Ranges", "bytes"), ("Content-Range", f"bytes {start}-{end}/{size}")])
+                   [*extra, ("Content-Range", f"bytes {start}-{end}/{size}")])
+
+    def _file(self, path: Path, content_type: str):
+        """A file, or the one byte range a Range header asks for (206; 416 outside it), so a video can seek."""
+        return self._send_bytes(path.read_bytes(), content_type)
 
     def _json(self, data, status=HTTPStatus.OK):
         self._send(status, json.dumps(data, ensure_ascii=False, allow_nan=False).encode(),
@@ -527,7 +538,7 @@ class Handler(BaseHTTPRequestHandler):
             return answer(self)
         if isinstance(answer, tuple):
             body, content_type, headers = answer
-            return self._send(HTTPStatus.OK, body, content_type, headers)
+            return self._send_bytes(body, content_type, headers)
         return self._json(answer)
 
     def _conversation(self, body):
@@ -818,7 +829,7 @@ class FilesHandler(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    _send, _file = Handler._send, Handler._file
+    _send, _send_bytes, _file = Handler._send, Handler._send_bytes, Handler._file
 
 
 class _FilesServer(OwnPort, ThreadingHTTPServer):

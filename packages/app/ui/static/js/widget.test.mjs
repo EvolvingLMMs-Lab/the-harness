@@ -28,6 +28,7 @@ test('sandbox and CSP strictly isolate interactive widgets from host origin and 
     assert.doesNotMatch(WIDGET_SANDBOX, /allow-top-navigation/i)
     assert.match(WIDGET_CSP, /default-src 'none'/)
     assert.match(WIDGET_CSP, /script-src 'unsafe-inline'/)
+    assert.match(WIDGET_CSP, /media-src data: blob:/)
 
     // User-supplied permissive CSP meta tag is stripped so it cannot weaken host CSP
     const raw = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"><title>T</title></head><body><div id="a">hi</div></body></html>'
@@ -121,4 +122,71 @@ test('postMessage bridge verifies source + token, clamps resize, and gates send 
     assert.ok(posted[0].vars['--accent'])
 
     _resetWidgetRegistryForTest()
+})
+
+test('hydrateWidgets mounts inline video artifacts and local Markdown media via authenticated raw routes', async () => {
+    const { hydrateWidgets } = await import('./widget.js')
+    const { artifactCard } = await import('./chat.js')
+
+    const cardHtml = artifactCard({
+        name: 'cover.mp4',
+        title: 'Cover video',
+        mime: 'video/mp4',
+        display: 'inline',
+        rev: 'abc123',
+        summary: '5.75s pacing',
+    }, false)
+    assert.match(cardHtml, /class="pe art-vid-card"/)
+    assert.match(cardHtml, /data-art-vid-name="cover\.mp4"/)
+    assert.match(cardHtml, /data-art-vid-rev="abc123"/)
+
+    const created = []
+    const prevCreate = globalThis.document.createElement
+    globalThis.document.createElement = (tag) => {
+        const attrs = new Map()
+        const el = {
+            tagName: tag.toUpperCase(),
+            attrs,
+            setAttribute(k, v) { attrs.set(k, String(v)) },
+            getAttribute(k) { return attrs.get(k) || null },
+        }
+        created.push(el)
+        return el
+    }
+    try {
+        const stage = { innerHTML: '', children: [], appendChild(c) { this.children.push(c) } }
+        const vidCard = {
+            isConnected: true,
+            getAttribute(k) {
+                return ({
+                    'data-art-vid-key': 'vid:cover.mp4:abc123',
+                    'data-art-vid-name': 'cover.mp4',
+                    'data-art-vid-rev': 'abc123',
+                })[k] || ''
+            },
+            querySelector(sel) { return sel === '.art-vid-stage' ? stage : null },
+        }
+        const mdVidAttrs = new Map([['data-local-media', 'exports/demo.mp4']])
+        const mdVid = {
+            isConnected: true,
+            getAttribute(k) { return mdVidAttrs.get(k) || null },
+            setAttribute(k, v) { mdVidAttrs.set(k, String(v)) },
+        }
+        const root = {
+            querySelectorAll(sel) {
+                if (sel === '.pe.art-vid-card[data-art-vid-key]') return [vidCard]
+                if (sel === '[data-local-media]') return [mdVid]
+                return []
+            },
+        }
+        hydrateWidgets(root, { identity: { id: 'neon' }, chat: 'c1' })
+        assert.equal(stage.children.length, 1)
+        const vidEl = stage.children[0]
+        assert.equal(vidEl.tagName, 'VIDEO')
+        assert.equal(vidEl.controls, true)
+        assert.match(vidEl.src, /^\/api\/app\/artifact\?.*name=cover\.mp4.*raw=1/)
+        assert.match(mdVidAttrs.get('src') || '', /^\/api\/app\/place_file\?.*path=exports%2Fdemo\.mp4.*raw=1/)
+    } finally {
+        globalThis.document.createElement = prevCreate
+    }
 })

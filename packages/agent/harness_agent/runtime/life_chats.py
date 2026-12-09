@@ -2971,19 +2971,23 @@ class _LifeChatsMixin:
         }
 
     def write_artifact(self, chat, request) -> dict:
-        """Write a local Markdown doc, interactive HTML widget, or safe static image artifact
-        (`.png`/`.jpg`/`.webp`/`.svg`, from inline `content` or a readable local `path`) inside
-        this chat's artifacts/ folder and record an artifact event in the chat timeline."""
+        """Write a local Markdown doc, interactive HTML widget, safe static image
+        (`.png`/`.jpg`/`.webp`/`.svg`), or inline video (`.mp4`/`.webm`/`.ogv`/`.mov`)
+        artifact inside this chat's artifacts/ folder and record an artifact event in the chat timeline."""
         import hashlib
         import os
         from harness.core.artifacts import (
             CHAT_ARTIFACT_MAX_BYTES,
             CHAT_IMAGE_MAX_BYTES,
+            CHAT_VIDEO_ARTIFACT_TYPES,
+            CHAT_VIDEO_MAX_BYTES,
             default_chat_artifact_display,
             extract_chat_artifact_title,
             is_image_artifact_mime,
+            is_video_artifact_mime,
             normalize_chat_artifact_name,
             validate_image_artifact_bytes,
+            validate_video_artifact_bytes,
         )
         from harness.sdk import atomic_write
 
@@ -2994,11 +2998,16 @@ class _LifeChatsMixin:
         content = request.get("content")
         text_for_title = ""
         if raw_path:
-            src = self._resolve_readable_file(chat, raw_path, verb="write_artifact", max_bytes=CHAT_IMAGE_MAX_BYTES)
+            hint_name = str(request.get("name") or raw_path).strip()
+            hint_ext = Path(hint_name).suffix.lower()
+            max_bytes = CHAT_VIDEO_MAX_BYTES if hint_ext in CHAT_VIDEO_ARTIFACT_TYPES else CHAT_IMAGE_MAX_BYTES
+            src = self._resolve_readable_file(chat, raw_path, verb="write_artifact", max_bytes=max_bytes)
             safe, mime = normalize_chat_artifact_name(request.get("name") or src.name)
             raw_bytes = src.read_bytes()
             if is_image_artifact_mime(mime):
                 validate_image_artifact_bytes(raw_bytes, mime)
+            elif is_video_artifact_mime(mime):
+                validate_video_artifact_bytes(raw_bytes, mime)
             else:
                 if len(raw_bytes) > CHAT_ARTIFACT_MAX_BYTES:
                     raise ValueError(f"artifact content exceeds maximum size of {CHAT_ARTIFACT_MAX_BYTES} bytes")
@@ -3010,6 +3019,8 @@ class _LifeChatsMixin:
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("write_artifact requires non-empty content or a readable local path")
             safe, mime = normalize_chat_artifact_name(request.get("name"))
+            if is_video_artifact_mime(mime):
+                raise ValueError("video artifacts must be published from a readable local file via `path`")
             encoded = content.encode("utf-8")
             if is_image_artifact_mime(mime):
                 validate_image_artifact_bytes(encoded, mime)
@@ -3021,7 +3032,8 @@ class _LifeChatsMixin:
         size = len(encoded)
         display = default_chat_artifact_display(mime, request.get("display"))
         target = self.chats.folder(chat) / "artifacts" / safe
-        if is_image_artifact_mime(mime) and mime != "image/svg+xml":
+        is_binary_media = is_video_artifact_mime(mime) or (is_image_artifact_mime(mime) and mime != "image/svg+xml")
+        if is_binary_media:
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
             tmp.write_bytes(encoded)

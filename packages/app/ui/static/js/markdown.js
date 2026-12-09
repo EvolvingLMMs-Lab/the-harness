@@ -38,8 +38,14 @@ const labelCode = () => {
     } catch { return 'code' }
 }
 
-const FILE_PATH = /^([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+\.[a-z0-9]{1,10}|[a-z0-9_.-]+\.(?:py|js|mjs|ts|tsx|jsx|rs|go|c|h|cpp|java|json|toml|ya?ml|md|css|html|sh|ps1|sql|pdf))(?::(\d+))?$/i
+const FILE_EXTS = 'py|js|mjs|cjs|ts|tsx|jsx|rs|go|c|h|cc|cpp|hpp|java|kt|swift|rb|php|json|jsonl|toml|ya?ml|md|markdown|mdx|css|scss|less|html?|xml|svg|sh|bash|zsh|ps1|bat|cmd|sql|pdf|txt|log|csv|tsv|ini|cfg|conf|env|lock|vue|svelte|png|jpe?g|webp|gif|bmp|ico|avif|mp4|webm|ogv|mov|mp3|wav|m4a|ogg|flac'
+const FILE_PATH = new RegExp(
+    `^((?:\\.{1,2}[\\\\/])?[a-z0-9_.-]+(?:[\\\\/][a-z0-9_. -]+)+\\.[a-z0-9]{1,10}|(?:\\.{1,2}[\\\\/])?[a-z0-9_.-]+\\.(?:${FILE_EXTS}))(?::(\\d+)(?::\\d+)?|#L(\\d+)(?:-L?\\d+)?)?$`,
+    'i',
+)
 const SAFE_HREF = /^(https?:\/\/|mailto:)/i
+const IMAGE_MEDIA_EXT = /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i
+const VIDEO_MEDIA_EXT = /\.(?:mp4|webm|ogv|mov)$/i
 
 function localPdfPath(value, link = false) {
     const uri = /^file:\/\/(?:localhost)?(\/[^?#]*)(?:[?#].*)?$/i.exec(value)
@@ -53,12 +59,83 @@ function localPdfPath(value, link = false) {
     return uri ? value : path
 }
 
+function splitPathLineFragment(raw) {
+    let str = String(raw || '').trim()
+    let line = null
+    const hashLine = /#L(\d+)(?:-L?\d+)?$/i.exec(str)
+    if (hashLine) {
+        line = hashLine[1]
+        str = str.slice(0, hashLine.index)
+    } else {
+        const hashAny = /#[^/\\]*$/.exec(str)
+        if (hashAny) str = str.slice(0, hashAny.index)
+    }
+    const colonLine = /:(\d+)(?::\d+)?$/.exec(str)
+    if (colonLine && colonLine.index > 1) {
+        if (!line) line = colonLine[1]
+        str = str.slice(0, colonLine.index)
+    }
+    return { path: str, line }
+}
+
+function parseLocalFileRef(value, { allowRelative = false, isLink = false } = {}) {
+    const raw = String(value || '').trim()
+    if (!raw || raw.startsWith('#') || raw.startsWith('?')) return null
+    if (/[\x00-\x1f\x7f]/.test(raw)) return null
+    if (SAFE_HREF.test(raw)) return null
+
+    const uri = /^file:\/\/([^/]*)(\/[^?#]*)(?:\?[^#]*)?(?:#(.*))?$/i.exec(raw)
+    if (uri) {
+        const host = (uri[1] || '').toLowerCase()
+        if (host && host !== 'localhost') return null
+        let path
+        try { path = decodeURIComponent(uri[2]) } catch { return null }
+        if (/[\x00-\x1f\x7f]/.test(path)) return null
+        path = path.replaceAll('\\', '/')
+        if (path.startsWith('//')) return null
+        path = path.replace(/^\/(?=[a-z]:\/)/i, '')
+        if (!/^(?:\/(?!\/)|[a-z]:\/)/i.test(path)) return null
+        let line = null
+        if (uri[3]) {
+            const m = /^L(\d+)(?:-L?\d+)?$/i.exec(uri[3])
+            if (m) line = m[1]
+        }
+        return { path, line }
+    }
+
+    if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^[a-z]:[/\\]/i.test(raw)) return null
+
+    const { path: rawPath, line } = splitPathLineFragment(raw)
+    let path = rawPath
+    if (isLink && path.includes('%')) {
+        try { path = decodeURIComponent(path) } catch { return null }
+    }
+    if (!path || /[\x00-\x1f\x7f]/.test(path)) return null
+    path = path.replaceAll('\\', '/')
+    if (path.startsWith('//')) return null
+
+    // Absolute local path (POSIX or Windows drive)
+    if (/^(?:\/(?!\/)|[a-z]:\/)/i.test(path)) {
+        if (!/^[^:\x00-\x1f\x7f]*$/.test(path.replace(/^[a-z]:/i, ''))) return null
+        if (path === '/' || /^[a-z]:\/$/i.test(path)) return null
+        return { path, line }
+    }
+
+    if (!allowRelative) return null
+    // Relative local file reference (e.g. `src/foo.py`, `./bar.md`, `../AGENTS.md`, `README.md`)
+    if (path.startsWith('/')) return null
+    if (!/^(?:\.{1,2}\/)*[^<>:"|?*\x00-\x1f\x7f]+$/.test(path)) return null
+    if (path === '.' || path === '..' || path.endsWith('/')) return null
+    return { path, line }
+}
+
 const localPathButton = (path, label) => `<button type="button" class="md-file" data-act="open-local-path" data-arg="${esc(path)}">${label}</button>`
+const openFileButton = (path, label, line = null) => `<button type="button" class="md-file" data-act="open-file" data-arg="${esc(path)}"${line ? ` data-line="${esc(line)}"` : ''}>${label}</button>`
 
 const PURIFY_CONFIG = {
     USE_PROFILES: { html: true, mathMl: true, svg: true, svgFilters: true },
-    ADD_TAGS: ['button', 'semantics', 'annotation'],
-    ADD_ATTR: ['data-act', 'data-arg', 'target', 'rel', 'type', 'encoding', 'xmlns', 'aria-hidden', 'focusable'],
+    ADD_TAGS: ['button', 'video', 'semantics', 'annotation'],
+    ADD_ATTR: ['data-act', 'data-arg', 'data-line', 'data-path', 'data-local-media', 'controls', 'preload', 'playsinline', 'loading', 'target', 'rel', 'type', 'encoding', 'xmlns', 'aria-hidden', 'focusable'],
 }
 
 function isEscaped(src, idx) {
@@ -154,6 +231,7 @@ function maskMathForEmStrong(src) {
 }
 
 let activeKatex = null
+let activeMediaResolver = null
 
 function renderMath(tex, display) {
     const lib = activeKatex || (typeof globalThis !== 'undefined' && globalThis.katex) || defaultKatex
@@ -257,9 +335,15 @@ function renderCodeBlock(body, lang) {
 
 function renderCodespan(codeText) {
     const text = String(codeText ?? ''), trimmed = text.trim(), fm = trimmed.match(FILE_PATH)
-    if (fm) return `<button type="button" class="md-file" data-act="open-file" data-arg="${esc(fm[1])}"><code>${esc(trimmed)}</code></button>`
-    const local = localPdfPath(trimmed)
-    if (local) return localPathButton(local, `<code>${esc(trimmed)}</code>`)
+    if (fm) {
+        const cleanPath = fm[1].replaceAll('\\', '/')
+        const line = fm[2] || fm[3] || null
+        return openFileButton(cleanPath, `<code>${esc(trimmed)}</code>`, line)
+    }
+    const localPdf = localPdfPath(trimmed)
+    if (localPdf) return localPathButton(localPdf, `<code>${esc(trimmed)}</code>`)
+    const absFile = parseLocalFileRef(trimmed, { allowRelative: false, isLink: false })
+    if (absFile) return openFileButton(absFile.path, `<code>${esc(trimmed)}</code>`, absFile.line)
     return `<code>${esc(text)}</code>`
 }
 
@@ -283,13 +367,38 @@ const markedInstance = new Marked({
             const rows = (token.rows || []).map((row) => `<tr>${row.map((cell) => `<td${cell.align ? ` style="text-align:${cell.align}"` : ''}>${this.parser.parseInline(cell.tokens || [])}</td>`).join('')}</tr>`).join('')
             return `<div class="tbl"><table><thead>${header}</thead><tbody>${rows}</tbody></table></div>`
         },
+        image(token) {
+            const href = String((token && token.href) || '').trim()
+            const alt = unescBasic(String((token && token.text) || ''))
+            if (/^https?:\/\//i.test(href)) {
+                return `<img class="md-img" src="${esc(href)}" alt="${esc(alt)}" loading="lazy">`
+            }
+            const local = parseLocalFileRef(href, { allowRelative: true, isLink: true })
+            if (!local) return esc(alt)
+            const target = local.path
+            const isVideo = VIDEO_MEDIA_EXT.test(target)
+            const isImage = IMAGE_MEDIA_EXT.test(target)
+            if (!isVideo && !isImage) return esc(alt)
+            if (typeof activeMediaResolver === 'function') {
+                const resolved = String(activeMediaResolver(target, { kind: isVideo ? 'video' : 'image' }) || '').trim()
+                if (!resolved) return esc(alt)
+                if (isVideo) return `<video class="md-vid" src="${esc(resolved)}" controls preload="metadata" playsinline></video>`
+                return `<img class="md-img" src="${esc(resolved)}" alt="${esc(alt)}" loading="lazy">`
+            }
+            if (isVideo) return `<video class="md-vid" data-local-media="${esc(target)}" controls preload="metadata" playsinline></video>`
+            return `<img class="md-img" data-local-media="${esc(target)}" alt="${esc(alt)}" loading="lazy">`
+        },
         link(token) {
             const href = String((token && token.href) || '')
-            const local = localPdfPath(href, true)
-            if (local) return localPathButton(local, esc(unescBasic(token.text || href)))
+            const localPdf = localPdfPath(href, true)
+            if (localPdf) return localPathButton(localPdf, esc(unescBasic(token.text || href)))
             const text = this.parser.parseInline(token.tokens || [])
-            if (!SAFE_HREF.test(href)) return text
-            return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`
+            if (SAFE_HREF.test(href)) {
+                return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`
+            }
+            const localFile = parseLocalFileRef(href, { allowRelative: true, isLink: true })
+            if (localFile) return openFileButton(localFile.path, text || esc(unescBasic(token.text || href)), localFile.line)
+            return text
         },
         html() { return '' },
     },
@@ -304,12 +413,15 @@ function sanitizeHtml(html, purifyLib) {
 export function renderMarkdown(raw, opts = {}) {
     const src = String(raw ?? '').replace(/\r\n?/g, '\n')
     const prevKatex = activeKatex
+    const prevMedia = activeMediaResolver
     activeKatex = opts.katex || null
+    activeMediaResolver = typeof opts.resolveMediaSrc === 'function' ? opts.resolveMediaSrc : null
     let parsed
     try {
         parsed = String(markedInstance.parse(src) || '')
     } finally {
         activeKatex = prevKatex
+        activeMediaResolver = prevMedia
     }
     return sanitizeHtml(parsed, opts.purify)
 }

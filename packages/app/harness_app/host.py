@@ -20,6 +20,7 @@ from pathlib import Path
 import json
 import mimetypes
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -153,9 +154,9 @@ def _place_folder(server, identity, chat, *, place_id=None):
         folder = copy_folder  # this chat works in an isolated copy of the project
     if folder and Path(folder).is_dir():
         return Path(folder)
-    if not pid and chat == "main":
+    if not pid and chat:
         try:
-            ws = life.identity.workspace_dir(create=True)
+            ws = life.identity.workspace_dir(create=(chat == "main"))
             if ws.is_dir():
                 return ws
         except (OSError, ValueError):
@@ -502,30 +503,346 @@ _MIME_BY_EXT = {
 }
 
 
+_LINE_SUFFIX_RE = re.compile(r"(?:#L\d+(?:-L?\d+)?|#[^/\\]+|:\d+(?::\d+)?)$", re.IGNORECASE)
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:/")
+
+
+def _strip_line_suffix(path_str: str) -> str:
+    """Strip trailing `#L10`, `#L10-L20`, `#fragment`, or `:line[:col]` while keeping Windows drive colons."""
+    cleaned = _LINE_SUFFIX_RE.sub("", path_str)
+    if cleaned and cleaned != path_str:
+        return cleaned
+    return path_str
+
+
+def _clean_local_ref(raw: str) -> tuple[str, bool]:
+    """Normalize a local path or `file://` URI and return `(path_str, is_absolute)`.
+
+    Rejects remote file URIs (`file://host/...`), UNC paths (`//host/...`), encoded UNC (`/%2f...`), and NUL bytes.
+    """
+    text = str(raw or "").strip()
+    if not text or "\x00" in text:
+        raise ValueError("invalid file path")
+    if text.lower().startswith("file:"):
+        uri = urlparse(text)
+        if uri.netloc.lower() not in ("", "localhost"):
+            raise ValueError("file URI must name a local path")
+        path = unquote(uri.path or "")
+        if "\x00" in path or not path.startswith("/") or path.replace("\\", "/").startswith("//"):
+            raise ValueError("file URI must name an absolute local path")
+        path = path.replace("\\", "/")
+        if re.match(r"^/[A-Za-z]:/", path):
+            path = path[1:]
+        if uri.fragment:
+            path = f"{path}#{uri.fragment}"
+        return path, True
+    if "%" in text:
+        unquoted = unquote(text)
+        if "\x00" in unquoted or unquoted.replace("\\", "/").startswith("//"):
+            raise ValueError("invalid file path")
+    norm = text.replace("\\", "/")
+    if norm.startswith("//"):
+        raise ValueError("UNC network paths are not supported")
+    is_abs = bool(_WIN_DRIVE_RE.match(norm)) or norm.startswith("/")
+    return norm, is_abs
+
+
+def _is_private_chat_for_files(life, chat: str | None) -> bool:
+    if life is None or not chat:
+        return True
+    try:
+        meta = life.chats.meta(chat) or {}
+    except Exception:
+        meta = {}
+    if meta.get("kind") == "room":
+        return False
+    levels = getattr(life, "levels", None)
+    if isinstance(levels, dict) and levels.get(chat) == "other":
+        return False
+    pid = meta.get("place")
+    place = (getattr(life, "places", None) or {}).get(pid) if pid else None
+    row = getattr(place, "row", None) or {}
+    if row.get("kind") == "space":
+        return False
+    return True
+
+
+def _authorized_local_roots(server, identity: str, chat: str | None, *, place_id: str | None = None):
+    """Return `(primary_root, secondary_roots)` where `secondary_roots` are `(kind, Path)` tuples."""
+    primary = _place_folder(server, identity, chat, place_id=place_id)
+    life = _life(server, identity)
+    if not _is_private_chat_for_files(life, chat):
+        return primary, []
+    seen = set()
+    if primary is not None:
+        try:
+            seen.add(primary.resolve())
+        except OSError:
+            pass
+    secondary: list[tuple[str, Path]] = []
+
+    def _add(kind: str, folder: Path | None):
+        if folder is None:
+            return
+        try:
+            resolved = folder.resolve()
+        except OSError:
+            return
+        if resolved in seen or not resolved.is_dir():
+            return
+        seen.add(resolved)
+        secondary.append((kind, resolved))
+
+    if life is not None and getattr(life, "identity", None) is not None:
+        try:
+            _add("workspace", life.identity.workspace_dir(create=False))
+        except (OSError, ValueError):
+            pass
+    if chat:
+        try:
+            _add("artifacts", _artifacts_dir(server, identity, chat))
+        except (OSError, ValueError):
+            pass
+    if life is not None:
+        for pid, pobj in (getattr(life, "places", None) or {}).items():
+            row = getattr(pobj, "row", None) or {}
+            if row.get("kind") == "folder" and row.get("folder"):
+                _add(f"place:{pid}", Path(str(row["folder"])))
+    return primary, secondary
+
+
+def _unique_suffix_match(root: Path, rel: str, *, max_entries: int = 4000) -> Path | None:
+    """Find a unique file inside `root` whose relative posix path ends with `rel` (bounded BFS)."""
+    clean = rel.strip("/")
+    if not clean or ".." in clean.split("/"):
+        return None
+    base = root.resolve()
+    suffix = "/" + clean
+    low_clean = clean.lower()
+    low_suffix = "/" + low_clean
+    exact_hits: list[Path] = []
+    ci_hits: list[Path] = []
+    queue = [base]
+    visited = 0
+    while queue and visited < max_entries:
+        cur = queue.pop(0)
+        try:
+            children = sorted(cur.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        except OSError:
+            continue
+        for item in children:
+            if item.name in _SKIP_DIRS or item.is_symlink():
+                continue
+            visited += 1
+            if item.is_dir():
+                if not item.name.startswith("."):
+                    queue.append(item)
+            elif item.is_file():
+                item_rel = item.relative_to(base).as_posix()
+                if item_rel == clean or item_rel.endswith(suffix):
+                    exact_hits.append(item)
+                    if len(exact_hits) > 1:
+                        return None
+                elif item_rel.lower() == low_clean or item_rel.lower().endswith(low_suffix):
+                    ci_hits.append(item)
+            if visited >= max_entries:
+                break
+    if len(exact_hits) == 1:
+        return exact_hits[0]
+    if not exact_hits and len(ci_hits) == 1:
+        return ci_hits[0]
+    return None
+
+
+def _try_file_in_root(root: Path, rel: str) -> tuple[Path, str] | None:
+    try:
+        target = _safe_inside(root, rel)
+    except (OSError, ValueError):
+        return None
+    if target.is_file():
+        return target, target.relative_to(root.resolve()).as_posix()
+    return None
+
+
+def _resolve_place_file(server, identity: str, chat: str | None, place_id: str | None,
+                        raw_path: str, *, base_dir: str | None = None) -> tuple[Path, Path, str]:
+    """Resolve a user-clicked file reference strictly within authorized local roots.
+
+    Returns `(matched_root, target_path, canonical_rel_posix)`.
+    """
+    from harness.sdk import Problem
+
+    norm, is_abs = _clean_local_ref(raw_path)
+    stripped = _strip_line_suffix(norm)
+    candidates = [norm] if stripped == norm else [norm, stripped]
+    if "%" in norm:
+        for base_cand in list(candidates):
+            unq = unquote(base_cand)
+            if unq != base_cand and "\x00" not in unq and not unq.replace("\\", "/").startswith("//"):
+                candidates.append(unq)
+    primary, secondary = _authorized_local_roots(server, identity, chat, place_id=place_id)
+
+    if is_abs:
+        for cand in candidates:
+            try:
+                resolved = Path(cand).expanduser().resolve()
+            except OSError:
+                continue
+            if not resolved.is_file():
+                continue
+            if primary is not None:
+                p_base = primary.resolve()
+                if resolved == p_base or p_base in resolved.parents:
+                    return p_base, resolved, resolved.relative_to(p_base).as_posix()
+            for kind, root in secondary:
+                if resolved == root or root in resolved.parents:
+                    rel_part = resolved.relative_to(root).as_posix()
+                    if kind == "workspace":
+                        return root, resolved, f"workspace/{rel_part}"
+                    if kind == "artifacts":
+                        return root, resolved, f"artifacts/{rel_part}"
+                    return root, resolved, f"{root.name}/{rel_part}"
+            raise Problem(
+                f"file is outside connected project folders: {raw_path}",
+                "open with the system app",
+                code="outside_project",
+            )
+        raise ValueError(f"no file {raw_path!r}")
+
+    if primary is None and not secondary:
+        raise ValueError("this chat has no project folder")
+
+    clean_base = str(base_dir or "").strip().replace("\\", "/").strip("/")
+    had_traversal_attempt = False
+
+    # 1. Doc-relative resolution (e.g. `./sub.md` or `../AGENTS.md` from a Markdown preview in `docs/TESTING.md`)
+    if primary is not None and clean_base:
+        for cand in candidates:
+            joined = posixpath.normpath(posixpath.join(clean_base, cand))
+            if joined == ".." or joined.startswith("../"):
+                had_traversal_attempt = True
+                continue
+            hit = _try_file_in_root(primary, joined)
+            if hit is not None:
+                return primary, hit[0], hit[1]
+
+    # 2. Direct project-root relative resolution (enforces strict containment against `..` escape)
+    if primary is not None:
+        for cand in candidates:
+            rel_cand = cand.lstrip("/")
+            if rel_cand.startswith("./"):
+                rel_cand = rel_cand[2:]
+            try:
+                target = _safe_inside(primary, rel_cand)
+            except ValueError:
+                had_traversal_attempt = True
+                continue
+            if target.is_file():
+                return primary, target, target.relative_to(primary.resolve()).as_posix()
+            # Strip redundant root folder prefix (e.g. `harness-policy/src/harness/cli.py`)
+            root_prefix = primary.name + "/"
+            if rel_cand.startswith(root_prefix):
+                hit = _try_file_in_root(primary, rel_cand[len(root_prefix):])
+                if hit is not None:
+                    return primary, hit[0], hit[1]
+            elif os.name == "nt" and rel_cand.lower().startswith(root_prefix.lower()):
+                hit = _try_file_in_root(primary, rel_cand[len(root_prefix):])
+                if hit is not None:
+                    return primary, hit[0], hit[1]
+
+    if had_traversal_attempt:
+        raise ValueError("path must stay inside the project folder")
+
+    # 3. Explicit `workspace/` -> identity workspace_dir & `artifacts/` -> chat artifacts dir
+    for kind, root in secondary:
+        for cand in candidates:
+            rel_cand = cand.lstrip("/")
+            if rel_cand.startswith("./"):
+                rel_cand = rel_cand[2:]
+            if kind == "workspace":
+                sub = rel_cand[len("workspace/"):] if rel_cand.startswith("workspace/") else rel_cand
+                hit = _try_file_in_root(root, sub)
+                if hit is not None:
+                    return root, hit[0], f"workspace/{hit[1]}"
+            elif kind == "artifacts":
+                sub = rel_cand[len("artifacts/"):] if rel_cand.startswith("artifacts/") else rel_cand
+                if "/" not in sub:
+                    hit = _try_file_in_root(root, sub)
+                    if hit is not None:
+                        return root, hit[0], f"artifacts/{hit[1]}"
+
+    # 4. Bounded unique suffix match inside primary project root
+    if primary is not None:
+        for cand in candidates:
+            rel_cand = cand.lstrip("/")
+            if rel_cand.startswith("./"):
+                rel_cand = rel_cand[2:]
+            matched = _unique_suffix_match(primary, rel_cand)
+            if matched is not None:
+                return primary, matched, matched.relative_to(primary.resolve()).as_posix()
+
+    # 5. Connected sibling local folder places (private chats only; exact match first, then unique multi-segment suffix)
+    place_roots = [root for kind, root in secondary if kind.startswith("place:")]
+    if place_roots:
+        for cand in candidates:
+            rel_cand = cand.lstrip("/")
+            if rel_cand.startswith("./"):
+                rel_cand = rel_cand[2:]
+            direct_hits = []
+            for root in place_roots:
+                hit = _try_file_in_root(root, rel_cand)
+                if hit is None:
+                    root_prefix = root.name + "/"
+                    if rel_cand.startswith(root_prefix) or (os.name == "nt" and rel_cand.lower().startswith(root_prefix.lower())):
+                        hit = _try_file_in_root(root, rel_cand[len(root_prefix):])
+                if hit is not None:
+                    direct_hits.append((root, hit[0], f"{root.name}/{hit[1]}"))
+            if len(direct_hits) == 1:
+                return direct_hits[0]
+        for cand in candidates:
+            rel_cand = cand.lstrip("/")
+            if rel_cand.startswith("./"):
+                rel_cand = rel_cand[2:]
+            if "/" not in rel_cand:
+                continue
+            suffix_hits = []
+            for root in place_roots:
+                matched = _unique_suffix_match(root, rel_cand)
+                if matched is not None:
+                    suffix_hits.append((root, matched, f"{root.name}/{matched.relative_to(root.resolve()).as_posix()}"))
+            if len(suffix_hits) == 1:
+                return suffix_hits[0]
+
+    raise ValueError(f"no file {raw_path!r}")
+
+
 def place_file(server, body):
-    """GET {identity, chat?, place?, path, raw?}: inspect a project file, or get its bytes locally."""
+    """GET {identity, chat?, place?, path, base_dir?, raw?}: inspect a project file, or get its bytes locally."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
     chat = _one(body, "chat") or None
     place_id = _one(body, "place") or None
-    rel = str(_one(body, "path") or "").strip().replace("\\", "/").strip("/")
-    if not rel:
+    raw_input = str(_one(body, "path") or "").strip()
+    if not raw_input:
         raise ValueError("path is required")
+    base_dir = _one(body, "base_dir") or None
     raw_requested = str(_one(body, "raw") or "").lower() in ("1", "true")
     ssh_row = _place_ssh(server, identity, chat, place_id=place_id)
     if ssh_row is not None:
         if raw_requested:
             raise ValueError("raw files are only available in local projects")
+        rel = _strip_line_suffix(raw_input).replace("\\", "/").strip("/")
+        if base_dir and not rel.startswith("/"):
+            clean_base = str(base_dir).strip().replace("\\", "/").strip("/")
+            if clean_base and (rel.startswith("./") or rel.startswith("../")):
+                joined = posixpath.normpath(posixpath.join(clean_base, rel))
+                if joined != ".." and not joined.startswith("../"):
+                    rel = joined
         got = _ssh_call(ssh_row, "read", {"root": ssh_row.get("folder", "~"), "path": rel, "mode": "viewer"}, timeout=15.0)
         mime = _file_mime(rel, str(got.get("name") or rel), str(got.get("text") or "").startswith("%PDF-"))
         if mime == PDF_MIME:
             got = {**got, "binary": True, "text": "", "lines": 0, "truncated": False, "language": ""}
         return {**got, "mime": mime, "full_path": f"ssh://{ssh_row.get('target')}:{got.get('full_path') or rel}", "ssh": True}
-    root = _place_folder(server, identity, chat, place_id=place_id)
-    if root is None:
-        raise ValueError("this chat has no project folder")
-    target = _safe_inside(root, rel)
-    if not target.is_file():
-        raise ValueError(f"no file {rel!r}")
+    _matched_root, target, rel = _resolve_place_file(server, identity, chat, place_id, raw_input, base_dir=base_dir)
     size = target.stat().st_size
     with target.open("rb") as stream:
         raw = stream.read() if raw_requested else stream.read(_FILE_LIMIT)
@@ -741,7 +1058,7 @@ def terminal(server, body):
 
 
 def open_path(server, body):
-    """POST {path, editor?}: open a local file or folder in OS file manager or editor (VS Code)."""
+    """POST {path, editor?, identity?, chat?, place?, base_dir?}: open a local file or folder in OS file manager or editor (VS Code)."""
     raw = str(_one(body, "path") or "").strip()
     if not raw:
         raise ValueError("path is required")
@@ -755,6 +1072,24 @@ def open_path(server, body):
         if os.name == "nt" and re.match(r"^/[A-Za-z]:/", path):
             path = path[1:]
     target = Path(path).expanduser().resolve()
+    if not target.exists():
+        stripped = _strip_line_suffix(path)
+        if stripped != path:
+            alt = Path(stripped).expanduser().resolve()
+            if alt.exists():
+                target = alt
+    if not target.exists() and not Path(path).is_absolute():
+        identity = _one(body, "identity")
+        if identity:
+            try:
+                id_val = _identity_row(server, identity)["id"]
+                _r, resolved, _rel = _resolve_place_file(
+                    server, id_val, _one(body, "chat") or None, _one(body, "place") or None,
+                    raw, base_dir=_one(body, "base_dir") or None,
+                )
+                target = resolved
+            except Exception:
+                pass
     if not target.exists():
         raise ValueError(f"not found: {raw}")
     editor = str(_one(body, "editor") or "").strip().lower()
@@ -969,6 +1304,7 @@ def _list_artifacts(directory: Path) -> list[dict]:
         chat_artifact_mime,
         extract_chat_artifact_title,
         is_image_artifact_mime,
+        is_video_artifact_mime,
         is_valid_chat_artifact_name,
     )
 
@@ -982,7 +1318,8 @@ def _list_artifacts(directory: Path) -> list[dict]:
             st = path.stat()
             mime = chat_artifact_mime(path.name)
             is_img = is_image_artifact_mime(mime)
-            text = "" if is_img else path.read_text(encoding="utf-8", errors="replace")[:16384]
+            is_vid = is_video_artifact_mime(mime)
+            text = "" if (is_img or is_vid) else path.read_text(encoding="utf-8", errors="replace")[:16384]
         except (OSError, ValueError):
             continue
         title = extract_chat_artifact_title(text, mime, path.name)
@@ -991,6 +1328,7 @@ def _list_artifacts(directory: Path) -> list[dict]:
             "title": title,
             "mime": mime,
             "is_image": is_img,
+            "is_video": is_vid,
             "path": str(path),
             "size": st.st_size,
             "updated": st.st_mtime,
@@ -1000,13 +1338,13 @@ def _list_artifacts(directory: Path) -> list[dict]:
 
 
 def artifacts(server, body):
-    """GET {identity, chat}: list local Markdown/HTML/image artifacts for a chat, newest first."""
+    """GET {identity, chat}: list local Markdown/HTML/image/video artifacts for a chat, newest first."""
     directory = _artifacts_dir(server, _one(body, "identity"), _one(body, "chat") or "main")
     return {"artifacts": _list_artifacts(directory)}
 
 
 def artifact(server, body):
-    """GET {identity, chat, name, raw?}: read one local Markdown/HTML/image artifact as JSON,
+    """GET {identity, chat, name, raw?}: read one local Markdown/HTML/image/video artifact as JSON,
     or serve its raw bytes with strict CSP and nosniff when `raw=1`."""
     import hashlib
     from urllib.parse import urlencode
@@ -1014,6 +1352,7 @@ def artifact(server, body):
         chat_artifact_mime,
         extract_chat_artifact_title,
         is_image_artifact_mime,
+        is_video_artifact_mime,
         is_valid_chat_artifact_name,
     )
 
@@ -1022,7 +1361,7 @@ def artifact(server, body):
     directory = _artifacts_dir(server, identity, chat)
     name = str(_one(body, "name") or "").strip()
     if not is_valid_chat_artifact_name(name):
-        raise ValueError("artifact name must be a plain .md, .html, .png, .jpg, .jpeg, .webp, or .svg filename")
+        raise ValueError("artifact name must be a plain .md, .html, .png, .jpg, .jpeg, .webp, .svg, .mp4, .webm, .ogv, or .mov filename")
     raw_target = directory / name
     if raw_target.is_symlink():
         raise ValueError(f"artifact not found: {name}")
@@ -1033,14 +1372,15 @@ def artifact(server, body):
     raw_bytes = target.read_bytes()
     mime = chat_artifact_mime(target.name)
     is_img = is_image_artifact_mime(mime)
+    is_vid = is_video_artifact_mime(mime)
     raw_requested = str(_one(body, "raw") or "").lower() in ("1", "true")
     if raw_requested:
         headers = [
             ("X-Content-Type-Options", "nosniff"),
-            ("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"),
+            ("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; media-src 'self' data: blob:; style-src 'unsafe-inline'"),
         ]
         return (raw_bytes, mime, headers)
-    text = "" if (is_img and mime != "image/svg+xml") else raw_bytes.decode("utf-8", errors="replace")
+    text = "" if (is_vid or (is_img and mime != "image/svg+xml")) else raw_bytes.decode("utf-8", errors="replace")
     title = extract_chat_artifact_title(text, mime, target.name)
     rev = hashlib.sha256(raw_bytes).hexdigest()[:12]
     qs = urlencode({"identity": identity, "chat": chat, "name": target.name, "raw": "1", "v": rev})
@@ -1049,6 +1389,7 @@ def artifact(server, body):
         "title": title,
         "mime": mime,
         "is_image": is_img,
+        "is_video": is_vid,
         "rev": rev,
         "path": str(target),
         "url": f"/api/app/artifact?{qs}",

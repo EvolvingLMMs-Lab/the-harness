@@ -693,6 +693,7 @@ class _LifeContextMixin:
                     tool_hints.append(
                         f'For long-form plans or specs, publish to this chat\'s Artifact panel with '
                         f'{prefix}write_artifact(name="...", title="...", summary="...", content="# ...", request_approval=True); '
+                        f'for inline images or videos (.png/.svg/.mp4/.webm), pass path="..." to {prefix}write_artifact; '
                         f'for inline interactive HTML widgets, publish a self-contained .html artifact '
                         f'(no external CDNs; use --bg/--surface/--card/--fg/--muted/--border/--accent and window.harness.draft/send).'
                     )

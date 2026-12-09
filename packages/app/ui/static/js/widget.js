@@ -11,7 +11,7 @@ import { get, failed, sessionKey } from './api.js'
 import { esc, tt, language } from './i18n.js'
 
 export const WIDGET_SANDBOX = 'allow-scripts'
-export const WIDGET_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;"
+export const WIDGET_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:;"
 export const MIN_INLINE_HEIGHT = 80
 export const MAX_INLINE_HEIGHT = 640
 export const DEFAULT_INLINE_HEIGHT = 180
@@ -445,6 +445,22 @@ export function artifactRawUrl(identity, chat, name, rev = '') {
     return `/api/app/artifact?${q.toString()}`
 }
 
+export function placeFileRawUrl(app, relPath, baseDir = '') {
+    const q = new URLSearchParams()
+    if (app && app.identity && app.identity.id) q.set('identity', app.identity.id)
+    const scope = app && typeof app.chatScope === 'function'
+        ? app.chatScope(app.chat)
+        : (app && app.isDraft && app.isDraft(app.chat) ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : (app && app.chat ? { chat: app.chat } : {}))
+    if (scope.chat) q.set('chat', scope.chat)
+    if (scope.place) q.set('place', scope.place)
+    q.set('path', String(relPath || ''))
+    if (baseDir) q.set('base_dir', String(baseDir))
+    q.set('raw', '1')
+    const tok = sessionKey()
+    if (tok) q.set('token', tok)
+    return `/api/app/place_file?${q.toString()}`
+}
+
 export function hydrateWidgets(root, app) {
     if (!root || !root.querySelectorAll || !app || !app.identity) return
     const id = app.identity.id
@@ -473,6 +489,53 @@ export function hydrateWidgets(root, app) {
         }
         stage.innerHTML = ''
         stage.appendChild(img)
+    })
+
+    // Hydrate inline video artifact cards via /api/app/artifact?raw=1 (supports HTTP Range/206 seek).
+    const vidCards = [...root.querySelectorAll('.pe.art-vid-card[data-art-vid-key]')]
+    vidCards.forEach((card) => {
+        const key = card.getAttribute('data-art-vid-key') || ''
+        const name = card.getAttribute('data-art-vid-name') || ''
+        const rev = card.getAttribute('data-art-vid-rev') || ''
+        if (!key || !name) return
+        if (card._artVidKey === key && card.querySelector('video.art-vid')) return
+        const stage = card.querySelector('.art-vid-stage')
+        if (!stage) return
+        card._artVidKey = key
+        const video = document.createElement('video')
+        video.className = 'art-vid'
+        video.controls = true
+        video.preload = 'metadata'
+        video.playsInline = true
+        video.setAttribute('playsinline', '')
+        video.src = artifactRawUrl(id, chat, name, rev)
+        video.onerror = () => {
+            if (!card.isConnected) return
+            stage.innerHTML = `<div class="wg-err">${esc(tt('无法加载视频产物', 'Failed to load video artifact'))}</div>`
+        }
+        stage.innerHTML = ''
+        stage.appendChild(video)
+    })
+
+    // Hydrate local Markdown images/videos in chat messages via /api/app/place_file?raw=1.
+    const localMedia = [...root.querySelectorAll('[data-local-media]')]
+    localMedia.forEach((el) => {
+        const rawPath = el.getAttribute('data-local-media') || ''
+        if (!rawPath) return
+        const mediaKey = `${id}/${chat || ''}/${rawPath}`
+        if (el._localMediaKey === mediaKey && el.getAttribute('src')) return
+        el._localMediaKey = mediaKey
+        el.setAttribute('src', placeFileRawUrl(app, rawPath))
+        el.onerror = () => {
+            if (!el.isConnected) return
+            const btn = document.createElement('button')
+            btn.type = 'button'
+            btn.className = 'md-file'
+            btn.dataset.act = 'open-file'
+            btn.dataset.arg = rawPath
+            btn.textContent = el.getAttribute('alt') || rawPath
+            el.replaceWith(btn)
+        }
     })
 
     const nodes = [...root.querySelectorAll('.pe.widget[data-widget-key]')]

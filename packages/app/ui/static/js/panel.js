@@ -443,34 +443,90 @@ const chatScope = (app, chat = app.chat) => (
         : (app.isDraft && app.isDraft(chat) ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : { chat })
 )
 
+function splitPathAndLine(rawPath) {
+    let str = String(rawPath || '').trim()
+    let line = null
+    const hashLine = /#L(\d+)(?:-L?\d+)?$/i.exec(str)
+    if (hashLine) {
+        line = Number(hashLine[1])
+        str = str.slice(0, hashLine.index)
+    } else {
+        const hashAny = /#[^/\\]*$/.exec(str)
+        if (hashAny) str = str.slice(0, hashAny.index)
+    }
+    const colonLine = /:(\d+)(?::\d+)?$/.exec(str)
+    if (colonLine && colonLine.index > 1) {
+        if (line == null) line = Number(colonLine[1])
+        str = str.slice(0, colonLine.index)
+    }
+    return { path: str, line: Number.isFinite(line) && line > 0 ? Math.floor(line) : null }
+}
+
+function parentDirOf(filePath) {
+    const clean = String(filePath || '').replaceAll('\\', '/').replace(/\/+$/, '')
+    const idx = clean.lastIndexOf('/')
+    return idx > 0 ? clean.slice(0, idx) : ''
+}
+
+function isAbsoluteLocalPath(p) {
+    const s = String(p || '').trim()
+    return /^file:\/\//i.test(s) || /^[a-z]:[/\\]/i.test(s) || (s.startsWith('/') && !s.startsWith('//'))
+}
+
 async function loadFileTab(app, chat, tab) {
     if (!tab || !tab.data || !tab.data.path) return
     const loadSeq = (tab.data.loadSeq || 0) + 1
     tab.data.loadSeq = loadSeq
     tab.data.error = null
-    const query = { identity: app.identity.id, ...chatScope(app, chat), path: tab.data.path }
+    const query = {
+        identity: app.identity.id,
+        ...chatScope(app, chat),
+        path: tab.data.path,
+        ...(tab.data.baseDir ? { base_dir: tab.data.baseDir } : {}),
+    }
     const data = await get('/api/app/place_file', query)
     if (tab.data.loadSeq !== loadSeq) return
     if (!data) {
         const why = failed.get('/api/app/place_file') || { error: tt('无法加载文件。', 'Failed to load file.') }
+        if (why && why.code === 'outside_project' && isAbsoluteLocalPath(tab.data.path)) {
+            tabStore.closeTab(chat, tab.id)
+            const opened = await post('/api/app/open_path', { path: tab.data.path })
+            if (!opened.ok) said(opened)
+            if (app.chat === chat) render(app, { force: false })
+            return
+        }
         tab.data.error = why
         said({ ok: false, ...why })
         if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
         return
     }
     tab.data.viewing = data
-    tab.data.fileQuery = query
+    if (data.path && typeof data.path === 'string') {
+        tab.data.path = data.path
+        tab.data.baseDir = ''
+    }
+    tab.data.fileQuery = {
+        identity: app.identity.id,
+        ...chatScope(app, chat),
+        path: tab.data.path,
+    }
     tab.data.error = null
     if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
 }
 
-export async function openFile(app, relPath, line = null) {
-    const clean = normalizeTabPath(relPath)
+export async function openFile(app, relPath, line = null, opts = {}) {
+    const parsed = splitPathAndLine(relPath)
+    const clean = normalizeTabPath(parsed.path)
     if (!clean) return
-    const targetLine = line != null && Number.isFinite(Number(line)) && Number(line) > 0 ? Math.floor(Number(line)) : null
+    const effectiveLine = line != null ? line : parsed.line
+    const targetLine = effectiveLine != null && Number.isFinite(Number(effectiveLine)) && Number(effectiveLine) > 0
+        ? Math.floor(Number(effectiveLine))
+        : null
+    const baseDir = opts && opts.basePath ? parentDirOf(opts.basePath) : String((opts && opts.baseDir) || '')
     const chat = app.chat
     const { tab } = tabStore.openTab(chat, { kind: 'file', path: clean, targetLine })
     tab.data.targetLine = targetLine
+    tab.data.baseDir = baseDir
     if (targetLine) tab.data.fileMode = 'source'
     sidePanelOpen = true
     render(app, { force: false })
@@ -1545,6 +1601,15 @@ function buildArtifactHtml(tab) {
         return loading()
     }
     const mime = String(viewing.mime || '').toLowerCase()
+    const isVideo = !!(viewing.is_video || /^video\//.test(mime) || /\.(mp4|webm|ogv|mov)$/i.test(String(viewing.name || '')))
+    if (isVideo) {
+        const rawBase = String(viewing.url || '')
+        const tok = sessionKey()
+        const src = rawBase && tok && !/[?&]token=/.test(rawBase)
+            ? `${rawBase}${rawBase.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`
+            : rawBase
+        return `<div class="pane-scroll"><div class="art-vid-panel"><video class="art-vid" src="${esc(src)}" controls preload="metadata" playsinline></video></div></div>`
+    }
     const isImage = !!(viewing.is_image || /^image\//.test(mime) || /\.(png|jpe?g|webp|svg)$/i.test(String(viewing.name || '')))
     if (isImage) {
         const rawBase = String(viewing.url || '')
@@ -1681,7 +1746,23 @@ function buildFileHtml(tab) {
     if (toggleable && viewMode === 'preview') {
         const meta = `<div class="fv-meta">${f.lines} ${tt('行', 'lines')} · ${formatSize(f.size)}${f.truncated ? ' · ' + tt('已截断', 'truncated') : ''}</div>`
         if (previewKind === 'markdown') {
-            return header + meta + `<div class="pane-scroll fv-preview"><div class="art-view md fv-md">${markdown(f.text || '')}</div></div>`
+            const baseDir = parentDirOf(f.path || '')
+            const resolveMediaSrc = tab.data.fileQuery
+                ? (target) => {
+                    const q = new URLSearchParams({
+                        identity: tab.data.fileQuery.identity || '',
+                        ...(tab.data.fileQuery.chat ? { chat: tab.data.fileQuery.chat } : {}),
+                        ...(tab.data.fileQuery.place ? { place: tab.data.fileQuery.place } : {}),
+                        path: target,
+                        ...(baseDir ? { base_dir: baseDir } : {}),
+                        raw: '1',
+                    })
+                    const token = sessionKey()
+                    if (token) q.set('token', token)
+                    return `/api/app/place_file?${q.toString()}`
+                }
+                : null
+            return header + meta + `<div class="pane-scroll fv-preview"><div class="art-view md fv-md" data-base-path="${esc(f.path || '')}">${markdown(f.text || '', resolveMediaSrc ? { resolveMediaSrc } : {})}</div></div>`
         }
         if (previewKind === 'html') {
             return header + meta + `<iframe class="fv-html fv-preview" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(f.name || f.path)}" srcdoc="${esc(f.text || '')}"></iframe>`

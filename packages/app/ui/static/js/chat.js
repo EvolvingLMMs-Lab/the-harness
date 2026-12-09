@@ -1699,7 +1699,7 @@ export function summaryCard(s) {
         + `<button type="button" class="lnk" data-act="customizations" data-arg="skills">${tt('打开技能与自定义 →', 'Open Skills & Customizations →')}</button></div>`
 }
 
-// Local Markdown plan / spec artifact card, inline interactive HTML widget, or safe inline image artifact
+// Local Markdown plan / spec artifact card, inline interactive HTML widget, safe inline image, or inline video artifact
 export function artifactCard(r, awaiting) {
     const name = String(r.name || 'implementation_plan.md')
     const title = String(r.title || name)
@@ -1708,8 +1708,24 @@ export function artifactCard(r, awaiting) {
     const mime = String(r.mime || '').toLowerCase()
     const isHtml = mime === 'text/html' || /\.html?$/i.test(name)
     const isImage = /^image\/(png|jpeg|webp|svg\+xml)$/.test(mime) || /\.(png|jpe?g|webp|svg)$/i.test(name)
+    const isVideo = /^video\/(mp4|webm|ogg|quicktime)$/.test(mime) || /\.(mp4|webm|ogv|mov)$/i.test(name)
     const isInlineHtml = isHtml && r.display !== 'card'
     const isInlineImage = isImage && r.display !== 'card'
+    const isInlineVideo = isVideo && r.display !== 'card'
+    if (isInlineVideo) {
+        const rev = String(r.rev || r.time || r.seq || '0')
+        const vidKey = `vid:${name}:${rev}`
+        return `<div class="pe art-vid-card" data-artifact="${esc(name)}" data-widget-key="${esc(vidKey)}" data-art-vid-key="${esc(vidKey)}" data-art-vid-name="${esc(name)}" data-art-vid-rev="${esc(rev)}" data-art-vid-title="${esc(title)}">`
+            + `<div class="art-img-head">`
+            + `<b class="art-img-title">${esc(title)}</b><span class="code">${esc(name)}</span>`
+            + `<span class="grow"></span>`
+            + `<button type="button" class="wg-btn" data-act="artifact-open" data-arg="${esc(name)}" data-tip="${esc(tt('展开到右侧面板', 'Expand in side panel'))}" aria-label="${esc(tt('展开到右侧面板', 'Expand in side panel'))}">${icon('maximize', 13)}</button>`
+            + `</div>`
+            + `<div class="art-vid-stage"><div class="wg-loading"><span class="spin"></span></div></div>`
+            + (summary ? `<p class="art-img-sum">${esc(summary)}</p>` : '')
+            + (awaiting ? `<div class="wg-approve"><button type="button" class="pri" data-act="artifact-approve" data-arg="${esc(name)}">${tt('批准并执行', 'Approve & Proceed')}</button></div>` : '')
+            + `</div>`
+    }
     if (isInlineImage) {
         const rev = String(r.rev || r.time || r.seq || '0')
         const imgKey = `img:${name}:${rev}`
@@ -1737,7 +1753,7 @@ export function artifactCard(r, awaiting) {
             + (awaiting ? `<div class="wg-approve"><button type="button" class="pri" data-act="artifact-approve" data-arg="${esc(name)}">${tt('批准并执行', 'Approve & Proceed')}</button></div>` : '')
             + `</div>`
     }
-    const openLabel = isImage ? tt('查看图片', 'View image') : (isHtml ? tt('打开预览', 'Open preview') : tt('查看方案', 'View plan'))
+    const openLabel = isVideo ? tt('查看视频', 'View video') : (isImage ? tt('查看图片', 'View image') : (isHtml ? tt('打开预览', 'Open preview') : tt('查看方案', 'View plan')))
     const extLabel = tt('打开本地文件', 'Open local file')
     return `<div class="pe card artifact" data-artifact="${esc(name)}">`
         + `<div class="ah"><b>${icon('file', 14)}<span>${esc(title)}</span></b><span class="code">${esc(name)}</span></div>`

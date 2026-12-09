@@ -438,13 +438,13 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "write_artifact": (
-        "Publish Markdown (.md), HTML widget (.html), or image to this chat's Artifact panel.",
+        "Publish Markdown (.md), HTML widget (.html), image, or video (.mp4/.webm) to this chat's Artifact panel.",
         {
             "type": "object",
             "properties": {
                 "content": {"type": "string"},
                 "path": {"type": "string"},
-                "name": {"type": "string", "description": "Filename (.md/.html/.png/.svg)."},
+                "name": {"type": "string", "description": "Filename (.md/.html/.png/.svg/.mp4/.webm)."},
                 "title": {"type": "string"},
                 "summary": {"type": "string"},
                 "display": {"type": "string", "enum": ["inline", "card"]},

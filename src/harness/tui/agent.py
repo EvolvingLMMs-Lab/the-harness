@@ -629,20 +629,31 @@ def notice(title, records):
 
 
 def artifact_lines(record: dict, *, awaiting_approval: bool | None = None) -> list:
-    """Format one artifact turn-footer entry (Markdown doc or interactive HTML widget)."""
+    """Format one artifact turn-footer entry (Markdown doc, HTML widget, image, or video)."""
     name = str(record.get("name") or "artifact.md")
     title = str(record.get("title") or name)
     summary = _text(record.get("summary"), 120)
-    is_html = record.get("mime") == "text/html" or name.lower().endswith((".html", ".htm"))
+    mime = str(record.get("mime") or "").lower()
+    low = name.lower()
+    is_html = mime == "text/html" or low.endswith((".html", ".htm"))
+    is_video = mime.startswith("video/") or low.endswith((".mp4", ".webm", ".ogv", ".mov"))
+    is_image = mime.startswith("image/") or low.endswith((".png", ".jpg", ".jpeg", ".webp", ".svg"))
     awaiting = bool(record.get("request_approval")) if awaiting_approval is None else bool(awaiting_approval)
     suffix = " · awaiting approval" if awaiting else ""
-    label = "🧩 widget  " if is_html else "📄 artifact  "
+    if is_html:
+        label = "🧩 widget  "
+    elif is_video:
+        label = "🎬 video  "
+    elif is_image:
+        label = "🖼 image  "
+    else:
+        label = "📄 artifact  "
     out = [(f"{label}{title} ({name}){suffix}", "cyan")]
     if summary:
         out.append((f"  {summary}", "dim"))
     if awaiting:
         hint = f"  /artifacts {name} to review & approve"
-    elif is_html:
+    elif is_html or is_video or is_image:
         hint = f"  /artifacts {name} to open or inspect"
     else:
         hint = f"  /artifacts {name} to read"

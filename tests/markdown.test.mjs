@@ -180,3 +180,36 @@ test('handles escaped \\$ and \\\\$x$ boundaries, unclosed $$+$, and masks empha
     const customKatex = renderMarkdown('Value $x$', { katex: { renderToString: (t) => `<span class="custom-tex">${t}</span>` } })
     assert.match(customKatex, /<span class="math-inline"><span class="custom-tex">x<\/span><\/span>/)
 })
+
+test('wires relative, file://, and line-anchored Markdown links and codespans safely', () => {
+    const html = renderMarkdown(
+        '[AGENTS](../AGENTS.md) '
+        + '[cover](building-autonomous-agents/pieces/cover/cover.js) '
+        + '[host](file:///C:/repo/packages/app/host.py#L505-L520) '
+        + '[unix](/repo/src/app.py:18) '
+        + '`src/app.py:42` `./out/demo.mp4` `packages\\app\\host.py#L99` '
+        + '[bad-scheme](vbscript:msgbox) [anchor](#section-1)'
+    )
+    assert.match(html, /data-act="open-file" data-arg="\.\.\/AGENTS\.md"/)
+    assert.match(html, /data-act="open-file" data-arg="building-autonomous-agents\/pieces\/cover\/cover\.js"/)
+    assert.match(html, /data-act="open-file" data-arg="C:\/repo\/packages\/app\/host\.py" data-line="505"/)
+    assert.match(html, /data-act="open-file" data-arg="\/repo\/src\/app\.py" data-line="18"/)
+    assert.match(html, /data-act="open-file" data-arg="src\/app\.py" data-line="42"/)
+    assert.match(html, /data-act="open-file" data-arg="\.\/out\/demo\.mp4"/)
+    assert.match(html, /data-act="open-file" data-arg="packages\/app\/host\.py" data-line="99"/)
+    assert.doesNotMatch(html, /vbscript:/i)
+    assert.doesNotMatch(html, /data-arg="#section-1"/)
+})
+
+test('renders local Markdown images and videos safely with deferred or direct media resolution', () => {
+    const chatHtml = renderMarkdown('![arch](docs/arch.png) ![demo](out/demo.mp4) ![bad](javascript:alert(1))')
+    assert.match(chatHtml, /<img class="md-img" data-local-media="docs\/arch\.png" alt="arch"/)
+    assert.match(chatHtml, /<video class="md-vid" data-local-media="out\/demo\.mp4" controls preload="metadata" playsinline><\/video>/)
+    assert.doesNotMatch(chatHtml, /javascript:/i)
+
+    const resolvedHtml = renderMarkdown('![arch](./arch.png) ![demo](./demo.mp4)', {
+        resolveMediaSrc: (p) => `/api/app/place_file?path=${encodeURIComponent(p)}&raw=1`,
+    })
+    assert.match(resolvedHtml, /<img class="md-img" src="\/api\/app\/place_file\?path=\.%2Farch\.png&amp;raw=1"/)
+    assert.match(resolvedHtml, /<video class="md-vid" src="\/api\/app\/place_file\?path=\.%2Fdemo\.mp4&amp;raw=1" controls preload="metadata" playsinline><\/video>/)
+})

@@ -610,3 +610,89 @@ test('force overview refresh sends refresh=1 and retries pending PRs without ref
     assert.doesNotMatch(overviewUrls[1], /refresh=1/, 'pending follow-up poll must not re-send refresh=1')
     assert.ok(paneEl.innerHTML.includes('#294'), 'overview updates DOM with newly fetched PR')
 })
+
+test('panel opens doc-relative links with base_dir, previews video artifacts, and delegates outside_project paths', async () => {
+    const app = makeApp('chat-links-media')
+    const requestedUrls = []
+    const postedPaths = []
+    fetchHandler = async (url, init) => {
+        requestedUrls.push(url)
+        if (url === '/api/app/open_path') {
+            postedPaths.push(JSON.parse(init.body))
+            return { ok: true, status: 200, json: async () => ({ ok: true, opened_with: 'system' }) }
+        }
+        if (url.startsWith('/api/app/place_file')) {
+            const u = new URL(url, 'http://localhost')
+            const p = u.searchParams.get('path') || ''
+            if (p.startsWith('C:/external/')) {
+                return { ok: false, status: 400, json: async () => ({ error: 'outside', code: 'outside_project' }) }
+            }
+            if (p === 'docs/guide.md') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        path: 'docs/guide.md',
+                        name: 'guide.md',
+                        full_path: '/project/docs/guide.md',
+                        mime: 'text/markdown',
+                        language: 'markdown',
+                        binary: false,
+                        size: 64,
+                        lines: 2,
+                        text: '# Guide\n![fig](./shot.png)\n![clip](./demo.mp4)',
+                    }),
+                }
+            }
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    path: 'AGENTS.md',
+                    name: 'AGENTS.md',
+                    full_path: '/project/AGENTS.md',
+                    mime: 'text/markdown',
+                    language: 'markdown',
+                    binary: false,
+                    size: 20,
+                    lines: 1,
+                    text: '# Agents',
+                }),
+            }
+        }
+        if (url.startsWith('/api/app/artifact')) {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    name: 'cover.mp4',
+                    title: 'Cover',
+                    mime: 'video/mp4',
+                    is_video: true,
+                    url: '/api/app/artifact?identity=default&chat=chat-links-media&name=cover.mp4&raw=1',
+                    text: '',
+                }),
+            }
+        }
+        return { ok: true, status: 200, json: async () => ({}) }
+    }
+
+    // Markdown file preview carries data-base-path and resolves relative images & videos via raw place_file
+    await panel.openFile(app, 'docs/guide.md')
+    assert.match(paneEl.innerHTML, /data-base-path="docs\/guide\.md"/)
+    assert.match(paneEl.innerHTML, /<img class="md-img" src="\/api\/app\/place_file\?[^"]*path=\.%2Fshot\.png[^"]*base_dir=docs[^"]*raw=1/)
+    assert.match(paneEl.innerHTML, /<video class="md-vid" src="\/api\/app\/place_file\?[^"]*path=\.%2Fdemo\.mp4[^"]*base_dir=docs[^"]*raw=1/)
+
+    // Clicking ../AGENTS.md from docs/guide.md passes base_dir=docs
+    await panel.openFile(app, '../AGENTS.md#L1', null, { basePath: 'docs/guide.md' })
+    assert.ok(requestedUrls.some((u) => u.includes('path=..%2FAGENTS.md') && u.includes('base_dir=docs')))
+
+    // Video artifact in side panel renders native <video class="art-vid">
+    await panel.openArtifact(app, 'cover.mp4')
+    assert.match(paneEl.innerHTML, /<video class="art-vid" src="\/api\/app\/artifact\?[^"]*name=cover\.mp4[^"]*raw=1/)
+
+    // Absolute file outside connected project delegates cleanly to /api/app/open_path
+    await panel.openFile(app, 'C:/external/report.txt')
+    assert.equal(postedPaths.length, 1)
+    assert.equal(postedPaths[0].path, 'C:/external/report.txt')
+})

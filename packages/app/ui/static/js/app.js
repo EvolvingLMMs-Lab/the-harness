@@ -1338,12 +1338,34 @@ function actions() {
     on('latest', () => thread.toLatest())
     on('feed-older', () => app.loadOlder(app.chat))
     on('copy-code', (n) => copy(n.closest('.cb').querySelector('pre').textContent))
-    on('open-file', (n) => panel.openFile(app, n.dataset.path || n.dataset.arg, n.dataset.line ? Number(n.dataset.line) : null))
+    on('open-file', (n) => {
+        const baseHost = n && typeof n.closest === 'function' ? n.closest('[data-base-path]') : null
+        const basePath = baseHost ? (baseHost.dataset.basePath || '') : ''
+        return panel.openFile(
+            app,
+            n.dataset.path || n.dataset.arg,
+            n.dataset.line ? Number(n.dataset.line) : null,
+            basePath ? { basePath } : {},
+        )
+    })
     on('artifact-open', (n) => panel.openArtifact(app, n.dataset.arg))
     on('open-preview', (n) => panel.openUrl(app, n.dataset.arg))
     on('artifact-copy', () => panel.copyViewingArtifact(app))
     on('artifact-open-external', (n) => panel.openViewingArtifactExternal(n.dataset.full))
-    on('open-local-path', async (n) => { const r = await post('/api/app/open_path', { path: n.dataset.arg }); if (!r.ok) said(r) })
+    on('open-local-path', async (n) => {
+        const baseHost = n && typeof n.closest === 'function' ? n.closest('[data-base-path]') : null
+        const basePath = baseHost ? (baseHost.dataset.basePath || '') : ''
+        const cleanBase = basePath.replaceAll('\\', '/')
+        const baseDir = cleanBase.includes('/') ? cleanBase.slice(0, cleanBase.lastIndexOf('/')) : ''
+        const scope = app.chatScope ? app.chatScope(app.chat) : (app.chat ? { chat: app.chat } : {})
+        const r = await post('/api/app/open_path', {
+            path: n.dataset.arg,
+            ...(app.identity && app.identity.id ? { identity: app.identity.id } : {}),
+            ...scope,
+            ...(baseDir ? { base_dir: baseDir } : {}),
+        })
+        if (!r.ok) said(r)
+    })
     on('artifact-approve', async (n) => {
         const row = app.row()
         if ((row.mode || ((app.values.approvals || {}).mode) || 'auto') === 'plan') {
