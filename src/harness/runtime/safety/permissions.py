@@ -50,15 +50,26 @@ _DELETES = ("os.remove", "os.rmdir", "shutil.rmtree")
 _DELETERS = frozenset(("rm", "rmdir", "unlink", "shred", "del", "erase", "rd", "remove-item"))
 
 
+def _strip_win_extended(path: str) -> str:
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    if path.startswith("\\\\?\\"):
+        return path[4:]
+    return path
+
+
 def credentials(path: str) -> bool:
     """Whether `path` is a file that holds credentials, by the names such files have, or
     the harness's own config.toml (its [keys])."""
-    parts = Path(path).parts
+    clean = _strip_win_extended(str(path))
+    parts = Path(clean).parts
     name = parts[-1].lower() if parts else ""
     return (name in _CREDENTIAL_FILES or name.startswith(".env.")
-            or any(part.lower() in _CREDENTIAL_FOLDERS for part in parts[:-1])
+            or any(part.lower() in _CREDENTIAL_FOLDERS for part in parts)
             or len(parts) > 1 and (parts[-2].lower(), name) in _CREDENTIAL_PLACES
-            or name == "config.toml" and os.path.realpath(path) == os.path.realpath(data() / "config.toml"))
+            or (name == "config.toml"
+                and os.path.normcase(_strip_win_extended(os.path.realpath(clean)))
+                == os.path.normcase(_strip_win_extended(os.path.realpath(data() / "config.toml")))))
 
 
 def level_of(policy: dict, action: str, key: str) -> str:
@@ -202,7 +213,7 @@ def install(allowed: set, writable: list, ask, sending=(), *, check_local_writes
     addresses = {}
 
     def real(path) -> str:
-        return os.path.normcase(os.path.realpath(os.fsdecode(path)))
+        return os.path.normcase(_strip_win_extended(os.path.realpath(os.fsdecode(path))))
 
     roots = () if check_local_writes else tuple(dict.fromkeys(real(path) for path in writable))
 
@@ -279,7 +290,18 @@ def install(allowed: set, writable: list, ask, sending=(), *, check_local_writes
             line = os.fsdecode(line)
         else:
             # (os.exec: path, args; os.spawn: mode, path, args; os.posix_spawn: path, argv; os.startfile: path)
-            line = os.fsdecode(next((part for part in args if isinstance(part, (str, bytes, os.PathLike))), ""))
+            exe = os.fsdecode(next((part for part in args if isinstance(part, (str, bytes, os.PathLike))), ""))
+            argv = next(
+                (part for part in args
+                 if isinstance(part, (list, tuple)) and part
+                 and all(isinstance(x, (str, bytes, os.PathLike)) for x in part)),
+                None,
+            )
+            if argv is not None:
+                decoded = [os.fsdecode(x) for x in argv]
+                line = " ".join([exe, *decoded[1:]] if exe else decoded)
+            else:
+                line = exe
         first = line.split()[0] if line.split() else ""
         name = os.path.basename(first.strip("\"'")).lower()
         words = " ".join([name.removesuffix(".exe"), *line.split()[1:]]).lower()
@@ -323,8 +345,10 @@ def install(allowed: set, writable: list, ask, sending=(), *, check_local_writes
             writes = ((isinstance(mode, str) and any(c in mode for c in "wax+"))
                       or (isinstance(flags, int) and bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT
                                                                    | os.O_APPEND | os.O_TRUNC))))
-            if credentials(os.fsdecode(path)):
-                decide("read", real(path), f"open {os.fsdecode(path)}, which holds credentials", "credentials")
+            raw_path = os.fsdecode(path)
+            resolved_path = real(path)
+            if credentials(raw_path) or credentials(resolved_path):
+                decide("read", resolved_path, f"open {raw_path}, which holds credentials", "credentials")
             elif writes:
                 beyond = outside(path)
                 if beyond is not None:
@@ -337,7 +361,7 @@ def install(allowed: set, writable: list, ask, sending=(), *, check_local_writes
             if beyond is not None:
                 decide("write", beyond, f"delete {beyond}", "deleting")
         elif event in ("os.mkdir", "os.rename", "os.link", "os.symlink", "os.truncate", "os.chmod", "os.chown"):
-            for path in args[:2] if event in ("os.rename", "os.link") else args[:1]:
+            for path in args[:2] if event in ("os.rename", "os.link", "os.symlink") else args[:1]:
                 beyond = outside(path) if isinstance(path, (str, bytes, os.PathLike)) else None
                 if beyond is not None:
                     if event == "os.mkdir" and getattr(asking, "temp_allowed", None) == beyond:

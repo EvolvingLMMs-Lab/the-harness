@@ -288,11 +288,21 @@ def install_network_guard(allowed: set[tuple[str, int]]) -> None:
         if event == "socket.getaddrinfo":
             if str(args[0]) not in hosts and str(args[0]) not in addresses:
                 raise PermissionError(f"programs may not resolve {args[0]!r}")
-        elif event == "socket.connect":
-            if not permitted(args[1]):
+        elif event == "socket.gethostbyname":
+            name = args[0].decode("ascii", "replace") if isinstance(args[0], (bytes, bytearray)) else str(args[0])
+            if name not in hosts and name not in addresses:
+                raise PermissionError(f"programs may not resolve {name!r}")
+        elif event == "socket.getnameinfo":
+            if not permitted(args[0]):
+                raise PermissionError(f"programs may not resolve {args[0]!r}")
+        elif event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
+            address = args[1] if len(args) > 1 else None
+            if event == "socket.sendmsg" and address is None:
+                return
+            if not permitted(address):
                 resolve()  # addresses of the allowed names may have changed
-                if not permitted(args[1]):
-                    raise PermissionError(f"programs may not connect to {args[1]!r}")
+                if not permitted(address):
+                    raise PermissionError(f"programs may not connect to {address!r}")
         elif event.startswith(_BLOCKED_EVENTS):
             raise PermissionError(f"programs may not use {event}")
 
@@ -305,7 +315,7 @@ def install_private_guard(paths: list, report) -> list[str]:
     rest of the isolation, and call `report(event, path)` first for each attempt (the
     trace records it). Paths are compared resolved and, on Windows, without case. Returns
     the guarded roots."""
-    roots = tuple(dict.fromkeys(os.path.normcase(os.path.realpath(os.fspath(path))) for path in paths if path))
+    roots = tuple(dict.fromkeys(os.path.normcase(_real(os.fspath(path))) for path in paths if path))
     if not roots:
         return []
     reporting = threading.local()
@@ -313,7 +323,7 @@ def install_private_guard(paths: list, report) -> list[str]:
     def private(path) -> str | None:
         if isinstance(path, int) or path is None:
             return None
-        resolved = os.path.normcase(os.path.realpath(os.fsdecode(path)))
+        resolved = os.path.normcase(_real(os.fsdecode(path)))
         return resolved if any(resolved == root or resolved.startswith(root.rstrip(os.sep) + os.sep)
                                for root in roots) else None
 
