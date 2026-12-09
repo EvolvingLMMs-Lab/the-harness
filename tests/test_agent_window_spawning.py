@@ -557,15 +557,20 @@ class AgentWindowSpawningTests(TestCase):
             self.assertTrue(opened.get("ok"), opened)
             win_id = opened["chat"]
 
+            from harness_agent.places.chats import MAINTENANCE
+
             life.submit_quiet_review(win_id)
             self.assertTrue(entered.wait(timeout=5.0), "quiet review job should start running")
-            self.assertTrue(life._is_chat_active(win_id))
+            # Decoupled maintenance lane: win_id stays non-busy while MAINTENANCE runs its review.
+            self.assertFalse(life._is_chat_active(win_id))
+            self.assertTrue(life._is_chat_active(MAINTENANCE))
             self.assertEqual(life.learning._reviewing, 1)
 
             arch = life.chat_action("main", {"op": "archive", "chat": win_id})
             self.assertTrue(arch.get("ok"), arch)
             self.assertTrue(life.chats.meta(win_id).get("archived"))
             self.assertFalse(life._is_chat_active(win_id))
+            self.assertFalse(life._is_chat_active(MAINTENANCE))
             self.assertEqual(life.learning._reviewing, 0)
             self.assertNotIn(win_id, life.learning.reviews)
         finally:

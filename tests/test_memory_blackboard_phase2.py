@@ -451,9 +451,13 @@ class TestMemoryBlackboardPhase2(unittest.TestCase):
         self.assertIn("tree_memory_ledger", dream_res)
         self.assertEqual({r["key"] for r in dream_res["tree_memory_ledger"]["hot_stale"]}, {"old_hot_key"})
 
-        # Verify submit_quiet_dream carries bounded tree_memory_ledger cleanly.
+        # Verify submit_quiet_dream carries bounded tree_memory_ledger cleanly on MAINTENANCE
+        # (decoupled from MAIN so foreground MAIN queue stays empty).
+        from harness_agent.places.chats import MAINTENANCE
+
         self.assertTrue(life.submit_quiet_dream(tree_memory_ledger=ledger))
-        queued = [j for j in life.queues.get(MAIN, ()) if j.data.get("dream_only")]
+        self.assertEqual([j for j in life.queues.get(MAIN, ()) if j.data.get("dream_only")], [])
+        queued = [j for j in life.queues.get(MAINTENANCE, ()) if j.data.get("dream_only")]
         self.assertTrue(queued)
         self.assertEqual(
             {r["key"] for r in queued[-1].data["tree_memory_ledger"]["frequent_unmounted"]},

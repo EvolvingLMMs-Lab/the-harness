@@ -513,6 +513,44 @@ class LibraryTests(unittest.TestCase):
     def test_spending_in_the_status_line(self):
         self.assertEqual(life_view.spend({"spent_today": 0.4567, "budget": 2}), "$0.46 today / $2.00")
 
+    def test_background_status_tag_in_chat_status_line(self):
+        from types import SimpleNamespace
+        from harness.tui.chat import Chat
+
+        ac = life_view.AgentChat(SimpleNamespace(), {"id": "neon", "name": "Neon"}, "main")
+        chat = Chat.__new__(Chat)
+        chat.status = "IDLE"
+        chat.ask = None
+        chat.identity = {"id": "neon", "name": "Neon"}
+        chat.model = "gpt-5"
+        chat.model_effort = None
+        chat.model_options = None
+        chat.conversation = ac
+        chat._columns = lambda: 160
+        chat._hint = lambda: [("class:status.hint", " /help ")]
+
+        # Idle -> completely hidden.
+        ac.life = {"background": {"busy": False, "stopping": False, "tasks": []}}
+        ac.background = ac.life["background"]
+        joined_idle = "".join(text for _, text in chat._status())
+        self.assertNotIn("learning", joined_idle)
+        self.assertNotIn("consolidating", joined_idle)
+        self.assertNotIn("stopping", joined_idle)
+
+        # Active review -> dim learning tag; dream -> consolidating; stopping -> stopping.
+        for bg, expected in (
+            ({"busy": True, "stopping": False, "tasks": [{"id": "r1", "kind": "review"}]}, "learning"),
+            ({"busy": True, "stopping": False, "tasks": [{"id": "d1", "kind": "dream"}]}, "consolidating"),
+            ({"busy": True, "stopping": True, "tasks": [{"id": "r1", "kind": "review"}]}, "stopping"),
+        ):
+            ac.life = {"background": bg}
+            ac.background = bg
+            parts = chat._status()
+            self.assertTrue(
+                any(style == "class:status.hint" and expected in text for style, text in parts),
+                f"expected dim {expected!r} tag in {parts}",
+            )
+
 
 class SettingsTests(unittest.IsolatedAsyncioTestCase):
     SCHEMA = {"approvals": {"programs": {"name": "approvals.programs", "title": {"en": "What programs may do"},

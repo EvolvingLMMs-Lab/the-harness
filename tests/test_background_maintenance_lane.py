@@ -24,7 +24,6 @@ import helpers  # noqa: F401
 from harness.host.http import package_api
 from harness.runtime.decision.model import USAGE, ChatReply
 from harness.tui import agent as tui_agent
-from harness.tui.chat import Chat as TuiChat
 from harness_agent import host as agent_host
 from harness_agent.memory.state import AuthorityRefusalError, Identity
 from harness_agent.places.chats import MAIN, MAINTENANCE
@@ -545,9 +544,9 @@ class BackgroundMaintenanceLaneTests(unittest.TestCase):
             self.assertNotIn(MAIN, life.learning.reviews, "world.ready must not enqueue a pending quiet review")
             self.assertEqual(int(life.learning.state.get("unconsolidated_turns") or 0), 0)
 
-    def test_tui_background_status_tag_renders_only_when_busy_and_updates_from_sse(self):
-        """TUI shows compact dim learning/consolidating/stopping tag when background.busy is true,
-        stays completely hidden when idle, and syncs from both /api/agent/life and SSE payloads."""
+    def test_tui_background_status_tag_and_agent_chat_sse_sync(self):
+        """Stdlib TUI agent bridge computes learning/consolidating/stopping tags when busy,
+        empty string when idle, and syncs background state from SSE frames without prompt_toolkit."""
         self.assertEqual(tui_agent.background_tag({}), "")
         self.assertEqual(tui_agent.background_tag({"background": {"busy": False, "stopping": False, "tasks": []}}), "")
         self.assertEqual(
@@ -572,34 +571,19 @@ class BackgroundMaintenanceLaneTests(unittest.TestCase):
             "background": {"busy": True, "stopping": False, "tasks": [{"id": "j1", "kind": "review", "target_chat": "main", "started": 100.0}]},
         }, [0]))
         self.assertEqual(ac.background["busy"], True)
+        self.assertEqual(tui_agent.background_tag(ac.life), "learning")
         self.assertTrue(any(e.get("event") == "agent_state" for e in evts))
 
-        # Chat._status() renders dim class:status.hint tag when busy, hidden when idle.
-        chat = TuiChat.__new__(TuiChat)
-        chat.status = "IDLE"
-        chat.ask = None
-        chat.identity = {"id": "neon", "name": "Neon"}
-        chat.model = "gpt-5"
-        chat.model_effort = None
-        chat.model_options = None
-        chat.conversation = ac
-        chat._columns = lambda: 160
-        chat._hint = lambda: [("class:status.hint", " /help ")]
-
-        parts_busy = chat._status()
-        self.assertTrue(
-            any(style == "class:status.hint" and "learning" in text for style, text in parts_busy),
-            f"expected dim learning tag in {parts_busy}",
-        )
-
-        # Switch to idle -> tag completely absent.
-        ac.life["background"] = {"busy": False, "stopping": False, "tasks": []}
-        ac.background = {"busy": False, "stopping": False, "tasks": []}
-        parts_idle = chat._status()
-        joined_idle = "".join(text for _, text in parts_idle)
-        self.assertNotIn("learning", joined_idle)
-        self.assertNotIn("consolidating", joined_idle)
-        self.assertNotIn("stopping", joined_idle)
+        # Transitioning back to idle clears tag and emits agent_state refresh.
+        evts_idle = list(ac._apply_frame({
+            "records": [],
+            "busy": False,
+            "stopping": False,
+            "background": {"busy": False, "stopping": False, "tasks": []},
+        }, [0]))
+        self.assertEqual(ac.background["busy"], False)
+        self.assertEqual(tui_agent.background_tag(ac.life), "")
+        self.assertTrue(any(e.get("event") == "agent_state" for e in evts_idle))
 
 
 if __name__ == "__main__":

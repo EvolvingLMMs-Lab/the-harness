@@ -1625,14 +1625,13 @@ class _LifeChatsMixin:
             self.learning._reviewing = max(0, self.learning._reviewing - 1)
 
     def _settle_review_only_for_archive(self, target: str) -> bool:
-        """If `target` is idle or has ONLY internal `review_only` wakes queued/running,
-        cancel those internal wakes cleanly and return True; if any non-`review_only`
-        work is active or queued (or settlement does not finish in time), return False."""
-        self._clear_pending_review(target)
-        if hasattr(self, "_purge_queued_reviews_for"):
-            self._purge_queued_reviews_for(target, why="window archived")
+        """If `target` is idle or has ONLY internal `review_only` wakes queued/running
+        (on `target` or on the dedicated `MAINTENANCE` lane), cancel those internal wakes
+        cleanly and return True; if any non-`review_only` work is active or queued (or
+        settlement does not finish in time), return False."""
         dropped_queued: list[Job] = []
         running_review: Job | None = None
+        maint_running: Job | None = None
         with self._ready:
             cur = self.current.get(target)
             queued = list(self.queues.get(target) or ())
@@ -1648,10 +1647,26 @@ class _LifeChatsMixin:
                     q.stopped = "window archived"
                     dropped_queued.append(q)
             running_review = cur
+            mcur = self.current.get(MAINTENANCE)
+            if (
+                mcur is not None
+                and bool((getattr(mcur, "data", None) or {}).get("review_only"))
+                and not bool((getattr(mcur, "data", None) or {}).get("dream_only"))
+                and (getattr(mcur, "data", None) or {}).get("source_chat") == target
+            ):
+                maint_running = mcur
+        self._clear_pending_review(target)
+        if hasattr(self, "_purge_queued_reviews_for"):
+            self._purge_queued_reviews_for(target, why="window archived")
         for q in dropped_queued:
             self._release_review_accounting(q)
             self._forget(q)
             q.done.set()
+        if maint_running is not None:
+            self._stop(MAINTENANCE, maint_running, "window archived")
+            maint_running.done.wait(timeout=5.0)
+            if hasattr(self, "_purge_queued_reviews_for"):
+                self._purge_queued_reviews_for(target, why="window archived")
         if running_review is not None:
             self._stop(target, running_review, "window archived")
             running_review.done.wait(timeout=5.0)
