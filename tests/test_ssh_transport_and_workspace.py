@@ -102,6 +102,28 @@ class SshConfigAndErrorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ssh.normalize_spec("bad host;rm -rf /")
 
+        # Reject leading hyphens in host/user (OpenSSH option injection such as -oProxyCommand=...)
+        for bad_spec in (
+            ("-oProxyCommand=id", {}),
+            ("-F/tmp/evil", {}),
+            ("example.com", {"user": "-oProxyCommand=id"}),
+            ("-oProxyCommand=id@example.com", {}),
+            ("alice@-evil.example.com", {}),
+        ):
+            with self.assertRaises(ValueError):
+                ssh.normalize_spec(bad_spec[0], **bad_spec[1])
+
+        # Command builders always terminate options with "--" and validate raw targets directly
+        self.assertEqual(cmd[cmd.index("--") + 1], "root@111.225.217.131")
+        auth_cmd = ssh.auth_terminal_cmd("root@111.225.217.131", 2200)
+        self.assertEqual(auth_cmd[-2:], ["--", "root@111.225.217.131"])
+        with self.assertRaises(ValueError):
+            ssh.interactive_terminal_cmd({"target": "-oProxyCommand=id", "folder": "~"})
+        with self.assertRaises(ValueError):
+            ssh.auth_terminal_cmd("-oProxyCommand=id")
+        with self.assertRaises(ValueError):
+            ssh._default_spawn("-oProxyCommand=id", None)
+
     def test_classify_ssh_error_covers_auth_hostkey_timeout_and_missing_python(self):
         self.assertEqual(ssh.classify_ssh_error("Host key verification failed.").code, "host_key_unknown")
         self.assertEqual(ssh.classify_ssh_error("Permission denied (publickey,password).").code, "auth_required")

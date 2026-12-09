@@ -175,6 +175,19 @@ def parse_ssh_config(config_path: Path | None = None) -> list[dict]:
     return entries
 
 
+def _validate_ssh_target(target: str) -> str:
+    """Validate an SSH destination (`host` or `user@host`) against whitespace, shell
+    metacharacters, and leading hyphens that OpenSSH would parse as CLI options."""
+    clean = str(target or "").strip()
+    if not clean or clean.startswith("-") or any(ch in clean for ch in _BAD_HOST_CHARS):
+        raise ValueError("SSH target must be a valid host (not starting with '-')")
+    if "@" in clean:
+        user_part, host_part = clean.split("@", 1)
+        if not user_part or not host_part or user_part.startswith("-") or host_part.startswith("-"):
+            raise ValueError("SSH user and host must not be empty or start with '-'")
+    return clean
+
+
 def normalize_spec(host: str, *, user: str | None = None, port: int | str | None = None,
                    folder: str | None = None, target: str | None = None) -> dict:
     """Validate and normalize an SSH connection spec `{host, user, port, target, folder}`.
@@ -185,11 +198,11 @@ def normalize_spec(host: str, *, user: str | None = None, port: int | str | None
     raw_host = str(host or target or "").strip()
     raw_user = str(user or "").strip()
     raw_port = port
-    if not raw_host or any(ch in raw_host for ch in _BAD_HOST_CHARS):
+    if not raw_host or raw_host.startswith("-") or any(ch in raw_host for ch in _BAD_HOST_CHARS):
         raise ValueError("an SSH project needs a valid host (e.g. user@server or ~/.ssh/config alias)")
     if "@" in raw_host and not raw_user:
         raw_user, raw_host = raw_host.split("@", 1)
-    if raw_user and any(ch in raw_user for ch in _BAD_HOST_CHARS):
+    if raw_user and (raw_user.startswith("-") or any(ch in raw_user for ch in _BAD_HOST_CHARS)):
         raise ValueError("SSH user contains invalid characters")
     # Handle [ipv6]:port or host:port when port not separately given
     m_v6 = re.match(r"^\[([^\]]+)\]:(\d{1,5})$", raw_host)
@@ -203,13 +216,13 @@ def normalize_spec(host: str, *, user: str | None = None, port: int | str | None
             raw_host = h_part.strip()
             if raw_port in (None, "", 0):
                 raw_port = int(p_part)
-    if not raw_host or any(ch in raw_host for ch in _BAD_HOST_CHARS):
+    if not raw_host or raw_host.startswith("-") or any(ch in raw_host for ch in _BAD_HOST_CHARS):
         raise ValueError("an SSH project needs a valid host (e.g. user@server or ~/.ssh/config alias)")
     parsed_port = int(raw_port) if raw_port not in (None, "", 0) else None
     if parsed_port is not None and not (1 <= parsed_port <= 65535):
         raise ValueError("SSH port must be between 1 and 65535")
     norm_folder = str(folder or "~").strip() or "~"
-    norm_target = f"{raw_user}@{raw_host}" if raw_user else raw_host
+    norm_target = _validate_ssh_target(f"{raw_user}@{raw_host}" if raw_user else raw_host)
     spec: dict = {"host": raw_host, "target": norm_target, "folder": norm_folder}
     if raw_user:
         spec["user"] = raw_user
@@ -226,7 +239,7 @@ def interactive_terminal_cmd(spec: dict) -> list[str]:
     cmd = [ssh_bin, "-tt", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
     if spec.get("port"):
         cmd += ["-p", str(spec["port"])]
-    target = str(spec.get("target") or spec.get("host") or "")
+    target = _validate_ssh_target(str(spec.get("target") or spec.get("host") or ""))
     folder = str(spec.get("folder") or "~")
     # Pass remote folder via base64 so spaces, quotes, $, ~, and Windows CreateProcessW
     # argument quoting can NEVER corrupt the path or fail under fish/csh.
@@ -239,7 +252,7 @@ def interactive_terminal_cmd(spec: dict) -> list[str]:
         "S=\"${SHELL:-/bin/sh}\"; [ -x \"$S\" ] || S=/bin/sh; "
         "exec \"$S\" -l'"
     )
-    cmd += [target, remote_script]
+    cmd += ["--", target, remote_script]
     return cmd
 
 
@@ -249,7 +262,7 @@ def auth_terminal_cmd(target: str, port: int | None = None) -> list[str]:
     cmd = [ssh_bin, "-tt"]
     if port:
         cmd += ["-p", str(port)]
-    cmd.append(str(target))
+    cmd += ["--", _validate_ssh_target(target)]
     return cmd
 
 
@@ -1013,6 +1026,7 @@ _REMOTE_BOOTSTRAP = (
 
 
 def _default_spawn(target: str, port: int | None) -> subprocess.Popen:
+    clean_target = _validate_ssh_target(target)
     ssh_bin = shutil.which("ssh") or "ssh"
     cmd = [
         ssh_bin, "-T",
@@ -1023,7 +1037,7 @@ def _default_spawn(target: str, port: int | None) -> subprocess.Popen:
     ]
     if port:
         cmd += ["-p", str(port)]
-    cmd += [target, _REMOTE_BOOTSTRAP]
+    cmd += ["--", clean_target, _REMOTE_BOOTSTRAP]
     from .procs import hidden_window_kwargs
 
     return subprocess.Popen(
