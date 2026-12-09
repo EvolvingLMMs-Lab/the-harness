@@ -244,6 +244,28 @@ class ReleaseNotesTests(unittest.TestCase):
         self._add_ghost_site(version="0.81.3", index_v=17, other_v=17)
         self.assertEqual(self.check("site: update preview installer version"), [])
 
+    def test_release_title_and_detect_core_bump_cover_release_and_noop_commits(self):
+        self.assertEqual(changes.release_title({}), "")
+        self.assertEqual(changes.release_title({"core": ("0.81.2", "0.81.3"), "computer": ("0.7.3", "0.7.4")}),
+                         "Release 0.81.3")
+        self.assertEqual(changes.release_title({"computer": ("0.7.3", "0.7.4")}), "Release computer 0.7.4")
+
+        # Regular code commit without a core version bump -> None
+        self.write("src/harness/cost.py", "SHOWN = False\n")
+        self.commit("normal change")
+        self.assertIsNone(changes.detect_core_bump(self.root, "HEAD~1", "HEAD"))
+
+        # Multi-commit range ending in a Release commit -> detects bumped core version
+        before_sha = self.git("rev-parse", "HEAD").strip()
+        self.write("src/harness/__init__.py", '__version__ = "0.81.3"\n')
+        self.commit("Release 0.81.3")
+        self.assertEqual(changes.detect_core_bump(self.root, "HEAD~1", "HEAD"), "0.81.3")
+        self.assertEqual(changes.detect_core_bump(self.root, before_sha, "HEAD"), "0.81.3")
+        # All-zero GitHub push `before` SHA falls back cleanly to HEAD~1
+        self.assertEqual(changes.detect_core_bump(self.root, "0" * 40, "HEAD"), "0.81.3")
+        # Missing prev_ref fails closed (None) instead of firing a spurious release
+        self.assertIsNone(changes.detect_core_bump(self.root, "deadbeef" * 5, "HEAD"))
+
 
 if __name__ == "__main__":
     unittest.main()

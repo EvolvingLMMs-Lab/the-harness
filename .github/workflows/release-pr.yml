@@ -1,0 +1,97 @@
+name: release-pr
+
+# Maintains a single standing "Release X.Y.Z" pull request on branch `release/next` whenever
+# `changes/*.md` notes land on `main`. Merging that PR automatically triggers `release.yml`
+# (tag + PyPI + npm + GitHub Release) and `installers.yml` (signed Win/macOS/Linux installers
+# + latest.json).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-pr
+  cancel-in-progress: false
+
+jobs:
+  update-release-pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Prepare or update standing Release PR
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python tools/release.py prepare --dry-run --json > /tmp/release-dry.json
+          HAS_VERSIONS=$(python -c "import json; d=json.load(open('/tmp/release-dry.json')); print('yes' if d['versions'] else 'no')")
+          EXISTING_PR=$(gh pr list --base main --head release/next --state open --json number --jq '.[0].number // empty')
+
+          if [ "$HAS_VERSIONS" != "yes" ]; then
+            echo "No pending change notes on main."
+            if [ -n "$EXISTING_PR" ]; then
+              gh pr close "$EXISTING_PR" --comment "No pending change notes remain on \`main\`; closing this Release PR."
+            fi
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B release/next
+
+          python tools/release.py prepare --json > /tmp/release-plan.json
+          TITLE=$(python -c "import json; print(json.load(open('/tmp/release-plan.json'))['title'])")
+          git add -A
+          git commit -m "$TITLE"
+
+          NEEDS_PUSH="yes"
+          if git fetch origin release/next >/dev/null 2>&1; then
+            if git diff --quiet origin/release/next HEAD; then
+              NEEDS_PUSH="no"
+              echo "release/next tree is already up to date."
+            fi
+          fi
+          if [ "$NEEDS_PUSH" = "yes" ]; then
+            git push --force origin release/next
+          fi
+
+          python - <<'EOF' > /tmp/release-pr-body.md
+          import json
+          plan = json.load(open('/tmp/release-plan.json', encoding='utf-8'))
+          lines = ["## Release Summary", ""]
+          for name, pair in plan["versions"].items():
+              lines.append(f"- **{name}**: `{pair[0]}` → `{pair[1]}`")
+          if plan.get("untranslated"):
+              lines += [
+                  "",
+                  "### Pending Chinese translations",
+                  "Translate the `<!-- untranslated -->` lines in `docs/src/content/docs/zh-cn/changelog.md` before merging:",
+                  "",
+              ]
+              for row in plan["untranslated"]:
+                  lines.append(f"- `{row}`")
+          lines += [
+              "",
+              "---",
+              "Merging this PR automatically tags `v<version>`, publishes PyPI and npm (`release.yml`), and builds + uploads signed Windows, macOS, and Linux installers with `latest.json` (`installers.yml`).",
+          ]
+          print("\n".join(lines))
+          EOF
+
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$TITLE" --body-file /tmp/release-pr-body.md
+          else
+            gh pr create --base main --head release/next --title "$TITLE" --body-file /tmp/release-pr-body.md
+          fi

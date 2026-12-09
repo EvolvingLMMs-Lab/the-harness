@@ -34,6 +34,7 @@ checks that for a pull request (the title defaults to $PR_TITLE).
 
 import argparse
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -314,27 +315,72 @@ def check_pr(base: str, title: str = "", root: Path = ROOT) -> list[str]:
     return problems
 
 
+def release_title(versions: dict) -> str:
+    """The Release PR title for `versions` ({component: (old, new)}), or '' when empty."""
+    if not versions:
+        return ""
+    target = versions.get("core", ("", ""))[1] or ", ".join(f"{name} {pair[1]}" for name, pair in versions.items())
+    return f"Release {target}"
+
+
+def detect_core_bump(root: Path = ROOT, prev_ref: str = "HEAD~1", cur_ref: str = "HEAD") -> str | None:
+    """Return the new core version when `cur_ref` raised `harness.__version__` relative to
+    `prev_ref` (falling back to `HEAD~1` when `prev_ref` is empty or all zeros); None otherwise."""
+    prev = (prev_ref or "").strip()
+    if not prev or set(prev) == {"0"}:
+        prev = f"{cur_ref}~1"
+    before = _at(root, prev, CORE_VERSION)
+    after = _at(root, cur_ref, CORE_VERSION)
+    if before is None or after is None:
+        return None
+    old, new = core_version(before), core_version(after)
+    return new if new != old else None
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="release.py", description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare", help="raise the versions and write the changelogs from the notes")
     prepare_parser.add_argument("--dry-run", action="store_true", help="only say what it would do")
+    prepare_parser.add_argument("--json", action="store_true", help="print machine-readable release plan JSON")
     check_parser = commands.add_parser("check-pr", help="check a pull request's notes and versions")
     check_parser.add_argument("--base", required=True, help="the branch it merges into, e.g. origin/main")
     check_parser.add_argument("--title", default=os.environ.get("PR_TITLE", ""),
                               help="its title (default $PR_TITLE)")
+    bump_parser = commands.add_parser("detect-bump", help="print the new core version if core bumped between refs")
+    bump_parser.add_argument("--prev", default="HEAD~1", help="previous commit/ref (default HEAD~1)")
+    bump_parser.add_argument("--cur", default="HEAD", help="current commit/ref (default HEAD)")
     args = parser.parse_args(argv)
+    if args.command == "detect-bump":
+        bumped = detect_core_bump(ROOT, args.prev, args.cur)
+        if bumped:
+            print(bumped)
+        return 0
     if args.command == "prepare":
+        messages: list[str] = []
+        logger = messages.append if args.json else print
         try:
-            versions = prepare(dry_run=args.dry_run)
+            versions = prepare(dry_run=args.dry_run, log=logger)
         except ValueError as error:
             print(error, file=sys.stderr)
             return 1
+        if args.json:
+            untranslated = []
+            zh_path = ROOT / CORE_LOG_ZH
+            if not args.dry_run and zh_path.is_file():
+                untranslated = [line.strip() for line in zh_path.read_text(encoding="utf-8").splitlines()
+                                if UNTRANSLATED in line]
+            print(json.dumps({
+                "versions": {name: [old, new] for name, (old, new) in versions.items()},
+                "title": release_title(versions),
+                "lines": messages,
+                "untranslated": untranslated,
+            }, ensure_ascii=False))
+            return 0
         if not versions:
             print("no change notes: nothing to release")
         elif not args.dry_run:
-            print("next: review the changelogs, open a pull request titled "
-                  f"\"Release {versions.get('core', ('', ''))[1] or ', '.join(f'{n} {v[1]}' for n, v in versions.items())}\"")
+            print(f"next: review the changelogs, open a pull request titled \"{release_title(versions)}\"")
         return 0
     problems = check_pr(args.base, args.title)
     for problem in problems:

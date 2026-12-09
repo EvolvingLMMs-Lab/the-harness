@@ -1,12 +1,13 @@
 name: release
 
-# Publishes The Harness to PyPI (the-harness) and npm (@lmmslab/harness) from a tag vX.Y.Z
-# that matches harness.__version__, after the "Release X.Y.Z" pull request is merged. Both
-# registries trust this workflow through OpenID Connect (trusted publishing): no tokens are
-# stored.
+# Publishes The Harness to PyPI (the-harness) and npm (@lmmslab/harness) either when a
+# "Release X.Y.Z" PR lands on `main` (auto-creating tag vX.Y.Z) or from a manually pushed
+# tag vX.Y.Z that matches harness.__version__. Both registries trust this workflow through
+# OpenID Connect (trusted publishing): no tokens are stored.
 on:
   push:
     tags: ["v*.*.*"]
+    branches: [main]
 
 permissions:
   contents: read
@@ -16,7 +17,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Detect release tag or version bump on main
+        id: check
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v=$(python -c "import sys; sys.path.insert(0, 'src'); import harness; print(harness.__version__)")
+            [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != v$v"; exit 1; }
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "version=$v" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          bumped=$(python tools/release.py detect-bump --prev "${{ github.event.before }}" --cur HEAD)
+          if [ -z "$bumped" ]; then
+            echo "No core version bump on main."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag="v$bumped"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "Tag $tag already exists on origin; skipping duplicate release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "Release $bumped"
+          git push origin "refs/tags/$tag"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$bumped" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: detect
+    if: needs.detect.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -33,7 +84,7 @@ jobs:
         id: version
         run: |
           v=$(python -c "import sys; sys.path.insert(0, 'src'); import harness; print(harness.__version__)")
-          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != v$v"; exit 1; }
+          [ "v$v" = "${{ needs.detect.outputs.tag }}" ] || { echo "tag ${{ needs.detect.outputs.tag }} != v$v"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Build the wheel and the source distribution
         run: |
@@ -128,7 +179,7 @@ jobs:
           fi
 
   release:
-    needs: [build, pypi, npm]
+    needs: [detect, build, pypi, npm]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -142,4 +193,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "The Harness ${{ needs.build.outputs.version }}" --generate-notes
+          TAG: ${{ needs.detect.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "The Harness $VERSION" --generate-notes
+          fi

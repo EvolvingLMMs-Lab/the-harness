@@ -127,7 +127,7 @@ def release_core(registry: Path, *, tests: bool = False, log=print) -> dict:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] in (["prepare"], ["check-pr"]):
+    if argv[:1] in (["prepare"], ["check-pr"], ["detect-bump"]):
         # Versions and changelogs from the change notes (tools/changes.py).
         from changes import main as changes
         return changes(argv)
