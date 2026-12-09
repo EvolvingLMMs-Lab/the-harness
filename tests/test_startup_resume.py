@@ -26,6 +26,64 @@ def wait_for(predicate, timeout=10.0):
 
 
 class StartupResumeTests(TestCase):
+    def test_calendar_result_after_graceful_restart(self):
+        self._check_calendar_restart(crashed=False)
+
+    def test_calendar_result_after_restart_from_started_queue(self):
+        self._check_calendar_restart(crashed=True)
+
+    def _check_calendar_restart(self, *, crashed):
+        from harness_agent.memory.state import read
+
+        with tempfile.TemporaryDirectory() as tmp:
+            identity = Identity("calendar-restart", root=tmp)
+            due = time.mktime((2026, 12, 1, 9, 0, 0, 0, 0, -1))
+            now = [due - 60]
+            entered = threading.Event()
+
+            class BlockingModel:
+                def complete(self, system, messages, cancellation=None, **kwargs):
+                    entered.set()
+                    if not cancellation.event.wait(10):
+                        raise AssertionError("calendar turn did not receive shutdown")
+                    raise Preempted()
+
+            with mock.patch("harness_agent.runtime.life.TICK_SECONDS", 3600):
+                first = Life(identity, model=BlockingModel, clock=lambda: now[0])
+                first.start()
+                try:
+                    entry = first.calendar.add("Morning report", due, repeat="daily", by="agent")
+                    other = first.calendar.add("Other plan", due + 3600, by="agent")
+                    now[0] = due + 5
+                    first._tick()
+                    self.assertTrue(entered.wait(10))
+                    running = read(first.state_path, {})
+                    self.assertTrue(any(r.get("started") for r in running["queue"]))
+                finally:
+                    first.close()
+                if crashed:
+                    # Reopen the durable queue captured while the model was still running.
+                    state_save(first.state_path, running)
+
+                class ResumingModel:
+                    def complete(self, system, messages, **kwargs):
+                        return ChatReply(text="<done>finished after restart</done>", usage={})
+
+                now[0] = due + 86400 + 5
+                restored = Life(identity, model=ResumingModel, clock=lambda: now[0])
+                restored.start()
+                try:
+                    self.assertTrue(wait_for(lambda: any(
+                        r["event"] == "done" and r.get("note") == "finished after restart"
+                        for r in restored.chats.read("main")) and not restored.busy))
+                    rows = restored.calendar.week(due, now[0] + 60)["entries"]
+                    self.assertEqual([(r["outcome"], r.get("completed_at")) for r in rows
+                                      if r["id"] == entry["id"]],
+                                     [("finished after restart", now[0]), (None, None)])
+                    self.assertEqual([r["outcome"] for r in rows if r["id"] == other["id"]], [None])
+                finally:
+                    restored.close()
+
     def test_defaults_and_cross_frontend_page_placement(self):
         described = settings.described()
         self.assertIs(described["agent"]["autostart"]["default"], True)
@@ -34,6 +92,42 @@ class StartupResumeTests(TestCase):
         self.assertEqual(settings.page_of("agent", "auto_resume"), "general")
         self.assertTrue(described["agent"]["auto_resume"]["title"]["zh"])
         self.assertTrue(described["agent"]["auto_resume"]["about"]["zh"])
+
+    def test_restart_resolves_stale_approval_cards_in_main_and_requesting_chat(self):
+        # Include a previous-version cancellation and a partially written cancellation.
+        with tempfile.TemporaryDirectory() as tmp:
+            identity = Identity("approval-restart", root=tmp)
+            first = Life(identity, orient_on_start=False)
+            other = first.chats.new("Fixture project")
+            requests = []
+            reason = "the host restarted while it waited"
+            for req_id, state in [("apr_active", "waiting"), ("apr_old", "cancelled")]:
+                item = {"id": req_id, "what": "Save fixture note", "chat": other, "state": state}
+                requests.append({**item, **({"reason": reason} if state == "cancelled" else {})})
+                for chat in ("main", other):
+                    first.chats.record(chat, "approval", id=req_id, what=item["what"], state="waiting")
+            first.chats.record("main", "approval", id="apr_old", state="cancelled", reason=reason)
+            state_save(first.approvals.path, {"requests": requests})
+
+            for boot in range(2):
+                restored = Life(identity, orient_on_start=False)
+                self.assertEqual(restored.approvals.pending(), [])
+                for chat in ("main", other):
+                    for item in requests:
+                        with self.subTest(boot=boot, chat=chat, request=item["id"]):
+                            states = [r["state"] for r in restored.chats.read(chat)
+                                      if r["event"] == "approval" and r.get("id") == item["id"]]
+                            self.assertEqual(states, ["waiting", "cancelled"])
+
+    def test_restart_drops_obsolete_approval_reminders_from_waiting_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            identity = Identity("approval-events", root=tmp)
+            life = Life(identity, orient_on_start=False)
+            approval = {"kind": "approval.waiting", "place": None, "data": {"id": "apr_dropped"}}
+            other = {"kind": "fixture.ready", "place": None, "data": {}}
+            state_save(life.state_path, {"waiting": {"main": [approval, other]}})
+            reopened = Life(identity, orient_on_start=False)
+            self.assertEqual(reopened.waiting["main"], [other])
 
     def test_explicit_autostart_choice_writes_default_marker(self):
         with tempfile.TemporaryDirectory() as tmp:

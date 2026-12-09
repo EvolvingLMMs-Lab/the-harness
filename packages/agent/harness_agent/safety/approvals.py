@@ -91,11 +91,17 @@ class Approvals:
         self._next = int(saved.get("next") or 1)
         # Requests still waiting from before a restart cannot be answered by the turn that
         # asked (it ended with the process): they end as cancelled.
+        restart_reason = "the host restarted while it waited"
         for row in self.rows:
             if not row.get("id") and row.get("code"):
                 row["id"] = str(row["code"])
             if row["state"] == "waiting":
-                row.update(state="cancelled", reason="the host restarted while it waited", answered=time.time())
+                row.update(state="cancelled", reason=restart_reason, answered=self.life.clock())
+            if (row["state"] == "cancelled" and row.get("reason") == restart_reason
+                    and row.get("id") and not row.get("restart_card_synced")):
+                for chat in dict.fromkeys((MAIN, row.get("chat") or MAIN)):
+                    self.life.chats.cancel_waiting_approval(chat, row["id"], row.get("what") or "", restart_reason)
+                row["restart_card_synced"] = True
         self._save()
 
     def _save(self) -> None:

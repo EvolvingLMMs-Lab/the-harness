@@ -31,25 +31,44 @@ class CalendarTests(TestCase):
         return life
 
     def test_remind_me_every_day_and_a_missed_one_is_taken_up_once(self):
-        now = [time.time()]
-        chat = Recorder([
+        now = [datetime(2026, 12, 5, 8, 0).timestamp()]
+        reminder = "Time for the stand-up notes."
+        owner_chat = Recorder([
             "<python>\nlife.calendar(title='stand-up notes', at='09:00', repeat='daily', kind='reminder')\n</python>",
             "I'll remind you every day at 9.",
-            "Time for the stand-up notes.",
         ])
-        life = self.life(chat, lambda: now[0])
-        life.say("main", "remind me every day at 9 am to write the stand-up notes", wait=True)
-        entry = life.calendar.entries[0]
-        self.assertEqual((entry["by"], entry["repeat"]), ("owner", "daily"))
-        # The computer was off for three days: it is taken up once, for the latest time.
-        entry["at"] = now[0] - 3 * 86400 - 60
-        now[0] += 1
-        wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "woken"])
-        time.sleep(1.5)
-        woken = [r for r in life.chats.read("main") if r["event"] == "woken"]
-        self.assertEqual(len(woken), 1)
-        self.assertIn("on the calendar: stand-up notes", woken[0]["why"])
-        life.close()
+        life = self.life(owner_chat, lambda: now[0])
+
+        def model_for_turn():
+            job = life.current["main"]
+            if job.kind == "owner":
+                return owner_chat
+            if job.data.get("entry"):
+                return Recorder([f"<python>\nlife.send({reminder!r})\n</python>", "<done>sent</done>"])
+            return Recorder(["<done>quiet</done>"])
+
+        life.model_factory = model_for_turn
+        try:
+            life.say("main", "remind me every day at 9 am to write the stand-up notes", wait=True)
+            entry, = life.calendar.entries
+            self.assertEqual((entry["by"], entry["repeat"]), ("owner", "daily"))
+            latest = datetime(2026, 12, 8, 9, 0).timestamp()
+            resume = latest + 60
+            self.assertEqual([(r["id"], r["due_at"]) for r in life.calendar.peek_due(resume)],
+                             [(entry["id"], latest)])
+
+            with mock.patch.object(life, "wake", wraps=life.wake) as wake:
+                now[0] = resume
+                wait_for(lambda: entry.get("completed_at"))
+                # Poll again for the same occurrence, including dispatches coalesced in the queue.
+                life._calendar_due(resume)
+                self.assertEqual(sum(c.kwargs.get("entry") == entry["id"] for c in wake.call_args_list), 1)
+            rows = life.chats.read("main")
+            self.assertEqual(sum(r["why"].count("on the calendar: stand-up notes")
+                                 for r in rows if r["event"] == "woken"), 1)
+            self.assertEqual([r["text"] for r in rows if r["event"] == "reply"].count(reminder), 1)
+        finally:
+            life.close()
 
     def test_the_week_shows_who_did_what_and_its_outcome(self):
         chat = Recorder(["hello"])

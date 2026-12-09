@@ -125,6 +125,7 @@ class Job:
         self.id = data.pop("id", None) or f"{kind}-{time.time_ns()}"
         self.done = threading.Event()
         self.result = None
+        self.calendar_due = {}  # entry id -> occurrence being handled by this wake
         self.started = None   # when it was taken from the queue
         self.stopped = None   # why it was stopped, when it was
 
@@ -190,7 +191,12 @@ class Life(
                 self._interrupted_on_boot.append(row)
             else:
                 self._queued[row["id"]] = {key: value for key, value in row.items() if key != "started"}
-        self.waiting = {chat: list(rows) for chat, rows in (saved.get("waiting") or {}).items()}
+        # Approval waiters end with the process. Their local events must not remind the owner on replay.
+        self.waiting = {}
+        for chat, rows in (saved.get("waiting") or {}).items():
+            pending = [event for event in rows if event.get("kind") != "approval.waiting" or event.get("place") is not None]
+            if pending:
+                self.waiting[chat] = pending
         self._cooldown_recheck_at: dict[str, float] = {}
         self._departures: dict[str, dict] = {}
         self._settling: set[str] = set()
@@ -391,6 +397,7 @@ class Life(
                 candidates[chat] = {
                     "whose": str(row.get("whose") or default_whose),
                     "reason": "the host quit",
+                    "calendar_occurrences": row.get("calendar_occurrences"),
                     "auto_resume_attempt": int(row.get("auto_resume_attempt") or 0),
                     **({"resumed_delegated": True} if is_del else {}),
                     **({"batch_id": row.get("batch_id") or cmeta.get("batch_id")} if (row.get("batch_id") or cmeta.get("batch_id")) else {}),
@@ -419,6 +426,8 @@ class Life(
                         whose = str(cmeta.get("delegated_whose") or "owner") if is_del else "owner"
                     entry = candidates.setdefault(chat, {"whose": whose, "reason": "interrupted by unexpected shutdown", "auto_resume_attempt": 0})
                     entry["auto_resume_attempt"] = max(entry["auto_resume_attempt"], int(row.get("auto_resume_attempt") or 0))
+                    if row.get("calendar_occurrences"):
+                        entry["calendar_occurrences"] = row["calendar_occurrences"]
                     if is_del:
                         entry["resumed_delegated"] = True
                         if row.get("batch_id") or cmeta.get("batch_id"):
@@ -530,6 +539,7 @@ class Life(
                 whose=info.get("whose") or (cmeta.get("delegated_whose") if is_del else "owner") or "owner",
                 auto_resume_attempt=attempt + 1,
                 resume_events=[resume_event],
+                **({"calendar_occurrences": info["calendar_occurrences"]} if info.get("calendar_occurrences") else {}),
                 **({"resumed_delegated": True} if is_del else {}),
                 **({"batch_id": batch_id} if batch_id else {}),
             ))
@@ -789,6 +799,8 @@ class Life(
                     row["goal"] = it["goal"]
                 if it.get("steps_done"):
                     row["steps_done"] = it["steps_done"]
+            if job.data.get("calendar_occurrences"):
+                row["calendar_occurrences"] = job.data["calendar_occurrences"]
             shutdown_interrupted.append(row)
         self._shutdown_interrupted = shutdown_interrupted
         for chat in list(self.busy):
@@ -3474,6 +3486,29 @@ class Life(
             return None
         return snap
 
+    def _take_wake_events(self, chat, job):
+        with self._lock:
+            triggers = list(job.data.get("trigger_events") or ())
+            waiting = self.waiting.pop(chat, [])
+            events = list(job.data.get("resume_events") or ()) + triggers
+            events.extend(e for e in waiting if e not in triggers)
+
+            # Move the writeback targets into the running queue record before persisting
+            # the drained inbox. A resumed turn needs the targets, without another dispatch.
+            occurrences = list(job.data.get("calendar_occurrences") or ())
+            for event in events:
+                if isinstance(event, dict) and event.get("kind") == "calendar.due" and event.get("scope") == "internal":
+                    data = event.get("data") or {}
+                    if data.get("id"):
+                        target = {"id": data["id"], "due_at": data.get("due_at")}
+                        if target not in occurrences:
+                            occurrences.append(target)
+            if occurrences:
+                job.data["calendar_occurrences"] = occurrences
+                if job.id in self._queued:
+                    self._queued[job.id]["calendar_occurrences"] = occurrences
+            return events
+
     def _run(self, chat, job):
         session = self._session(chat)
         session.whose = job.data.get("whose", "owner") if job.kind in ("wake", "delegated") else "owner"
@@ -3797,19 +3832,7 @@ class Life(
                 }
                 session.wake(["quiet learning review"], [review_ev], silent_only=True)
                 return {"answer": None, "chat": chat, "review_only": True}
-            trigger_evs = list(job.data.get("trigger_events") or ())
-            waiting_evs = self.waiting.pop(chat, [])
-            if trigger_evs and waiting_evs:
-                trig_ids = {id(e) for e in trigger_evs if isinstance(e, dict)}
-                waiting_evs = [
-                    e for e in waiting_evs
-                    if not (isinstance(e, dict) and (id(e) in trig_ids or e in trigger_evs))
-                ]
-            events = (
-                list(job.data.get("resume_events") or ())
-                + trigger_evs
-                + waiting_evs
-            )
+            events = self._take_wake_events(chat, job)
             if isinstance(job.data.get("matched_path"), list) and job.data["matched_path"]:
                 mpath_run = [str(p) for p in job.data["matched_path"] if str(p)]
                 if mpath_run:
@@ -3981,6 +4004,8 @@ class Life(
                     )
             if not self._is_shared_chat(chat) and job.data.get("intention"):
                 self._mark_handoff_task_running(str(job.data["intention"]))
+            due_entries = job.data.get("calendar_occurrences") or ()
+            job.calendar_due = {entry["id"]: entry.get("due_at") for entry in due_entries}
             answer = session.wake(job.data.get("why") or [], recent, summary=summary, extra_context=wake_meta or None)
             if answer and not getattr(session, "_wake_delivered_texts", None):
                 self._deliver(chat, answer, events=events)
@@ -4012,18 +4037,11 @@ class Life(
             turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
             # Auto-writeback outcome onto any due agent calendar blocks executed in this wake,
             # preserving any richer outcome the agent already wrote via life.calendar(op="update").
-            due_cal_ids = [
-                str((e.get("data") or {}).get("id") or "").strip()
-                for e in (events or ())
-                if isinstance(e, dict) and e.get("kind") == "calendar.due" and (e.get("data") or {}).get("id")
-            ]
-            if due_cal_ids:
+            if due_entries:
                 done_note = next((str(r.get("note") or "").strip() for r in reversed(turn_rows) if r.get("event") == "done" and r.get("note")), "")
                 fallback_outcome = (str(answer).strip()[:240] if answer else "") or done_note or "done"
-                for cid in due_cal_ids:
-                    existing_blk = next((r for r in self.calendar.entries if r.get("id") == cid), None)
-                    if existing_blk is not None and not existing_blk.get("completed_at"):
-                        self.calendar.record_outcome(cid, fallback_outcome, completed_at=self.clock())
+                for entry in due_entries:
+                    self.calendar.record_outcome(entry["id"], fallback_outcome, due_at=entry.get("due_at"))
             # Distinguish silent substantive work (mutating tools, files, calendar/memory/intention
             # writes, explicit messages/reactions/showcase) from read-only inspection + silent exit
             # or passive presence updates so idle checks reliably latch `_idle_settled = True`.

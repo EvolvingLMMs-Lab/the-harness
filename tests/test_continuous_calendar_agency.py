@@ -3,6 +3,7 @@ due-before-idle tick priority, calendar block outcome writeback, daily_calls pac
 and zero-guidance end_turn_silent semantics."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import sys
@@ -295,6 +296,83 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             self.assertIn("on the calendar: Focus Block", " ".join(woken_rows[0].get("why") or []))
         finally:
             lf.close()
+
+    def test_daily_calendar_catchup_completes_only_the_occurrence_that_ran(self):
+        day = 86400
+        start = time.mktime((2026, 12, 1, 9, 0, 0, 0, 0, -1))
+        now = [start - 60]
+        chat = _ScriptedChat(["<done>first report</done>", "<done>fourth report</done>"])
+        life = self._make_life(chat, now_ref=now)
+        self.addCleanup(life.close)
+        entry = life.calendar.add("Daily report", start, repeat="daily", by="owner")
+
+        def projected():
+            rows = life.calendar.week(start, start + 5 * day)["entries"]
+            return [(r.get("outcome"), r.get("completed_at")) for r in rows if r["id"] == entry["id"]]
+
+        now[0] = start + 5
+        life._tick()
+        _wait(lambda: len(chat.calls) == 1 and not life.busy)
+        with self.subTest("future occurrence"):
+            self.assertEqual(projected()[1], (None, None))
+
+        now[0] = start + 3 * day + 5
+        life._tick()
+        _wait(lambda: len(chat.calls) >= 2 and not life.busy)
+        with self.subTest("latest stored result"):
+            self.assertEqual((entry["outcome"], entry["completed_at"]), ("fourth report", now[0]))
+        with self.subTest("week after catch-up"):
+            self.assertEqual(projected(), [("first report", start + 5), (None, None), (None, None),
+                                           ("fourth report", now[0]), (None, None)])
+
+    def test_weekly_late_completion_preserves_the_explicit_result_on_its_due_date(self):
+        from unittest.mock import patch
+
+        week = 7 * 86400
+        start = time.mktime((2026, 12, 1, 9, 0, 0, 0, 0, -1))
+        now = [start - 60]
+
+        class LateReply(_ScriptedChat):
+            def complete(self, system, messages, **options):
+                now[0] = start + week + 5
+                return super().complete(system, messages, **options)
+
+        chat = LateReply([])
+        # Only advance the calendar when this test explicitly ticks it.
+        with patch("harness_agent.runtime.life.TICK_SECONDS", 3600):
+            life = self._make_life(chat, now_ref=now)
+            try:
+                row = life.calendar.add("Weekly report", start, until=start + 1800, repeat="weekly", by="agent")
+                chat._replies.extend([
+                    f"<python>\nlife.calendar(op='update', id='{row['id']}', outcome='detailed report')\n</python>",
+                    "<done>generic summary</done>",
+                ])
+                now[0] = start + 5
+                life._tick()
+                _wait(lambda: len(chat.calls) >= 2 and not life.busy)
+                rows = [r for r in life.calendar.week(start, start + 2 * week)["entries"] if r["id"] == row["id"]]
+                self.assertEqual([(r.get("outcome"), r.get("completed_at")) for r in rows],
+                                 [("detailed report", now[0]), (None, None)])
+                self.assertTrue(life.calendar.slot_snapshot(now[0])["calendar_active_block"])
+            finally:
+                life.close()
+
+    def test_saved_legacy_result_survives_the_next_recurring_completion(self):
+        from harness_agent.places.calendar import Calendar
+
+        start = time.mktime((2026, 12, 1, 9, 0, 0, 0, 0, -1))
+        now = [start - 60]
+        life = Life(Identity("legacy"), clock=lambda: now[0], orient_on_start=False)
+        row = life.calendar.add("Old report", start, repeat="daily")
+        # An older version dispatched day four but left day one's result on the series.
+        day_four = start + 3 * 86400
+        row.update(done=day_four + 5, completed_at=start + 5, outcome="old report")
+        life.calendar.path.write_text(json.dumps([row]), encoding="utf-8")
+        calendar = Calendar(life)
+        calendar.record_outcome(row["id"], "new report", completed_at=day_four + 5)
+        calendar = Calendar(life)
+        rows = [r for r in calendar.week(start, day_four + 1)["entries"] if r["id"] == row["id"]]
+        self.assertEqual([r["outcome"] for r in rows], ["old report", None, None, "new report"])
 
     def test_daily_calls_hourly_pacing_and_sleep_exhaustion(self):
         from datetime import date as Date, datetime

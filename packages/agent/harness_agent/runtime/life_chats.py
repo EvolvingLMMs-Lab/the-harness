@@ -3091,7 +3091,8 @@ class _LifeChatsMixin:
             target_place = self._resolve_place_id(row.get("place")) if row.get("place") else None
             ev = {"kind": "calendar.due", "scope": "internal", "by": row["by"], "time": now,
                   **({"place": target_place} if target_place else {}),
-                  "data": {"id": row["id"], "by": row["by"], "kind": row["kind"], "title": row["title"]}}
+                  "data": {"id": row["id"], "due_at": row["due_at"], "by": row["by"],
+                           "kind": row["kind"], "title": row["title"]}}
             taken = self.tree.judge(self._view(ev))
             if taken is not None:
                 self._mark_active(now)
@@ -3152,7 +3153,10 @@ class _LifeChatsMixin:
                 changes = {k: request[k] for k in ("title", "at", "until", "kind", "repeat", "note", "outcome", "place") if k in request}
                 if "place" in changes and changes["place"]:
                     changes["place"] = self._resolve_place_id(changes["place"])
-                return {"updated": self.calendar.update(entry_id, by="owner" if level == "owner" else "agent", **changes)}
+                job = self.current.get(chat)
+                due_at = job.calendar_due.get(entry_id) if job and job.kind == "wake" else None
+                return {"updated": self.calendar.update(entry_id, by="owner" if level == "owner" else "agent",
+                                                        due_at=due_at, **changes)}
             except (ValueError, TypeError, Problem) as error:
                 return {"error": str(error)}
         mine = bool(request.get("mine")) or level != "owner"

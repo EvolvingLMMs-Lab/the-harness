@@ -1600,6 +1600,20 @@ class Chats:
                 self._seq[chat] = max(last, int(self.meta(chat).get("seq") or 0))
             return self._seq[chat]
 
+    def cancel_waiting_approval(self, chat, req_id, what, reason) -> None:
+        """Close only an existing waiting card, even if a prior restart synced the other chat."""
+        with self._lock:
+            if not self.exists(chat):
+                return
+            self._ensure_migrated(chat)
+            row = self._db().execute(
+                "SELECT json_extract(payload, '$.state') FROM records WHERE chat = ? AND event = 'approval' "
+                "AND COALESCE(json_extract(payload, '$.id'), json_extract(payload, '$.code')) = ? "
+                "ORDER BY seq DESC LIMIT 1", (chat, req_id),
+            ).fetchone()
+            if row and row[0] == "waiting":
+                self.record(chat, "approval", id=req_id, what=what, state="cancelled", reason=reason, quiet=True)
+
     def last_seq(self, chat: str) -> int:
         """Public O(1)/O(log N) accessor for the highest recorded `seq` in `chat`."""
         return self._last(chat)

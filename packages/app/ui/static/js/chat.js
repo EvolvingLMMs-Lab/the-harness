@@ -1649,7 +1649,7 @@ export function approvalCard(a, ctx) {
         + (where ? `<p class="ap-meta">${where}</p>` : '')
         + detailHtml
     if (!pending) {
-        const done = { approved: ['done', tt('已批准', 'Approved')], rejected: ['refused', tt('已拒绝', 'Declined')], cancelled: ['cancelled', tt('超时已取消', 'Timed out · cancelled')],
+        const done = { approved: ['done', tt('已批准', 'Approved')], rejected: ['refused', tt('已拒绝', 'Declined')], cancelled: ['cancelled', tt('已取消', 'Cancelled')],
             elsewhere: ['unknown', tt('已在别处处理', 'Handled elsewhere')] }[a.state] || ['unknown', a.state]
         const reasonText = _approvalReasonText(a.reason)
         const why = reasonText ? ` — ${esc(reasonText)}` : ''

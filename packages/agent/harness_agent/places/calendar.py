@@ -33,7 +33,8 @@ from harness_agent.places.chats import MAIN
 from harness_agent.memory.state import read, save
 
 KINDS = ("goal", "task", "reminder", "plan")
-REPEATS = (None, "daily", "weekly")
+_REPEAT_SECONDS = {"daily": 86400, "weekly": 7 * 86400}
+REPEATS = (None, *_REPEAT_SECONDS)
 MORNING = 6
 # How many removed entries are kept to be put back.
 REMOVED_KEPT = 50
@@ -56,6 +57,39 @@ def _time(value, now=None) -> float:
 
 def iso(seconds) -> str:
     return datetime.fromtimestamp(seconds).isoformat(timespec="minutes")
+
+
+def _occurrence_at(row, when):
+    """Scheduled start of the latest occurrence at a time, or the first if still upcoming."""
+    step = _REPEAT_SECONDS.get(row.get("repeat"))
+    start = row["at"]
+    if not step:
+        return start
+    return start + max(0, int((when - start) // step)) * step
+
+
+def _occurrence_results(row):
+    """Old calendar files only have the last outcome and its completion time."""
+    if "occurrence_results" in row:
+        return row["occurrence_results"]
+    timestamp = row.get("completed_at") or row.get("done")
+    if timestamp is None or not row.get("outcome"):
+        return {}
+    key = str(float(_occurrence_at(row, timestamp)))
+    return {key: {k: row[k] for k in ("outcome", "completed_at") if k in row}}
+
+
+def _set_result(row, at, result):
+    if row.get("repeat"):
+        results = _occurrence_results(row)
+        key = str(float(at))
+        results[key] = result
+        row["occurrence_results"] = results
+        # A late write for an older occurrence must not replace the latest summary.
+        result = results[max(results, key=float)]
+    row.pop("outcome", None)
+    row.pop("completed_at", None)
+    row.update(result)
 
 
 class Calendar:
@@ -118,7 +152,7 @@ class Calendar:
             row["missed"] = now
             row["done"] = now   # due() takes it for handled up to now
 
-    def update(self, entry, *, by="owner", **changes) -> dict:
+    def update(self, entry, *, by="owner", due_at=None, **changes) -> dict:
         """Change a planned entry: any of title, at, until (None: no end), kind, repeat, note,
         outcome. A new time makes it due again. When the owner moves something it planned itself,
         it remembers that."""
@@ -142,6 +176,8 @@ class Calendar:
             if "repeat" in changes:
                 if changes["repeat"] not in REPEATS:
                     raise Problem("repeat is daily, weekly or nothing", f"not {changes['repeat']!r}", code="calendar_repeat")
+                if changes["repeat"] != row.get("repeat"):
+                    row.pop("occurrence_results", None)
                 row["repeat"] = changes["repeat"]
             try:
                 now = self.life.clock()
@@ -149,6 +185,7 @@ class Calendar:
                     row["at"], row["done"] = _time(changes["at"], now), None
                     row.pop("completed_at", None)
                     row.pop("outcome", None)
+                    row.pop("occurrence_results", None)
                     self._placed(row)
                 if "until" in changes:
                     row["until"] = _time(changes["until"], row["at"]) if changes["until"] not in (None, "") else None
@@ -168,13 +205,13 @@ class Calendar:
                     row.pop("place", None)
             if "outcome" in changes:
                 out_text = str(changes["outcome"] or "").strip()[:500]
-                if out_text:
-                    row["outcome"] = out_text
-                    if out_text.lower() != "in_progress":
-                        row["completed_at"] = self.life.clock()
-                else:
-                    row.pop("outcome", None)
-                    row.pop("completed_at", None)
+                result = {"outcome": out_text} if out_text else {}
+                if out_text and out_text.lower() != "in_progress":
+                    result["completed_at"] = now
+                at = _occurrence_at(row, now) if due_at is None or "at" in changes else due_at
+                if _occurrence_at(row, at) != at:
+                    raise ValueError("the calendar occurrence was rescheduled")
+                _set_result(row, at, result)
             kept.clear()
             kept.update(row)
             row = kept
@@ -186,7 +223,7 @@ class Calendar:
         return row
 
     def record_outcome(self, entry_id: str, outcome: str, *, completed_at: float | None = None,
-                       note: str | None = None) -> dict | None:
+                       note: str | None = None, due_at: float | None = None) -> dict | None:
         """Record execution outcome and completion timestamp on a planned calendar block
         without overwriting a richer outcome already written by the agent during the turn."""
         out_text = str(outcome or "").strip()[:500]
@@ -197,8 +234,14 @@ class Calendar:
             row = next((r for r in self.entries if r["id"] == entry_id), None)
             if row is None:
                 return None
-            row["outcome"] = out_text
-            row["completed_at"] = ts
+            # Pending events from older versions only have the dispatch watermark.
+            at = _occurrence_at(row, row.get("done") or ts) if due_at is None else due_at
+            if _occurrence_at(row, at) != at:  # The entry was rescheduled during the turn.
+                return None
+            existing = _occurrence_results(row).get(str(float(at)), {}) if row.get("repeat") else row
+            if existing.get("completed_at") is not None:
+                return dict(row)
+            _set_result(row, at, {"outcome": out_text, "completed_at": ts})
             if note is not None and not (row.get("note") or "").strip():
                 row["note"] = str(note).strip()[:500]
             self._save()
@@ -223,7 +266,7 @@ class Calendar:
         with self._lock:
             entries = [dict(r) for r in self.entries]
         for row in entries:
-            step = {"daily": 86400.0, "weekly": 7 * 86400.0}.get(row.get("repeat"))
+            step = _REPEAT_SECONDS.get(row.get("repeat"))
             has_end = bool(row.get("until") and row["until"] > row["at"])
             lasts = (row["until"] - row["at"]) if has_end else 0.0
             times = [row["at"]]
@@ -231,6 +274,7 @@ class Calendar:
                 first = row["at"] + max(0, int((window_start - lasts - row["at"]) // step)) * step
                 times = [at for at in (first + i * step for i in range(int((window_end - window_start + lasts) // step) + 2))
                          if at >= row["at"]]
+            results = _occurrence_results(row) if step else {}
             completed_at = row.get("completed_at")
             missed_at = row.get("missed")
             for at in times:
@@ -239,6 +283,8 @@ class Calendar:
                     continue
                 if missed_at and at <= missed_at:
                     continue
+                if step:
+                    completed_at = results.get(str(float(at)), {}).get("completed_at")
                 if completed_at is not None and at <= float(completed_at) <= t:
                     continue
                 occ = {
@@ -342,12 +388,9 @@ class Calendar:
             for row in self.entries:
                 if row["at"] > now or (row.get("done") and not row.get("repeat")):
                     continue
-                step = {"daily": 86400, "weekly": 7 * 86400}.get(row.get("repeat"))
-                latest = row["at"]
-                if step:
-                    latest = row["at"] + int((now - row["at"]) // step) * step
-                    if row.get("done") and row["done"] >= latest:
-                        continue
+                latest = _occurrence_at(row, now)
+                if row.get("done") and row["done"] >= latest:
+                    continue
                 found.append({**row, "due_at": latest})
         return found
 
@@ -475,7 +518,7 @@ class Calendar:
         for row in self.entries:
             if not holds(row["title"], row.get("note")):
                 continue
-            step = {"daily": 86400, "weekly": 7 * 86400}.get(row.get("repeat"))
+            step = _REPEAT_SECONDS.get(row.get("repeat"))
             # How long it lasts: to its end when it has one, else shown as half an hour.
             lasts = row["until"] - row["at"] if row.get("until") and row["until"] > row["at"] else 1800
             times = [row["at"]]
@@ -486,7 +529,12 @@ class Calendar:
             times = [at for at in times if at < end and at + lasts > start]   # any part of it is in the stretch
             if wanted and step and times:
                 times = [next((at for at in times if at >= now), times[-1])]
+            results = _occurrence_results(row) if step else {}
+            last_due = _occurrence_at(row, row["done"]) if row.get("done") is not None else None
             for at in times:
+                result = results.get(str(float(at)), {}) if step else row
+                handled = last_due == at
+                outcome = result.get("outcome") if result.get("completed_at") is not None or handled else None
                 missed = bool(row.get("missed")) and at <= row["missed"]
                 planned.append({"id": row["id"], "title": row["title"], "start": at, "end": at + lasts,
                                 "has_end": bool(row.get("until")), "repeat": row.get("repeat"),
@@ -494,10 +542,8 @@ class Calendar:
                                 "kind": row["kind"], "by": row["by"], "who": row["by"], "chat": row["chat"],
                                 **({"place": row["place"]} if row.get("place") else {}),
                                 "planned": True, "missed": missed,
-                                **({"completed_at": row["completed_at"]} if row.get("completed_at") else {}),
-                                "outcome": "missed" if missed
-                                else (row.get("outcome") if (row.get("outcome") and (row.get("completed_at") or (row.get("done") and row["done"] >= at)))
-                                      else ("done" if row.get("done") and row["done"] >= at else None))})
+                                **({"completed_at": result["completed_at"]} if "completed_at" in result else {}),
+                                "outcome": "missed" if missed else (outcome or ("done" if handled else None))})
         done = [{"id": f"log-{i}", "title": row.get("title") or row.get("what") or row.get("kind"),
                  "start": row.get("start", row["time"]), "end": row.get("end", row["time"] + 300),
                  "kind": row.get("kind", "record"), "by": "owner" if row.get("who") == "owner" else "agent",

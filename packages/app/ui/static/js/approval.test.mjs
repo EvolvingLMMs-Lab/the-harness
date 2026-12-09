@@ -98,3 +98,12 @@ test('app.js wires approve-place and thread.js maps keyboard shortcut 4 for 4-bu
     assert.ok(appSrc.includes("on('approve-place', (n) => answer(n.dataset.arg, true, '', 'place'))"))
     assert.ok(threadSrc.includes('{ 1: 0, 2: 1, 3: 2, 4: 3 }'))
 })
+
+test('a cancelled card shows its actual reason on restart and timeout', () => {
+    i18n.setLanguage('en')
+    const card = { id: 'fixture', state: 'cancelled', what: 'Save fixture note' }
+    const restarted = approvalCard({ ...card, reason: 'the host restarted while it waited' }, {})
+    assert.match(restarted, /Cancelled on host restart/)
+    assert.doesNotMatch(restarted, /Timed out|data-act="approve"/)
+    assert.match(approvalCard({ ...card, reason: 'nobody answered in time' }, {}), /Timed out/)
+})
