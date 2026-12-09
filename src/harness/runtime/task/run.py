@@ -4295,7 +4295,7 @@ class TaskRun:
                     self.reason = "verify"
                 except ThoughtCancelled:
                     _append_tool_result(call_id, name, "Verification was cancelled because a newer notice arrived.")
-                    self.reason = "event"
+                    self.reason = "verify"
                 continue
 
             # 7. Unknown tool -> return clear error so the model can self-correct without 400
@@ -4375,6 +4375,15 @@ class TaskRun:
             self._came_to(decisions.NO_PURPOSE)
             self.reason = "rejected"
             return None
+        guard = getattr(self, "action_guard", None)
+        if callable(guard):
+            blocked = guard("python", {"code": program[:400]})
+            if isinstance(blocked, dict) and blocked.get("end") == "refused":
+                note = str(blocked.get("reason") or "blocked by Behavior Tree")
+                trace.emit("program_refused", reason="behavior_tree_stop", detail=note)
+                self._came_to(note)
+                self.reason = "rejected"
+                return None
         if not self._approved(program):
             return None
         kernel = self._ensure_kernel()
