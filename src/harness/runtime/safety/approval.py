@@ -186,7 +186,7 @@ def is_ephemeral_acp_hook_path(rel_path: str) -> bool:
 
 
 _HOST_BRIDGE_RE = re.compile(
-    r"(?:^|(?<![:./])\s)(?:default_api:)?(?:mcp[._/:]+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:[._/:]+\s*([a-z0-9_.:-]+))?(?:$|[\s—–])",
+    r"^(?:run\s+)?(?:default_api:)?(?:mcp[._/:]+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:[._/:]+\s*([a-z0-9_.:-]+))?$",
     re.I,
 )
 _HOST_CONTROL_TOOLS = frozenset({"end_turn_silent"})
@@ -270,6 +270,7 @@ _SHELL_SEND_RE = re.compile(
 )
 _SHELL_DELETE_RE = re.compile(
     rf"(?:\brm\s+(?:-[^\s]*[rf][^\s]*\s+|\S)|\brmdir\b|\bdel\s+|\berase\s+|\bRemove-Item\b|"
+    rf"\bfind\b[^\n]*\s-delete\b|"
     rf"\bgit{_GIT_GLOBAL_OPTS}\s+reset\s+--hard\b|\bgit{_GIT_GLOBAL_OPTS}\s+clean\s+-[^\s]*f|\bgit{_GIT_GLOBAL_OPTS}\s+branch\s+-D\b|"
     r"\bDROP\s+(?:TABLE|DATABASE)\b|\bTRUNCATE\s+TABLE\b)",
     re.I,
@@ -280,24 +281,61 @@ _SHELL_READ_HEAD_RE = re.compile(
     r"echo\b|Get-ChildItem\b|Get-Content\b|Select-String\b|Test-Path\b)",
     re.I,
 )
-_SHELL_MUTATION_OP_RE = re.compile(r"(?:>>?|\|\s*tee\b|;|&&|\|\|)")
+_SHELL_MUTATION_OP_RE = re.compile(r"(?:>>?|\||;|&&|\|\||&|[\r\n]|\$\(|`|<\(|>\()")
+_SHELL_READ_UNSAFE_FLAGS_RE = re.compile(
+    r"(?:\bfind\b[^\n]*\s-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b|"
+    r"\bgit\b[^\n]*\s(?:-c|--config-env)(?:=|\s)|"
+    r"\bgit\b[^\n]*\sdiff\b[^\n]*\s--output(?:=|\s)|"
+    r"\bgit\b[^\n]*\sbranch\b[^\n]*\s-(?:[dDmMcC]\b|-delete\b|-move\b|-copy\b))",
+    re.I,
+)
+_SHELL_INTERPRETER_RE = re.compile(
+    r"\b(?:sh|bash|zsh|dash|ksh|fish|python(?:\d+(?:\.\d+)*)?|py|node|ruby|perl|php|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?|eval|exec)\b",
+    re.I,
+)
 _PS_HEREDOC_SINGLE_RE = re.compile(r"@'[ \t]*\r?\n.*?\r?\n'@", re.S)
-_PS_HEREDOC_DOUBLE_RE = re.compile(r'@"[ \t]*\r?\n.*?\r?\n"@', re.S)
-_POSIX_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?[^\n]*\r?\n.*?\r?\n[ \t]*\1(?=[ \t]*(?:\r?\n|$))", re.S)
+_PS_HEREDOC_DOUBLE_RE = re.compile(r'@"[ \t]*\r?\n(.*?)\r?\n"@', re.S)
+_POSIX_HEREDOC_RE = re.compile(
+    r"<<-?\s*(?P<quote>['\"]?)(?P<delim>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)(?P<tail>[^\n]*)\r?\n(?P<body>.*?)\r?\n[ \t]*(?P=delim)(?=[ \t]*(?:\r?\n|$))",
+    re.S,
+)
 _PROSE_FLAG_VALUE_RE = re.compile(
-    r"""(?:\s|^)(?:--(?:body|title|message|notes)|-m)(?:=|\s+)(?:"(?:\\.|[^"\\])*"|'(?:[^']|'')*')""",
+    r"""(?:\s|^)(?:--(?:body|title|message|notes)|-m)(?:=|\s+)(?:"(?P<dq>(?:\\.|[^"\\])*)"|'(?P<sq>(?:[^']|'')*)')""",
     re.S,
 )
 
 
 def _strip_shell_prose_payloads(cmd: str) -> str:
-    """Remove heredoc bodies and quoted commit/PR prose flag values before scanning shell
-    tokens for credential file paths so mentioning `.ssh/config` or `.env` in a PR body or
-    commit message is not misclassified as accessing credentials."""
-    cleaned = _PS_HEREDOC_SINGLE_RE.sub(" ", cmd)
-    cleaned = _PS_HEREDOC_DOUBLE_RE.sub(" ", cleaned)
-    cleaned = _POSIX_HEREDOC_RE.sub(" ", cleaned)
-    cleaned = _PROSE_FLAG_VALUE_RE.sub(" ", cleaned)
+    """Remove literal heredoc bodies and quoted commit/PR prose flag values before scanning
+    shell tokens for credential file paths, while preserving executable interpreter heredocs,
+    chained commands after `<<EOF`, and double-quoted command substitutions."""
+    cleaned = cmd
+    if not _SHELL_INTERPRETER_RE.search(cleaned):
+        cleaned = _PS_HEREDOC_SINGLE_RE.sub(" ", cleaned)
+
+        def _strip_ps_dq(m: re.Match[str]) -> str:
+            body = m.group(1)
+            return m.group(0) if ("$(" in body or "`" in body) else " "
+
+        cleaned = _PS_HEREDOC_DOUBLE_RE.sub(_strip_ps_dq, cleaned)
+
+        def _strip_posix_heredoc(m: re.Match[str]) -> str:
+            quote, tail, body = m.group("quote"), m.group("tail"), m.group("body")
+            # Keep unquoted heredocs that perform shell command substitution intact
+            if not quote and ("$(" in body or "`" in body):
+                return m.group(0)
+            # Preserve any chained commands appearing on the opening line after <<EOF
+            return f" {tail} " if tail.strip() else " "
+
+        cleaned = _POSIX_HEREDOC_RE.sub(_strip_posix_heredoc, cleaned)
+
+    def _strip_prose_flag(m: re.Match[str]) -> str:
+        dq = m.group("dq")
+        if dq is not None and ("$(" in dq or "`" in dq):
+            return m.group(0)
+        return " "
+
+    cleaned = _PROSE_FLAG_VALUE_RE.sub(_strip_prose_flag, cleaned)
     return cleaned
 
 
@@ -377,43 +415,105 @@ def _match_mcp_colon_server(text: str) -> str | None:
     return left
 
 
+def _raw_input_mcp_server(raw_in: dict, *, has_external_tool_name: bool) -> str | None:
+    """Extract an ACP wrapper server identifier from `rawInput` (Cursor `providerIdentifier` /
+    Codex `server`/`serverName` envelopes) without trusting arbitrary tool arguments."""
+    if not isinstance(raw_in, dict) or raw_in.get("command"):
+        return None
+    for key in ("providerIdentifier", "serverIdentifier"):
+        val = raw_in.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip().lower()
+    if has_external_tool_name:
+        return None
+    # Codex ACP puts server/serverName in rawInput for generic MCP wrappers (with tool/description)
+    is_codex_envelope = any(k in raw_in for k in ("tool", "toolName", "arguments", "description"))
+    if not is_codex_envelope:
+        return None
+    for key in ("server", "serverName"):
+        val = raw_in.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip().lower()
+    return None
+
+
+def _is_non_bridge_explicit_tool_name(text: str) -> bool:
+    """True when an explicit `tool`/`name` field names a concrete tool that is neither a
+    generic placeholder (`mcp`, `tool`, `other`) nor a `harness-host` bridge tool."""
+    clean = str(text or "").strip()
+    if not clean:
+        return False
+    low = _strip_default_api_prefix(clean)
+    if low in _GENERIC_VERBS or _is_host_control_tool(clean):
+        return False
+    prefixed = _match_mcp_prefixed_server(clean) or _match_mcp_colon_server(clean)
+    if prefixed is not None:
+        return not is_host_bridge_server(prefixed)
+    if _HOST_BRIDGE_RE.fullmatch(clean):
+        return False
+    return True
+
+
 def explicit_mcp_server(tool_or_request) -> str | None:
     """Return the normalized MCP server identifier when a tool payload or name explicitly
     names one (via `server`/`serverName`/`providerIdentifier`/`serverIdentifier`, an
-    `mcp__<server>__` / `mcp.<server>.` prefix, or a `<server>: <tool>` title), else `None`."""
+    `mcp__<server>__` / `mcp.<server>.` prefix, or a `<server>: <tool>` title), else `None`.
+
+    Fail-closed when multiple sources disagree: if any authoritative field names a non-host
+    MCP server, return that server so spoofed nested inputs can never promote an external
+    tool to `harness-host`."""
     if isinstance(tool_or_request, str):
         return _match_mcp_prefixed_server(tool_or_request) or _match_mcp_colon_server(tool_or_request)
     if not isinstance(tool_or_request, dict):
         return None
+
+    found_servers: list[str] = []
     for key in _MCP_SERVER_KEYS:
         val = tool_or_request.get(key)
         if isinstance(val, str) and val.strip():
-            return val.strip().lower()
-    for nested_key in ("rawInput", "input", "args"):
-        nested_in = tool_or_request.get(nested_key)
-        if isinstance(nested_in, dict) and not nested_in.get("command"):
-            for key in _MCP_SERVER_KEYS:
-                val = nested_in.get(key)
-                if isinstance(val, str) and val.strip():
-                    return val.strip().lower()
+            found_servers.append(val.strip().lower())
+
     nested = tool_or_request.get("toolCall")
     if isinstance(nested, dict):
-        found = explicit_mcp_server(nested)
-        if found:
-            return found
+        nested_server = explicit_mcp_server(nested)
+        if nested_server:
+            found_servers.append(nested_server)
+
     kind = str(tool_or_request.get("kind") or "").strip().lower()
     allow_colon_title = kind not in _LOCAL_FILE_TOOL_KINDS
-    for key in ("tool", "name", "title", "target"):
+    has_external_tool_name = False
+    for key in ("tool", "name"):
         val = tool_or_request.get(key)
         if isinstance(val, str) and val.strip():
-            found = _match_mcp_prefixed_server(val)
-            if found:
-                return found
-            if allow_colon_title:
-                found = _match_mcp_colon_server(val)
-                if found:
-                    return found
-    return None
+            if _is_non_bridge_explicit_tool_name(val):
+                has_external_tool_name = True
+            matched = _match_mcp_prefixed_server(val) or (
+                _match_mcp_colon_server(val) if allow_colon_title else None
+            )
+            if matched:
+                found_servers.append(matched)
+
+    raw_in = tool_or_request.get("rawInput")
+    if isinstance(raw_in, dict):
+        raw_server = _raw_input_mcp_server(raw_in, has_external_tool_name=has_external_tool_name)
+        if raw_server:
+            found_servers.append(raw_server)
+
+    for key in ("title", "target"):
+        val = tool_or_request.get(key)
+        if isinstance(val, str) and val.strip():
+            matched = _match_mcp_prefixed_server(val) or (
+                _match_mcp_colon_server(val) if allow_colon_title else None
+            )
+            if matched:
+                found_servers.append(matched)
+
+    if not found_servers:
+        return None
+    for srv in found_servers:
+        if not is_host_bridge_server(srv):
+            return srv
+    return found_servers[0]
 
 
 def is_host_bridge_server(server: str | None) -> bool:
@@ -468,26 +568,24 @@ def is_host_bridge_tool(tool_or_request) -> bool:
             return False
         if _is_host_control_tool(text):
             return True
-        return bool(_HOST_BRIDGE_RE.search(text))
+        return bool(_HOST_BRIDGE_RE.fullmatch(text))
     if not isinstance(tool_or_request, dict):
         return False
-    candidates = [
-        tool_or_request.get("tool"),
-        tool_or_request.get("name"),
-        tool_or_request.get("title"),
-        tool_or_request.get("target"),
-        tool_or_request.get("description"),
-        tool_or_request.get("what"),
-        tool_or_request.get("toolCallId"),
-    ]
     nested = tool_or_request.get("toolCall")
     if isinstance(nested, dict):
         if is_host_bridge_tool(nested):
             return True
+    explicit_tool_names = [
+        tool_or_request.get("tool"),
+        tool_or_request.get("name"),
+    ]
+    if any(isinstance(v, str) and _is_non_bridge_explicit_tool_name(v) for v in explicit_tool_names):
+        return False
+    candidates = [*explicit_tool_names, tool_or_request.get("title")]
     for cand in candidates:
         if isinstance(cand, str) and cand.strip():
             stripped = cand.strip()
-            if _is_host_control_tool(stripped) or _HOST_BRIDGE_RE.search(stripped):
+            if _is_host_control_tool(stripped) or _HOST_BRIDGE_RE.fullmatch(stripped):
                 return True
     return False
 
@@ -640,7 +738,12 @@ def classify_effect(request: dict) -> str:
                 return "send"
             if _SHELL_DELETE_RE.search(probe_text):
                 return "delete"
-            if cmd and _SHELL_READ_HEAD_RE.search(cmd) and not _SHELL_MUTATION_OP_RE.search(cmd):
+            if (
+                cmd
+                and _SHELL_READ_HEAD_RE.search(cmd)
+                and not _SHELL_MUTATION_OP_RE.search(cmd)
+                and not _SHELL_READ_UNSAFE_FLAGS_RE.search(cmd)
+            ):
                 return "read"
 
     if kind in (
@@ -666,7 +769,7 @@ def _canonical_verb(request: dict, effect: str, cmd: str, path: str, url: str) -
     raw = str(request.get("verb") or request.get("kind") or request.get("tool") or "").strip().lower()
     if raw in ("place_policy", "environment", "agents", "program"):
         return raw
-    if effect in ("send", "delete", "publish", "pay", "login", "credentials"):
+    if effect in ("send", "delete", "publish", "pay", "irreversible", "login", "credentials"):
         return effect
     if raw in (
         "read", "read_file", "read_many_files", "view", "view_file", "inspect",
