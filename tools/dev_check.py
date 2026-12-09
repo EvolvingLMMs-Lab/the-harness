@@ -125,6 +125,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_sse_dataless_events_and_annotations",
     "test_taskrun_out_program_guard_and_verify_cancel",
     "test_folder_watcher_windows_parity",
+    "test_windows_hidden_subprocesses",
     "test_windows_isolation_and_codex_mcp_approval",
     "test_app_host_path_and_symlink_safety",
     "test_l4_approval_spoof_and_shell_classification",

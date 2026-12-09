@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 from agent_space import Participant, generate_key
 
+from harness.sdk import hidden_window_kwargs
+
 from harness_watch import feed
 from harness_watch.huggingface import HuggingFace
 from harness_watch.overleaf import Overleaf, parse_projects, run_git
@@ -23,7 +25,7 @@ PROJECT = "0123456789abcdef01234567"
 
 
 def git(*args, cwd):
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, **hidden_window_kwargs())
 
 
 class OverleafTest(unittest.TestCase):
