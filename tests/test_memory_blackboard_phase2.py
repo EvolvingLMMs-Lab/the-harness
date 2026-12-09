@@ -27,9 +27,11 @@ Memory Architecture (`notes/blackboard_bt_memory_proposal.md` v2.3):
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -585,15 +587,22 @@ class TestMemoryBlackboardPhase2(unittest.TestCase):
             self.assertTrue(any(h["key"] == "secret_vault_key" for h in priv_sealed_hits))
 
             # (e) Incremental sync after remember, move_memory, and delete_memory_file!
-            ident.remember("new_inc_key", "Incremental FTS sync verification token.", source=MAIN, scope="scoped")
+            ident.remember(
+                "new_inc_key", "Incremental FTS sync verification token. 同步校验", source=MAIN, scope="scoped"
+            )
             self.assertTrue(any(h["key"] == "new_inc_key" for h in ident.recall("verification token", chat=MAIN, private=True)))
             ident.move_memory("new_inc_key", from_scope="scoped", to_scope="global")
             moved_hits = ident.recall("verification token", chat=MAIN, private=True)
             self.assertTrue(any(h["key"] == "new_inc_key" and h["scope"] == "global" for h in moved_hits))
             moved_row = ident.memory_entry("new_inc_key", scope="global")
             self.assertIsNotNone(moved_row)
+            with closing(sqlite3.connect(fts_path)) as conn:
+                match_cjk = "SELECT file_key FROM fts_cjk_index WHERE fts_cjk_index MATCH '同步'"
+                self.assertEqual(conn.execute(match_cjk).fetchall(), [(f"core:{moved_row['file']}",)])
             ident.delete_memory_file(moved_row["file"])
             self.assertEqual(ident.recall("verification token", chat=MAIN, private=True), [])
+            with closing(sqlite3.connect(fts_path)) as conn:
+                self.assertEqual(conn.execute(match_cjk).fetchall(), [])
 
             # (f) Self-healing on corrupt `.fts.sqlite`
             fts_path.write_bytes(b"NOT A VALID SQLITE DATABASE FILE AT ALL!!!")
@@ -606,6 +615,105 @@ class TestMemoryBlackboardPhase2(unittest.TestCase):
                 self.assertTrue(any(h["key"] == "reimburse_cn" for h in fb_hits))
         # Exiting `with tempfile.TemporaryDirectory()` without `ignore_cleanup_errors` proves
         # zero open SQLite handles (`WinError 32`) on Windows!
+
+    def test_cjk_bm25_ranks_dense_match_above_newer_weak_match(self):
+        ident = Identity("p2-cjk-ranking", root=self.root)
+        ident.remember("focused", "报销发票。" * 4, source=MAIN, scope="scoped", now=1000.0)
+        ident.remember("weak", "报销发票。" + "通用办公指南。" * 20, source=MAIN, scope="scoped", now=2000.0)
+        for index in range(3):
+            ident.remember(f"unrelated_{index}", "办公指南", source=MAIN, scope="scoped")
+
+        hits = ident.recall("报销发票", chat=MAIN)
+        self.assertEqual([hit["key"] for hit in hits], ["focused", "weak"])
+        self.assertGreater(hits[0]["score"], hits[1]["score"])
+
+    def test_cjk_fts_ranks_single_char_bigram_and_late_phrase_term(self):
+        ident = Identity("p2-cjk-terms", root=self.root)
+        for key, body in (
+            ("option", "选项：票。"),
+            ("invoice", "提交电子发票"),
+            ("workflow", "审批流程说明"),
+            ("japanese", "日本語の手順"),
+            ("korean", "한국어 안내"),
+        ):
+            ident.remember(key, body, source=MAIN, scope="scoped")
+
+        for query, expected in (
+            ("票", "option"),
+            ("发票", "invoice"),
+            ("请查找差旅报销电子发票提交审核归档流程", "workflow"),
+            ("日本語版", "japanese"),
+            ("한국어판", "korean"),
+        ):
+            with self.subTest(query=query), mock.patch.object(
+                ident, "_score_and_format_recall_hit", wraps=ident._score_and_format_recall_hit
+            ) as score:
+                self.assertIn(expected, {hit["key"] for hit in ident.recall(query, chat=MAIN)})
+                ranks = {call.args[0]["key"]: call.kwargs["bm25_raw"] for call in score.call_args_list}
+                self.assertGreater(ranks[expected], 0.0)
+
+    def test_mixed_query_accumulates_bm25_from_both_indexes(self):
+        ident = Identity("p2-mixed-ranking", root=self.root)
+        ident.remember("both", "Ghost Bot：暗色主题", source=MAIN, scope="scoped")
+        ident.remember("english", "Ghost Bot setup details", source=MAIN, scope="scoped")
+        ident.remember("chinese", "暗色主题", source=MAIN, scope="scoped")
+
+        with mock.patch.object(ident, "_score_and_format_recall_hit", wraps=ident._score_and_format_recall_hit) as score:
+            hits = ident.recall("Ghost Bot 暗色主题", chat=MAIN)
+
+        self.assertEqual(hits[0]["key"], "both")
+        self.assertEqual({hit["key"] for hit in hits}, {"both", "english", "chinese"})
+        ranks = {call.args[0]["key"]: call.kwargs["bm25_raw"] for call in score.call_args_list}
+        self.assertGreater(ranks["chinese"], 0.0)
+        self.assertGreater(ranks["both"], max(ranks["english"], ranks["chinese"]))
+
+    def test_fts_v1_upgrade_rebuilds_existing_documents(self):
+        ident = Identity("p2-fts-migration", root=self.root)
+        ident.remember("workflow", "发票审批流程", source=MAIN, scope="scoped")
+        (entry,) = ident.load_memory_index()["entries"].values()
+        file_key = f"core:{entry['file']}"
+        fts_path = ident.directory / "memory" / ".fts.sqlite"
+        with closing(sqlite3.connect(fts_path)) as conn, conn:
+            conn.executescript("""
+                CREATE TABLE fts_meta (k TEXT PRIMARY KEY, v TEXT);
+                INSERT INTO fts_meta VALUES ('schema', '1');
+                CREATE TABLE fts_docs (file_key TEXT PRIMARY KEY, tier TEXT NOT NULL, filename TEXT NOT NULL,
+                    key TEXT NOT NULL, key_cf TEXT NOT NULL, body_cf TEXT NOT NULL, mtime REAL NOT NULL, updated REAL NOT NULL);
+                CREATE VIRTUAL TABLE fts_index USING fts5(
+                    file_key UNINDEXED, key, body, tokenize='unicode61 remove_diacritics 2');
+                INSERT INTO fts_index VALUES ('orphan', 'legacy', 'stale');
+            """)
+            conn.execute(
+                "INSERT INTO fts_docs VALUES (?, 'core', ?, 'workflow', 'workflow', 'stale', ?, ?)",
+                (file_key, entry["file"], entry["mtime"], entry["updated"]),
+            )
+
+        self.assertEqual([hit["key"] for hit in ident.recall("发票 报销", chat=MAIN)], ["workflow"])
+        with closing(sqlite3.connect(fts_path)) as conn:
+            self.assertEqual(conn.execute("SELECT v FROM fts_meta WHERE k = 'schema'").fetchone(), ("2",))
+            self.assertEqual(conn.execute("SELECT body_cf FROM fts_docs").fetchall(), [("发票审批流程",)])
+            self.assertEqual(conn.execute("SELECT file_key FROM fts_index").fetchall(), [(file_key,)])
+            self.assertEqual(
+                conn.execute("SELECT file_key FROM fts_cjk_index WHERE fts_cjk_index MATCH '发票'").fetchall(),
+                [(file_key,)],
+            )
+
+    def test_cjk_private_and_sealed_entries_without_outline_never_reach_fts(self):
+        ident = Identity("p2-cjk-privacy", root=self.root)
+        ident.remember("密钥凭证", "隐藏笔记", source=MAIN, scope="scoped", visibility="private")
+        ident.remember("内部备忘", "保密材料", source=MAIN, scope="scoped", sealed_payload="机密口令")
+        ident.archive_memory("内部备忘", scope="scoped")
+
+        self.assertEqual(ident.recall("机密口令", chat="room-a", place="commons", private=False), [])
+        self.assertEqual([hit["key"] for hit in ident.recall("机密口令", chat=MAIN)], ["内部备忘"])
+        fts_path = ident.directory / "memory" / ".fts.sqlite"
+        with closing(sqlite3.connect(fts_path)) as conn:
+            for table in ("fts_docs", "fts_index", "fts_cjk_index"):
+                self.assertEqual(conn.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))
+
+        raw_db = fts_path.read_bytes()
+        for fragment in ("密钥", "隐藏", "内部", "保密", "机密"):
+            self.assertNotIn(fragment.encode(), raw_db)
 
 
 if __name__ == "__main__":

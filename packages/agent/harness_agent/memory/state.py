@@ -61,9 +61,9 @@ HOT_INDEX_CHARS = 2000
 HOT_OVERFLOW_NOTICE_LIMIT = 8
 HOT_OVERFLOW_NOTICE_MAX = HOT_OVERFLOW_NOTICE_LIMIT
 MEMORY_INDEX_SCHEMA = 1
-MEMORY_FTS_SCHEMA = 1
+MEMORY_FTS_SCHEMA = 2
 MEMORY_MD_SCOPED_LIMIT = 500
-_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
 _FTS5_AVAILABLE_CACHE: bool | None = None
 
 
@@ -105,6 +105,27 @@ def _fts5_query_expr(raw_q: str) -> str | None:
         escaped = t.replace('"', '""')
         parts.append(f'"{escaped}"*' if len(t) >= 2 else f'"{escaped}"')
     return " OR ".join(parts) if parts else None
+
+
+def _cjk_bigrams(text: str) -> list[str]:
+    terms: list[str] = []
+    for run in _CJK_RE.findall(text):
+        if len(run) == 1:
+            terms.append(run)
+        else:
+            terms.extend(run[start:start + 2] for start in range(len(run) - 1))
+    return terms
+
+
+def _cjk_fts_text(text: str) -> str:
+    return " ".join(_cjk_bigrams(text))
+
+
+def _cjk_fts_query_expr(raw_q: str) -> str | None:
+    terms = list(dict.fromkeys(_cjk_bigrams(raw_q)))[:32]
+    return " OR ".join(f'"{term}"' for term in terms) if terms else None
+
+
 # Documented bare-key resolution priority within current (chat, place) L4 visibility boundary:
 # scoped > project > global (private) > chat.
 MEMORY_RESOLUTION_PRIORITY = {"chat": 1, "private": 2, "project": 3, "scoped": 4}
@@ -2527,8 +2548,16 @@ class Identity:
                     "CREATE VIRTUAL TABLE IF NOT EXISTS fts_index USING fts5("
                     "file_key UNINDEXED, key, body, tokenize='unicode61 remove_diacritics 2')"
                 )
+                conn.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS fts_cjk_index USING fts5("
+                    "file_key UNINDEXED, key_cjk, body_cjk, tokenize='unicode61')"
+                )
                 meta_rows = dict(conn.execute("SELECT k, v FROM fts_meta WHERE k IN ('schema', 'index_sig')").fetchall())
-                if meta_rows.get("schema") == str(MEMORY_FTS_SCHEMA) and meta_rows.get("index_sig") == sig:
+                if meta_rows.get("schema") != str(MEMORY_FTS_SCHEMA):
+                    conn.execute("DELETE FROM fts_docs")
+                    conn.execute("DELETE FROM fts_index")
+                    conn.execute("DELETE FROM fts_cjk_index")
+                elif meta_rows.get("index_sig") == sig:
                     return idx
 
                 expected: dict[str, tuple[dict, bool]] = {}
@@ -2559,6 +2588,7 @@ class Identity:
                 for fk in removed:
                     conn.execute("DELETE FROM fts_docs WHERE file_key = ?", (fk,))
                     conn.execute("DELETE FROM fts_index WHERE file_key = ?", (fk,))
+                    conn.execute("DELETE FROM fts_cjk_index WHERE file_key = ?", (fk,))
 
                 for fk, (meta, is_arch) in expected.items():
                     mt = float(meta.get("mtime") or 0.0)
@@ -2572,6 +2602,7 @@ class Identity:
                     row, read_err = self._read_single_entry(fn, archived=is_arch)
                     conn.execute("DELETE FROM fts_docs WHERE file_key = ?", (fk,))
                     conn.execute("DELETE FROM fts_index WHERE file_key = ?", (fk,))
+                    conn.execute("DELETE FROM fts_cjk_index WHERE file_key = ?", (fk,))
                     if read_err is not None or row is None:
                         continue
                     # L4 strict gate: NEVER index `sealed_payload` or private body text into `.fts.sqlite`.
@@ -2600,6 +2631,10 @@ class Identity:
                         conn.execute(
                             "INSERT INTO fts_index (file_key, key, body) VALUES (?, ?, ?)",
                             (fk, idx_key, idx_body),
+                        )
+                        conn.execute(
+                            "INSERT INTO fts_cjk_index (file_key, key_cjk, body_cjk) VALUES (?, ?, ?)",
+                            (fk, _cjk_fts_text(idx_key), _cjk_fts_text(idx_body)),
                         )
 
                 conn.execute("INSERT OR REPLACE INTO fts_meta (k, v) VALUES ('schema', ?)", (str(MEMORY_FTS_SCHEMA),))
@@ -2724,7 +2759,7 @@ class Identity:
         record_use: bool,
         visible_fn,
     ) -> list[dict] | None:
-        """On-demand SQLite FTS5 + CJK substring recall. Returns `None` if FTS5 is
+        """On-demand SQLite FTS5 and exact substring recall. Returns `None` if FTS5 is
         unavailable or encounters a SQLite error so `recall()` falls back seamlessly."""
         if not _sqlite_fts5_available():
             return None
@@ -2732,39 +2767,24 @@ class Identity:
             idx = self.load_memory_index()
             idx = self._ensure_fts_synced(idx)
             bm25_ranks: dict[str, float] = {}
-            matched_keys: set[str] = set()
             conn = None
             try:
                 conn = self._open_fts_conn()
-                fts_expr = _fts5_query_expr(raw_q)
-                if fts_expr:
-                    try:
-                        for fk, neg_rank in conn.execute(
-                            "SELECT file_key, -bm25(fts_index, 3.0, 1.0) "
-                            "FROM fts_index WHERE fts_index MATCH ? "
-                            "ORDER BY bm25(fts_index, 3.0, 1.0) LIMIT 200",
-                            (fts_expr,),
-                        ).fetchall():
-                            sfk = str(fk)
-                            matched_keys.add(sfk)
-                            bm25_ranks[sfk] = max(bm25_ranks.get(sfk, 0.0), max(0.0, float(neg_rank or 0.0)))
-                    except sqlite3.OperationalError:
-                        pass
-                # Exact substring query in SQLite (essential for unspaced CJK phrases like "发票"
-                # and hyphenated/snake_case substrings where unicode61 splits differently).
+                for table, expr in (("fts_index", _fts5_query_expr(raw_q)), ("fts_cjk_index", _cjk_fts_query_expr(raw_q))):
+                    if not expr:
+                        continue
+                    for fk, neg_rank in conn.execute(
+                        f"SELECT file_key, -bm25({table}, 3.0, 1.0) "
+                        f"FROM {table} WHERE {table} MATCH ? "
+                        f"ORDER BY bm25({table}, 3.0, 1.0) LIMIT 200",
+                        (expr,),
+                    ):
+                        bm25_ranks[fk] = bm25_ranks.get(fk, 0.0) + max(0.0, float(neg_rank or 0.0))
                 for (fk,) in conn.execute(
                     "SELECT file_key FROM fts_docs WHERE instr(key_cf, ?) > 0 OR instr(body_cf, ?) > 0 LIMIT 200",
                     (q_low, q_low),
-                ).fetchall():
-                    matched_keys.add(str(fk))
-                if _CJK_RE.search(raw_q):
-                    cjk_subtokens = [t for t in sorted(q_tokens) if _CJK_RE.search(t)][:12]
-                    for tok in cjk_subtokens:
-                        for (fk,) in conn.execute(
-                            "SELECT file_key FROM fts_docs WHERE instr(key_cf, ?) > 0 OR instr(body_cf, ?) > 0 LIMIT 120",
-                            (tok, tok),
-                        ).fetchall():
-                            matched_keys.add(str(fk))
+                ):
+                    bm25_ranks.setdefault(fk, 0.0)
             finally:
                 if conn is not None:
                     try:
@@ -2794,7 +2814,7 @@ class Identity:
                         seen_fk.add(fk)
                         candidate_pairs.append((fk, meta, True))
 
-            for fk in sorted(matched_keys, key=lambda k: -bm25_ranks.get(k, 0.0)):
+            for fk in sorted(bm25_ranks, key=bm25_ranks.__getitem__, reverse=True):
                 _add_cand(fk)
 
             # In private contexts ONLY, also check private/sealed entries directly in memory
