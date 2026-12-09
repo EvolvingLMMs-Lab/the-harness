@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from contextlib import contextmanager
+import inspect
 import math
 import threading
 import time
@@ -9,6 +10,28 @@ import uuid
 
 from harness.core.http import Preempted, RequestCancellation
 from harness.runtime.decision.model import ChatModel, ChatReply
+
+
+def complete_options(chat, cancellation, tools=None) -> dict:
+    """Build keyword arguments (`cancellation`, `tools`) accepted by `chat.complete`, supporting
+    both `ChatModel` instances and duck-typed wrapper models consistently across main and role
+    thoughts."""
+    options = {}
+    if isinstance(chat, ChatModel):
+        options["cancellation"] = cancellation
+        if tools is not None:
+            options["tools"] = tools
+        return options
+    try:
+        params = inspect.signature(chat.complete).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if "cancellation" in params or has_var_kw:
+            options["cancellation"] = cancellation
+        if tools is not None and ("tools" in params or has_var_kw):
+            options["tools"] = tools
+    except (TypeError, ValueError):
+        pass
+    return options
 
 
 class ThoughtCancelled(Exception):
@@ -82,9 +105,7 @@ class Thought:
     def _complete(self):
         if self.invoke is not None:
             return self.invoke(self)
-        options = {"cancellation": self.cancellation} if isinstance(self.chat, ChatModel) else {}
-        if self.tools is not None and isinstance(self.chat, ChatModel):
-            options["tools"] = self.tools
+        options = complete_options(self.chat, self.cancellation, self.tools)
         reply = self.chat.complete(self.system, self.messages, **options)
         if isinstance(reply, ChatReply):
             return reply

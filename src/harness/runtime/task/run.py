@@ -58,7 +58,7 @@ from harness.core.http import Preempted
 from harness.core.trace import Trace, context_summary, provenance, write_json
 from harness.core.wait import cap_timeout, time_expired
 from harness.embodiments import KINDS as EMBODIMENT_KINDS, embodiment_kind
-from harness.runtime.decision.thoughts import Thought, ThoughtCancelled, ThoughtQueue
+from harness.runtime.decision.thoughts import Thought, ThoughtCancelled, ThoughtQueue, complete_options
 from harness.runtime.execution.kernel import DEFAULT_BOOTSTRAP, Kernel, KernelDied, kernel_python
 from harness.runtime.learning.library import SECTIONS, admitted_by, eligible, executable, library_for
 from harness.runtime.task import context as memory_view
@@ -2662,11 +2662,42 @@ class TaskRun:
             return int(configured_tokens)
         return decisions.DEFAULT_COMPACT_AT_TOKENS
 
+    def _resolved_system_prompt(self) -> str:
+        """The exact system prompt sent to the main model (freezing `system_extra` per turn so
+        main calls and compaction share an identical KV-cache prefix)."""
+        if getattr(self, "_frozen_system_extra", None) is None:
+            extra_src = getattr(self, "system_extra", None)
+            if callable(extra_src):
+                self._frozen_system_extra = str(extra_src() or "")
+            elif isinstance(extra_src, str):
+                self._frozen_system_extra = extra_src
+            else:
+                self._frozen_system_extra = ""
+        extra_sys = self._frozen_system_extra
+        base_sys = self.config.system_prompt
+        if extra_sys and base_sys:
+            return extra_sys + "\n\n" + base_sys
+        return extra_sys or base_sys
+
+    def _current_native_tools(self) -> tuple[list[dict] | None, dict]:
+        """The active OpenAI-format `tools` schema and host-tool map for this turn."""
+        if not self.uses_native_tools:
+            return None, {}
+        active_kinds = getattr(self, "_active_kinds", KINDS)
+        if self._local_exec_disabled():
+            active_kinds = tuple(k for k in active_kinds if k not in ("python", "wait", "answer", "verify"))
+        return build_native_tools(
+            kinds=active_kinds,
+            host_tools=getattr(self, "host_tools", None),
+        )
+
     def _summary_request(self, messages) -> list:
-        """The conversation `messages` with the request for its summary after its last message."""
+        """The conversation `messages` with the request for its summary after its last message,
+        preserving the main call's prior-turn reasoning stripping so KV-cache prefixes align."""
         from copy import deepcopy
 
         request = deepcopy(messages) if self._images else text_only(deepcopy(messages))
+        request = strip_prior_turn_reasoning(request, getattr(self, "_turn_msg_start", 0))
         ask = {"type": "input_text", "text": decisions.COMPACT}
         if request[-1]["role"] == "user":
             content = request[-1]["content"]
@@ -2697,11 +2728,13 @@ class TaskRun:
                              decisions.KEEP_MAX_TOKENS)
         if start <= 1:
             return
+        native_tools, _ = self._current_native_tools()
+        system = self._resolved_system_prompt()
         with self._condition:
-            thought = Thought("compaction", decisions.REQUESTS["compaction"], self.chat, self.config.system_prompt,
+            thought = Thought("compaction", decisions.REQUESTS["compaction"], self.chat, system,
                               self._summary_request(messages), timeout=cap_timeout(None, self.seconds_left()),
                               revision=self._revision, origin=None, owner=self._who().get("who", {}),
-                              **self._spending())
+                              tools=native_tools, **self._spending())
             # What the summary covers, by identity: the first message as it is now, and the
             # first one it keeps; a conversation where either changed has not this summary's past.
             self._precomputed = {"thought": thought, "first": messages[0], "kept": messages[start],
@@ -2759,8 +2792,11 @@ class TaskRun:
         start = recent_start(messages, decisions.KEEP_MIN_TOKENS, decisions.KEEP_MIN_MESSAGES,
                              decisions.KEEP_MAX_TOKENS)
         kept, tokens, began = messages[start], self._context_tokens, time.monotonic()
+        native_tools, _ = self._current_native_tools()
+        system = self._resolved_system_prompt()
         try:
-            reply = self._ask_role("compaction", self.chat, self.config.system_prompt, self._summary_request(messages))
+            reply = self._ask_role("compaction", self.chat, system, self._summary_request(messages),
+                                   tools=native_tools)
         except Exception as error:
             if is_context_overflow(error):
                 reported = parse_context_overflow_limit(error)
@@ -3939,7 +3975,7 @@ class TaskRun:
             return ""
         return (result.get("stdout") or "").strip() if result.get("status") == "ok" else ""
 
-    def _ask_role(self, role, chat, system, messages, request=None):
+    def _ask_role(self, role, chat, system, messages, request=None, *, tools=None):
         request = request or {}
         origin = request.get("id")
         with self._condition:
@@ -3951,7 +3987,7 @@ class TaskRun:
             thought = Thought(role, decisions.REQUESTS[role], chat, system, messages,
                               timeout=cap_timeout(None, self.seconds_left()), revision=self._revision, origin=origin,
                               owner={**self._who().get("who", {}), "entry": request.get("entry"),
-                                     "frame": request.get("frame")}, **self._spending())
+                                     "frame": request.get("frame")}, tools=tools, **self._spending())
             self._thoughts.submit(thought)
         return thought.wait()
 
@@ -4731,15 +4767,7 @@ class TaskRun:
                 self.trace.emit("results_cleared", results=cleared, idle_seconds=round(idle))
         request = messages if self._images else text_only(messages)
         request = strip_prior_turn_reasoning(request, self._turn_msg_start)
-        native_tools = None
-        if self.uses_native_tools:
-            active_kinds = getattr(self, "_active_kinds", KINDS)
-            if self._local_exec_disabled():
-                active_kinds = tuple(k for k in active_kinds if k not in ("python", "wait", "answer", "verify"))
-            native_tools, self._native_host_map = build_native_tools(
-                kinds=active_kinds,
-                host_tools=self.host_tools,
-            )
+        native_tools, self._native_host_map = self._current_native_tools()
         call = summary["model_calls"]
         with self._condition:
             if self._still_since is None and not self._programs:
@@ -4747,18 +4775,7 @@ class TaskRun:
             self._still_at_call = self._still()
         from copy import deepcopy
         history = deepcopy(messages)
-        if self._frozen_system_extra is None:
-            if callable(self.system_extra):
-                self._frozen_system_extra = str(self.system_extra() or "")
-            elif isinstance(self.system_extra, str):
-                self._frozen_system_extra = self.system_extra
-            else:
-                self._frozen_system_extra = ""
-        extra_sys = self._frozen_system_extra
-        if extra_sys and config.system_prompt:
-            system = extra_sys + "\n\n" + config.system_prompt
-        else:
-            system = extra_sys or config.system_prompt
+        system = self._resolved_system_prompt()
         thought = Thought("main", trigger, self.chat, system, request,
                           timeout=cap_timeout(None, self.seconds_left()), owner=self._who().get("who"),
                           revision=self._revision, call=call, invoke=self._complete,
@@ -4881,26 +4898,10 @@ class TaskRun:
 
     def _complete(self, thought):
         """The main transport."""
-        import inspect
-        from harness.runtime.decision.model import ChatModel
-
         chat = thought.chat
         options = {"on_text": self._streamed(thought.call + 1, stop=lambda: thought.cancelled)} if getattr(
             chat, "streams_text", False) else {}
-        if isinstance(chat, ChatModel):
-            options["cancellation"] = thought.cancellation
-            if thought.tools is not None:
-                options["tools"] = thought.tools
-        else:
-            try:
-                params = inspect.signature(chat.complete).parameters
-                has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-                if "cancellation" in params or has_var_kw:
-                    options["cancellation"] = thought.cancellation
-                if thought.tools is not None and ("tools" in params or has_var_kw):
-                    options["tools"] = thought.tools
-            except (TypeError, ValueError):
-                pass
+        options.update(complete_options(chat, thought.cancellation, thought.tools))
         name = decisions._model_of(chat).get("model") or str(self.config.main.get("model", "model"))
         with self._span("model", name, call=thought.call + 1,
                         thought=thought.id, role="main", reason=thought.trigger) as end:
