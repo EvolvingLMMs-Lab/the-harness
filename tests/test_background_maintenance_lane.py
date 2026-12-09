@@ -585,6 +585,17 @@ class BackgroundMaintenanceLaneTests(unittest.TestCase):
         self.assertEqual(tui_agent.background_tag(ac.life), "")
         self.assertTrue(any(e.get("event") == "agent_state" for e in evts_idle))
 
+    def test_is_maintenance_chat_tolerates_uninitialized_current_and_sessions(self):
+        """Regression guard for PR #539: partial Life instances without `current`/`sessions`
+        must not crash with AttributeError inside `_is_maintenance_chat`."""
+        stub = Life.__new__(Life)
+        self.assertTrue(stub._is_maintenance_chat(MAINTENANCE))
+        self.assertFalse(stub._is_maintenance_chat("main"))
+        self.assertIsNone(stub._deny_if_maintenance("main", "write_artifact"))
+        denied = stub._deny_if_maintenance(MAINTENANCE, "write_artifact")
+        self.assertIsNotNone(denied)
+        self.assertTrue(denied.get("refused"))
+
 
 if __name__ == "__main__":
     unittest.main()

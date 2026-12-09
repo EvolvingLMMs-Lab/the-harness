@@ -1774,10 +1774,12 @@ class _LifeChatsMixin:
     def _is_maintenance_chat(self, chat: str) -> bool:
         if chat == MAINTENANCE:
             return True
-        cur = self.current.get(chat)
+        current = getattr(self, "current", None)
+        cur = current.get(chat) if isinstance(current, dict) else None
         if cur is not None and bool((getattr(cur, "data", None) or {}).get("review_only")):
             return True
-        sess = self.sessions.get(chat)
+        sessions = getattr(self, "sessions", None)
+        sess = sessions.get(chat) if isinstance(sessions, dict) else None
         return bool(sess is not None and getattr(sess, "_silent_only", False))
 
     def _deny_if_maintenance(self, chat: str, action: str, *, op: str | None = None) -> dict | None:
