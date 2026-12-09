@@ -1175,7 +1175,7 @@ class _LifeCommonsMixin:
         """Explicitly send a visible message to `chat` (decouples thinking from overt speech)."""
         from harness_agent.runtime.session import _format_clock
 
-        denied = self._deny_if_worker(chat, "send")
+        denied = self._deny_if_worker(chat, "send") or self._deny_if_maintenance(chat, "send")
         if denied is not None:
             return denied
         session = self.sessions.get(chat)
@@ -1311,7 +1311,7 @@ class _LifeCommonsMixin:
         from harness_agent.runtime.session import _format_clock
 
         if not from_owner:
-            denied = self._deny_if_worker(chat, "react")
+            denied = self._deny_if_worker(chat, "react") or self._deny_if_maintenance(chat, "react")
             if denied is not None:
                 return denied
         session = self.sessions.get(chat)
@@ -1372,7 +1372,7 @@ class _LifeCommonsMixin:
 
     def set_presence(self, chat, request) -> dict:
         """Update or clear the identity's peripheral ambient status (outside the chat feed)."""
-        denied = self._deny_if_worker(chat, "set_presence")
+        denied = self._deny_if_worker(chat, "set_presence") or self._deny_if_maintenance(chat, "set_presence")
         if denied is not None:
             return denied
         commons_room = self._commons_room_of(chat)
@@ -1778,6 +1778,9 @@ class _LifeCommonsMixin:
         session = self.sessions.get(chat)
         req = request if isinstance(request, dict) else {}
         op = str(req.get("op") or "rooms").strip().lower()
+        denied_maint = self._deny_if_maintenance(chat, "commons", op=op)
+        if denied_maint is not None:
+            return denied_maint
         current_room_guard = self._commons_room_of(chat)
         if current_room_guard is None and self._is_shared_chat(chat):
             return {"error": "external shared rooms cannot access local Commons"}
@@ -2273,6 +2276,9 @@ class _LifeCommonsMixin:
             return denied
         req = request if isinstance(request, dict) else {}
         op = str(req.get("op") or "list").strip().lower()
+        denied_maint = self._deny_if_maintenance(chat, "feeds", op=op)
+        if denied_maint is not None:
+            return denied_maint
         raw_scope = str(req.get("scope") or "").strip().lower()
         if raw_scope not in ("", "all", "shared", "personal"):
             return {"error": f"unknown feeds scope {raw_scope!r} (expected all, shared, or personal)"}
@@ -2452,6 +2458,9 @@ class _LifeCommonsMixin:
             return denied
         req = request if isinstance(request, dict) else {}
         op = str(req.get("op") or "list").strip().lower()
+        denied_maint = self._deny_if_maintenance(chat, "showcase", op=op)
+        if denied_maint is not None:
+            return denied_maint
         if op == "list":
             return {"items": self.showcase_store.list()}
         if op == "read":

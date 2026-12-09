@@ -68,7 +68,7 @@ from harness_agent.memory.task_board import TaskBoard
 from harness_agent.places import channels as channels_module
 from harness_agent.places import places as places_module
 from harness_agent.places.calendar import Calendar
-from harness_agent.places.chats import MAIN, Chats, outcome_fields
+from harness_agent.places.chats import MAIN, MAINTENANCE, Chats, outcome_fields
 from harness_agent.places.commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from harness_agent.places.feeds import FeedWatch
 from harness_agent.places.showcase import Showcase
@@ -585,7 +585,7 @@ class Life(
         """Compact a chat's context now, in its turn: what was said before its last messages
         becomes a summary the model goes on from (`instructions`: what the summary should
         keep). With `wait` {compacted, messages, summary}; else {queued, chat}."""
-        job = Job("compact", self._chat(chat), instructions=str(instructions or ""),
+        job = Job("compact", self._chat(chat, allow_internal=False), instructions=str(instructions or ""),
                   how=str(how or "manual"), queued=self.clock())
         self._submit(job)
         if wait:
@@ -736,6 +736,11 @@ class Life(
     def close(self, *, quitting=True) -> None:
         """Quit: interrupt active turns cleanly, preserve resumable task checkpoints, then stop."""
         self.closing.set()
+        if hasattr(self, "learning") and hasattr(self.learning, "stop_background"):
+            try:
+                self.learning.stop_background()
+            except Exception:
+                pass
         self.inbox.put(None)
         with self._ready:
             self._ready.notify_all()
@@ -745,6 +750,8 @@ class Life(
         shutdown_jobs = {}
         with self._lock:
             for chat in busy_snapshot:
+                if chat == MAINTENANCE:
+                    continue
                 job = self.current.get(chat)
                 if job is None or job.kind == "compact" or job.stopped:
                     continue
@@ -810,6 +817,8 @@ class Life(
             shutdown_interrupted.append(row)
         self._shutdown_interrupted = shutdown_interrupted
         for chat in list(self.busy):
+            if chat == MAINTENANCE:
+                continue
             state = read(self.chats.folder(chat) / "state.json", {})
             it = state.get("interrupted_task") if isinstance(state, dict) else None
             extra = {"resumable_run": it["run"], **({"goal": it["goal"]} if it.get("goal") else {})} if isinstance(it, dict) and it.get("run") else {}
@@ -971,6 +980,44 @@ class Life(
             )
             self.remind(body, chat=chat, node="context_overflow")
 
+    def _background_status(self) -> dict:
+        """Unified SSOT background maintenance status across ACP `MAINTENANCE` jobs and HTTP
+        `Learning` background threads."""
+        tasks: list[dict] = []
+        bg_stopping = False
+        with self._ready:
+            maint_job = self.current.get(MAINTENANCE)
+            maint_busy = MAINTENANCE in self.busy
+        if maint_job is not None and (maint_busy or getattr(maint_job, "started", None) is not None):
+            jdata = getattr(maint_job, "data", None) or {}
+            kind = "dream" if jdata.get("dream_only") else "review"
+            target = None if kind == "dream" else (jdata.get("source_chat") or None)
+            started = getattr(maint_job, "started", None)
+            if started is None:
+                started = jdata.get("queued") or self.clock()
+            tasks.append({
+                "id": str(maint_job.id),
+                "kind": kind,
+                "target_chat": target,
+                "started": float(started),
+            })
+            if self.stopping(MAINTENANCE):
+                bg_stopping = True
+        if hasattr(self, "learning") and hasattr(self.learning, "active_background_tasks"):
+            http_tasks, http_stopping = self.learning.active_background_tasks()
+            seen_ids = {t["id"] for t in tasks}
+            for row in http_tasks:
+                if row["id"] not in seen_ids:
+                    tasks.append(row)
+                    seen_ids.add(row["id"])
+            if http_stopping:
+                bg_stopping = True
+        return {
+            "busy": bool(tasks),
+            "stopping": bool(bg_stopping and tasks),
+            "tasks": tasks,
+        }
+
     def status(self) -> dict:
         budget_ok = self.identity.budget_available()
         spent = self.identity.account().day() if budget_ok else None
@@ -980,8 +1027,9 @@ class Life(
             workspace = None
         return {"identity": self.identity.id, "name": self.identity.name, "alive": self.alive, "paused": self.paused,
                 "paused_own": self.paused_own, "asleep": bool(self.asleep_since),
-                "busy": sorted(self.busy),
-                "stopping": sorted(c for c in list(self.current) if self.stopping(c)),
+                "busy": sorted(c for c in self.busy if c != MAINTENANCE),
+                "stopping": sorted(c for c in list(self.current) if c != MAINTENANCE and self.stopping(c)),
+                "background": self._background_status(),
                 "places": [place.describe() for place in self.places.values()],
                 "workspace": workspace,
                 "presence": self.identity.presence(),
@@ -996,6 +1044,75 @@ class Life(
                 ),
                 "commons_rooms": len(self.commons_space.list_rooms()) if self.commons_space is not None else 0}
 
+    def _purge_queued_reviews_for(self, source_chat: str, why: str = "foreground owner message") -> int:
+        """Foreground yield: atomically drop unstarted queued `review_only` jobs in `MAINTENANCE`
+        for `source_chat` and release their review accounting cleanly."""
+        if not source_chat or source_chat == MAINTENANCE:
+            return 0
+        purged: list[Job] = []
+        with self._ready:
+            qlist = self.queues.get(MAINTENANCE)
+            if qlist:
+                kept = []
+                for qjob in qlist:
+                    qdata = getattr(qjob, "data", None) or {}
+                    if (
+                        bool(qdata.get("review_only"))
+                        and not bool(qdata.get("dream_only"))
+                        and qdata.get("source_chat") == source_chat
+                    ):
+                        qjob.stopped = why
+                        qjob.result = {
+                            "interrupted": str(why),
+                            "chat": MAINTENANCE,
+                            "review_only": True,
+                            "yielded": True,
+                        }
+                        purged.append(qjob)
+                    else:
+                        kept.append(qjob)
+                if purged:
+                    self.queues[MAINTENANCE] = kept
+                    self._ready.notify_all()
+        for qjob in purged:
+            self._release_review_accounting(qjob)
+            self._forget(qjob)
+            if hasattr(qjob, "done"):
+                qjob.done.set()
+        if purged:
+            self.chats.notify()
+        return len(purged)
+
+    def stop_background(self, why="the owner stopped it", *, force=False) -> dict:
+        """Stop active/queued background maintenance jobs on `MAINTENANCE` and signal any active
+        HTTP `Learning` background threads to cancel."""
+        maint_count = 0
+        with self._ready:
+            if self.current.get(MAINTENANCE) is not None:
+                maint_count += 1
+            maint_count += len(self.queues.get(MAINTENANCE) or ())
+            maint_active = maint_count > 0 or MAINTENANCE in self.busy
+        maint_res = {"stopped": False}
+        maint_stopping = False
+        if maint_active:
+            self._ensure_maintenance_chat()
+            maint_res = self.stop(MAINTENANCE, why=why, force=force)
+            maint_stopping = bool(self.stopping(MAINTENANCE))
+        http_count = (
+            self.learning.stop_background()
+            if hasattr(self, "learning") and hasattr(self.learning, "stop_background")
+            else 0
+        )
+        total = maint_count + http_count
+        stopped = bool(maint_res.get("stopped") or http_count > 0)
+        if stopped:
+            self.chats.notify()
+        return {
+            "stopped": stopped,
+            "stopping": bool(maint_stopping or http_count > 0),
+            "tasks": total,
+        }
+
     def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None):
         """The owner said `text` in `chat` (any frontend, or their private chat in a channel),
         with `files`: ids of attachments of that chat (chats.attach)."""
@@ -1005,6 +1122,7 @@ class Life(
             raise ValueError("say something to the agent")
         if chat not in self.chats.ids():
             raise ValueError(f"no chat {chat!r}")
+        self._purge_queued_reviews_for(chat)
         attached = self.chats.attachments(chat, list(files)) if files else []
         expanded = slash_commands.expand(
             text,
@@ -1052,9 +1170,10 @@ class Life(
     def steer(self, chat, text, *, files=(), client_id=None) -> dict:
         """Deliver a live mid-turn message straight into the active chat brain's Notices queue
         without interrupting running programs. Falls back to normal say() if no turn is active."""
-        chat = self._chat(chat)
+        chat = self._chat(chat, allow_internal=False)
         if not isinstance(text, str) or (not text.strip() and not files):
             raise ValueError("say something to the agent")
+        self._purge_queued_reviews_for(chat)
         attached = self.chats.attachments(chat, list(files)) if files else []
         cid = str(client_id).strip() if client_id else None
         session = self.sessions.get(chat)
@@ -1150,7 +1269,7 @@ class Life(
             mine = getattr(session, "job", None) is job
             self._ready.notify_all()
         # Notify SSE / observers immediately so the UI transitions to `stopping` without waiting for teardown.
-        self.chats.notify(chat)
+        self.chats.notify(None if chat == MAINTENANCE else chat)
         if mine:
             try:
                 session.interrupt(why, force=bool(force))
@@ -2984,7 +3103,7 @@ class Life(
                     waiting.remove(job)
                     job.started = self.clock()
                     self.current[chat] = job
-                    self.chats.notify(chat)
+                    self.chats.notify(None if chat == MAINTENANCE else chat)
                     return job
                 self._ready.wait(5)
         return None
@@ -3168,6 +3287,7 @@ class Life(
                                     not res_dict.get("interrupted")
                                     and not res_dict.get("idle_quiet")
                                     and not res_dict.get("review_only")
+                                    and not res_dict.get("initial_orientation")
                                     and not self._commons_room_of(chat)
                                     and not (
                                         is_delegated_turn
@@ -3281,7 +3401,7 @@ class Life(
             if notify:
                 self._ready.notify_all()
         self._forget(job)
-        self.chats.notify(chat)
+        self.chats.notify(None if chat == MAINTENANCE else chat)
         job.done.set()
 
     @staticmethod
@@ -3722,128 +3842,226 @@ class Life(
                 }
             if is_review_only:
                 vocab = self.compiler.live_vocabulary() if hasattr(self, "compiler") else {}
-                chat_meta = self.chats.meta(chat) if hasattr(self.chats, "meta") else {}
-                is_private_chat = not bool(
-                    isinstance(chat_meta, dict)
-                    and chat_meta.get("thing")
-                    and not str(chat_meta["thing"]).startswith("private:")
+                target_chat = str(job.data.get("source_chat") or chat)
+                target_meta = self.chats.meta(target_chat) if hasattr(self.chats, "meta") else {}
+                target_place = (
+                    job.data.get("source_place")
+                    if "source_place" in job.data
+                    else (target_meta.get("place") if isinstance(target_meta, dict) else bound_place_id)
                 )
+                if target_chat == MAINTENANCE:
+                    is_private_chat = True
+                else:
+                    is_private_chat = not self._is_shared_chat(target_chat)
+                if chat == MAINTENANCE:
+                    prev_priv = getattr(session, "_last_maintenance_private", None)
+                    msg_count = self._session_message_count(MAINTENANCE) or 0
+                    if (
+                        (prev_priv is not None and prev_priv != is_private_chat)
+                        or (not is_private_chat)
+                        or msg_count > 20
+                    ):
+                        if hasattr(session, "reset_maintenance_context"):
+                            session.reset_maintenance_context()
+                    session._last_maintenance_private = is_private_chat
                 wake_summary = (
                     self.compiler.recent_wake_summary(limit=15)
                     if is_private_chat and hasattr(self, "compiler")
                     else None
                 )
-                if job.data.get("dream_only"):
-                    dream_skills_raw = self.learning.skills()
-                    dream_skills_map = {s["name"]: s for s in dream_skills_raw}
-                    all_dream_skills = [
-                        {
-                            "name": s["name"],
-                            "description": str(s.get("description") or "")[:200],
-                            **({"achieves": str(s["achieves"]).strip()[:120]} if s.get("achieves") else {}),
-                            **({"check_needs_repair": True} if s.get("check_needs_repair") else {}),
-                            "context": self.tree.context_of(s["name"]),
-                        }
-                        for s in dream_skills_raw
-                        if not s.get("archived") and s.get("loaded", True)
-                    ]
-                    shown_skills = all_dream_skills[:40]
-                    skills_omitted = max(0, len(all_dream_skills) - len(shown_skills))
-                    raw_hot = list(job.data.get("hot_memories") or ())
-                    shown_hot = raw_hot[:40]
-                    hot_total = max(len(raw_hot), int(job.data.get("hot_memories_total") or 0))
-                    hot_omitted = max(int(job.data.get("hot_memories_omitted") or 0), max(0, hot_total - len(shown_hot)))
-                    raw_scoped = list(job.data.get("scoped_memories") or ())
-                    shown_scoped = raw_scoped[:30]
-                    scoped_total = max(len(raw_scoped), int(job.data.get("scoped_memories_total") or 0))
-                    scoped_omitted = max(int(job.data.get("scoped_memories_omitted") or 0), max(0, scoped_total - len(shown_scoped)))
-                    slice_omissions: dict = {}
-                    if skills_omitted > 0:
-                        slice_omissions["skills_total"] = len(all_dream_skills)
-                        slice_omissions["skills_omitted"] = skills_omitted
-                    if hot_omitted > 0:
-                        slice_omissions["hot_memories_total"] = hot_total
-                        slice_omissions["hot_memories_omitted"] = hot_omitted
-                    if scoped_omitted > 0:
-                        slice_omissions["scoped_memories_total"] = scoped_total
-                        slice_omissions["scoped_memories_omitted"] = scoped_omitted
-                    if hot_omitted > 0 or scoped_omitted > 0:
-                        slice_omissions["memory_slice_notice"] = (
-                            f"Memory payload is a bounded slice (hot: {len(shown_hot)}/{hot_total}, "
-                            f"scoped: {len(shown_scoped)}/{scoped_total}); use life__recall(op='list', ...) "
-                            f"to inspect omitted entries before assuming completeness."
-                        )
-                    dream_topo_audit = (
-                        dict(job.data["topology_audit"])
-                        if isinstance(job.data.get("topology_audit"), dict)
-                        else (
-                            self.tree.topology_audit(
-                                recent_traces=self.compiler.trace.read() if hasattr(self, "compiler") else None,
-                                skills=dream_skills_map,
+                session._review_source_private = is_private_chat
+                try:
+                    if job.data.get("dream_only"):
+                        dream_skills_raw = self.learning.skills()
+                        dream_skills_map = {s["name"]: s for s in dream_skills_raw}
+                        all_dream_skills = [
+                            {
+                                "name": s["name"],
+                                "description": str(s.get("description") or "")[:200],
+                                **({"achieves": str(s["achieves"]).strip()[:120]} if s.get("achieves") else {}),
+                                **({"check_needs_repair": True} if s.get("check_needs_repair") else {}),
+                                "context": self.tree.context_of(s["name"]),
+                            }
+                            for s in dream_skills_raw
+                            if not s.get("archived") and s.get("loaded", True)
+                        ]
+                        shown_skills = all_dream_skills[:40]
+                        skills_omitted = max(0, len(all_dream_skills) - len(shown_skills))
+                        raw_hot = list(job.data.get("hot_memories") or ())
+                        shown_hot = raw_hot[:40]
+                        hot_total = max(len(raw_hot), int(job.data.get("hot_memories_total") or 0))
+                        hot_omitted = max(int(job.data.get("hot_memories_omitted") or 0), max(0, hot_total - len(shown_hot)))
+                        raw_scoped = list(job.data.get("scoped_memories") or ())
+                        shown_scoped = raw_scoped[:30]
+                        scoped_total = max(len(raw_scoped), int(job.data.get("scoped_memories_total") or 0))
+                        scoped_omitted = max(int(job.data.get("scoped_memories_omitted") or 0), max(0, scoped_total - len(shown_scoped)))
+                        slice_omissions: dict = {}
+                        if skills_omitted > 0:
+                            slice_omissions["skills_total"] = len(all_dream_skills)
+                            slice_omissions["skills_omitted"] = skills_omitted
+                        if hot_omitted > 0:
+                            slice_omissions["hot_memories_total"] = hot_total
+                            slice_omissions["hot_memories_omitted"] = hot_omitted
+                        if scoped_omitted > 0:
+                            slice_omissions["scoped_memories_total"] = scoped_total
+                            slice_omissions["scoped_memories_omitted"] = scoped_omitted
+                        if hot_omitted > 0 or scoped_omitted > 0:
+                            slice_omissions["memory_slice_notice"] = (
+                                f"Memory payload is a bounded slice (hot: {len(shown_hot)}/{hot_total}, "
+                                f"scoped: {len(shown_scoped)}/{scoped_total}); use life__recall(op='list', ...) "
+                                f"to inspect omitted entries before assuming completeness."
                             )
-                            if is_private_chat and hasattr(self.tree, "topology_audit")
-                            else None
+                        dream_topo_audit = (
+                            dict(job.data["topology_audit"])
+                            if isinstance(job.data.get("topology_audit"), dict)
+                            else (
+                                self.tree.topology_audit(
+                                    recent_traces=self.compiler.trace.read() if hasattr(self, "compiler") else None,
+                                    skills=dream_skills_map,
+                                )
+                                if is_private_chat and hasattr(self.tree, "topology_audit")
+                                else None
+                            )
                         )
+                        dream_ev = {
+                            "kind": "learning.consolidate_ready",
+                            "scope": "internal",
+                            "place": target_place,
+                            "time": self.clock(),
+                            "data": {
+                                "purpose": "quiet_dreaming_consolidation",
+                                "learning_mode": self.learning.mode(),
+                                "instructions": (
+                                    "Silent background dreaming consolidation. Do not send a user-facing reply. "
+                                    "Review your active hot memories (`hot_memories`), cold `scoped_memories`, custom "
+                                    "Behavior Tree context branches (`custom_tree`), and today's turns (`recent_turns`): "
+                                    "Each memory carries `age_days` (since written), `idle_days`/`uses` (recorded loads) and "
+                                    "`loaded`: `on_demand` entries with no recent use are candidates to merge or drop; "
+                                    "`always_hot` entries are in every prompt and only an explicit recall counts as a use, so "
+                                    "judge them by `chars` and whether they still belong in every prompt, not by `uses`. "
+                                    "(1) keep `global`/`project` hot memories strictly to concise declarative facts, "
+                                    "merging duplicates and removing superseded keys (`life__remember` / `life__forget`); "
+                                    "if `hot_worst_view` shows another chat's `chat`-scoped memories pushing hot pressure high, "
+                                    "clean or move them directly via `life__forget(key=..., scope='chat', chat=...)` or "
+                                    "`life__remember(op='move', key='chat:<chat>:<key>', scope='scoped')`; "
+                                    "(2) split any long hot memory mixing facts with situational rules, style guides, or "
+                                    "gotchas into a concise fact + general behavior (`life__learn_skill`, code optional) + "
+                                    "cold `scope='scoped'` memory + Behavior Tree `inject` branches; "
+                                    "(3) unify narrow per-project behaviors into one general behavior (`life__learn_skill` "
+                                    "with `supersedes=[...]`), split mixed `scoped` memories into universal vs per-place/time "
+                                    "layers, inspect near-limit `scoped_memories` (`chars >= 1600`) and proactively split or "
+                                    "tighten them so future updates stay well under the 2,000-character limit, and refactor flat "
+                                    "sibling `inject` leaves into clean nested `Parallel[collect]` + `Selector` subtrees "
+                                    "via `life__tree_evolve(op='batch', ops=[...])`; also inspect `topology_audit` under "
+                                    "the two-phase Growing Behavior Tree protocol — lift repeated sibling rules "
+                                    "(`lift_candidates`) up their shared `lca` ancestor chain, collapse degenerate "
+                                    "`single_child_wrappers`, prune `shadowed_siblings`, group `flat_sprawl`, "
+                                    "group `same_goal_scattered` leaves into a shared `Selector` or consolidate them, "
+                                    "resolve static `effect_conflict` warnings inside `Sequence`/sequential skill steps, "
+                                    "and inspect `check_health_warnings` (`check_needs_repair`: repair the faulty `check` "
+                                    "rather than demoting the skill) in one atomic `batch` commit; "
+                                    "(4) distill genuinely missing repeated manual workflows into reusable behaviors/skills or "
+                                    "objective reactions — never recreate or replace existing exact `hot_memories`/`scoped_memories` "
+                                    "or BT links from truncated turn titles; "
+                                    "(5) `skills` lists what you learned and the tree nodes that bring context when it runs "
+                                    "(`context`): where one has none and your work on it left rules, styles or places worth "
+                                    "having at hand, keep them as `scoped` memory and mount them on its action; many skills "
+                                    "need none. If `life__remember` rejects an entry for exceeding the 2,000-character limit, "
+                                    "NEVER ignore the error or claim it was saved — immediately compress or split into a focused "
+                                    "new key and retry until the write succeeds — then end silently."
+                                ),
+                                "skills": shown_skills,
+                                "hot_memories": shown_hot,
+                                "scoped_memories": shown_scoped,
+                                **({"hot_worst_view": dict(job.data["hot_worst_view"])}
+                                   if is_private_chat and isinstance(job.data.get("hot_worst_view"), dict) else {}),
+                                **({"tree_memory_ledger": dict(job.data["tree_memory_ledger"])}
+                                   if is_private_chat and isinstance(job.data.get("tree_memory_ledger"), dict) else {}),
+                                **({"topology_audit": dream_topo_audit}
+                                   if is_private_chat and isinstance(dream_topo_audit, dict) else {}),
+                                **slice_omissions,
+                                "custom_tree": self.tree.describe_custom_context(),
+                                "recent_turns": list(job.data.get("recent_turns") or ())[-40:],
+                                **({"recent_wakes": wake_summary["recent_wakes"],
+                                    "repeat_patterns": wake_summary["repeat_patterns"],
+                                    "silent_noop_count": wake_summary["silent_noop_count"],
+                                    "error_count": wake_summary["error_count"],
+                                    "error_patterns": wake_summary["error_patterns"],
+                                    "longest_silent_streak": wake_summary["longest_silent_streak"],
+                                    "longest_error_streak": wake_summary["longest_error_streak"]}
+                                   if wake_summary is not None else {}),
+                                "tree": self.tree.describe(),
+                                "observed_events": vocab.get("observed_events") or [],
+                            },
+                        }
+                        session.wake(["quiet dreaming consolidation"], [dream_ev], silent_only=True)
+                        return {"answer": None, "chat": chat, "review_only": True, "dream_only": True}
+                    _, scoped_known = self.learning._known_memories(
+                        chat=target_chat, place=target_place, private=is_private_chat
                     )
-                    dream_ev = {
-                        "kind": "learning.consolidate_ready",
+                    rev_last_leaf: str | None = None
+                    rev_last_path: list[str] = []
+                    if is_private_chat:
+                        rev_last_leaf = str(self._last_matched_leaf.get(target_chat) or "").strip() or None
+                        rev_last_path = list(self._last_matched_path.get(target_chat) or ())
+                        if (not rev_last_leaf or not rev_last_path) and hasattr(self, "compiler"):
+                            for trow in reversed(self.compiler.trace.read()):
+                                if trow.get("chat") != target_chat:
+                                    continue
+                                if not rev_last_path and isinstance(trow.get("matched_path"), list) and trow["matched_path"]:
+                                    rev_last_path = [str(p) for p in trow["matched_path"] if str(p)]
+                                if not rev_last_leaf:
+                                    if rev_last_path:
+                                        rev_last_leaf = rev_last_path[-1]
+                                    elif trow.get("trigger_node"):
+                                        rev_last_leaf = str(trow["trigger_node"]).strip() or None
+                                if rev_last_leaf:
+                                    break
+                    rev_topo_audit = None
+                    if is_private_chat and hasattr(self.tree, "topology_audit"):
+                        try:
+                            rev_traces = self.compiler.trace.read() if hasattr(self, "compiler") else None
+                            rev_skills = {s["name"]: s for s in self.learning.skills()}
+                            rev_topo_audit = self.tree.topology_audit(recent_traces=rev_traces, skills=rev_skills)
+                        except Exception:
+                            rev_topo_audit = None
+                    transcript_snapshot = job.data.get("transcript_snapshot")
+                    review_ev = {
+                        "kind": "chat.quiet",
                         "scope": "internal",
-                        "place": bound_place_id,
+                        "place": target_place,
                         "time": self.clock(),
                         "data": {
-                            "purpose": "quiet_dreaming_consolidation",
+                            "purpose": "quiet_learning_review",
                             "learning_mode": self.learning.mode(),
+                            **({"source_chat": target_chat} if target_chat != chat else {}),
+                            **({"source_place": target_place} if target_place else {}),
+                            **({"transcript_snapshot": transcript_snapshot} if isinstance(transcript_snapshot, dict) else {}),
                             "instructions": (
-                                "Silent background dreaming consolidation. Do not send a user-facing reply. "
-                                "Review your active hot memories (`hot_memories`), cold `scoped_memories`, custom "
-                                "Behavior Tree context branches (`custom_tree`), and today's turns (`recent_turns`): "
-                                "Each memory carries `age_days` (since written), `idle_days`/`uses` (recorded loads) and "
-                                "`loaded`: `on_demand` entries with no recent use are candidates to merge or drop; "
-                                "`always_hot` entries are in every prompt and only an explicit recall counts as a use, so "
-                                "judge them by `chars` and whether they still belong in every prompt, not by `uses`. "
-                                "(1) keep `global`/`project` hot memories strictly to concise declarative facts, "
-                                "merging duplicates and removing superseded keys (`life__remember` / `life__forget`); "
-                                "if `hot_worst_view` shows another chat's `chat`-scoped memories pushing hot pressure high, "
-                                "clean or move them directly via `life__forget(key=..., scope='chat', chat=...)` or "
-                                "`life__remember(op='move', key='chat:<chat>:<key>', scope='scoped')`; "
-                                "(2) split any long hot memory mixing facts with situational rules, style guides, or "
-                                "gotchas into a concise fact + general behavior (`life__learn_skill`, code optional) + "
-                                "cold `scope='scoped'` memory + Behavior Tree `inject` branches; "
-                                "(3) unify narrow per-project behaviors into one general behavior (`life__learn_skill` "
-                                "with `supersedes=[...]`), split mixed `scoped` memories into universal vs per-place/time "
-                                "layers, inspect near-limit `scoped_memories` (`chars >= 1600`) and proactively split or "
-                                "tighten them so future updates stay well under the 2,000-character limit, and refactor flat "
-                                "sibling `inject` leaves into clean nested `Parallel[collect]` + `Selector` subtrees "
-                                "via `life__tree_evolve(op='batch', ops=[...])`; also inspect `topology_audit` under "
-                                "the two-phase Growing Behavior Tree protocol — lift repeated sibling rules "
-                                "(`lift_candidates`) up their shared `lca` ancestor chain, collapse degenerate "
-                                "`single_child_wrappers`, prune `shadowed_siblings`, group `flat_sprawl`, "
-                                "group `same_goal_scattered` leaves into a shared `Selector` or consolidate them, "
-                                "resolve static `effect_conflict` warnings inside `Sequence`/sequential skill steps, "
-                                "and inspect `check_health_warnings` (`check_needs_repair`: repair the faulty `check` "
-                                "rather than demoting the skill) in one atomic `batch` commit; "
-                                "(4) distill genuinely missing repeated manual workflows into reusable behaviors/skills or "
-                                "objective reactions — never recreate or replace existing exact `hot_memories`/`scoped_memories` "
-                                "or BT links from truncated turn titles; "
-                                "(5) `skills` lists what you learned and the tree nodes that bring context when it runs "
-                                "(`context`): where one has none and your work on it left rules, styles or places worth "
-                                "having at hand, keep them as `scoped` memory and mount them on its action; many skills "
-                                "need none. If `life__remember` rejects an entry for exceeding the 2,000-character limit, "
-                                "NEVER ignore the error or claim it was saved — immediately compress or split into a focused "
-                                "new key and retry until the write succeeds — then end silently."
+                                "Silent background learning review of your recent work in this chat. "
+                                "Do not send a user-facing reply — keep hot memory (`scope='global'/'project'`) "
+                                "strictly to concise declarative facts; learn reusable general behaviors or "
+                                "verified skills (`life__learn_skill` / `life.learn_skill`, code optional); "
+                                "mount situation-specific rules/gotchas via `scope='scoped'` memory + "
+                                "`life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, "
+                                "`hour`/`weekday`, `chat_others` via Parallel/Selector); or add objective "
+                                "recurring reactions (new dispatch rules anchor on `last_matched_leaf` along "
+                                "`last_matched_path`, narrowing conditions on fallback anchors) and practice intentions. "
+                                "Inspect `topology_audit` if present for `same_goal_scattered`, `effect_conflict`, "
+                                "or `check_health_warnings` (`check_needs_repair`). "
+                                "If `life__remember` / `remember` "
+                                "rejects an entry for exceeding the 2,000-character limit, NEVER ignore the error "
+                                "or claim it was saved — immediately compress or split into a focused new `scoped` "
+                                "key and retry until the write succeeds. Never recreate or replace exact "
+                                "existing `scoped_memories` or BT links from truncated log excerpts; then end silently."
                             ),
-                            "skills": shown_skills,
-                            "hot_memories": shown_hot,
-                            "scoped_memories": shown_scoped,
-                            **({"hot_worst_view": dict(job.data["hot_worst_view"])}
-                               if is_private_chat and isinstance(job.data.get("hot_worst_view"), dict) else {}),
-                            **({"tree_memory_ledger": dict(job.data["tree_memory_ledger"])}
-                               if is_private_chat and isinstance(job.data.get("tree_memory_ledger"), dict) else {}),
-                            **({"topology_audit": dream_topo_audit}
-                               if is_private_chat and isinstance(dream_topo_audit, dict) else {}),
-                            **slice_omissions,
-                            "custom_tree": self.tree.describe_custom_context(),
-                            "recent_turns": list(job.data.get("recent_turns") or ())[-40:],
+                            **({"scoped_memories": scoped_known} if is_private_chat else {}),
+                            **({"custom_tree": self.tree.describe_custom_context()}
+                               if is_private_chat and hasattr(self.tree, "describe_custom_context") else {}),
+                            **({"topology_audit": rev_topo_audit}
+                               if is_private_chat and isinstance(rev_topo_audit, dict) else {}),
+                            **({"last_matched_leaf": rev_last_leaf} if is_private_chat and rev_last_leaf else {}),
+                            **({"last_matched_path": rev_last_path} if is_private_chat and rev_last_path else {}),
                             **({"recent_wakes": wake_summary["recent_wakes"],
                                 "repeat_patterns": wake_summary["repeat_patterns"],
                                 "silent_noop_count": wake_summary["silent_noop_count"],
@@ -3852,87 +4070,13 @@ class Life(
                                 "longest_silent_streak": wake_summary["longest_silent_streak"],
                                 "longest_error_streak": wake_summary["longest_error_streak"]}
                                if wake_summary is not None else {}),
-                            "tree": self.tree.describe(),
                             "observed_events": vocab.get("observed_events") or [],
                         },
                     }
-                    session.wake(["quiet dreaming consolidation"], [dream_ev], silent_only=True)
-                    return {"answer": None, "chat": chat, "review_only": True, "dream_only": True}
-                _, scoped_known = self.learning._known_memories(
-                    chat=chat, place=bound_place_id, private=is_private_chat
-                )
-                rev_last_leaf: str | None = None
-                rev_last_path: list[str] = []
-                if is_private_chat:
-                    rev_last_leaf = str(self._last_matched_leaf.get(chat) or "").strip() or None
-                    rev_last_path = list(self._last_matched_path.get(chat) or ())
-                    if (not rev_last_leaf or not rev_last_path) and hasattr(self, "compiler"):
-                        for trow in reversed(self.compiler.trace.read()):
-                            if trow.get("chat") != chat:
-                                continue
-                            if not rev_last_path and isinstance(trow.get("matched_path"), list) and trow["matched_path"]:
-                                rev_last_path = [str(p) for p in trow["matched_path"] if str(p)]
-                            if not rev_last_leaf:
-                                if rev_last_path:
-                                    rev_last_leaf = rev_last_path[-1]
-                                elif trow.get("trigger_node"):
-                                    rev_last_leaf = str(trow["trigger_node"]).strip() or None
-                            if rev_last_leaf:
-                                break
-                rev_topo_audit = None
-                if is_private_chat and hasattr(self.tree, "topology_audit"):
-                    try:
-                        rev_traces = self.compiler.trace.read() if hasattr(self, "compiler") else None
-                        rev_skills = {s["name"]: s for s in self.learning.skills()}
-                        rev_topo_audit = self.tree.topology_audit(recent_traces=rev_traces, skills=rev_skills)
-                    except Exception:
-                        rev_topo_audit = None
-                review_ev = {
-                    "kind": "chat.quiet",
-                    "scope": "internal",
-                    "place": bound_place_id,
-                    "time": self.clock(),
-                    "data": {
-                        "purpose": "quiet_learning_review",
-                        "learning_mode": self.learning.mode(),
-                        "instructions": (
-                            "Silent background learning review of your recent work in this chat. "
-                            "Do not send a user-facing reply — keep hot memory (`scope='global'/'project'`) "
-                            "strictly to concise declarative facts; learn reusable general behaviors or "
-                            "verified skills (`life__learn_skill` / `life.learn_skill`, code optional); "
-                            "mount situation-specific rules/gotchas via `scope='scoped'` memory + "
-                            "`life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, "
-                            "`hour`/`weekday`, `chat_others` via Parallel/Selector); or add objective "
-                            "recurring reactions (new dispatch rules anchor on `last_matched_leaf` along "
-                            "`last_matched_path`, narrowing conditions on fallback anchors) and practice intentions. "
-                            "Inspect `topology_audit` if present for `same_goal_scattered`, `effect_conflict`, "
-                            "or `check_health_warnings` (`check_needs_repair`). "
-                            "If `life__remember` / `remember` "
-                            "rejects an entry for exceeding the 2,000-character limit, NEVER ignore the error "
-                            "or claim it was saved — immediately compress or split into a focused new `scoped` "
-                            "key and retry until the write succeeds. Never recreate or replace exact "
-                            "existing `scoped_memories` or BT links from truncated log excerpts; then end silently."
-                        ),
-                        **({"scoped_memories": scoped_known} if is_private_chat else {}),
-                        **({"custom_tree": self.tree.describe_custom_context()}
-                           if is_private_chat and hasattr(self.tree, "describe_custom_context") else {}),
-                        **({"topology_audit": rev_topo_audit}
-                           if is_private_chat and isinstance(rev_topo_audit, dict) else {}),
-                        **({"last_matched_leaf": rev_last_leaf} if is_private_chat and rev_last_leaf else {}),
-                        **({"last_matched_path": rev_last_path} if is_private_chat and rev_last_path else {}),
-                        **({"recent_wakes": wake_summary["recent_wakes"],
-                            "repeat_patterns": wake_summary["repeat_patterns"],
-                            "silent_noop_count": wake_summary["silent_noop_count"],
-                            "error_count": wake_summary["error_count"],
-                            "error_patterns": wake_summary["error_patterns"],
-                            "longest_silent_streak": wake_summary["longest_silent_streak"],
-                            "longest_error_streak": wake_summary["longest_error_streak"]}
-                           if wake_summary is not None else {}),
-                        "observed_events": vocab.get("observed_events") or [],
-                    },
-                }
-                session.wake(["quiet learning review"], [review_ev], silent_only=True)
-                return {"answer": None, "chat": chat, "review_only": True}
+                    session.wake(["quiet learning review"], [review_ev], silent_only=True)
+                    return {"answer": None, "chat": chat, "review_only": True}
+                finally:
+                    session._review_source_private = None
             events = self._take_wake_events(chat, job)
             if isinstance(job.data.get("matched_path"), list) and job.data["matched_path"]:
                 mpath_run = [str(p) for p in job.data["matched_path"] if str(p)]
@@ -4224,6 +4368,7 @@ class Life(
                 "chat": chat,
                 "substantive": has_substantive_work,
                 **({"idle_quiet": True} if idle_quiet else {}),
+                **({"initial_orientation": True} if is_initial_orientation else {}),
                 **settled_extra,
             }
         except Interrupted as stopped:
@@ -4510,6 +4655,9 @@ class Life(
         """One action of the model in `chat`'s place: its outcome (the safety layer first), as
         the place gives it (SpacePlace.act: end, result, reason {code, text, data}, ...); one
         this life refuses has the same shape."""
+        denied_maint = self._deny_if_maintenance(chat, "act")
+        if denied_maint is not None:
+            return {"end": "refused", "reason": {"code": "maintenance_refused", "text": denied_maint["error"]}}
         meta = self.chats.meta(chat)
         running = self.current.get(chat)
         target = (running.data.get("reply_to") if running is not None else None) or self.reply_to.get(chat, (None,))

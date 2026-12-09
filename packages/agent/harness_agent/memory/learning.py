@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -1054,6 +1055,10 @@ def check_loader_gate(item) -> dict:
     return {"ok": True, "key": rev.key}
 
 
+class _BackgroundStopped(Exception):
+    """Raised internally when a background learning thread is stopped by the owner or host."""
+
+
 class Learning:
     """One identity's learning (its life's)."""
 
@@ -1068,6 +1073,9 @@ class Learning:
         self.reviews = {str(k): float(v) for k, v in raw_pending.items()} if isinstance(raw_pending, dict) else {}
         self._dreaming = False
         self._reviewing = 0
+        self._bg_tasks: dict[str, dict] = {}
+        self._bg_stopping = False
+        self._tls = threading.local()
         self._lock = threading.RLock()
         if "last_consolidated" not in self.state:
             # Start at 0.0 so a fresh autonomous agent can consolidate and compile its behavior
@@ -1353,10 +1361,44 @@ class Learning:
             }))
         return events
 
+    def _is_bg_cancelled(self) -> bool:
+        ev = getattr(self._tls, "cancel_event", None)
+        return bool(ev is not None and ev.is_set())
+
+    def _check_bg_cancelled(self) -> None:
+        if self._is_bg_cancelled():
+            raise _BackgroundStopped("background task stopped")
+
+    def active_background_tasks(self) -> tuple[list[dict], bool]:
+        """Thread-safe snapshot of active HTTP background learning tasks and stopping state."""
+        with self._lock:
+            tasks = [
+                {
+                    "id": str(row["id"]),
+                    "kind": str(row["kind"]),
+                    "target_chat": row.get("target_chat"),
+                    "started": float(row["started"]),
+                }
+                for row in self._bg_tasks.values()
+            ]
+            return tasks, bool(self._bg_stopping and tasks)
+
+    def stop_background(self) -> int:
+        """Signal all active HTTP background learning threads to cancel cleanly."""
+        with self._lock:
+            count = len(self._bg_tasks)
+            if count > 0:
+                self._bg_stopping = True
+                for row in self._bg_tasks.values():
+                    ev = row.get("cancel")
+                    if ev is not None:
+                        ev.set()
+            return count
+
     def run_review_async(self, chat) -> None:
         """Start the background quiet review for `chat` (called by T_0's builtin.review skill).
-        Uses lightweight HTTP review when available, or a silent reflection wake on the resident
-        chat session of an agent that runs its own turns."""
+        Uses lightweight HTTP review when available, or a silent reflection wake on the dedicated
+        internal maintenance lane for ACP backends."""
         with self._lock:
             popped = self.reviews.pop(chat, None)
             if popped is not None:
@@ -1368,40 +1410,78 @@ class Learning:
             if hasattr(self.life, "submit_quiet_review"):
                 self.life.submit_quiet_review(chat)
             return
+        task_id = f"bg-review-{uuid.uuid4().hex[:8]}"
+        cancel_evt = threading.Event()
         with self._lock:
             self._reviewing += 1
+            self._bg_tasks[task_id] = {
+                "id": task_id,
+                "kind": "review",
+                "target_chat": str(chat),
+                "started": float(self.life.clock()),
+                "cancel": cancel_evt,
+            }
+        self.life.chats.notify()
 
         def _run_rev():
+            self._tls.cancel_event = cancel_evt
             try:
                 self._quietly(self.review, chat)
             finally:
+                self._tls.cancel_event = None
                 with self._lock:
+                    self._bg_tasks.pop(task_id, None)
                     self._reviewing = max(0, self._reviewing - 1)
+                    if not self._bg_tasks:
+                        self._bg_stopping = False
+                try:
+                    self.life.chats.notify()
+                except Exception:
+                    pass
 
         threading.Thread(target=_run_rev, daemon=True).start()
 
     def run_dream_async(self) -> None:
         """Start idle consolidation in the background (called by T_0's builtin.dream skill)."""
         now = self.life.clock()
+        task_id = f"bg-dream-{uuid.uuid4().hex[:8]}"
+        cancel_evt = threading.Event()
         with self._lock:
             if self._dreaming:
                 return
             self._dreaming = True
+            self._bg_tasks[task_id] = {
+                "id": task_id,
+                "kind": "dream",
+                "target_chat": None,
+                "started": float(now),
+                "cancel": cancel_evt,
+            }
             self.state["last_consolidated"] = now
             self.state["unconsolidated_turns"] = 0
             self.state["substantive_turns_since_dream"] = 0
             # Chats still waiting for their own review keep it: consolidation sees turn titles only.
             self.state["dreamed"] = datetime.fromtimestamp(now).date().isoformat()
             self._save()
+        self.life.chats.notify()
 
         def _run():
+            self._tls.cancel_event = cancel_evt
             try:
                 self._quietly(self.dream)
             finally:
+                self._tls.cancel_event = None
                 with self._lock:
+                    self._bg_tasks.pop(task_id, None)
                     self.state["last_consolidated_memory_rev"] = self._memory_revision()
                     self._save()
                     self._dreaming = False
+                    if not self._bg_tasks:
+                        self._bg_stopping = False
+                try:
+                    self.life.chats.notify()
+                except Exception:
+                    pass
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -1431,6 +1511,8 @@ class Learning:
     def _quietly(self, function, *args):
         try:
             function(*args)
+        except _BackgroundStopped:
+            return
         except SpendingLimit as error:
             self.life.chats.record(MAIN, "deferred", reason=f"learning waits: {error}")
         except Exception as error:
@@ -1443,6 +1525,7 @@ class Learning:
         return self.life.review_model() if hasattr(self.life, "review_model") and self.life.review_model else chat_model(chosen)
 
     def _ask(self, system, content, chat) -> dict:
+        self._check_bg_cancelled()
         if self._uses_acp_backend():
             return {"propose": "nothing"}
         account = self.identity.account()
@@ -1456,6 +1539,7 @@ class Learning:
         raw_seconds = getattr(reply, "seconds", None)
         usage = {**(reply.usage or {}), "seconds": float(raw_seconds) if raw_seconds and float(raw_seconds) > 0 else elapsed}
         account.charge(model, usage, {"kind": "learning", "id": chat, "whose": "own"})
+        self._check_bg_cancelled()
         return _extract_json_object(reply.text)
 
     def _memory_use_lookup(self):
@@ -3236,10 +3320,13 @@ class Learning:
                 )
                 proposal_result = self.take(MAIN, proposal)
         # Phase 2: Consolidate hot memories (dedup + extract mixed situational rules).
+        self._check_bg_cancelled()
         mem_result = self.consolidate_memory(now)
         # Phase 3: Authoritative topology consolidation (unify behaviors + factor scoped memories + nested BT subtrees).
+        self._check_bg_cancelled()
         topo_result = self.consolidate_topology(now)
-        # ACP parity: schedule one silent consolidation wake on MAIN covering memory + topology + daily review.
+        # ACP parity: schedule one silent consolidation wake on MAINTENANCE covering memory + topology + daily review.
+        self._check_bg_cancelled()
         if (
             self._uses_acp_backend()
             and self.mode() in ("on", "review_first", "replay_always")
@@ -3400,7 +3487,7 @@ class Learning:
                 + (f"; scoped_archived={', '.join(topo_result['scoped_archived'])}" if topo_result.get("scoped_archived") else "")
             )
         if result.get("acp_dream_scheduled"):
-            lines.append("- Scheduled silent ACP dreaming consolidation wake on main")
+            lines.append("- Scheduled silent ACP dreaming consolidation wake on background maintenance lane")
         audit = result.get("tree_audit") or {}
         if audit.get("promoted"):
             lines.append(f"- Tree nodes promoted: {', '.join(audit['promoted'])}")

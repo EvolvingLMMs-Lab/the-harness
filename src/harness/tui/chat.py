@@ -320,11 +320,16 @@ class Chat(Commands):
             state = ("class:status.wait", "● waits for you")
         elif status not in (None, "IDLE", "RUNNING", "starting"):
             state = ("class:status.state", "● " + word(status))
+        bg_tag = ""
         if isinstance(self.conversation, life.AgentChat):
             title = self.conversation.title if self.conversation.chat != "main" else None
             effort = getattr(self.conversation, "effort", None) or self.model_effort
             opts = getattr(self.conversation, "model_options", None) or self.model_options
             opts_label = ", ".join(f"{k}={v}" for k, v in opts.items()) if isinstance(opts, dict) and opts else None
+            bg_tag = (
+                life.background_tag(getattr(self.conversation, "life", None))
+                or life.background_tag({"background": getattr(self.conversation, "background", None)})
+            )
             parts = [self._identity_part(), self.model, effort, opts_label, title]
         else:
             # Learning the environment first: the line is cut at the terminal's width.
@@ -343,6 +348,11 @@ class Chat(Commands):
             if part and get_cwidth(part) + between <= room:
                 out.append(("class:status", (" · " if out else "") + part))
                 room -= get_cwidth(part) + between
+        if bg_tag:
+            between = 3 if out else 0
+            if get_cwidth(bg_tag) + between <= room:
+                out.append(("class:status.hint", (" · " if out else "") + bg_tag))
+                room -= get_cwidth(bg_tag) + between
         return out + [("", " ")]
 
     def _identity_part(self):

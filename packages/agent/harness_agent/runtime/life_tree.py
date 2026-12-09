@@ -6,9 +6,9 @@ from datetime import datetime, timezone
 import fnmatch
 import json
 
-from harness_agent.memory.state import save
+from harness_agent.memory.state import read, save
 from harness_agent.places import places as places_module
-from harness_agent.places.chats import MAIN
+from harness_agent.places.chats import MAIN, MAINTENANCE
 from harness_agent.tree.reactions import FACTS, is_executable_skill_row
 
 
@@ -258,7 +258,7 @@ class _LifeTreeMixin:
 
     def app_update(self, chat, request) -> dict:
         """L4-guarded desktop self-update control (`life__app_update`, private chats only)."""
-        denied = self._deny_if_worker(chat, "app_update")
+        denied = self._deny_if_worker(chat, "app_update") or self._deny_if_maintenance(chat, "app_update")
         if denied is not None:
             return denied
         if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
@@ -281,7 +281,7 @@ class _LifeTreeMixin:
 
     def contribute(self, chat, request) -> dict:
         """L4-guarded opt-in Agent Experience Improvement Program (`life__contribute`, private chats only)."""
-        denied = self._deny_if_worker(chat, "contribute")
+        denied = self._deny_if_worker(chat, "contribute") or self._deny_if_maintenance(chat, "contribute")
         if denied is not None:
             return denied
         if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
@@ -371,7 +371,7 @@ class _LifeTreeMixin:
         Supports mode='append' (default) or mode='replace' for clean SOUL.md revision."""
         from harness.sdk import atomic_write
 
-        denied = self._deny_if_worker(chat, "persona")
+        denied = self._deny_if_worker(chat, "persona") or self._deny_if_maintenance(chat, "persona")
         if denied is not None:
             return denied
         if chat != MAIN or self.levels.get(chat) != "owner":
@@ -401,7 +401,7 @@ class _LifeTreeMixin:
         - Downgrades (`do -> learn -> off`) or no-ops apply immediately.
         - Upward escalations (`off -> learn`, `learn -> do`, `off -> do`) ALWAYS require
           explicit owner approval via `approvals.ask`, preventing silent privilege escalation."""
-        denied = self._deny_if_worker(chat, "place_policy")
+        denied = self._deny_if_worker(chat, "place_policy") or self._deny_if_maintenance(chat, "place_policy")
         if denied is not None:
             return denied
         authority = self.levels.get(chat, "own")
@@ -445,6 +445,9 @@ class _LifeTreeMixin:
 
     def owner_reaction(self, chat, request) -> dict:
         """What the owner explicitly asked to add as a protected reaction rule."""
+        denied = self._deny_if_maintenance(chat, "reaction")
+        if denied is not None:
+            return denied
         return self.tree_evolve(chat, {**request, "op": "add", "_owner_authored": True})
 
     def _tree_error_hints(self) -> dict:
@@ -839,9 +842,14 @@ class _LifeTreeMixin:
             return None
         if request.get("_owner_authored"):
             return None
+        anchor_chat = chat
         cur_job = self.current.get(chat)
         if cur_job is not None and isinstance(getattr(cur_job, "data", None), dict):
-            if not cur_job.data.get("review_only"):
+            if cur_job.data.get("review_only"):
+                src = str(cur_job.data.get("source_chat") or "").strip()
+                if src:
+                    anchor_chat = src
+            else:
                 mpath = cur_job.data.get("matched_path")
                 if isinstance(mpath, (list, tuple)) and mpath:
                     leaf = str(mpath[-1] or "").strip()
@@ -850,7 +858,7 @@ class _LifeTreeMixin:
                 jnode = str(cur_job.data.get("node") or "").strip()
                 if jnode and jnode not in ("quiet_review", "dreaming"):
                     return jnode
-        last_leaf = str(self._last_matched_leaf.get(chat) or "").strip()
+        last_leaf = str(self._last_matched_leaf.get(anchor_chat) or "").strip()
         return last_leaf or None
 
     def tree_evolve(self, chat, request) -> dict:
@@ -1081,26 +1089,153 @@ class _LifeTreeMixin:
         """Read-only lookup of a single ConsolidationBatch record with integrity check."""
         return self.maintenance.get_consolidation_batch(batch_id)
 
-    def submit_quiet_review(self, chat: str) -> None:
-        """Schedule a silent, bounded reflection wake on an existing chat session (used for ACP
-        backends without a separate HTTP `learning.review_model`, avoiding hidden batch spawns)."""
+    def _ensure_maintenance_chat(self) -> str:
+        """Ensure the internal background maintenance lane exists (invisible to user listings)."""
+        self.chats.ensure(MAINTENANCE, kind="maintenance", title="Background maintenance")
+        return MAINTENANCE
+
+    def _build_review_transcript_snapshot(
+        self,
+        source_chat: str,
+        *,
+        max_records: int = 32,
+        max_chars: int = 8000,
+    ) -> dict:
+        """Build a bounded, read-only excerpt of recent turns from `source_chat` without
+        acquiring its `.turn.lock`, changing its `busy` state, or mutating its prompt cache."""
+        meta = self.chats.meta(source_chat) if hasattr(self.chats, "meta") else {}
+        bound_place = meta.get("place") if isinstance(meta, dict) else None
+        raw_rows = self.chats.read(source_chat, limit=120)
+        skip_events = frozenset({
+            "model_request", "model_reply", "model_cancelled",
+            "queued", "wake_queued", "turn_started", "opened", "checkpoint",
+            "span_start", "span_end", "msg_reaction",
+        })
+        filtered = [r for r in raw_rows if isinstance(r, dict) and r.get("event") not in skip_events]
+        compact: list[dict] = []
+        used_chars = 0
+        for row in reversed(filtered[-max_records:]):
+            ev = str(row.get("event") or "")
+            entry: dict = {"event": ev}
+            if row.get("seq") is not None:
+                entry["seq"] = row["seq"]
+            if ev in ("user", "reply", "commentary"):
+                txt = str(row.get("text") or "").strip()
+                if not txt:
+                    continue
+                cap = 1200 if ev == "user" else 1500
+                entry["text"] = txt[:cap]
+            elif ev == "action":
+                entry["verb"] = str(row.get("verb") or "")[:80]
+                args = row.get("args")
+                if isinstance(args, dict) and args:
+                    entry["args"] = json.dumps(args, ensure_ascii=False)[:300]
+            elif ev == "outcome":
+                entry["verb"] = str(row.get("verb") or "")[:80]
+                if row.get("end"):
+                    entry["end"] = str(row["end"])[:40]
+                if row.get("reason"):
+                    entry["reason"] = str(row["reason"])[:300]
+                elif row.get("result") is not None:
+                    res_txt = (
+                        json.dumps(row["result"], ensure_ascii=False)
+                        if isinstance(row["result"], (dict, list))
+                        else str(row["result"])
+                    )
+                    entry["result"] = res_txt[:300]
+            elif ev == "error":
+                entry["error"] = str(row.get("error") or "")[:400]
+            elif ev == "event":
+                data = row.get("data") if isinstance(row.get("data"), dict) else {}
+                txt = str(data.get("text") or "").strip()
+                if not txt and not row.get("kind"):
+                    continue
+                entry["kind"] = str(row.get("kind") or "")[:60]
+                if data.get("name") or data.get("from") or data.get("sender"):
+                    entry["sender"] = str(data.get("name") or data.get("from") or data.get("sender"))[:60]
+                if txt:
+                    entry["text"] = txt[:800]
+            elif ev == "done":
+                note = str(row.get("note") or "").strip()
+                if not note:
+                    continue
+                entry["note"] = note[:300]
+            elif ev == "learned":
+                entry["kind"] = str(row.get("kind") or "")[:40]
+                entry["name"] = str(row.get("name") or "")[:80]
+            else:
+                continue
+            cost = len(json.dumps(entry, ensure_ascii=False))
+            if used_chars + cost > max_chars and compact:
+                break
+            compact.append(entry)
+            used_chars += cost
+        compact.reverse()
+
+        recent_findings: list[str] = []
+        try:
+            conv_path = self.chats.folder(source_chat) / "brain" / "conversation.json"
+            if conv_path.exists():
+                conv = read(conv_path, {})
+                msgs = conv.get("messages") if isinstance(conv, dict) else None
+                if isinstance(msgs, list):
+                    for m in msgs[-8:]:
+                        if not isinstance(m, dict):
+                            continue
+                        role = m.get("role")
+                        content_val = m.get("content")
+                        if isinstance(content_val, str) and content_val.strip() and role in ("tool", "assistant"):
+                            recent_findings.append(f"[{role}] " + content_val.strip()[:500])
+        except Exception:
+            pass
+
+        return {
+            "source_chat": source_chat,
+            "source_title": str(meta.get("title") or source_chat) if isinstance(meta, dict) else source_chat,
+            **({"source_place": bound_place} if bound_place else {}),
+            "records": compact,
+            **({"recent_findings": recent_findings[-4:]} if recent_findings else {}),
+        }
+
+    def submit_quiet_review(self, source_chat: str) -> None:
+        """Schedule a silent, bounded reflection wake on the dedicated internal maintenance
+        lane (`MAINTENANCE`), completely decoupled from `source_chat` and `MAIN`."""
         if self.closing.is_set() or self.paused or self.asleep_since:
             return
-        if self.chats.meta(chat).get("archived"):
-            self._clear_pending_review(chat)
+        if not source_chat or source_chat == MAINTENANCE:
             return
-        if chat in self.busy:
+        src_meta = self.chats.meta(source_chat)
+        if src_meta.get("archived"):
+            self._clear_pending_review(source_chat)
             return
         if self.learning.mode() not in ("on", "review_first", "replay_always"):
             return
+        self._ensure_maintenance_chat()
         with self._ready:
-            # Avoid duplicate queued review jobs for the same chat.
-            if any(j.data.get("review_only") for j in self.queues.get(chat, ())):
+            # Avoid duplicate queued review jobs for the same source_chat.
+            if any(
+                j.data.get("review_only")
+                and not j.data.get("dream_only")
+                and (j.data.get("source_chat") or j.chat) == source_chat
+                for j in self.queues.get(MAINTENANCE, ())
+            ):
                 return
+        snapshot = self._build_review_transcript_snapshot(source_chat)
+        bound_place_id = src_meta.get("place") if isinstance(src_meta, dict) else None
         with self.learning._lock:
             self.learning._reviewing += 1
         from harness_agent.runtime.life import Job
-        job = Job("wake", chat, why=["quiet learning review"], whose="own", node="quiet_review", review_only=True)
+        job = Job(
+            "wake",
+            MAINTENANCE,
+            why=["quiet learning review"],
+            whose="own",
+            node="quiet_review",
+            review_only=True,
+            source_chat=source_chat,
+            source_place=bound_place_id,
+            transcript_snapshot=snapshot,
+        )
         self._submit(job, persist=False)
 
     def submit_quiet_dream(
@@ -1117,17 +1252,18 @@ class _LifeTreeMixin:
         tree_memory_ledger: dict | None = None,
         topology_audit: dict | None = None,
     ) -> bool:
-        """Schedule a silent dreaming consolidation wake on MAIN (ACP parity with HTTP
-        `consolidate_memory` + `consolidate_topology` + daily review when no separate HTTP
-        `learning.review_model` is set)."""
+        """Schedule a silent dreaming consolidation wake on the dedicated internal maintenance
+        lane (`MAINTENANCE`), completely decoupled from `MAIN`."""
         if self.closing.is_set() or self.paused or self.asleep_since:
-            return False
-        if MAIN in self.busy:
             return False
         if self.learning.mode() not in ("on", "review_first", "replay_always"):
             return False
+        self._ensure_maintenance_chat()
         with self._ready:
-            if any(j.data.get("dream_only") for j in self.queues.get(MAIN, ())):
+            cur = self.current.get(MAINTENANCE)
+            if cur is not None and cur.data.get("dream_only"):
+                return False
+            if any(j.data.get("dream_only") for j in self.queues.get(MAINTENANCE, ())):
                 return False
         with self.learning._lock:
             self.learning._reviewing += 1
@@ -1140,7 +1276,7 @@ class _LifeTreeMixin:
         from harness_agent.runtime.life import Job
         job = Job(
             "wake",
-            MAIN,
+            MAINTENANCE,
             why=["quiet dreaming consolidation"],
             whose="own",
             node="dreaming",

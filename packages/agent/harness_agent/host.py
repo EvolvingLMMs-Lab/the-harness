@@ -655,6 +655,7 @@ def stream(server, body):
         last_meta = None
         last_queue = None
         last_ctx = None
+        last_bg = None
         last_ctx_payload = None
         last_ping = time.monotonic()
         first = True
@@ -680,12 +681,18 @@ def stream(server, body):
                 q = found.queue(name)
                 is_busy = name in found.busy
                 is_stopping = bool(found.stopping(name))
+                bg = found._background_status() if hasattr(found, "_background_status") else None
+                bg_sig = (
+                    bool(bg.get("busy")),
+                    bool(bg.get("stopping")),
+                    tuple((t.get("id"), t.get("kind"), t.get("target_chat")) for t in (bg.get("tasks") or ())),
+                ) if isinstance(bg, dict) else None
                 ctx_sum = found.context_summary(name)
                 live_sig = (live.get("text"), live.get("reasoning"), live.get("job"), _step_sig(live.get("step"))) if live else None
                 meta_sig = (meta.get("title"), meta.get("title_source"), meta.get("mode"), meta.get("model"))
                 queue_sig = (is_busy, is_stopping, (q.get("running") or {}).get("id"), len(q.get("queued") or ()), bool(q.get("held")))
                 ctx_sig = (ctx_sum.get("context_tokens"), ctx_sum.get("window"))
-                if first or records or live_sig != last_live or meta_sig != last_meta or queue_sig != last_queue or ctx_sig != last_ctx:
+                if first or records or live_sig != last_live or meta_sig != last_meta or queue_sig != last_queue or ctx_sig != last_ctx or bg_sig != last_bg:
                     if records:
                         cursor = records[-1]["seq"]
                     need_full_ctx = first or bool(records) or ctx_sig != last_ctx or last_ctx_payload is None
@@ -695,9 +702,11 @@ def stream(server, body):
                     last_meta = meta_sig
                     last_queue = queue_sig
                     last_ctx = ctx_sig
+                    last_bg = bg_sig
                     first = False
                     payload = {"chat": name, "meta": meta, "records": records, "busy": is_busy,
-                               "stopping": is_stopping, "live": live, "context": last_ctx_payload, "queue": q}
+                               "stopping": is_stopping, "live": live, "context": last_ctx_payload, "queue": q,
+                               **({"background": bg} if isinstance(bg, dict) else {})}
                     handler.wfile.write(f"event: chat\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8"))
                     handler.wfile.flush()
                     last_ping = time.monotonic()
@@ -739,6 +748,15 @@ def stop(server, body):
     return found.stop(
         _one(body.get("chat")) or "main",
         hold=body.get("hold") is True or _flag(body.get("hold")),
+        force=body.get("force") is True or _flag(body.get("force")),
+    )
+
+
+def background_stop(server, body):
+    """POST {identity, force?}: stop active/queued background maintenance tasks (quiet review /
+    dreaming consolidation) across both ACP maintenance lane and HTTP learning threads."""
+    found = _life(server, body)
+    return found.stop_background(
         force=body.get("force") is True or _flag(body.get("force")),
     )
 
@@ -1603,7 +1621,7 @@ def feeds(server, body):
 
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "take": take, "calendar": calendar, "summary": summary,
        "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "showcase": showcase, "feeds": feeds, "opened": opened,
-       "queue": queue, "stop": stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
+       "queue": queue, "stop": stop, "background/stop": background_stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}
 

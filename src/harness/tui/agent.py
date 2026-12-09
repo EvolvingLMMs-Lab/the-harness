@@ -85,6 +85,7 @@ class AgentChat:
         self.status = "IDLE"
         self.stopping = False
         self.life = {}
+        self.background = {"busy": False, "stopping": False, "tasks": []}
         self.pending = {}  # code: the approval card that waits
         self.agent = {}
         self.live = None  # the reply being written (control.live)
@@ -99,6 +100,9 @@ class AgentChat:
 
     def describe(self):
         self.life = self.client.get("life")
+        bg = self.life.get("background") if isinstance(self.life, dict) else None
+        if isinstance(bg, dict):
+            self.background = bg
         return self.life
 
     def _sync_meta(self, meta) -> bool:
@@ -193,6 +197,15 @@ class AgentChat:
             if found != self.queue:
                 self.queue = found
                 yield {"event": "queue_now", "queue": found, "agent_chat": self.chat}
+        bg_changed = False
+        raw_bg = payload.get("background")
+        if isinstance(raw_bg, dict):
+            prev_tag = background_tag({"background": self.background})
+            self.background = raw_bg
+            if isinstance(self.life, dict):
+                self.life["background"] = raw_bg
+            bg_changed = background_tag({"background": raw_bg}) != prev_tag
+        emitted_state = False
         if "busy" in payload or "stopping" in payload or isinstance(raw_queue, dict):
             is_busy = bool(payload.get("busy")) or bool(self.queue.get("running"))
             is_stopping = bool(payload.get("stopping")) and is_busy
@@ -200,8 +213,12 @@ class AgentChat:
             if status != self.status or is_stopping != self.stopping or (saw_turn_end and is_busy):
                 self.status = status
                 self.stopping = is_stopping
+                emitted_state = True
                 yield {"event": "agent_state", "status": status, "agent_chat": self.chat,
-                       "busy": is_busy, "stopping": is_stopping}
+                       "busy": is_busy, "stopping": is_stopping, "background": self.background}
+        if bg_changed and not emitted_state:
+            yield {"event": "agent_state", "status": self.status, "agent_chat": self.chat,
+                   "busy": self.status == "RUNNING", "stopping": self.stopping, "background": self.background}
 
     def _sse_reader(self, cursor: list, events, stop, sse_stop, cancel_holder: list):
         delay = RETRY_SECONDS
@@ -417,12 +434,24 @@ class AgentChat:
             listed = self.client.get("chats")["chats"]
         except Exception:
             return
+        raw_bg = self.life.get("background") if isinstance(self.life, dict) else None
+        bg_changed = False
+        if isinstance(raw_bg, dict):
+            prev_tag = background_tag({"background": self.background})
+            self.background = raw_bg
+            bg_changed = background_tag({"background": raw_bg}) != prev_tag
+        emitted_state = False
         if update_status:
             busy = self.chat in (self.life.get("busy") or [])
             status = "RUNNING" if busy else "IDLE"
             if status != self.status:
                 self.status = status
-                yield {"event": "agent_state", "status": status, "agent_chat": self.chat, "busy": busy}
+                emitted_state = True
+                yield {"event": "agent_state", "status": status, "agent_chat": self.chat, "busy": busy,
+                       "background": self.background}
+        if bg_changed and not emitted_state:
+            yield {"event": "agent_state", "status": self.status, "agent_chat": self.chat,
+                   "busy": self.status == "RUNNING", "stopping": self.stopping, "background": self.background}
         if first:
             # What waits elsewhere when the chat opens: one line.
             marked = [f"{row['title']} {row['unread']} new" for row in listed
@@ -947,6 +976,21 @@ def presence_text(life_status) -> str:
     if not isinstance(pres, dict):
         return ""
     return _text(pres.get("text"), 48)
+
+
+def background_tag(life_status) -> str:
+    """Compact dim status tag for active background maintenance (empty when idle)."""
+    bg = (life_status or {}).get("background") if isinstance(life_status, dict) else None
+    if not isinstance(bg, dict) or not bg.get("busy"):
+        return ""
+    if bg.get("stopping"):
+        return "stopping"
+    tasks = bg.get("tasks") if isinstance(bg.get("tasks"), list) else []
+    if any(isinstance(t, dict) and t.get("kind") == "dream" for t in tasks):
+        return "consolidating"
+    if any(isinstance(t, dict) and t.get("kind") == "review" for t in tasks):
+        return "learning"
+    return "background"
 
 
 def lines(record, *, thinking: str = "collapsed", background_activity: str = "collapsed") -> list:

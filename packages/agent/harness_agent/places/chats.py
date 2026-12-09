@@ -40,7 +40,10 @@ from harness.sdk import Problem, atomic_write
 from harness_agent.memory.state import identifier, read, save
 
 MAIN = "main"
-KINDS = ("main", "place", "new", "earlier")
+MAINTENANCE = "__maintenance__"
+KINDS = ("main", "place", "new", "earlier", "maintenance")
+INTERNAL_KINDS = frozenset({"maintenance"})
+INTERNAL_CHATS = frozenset({MAINTENANCE})
 TITLE_SOURCES = ("default", "auto", "user")
 DEFAULT_TITLES = ("", "New chat", "New conversation", "新对话")
 # Records the list does not count as new for the owner (legacy export; unread/activity use whitelists below).
@@ -558,6 +561,7 @@ class Chats:
         self._migrated_cache: dict[str, tuple[int, int]] = {}
         self._legacy_updated: dict[str, tuple[tuple[int, int], float]] = {}
         self._legacy_preview: dict[str, tuple[tuple[int, int], str]] = {}
+        self._kind_cache: dict[str, str] = {}
         self._conn: sqlite3.Connection | None = None
         with _OPEN_LOCK:
             _OPEN_CHATS.add(self)
@@ -769,6 +773,8 @@ class Chats:
     # Which chats there are.
 
     def folder(self, chat) -> Path:
+        if chat in INTERNAL_CHATS:
+            return self.root / str(chat)
         return self.root / identifier(chat)
 
     def exists(self, chat) -> bool:
@@ -824,9 +830,17 @@ class Chats:
         except OSError:
             mtime = time.time()
         inferred_kind = kind or (
-            "main" if chat == MAIN else ("new" if has_records or str(chat).startswith("chat-") else "earlier")
+            "main" if chat == MAIN else (
+                "maintenance" if chat == MAINTENANCE else (
+                    "new" if has_records or str(chat).startswith("chat-") else "earlier"
+                )
+            )
         )
-        inferred_title = title or ("Main conversation" if chat == MAIN else (first_text or chat))
+        inferred_title = title or (
+            "Main conversation" if chat == MAIN else (
+                "Background maintenance" if chat == MAINTENANCE else (first_text or chat)
+            )
+        )
         return {"kind": inferred_kind, "title": inferred_title, "title_source": "auto" if first_text else "user",
                 "place": place, "thing": thing, "created": first_time if first_time is not None else mtime,
                 "unread": 0, "waiting": None}
@@ -854,9 +868,13 @@ class Chats:
             if path.exists():
                 existing = read(path, None, recover=True)
                 if isinstance(existing, dict):
+                    if existing.get("kind"):
+                        self._kind_cache[chat] = str(existing["kind"])
                     return self._normalize_title_source(chat, existing)
                 recovered = self._recover_meta(chat, folder, kind=kind, title=title, place=place, thing=thing)
                 save(path, recovered)
+                if recovered.get("kind"):
+                    self._kind_cache[chat] = str(recovered["kind"])
                 return self._normalize_title_source(chat, recovered)
             folder.mkdir(parents=True, exist_ok=True)
             if title_source not in TITLE_SOURCES:
@@ -865,6 +883,7 @@ class Chats:
             meta = {"kind": kind, "title": title, "title_source": title_source, "place": place, "thing": thing,
                     "created": now, "updated": now, "unread": 0, "waiting": None}
             save(path, meta)
+            self._kind_cache[chat] = str(kind)
             return meta
 
     def new(
@@ -970,11 +989,36 @@ class Chats:
             meta = self.meta(chat)
             meta.update(values)
             save(self.folder(chat) / "meta.json", meta)
+            if meta.get("kind"):
+                self._kind_cache[chat] = str(meta["kind"])
             return meta
 
-    def ids(self) -> list:
-        return sorted(path.name for path in self.root.iterdir() if path.is_dir()
-                      and ((path / "meta.json").exists() or (path / "state.json").exists()))
+    def _is_internal_chat(self, name: str, folder: Path) -> bool:
+        if name in INTERNAL_CHATS:
+            return True
+        cached = self._kind_cache.get(name)
+        if cached is not None:
+            return cached in INTERNAL_KINDS
+        meta_path = folder / "meta.json"
+        if meta_path.exists():
+            meta = read(meta_path, None, recover=True)
+            if isinstance(meta, dict) and meta.get("kind"):
+                kind = str(meta["kind"])
+                self._kind_cache[name] = kind
+                return kind in INTERNAL_KINDS
+        return False
+
+    def ids(self, *, include_internal: bool = False) -> list:
+        out = []
+        for path in self.root.iterdir():
+            if not path.is_dir():
+                continue
+            if not ((path / "meta.json").exists() or (path / "state.json").exists()):
+                continue
+            if not include_internal and self._is_internal_chat(path.name, path):
+                continue
+            out.append(path.name)
+        return sorted(out)
 
     def has_started(self, chat) -> bool:
         """Whether `chat` has started (at least one user/assistant turn recorded or locked)."""
@@ -992,11 +1036,12 @@ class Chats:
             return row is not None
 
     def has_any_activity(self) -> bool:
-        """True if any chat of this identity has recorded substantive user/reply/task/act activity."""
+        """True if any user-facing chat of this identity has recorded substantive user/reply/task/act activity."""
         self._ensure_all_migrated()
         with self._lock:
             row = self._db().execute(
-                "SELECT 1 FROM records WHERE event IN ('user', 'reply', 'task', 'act') LIMIT 1"
+                "SELECT 1 FROM records WHERE chat != ? AND event IN ('user', 'reply', 'task', 'act') LIMIT 1",
+                (MAINTENANCE,),
             ).fetchone()
             return row is not None
 
@@ -1074,8 +1119,10 @@ class Chats:
             recent: list[dict] = []
             per_chat: dict[str, int] = {}
             for chat_name, _seq, row_time, ev_kind, payload in rows:
+                if chat_name in INTERNAL_CHATS:
+                    continue
                 meta = _chat_meta(chat_name)
-                if meta.get("archived"):
+                if meta.get("archived") or meta.get("kind") in INTERNAL_KINDS:
                     continue
                 if per_chat.get(chat_name, 0) >= 2:
                     continue
@@ -1103,8 +1150,10 @@ class Chats:
 
         scored: list[tuple[float, float, int, dict]] = []
         for chat_name, seq, row_time, ev_kind, payload in rows:
+            if chat_name in INTERNAL_CHATS:
+                continue
             meta = _chat_meta(chat_name)
-            if meta.get("archived"):
+            if meta.get("archived") or meta.get("kind") in INTERNAL_KINDS:
                 continue
             try:
                 rec = json.loads(payload)
@@ -1701,7 +1750,8 @@ class Chats:
                 (chat, seq, str(event), now, json.dumps(row, ensure_ascii=False)),
             )
             conn.commit()
-            inc_unread = _counts_as_unread(event, data, quiet=quiet)
+            is_internal = chat in INTERNAL_CHATS or self._kind_cache.get(chat) in INTERNAL_KINDS
+            inc_unread = False if is_internal else _counts_as_unread(event, data, quiet=quiet)
             bump_updated = _counts_as_activity(event, data, quiet=quiet)
             mark_turns = event in _TURN_EVENTS
             preview = _preview_text(event, data)
@@ -2053,7 +2103,7 @@ class Chats:
 
     def expired(self, chat, time) -> bool:
         """Whether the chat's record of that time is gone: the chat is, or it was pruned past it."""
-        if not chat or chat not in self.ids():
+        if not chat or chat not in self.ids(include_internal=True):
             return True
         return float(time or 0) < float(self.meta(chat).get("pruned_before") or 0)
 

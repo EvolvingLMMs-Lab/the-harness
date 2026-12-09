@@ -57,7 +57,7 @@ const INITIAL_CHAT_LIMIT = 200
 const DRAFT_CHAT = '__draft__'
 
 const app = window.harnessApp = {
-    identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [], stopping: [] }, chats: [], chat: 'main',
+    identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [], stopping: [], background: { busy: false, stopping: false, tasks: [] } }, chats: [], chat: 'main',
     draft: null,
     records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
     hasMore: {}, loadingOlder: {},
@@ -473,6 +473,13 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         app.setStopping(chat, true)
         const curStop = Array.isArray(app.life.stopping) ? app.life.stopping : []
         if (!curStop.includes(chat)) app.life.stopping = [...curStop, chat]
+    }
+    if (got.background && typeof got.background === 'object') {
+        const prevBg = JSON.stringify(app.life.background || null)
+        app.life.background = got.background
+        if (JSON.stringify(got.background) !== prevBg && typeof sidebar.drawFoot === 'function') {
+            sidebar.drawFoot(app)
+        }
     }
     const curCtx = app.context[chat] || {}
     const ctxChanged = prevCtx.context_tokens !== curCtx.context_tokens

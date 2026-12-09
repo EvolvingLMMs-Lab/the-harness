@@ -294,3 +294,89 @@ test('sub-chats share CHAT_GROUP_PREVIEW_LIMIT slicing SSOT and always collapse 
         globalThis.document = prevDoc
     }
 })
+
+test('background status pill is hidden when idle, formats ZH/EN labels, renders popover, and invokes stopBackground', async () => {
+    const i18n = await import('./i18n.js')
+    const api = await import('./api.js')
+    const prevDoc = globalThis.document
+    const prevLang = i18n.language()
+    const prevStopBg = api.agent.stopBackground
+
+    const stubEl = () => ({ hidden: true, innerHTML: '', _html: '', textContent: '', querySelector: () => null })
+    const bgEl = stubEl()
+    const meB = stubEl(), meSmall = stubEl()
+    globalThis.document = {
+        documentElement: { lang: 'en' },
+        querySelector: (sel) => (sel === '.pg-bg' ? bgEl : sel === '.pg-me b' ? meB : sel === '.pg-me small' ? meSmall : null),
+        querySelectorAll: () => [],
+    }
+    const nowSec = 1000
+    const fakeApp = {
+        identity: { id: 'neon', name: 'Neon' },
+        chats: [
+            { chat: 'main', kind: 'main', title: 'Main conversation' },
+            { chat: 'chat-42', kind: 'new', title: 'Fix build' },
+        ],
+        life: { background: { busy: false, stopping: false, tasks: [] } },
+        kicked: 0,
+        refreshed: 0,
+        kick() { this.kicked += 1 },
+        refreshList() { this.refreshed += 1 },
+    }
+    try {
+        // 1. Completely hidden when idle.
+        assert.equal(sidebar.backgroundSummary(fakeApp.life.background), null)
+        assert.equal(sidebar.renderBackgroundPillHtml(fakeApp.life.background), '')
+        sidebar.drawFoot(fakeApp)
+        assert.equal(bgEl.hidden, true)
+        assert.equal(bgEl.innerHTML, '')
+
+        // 2. EN labels for review, dream, stopping, and fallback.
+        i18n.setLanguage('en')
+        const revBg = { busy: true, stopping: false, tasks: [{ id: 't1', kind: 'review', target_chat: 'chat-42', started: nowSec - 15 }] }
+        const dreamBg = { busy: true, stopping: false, tasks: [{ id: 't2', kind: 'dream', target_chat: null, started: nowSec - 95 }] }
+        const stopBg = { busy: true, stopping: true, tasks: [{ id: 't1', kind: 'review', target_chat: 'chat-42', started: nowSec - 15 }] }
+        assert.equal(sidebar.backgroundSummary(revBg).label, 'Learning')
+        assert.equal(sidebar.backgroundSummary(dreamBg).label, 'Consolidating')
+        assert.equal(sidebar.backgroundSummary(stopBg).label, 'Stopping…')
+        assert.equal(sidebar.backgroundSummary({ busy: true, stopping: false, tasks: [] }).label, 'Background')
+
+        // 3. ZH labels for review, dream, stopping.
+        i18n.setLanguage('zh')
+        assert.equal(sidebar.backgroundSummary(revBg).label, '学习中')
+        assert.equal(sidebar.backgroundSummary(dreamBg).label, '整理中')
+        assert.equal(sidebar.backgroundSummary(stopBg).label, '正在停止…')
+
+        // 4. drawFoot renders pill when active, and popover includes task kind, target chat title, elapsed, and Stop button.
+        i18n.setLanguage('en')
+        fakeApp.life.background = revBg
+        sidebar.drawFoot(fakeApp)
+        assert.equal(bgEl.hidden, false)
+        assert.match(bgEl.innerHTML, /class="pg-bg-pill"/)
+        assert.match(bgEl.innerHTML, /Learning/)
+
+        const popHtml = sidebar.renderBackgroundPopoverHtml(fakeApp, revBg, { nowSec })
+        assert.match(popHtml, /Learning/)
+        assert.match(popHtml, /Fix build/)
+        assert.match(popHtml, /15s/)
+        assert.match(popHtml, /data-act="bg-stop"/)
+        assert.match(popHtml, />Stop</)
+
+        // 5. stopBackgroundFromUi calls agent.stopBackground(id, false), marks stopping, and calls kick().
+        const calls = []
+        api.agent.stopBackground = async (id, force) => {
+            calls.push([id, force])
+            return { ok: true, data: { stopped: true, stopping: true, tasks: 1 } }
+        }
+        const res = await sidebar.stopBackgroundFromUi(fakeApp)
+        assert.equal(res.ok, true)
+        assert.deepEqual(calls, [['neon', false]])
+        assert.equal(fakeApp.life.background.stopping, true)
+        assert.equal(fakeApp.kicked, 1)
+        assert.match(bgEl.innerHTML, /Stopping…/)
+    } finally {
+        api.agent.stopBackground = prevStopBg
+        i18n.setLanguage(prevLang)
+        globalThis.document = prevDoc
+    }
+})

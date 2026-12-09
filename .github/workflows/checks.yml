@@ -60,6 +60,7 @@ jobs:
           python -m unittest -v \
             test_agent_package_layout \
             test_atomic_stop_and_interruption \
+            test_background_maintenance_lane \
             test_approval_place_scope \
             test_initial_orientation_isolation \
             test_commons_ergonomics_and_safety \

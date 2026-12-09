@@ -22,7 +22,7 @@ from harness_agent.memory.task_board import (
 )
 from harness_agent.places import places as places_module
 from harness_agent.places.calendar import iso as calendar_iso
-from harness_agent.places.chats import MAIN
+from harness_agent.places.chats import MAIN, MAINTENANCE
 from harness_agent.places.commons import slugify_room
 from harness_agent.runtime.scope import can_read_scope, nesting_depth, parent_scope_chat
 from harness_agent.runtime.session import is_self_update_restart_event
@@ -253,8 +253,8 @@ class _LifeChatsMixin:
             self._stop(chat, stop, "the owner sent another message now")
         return self.queue(chat)
 
-    def _chat(self, chat) -> str:
-        if chat not in self.chats.ids():
+    def _chat(self, chat, *, allow_internal: bool = True) -> str:
+        if chat not in self.chats.ids(include_internal=allow_internal):
             raise Problem(f"no chat {chat!r}", "the chats are listed by the-harness sessions", code="no_chat")
         return chat
 
@@ -1324,7 +1324,7 @@ class _LifeChatsMixin:
         `action='deny'` on specific effects) may be recorded on owner or own turns; lifting
         or relaxing (`op='lift'`, `mode='allow_autonomous'`, `action='allow'`) requires
         `authority == 'owner'` so an autonomous turn can never self-elevate past owner bounds."""
-        denied = self._deny_if_worker(chat, "norm")
+        denied = self._deny_if_worker(chat, "norm") or self._deny_if_maintenance(chat, "norm")
         if denied is not None:
             return denied
         authority = self.levels.get(chat, "own")
@@ -1570,7 +1570,7 @@ class _LifeChatsMixin:
         update into its immediate parent scope whenever the agent itself judges it worthwhile.
         Zero forced reporting policy; never triggers a recursive wake; L4-refused from external
         or shared chats."""
-        denied = self._deny_if_worker(chat, "note_parent")
+        denied = self._deny_if_worker(chat, "note_parent") or self._deny_if_maintenance(chat, "note_parent")
         if denied is not None:
             return denied
         text = str((request or {}).get("text") or "").strip()
@@ -1629,6 +1629,8 @@ class _LifeChatsMixin:
         cancel those internal wakes cleanly and return True; if any non-`review_only`
         work is active or queued (or settlement does not finish in time), return False."""
         self._clear_pending_review(target)
+        if hasattr(self, "_purge_queued_reviews_for"):
+            self._purge_queued_reviews_for(target, why="window archived")
         dropped_queued: list[Job] = []
         running_review: Job | None = None
         with self._ready:
@@ -1753,6 +1755,41 @@ class _LifeChatsMixin:
             action=action,
             worker_id=wid,
         ).to_dict()
+
+    def _is_maintenance_chat(self, chat: str) -> bool:
+        if chat == MAINTENANCE:
+            return True
+        cur = self.current.get(chat)
+        if cur is not None and bool((getattr(cur, "data", None) or {}).get("review_only")):
+            return True
+        sess = self.sessions.get(chat)
+        return bool(sess is not None and getattr(sess, "_silent_only", False))
+
+    def _deny_if_maintenance(self, chat: str, action: str, *, op: str | None = None) -> dict | None:
+        """Fail-closed L4 guard on the internal maintenance lane and `review_only` turns."""
+        if not self._is_maintenance_chat(chat):
+            return None
+        from harness_agent.runtime.session import (
+            MAINTENANCE_ALLOWED_LIFE_TOOLS,
+            MAINTENANCE_READONLY_OPS,
+            _MAINTENANCE_DEFAULT_OP,
+        )
+
+        if action not in MAINTENANCE_ALLOWED_LIFE_TOOLS:
+            return {
+                "error": f"background maintenance cannot invoke {action}",
+                "refused": True,
+                "end": "refused",
+            }
+        if action in MAINTENANCE_READONLY_OPS:
+            eff_op = str(op if op is not None else _MAINTENANCE_DEFAULT_OP.get(action, "")).strip().lower()
+            if eff_op not in MAINTENANCE_READONLY_OPS[action]:
+                return {
+                    "error": f"background maintenance cannot run {action}(op={eff_op!r})",
+                    "refused": True,
+                    "end": "refused",
+                }
+        return None
 
     def _is_turn_tainted(self, chat: str) -> bool:
         """Monotonic taint detector for the active turn on `chat` (Opus 1185)."""
@@ -1897,6 +1934,9 @@ class _LifeChatsMixin:
 
         req = request if isinstance(request, dict) else {}
         op = str(req.get("op") or "").strip().lower()
+        denied_maint = self._deny_if_maintenance(chat, "chat", op=op)
+        if denied_maint is not None:
+            return denied_maint
         if self._is_worker_chat(chat):
             return WorkerEscalationError(
                 "workers cannot open or manage child windows",
@@ -2770,6 +2810,9 @@ class _LifeChatsMixin:
         """Manage the identity's unified Live Task Board (`tasks.json`) & Outbox with L4 gating."""
         req = dict(request) if isinstance(request, dict) else {}
         op = str(req.get("op") or "list").strip().lower()
+        denied_maint = self._deny_if_maintenance(chat, "task", op=op)
+        if denied_maint is not None:
+            return denied_maint
         is_verified_private = (
             self._is_verified_private_owner_audience(chat)
             and self.levels.get(chat, "owner") != "other"
@@ -2991,7 +3034,7 @@ class _LifeChatsMixin:
         )
         from harness.sdk import atomic_write
 
-        denied = self._deny_if_worker(chat, "write_artifact")
+        denied = self._deny_if_worker(chat, "write_artifact") or self._deny_if_maintenance(chat, "write_artifact")
         if denied is not None:
             return denied
         raw_path = str(request.get("path") or "").strip()
@@ -3056,7 +3099,7 @@ class _LifeChatsMixin:
         """Open an http(s) URL (such as a local dev server or web page) in this chat's in-app browser preview."""
         from urllib.parse import urlsplit
 
-        denied = self._deny_if_worker(chat, "open_preview")
+        denied = self._deny_if_worker(chat, "open_preview") or self._deny_if_maintenance(chat, "open_preview")
         if denied is not None:
             return denied
         if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
@@ -3108,6 +3151,9 @@ class _LifeChatsMixin:
         if denied is not None:
             return denied
         op = str(request.get("op") or "add").lower()
+        denied_maint = self._deny_if_maintenance(chat, "calendar", op=op)
+        if denied_maint is not None:
+            return denied_maint
         level = self.levels.get(chat, "own")
         if op == "list":
             now = self.clock()

@@ -26,7 +26,7 @@ from harness.sdk import (
     file_lock,
     sha256,
 )
-from harness_agent.places.chats import ATTACHMENT_BYTES, Chats
+from harness_agent.places.chats import ATTACHMENT_BYTES, MAINTENANCE, Chats
 from harness_agent.memory.state import read, save
 from harness_agent.identity.titles import INLINE_TITLE_PROMPT, extract_inline_title, strip_inline_title_stream
 
@@ -948,6 +948,42 @@ OTHER_AUTHORITY_LIFE_TOOLS = frozenset({
 })
 SHARED_ROOM_ALLOWED_LIFE_TOOLS = OTHER_AUTHORITY_LIFE_TOOLS
 
+# Strict L4 host tool allowlist enforced on the internal maintenance lane (`__maintenance__`)
+# and on any `silent_only` / `review_only` background learning turn across BOTH API and ACP.
+MAINTENANCE_ALLOWED_LIFE_TOOLS = frozenset({
+    "remember",
+    "forget",
+    "recall",
+    "history",
+    "learn_skill",
+    "forget_skill",
+    "read_skill",
+    "tree_evolve",
+    "intend",
+    "state",
+    "inspect_evidence",
+    "end_turn_silent",
+    "calendar",
+    "commons",
+    "feeds",
+    "showcase",
+    "task",
+})
+MAINTENANCE_READONLY_OPS: dict[str, frozenset[str]] = {
+    "calendar": frozenset({"list"}),
+    "commons": frozenset({"rooms", "read", "files", "read_file", "feeds", "feed_items", "feed_article"}),
+    "feeds": frozenset({"list", "read", "read_article"}),
+    "showcase": frozenset({"list", "read"}),
+    "task": frozenset({"list"}),
+}
+_MAINTENANCE_DEFAULT_OP: dict[str, str] = {
+    "calendar": "add",
+    "commons": "rooms",
+    "feeds": "list",
+    "showcase": "list",
+    "task": "list",
+}
+
 # Constant metacognitive boundary fact injected verbatim into every shared room turn context
 # regardless of whether private space holds 0 or N confidential entries (zero existence oracle).
 SHARED_ROOM_METACOGNITION_ANCHOR = (
@@ -1242,11 +1278,16 @@ class Session:
         ceil = self._worker_ceiling()
         return bool(ceil and ceil.get("tainted") is True)
 
+    def _is_maintenance(self) -> bool:
+        return self.id == MAINTENANCE or bool(getattr(self, "_silent_only", False))
+
     def _private(self) -> bool:
         if self._is_worker():
             ceil = self._worker_ceiling() or {}
             if self._worker_tainted() or str(ceil.get("trust") or "") != "private_owner":
                 return False
+        if getattr(self, "_review_source_private", None) is False:
+            return False
         return not self._is_shared_room() and self.authority != "other"
 
     def _is_shared_room(self) -> bool:
@@ -3073,6 +3114,40 @@ class Session:
 
         if self._is_worker():
             tools = {k: v for k, v in tools.items() if k in WORKER_ALLOWED_LIFE_TOOLS}
+        if self._is_maintenance():
+            tools = {k: v for k, v in tools.items() if k in MAINTENANCE_ALLOWED_LIFE_TOOLS}
+
+            def _wrap_maintenance_readonly(tname: str, func):
+                allowed_ops = MAINTENANCE_READONLY_OPS[tname]
+                default_op = _MAINTENANCE_DEFAULT_OP.get(tname, "")
+
+                @functools.wraps(func)
+                def _checked(*args, **kwargs):
+                    raw_op = kwargs.get("op")
+                    if raw_op is None and args and isinstance(args[0], dict):
+                        raw_op = args[0].get("op")
+                    eff_op = str(raw_op if raw_op is not None else default_op).strip().lower()
+                    if eff_op not in allowed_ops:
+                        from harness_agent.memory.state import AuthorityRefusalError
+
+                        raise AuthorityRefusalError(
+                            f"background maintenance cannot run {tname}(op={eff_op!r}); "
+                            f"only read-only ops {sorted(allowed_ops)} are permitted"
+                        )
+                    return func(*args, **kwargs)
+
+                custom_desc = getattr(func, "_mcp_description", None)
+                custom_schema = getattr(func, "_mcp_schema", None)
+                if isinstance(custom_desc, str):
+                    _checked._mcp_description = custom_desc
+                if isinstance(custom_schema, dict):
+                    _checked._mcp_schema = custom_schema
+                return _checked
+
+            tools = {
+                k: (_wrap_maintenance_readonly(k, v) if k in MAINTENANCE_READONLY_OPS else v)
+                for k, v in tools.items()
+            }
         if self.authority == "other" or self._is_shared_room():
             tools = {k: v for k, v in tools.items() if k in SHARED_ROOM_ALLOWED_LIFE_TOOLS}
         if self.authority != "owner" or self.id != "main":
@@ -3157,7 +3232,13 @@ class Session:
         out: dict = {"life": self._life_tools()}
         target_run = run if run is not None else self._task_run
         acquirer = getattr(target_run, "browser_acquirer", None) if target_run is not None else None
-        if not self._is_worker() and self.authority != "other" and not self._is_shared_room() and callable(acquirer):
+        if (
+            not self._is_worker()
+            and not self._is_maintenance()
+            and self.authority != "other"
+            and not self._is_shared_room()
+            and callable(acquirer)
+        ):
             from harness.sdk import environment_tools
 
             read_only = str(getattr(self, "mode", "") or "").lower() == "plan"
@@ -4975,6 +5056,38 @@ class Session:
             return {"compacted": True, "messages": len(prefix), "summary": summary}
         finally:
             lock_ctx.__exit__(None, None, None)
+
+    def reset_maintenance_context(self) -> None:
+        """Reset accumulated conversation state on the internal maintenance session between jobs
+        so context never grows unboundedly or carries private content across privacy boundaries."""
+        run, thread = self._task_run, self._task_thread
+        if run is not None:
+            try:
+                run.close()
+            except Exception:
+                pass
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        self._task_run = None
+        self._task_thread = None
+        try:
+            self._open()
+        except Exception:
+            pass
+        if isinstance(self.state, dict):
+            self.state["messages"] = []
+            self.state["summary"] = ""
+            self.state["pending"] = None
+            try:
+                self._save()
+            except Exception:
+                pass
+        conv_path = self.run_dir / "conversation.json"
+        try:
+            if conv_path.exists():
+                conv_path.unlink()
+        except OSError:
+            pass
 
     def close(self) -> None:
         """Gracefully close and persist the live TaskRun (used on host shutdown or rewind)."""

@@ -4484,7 +4484,7 @@ class Identity:
     # Conversations.
 
     def session(self, session=None):
-        key = identifier(session or uuid.uuid4().hex)
+        key = "__maintenance__" if session == "__maintenance__" else identifier(session or uuid.uuid4().hex)
         directory = self.directory / "sessions" / key
         directory.mkdir(parents=True, exist_ok=True)
         return directory
@@ -4493,6 +4493,8 @@ class Identity:
         """Its conversations, newest first: {session, updated, messages}."""
         rows = []
         for path in (self.directory / "sessions").glob("*/state.json") if (self.directory / "sessions").is_dir() else ():
+            if path.parent.name == "__maintenance__":
+                continue
             try:
                 state = read(path, {})
             except ValueError:

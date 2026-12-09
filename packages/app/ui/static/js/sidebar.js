@@ -29,6 +29,7 @@ let activeDrag = null // pointer-based project drag session
 let deferredDrawApp = null // redraw deferred until drag finishes
 let suppressNextClick = false
 let lastVisibleProjectIds = [] // current rendered visual order of projects in .pg-list
+let openBgPop = null // { node, anchor, app, off } | null
 
 const DEFAULT_VIEW = { groupBy: 'project', sortChats: 'updated', sortProjects: 'custom', filter: 'all' }
 const viewPrefs = () => ({ ...DEFAULT_VIEW, ...(prefs.get('side.view', {}) || {}) })
@@ -214,6 +215,188 @@ export function expandParent(id) {
 
 export const title = (c) => (c.kind === 'main' ? tt('主对话', 'Main') : c.title || c.chat)
 
+export function backgroundTaskLabel(kind) {
+    if (kind === 'dream') return tt('整理中', 'Consolidating')
+    if (kind === 'review') return tt('学习中', 'Learning')
+    return tt('后台运行中', 'Background')
+}
+
+export function backgroundSummary(bg) {
+    if (!bg || !bg.busy) return null
+    const tasks = Array.isArray(bg.tasks) ? bg.tasks : []
+    const stopping = Boolean(bg.stopping)
+    if (stopping) {
+        return { kind: 'stopping', label: tt('正在停止…', 'Stopping…'), stopping: true, count: tasks.length, tasks }
+    }
+    if (tasks.some((t) => t && t.kind === 'dream')) {
+        return { kind: 'dream', label: tt('整理中', 'Consolidating'), stopping: false, count: tasks.length, tasks }
+    }
+    if (tasks.some((t) => t && t.kind === 'review')) {
+        return { kind: 'review', label: tt('学习中', 'Learning'), stopping: false, count: tasks.length, tasks }
+    }
+    return { kind: 'other', label: tt('后台运行中', 'Background'), stopping: false, count: tasks.length, tasks }
+}
+
+export function formatBackgroundElapsed(started, nowSec = Date.now() / 1000) {
+    if (!started || !Number.isFinite(Number(started))) return ''
+    const secs = Math.max(0, Math.floor(nowSec - Number(started)))
+    if (secs < 60) return `${secs}s`
+    const mins = Math.floor(secs / 60)
+    if (mins < 60) return `${mins}m ${secs % 60}s`
+    const hrs = Math.floor(mins / 60)
+    return `${hrs}h ${mins % 60}m`
+}
+
+export function renderBackgroundPillHtml(bg, { expanded = false } = {}) {
+    const summary = backgroundSummary(bg)
+    if (!summary) return ''
+    return `<button type="button" class="pg-bg-pill${summary.stopping ? ' is-stopping' : ''}" data-act="bg-popover" aria-haspopup="dialog" aria-expanded="${expanded ? 'true' : 'false'}">`
+        + `<span class="pg-bg-dot" aria-hidden="true"></span>`
+        + `<span class="pg-bg-lbl">${esc(summary.label)}</span>`
+        + (summary.count > 1 ? `<span class="pg-bg-cnt">${summary.count}</span>` : '')
+        + `</button>`
+}
+
+export function renderBackgroundPopoverHtml(app, bg, { nowSec = Date.now() / 1000 } = {}) {
+    const summary = backgroundSummary(bg)
+    if (!summary) return ''
+    const rows = summary.tasks.length
+        ? summary.tasks.map((t) => {
+            const chatTitle = t && t.target_chat ? title(rowOf(app, t.target_chat)) : ''
+            const age = formatBackgroundElapsed(t && t.started, nowSec)
+            return `<div class="pg-bg-row">`
+                + `<span class="pg-bg-kind">${esc(backgroundTaskLabel(t && t.kind))}</span>`
+                + (chatTitle ? `<span class="pg-bg-chat" title="${esc(chatTitle)}">${esc(chatTitle)}</span>` : '')
+                + (age ? `<span class="pg-bg-age">${esc(age)}</span>` : '')
+                + `</div>`
+        }).join('')
+        : `<div class="pg-bg-row"><span class="pg-bg-kind">${esc(summary.label)}</span></div>`
+    const stopLabel = summary.stopping ? tt('正在停止…', 'Stopping…') : tt('停止', 'Stop')
+    return `<div class="pg-bg-list">${rows}</div>`
+        + `<div class="pg-bg-pop-foot"><button type="button" class="pg-bg-stop" data-act="bg-stop"${summary.stopping ? ' disabled' : ''}>${esc(stopLabel)}</button></div>`
+}
+
+export function closeBgPopover(refocus = false) {
+    if (!openBgPop) return false
+    const { node, anchor, off } = openBgPop
+    openBgPop = null
+    if (off) off()
+    if (node && typeof node.remove === 'function') node.remove()
+    if (anchor && typeof anchor.setAttribute === 'function') anchor.setAttribute('aria-expanded', 'false')
+    if (refocus && anchor && typeof document !== 'undefined' && document.contains?.(anchor)) anchor.focus?.()
+    return true
+}
+
+function positionBgPopover(node, anchor) {
+    if (!node || !anchor || typeof anchor.getBoundingClientRect !== 'function') return
+    const r = anchor.getBoundingClientRect()
+    const w = node.offsetWidth || 240
+    const h = node.offsetHeight || 96
+    const vw = typeof innerWidth === 'number' ? innerWidth : 1280
+    const vh = typeof innerHeight === 'number' ? innerHeight : 800
+    const left = Math.max(6, Math.min(vw - w - 6, r.left))
+    node.style.left = `${Math.round(left)}px`
+    if (r.top - 6 - h >= 6) {
+        node.style.bottom = `${Math.round(vh - r.top + 6)}px`
+        node.style.top = ''
+    } else {
+        node.style.top = `${Math.round(r.bottom + 6)}px`
+        node.style.bottom = ''
+    }
+}
+
+export function openBgPopover(app, anchor) {
+    const bg = app && app.life ? app.life.background : null
+    if (!backgroundSummary(bg)) { closeBgPopover(); return null }
+    if (openBgPop && openBgPop.anchor === anchor) { closeBgPopover(true); return null }
+    closeBgPopover()
+    const node = document.createElement('div')
+    node.className = 'pg-bg-pop'
+    node.setAttribute('role', 'dialog')
+    node.setAttribute('aria-label', tt('后台任务', 'Background tasks'))
+    node.innerHTML = renderBackgroundPopoverHtml(app, bg)
+    document.body.append(node)
+    if (anchor && typeof anchor.setAttribute === 'function') anchor.setAttribute('aria-expanded', 'true')
+    positionBgPopover(node, anchor)
+    const onDown = (e) => {
+        if (node.contains(e.target) || (anchor && anchor.contains?.(e.target))) return
+        closeBgPopover()
+    }
+    const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); closeBgPopover(true) }
+    }
+    const onResize = () => positionBgPopover(node, anchor)
+    document.addEventListener('mousedown', onDown, true)
+    document.addEventListener('keydown', onKey, true)
+    window.addEventListener('resize', onResize)
+    openBgPop = {
+        node,
+        anchor,
+        app,
+        off: () => {
+            document.removeEventListener('mousedown', onDown, true)
+            document.removeEventListener('keydown', onKey, true)
+            window.removeEventListener('resize', onResize)
+        },
+    }
+    return node
+}
+
+export async function stopBackgroundFromUi(app) {
+    if (!app || !app.identity || !app.identity.id) return { ok: false }
+    const r = await agent.stopBackground(app.identity.id, false)
+    if (!r || !r.ok) {
+        if (r) said(r)
+        return r || { ok: false }
+    }
+    if (app.life && app.life.background && app.life.background.busy) {
+        app.life.background = { ...app.life.background, stopping: true }
+    }
+    drawFoot(app)
+    if (typeof app.kick === 'function') app.kick()
+    if (typeof app.refreshList === 'function') app.refreshList()
+    return r
+}
+
+export function drawFoot(app) {
+    const bgEl = $('.pg-bg')
+    const bg = app && app.life ? app.life.background : null
+    if (bgEl) {
+        const summary = backgroundSummary(bg)
+        if (!summary) {
+            if (!bgEl.hidden) bgEl.hidden = true
+            if (bgEl._html) { bgEl._html = ''; bgEl.innerHTML = '' }
+            closeBgPopover()
+        } else {
+            const html = renderBackgroundPillHtml(bg, { expanded: !!openBgPop })
+            if (bgEl.hidden) bgEl.hidden = false
+            if (bgEl._html !== html) { bgEl._html = html; bgEl.innerHTML = html }
+            if (openBgPop && openBgPop.node) {
+                const nextPop = renderBackgroundPopoverHtml(app, bg)
+                if (openBgPop.node._html !== nextPop) {
+                    openBgPop.node._html = nextPop
+                    openBgPop.node.innerHTML = nextPop
+                    const anchor = bgEl.querySelector('.pg-bg-pill')
+                    if (anchor) {
+                        openBgPop.anchor = anchor
+                        positionBgPopover(openBgPop.node, anchor)
+                    }
+                }
+            }
+        }
+    }
+    const me = app && app.identity
+    if (!me) return
+    const avEl = $('.pg-me .pg-avatar')
+    if (avEl) {
+        const nextAv = renderAvatarHtml(me, { size: 26 })
+        if (avEl._html !== nextAv) { avEl._html = nextAv; avEl.innerHTML = nextAv }
+    }
+    const bEl = $('.pg-me b'), sEl = $('.pg-me small')
+    if (bEl) bEl.textContent = me.name || me.id || ''
+    if (sEl) sEl.textContent = me.name && me.name !== me.id ? me.id : ''
+}
+
 export function frameHtml() {
     return `<aside class="pg-side" aria-label="${tt('导航', 'Navigation')}">
   <div class="pg-top">
@@ -232,7 +415,7 @@ export function frameHtml() {
   </div>
   <input class="pg-find${q ? ' on' : ''}" type="search" value="${esc(q)}" placeholder="${tt('搜索标题和内容', 'Search titles and messages')}" aria-label="${tt('搜索对话', 'Search chats')}">
   <nav class="pg-list" aria-label="${tt('项目与对话', 'Projects and conversations')}">${loading()}</nav>
-  <div class="pg-foot"><div class="pg-upd" hidden></div><button type="button" class="set" data-act="settings" data-tip="${tt('设置', 'Settings')}" data-keys="${keys.keysOf('settings')}">${icon('settings', 15)}<span>${tt('设置', 'Settings')}</span></button>
+  <div class="pg-foot"><div class="pg-bg" hidden></div><div class="pg-upd" hidden></div><button type="button" class="set" data-act="settings" data-tip="${tt('设置', 'Settings')}" data-keys="${keys.keysOf('settings')}">${icon('settings', 15)}<span>${tt('设置', 'Settings')}</span></button>
     <button type="button" class="pg-me" data-act="identity-menu" aria-label="${tt('切换身份', 'Switch identity')}"><div class="pg-avatar"></div><div><b></b><small></small></div></button></div>
 </aside>`
 }
@@ -334,6 +517,8 @@ export function actions(app) {
     on('parent-toggle', (n) => { toggleGroupClosed('sub', n.dataset.arg); draw(app) })
     on('group-more', (n) => { toggleGroupExpanded(n.dataset.group, n.dataset.arg); draw(app) })
     on('project-menu', (n) => projectMenu(app, n.dataset.arg, n))
+    on('bg-popover', (n) => openBgPopover(app, n))
+    on('bg-stop', () => stopBackgroundFromUi(app))
 }
 
 const activeChatOf = (app) => (app.view === 'chat' && !app.section ? app.chat : null)
@@ -960,14 +1145,7 @@ export function draw(app) {
         }
     }
     syncSearchButton()
-    const me = app.identity
-    const avEl = $('.pg-me .pg-avatar')
-    if (avEl) {
-        const nextAv = renderAvatarHtml(me, { size: 26 })
-        if (avEl._html !== nextAv) { avEl._html = nextAv; avEl.innerHTML = nextAv }
-    }
-    $('.pg-me b').textContent = me.name || me.id
-    $('.pg-me small').textContent = me.name && me.name !== me.id ? me.id : ''
+    drawFoot(app)
 }
 
 export function isInboxOpen() { return inboxOpen }
@@ -1047,6 +1225,7 @@ export function toggleSearch(app) {
 
 // Esc in the search field or Inbox mode: back to the project list.
 export function escape(app) {
+    if (closeBgPopover(true)) return true
     const f = $('.pg-find')
     if (f && (document.activeElement === f || f.classList.contains('on'))) {
         return closeSearch(app, { focusChat: document.activeElement === f })

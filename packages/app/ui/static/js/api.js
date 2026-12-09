@@ -117,6 +117,11 @@ export const agent = {
     stop: (identity, chat, hold, force = false) => post('/api/agent/stop', {
         identity, chat, hold: !!hold, ...(force ? { force: true } : {}),
     }),
+    // Stop active/queued background maintenance tasks (quiet review / dreaming consolidation):
+    // {stopped, stopping, tasks}.
+    stopBackground: (identity, force = false) => post('/api/agent/background/stop', {
+        identity, force: !!force,
+    }),
     // The list: [{chat, kind, title, updated, unread, waiting, busy, pinned, archived, model, effort}],
     // without the archived ones unless asked for; q finds by title and content.
     chats: (identity, { archived = false, q = '' } = {}, opts = {}) => get('/api/agent/chats', { identity, archived: archived ? 1 : 0, q }, opts),
