@@ -397,7 +397,8 @@ class Handler(BaseHTTPRequestHandler):
 
         package, _, name = path.removeprefix("/api/").partition("/")
         for found, module in hosts():
-            if found.name == package:
+            aliases = getattr(module, "api_aliases", None) or ()
+            if found.name == package or package in aliases:
                 return int((getattr(module, "api_limits", None) or {}).get(name) or 1024 * 1024)
         return 1024 * 1024
 
@@ -796,7 +797,8 @@ class Handler(BaseHTTPRequestHandler):
             if records:
                 self.wfile.flush()
                 quiet = time.monotonic()
-            conv = self.server.conversations.resolve(run_id) if is_host_conv else None
+            conv_key = self.server.conversations.resolve(run_id) if is_host_conv else None
+            conv = self.server.conversations.get(conv_key) if conv_key is not None else None
             orphaned = is_host_conv and conv is None
             terminal = bool(conv is not None and not live(getattr(conv, "status", None)))
             if follow.ended() or ((orphaned or terminal) and not records):
