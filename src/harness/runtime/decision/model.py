@@ -744,6 +744,7 @@ def _read_sse(lines, on_text=None):
     response_id, usage = None, None
     content, reasoning = [], []
     reasoning_details: list[dict] = []
+    annotations: list = []
     finish = None
     # Native tool calls, by index: id, type, name and streamed argument fragments.
     tools = {}
@@ -756,6 +757,10 @@ def _read_sse(lines, on_text=None):
                 on_text("", "")
             continue
         data = data.strip()
+        if not data:
+            if on_text is not None:
+                on_text("", "")
+            continue
         if data == "[DONE]":
             break
         chunk = json.loads(data)
@@ -770,6 +775,9 @@ def _read_sse(lines, on_text=None):
             content.append(text_piece)
             reasoning.append(reason_piece)
             _merge_reasoning_details(reasoning_details, delta.get("reasoning_details"))
+            for ann_source in (delta.get("annotations"), choice.get("annotations")):
+                if isinstance(ann_source, list):
+                    annotations.extend(ann_source)
             for piece in delta.get("tool_calls") or []:
                 tool = tools.setdefault(
                     piece.get("index", 0),
@@ -799,6 +807,7 @@ def _read_sse(lines, on_text=None):
             "choices": [{"message": {"content": "".join(content),
                                      **({"reasoning": "".join(reasoning)} if any(reasoning) else {}),
                                      **({"reasoning_details": reasoning_details} if reasoning_details else {}),
+                                     **({"annotations": annotations} if annotations else {}),
                                      **({"tool_calls": [tools[index] for index in sorted(tools)]}
                                         if tools else {})},
                          "finish_reason": finish}]}
