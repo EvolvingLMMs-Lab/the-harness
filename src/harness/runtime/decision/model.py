@@ -416,6 +416,9 @@ class ChatModel:
         OpenAI-format `tools`, intra-turn `tool_calls`/`reasoning_details` passback, the output
         limit and extra_body fields, and on OpenRouter usage accounting and reasoning."""
         # Some models take no system message; an empty one is left out.
+        use_cache_marks = (
+            self.provider == "openrouter" or urlsplit(self.url).hostname == "openrouter.ai"
+        ) and marks_cache(self.model)
         converted = [{"role": "system", "content": system}] if system else []
         for message in messages:
             role = message["role"]
@@ -425,7 +428,20 @@ class ChatModel:
             elif isinstance(content, str):
                 entry = {"role": role, "content": content}
             else:
-                entry = {"role": role, "content": [chat_part(part) for part in content]}
+                parts = [chat_part(part) for part in content]
+                # Drop empty text blocks (e.g. an empty ambient footer) when other parts exist,
+                # so strict OpenAI-compatible gateways and Anthropic cache marks never see "".
+                non_empty = [p for p in parts if not (p.get("type") == "text" and p.get("text") == "")]
+                if non_empty:
+                    parts = non_empty
+                # Flatten text-only part lists to a plain string when part-level cache_control
+                # marks are not needed, maximizing compatibility with strict OpenAI gateways.
+                if not use_cache_marks and parts and all(p.get("type") == "text" for p in parts):
+                    entry = {"role": role, "content": "\n\n".join(p["text"] for p in parts)}
+                elif not use_cache_marks and not parts:
+                    entry = {"role": role, "content": ""}
+                else:
+                    entry = {"role": role, "content": parts}
             if role == "assistant":
                 if message.get("tool_calls"):
                     entry["tool_calls"] = message["tool_calls"]
@@ -441,7 +457,7 @@ class ChatModel:
             converted.append(entry)
         if not supports_mid_conversation_system(self.provider, self.base_url, self.model):
             converted = _fold_mid_system_into_user(converted, has_initial_system=bool(system))
-        if (self.provider == "openrouter" or urlsplit(self.url).hostname == "openrouter.ai") and marks_cache(self.model):
+        if use_cache_marks:
             targets = [converted[0]] if system else []
             # Never convert a `role: "tool"` message's string content into list-of-parts
             # (some upstream providers require string content on tool results).
@@ -691,7 +707,7 @@ def _provider_errors():
     try:
         yield
     except HTTPError as error:
-        detail = error.read().decode("utf-8", "replace")[:500]
+        detail = error.read().decode("utf-8", "replace")[:2000]
         hint = {
             401: "Check the selected provider's API key and endpoint, then retry.",
             403: "Check that your account has access to the selected model and endpoint.",
