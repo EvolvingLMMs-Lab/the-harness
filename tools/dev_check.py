@@ -32,6 +32,7 @@ CLEAN_PACKAGES: tuple[str, ...] = (
     "computer",
     "eval",
     "external-agents",
+    "feishu",
     "github",
     "local-models",
     "mcp-example",

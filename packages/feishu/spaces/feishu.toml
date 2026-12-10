@@ -1,0 +1,70 @@
+line = "A Feishu / Lark bot: private chats and groups over a WebSocket long connection"
+entry = "harness_feishu.space:main"
+
+[channel]
+name = { en = "Feishu / Lark", zh = "飞书 / Lark" }
+about = { en = "A Feishu or Lark bot account", zh = "飞书或 Lark 机器人账号" }
+serve = ["--app-id", "{app_id}", "--domain", "{domain}", "--config", "{config}"]
+
+[[channel.fields]]
+id = "app_id"
+kind = "text"
+required = true
+label = { en = "App ID", zh = "应用 ID" }
+
+[[channel.fields]]
+id = "app_secret"
+kind = "secret"
+env = "HARNESS_FEISHU_APP_SECRET"
+required = true
+label = { en = "App secret", zh = "应用密钥" }
+
+[[channel.fields]]
+id = "domain"
+kind = "choice"
+default = "feishu"
+label = { en = "Service", zh = "服务" }
+choices = [
+    { value = "feishu", en = "Feishu", zh = "飞书" },
+    { value = "lark", en = "Lark", zh = "Lark" },
+]
+
+[[channel.fields]]
+id = "dm"
+kind = "choice"
+default = "pairing"
+label = { en = "Private messages from strangers", zh = "陌生人私聊" }
+choices = [
+    { value = "pairing", en = "Give a pairing code", zh = "给一个配对码" },
+    { value = "allowlist", en = "Only paired people", zh = "仅已配对的人" },
+    { value = "open", en = "Anyone", zh = "任何人" },
+    { value = "off", en = "Ignore strangers", zh = "忽略陌生人" },
+]
+
+[channel.login]
+text = { en = "Enable the bot and WebSocket event delivery, subscribe to im.message.receive_v1, and publish the app.", zh = "启用机器人和长连接事件订阅，订阅 im.message.receive_v1，然后发布应用。" }
+online = "feishu.online"
+
+[channel.groups]
+list = "feishu.groups"
+enter = "feishu.enter_group"
+leave = "feishu.leave_group"
+modes = [
+    { value = "mention", en = "Wake on mention or reply", zh = "被 @ 或被回复时唤醒" },
+    { value = "all", en = "Wake on every message", zh = "每条消息均唤醒" },
+]
+
+[channel.owner]
+code = "feishu.owner_code"
+bound = "feishu.owner_bound"
+text = { en = "Send this code to the bot in a private message within ten minutes.", zh = "十分钟内，将此码私聊发送给机器人。" }
+
+[channel.pairing]
+requested = "feishu.pairing_requested"
+approve = "feishu.pair"
+revoke = "feishu.unpair"
+
+[channel.messages]
+event = "feishu.message"
+reply = "feishu.reply"
+send = "feishu.send"
