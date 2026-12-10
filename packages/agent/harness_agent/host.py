@@ -991,6 +991,34 @@ def tree(server, body):
         found.tree.remove(name, authority="owner")
     elif action == "simulate":
         return _simulate_tree(found, body)
+    elif action == "git_log":
+        raw_limit = body.get("limit", 30)
+        try:
+            limit = max(1, min(100, int(raw_limit)))
+        except (TypeError, ValueError) as exc:
+            raise Problem("limit must be an integer", "send a positive integer up to 100", code="bad_request") from exc
+        st = found.tree.git_status()
+        return {
+            "branch": st.get("branch") or "",
+            "head": (st.get("head") or "")[:10],
+            "total_commits": found.tree.git_commit_count(),
+            "log": found.tree.git_log(limit=limit, include_nodes=True),
+        }
+    elif action == "git_diff":
+        ref = _one(body.get("ref"))
+        ref_a = _one(body.get("ref_a"))
+        ref_b = _one(body.get("ref_b"))
+        try:
+            if ref:
+                diff_text = found.tree.git_commit_diff(str(ref))
+            else:
+                diff_text = found.tree.git_diff(
+                    str(ref_a) if ref_a else None,
+                    str(ref_b) if ref_b else None,
+                )
+        except ValueError as exc:
+            raise Problem(str(exc), "pass a valid Git commit SHA or ref", code="bad_request") from exc
+        return {"ref": str(ref or ref_a or ""), "diff": diff_text}
     elif action == "git_checkout":
         found.tree.git_checkout(
             str(body.get("ref") or name or ""),

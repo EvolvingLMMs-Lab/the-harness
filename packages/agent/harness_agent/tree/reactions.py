@@ -5532,9 +5532,17 @@ class Tree:
         with self._lock:
             return self.git.branches()
 
-    def git_log(self, limit: int = 20) -> list[dict[str, str]]:
+    def git_log(self, limit: int = 20, *, include_nodes: bool = False) -> list[dict[str, Any]]:
         with self._lock:
-            return self.git.log(limit=limit)
+            return self.git.log(limit=limit, include_nodes=include_nodes)
+
+    def git_commit_count(self) -> int:
+        with self._lock:
+            return self.git.commit_count()
+
+    def git_commit_diff(self, ref: str) -> str:
+        with self._lock:
+            return self.git.commit_diff(ref)
 
     def git_diff(self, ref_a: str | None = None, ref_b: str | None = None) -> str:
         with self._lock:
@@ -5615,6 +5623,7 @@ class Tree:
                 **({"decorator": node["decorator"]} if node.get("decorator") else {}),
                 "invariant": node.get("invariant", "soft"),
                 "core": node.get("invariant") == "hard",
+                "custom": node["name"] not in SEED_NODE_NAMES,
                 "editable": node.get("invariant") != "hard",
                 "when": node["when"],
                 "do": node.get("do"),
@@ -5632,11 +5641,36 @@ class Tree:
 
     def full(self) -> dict[str, Any]:
         with self._lock:
+            totals = {
+                "total": 0,
+                "enabled": 0,
+                "custom": 0,
+                "hard": 0,
+                "leaves": 0,
+                "active_lit": len(self.lit),
+                "total_uses": 0,
+            }
+
             def build(parent: str | None) -> list[dict[str, Any]]:
                 out = []
                 for node in self._children.get(parent, ()):
                     kids = build(node["name"])
                     label = node_display_label(node)
+                    kind = _infer_kind(node, bool(kids))
+                    is_hard = node.get("invariant") == "hard"
+                    is_custom = node["name"] not in SEED_NODE_NAMES
+                    is_enabled = node.get("enabled", True) is not False
+                    uses = int(node.get("uses") or 0)
+                    totals["total"] += 1
+                    if is_enabled:
+                        totals["enabled"] += 1
+                    if is_custom:
+                        totals["custom"] += 1
+                    if is_hard:
+                        totals["hard"] += 1
+                    if kind == "leaf":
+                        totals["leaves"] += 1
+                    totals["total_uses"] += uses
                     out.append({
                         "name": node["name"],
                         "about": node.get("about") or node["name"],
@@ -5644,40 +5678,44 @@ class Tree:
                         "parent": node.get("parent"),
                         "under": node.get("parent"),
                         "order": node.get("order"),
-                        "kind": _infer_kind(node, bool(kids)),
+                        "kind": kind,
                         **({"policy": node["policy"]} if node.get("policy") else {}),
                         **({"decorator": node["decorator"]} if node.get("decorator") else {}),
                         "invariant": node.get("invariant", "soft"),
-                        "core": node.get("invariant") == "hard",
-                        "editable": node.get("invariant") != "hard",
+                        "core": is_hard,
+                        "custom": is_custom,
+                        "editable": not is_hard,
                         "when": node["when"],
                         "do": node.get("do"),
                         "evidence": node.get("evidence"),
-                        "enabled": node.get("enabled", True),
-                        "uses": node.get("uses", 0),
+                        "enabled": is_enabled,
+                        "uses": uses,
                         "done": node.get("done", 0),
                         "failed": node.get("failed", 0),
                         "last": node.get("last"),
                         "lit": node["name"] in self.lit,
                         "origin": node.get("origin"),
-                        "situation": is_situation(node["when"]) or _infer_kind(node, bool(kids)) in ("selector", "sequence", "parallel"),
+                        "situation": is_situation(node["when"]) or kind in ("selector", "sequence", "parallel"),
                         "children": kids,
                     })
                 return out
 
             st = self.git.status()
+            nodes = build(None)
             return {
                 "format": FORMAT,
                 "root": self._manifest.get("root", "root"),
-                "nodes": build(None),
+                "nodes": nodes,
                 "lit": list(self.lit),
+                "summary": totals,
                 "git": {
                     "available": st["git"],
                     "branch": st["branch"],
                     "head": st["head"][:10] if st["head"] else "",
                     "clean": st["clean"],
                     "branches": self.git.branches(),
-                    "log": self.git.log(limit=12),
+                    "total_commits": self.git.commit_count(),
+                    "log": self.git.log(limit=12, include_nodes=True),
                 },
             }
 
