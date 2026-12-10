@@ -232,7 +232,7 @@ test('useIdentity avoids serial waterfall and redundant identity list fetches', 
     assert.match(useFn, /loadIdentity\(preloaded\)/, 'useIdentity must reuse identities returned by POST /api/agent/identity')
     assert.doesNotMatch(useFn, /await\s+slow\(/, 'useIdentity must not block switching to main chat on slow()')
     assert.match(useFn, /slow\(\{\s*skipIdentities:\s*true\s*\}\)/, 'useIdentity must skip redundant /api/agent/identities in background slow()')
-    assert.match(useFn, /const listTask = refreshList\(\)[\s\S]*const chatTask = openChat\('main'\)/, 'useIdentity must start refreshList and openChat in parallel')
+    assert.match(useFn, /const listTask = refreshList\(\)[\s\S]*const chatTask = openChat\(/, 'useIdentity must start refreshList and openChat in parallel')
 })
 
 test('native browser occlusion and approval focus share ui.js overlay catalog and avoid recreating ResizeObserver', () => {

@@ -21,7 +21,7 @@ import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs,
 import { icon } from './icons.js'
 import * as models from './models.js'
 import { sortIdentities, slugifyIdentityId, identitySubtitle } from './settings_logic.js'
-import { prefs } from './prefs.js'
+import { prefs, perIdentity, resolveRestoredChat } from './prefs.js'
 import * as keys from './keys.js'
 import { openPalette, closePalette, paletteOpen, openShortcuts, buildViewCommands } from './palette.js'
 import * as sidebar from './sidebar.js'
@@ -55,6 +55,11 @@ const EXPECT_MS = 4000
 const INITIAL_CHAT_LIMIT = 200
 
 const DRAFT_CHAT = '__draft__'
+const lastChats = perIdentity('identity.lastChat')
+const rememberIdentityChat = (identityId, chat) => {
+    if (!identityId || !chat || chat === DRAFT_CHAT) return
+    lastChats.set(identityId, chat)
+}
 
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [], stopping: [], background: { busy: false, stopping: false, tasks: [] } }, chats: [], chat: 'main',
@@ -94,6 +99,9 @@ app.navForward = () => {
 }
 app.forgetChat = (chat) => {
     if (!chat) return
+    if (app.identity && app.identity.id && lastChats.get(app.identity.id) === chat) {
+        lastChats.set(app.identity.id, null)
+    }
     revokePendingBlobs(app.pending[chat])
     clearHandoff(chat)
     const pruned = sidebar.pruneNavHistory(navHistory, navIndex, chat)
@@ -620,6 +628,7 @@ async function openChat(chat) {
     if (app.view === 'chat') composer.leave(app)
     if (prevChat && prevChat !== chat) clearHandoff(prevChat)
     app.view = 'chat'; app.chat = chat
+    rememberIdentityChat(app.identity && app.identity.id, chat)
     const hit = app.chats.find((c) => c.chat === chat)
     if (hit && (hit.unread || hit.last_error)) { hit.unread = 0; hit.last_error = null }
     root.dataset.view = 'chat'; root.classList.remove('side-open')
@@ -828,6 +837,7 @@ app.adoptDraft = (realChat, draft = {}, { clientId = null, files = null } = {}) 
             navIndex = navHistory.length - 1
         }
         app.chat = realChat
+        rememberIdentityChat(app.identity && app.identity.id, realChat)
         composer.show(app)
         sidebar.draw(app); drawChat(); panel.syncOpen(app)
         ensureChatStream()
@@ -942,8 +952,10 @@ function idMenu(anchor) {
 async function useIdentity(id) {
     const r = await post('/api/agent/identity', { action: 'use', id })
     if (!r.ok) return said(r)
+    rememberIdentityChat(app.identity && app.identity.id, app.chat)
     if (app.view === 'chat') composer.leave(app)
     const target = (app.identities || []).find((i) => i.id === id)
+    const savedChat = resolveRestoredChat(lastChats.get(id), null, { draftId: DRAFT_CHAT })
     const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '' })
     settings.follow()
     const preloaded = r.data && (Array.isArray(r.data) || Array.isArray(r.data.identities)) ? r.data : null
@@ -951,9 +963,14 @@ async function useIdentity(id) {
     else await loadIdentity()
     if (identityEpoch !== epoch) return
     const listTask = refreshList()
-    const chatTask = openChat('main')
+    const chatTask = openChat(savedChat)
     slow({ skipIdentities: true })
     await Promise.all([listTask, chatTask])
+    if (identityEpoch !== epoch || app.identity.id !== id || app.chat !== savedChat || savedChat === 'main') return
+    if (Array.isArray(app.chats) && app.chats.length > 0 && resolveRestoredChat(savedChat, app.chats, { draftId: DRAFT_CHAT }) !== savedChat) {
+        lastChats.set(id, null)
+        await openChat('main')
+    }
 }
 app.switchIdentity = useIdentity
 // The identities changed (one was renamed, restored or made): the list of them again.
@@ -977,12 +994,14 @@ app.afterUnretire = async (id) => {
     if (app.section) {
         await settings.openFor(app, app.section, id)
     } else if (app.identity.id === id) {
-        await openChat('main')
+        const restored = resolveRestoredChat(lastChats.get(id), app.chats, { draftId: DRAFT_CHAT })
+        await openChat(restored)
     }
     if (!app.identity.moved) app.refresh()
 }
 // An identity was deleted: when it was the one in use, another takes its place.
 app.identityGone = async (id) => {
+    lastChats.set(id, null)
     settings.follow()
     const rows = (await get('/api/agent/identities')) || []
     const left = (Array.isArray(rows) ? rows : rows.identities || []).filter((i) => i.id !== id)
@@ -1560,7 +1579,8 @@ async function main() {
     const view = new URLSearchParams(location.search).get('view')
     const chat = new URLSearchParams(location.search).get('chat')
     if (!userNavigated) {
-        await openChat(chat || 'main')
+        const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats, { draftId: DRAFT_CHAT })
+        await openChat(initialChat)
         if (view === 'calendar') openCalendar()
         else if (view && view.startsWith('commons')) openCommons(view.split(':')[1] || null)
         else if (view && view.startsWith('customizations')) openCustomizations(view.split(':')[1] || null)

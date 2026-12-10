@@ -41,3 +41,33 @@ export function perChat(name) {
         },
     }
 }
+
+// One value per identity (e.g. last selected conversation): {"identity": value}.
+export function perIdentity(name) {
+    return {
+        get(identityId, fallback = null) {
+            if (!identityId) return fallback
+            const all = read(name, {})
+            return all && typeof all === 'object' && identityId in all ? all[identityId] : fallback
+        },
+        set(identityId, value) {
+            if (!identityId) return
+            const all = read(name, {})
+            const next = all && typeof all === 'object' ? { ...all } : {}
+            delete next[identityId]
+            if (value !== null && value !== undefined && value !== '') next[identityId] = value
+            const keys = Object.keys(next)
+            for (const old of keys.slice(0, Math.max(0, keys.length - KEPT))) delete next[old]
+            write(name, next)
+        },
+    }
+}
+
+export function resolveRestoredChat(savedChat, chats = null, { draftId = '__draft__' } = {}) {
+    const candidate = typeof savedChat === 'string' ? savedChat.trim() : ''
+    if (!candidate || candidate === draftId || candidate === 'main') return 'main'
+    if (Array.isArray(chats) && chats.length > 0) {
+        return chats.some((c) => c && c.chat === candidate && !c.archived) ? candidate : 'main'
+    }
+    return candidate
+}
