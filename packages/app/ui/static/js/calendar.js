@@ -15,7 +15,7 @@
 import { sashHtml } from './sash.js'
 import { esc, tt, outcome, usd } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic } from './ui.js'
+import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import { meant, keysOf } from './keys.js'
@@ -113,12 +113,19 @@ export async function open(given) {
       <button type="button" class="pc-today" data-act="cal-today" data-tip="${tt('回到今天', 'Go to today')}" data-keys="T">${tt('今天', 'Today')}</button>${ic('left', tt('上一段', 'Previous'), { act: 'cal-step', keys: 'K', cls: 'prev', attrs: 'data-arg="-1"' })}${ic('right', tt('下一段', 'Next'), { act: 'cal-step', keys: 'J', cls: 'next', attrs: 'data-arg="1"' })}<h2></h2>
       <input type="search" class="pc-find" placeholder="${tt('搜索日历', 'Search calendar')}" aria-label="${tt('搜索日历', 'Search calendar')}" data-tip="${tt('搜索', 'Search')}" data-keys="/">
       <span class="pc-views seg" role="radiogroup" aria-label="${tt('视图', 'View')}">${VIEWS.map(([k, z, e, key]) => `<button type="button" role="radio" aria-checked="${k === view}" data-act="cal-view" data-arg="${k}" data-tip="${tt(z + '视图', e + ' view')}" data-keys="${key.toUpperCase()}">${tt(z, e)}</button>`).join('')}</span>
-      <select class="pc-views-sel" aria-label="${tt('切换视图', 'Switch view')}">${VIEWS.map(([k, z, e]) => `<option value="${k}"${k === view ? ' selected' : ''}>${tt(z, e)}</option>`).join('')}</select></div>
+      ${selectTriggerHtml({ cls: 'pc-views-sel', value: view, label: (() => { const cur = VIEWS.find(([k]) => k === view) || VIEWS[0]; return tt(cur[1], cur[2]) })(), attrs: `aria-label="${esc(tt('切换视图', 'Switch view'))}"` })}</div>
     <div class="pc-body">${loading()}</div>
   </div>`
     $$('[data-cal]', host).forEach((box) => { box.onchange = () => { SHOW[box.dataset.cal] = box.checked; draw() } })
     const viewSel = host.querySelector('.pc-views-sel')
-    if (viewSel) viewSel.onchange = () => { view = viewSel.value; prefs.set('calendar.view', view); load() }
+    if (viewSel) {
+        wireSelect(viewSel, {
+            options: VIEWS.map(([k, z, e]) => ({ value: k, label: tt(z, e) })),
+            value: view,
+            align: 'end',
+            onChange: (val) => { view = val; prefs.set('calendar.view', view); load() },
+        })
+    }
     host.querySelector('[data-own]').onchange = async (e) => {
         const r = await post('/api/agent/calendar', { identity: app.identity.id, action: e.target.checked ? 'resume_own' : 'pause_own', ...stretch() })
         if (!r.ok) { e.target.checked = !e.target.checked; return said(r) }
@@ -437,13 +444,17 @@ function place(box, rect) {
 function quick(start, end, rect, back) {
     closePop()
     const allDay = end - start >= DAY
+    const initKind = allDay ? 'goal' : 'task'
+    const kindOpts = KINDS.map(([k, z, e]) => ({ value: k, label: tt(z, e) }))
+    const curKind = kindOpts.find((o) => o.value === initKind) || kindOpts[0]
     const box = el('form', 'pc-pop quick', `<input type="text" data-title placeholder="${tt('添加标题', 'Add title')}" aria-label="${tt('标题', 'Title')}">`
         + `<p>${esc(span({ start, end, has_end: true }))}</p>`
-        + `<label><span>${tt('种类', 'Kind')}</span><select data-kind>${KINDS.map(([k, z, e]) => `<option value="${k}"${(allDay ? 'goal' : 'task') === k ? ' selected' : ''}>${tt(z, e)}</option>`).join('')}</select></label>`
+        + `<label><span>${tt('种类', 'Kind')}</span>${selectTriggerHtml({ cls: 'field', value: curKind.value, label: curKind.label, attrs: 'data-kind' })}</label>`
         + `<div class="pa"><button type="button" class="b quiet" data-more>${tt('更多选项', 'More options')}</button><button type="submit" class="b pri">${tt('保存', 'Save')}</button></div>`)
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', tt('新建日程', 'New event'))
     box._back = back
     place(box, rect)
+    wireSelect(box.querySelector('[data-kind]'), { options: kindOpts, value: curKind.value })
     const name = box.querySelector('[data-title]')
     name.focus()
     box.onsubmit = async (e) => {
@@ -546,16 +557,28 @@ function showGroup(target, selected = null) {
 function form({ title: name = '', start, end, kind = 'task', repeat = null, note = '', has_end = true, edit = null }) {
     const a = date(start), b = date(end)
     const allDay = end - start >= DAY && a.getHours() === 0 && a.getMinutes() === 0
+    const kindOpts = KINDS.map(([k, z, e]) => ({ value: k, label: tt(z, e) }))
+    if (!kindOpts.some((o) => o.value === kind)) kindOpts.push({ value: String(kind), label: String(kind) })
+    const curKind = kindOpts.find((o) => o.value === kind) || kindOpts[0]
+    const repVal = repeat === 'daily' || repeat === 'weekly' ? repeat : ''
+    const repOpts = [
+        { value: '', label: tt('不重复', 'Does not repeat') },
+        { value: 'daily', label: tt('每天', 'Every day') },
+        { value: 'weekly', label: tt('每周', 'Every week') },
+    ]
+    const curRep = repOpts.find((o) => o.value === repVal) || repOpts[0]
     const d = dialog(`<h5>${edit ? tt('编辑', 'Edit') : tt('新建日程', 'New event')}</h5>
 <label><span>${tt('标题', 'Title')}</span><input class="field" data-t value="${esc(name)}"></label>
-<label><span>${tt('种类', 'Kind')}</span><select class="field" data-k>${KINDS.map(([k, z, e]) => `<option value="${k}"${k === kind ? ' selected' : ''}>${tt(z, e)}</option>`).join('')}${KINDS.some((k) => k[0] === kind) ? '' : `<option value="${esc(kind)}" selected>${esc(kind)}</option>`}</select></label>
+<label><span>${tt('种类', 'Kind')}</span>${selectTriggerHtml({ cls: 'field', value: curKind.value, label: curKind.label, attrs: 'data-k' })}</label>
 <label class="check"><input type="checkbox" data-all${allDay ? ' checked' : ''}><span>${tt('全天', 'All day')}</span></label>
 <label><span>${tt('开始', 'Start')}</span><input class="field" type="${allDay ? 'date' : 'datetime-local'}" data-s value="${allDay ? local(a).slice(0, 10) : local(a)}"></label>
 <label><span>${tt('结束', 'End')}</span><input class="field" type="${allDay ? 'date' : 'datetime-local'}" data-e value="${allDay ? local(plus(b, -1)).slice(0, 10) : local(b)}"></label>
-<label><span>${tt('重复', 'Repeats')}</span><select class="field" data-r><option value="">${tt('不重复', 'Does not repeat')}</option><option value="daily"${repeat === 'daily' ? ' selected' : ''}>${tt('每天', 'Every day')}</option><option value="weekly"${repeat === 'weekly' ? ' selected' : ''}>${tt('每周', 'Every week')}</option></select></label>
+<label><span>${tt('重复', 'Repeats')}</span>${selectTriggerHtml({ cls: 'field', value: curRep.value, label: curRep.label, attrs: 'data-r' })}</label>
 <label><span>${tt('备注', 'Note')}</span><textarea class="field" data-n rows="2">${esc(note || '')}</textarea></label>
 <p class="note">${''}${edit && edit.repeat ? ' ' + tt('此日程为重复项：修改将应用于所有重复实例，改时间则从本次起生效。', 'Recurring event: edits apply to the series; time changes start from this occurrence.') : ''}</p>
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('保存', 'Save')}</button></div>`)
+    wireSelect(d.querySelector('[data-k]'), { options: kindOpts, value: curKind.value })
+    wireSelect(d.querySelector('[data-r]'), { options: repOpts, value: curRep.value })
     const all = d.querySelector('[data-all]'), s = d.querySelector('[data-s]'), f = d.querySelector('[data-e]')
     all.onchange = () => {
         // the same days, as whole days or with a time of day (a date alone is read as local midnight)
@@ -806,8 +829,11 @@ export function actions(given, { blocked }) {
         const group = i >= 0 && $(`.pc-group[data-group="${i}"]`)
         if (group) { group.scrollIntoView({ block: 'center' }); showGroup(group, e) }
     })
-    // a press anywhere outside the small box closes it
-    document.addEventListener('pointerdown', (ev) => { closedBy = pop && !pop.contains(ev.target) && closePop() ? ev : null }, true)
+    // a press anywhere outside the small box closes it (except a themed menu opened from inside it)
+    document.addEventListener('pointerdown', (ev) => {
+        if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('.menu')) { closedBy = null; return }
+        closedBy = pop && !pop.contains(ev.target) && closePop() ? ev : null
+    }, true)
     // the calendar's own keys, while it is in view and nothing else has the keyboard
     document.addEventListener('keydown', (ev) => {
         if (!app || app.view !== 'calendar' || app.section || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing || ev.keyCode === 229 || blocked()) return

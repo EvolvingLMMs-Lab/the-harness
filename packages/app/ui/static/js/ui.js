@@ -472,9 +472,10 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
 
 // Unified themed select trigger & controller built on menu() + overlayHost() so dialogs and
 // settings never fall back to OS-native <select> popups.
-export function selectTriggerHtml({ label = '', value = '', attrs = '', cls = '', placeholder = '', disabled = false } = {}) {
+export function selectTriggerHtml({ label = '', value = '', attrs = '', cls = '', placeholder = '', disabled = false, inputName = '' } = {}) {
     const shown = label || placeholder || ''
-    return `<button type="button" class="select-btn${cls ? ' ' + cls : ''}" aria-haspopup="menu" aria-expanded="false" data-value="${esc(value)}"${disabled ? ' disabled' : ''}${attrs ? ' ' + attrs : ''}><span class="sb-label">${esc(shown)}</span>${icon('down', 12)}</button>`
+    const hiddenInput = inputName ? `<input type="hidden" name="${esc(inputName)}" value="${esc(value)}">` : ''
+    return `<button type="button" class="select-btn${cls ? ' ' + cls : ''}" aria-haspopup="menu" aria-expanded="false" data-value="${esc(value)}"${inputName ? ` data-input-name="${esc(inputName)}"` : ''}${disabled ? ' disabled' : ''}${attrs ? ' ' + attrs : ''}><span class="sb-label">${esc(shown)}</span>${icon('down', 12)}</button>${hiddenInput}`
 }
 
 export function wireSelect(btn, {
@@ -492,13 +493,23 @@ export function wireSelect(btn, {
     const isChoice = (o) => o && typeof o === 'object' && o !== '-' && o.head === undefined && o.note === undefined
     const choices = () => opts.filter(isChoice)
     const find = (v) => choices().find((o) => String(o.value) === String(v))
-    let cur = value !== undefined ? String(value) : String((btn && btn.dataset.value) || '')
+    let cur = value !== undefined ? String(value) : String((btn && btn.dataset && btn.dataset.value) || '')
     const sync = () => {
         if (!btn) return
         const hit = find(cur)
-        btn.dataset.value = cur
-        const lbl = btn.querySelector('.sb-label')
+        if (btn.dataset) btn.dataset.value = cur
+        const lbl = typeof btn.querySelector === 'function' ? btn.querySelector('.sb-label') : null
         if (lbl) lbl.textContent = hit ? hit.label : (cur || placeholder || '')
+        const inputName = btn.dataset && btn.dataset.inputName
+        const parent = btn.parentElement || btn.parentNode
+        if (inputName && parent && typeof parent.querySelector === 'function') {
+            const hidden = parent.querySelector(`input[type="hidden"][name="${inputName}"]`)
+            if (hidden) hidden.value = cur
+        }
+    }
+    const emitChange = (val, prev, opt) => {
+        if (onChange) onChange(val, prev, opt)
+        if (btn && typeof btn.onchange === 'function') btn.onchange({ target: btn, value: val })
     }
     const open = () => {
         if (!btn || btn.disabled) return null
@@ -517,7 +528,7 @@ export function wireSelect(btn, {
                     const prev = cur
                     cur = val
                     sync()
-                    if (onChange) onChange(val, prev, o)
+                    emitChange(val, prev, o)
                 },
             }
         })
@@ -525,14 +536,12 @@ export function wireSelect(btn, {
             side,
             align,
             filter,
-            label: label || btn.getAttribute('aria-label') || '',
+            label: label || (typeof btn.getAttribute === 'function' ? btn.getAttribute('aria-label') : '') || '',
             cls,
             minWidth: Math.max(btn.offsetWidth || 0, 170),
         })
     }
-    if (btn) btn.onclick = open
-    sync()
-    return {
+    const ctrl = {
         get value() { return cur },
         get selected() { return find(cur) || null },
         setValue(next, { silent = false } = {}) {
@@ -540,7 +549,7 @@ export function wireSelect(btn, {
             const prev = cur
             cur = val
             sync()
-            if (!silent && val !== prev && onChange) onChange(val, prev, find(val) || null)
+            if (!silent && val !== prev) emitChange(val, prev, find(val) || null)
         },
         setOptions(next, nextValue = undefined) {
             opts = Array.isArray(next) ? next.slice() : []
@@ -551,6 +560,18 @@ export function wireSelect(btn, {
         setDisabled(dis) { if (btn) btn.disabled = !!dis },
         open,
     }
+    if (btn) {
+        btn.onclick = open
+        btn._select = ctrl
+        Object.defineProperty(btn, 'value', {
+            configurable: true,
+            enumerable: true,
+            get: () => cur,
+            set: (next) => ctrl.setValue(next, { silent: true }),
+        })
+    }
+    sync()
+    return ctrl
 }
 
 // ── feedback ──

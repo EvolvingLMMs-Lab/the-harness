@@ -3,7 +3,7 @@
 // sorting, hide-deleted filter, Top-N pagination, and click-to-open chat navigation.
 import { esc, tt, usd, formatDuration, modelName } from '../i18n.js'
 import { post, failed } from '../api.js'
-import { $, on, dialog, closeDialog, press, toast, empty, problem, radios, mark } from '../ui.js'
+import { $, on, dialog, closeDialog, press, toast, empty, problem, radios, mark, selectTriggerHtml, wireSelect } from '../ui.js'
 import { filterUsageRows } from '../settings_logic.js'
 
 export const identity = true
@@ -102,14 +102,21 @@ function renderBreakdown(u) {
         + `<button type="button" role="tab" aria-selected="${tab === 'tasks'}" data-act="usage-tab" data-arg="tasks">${tt('按任务', 'By type')} <span>${tasks.length}</span></button>`
         + `</div>`
 
+    const sortOptions = [
+        { value: 'calls', label: tt('按调用次数', 'Most calls') },
+        { value: 'cost_usd', label: tt('按花费', 'Highest cost') },
+        ...(tab !== 'models' ? [{ value: 'seconds', label: tt('按耗时', 'Longest time') }] : []),
+        ...(tab === 'chats' ? [{ value: 'last', label: tt('按最近活跃', 'Most recent') }] : []),
+    ]
+    const curSort = sortOptions.find((o) => o.value === sortBy) || sortOptions[0]
     const toolbar = `<div class="usage-tools">`
         + `<input type="search" class="field usage-q" value="${esc(query)}" placeholder="${tt('筛选…', 'Filter…')}" aria-label="${tt('筛选', 'Filter')}">`
-        + `<select class="field usage-sort" aria-label="${tt('排序', 'Sort')}">`
-        + `<option value="calls"${sortBy === 'calls' ? ' selected' : ''}>${tt('按调用次数', 'Most calls')}</option>`
-        + `<option value="cost_usd"${sortBy === 'cost_usd' ? ' selected' : ''}>${tt('按花费', 'Highest cost')}</option>`
-        + (tab !== 'models' ? `<option value="seconds"${sortBy === 'seconds' ? ' selected' : ''}>${tt('按耗时', 'Longest time')}</option>` : '')
-        + (tab === 'chats' ? `<option value="last"${sortBy === 'last' ? ' selected' : ''}>${tt('按最近活跃', 'Most recent')}</option>` : '')
-        + `</select>`
+        + selectTriggerHtml({
+            cls: 'field usage-sort',
+            value: curSort.value,
+            label: curSort.label,
+            attrs: `aria-label="${esc(tt('排序', 'Sort'))}" data-sort-choices="${esc(JSON.stringify(sortOptions))}"`,
+        })
         + (tab === 'chats' ? `<label class="usage-chk"><input type="checkbox" data-hide-deleted${hideDeleted ? ' checked' : ''}><span>${tt('隐藏已删', 'Hide deleted')}</span></label>` : '')
         + `</div>`
 
@@ -186,7 +193,15 @@ function wireBreakdown(pane) {
         }
     }
     const s = pane.querySelector('.usage-sort')
-    if (s) s.onchange = () => { sortBy = s.value; limit = 10; updateBreakdownOnly() }
+    if (s) {
+        let opts = []
+        try { opts = JSON.parse(s.dataset.sortChoices || '[]') } catch { opts = [] }
+        wireSelect(s, {
+            options: opts,
+            value: sortBy,
+            onChange: (val) => { sortBy = val; limit = 10; updateBreakdownOnly() },
+        })
+    }
     const hd = pane.querySelector('[data-hide-deleted]')
     if (hd) hd.onchange = () => { hideDeleted = hd.checked; limit = 10; updateBreakdownOnly() }
 }

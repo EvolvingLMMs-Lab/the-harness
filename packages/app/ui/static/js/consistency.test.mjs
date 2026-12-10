@@ -130,10 +130,19 @@ test('shared usd() and formatDuration() handle sub-cent costs and localized dura
 })
 
 test('onboarding, model settings, and general settings fields use zero raw <select> or <datalist>', () => {
-    for (const rel of ['js/onboarding.js', 'js/pages/model.js', 'js/fields.js']) {
-        const src = read(rel)
-        assert.doesNotMatch(src, /<select\b/, `${rel} must use themed ui.js selectTriggerHtml/wireSelect instead of raw <select>`)
-        assert.doesNotMatch(src, /<datalist\b/, `${rel} must use searchable mountModelCombobox instead of raw <datalist>`)
+    const jsDirs = ['js', 'js/pages']
+    const deferredWizard = new Set(['js/bot_wizard.js'])
+    for (const dirRel of jsDirs) {
+        const dirPath = path.join(uiRoot, dirRel)
+        for (const entry of fs.readdirSync(dirPath)) {
+            if (!entry.endsWith('.js')) continue
+            const rel = `${dirRel}/${entry}`
+            if (deferredWizard.has(rel)) continue
+            const src = read(rel)
+            const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+            assert.doesNotMatch(codeOnly, /<select\b/, `${rel} must use themed ui.js selectTriggerHtml/wireSelect instead of raw <select>`)
+            assert.doesNotMatch(codeOnly, /<datalist\b/, `${rel} must use searchable mountModelCombobox instead of raw <datalist>`)
+        }
     }
     const onboardingJs = read('js/onboarding.js')
     assert.match(onboardingJs, /models\.mountModelCombobox\(/, 'onboarding.js must use mountModelCombobox for API model search')

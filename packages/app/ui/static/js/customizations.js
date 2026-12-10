@@ -8,7 +8,7 @@
 //   - Packages: real settings context wired to /api/app/settings & /api/agent/settings
 import { esc, tt, evidence, treeNodeLabel } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $, $$, ic, loading, empty, problem, toast, said, confirm, dialog, closeDialog, mark } from './ui.js'
+import { $, $$, ic, loading, empty, problem, toast, said, confirm, dialog, closeDialog, mark, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import { keysOf } from './keys.js'
@@ -465,18 +465,32 @@ async function renderMemory(app, body) {
                 ? 'scoped'
                 : 'private'
         const curVisVal = cur.visibility === 'private' ? 'private' : 'shared'
+        const scopeOpts = [
+            ...(placeId ? [{ value: 'project', label: tt('当前项目', 'Project') }] : []),
+            { value: 'private', label: tt('全局', 'Global') },
+            { value: 'scoped', label: tt('按需挂载', 'Scoped') },
+        ]
+        const curScopeOpt = scopeOpts.find((o) => o.value === curScopeVal) || scopeOpts[0]
+        const visOpts = [
+            { value: 'shared', label: tt('共享', 'Shared') },
+            { value: 'private', label: tt('仅私密', 'Private') },
+        ]
+        const curVisOpt = visOpts.find((o) => o.value === curVisVal) || visOpts[0]
         const scopeSelect = (isMem && cur.mem_scope !== 'chat')
-            ? `<select class="cu-scope-sel" data-mem-scope aria-label="${tt('作用域', 'Scope')}">
-                ${placeId ? `<option value="project"${curScopeVal === 'project' ? ' selected' : ''}>${esc(tt('当前项目', 'Project'))}</option>` : ''}
-                <option value="private"${curScopeVal === 'private' ? ' selected' : ''}>${esc(tt('全局', 'Global'))}</option>
-                <option value="scoped"${curScopeVal === 'scoped' ? ' selected' : ''}>${esc(tt('按需挂载', 'Scoped'))}</option>
-              </select>`
+            ? selectTriggerHtml({
+                cls: 'cu-scope-sel',
+                value: curScopeOpt.value,
+                label: curScopeOpt.label,
+                attrs: `data-mem-scope aria-label="${esc(tt('作用域', 'Scope'))}"`,
+            })
             : ''
         const visSelect = isMem
-            ? `<select class="cu-scope-sel" data-mem-vis aria-label="${tt('可见性', 'Visibility')}">
-                <option value="shared"${curVisVal === 'shared' ? ' selected' : ''}>${esc(tt('共享', 'Shared'))}</option>
-                <option value="private"${curVisVal === 'private' ? ' selected' : ''}>${esc(tt('仅私密', 'Private'))}</option>
-              </select>`
+            ? selectTriggerHtml({
+                cls: 'cu-scope-sel',
+                value: curVisOpt.value,
+                label: curVisOpt.label,
+                attrs: `data-mem-vis aria-label="${esc(tt('可见性', 'Visibility'))}"`,
+            })
             : ''
         const mounts = Array.isArray(cur.mounted_by) ? cur.mounted_by : []
         const provWhy = whyLabel(cur)
@@ -513,23 +527,26 @@ async function renderMemory(app, body) {
             dirty.hidden = !editorDirty
         }
         if (ta && !ro) ta.oninput = syncDirty
-        if (scSel) scSel.onchange = syncDirty
-        if (visSel) visSel.onchange = syncDirty
+        if (scSel) wireSelect(scSel, { options: scopeOpts, value: curScopeVal, align: 'end', onChange: syncDirty })
+        if (visSel) wireSelect(visSel, { options: visOpts, value: curVisVal, align: 'end', onChange: syncDirty })
     }
 
     const openNewMemoryDialog = () => {
         const defaultScope = memoryFilter === 'scoped'
             ? 'scoped'
             : ((memoryFilter === 'global' || !placeId) ? 'private' : 'project')
-        const scopeRow = `<label><span>${tt('作用域', 'Scope')}</span><select class="field" data-m-scope>
-                ${placeId ? `<option value="project"${defaultScope === 'project' ? ' selected' : ''}>${esc(`${tt('当前项目', 'Project')} · ${placeTitle}`)}</option>` : ''}
-                <option value="private"${defaultScope === 'private' ? ' selected' : ''}>${tt('全局', 'Global')}</option>
-                <option value="scoped"${defaultScope === 'scoped' ? ' selected' : ''}>${tt('按需挂载', 'Scoped')}</option>
-              </select></label>
-              <label><span>${tt('可见性', 'Visibility')}</span><select class="field" data-m-vis>
-                <option value="shared" selected>${tt('共享', 'Shared')}</option>
-                <option value="private">${tt('仅私密', 'Private')}</option>
-              </select></label>`
+        const newScopeOpts = [
+            ...(placeId ? [{ value: 'project', label: `${tt('当前项目', 'Project')} · ${placeTitle}` }] : []),
+            { value: 'private', label: tt('全局', 'Global') },
+            { value: 'scoped', label: tt('按需挂载', 'Scoped') },
+        ]
+        const curNewScope = newScopeOpts.find((o) => o.value === defaultScope) || newScopeOpts[0]
+        const newVisOpts = [
+            { value: 'shared', label: tt('共享', 'Shared') },
+            { value: 'private', label: tt('仅私密', 'Private') },
+        ]
+        const scopeRow = `<label><span>${tt('作用域', 'Scope')}</span>${selectTriggerHtml({ cls: 'field', value: curNewScope.value, label: curNewScope.label, attrs: 'data-m-scope' })}</label>
+              <label><span>${tt('可见性', 'Visibility')}</span>${selectTriggerHtml({ cls: 'field', value: 'shared', label: newVisOpts[0].label, attrs: 'data-m-vis' })}</label>`
         const d = dialog(`<h5>${tt('新建记忆', 'New Memory')}</h5>
             <label><span>${tt('标题', 'Title')}</span><input class="field" data-m-title placeholder="${tt('例如：测试命令', 'e.g. Test command')}" autofocus></label>
             ${scopeRow}
@@ -539,6 +556,8 @@ async function renderMemory(app, body) {
         const titleIn = d.querySelector('[data-m-title]'), slugIn = d.querySelector('[data-m-slug]')
         const bodyIn = d.querySelector('[data-m-body]'), scopeIn = d.querySelector('[data-m-scope]')
         const visIn = d.querySelector('[data-m-vis]'), res = d.querySelector('.res')
+        if (scopeIn) wireSelect(scopeIn, { options: newScopeOpts, value: curNewScope.value })
+        if (visIn) wireSelect(visIn, { options: newVisOpts, value: 'shared' })
         titleIn.oninput = () => {
             if (slugIn.dataset.touched) return
             const base = titleIn.value.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-').replace(/^-+|-+$/g, '')
@@ -726,11 +745,17 @@ const SIM_PRESETS = {
     facts: { event: '', place: '', addressed: false },
 }
 
+const simPresetOptions = () => Object.entries(SIM_PRESETS).map(([key, preset]) => ({
+    value: key,
+    label: preset.event || tt('仅事实', 'Facts only'),
+}))
+
 function simFormHtml() {
+    const opts = simPresetOptions()
+    const cur = opts.find((o) => o.value === simDraft.preset) || opts[0]
     return `<form class="bt-sim" data-bt-sim-form>
         <div class="bt-sim-grid">
-            <label><span>${tt('预设', 'Preset')}</span><select class="field" name="sim_preset" data-bt-sim-preset>${Object.entries(SIM_PRESETS).map(([key, preset]) =>
-                `<option value="${key}"${simDraft.preset === key ? ' selected' : ''}>${preset.event || tt('仅事实', 'Facts only')}</option>`).join('')}</select></label>
+            <label><span>${tt('预设', 'Preset')}</span>${selectTriggerHtml({ cls: 'field', value: cur.value, label: cur.label, attrs: 'name="sim_preset" data-bt-sim-preset' })}</label>
             <label><span>${tt('事件', 'Event')}</span><input class="field" name="sim_event" value="${esc(simDraft.event)}"></label>
             <label><span>${tt('位置', 'Place')}</span><input class="field" name="sim_place" value="${esc(simDraft.place)}"></label>
             <label class="bt-sim-check"><input type="checkbox" name="sim_addressed"${simDraft.addressed ? ' checked' : ''}>${tt('被点名', 'Addressed')}</label>
@@ -829,35 +854,52 @@ function buildAnswer(kind, arg) {
     return null
 }
 
+const btKindOptions = () => [
+    { value: 'leaf', label: tt('叶节点 (Leaf)', 'Leaf') },
+    { value: 'selector', label: tt('选择组合 (Selector ?)', 'Selector (?)') },
+    { value: 'sequence', label: tt('顺序组合 (Sequence →)', 'Sequence (→)') },
+    { value: 'parallel', label: tt('并行组合 (Parallel ⇉)', 'Parallel (⇉)') },
+]
+
+const btUnderOptions = (situations) => [
+    { value: '', label: tt('根目录', 'Root') },
+    ...(situations || []).map((s) => ({ value: String(s.name), label: nodeLabel(s) })),
+]
+
+const btPresetOptions = () => [
+    { value: 'event', label: tt('事件触发 (Event)', 'Event trigger') },
+    { value: 'action', label: tt('原子行为情境 (Action)', 'Atomic action context') },
+    { value: 'outcome', label: tt('动作结果 (Outcome)', 'Action outcome') },
+    { value: 'fact', label: tt('黑板事实 (Blackboard fact)', 'Blackboard fact') },
+]
+
+const btDoOptions = (includeStopRemind = false) => [
+    { value: 'wake', label: tt('唤醒 Agent', 'Wake agent') },
+    { value: 'inject', label: tt('注入工作上下文', 'Inject working context') },
+    { value: 'remind', label: tt('提醒用户', 'Remind owner') },
+    { value: 'skill', label: tt('运行技能', 'Run skill') },
+    { value: 'stop', label: tt('停止当前任务', 'Stop task') },
+    ...(includeStopRemind ? [{ value: 'stop_remind', label: tt('停止并提醒', 'Stop & remind') }] : []),
+    { value: 'nothing', label: tt('忽略', 'Do nothing') },
+    { value: 'none', label: includeStopRemind ? tt('组合容器', 'Composite only') : tt('仅作为组合容器', 'Composite only (no action)') },
+]
+
 function inspectorHtml(node, situations) {
     if (addingNode) {
+        const kindOpts = btKindOptions()
+        const underOpts = btUnderOptions(situations)
+        const curUnder = underOpts.find((o) => o.value === selectedNode) || underOpts[0]
+        const presetOpts = btPresetOptions()
+        const doOpts = btDoOptions(false)
         return `<form class="bt-form" data-bt-create>
             <div class="cu-ins-head"><h3>${tt('新建行为树节点', 'New behavior tree node')}</h3><button type="button" class="b quiet" data-bt-cancel>${tt('取消', 'Cancel')}</button></div>
             <label><span>${tt('名称 (ID)', 'Name (ID)')}</span><input class="field" name="name" required placeholder="low_battery_stop" spellcheck="false"></label>
             <label><span>${tt('说明', 'Label')}</span><input class="field" name="about" placeholder="${tt('电量低 → 停止当前任务', 'Low battery -> stop current task')}"></label>
-            <label><span>${tt('节点类型', 'Node kind')}</span><select class="field" name="kind">
-                <option value="leaf">${tt('叶节点 (Leaf)', 'Leaf')}</option>
-                <option value="selector">${tt('选择组合 (Selector ?)', 'Selector (?)')}</option>
-                <option value="sequence">${tt('顺序组合 (Sequence →)', 'Sequence (→)')}</option>
-                <option value="parallel">${tt('并行组合 (Parallel ⇉)', 'Parallel (⇉)')}</option>
-            </select></label>
-            <label><span>${tt('所属目录', 'Parent folder')}</span><select class="field" name="under"><option value="">${tt('根目录', 'Root')}</option>${situations.map((s) => `<option value="${esc(s.name)}"${s.name === selectedNode ? ' selected' : ''}>${esc(nodeLabel(s))}</option>`).join('')}</select></label>
-            <label><span>${tt('条件模板', 'Preset')}</span><select class="field" data-bt-preset>
-                <option value="event">${tt('事件触发 (Event)', 'Event trigger')}</option>
-                <option value="action">${tt('原子行为情境 (Action)', 'Atomic action context')}</option>
-                <option value="outcome">${tt('动作结果 (Outcome)', 'Action outcome')}</option>
-                <option value="fact">${tt('黑板事实 (Blackboard fact)', 'Blackboard fact')}</option>
-            </select></label>
+            <label><span>${tt('节点类型', 'Node kind')}</span>${selectTriggerHtml({ cls: 'field', inputName: 'kind', value: kindOpts[0].value, label: kindOpts[0].label, attrs: 'data-bt-kind' })}</label>
+            <label><span>${tt('所属目录', 'Parent folder')}</span>${selectTriggerHtml({ cls: 'field', inputName: 'under', value: curUnder.value, label: curUnder.label, attrs: 'data-bt-under' })}</label>
+            <label><span>${tt('条件模板', 'Preset')}</span>${selectTriggerHtml({ cls: 'field', value: presetOpts[0].value, label: presetOpts[0].label, attrs: 'data-bt-preset' })}</label>
             <label><span>${tt('条件 (When)', 'Condition (When)')}</span><textarea class="field mono" name="when" rows="3" spellcheck="false">{"event": "*", "match": {"addressed": true}}</textarea></label>
-            <label><span>${tt('动作 (Do)', 'Action (Do)')}</span><select class="field" name="do_kind">
-                <option value="wake">${tt('唤醒 Agent', 'Wake agent')}</option>
-                <option value="inject">${tt('注入工作上下文', 'Inject working context')}</option>
-                <option value="remind">${tt('提醒用户', 'Remind owner')}</option>
-                <option value="skill">${tt('运行技能', 'Run skill')}</option>
-                <option value="stop">${tt('停止当前任务', 'Stop task')}</option>
-                <option value="nothing">${tt('忽略', 'Do nothing')}</option>
-                <option value="none">${tt('仅作为组合容器', 'Composite only (no action)')}</option>
-            </select></label>
+            <label><span>${tt('动作 (Do)', 'Action (Do)')}</span>${selectTriggerHtml({ cls: 'field', inputName: 'do_kind', value: doOpts[0].value, label: doOpts[0].label, attrs: 'data-do-kind' })}</label>
             <label data-arg-row hidden><span>${tt('参数', 'Argument')}</span><input class="field" name="do_arg" placeholder=""></label>
             <div class="cu-form-foot"><button type="submit" class="b">${tt('创建节点', 'Create node')}</button></div>
         </form>`
@@ -878,6 +920,8 @@ function inspectorHtml(node, situations) {
     const originMeta = node.origin && typeof node.origin === 'object'
         ? [node.origin.chat ? `chat: ${node.origin.chat}` : '', node.origin.compiler ? `compiler: ${node.origin.compiler}` : ''].filter(Boolean).join(' · ')
         : ''
+    const editDoOpts = btDoOptions(true)
+    const curEditDo = editDoOpts.find((o) => o.value === ans.kind) || editDoOpts[editDoOpts.length - 1]
     return `<form class="bt-form" data-bt-edit="${esc(node.name)}">
         <div class="cu-ins-head">
             <div><h3>${esc(nodeLabel(node))}</h3><p class="cu-sub">${esc(node.name)} · ${kindLabel} · ${isHard ? tt('硬不变式', 'Hard invariant') : tt('可变节点', 'Soft')}${originMeta ? ' · ' + esc(originMeta) : ''}</p></div>
@@ -893,16 +937,7 @@ function inspectorHtml(node, situations) {
                <label><span>${tt('执行动作 (Do)', 'Action (Do)')}</span><div class="bt-readonly">${esc(actLabels[ans.kind] || ans.kind)}${ans.arg ? ` · ${esc(ans.arg)}` : ''}</div></label>`
             : `<label><span>${tt('说明', 'Label')}</span><input class="field" name="about" value="${esc(nodeLabel(node))}"></label>
                <label><span>${tt('触发条件 (When)', 'Condition (When)')}</span><textarea class="field mono" name="when" rows="4" spellcheck="false">${esc(JSON.stringify(node.when, null, 2))}</textarea></label>
-               <label><span>${tt('执行动作 (Do)', 'Action (Do)')}</span><select class="field" name="do_kind">
-                <option value="wake"${ans.kind === 'wake' ? ' selected' : ''}>${tt('唤醒 Agent', 'Wake agent')}</option>
-                <option value="inject"${ans.kind === 'inject' ? ' selected' : ''}>${tt('注入工作上下文', 'Inject working context')}</option>
-                <option value="remind"${ans.kind === 'remind' ? ' selected' : ''}>${tt('提醒用户', 'Remind owner')}</option>
-                <option value="skill"${ans.kind === 'skill' ? ' selected' : ''}>${tt('运行技能', 'Run skill')}</option>
-                <option value="stop"${ans.kind === 'stop' ? ' selected' : ''}>${tt('停止当前任务', 'Stop task')}</option>
-                <option value="stop_remind"${ans.kind === 'stop_remind' ? ' selected' : ''}>${tt('停止并提醒', 'Stop & remind')}</option>
-                <option value="nothing"${ans.kind === 'nothing' ? ' selected' : ''}>${tt('忽略', 'Do nothing')}</option>
-                <option value="none"${ans.kind === 'none' ? ' selected' : ''}>${tt('组合容器', 'Composite only')}</option>
-               </select></label>
+               <label><span>${tt('执行动作 (Do)', 'Action (Do)')}</span>${selectTriggerHtml({ cls: 'field', inputName: 'do_kind', value: curEditDo.value, label: curEditDo.label, attrs: 'data-do-kind' })}</label>
                <label data-arg-row${['remind', 'stop_remind', 'skill', 'inject'].includes(ans.kind) ? '' : ' hidden'}><span>${tt('参数', 'Argument')}</span><input class="field" name="do_arg" value="${esc(ans.arg)}"></label>
                <div class="cu-form-foot"><button type="submit" class="b">${tt('保存修改', 'Save changes')}</button></div>`}
     </form>`
@@ -923,9 +958,11 @@ async function renderTree(app, body) {
     if (!selectedNode && flat.length) selectedNode = flat[0].name
     if (selectedNode && !findNode(treeNodes, selectedNode)) selectedNode = flat[0] ? flat[0].name : null
 
-    const gitBar = (git && git.available && Array.isArray(git.branches) && git.branches.length)
+    const gitBranches = (git && git.available && Array.isArray(git.branches) && git.branches.length) ? git.branches : null
+    const curGitBranch = gitBranches ? (git.branch || gitBranches[0] || '') : ''
+    const gitBar = gitBranches
         ? `<div class="cu-bar" style="padding-top:0">
-            <select class="field" data-bt-branch aria-label="${tt('分支', 'Branch')}">${git.branches.map((b) => `<option value="${esc(b)}"${b === git.branch ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select>
+            ${selectTriggerHtml({ cls: 'field', value: curGitBranch, label: curGitBranch, attrs: `data-bt-branch aria-label="${esc(tt('分支', 'Branch'))}"` })}
             <span class="fv mono">${esc(git.head || '')}${git.clean === false ? ' *' : ''}</span>
            </div>`
         : ''
@@ -967,9 +1004,20 @@ async function renderTree(app, body) {
     const drawInspector = () => {
         const cur = selectedNode ? findNode(treeNodes, selectedNode) : null
         detail.innerHTML = inspectorHtml(cur, situations)
-        const doSel = detail.querySelector('select[name="do_kind"]'), argRow = detail.querySelector('[data-arg-row]')
+        const kindSel = detail.querySelector('[data-bt-kind]')
+        if (kindSel) wireSelect(kindSel, { options: btKindOptions(), value: kindSel.dataset.value || 'leaf' })
+        const underSel = detail.querySelector('[data-bt-under]')
+        if (underSel) wireSelect(underSel, { options: btUnderOptions(situations), value: underSel.dataset.value || '' })
+        const doSel = detail.querySelector('[data-do-kind]'), argRow = detail.querySelector('[data-arg-row]')
+        if (doSel) {
+            wireSelect(doSel, {
+                options: btDoOptions(!addingNode),
+                value: doSel.dataset.value || (addingNode ? 'wake' : 'none'),
+            })
+        }
         if (doSel && argRow) doSel.onchange = () => { argRow.hidden = !['remind', 'stop_remind', 'skill', 'inject'].includes(doSel.value) }
         const preset = detail.querySelector('[data-bt-preset]'), whenTa = detail.querySelector('textarea[name="when"]')
+        if (preset) wireSelect(preset, { options: btPresetOptions(), value: preset.dataset.value || 'event' })
         if (preset && whenTa) preset.onchange = () => {
             const map = {
                 event: '{"event": "*", "match": {"addressed": true}}',
@@ -1021,6 +1069,7 @@ async function renderTree(app, body) {
 
     const { sim_preset: preset, sim_event: eventIn, sim_place: placeIn, sim_addressed: addressedIn,
         sim_facts: factsIn, sim_run: run } = simForm.elements
+    if (preset) wireSelect(preset, { options: simPresetOptions(), value: simDraft.preset })
     simForm.oninput = () => {
         factsIn.setCustomValidity('')
         simDraft = { preset: preset.value, event: eventIn.value, place: placeIn.value,
@@ -1069,6 +1118,12 @@ async function renderTree(app, body) {
     const qIn = body.querySelector('[data-bt-q]')
     if (qIn) qIn.oninput = () => { treeQuery = qIn.value; drawExplorer() }
     const branchSel = body.querySelector('[data-bt-branch]')
+    if (branchSel && gitBranches) {
+        wireSelect(branchSel, {
+            options: gitBranches.map((b) => ({ value: b, label: b })),
+            value: curGitBranch,
+        })
+    }
     if (branchSel) branchSel.onchange = async () => {
         const ref = branchSel.value
         const r = await post('/api/agent/tree', { identity: app.identity.id, action: 'git_checkout', all: true, ref })

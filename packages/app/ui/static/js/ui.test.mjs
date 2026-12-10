@@ -15,6 +15,7 @@ class FakeElement {
         this.className = ''
         this.children = []
         this.parentNode = null
+        this.textContent = ''
         this.attrs = new Map()
         this.dataset = {}
         this.style = {}
@@ -25,6 +26,7 @@ class FakeElement {
         this.disabled = false
         this._innerHTML = ''
     }
+    get parentElement() { return this.parentNode }
     get isConnected() {
         let cur = this
         while (cur) {
@@ -97,6 +99,11 @@ class FakeElement {
         if (sel === '.ms') return this.children.find((c) => c.className === 'ms') || null
         if (sel === 'input') return this.children.find((c) => c.tagName === 'INPUT') || null
         if (sel === '.pal-list') return this.children.find((c) => c.className === 'pal-list') || null
+        if (sel === '.sb-label') return this.children.find((c) => c.className === 'sb-label') || null
+        const hidMatch = sel.match(/^input\[type="hidden"\]\[name="([^"]+)"\]$/)
+        if (hidMatch) {
+            return this.children.find((c) => c.tagName === 'INPUT' && c.attrs.get('type') === 'hidden' && c.attrs.get('name') === hidMatch[1]) || null
+        }
         return null
     }
     querySelectorAll() { return [] }
@@ -169,7 +176,7 @@ globalThis.innerHeight = win.innerHeight
 globalThis.addEventListener = win.addEventListener.bind(win)
 globalThis.removeEventListener = win.removeEventListener.bind(win)
 
-const { menu, closeMenu, menuOpen, scrollAffectsTarget, tips, rectsIntersect, hasOpenOverlay, hasOverlayOccluding, MODAL_OVERLAY_SELECTOR, FLOATING_OVERLAY_SELECTOR } = await import('./ui.js')
+const { menu, closeMenu, menuOpen, scrollAffectsTarget, tips, rectsIntersect, hasOpenOverlay, hasOverlayOccluding, MODAL_OVERLAY_SELECTOR, FLOATING_OVERLAY_SELECTOR, selectTriggerHtml, wireSelect } = await import('./ui.js')
 const { openPalette, closePalette, paletteOpen } = await import('./palette.js')
 
 function buildShellFixture() {
@@ -459,4 +466,66 @@ test('FLOATING_OVERLAY_SELECTOR registers background, autocomplete, mention, and
     } finally {
         doc.querySelectorAll = origQsa
     }
+})
+
+test('selectTriggerHtml and wireSelect expose synchronous .value, hidden input sync, and onchange firing', () => {
+    const html = selectTriggerHtml({
+        cls: 'field',
+        value: 'wake',
+        label: 'Wake agent',
+        inputName: 'do_kind',
+        attrs: 'data-do-kind',
+    })
+    assert.match(html, /class="select-btn field"/)
+    assert.match(html, /data-input-name="do_kind"/)
+    assert.match(html, /<input type="hidden" name="do_kind" value="wake">/)
+
+    const labelWrap = new FakeElement('label')
+    const btn = new FakeElement('button')
+    btn.className = 'select-btn field'
+    btn.dataset.value = 'wake'
+    btn.dataset.inputName = 'do_kind'
+    const lbl = new FakeElement('span')
+    lbl.className = 'sb-label'
+    btn.append(lbl)
+    const hidden = new FakeElement('input')
+    hidden.setAttribute('type', 'hidden')
+    hidden.setAttribute('name', 'do_kind')
+    hidden.value = 'wake'
+    labelWrap.append(btn, hidden)
+
+    const onChanges = []
+    const domChanges = []
+    const ctrl = wireSelect(btn, {
+        options: [
+            { value: 'wake', label: 'Wake agent' },
+            { value: 'inject', label: 'Inject context' },
+            { value: 'none', label: 'Composite only' },
+        ],
+        value: 'wake',
+        onChange: (val, prev) => onChanges.push([val, prev]),
+    })
+    btn.onchange = (ev) => domChanges.push(ev.target.value)
+
+    assert.equal(btn.value, 'wake')
+    assert.equal(lbl.textContent, 'Wake agent')
+    assert.equal(hidden.value, 'wake')
+    assert.equal(btn._select, ctrl)
+
+    // Programmatic .value assignment updates dataset, label, and hidden input silently.
+    btn.value = 'none'
+    assert.equal(btn.value, 'none')
+    assert.equal(btn.dataset.value, 'none')
+    assert.equal(lbl.textContent, 'Composite only')
+    assert.equal(hidden.value, 'none')
+    assert.equal(onChanges.length, 0)
+    assert.equal(domChanges.length, 0)
+
+    // Non-silent setValue fires both onChange and btn.onchange and syncs hidden input.
+    ctrl.setValue('inject')
+    assert.equal(btn.value, 'inject')
+    assert.equal(lbl.textContent, 'Inject context')
+    assert.equal(hidden.value, 'inject')
+    assert.deepEqual(onChanges, [['inject', 'none']])
+    assert.deepEqual(domChanges, ['inject'])
 })
