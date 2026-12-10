@@ -657,18 +657,20 @@ def pages() -> dict:
 README_TABLES = {"skills": lambda: skills_table(), "packages": lambda: packages_table()}
 
 
+EXCLUDED_README_PACKAGES = {"mcp-example"}
+
+
 def packages_table() -> str:
-    """The packages of this repository (packages/<name>/package.toml): what each is and provides."""
+    """The official packages of this repository (packages/<name>/package.toml)."""
     from harness.packages.manifest import load
 
     rows = []
     for path in sorted((ROOT / "packages").glob("*/package.toml")):
         package = load(path.parent)
-        provides = "; ".join(f"{kind} {', '.join(names)}" for kind, names in package.provides.items()
-                             if kind in ("embodiments", "benches", "skills", "services", "commands"))
-        rows.append((f"[{package.name}](https://harness.lmms-lab.com/packages/{package.name}/)", package.summary,
-                     ", ".join(package.depends) or "–", provides or "–"))
-    return _table(["Package", "What it is", "Depends on", "Provides"], rows)
+        if package.name in EXCLUDED_README_PACKAGES:
+            continue
+        rows.append((f"[{package.name}](https://harness.lmms-lab.com/packages/{package.name}/)", package.summary))
+    return _table(["Package", "What it does"], rows)
 
 
 def readme_with_tables(text: str) -> str:

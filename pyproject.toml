@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "the-harness"
 dynamic = ["version"]
-description = "Automatic Control for intelligence in action"
+description = "An autonomous agent that lives and grows with you. Persistent memory and a growing Behavior Tree for Claude Code, Codex, or any LLM."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
