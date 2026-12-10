@@ -169,6 +169,9 @@ class LifeTests(TestCase):
         life.close()
 
     def test_the_owner_from_two_frontends_is_one_queue_and_qq_joins_the_main_conversation(self):
+        from harness_agent.memory.state import Identity
+
+        Identity("default").set_setting("proactive", "off")
         chat = Recorder(["one", "two", "three"])
         life = self.life(chat)
         first = life.say("main", "from the app")
@@ -206,7 +209,7 @@ class LifeTests(TestCase):
         again.resume()
         wait_for(lambda: self.records(again, group, "done"))
         shown = json.dumps(chat.seen[-1], ensure_ascii=False)
-        self.assertIn("older_events_summary", shown)
+        self.assertIn("earlier events older than 6 hours", shown)
         self.assertIn("old question", shown)
         again.close()
 
@@ -350,6 +353,9 @@ class ServiceLifecycleConcurrencyTests(TestCase):
                     alpha_entered.set()
                     release_alpha.wait(timeout=5)
                 self.alive = True
+
+            def attach_commons(self, *args, **kwargs):
+                pass
 
             def close(self):
                 self.alive = False

@@ -681,6 +681,13 @@ def proactive(identity, place: dict) -> str:
     return DEFAULT_PROACTIVE.get(place.get("kind"), "off")
 
 
+def is_explicit_off(identity, place: dict) -> bool:
+    """True when `spaces.<id>.proactive` or `place['proactive']` was explicitly set to 'off'."""
+    own = (identity.settings_section("spaces").get(place["id"]) or {}) if hasattr(identity, "settings_section") else {}
+    value = own.get("proactive") if "proactive" in own else place.get("proactive")
+    return value == "off"
+
+
 class Place:
     """A connected place: tells the life what happens there (`tell(place, entry)`)."""
 
