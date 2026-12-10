@@ -942,16 +942,80 @@ class Commands:
         if self.__dict__.get("transcript_open"):
             return
         self.transcript_open = True
+        self._transcript_records = None
         state = {"all": False}
 
         async def show():
+            conv = self.conversation
+            ready = asyncio.Event()
+            can_hydrate = (
+                isinstance(conv, life.AgentChat)
+                and callable(getattr(conv, "transcript_records", None))
+            )
+
+            async def hydrate():
+                rows: list[dict] = []
+                cursor = 0
+                initialized = False
+                try:
+                    while self.__dict__.get("transcript_open") and self.conversation is conv:
+                        latest_seen = max(
+                            (int(r.get("seq") or 0) for r in self.seen if isinstance(r, dict)),
+                            default=0,
+                        )
+                        if not initialized or latest_seen > cursor or self.status == "RUNNING":
+                            try:
+                                batch = await asyncio.to_thread(
+                                    conv.transcript_records,
+                                    cursor if initialized else 0,
+                                )
+                            except Exception:
+                                ready.set()
+                                return
+                            if not self.__dict__.get("transcript_open") or self.conversation is not conv:
+                                return
+                            initialized = True
+                            changed = False
+                            for row in batch:
+                                seq = int(row.get("seq") or 0)
+                                if seq and seq <= cursor:
+                                    continue
+                                if seq:
+                                    cursor = seq
+                                rows.append(row)
+                                changed = True
+                            if len(rows) > 5000:
+                                del rows[: len(rows) - 5000]
+                            if changed or self._transcript_records is None:
+                                self._transcript_records = list(rows)
+                                app = self.__dict__.get("app")
+                                if app is not None:
+                                    app.invalidate()
+                            ready.set()
+                        await asyncio.sleep(0.25)
+                finally:
+                    ready.set()
+
+            hydrator = asyncio.create_task(hydrate()) if can_hydrate else None
             try:
+                if hydrator is not None:
+                    try:
+                        await asyncio.wait_for(ready.wait(), timeout=0.2)
+                    except asyncio.TimeoutError:
+                        pass
                 await self._view(views.read("Transcript", lambda: self.transcript_text(state["all"]),
                                             keymap=self.keymap, live=True, end=True,
                                             toggle=lambda: state.update(all=not state["all"]),
                                             close=("app:toggleTranscript",)))
             finally:
                 self.transcript_open = False
+                self._transcript_records = None
+                if hydrator is not None:
+                    hydrator.cancel()
+                    try:
+                        await hydrator
+                    except asyncio.CancelledError:
+                        pass
 
         self.app.create_background_task(self._guarded(show))
 

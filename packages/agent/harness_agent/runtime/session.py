@@ -1130,6 +1130,7 @@ class Session:
         self._thought_started: float | None = None
         self._thought_ended: float | None = None
         self._thought_segments_emitted = False
+        self._acp_thought_segments = False
         self._reply_emitted = False
         self._live_suppressed = False
         self._inline_title_active = False
@@ -3591,6 +3592,7 @@ class Session:
             self._thought_started = None
             self._thought_ended = None
             self._thought_segments_emitted = True
+            self._acp_thought_segments = True
             if callable(self.on_trace_step):
                 self.on_trace_step(row)
             else:
@@ -3673,8 +3675,8 @@ class Session:
             self.state["usage"]["cost_usd"] = float(self.state["usage"].get("cost_usd") or 0.0) + float(
                 usage.get("cost_usd") or 0.0
             )
-            reasoning = row.get("reasoning") or self._thought or ""
-            if reasoning and not self._thought_segments_emitted:
+            reasoning = str(row.get("reasoning") or self._thought or "")
+            if reasoning and not self._acp_thought_segments:
                 self._step_thought = reasoning
             elif self._thought:
                 self._step_thought = self._thought
@@ -3717,7 +3719,13 @@ class Session:
                 extracted, _ = extract_inline_title(reply_text)
                 if extracted:
                     self._apply_inline_title(extracted)
-            self._event("model_reply", role="dialogue", text=reply_text, usage=usage)
+            self._event(
+                "model_reply",
+                role="dialogue",
+                text=reply_text,
+                usage=usage,
+                **({"reasoning": reasoning} if reasoning else {}),
+            )
             return
         if ev == "compaction" and row.get("action") == "done":
             summary = str(row.get("summary") or "").strip()
@@ -3982,7 +3990,7 @@ class Session:
                 self._sync_state_messages()
                 self._save()
                 return
-            if row.get("thoughts_recorded") or (self._thought_segments_emitted and not self._thought.strip()):
+            if row.get("thoughts_recorded") or (self._acp_thought_segments and not self._thought.strip()):
                 thought = ""
             else:
                 thought = self._thought or self._step_thought
@@ -4134,6 +4142,7 @@ class Session:
         self._thought_started: float | None = None
         self._thought_ended: float | None = None
         self._thought_segments_emitted = False
+        self._acp_thought_segments = False
         self._reply_emitted = False
         self._silent_tool_note = None
         self._wake_sent_texts = []

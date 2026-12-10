@@ -269,6 +269,19 @@ class AgentChat:
             stop.wait(delay)
             delay = min(delay * 2, RETRY_LIMIT)
 
+    def transcript_records(self, after: int = 0) -> list[dict]:
+        """Unslimmed chat records for Ctrl+O (/transcript), including model_request and model_reply details."""
+        after_seq = max(0, int(after))
+        answer = self.client.get(
+            "chat",
+            chat=self.chat,
+            after=after_seq,
+            limit=5000 if after_seq == 0 else 0,
+            background=1,
+        )
+        rows = (answer or {}).get("records") if isinstance(answer, dict) else None
+        return [{**row, "agent_chat": self.chat} for row in (rows or ()) if isinstance(row, dict)]
+
     def records(self, stop):
         """Its record from the last HISTORY shown records on, then as it grows via
         /api/agent/stream SSE (falling back cleanly to HTTP polling when unavailable);
@@ -1457,9 +1470,19 @@ def details(records, *, live: dict | None = None) -> list:
         elif kind == "turn_started":
             head = f"turn started ({record.get('whose') or 'owner'})"
         elif kind == "model_request":
+            if not any(k in record for k in ("model", "role", "messages", "message_count")):
+                continue
+            raw_count = record.get("message_count")
+            msg_count = (
+                raw_count
+                if isinstance(raw_count, int) and not isinstance(raw_count, bool)
+                else len(record.get("messages") or ())
+            )
             head = f"model call ({record.get('role') or 'dialogue'}) · {record.get('model') or 'model'} · " \
-                   f"{len(record.get('messages') or ())} messages"
+                   f"{msg_count} messages"
         elif kind == "model_reply":
+            if not any(k in record for k in ("usage", "text", "reasoning", "role")):
+                continue
             usage = record.get("usage") or {}
             cost = usage.get("cost_usd")
             head = f"model reply ({record.get('role') or 'dialogue'}) · {int(usage.get('input_tokens') or 0)} in · " \
