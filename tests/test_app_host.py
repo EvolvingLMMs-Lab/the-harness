@@ -22,6 +22,16 @@ def server_with(identities, lives=None):
     return SimpleNamespace(background={"agent": service}, identities=identities)
 
 
+class AppHostSdkBoundaryTests(TestCase):
+    def test_the_app_imports_the_core_only_through_the_sdk(self):
+        from tools import check as package_check
+
+        packages = package_check.packages_in(helpers.ROOT / "packages")
+        problems = package_check.check(packages["app"], packages)
+        core_imports = [problem for problem in problems if "; a package imports the harness only through harness.sdk" in problem]
+        self.assertEqual(core_imports, [], "\n".join(core_imports))
+
+
 class AppHostTests(TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

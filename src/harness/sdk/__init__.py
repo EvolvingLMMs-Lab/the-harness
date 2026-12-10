@@ -36,6 +36,7 @@ version. Its names, by what they are for:
                    agent_add, agent_remove, agent_test, registry_refresh: what harness mcp and
                    harness agents do), onboarding (found, tryout, choose: the model's sources)
     Session host   Host, HttpServer, sessions (LIVE, ENDED, live, word, ended_status), serve_files;
+                   hosts (installed package host extensions);
                    TaskHost, TaskServer (the server a package's API handlers are given, and its tests')
     Settings       data, Settings, check_setting (a value of section.key as kept, or ValueError),
                    settings_schema ({section: {key: Setting}}, with each setting's scope),
@@ -56,7 +57,8 @@ version. Its names, by what they are for:
                    Preempted (what the cut-off call raises)
     Failures       Problem (a failure with its reason and its fix, as the API and every frontend say it),
                    problems (said: a failure as a command prints it; lines: as a frontend shows it)
-    Files          digest, fetch_verified (a download kept only with the expected hash)
+    Files          digest, fetch_verified (a download kept only with the expected hash),
+                   artifacts (chat artifact names, MIME types, and titles)
     Media          ffmpeg, probe, FRAMES (probe()'s start_from for a start read from the frames)
     Runs           run_name, episodes (summary, usage, ending), resolve_run
     Text           format (cost, duration, clock, timestamp), transcript, approval (the sensitive kinds,
@@ -78,6 +80,7 @@ import importlib
 # name -> "module:attribute" (or "module" for a module).
 _NAMES = {
     "Evidence": "harness.core.artifacts:Evidence",
+    "artifacts": "harness.core.artifacts",
     "WorkspaceProvider": "harness.host.workspaces:WorkspaceProvider",
     "WorkerPool": "harness.host.workers:WorkerPool",
     "Worker": "harness.host.workers:Worker",
@@ -289,6 +292,7 @@ _NAMES = {
     "ssh": "harness.core.ssh",
     "serve_worker": "harness.core.worker:main",
     "first": "harness.extensions:first",
+    "hosts": "harness.extensions:hosts",
     "episodes": "harness.core.episodes",
     "resolve_run": "harness.host:resolve_run",
     "UsageError": "harness.cli:UsageError",
