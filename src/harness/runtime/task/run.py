@@ -283,6 +283,7 @@ class TaskRun:
         self.authority = str(config.runtime.get("authority") or "owner")
         self.shared_room = bool(config.runtime.get("shared_room"))
         self.allow_native_python = not (self.shared_room or self.authority == "other")
+        self.allow_silent_turn: bool = True
         if self.shared_room or self.authority == "other":
             if "mcp" in self.config.runtime:
                 self.config.runtime = {k: v for k, v in self.config.runtime.items() if k != "mcp"}
@@ -4340,7 +4341,25 @@ class TaskRun:
             self.reason = "rejected"
 
         if deferred_silent:
-            if batch_errors or interrupted_in_batch:
+            if not getattr(self, "allow_silent_turn", True):
+                payload = json.dumps(
+                    {
+                        "ok": False,
+                        "silent": False,
+                        "error": (
+                            "end_turn_silent is only available on autonomous wakes and shared rooms; "
+                            "reply in plain text to the owner instead (do not use it to wait for background tasks)."
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
+                for msg_idx, _call_id, _name, _reason, _host_target in deferred_silent:
+                    messages[msg_idx]["content"] = payload
+                with self._condition:
+                    self._silent_done_note = None
+                silent_done_note = None
+                self.reason = "rejected"
+            elif batch_errors or interrupted_in_batch:
                 err_summary = "; ".join(batch_errors)[:300]
                 payload = json.dumps(
                     {
@@ -4364,6 +4383,7 @@ class TaskRun:
                     self.reason = "error"
             else:
                 for msg_idx, _call_id, _name, reason, host_target in deferred_silent:
+                    rejected_val = None
                     if host_target is not None:
                         ns, sub = host_target
                         host_fn = ((self.host_tools or {}).get(ns) or {}).get(sub)
@@ -4372,16 +4392,23 @@ class TaskRun:
                                 val = host_fn(reason=reason)
                                 trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs={"reason": reason},
                                            ok=True, result=val)
+                                if isinstance(val, dict) and (val.get("ok") is False or val.get("silent") is False):
+                                    rejected_val = val
                             except Exception as err:
                                 is_refused = self._is_host_tool_refusal(err)
                                 trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs={"reason": reason},
                                            ok=False, error=str(err), refused=is_refused,
                                            error_kind="refused" if is_refused else "failed")
-                    messages[msg_idx]["content"] = json.dumps(
-                        {"ok": True, "silent": True, "note": reason},
-                        ensure_ascii=False,
-                    )
-                    silent_done_note = reason
+                                rejected_val = {"ok": False, "silent": False, "error": str(err)}
+                    if rejected_val is not None:
+                        messages[msg_idx]["content"] = json.dumps(rejected_val, ensure_ascii=False, default=str)
+                        self.reason = "rejected"
+                    else:
+                        messages[msg_idx]["content"] = json.dumps(
+                            {"ok": True, "silent": True, "note": reason},
+                            ensure_ascii=False,
+                        )
+                        silent_done_note = reason
             self._record()
 
         if silent_done_note is not None:

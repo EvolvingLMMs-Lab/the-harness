@@ -108,7 +108,7 @@ class ParallelEndTurnSilentTests(unittest.TestCase):
         try:
             session = life._session("main")
             session.chat = chat
-            res = session.turn("Background wake check.")
+            res = session.wake(["test"], [{"kind": "folder.changed", "data": {}}])
             self.assertIsNone(res)
             # Must NOT terminate on Call 1 when sibling remember failed; must allow Call 2 retry.
             self.assertEqual(len(chat.calls), 2)
@@ -153,7 +153,7 @@ class ParallelEndTurnSilentTests(unittest.TestCase):
         try:
             session = life._session("main")
             session.chat = chat
-            res = session.turn("Quiet check.")
+            res = session.wake(["test"], [{"kind": "folder.changed", "data": {}}])
             self.assertIsNone(res)
             self.assertEqual(len(chat.calls), 1)
             self.assertEqual(life.identity.memory()["entries"]["k_fast"]["text"], "fast")

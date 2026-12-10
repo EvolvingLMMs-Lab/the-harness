@@ -1391,6 +1391,23 @@ class Session:
             or getattr(self, "_wake_restart_self_update", False)
         )
 
+    def _allow_silent_turn(self) -> bool:
+        """Allow `end_turn_silent` on autonomous wakes, quiet reviews, shared rooms,
+        non-owner/delegated turns, and low-level `turn()` calls; refuse it on direct 1:1
+        private owner `say()` turns so an accidental mid-turn call (e.g. while waiting for
+        a background task) can never swallow the reply."""
+        if getattr(self, "_silent_only", False) or self._is_silent_by_default_wake():
+            return True
+        if self._is_shared_room() or self.authority != "owner":
+            return True
+        action = getattr(self, "_current_action", None)
+        is_direct_owner_say = (
+            self._job_kind == "owner"
+            and isinstance(action, dict)
+            and action.get("name") == "respond"
+        )
+        return not is_direct_owner_say
+
     def _live(self, text, reasoning) -> None:
         if (getattr(self, "_silent_only", False) or self._is_silent_by_default_wake()) and (
             text is not None or reasoning is not None
@@ -2981,7 +2998,16 @@ class Session:
             return self.actor(verb, obj, args or {})
 
         def end_turn_silent(reason: str = ""):
-            """End the current autonomous turn silently without sending a visible reply to the user."""
+            """End the current autonomous wake or shared-room turn silently without sending a visible reply."""
+            if not self._allow_silent_turn():
+                return {
+                    "ok": False,
+                    "silent": False,
+                    "error": (
+                        "end_turn_silent is only available on autonomous wakes and shared rooms; "
+                        "reply in plain text to the owner instead (do not use it to wait for background tasks)."
+                    ),
+                }
             note = str(reason or "").strip() or "no reply needed"
             self._silent_tool_note = note
             return {"ok": True, "silent": True, "note": note}
@@ -3397,6 +3423,7 @@ class Session:
                     self._task_run.shared_room = self._is_shared_room()
                     self._task_run.is_worker = self._is_worker()
                     self._task_run.allow_native_python = not in_shared
+                    self._task_run.allow_silent_turn = self._allow_silent_turn()
                     self._task_run.host_tools = self._host_tools(self._task_run)
                     self._task_run.action_guard = self._make_action_guard()
                     schema_drifted = (
@@ -3468,6 +3495,7 @@ class Session:
             run.shared_room = self._is_shared_room()
             run.is_worker = self._is_worker()
             run.allow_native_python = not in_shared
+            run.allow_silent_turn = self._allow_silent_turn()
             run.spending_source = {"kind": "chat", "id": self.id}
             run.system_extra = self._static_system
             run.turn_context = self._turn_context

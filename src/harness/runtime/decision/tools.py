@@ -110,7 +110,8 @@ _END_TURN_SILENT_TOOL: dict[str, Any] = {
     "function": {
         "name": "end_turn_silent",
         "description": (
-            "End an autonomous wake turn silently without sending a visible reply to the user."
+            "End an autonomous wake or shared-room turn silently without sending a visible reply. "
+            "Do not call this to wait for background tasks or during a direct 1:1 reply to the owner."
         ),
         "parameters": {
             "type": "object",

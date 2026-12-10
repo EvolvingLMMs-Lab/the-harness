@@ -155,7 +155,7 @@ class TaskRunNativeToolsAndConcurrencyTests(unittest.TestCase):
             session.chat = chat
 
             # Turn 1: silent wake with parallel host tool calls
-            res1 = session.turn("Quiet check.")
+            res1 = session.wake(["test"], [{"kind": "folder.changed", "data": {}}])
             self.assertIsNone(res1)
 
             # 0ms Python kernel startup: pure life__* + end_turn_silent NEVER booted the kernel!
