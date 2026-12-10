@@ -3,8 +3,10 @@ Session, Life.context(), overview, and TUI."""
 
 from __future__ import annotations
 
+import gc
 import json
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -23,18 +25,16 @@ from harness_app import overview as app_overview
 class ContextOccupancyContractTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         env_home = str(self.root / "home")
         self._env = mock.patch.dict(os.environ, {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home})
         self._env.start()
+        self.addCleanup(self._env.stop)
         self.identity = Identity("default", create=True)
-        self.chats = Chats(self.identity)
         self.life = Life(self.identity)
-        self.life.chats = self.chats
-
-    def tearDown(self):
-        self._env.stop()
-        self.tmp.cleanup()
+        self.addCleanup(self.life.close)
+        self.chats = self.life.chats
 
     def _session(self, chat_id: str, *, native_agent: bool = False, model: str = "gemini-4-neon") -> Session:
         sess = Session(
@@ -173,6 +173,44 @@ class ContextOccupancyContractTests(unittest.TestCase):
         self.assertIn("system_prompt", ctx["breakdown"])
         self.assertIn("autocompact_buffer", ctx["breakdown"])
         self.assertEqual(tui_control.context({"context": ctx})["tokens"], 48500)
+
+
+class ChatsLifecycleTests(unittest.TestCase):
+    def test_database_handle_released_after_close(self):
+        for kind in ("chats", "life"):
+            with self.subTest(owner=kind), tempfile.TemporaryDirectory() as tmp:
+                identity = Identity("cleanup", root=tmp)
+                owner = Chats(identity) if kind == "chats" else Life(identity, orient_on_start=False)
+                chats = owner if kind == "chats" else owner.chats
+                try:
+                    chats.record("main", "user", text="fixture", from_owner=True)
+                    connection = chats._db()
+                    path = chats.db_path
+                    self.assertTrue(path.is_file())
+                finally:
+                    owner.close()
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    connection.execute("SELECT 1")
+                # On Windows, unlink also checks that SQLite has released the OS handle.
+                path.unlink()
+                self.assertFalse(path.exists())
+
+    def test_dropped_life_without_close_still_closes_chats_connection(self):
+        """Dropping a `Life` the caller no longer references (without calling `.close()`)
+        must not leave its chats.db connection open: `Life.__init__` must not plant a
+        callback on `identity` (`_mount_index_provider`) that keeps the whole `Life` --
+        and its open SQLite handle -- alive for as long as `identity` itself is alive."""
+        with tempfile.TemporaryDirectory() as tmp:
+            identity = Identity("cleanup-dropped-life", root=tmp)
+            life = Life(identity, orient_on_start=False)
+            connection = life.chats._db()
+            del life
+            gc.collect()
+            with self.assertRaises(
+                sqlite3.ProgrammingError,
+                msg="chats.db connection stayed open after Life was dropped",
+            ):
+                connection.execute("SELECT 1")
 
 
 if __name__ == "__main__":

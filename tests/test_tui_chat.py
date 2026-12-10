@@ -168,7 +168,7 @@ class Driven(unittest.IsolatedAsyncioTestCase):
             self.chat.send = lambda text, files=(), **more: self.sent.append((text, list(files)))
             self.chat._open = lambda: None
         self.running = asyncio.ensure_future(self.chat.app.run_async(pre_run=self.chat._begin))
-        await asyncio.sleep(0.05)
+        await self.until(lambda: self.chat.app.is_running and self.chat.app.render_counter > 0)
         if host is not None:
             await self.until(lambda: self.chat.conversation is not None and self.chat.status != "starting")
         return self.chat
@@ -290,7 +290,7 @@ class InputTests(Driven):
                          "/keybindings to customize"):
             self.assertIn(expected, panel)
         await self.press(ESC)
-        await asyncio.sleep(0.4)
+        await self.until(lambda: not chat.help)
         self.assertFalse(chat.help)
         await self.press("why", "?")
         self.assertEqual((chat.buffer.text, chat.help), ("why?", False))
@@ -347,6 +347,7 @@ class InputTests(Driven):
         chat = await self.open()
         with mock.patch.object(Chat, "do_config") as config, mock.patch.object(Chat, "do_usage") as usage:
             await self.press("/settings", ENTER, "/cost week", ENTER)
+            await self.until(lambda: config.called and usage.called)
         config.assert_called_once_with("")
         usage.assert_called_once_with("week")
         await self.press("/quit", ENTER)
@@ -359,7 +360,7 @@ class WorkingTests(Driven):
         host = Host()
         chat = await self.open(host)
         await self.press("first task", ENTER)
-        await self.until(lambda: chat.status == "RUNNING")
+        await self.until(lambda: chat.status == "RUNNING" and "› first task" in self.printed)
         self.assertIn("› first task", self.printed)
         await self.press("then this", ENTER, "and this", ENTER)
         await self.until(lambda: len(chat.queue["queued"]) == 2)
@@ -379,7 +380,7 @@ class WorkingTests(Driven):
         await self.press("second task", ENTER)
         await self.until(lambda: len(chat.queue["queued"]) == 1)
         host.finish("the first is done")
-        await self.until(lambda: "› second task" in self.printed)
+        await self.until(lambda: "› second task" in self.printed and chat.queue["queued"] == [])
         self.assertEqual(chat.queue["queued"], [])
         self.assertEqual(self.printed.count("› first task"), 1)
 
@@ -420,7 +421,8 @@ class WorkingTests(Driven):
         await self.until(lambda: bool((chat.live or {}).get("step")))
         self.assertRegex(self.text(chat._working()), r"Run git push -u origin fix/demo \(1\ds · esc to interrupt\)")
         host.finish("A **bold** start, and its end.")
-        await self.until(lambda: chat.live is None and chat.status == "IDLE")
+        await self.until(lambda: chat.live is None and chat.status == "IDLE"
+                         and any("its end" in line for line in self.printed))
         self.assertEqual(sum("its end" in line for line in self.printed), 1)
 
     async def test_send_now_stops_the_turn_for_what_is_queued(self):
@@ -533,9 +535,12 @@ class SettingsTests(Driven):
 
         chat = await self.open()
         seen = []
+        previous = Settings(self.data).get()["approvals"]["mode"]
         for _ in range(4):
             await self.press("\x1b[Z")
-            seen.append(Settings(self.data).get()["approvals"]["mode"])
+            await self.until(lambda prev=previous: Settings(self.data).get()["approvals"]["mode"] != prev)
+            previous = Settings(self.data).get()["approvals"]["mode"]
+            seen.append(previous)
         self.assertEqual(seen, ["full", "plan", "ask", "auto"])
         self.assertIn("mode: auto", self.text(chat._mode()))
 
@@ -568,7 +573,7 @@ class SettingsTests(Driven):
         self.assertEqual((chat.buffer.text, self.sent), ("", [("one\ntwo", [])]))
         self.assertNotIn("ctrl+j", self.text(chat._keys()))
         (self.data / "keybindings.json").write_text("{ not json", encoding="utf-8")
-        await self.until(lambda: any("not valid JSON" in line for line in self.printed))
+        await self.until(lambda: any("not valid JSON" in line for line in self.printed), 6)
         self.assertEqual(chat.keymap.key("chat:newline"), "ctrl+j")        # the defaults, and the chat goes on
         self.assertFalse(self.running.done())
 
@@ -580,7 +585,7 @@ class SettingsTests(Driven):
         await self.until(lambda: chat.vim)
         self.assertIn("-- INSERT --", self.text(chat._hint()))
         await self.press("some words", ESC)
-        await asyncio.sleep(0.4)
+        await self.until(lambda: "-- NORMAL --" in self.text(chat._hint()))
         self.assertIn("-- NORMAL --", self.text(chat._hint()))
         await self.press("0", "d", "w")                     # NORMAL mode: to the start, delete a word
         self.assertEqual(chat.buffer.text, "words")
@@ -617,7 +622,8 @@ class SettingsTests(Driven):
 
         host = CommandHost()
         chat = await self.open(host)
-        await self.until(lambda: any(name == "goal" for name, _ in chat.skills))
+        await self.until(lambda: any(name == "goal" for name, _ in chat.skills)
+                         and [name for name, _ in chat.learned_skills] == ["deploy-app"])
         cmd_calls = [q for m, r, q in host.calls if m == "GET" and r == "commands"]
         self.assertTrue(any(q.get("chat") == "main" for q in cmd_calls))
         # Slash completion includes workflow, skill, custom, acp
@@ -633,7 +639,8 @@ class SettingsTests(Driven):
         self.assertEqual(host.posted("say")[0]["text"], "/goal ship it")
         # _switch refreshes commands for the new chat
         chat._switch(host, "other", "Other chat")
-        await self.until(lambda: any(name == "grill-me" for name, _ in chat.skills))
+        await self.until(lambda: any(name == "grill-me" for name, _ in chat.skills)
+                         and [name for name, _ in chat.learned_skills] == ["db-migrate"])
         self.assertEqual([name for name, _ in chat.learned_skills], ["db-migrate"])
         # Stale generation responses are ignored
         stale_gen = chat.generation
@@ -699,7 +706,8 @@ class SettingsTests(Driven):
             })
             # _use_model posts to /api/agent/chats and never mutates global providers.save()
             chat._use_model(entry_b, [entry_a, entry_b])
-            await self.until(lambda: any(b.get("model") == "entry-b" for b in host.posted("chats")))
+            await self.until(lambda: any(b.get("model") == "entry-b" for b in host.posted("chats"))
+                             and chat.model_entry == "entry-b")
             global_save.assert_not_called()
             self.assertEqual(Completions(chat).words("effort"), ["default", "minimal", "high", "max"])
             # _more_models passes fast: True on POST /api/app/models {"action": "use", ...}

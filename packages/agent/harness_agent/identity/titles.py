@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 
 MAX_TITLE_LEN = 48
+TITLE_MAX_OUTPUT_TOKENS = 256
+TITLE_REASONING_RETRY_MAX_OUTPUT_TOKENS = 1024
 
 INLINE_TITLE_OPEN = "<chat_title>"
 INLINE_TITLE_CLOSE = "</chat_title>"
@@ -32,6 +34,13 @@ INLINE_TITLE_PROMPT = (
     "<chat_title>concise 3-7 word title in the user's language</chat_title> tag "
     "(max 48 characters, plain text, no quotes or trailing punctuation; stripped before display), "
     "immediately followed on the next line by your normal plain-text reply or <python> block."
+)
+
+INLINE_TITLE_PROMPT_NATIVE = (
+    "This chat does not have a summary title yet. Start this response with a single leading "
+    "<chat_title>concise 3-7 word title in the user's language</chat_title> tag "
+    "(max 48 characters, plain text, no quotes or trailing punctuation; stripped before display), "
+    "immediately followed on the next line by your normal reply."
 )
 
 _QUOTE_CHARS = "\"'\u201c\u201d\u2018\u2019\u300c\u300d\u300e\u300f`*"
@@ -109,22 +118,27 @@ def fallback_title(seed_text: str, max_len: int = MAX_TITLE_LEN) -> str:
 
 
 def build_title_model_config(config: dict | None) -> dict | None:
-    """Return a lightweight one-shot non-thinking `ChatModel` config for built-in HTTP providers.
+    """Return a lightweight one-shot `ChatModel` config for built-in HTTP providers.
 
+    Disables reasoning via `reasoning_effort='none'` when the backend/endpoint supports it
+    (OpenRouter and thinking-switch providers) and keeps a safe output token budget so
+    reasoning-by-default models never burn all tokens on hidden thinking.
     Returns `None` for non-HTTP / external-agent / ACP backends so titling never spawns an
-    extra external agent session and instead falls back cleanly to `fallback_title`.
+    extra external agent session.
     """
-    from harness.runtime.decision.model import BUILT_IN
+    from harness.runtime.decision.model import BUILT_IN, effort_levels
 
     if not isinstance(config, dict) or not config.get("model"):
         return None
     backend = config.get("backend", "openrouter")
     if backend not in BUILT_IN:
         return None
+    levels = effort_levels(backend, config.get("base_url"), str(config.get("model") or ""))
+    effort = "none" if (backend == "openrouter" or "none" in levels) else None
     return {
         **config,
-        "max_output_tokens": 48,
-        "reasoning_effort": None,
+        "max_output_tokens": TITLE_MAX_OUTPUT_TOKENS,
+        "reasoning_effort": effort,
         "stream": False,
         "retries": 0,
         "retry_seconds": None,
@@ -140,7 +154,12 @@ def complete_title_from_config(
     chat: str = "main",
     transport=None,
 ) -> str | None:
-    """Run a dedicated one-shot non-thinking `ChatModel` call and charge token usage."""
+    """Run a dedicated one-shot `ChatModel` call and charge token usage.
+
+    If a reasoning-mandatory model rejects disabling reasoning or spends the initial token
+    budget solely on reasoning (yielding empty content), retries once with provider-default
+    reasoning and a larger output budget.
+    """
     from harness.runtime.decision.model import ChatModel
 
     title_cfg = build_title_model_config(config)
@@ -149,21 +168,41 @@ def complete_title_from_config(
     snippet = str(seed_text or "").strip()[:600]
     if not snippet:
         return None
-    one_shot = ChatModel(title_cfg, transport=transport)
-    try:
-        reply = one_shot.complete(_TITLE_SYSTEM, [{"role": "user", "content": snippet}])
-        if account is not None and callable(getattr(account, "charge", None)):
-            account.charge(
-                one_shot,
-                {**(reply.usage or {}), "seconds": getattr(reply, "seconds", None)},
-                {"kind": "chat", "id": chat, "whose": "owner"},
-            )
-        text = getattr(reply, "text", None)
-        return text if isinstance(text, str) else None
-    except Exception:
-        return None
-    finally:
-        one_shot.close()
+
+    def _run_once(cfg: dict) -> tuple[str | None, bool]:
+        try:
+            one_shot = ChatModel(cfg, transport=transport)
+        except Exception:
+            return None, False
+        try:
+            reply = one_shot.complete(_TITLE_SYSTEM, [{"role": "user", "content": snippet}])
+            if account is not None and callable(getattr(account, "charge", None)):
+                account.charge(
+                    one_shot,
+                    {**(reply.usage or {}), "seconds": getattr(reply, "seconds", None)},
+                    {"kind": "chat", "id": chat, "whose": "owner"},
+                )
+            text = getattr(reply, "text", None)
+            if isinstance(text, str) and text.strip():
+                return text, False
+            return None, True
+        except Exception:
+            return None, True
+        finally:
+            one_shot.close()
+
+    text, should_retry = _run_once(title_cfg)
+    if text is not None:
+        return text
+    if should_retry:
+        retry_cfg = {
+            **title_cfg,
+            "reasoning_effort": None,
+            "max_output_tokens": TITLE_REASONING_RETRY_MAX_OUTPUT_TOKENS,
+        }
+        retry_text, _ = _run_once(retry_cfg)
+        return retry_text
+    return None
 
 
 def generate_title_with_source(

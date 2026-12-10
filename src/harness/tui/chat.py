@@ -117,7 +117,7 @@ QUEUE_ROWS = 5
 # The turns the transcript opens on (Ctrl+E there shows them all).
 LAST_TURNS = 3
 # Commands of a session with another agent (a coding agent, a terminal agent).
-SESSION = ("steer", "terminal", "answer", "merge", "handoff")
+SESSION = ("terminal", "answer", "handoff")
 
 
 class Chat(Commands):
@@ -1453,6 +1453,7 @@ class Chat(Commands):
         self._asked(None)
         self.learning, self.workspace, self.parked = None, None, False
         self.live, self.queue, self.context, self.since = None, {"held": False, "running": None, "queued": []}, None, None
+        self._transcript_records = None
         self.seen, self.answers, self.interrupted, self.last_sent = [], [], False, None
         self.stopping_since, self.force_stopped = None, False
         self.instruction_files = []  # (label, path) of each instruction file the conversation read
@@ -1661,7 +1662,8 @@ class Chat(Commands):
         program's code and whole output, a call's model, tokens and time), the last turns
         unless `everything`."""
         if isinstance(self.conversation, life.AgentChat):
-            rows = life.details(self.seen, live=self.live)
+            hydrated = self.__dict__.get("_transcript_records")
+            rows = life.details(hydrated if hydrated else self.seen, live=self.live)
         else:
             rows, names, programs = [], {}, 0
             for record in self.seen:

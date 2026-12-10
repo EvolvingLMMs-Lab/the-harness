@@ -4,7 +4,7 @@
 // - Sidebar "+ New Ghost Bot"
 import { esc, tt, language } from './i18n.js'
 import { get, post } from './api.js'
-import { $$, dialog, closeDialog, refocus, press, steps, toast } from './ui.js'
+import { $$, dialog, closeDialog, refocus, press, steps, toast, selectTriggerHtml, wireSelect } from './ui.js'
 import * as models from './models.js'
 import { GHOST_PRESETS, renderAvatarPickerHtml, wireAvatarPicker } from './avatars.js'
 import { fetchStarStatus } from './star_prompt.js'
@@ -109,6 +109,7 @@ export async function openBotWizard(app, {
         reserve: initial.reserve ?? '',
         workspacePath: initial.workspacePath ?? '',
         workspaceQuotaMb: initial.workspaceQuotaMb ?? '',
+        advancedOpen: !!(initial.advancedOpen || initial.calls || initial.reserve || initial.workspaceQuotaMb),
         improvementProgram: initial.improvementProgram ?? false,
         autostart: initial.autostart ?? (isOnboarding ? true : !!(found && found.background === true)),
         cloneSource: initial.cloneSource || (existingIdentities[0] ? existingIdentities[0].id : ''),
@@ -185,6 +186,9 @@ export async function openBotWizard(app, {
             { id: 'import', label: tt('导入角色卡', 'Import card') },
         ]
         const KIND = { hermes: 'Hermes', openclaw: 'OpenClaw' }
+        const cloneOpts = existingIdentities.map((i) => ({ value: String(i.id), label: `${i.name || i.id} (${i.id})` }))
+        const curCloneOpt = cloneOpts.find((o) => o.value === String(draft.cloneSource)) || cloneOpts[0]
+        const hideBudget = isAcpSelection()
 
         d.innerHTML = `${stepBar(0)}<h5 id="dlg-title">${title}</h5>`
             + `<div class="bw-seg" role="tablist" aria-label="${tt('起步方式', 'Start from')}">`
@@ -210,26 +214,33 @@ export async function openBotWizard(app, {
                   + `<label><span>ID</span><input class="field" data-id value="${esc(draft.id)}" pattern="[A-Za-z0-9][A-Za-z0-9_-]*" placeholder="${esc(isOnboarding && curId === 'default' ? tt('留空保留 default', 'Blank keeps default') : 'code-ghost')}" spellcheck="false"></label>`
                   + `</div>`
                   + (draft.startFrom === 'clone'
-                      ? `<label><span>${tt('克隆来源', 'Clone from')}</span><select class="field" data-clone-src>${existingIdentities.map((i) => `<option value="${esc(i.id)}"${draft.cloneSource === i.id ? ' selected' : ''}>${esc(i.name || i.id)} (${esc(i.id)})</option>`).join('')}</select></label>`
+                      ? `<label><span>${tt('克隆来源', 'Clone from')}</span>${selectTriggerHtml({ cls: 'field', value: curCloneOpt ? curCloneOpt.value : '', label: curCloneOpt ? curCloneOpt.label : '', attrs: 'data-clone-src' })}</label>`
                         + `<div class="checks bw-clone-checks">`
                         + `<label class="check"><input type="checkbox" data-clone-persona${draft.clonePersona ? ' checked' : ''}><span>${tt('人设', 'Persona')}</span></label>`
                         + `<label class="check"><input type="checkbox" data-clone-skills${draft.cloneSkills ? ' checked' : ''}><span>${tt('技能与行为树', 'Skills & reactions')}</span></label>`
                         + `<label class="check"><input type="checkbox" data-clone-memory${draft.cloneMemory ? ' checked' : ''}><span>${tt('记忆', 'Memory')}</span></label>`
                         + `</div>`
                       : '')
-                  + `<label><span>${tt('默认模型', 'Model')}</span>${models.modelTriggerHtml({ label: modelTriggerLabel(draft.modelId), attrs: `data-model data-value="${esc(draft.modelId)}"` })}</label>`
-                  + `<div class="bw-grid3" data-budget-row${isAcpSelection() ? ' hidden' : ''}>`
-                  + `<label><span>${tt('每日额度 (US$)', 'Daily limit (US$)')}</span><input class="field" data-budget type="number" min="0" max="10000" step="0.5" value="${esc(draft.budget)}" placeholder="${tt('不限', 'Unlimited')}"></label>`
-                  + `<label><span>${tt('无计费调用上限', 'Unpriced calls')}</span><input class="field" data-calls type="number" min="0" max="1000000" step="10" value="${esc(draft.calls)}" placeholder="${tt('不限', 'Unlimited')}"></label>`
-                  + `<label><span>${tt('用户预留 (US$)', 'Reserved (US$)')}</span><input class="field" data-reserve type="number" min="0" max="10000" step="0.5" value="${esc(draft.reserve)}" placeholder="${tt('不预留', 'None')}"></label>`
+                  + (!isOnboarding
+                      ? `<label data-model-row><span>${tt('默认模型', 'Model')}</span>${models.modelTriggerHtml({ label: modelTriggerLabel(draft.modelId), attrs: `data-model data-value="${esc(draft.modelId)}"` })}</label>`
+                      : '')
+                  + `<div class="bw-primary-row">`
+                  + `<label class="bw-ws-main"><span>${tt('个人空间目录', 'Personal space folder')}</span><div class="bw-path-row"><input class="field" data-ws-path value="${esc(draft.workspacePath)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></label>`
+                  + `<label class="bw-budget-main" data-budget-row${hideBudget ? ' hidden' : ''}><span>${tt('每日额度 (US$)', 'Daily limit (US$)')}</span><input class="field" data-budget type="number" min="0" max="10000" step="0.5" value="${esc(draft.budget)}" placeholder="${tt('不限', 'Unlimited')}"></label>`
                   + `</div>`
-                  + `<div class="bw-ws-grid">`
-                  + `<label><span>${tt('个人空间目录', 'Personal space folder')}</span><div class="bw-path-row"><input class="field" data-ws-path value="${esc(draft.workspacePath)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></label>`
+                  + `<details class="bw-adv" data-bw-advanced${draft.advancedOpen ? ' open' : ''}>`
+                  + `<summary>${tt('高级限额', 'Advanced limits')}</summary>`
+                  + `<div class="bw-adv-grid">`
+                  + `<label data-adv-calls${hideBudget ? ' hidden' : ''}><span>${tt('无计费调用上限', 'Unpriced calls')}</span><input class="field" data-calls type="number" min="0" max="1000000" step="10" value="${esc(draft.calls)}" placeholder="${tt('不限', 'Unlimited')}"></label>`
+                  + `<label data-adv-reserve${hideBudget ? ' hidden' : ''}><span>${tt('用户预留 (US$)', 'Reserved (US$)')}</span><input class="field" data-reserve type="number" min="0" max="10000" step="0.5" value="${esc(draft.reserve)}" placeholder="${tt('不预留', 'None')}"></label>`
                   + `<label><span>${tt('空间上限 (MB)', 'Space limit (MB)')}</span><input class="field" data-ws-quota type="number" min="0" max="1048576" step="128" value="${esc(draft.workspaceQuotaMb)}" placeholder="1024"></label>`
                   + `</div>`
-                  + `<label class="check bw-contrib"><input type="checkbox" data-improvement-program${draft.improvementProgram ? ' checked' : ''}><span>${tt('Agent 体验提升计划', 'Agent Experience Improvement Program')}</span></label>`
-                  + `<small class="bw-contrib-sub">${tt('让它帮你以 GitHub 身份向此项目贡献脱敏 Issue 或 Draft PR', 'Let it contribute sanitized issues or Draft PRs to this project under your GitHub account')}<span data-contrib-gh-status></span></small>`
-                  + (isOnboarding ? `<label class="check bw-auto"><input type="checkbox" data-autostart${draft.autostart ? ' checked' : ''}><span>${tt('开机后继续工作', 'Keep working after restart')}</span></label>` : ''))
+                  + `</details>`
+                  + (isOnboarding
+                      ? `<label class="check bw-contrib"><input type="checkbox" data-improvement-program${draft.improvementProgram ? ' checked' : ''}><span>${tt('Agent 体验提升计划', 'Agent Experience Improvement Program')}</span></label>`
+                        + `<small class="bw-contrib-sub">${tt('让它帮你以 GitHub 身份向此项目贡献脱敏 Issue 或 Draft PR', 'Let it contribute sanitized issues or Draft PRs to this project under your GitHub account')}<span data-contrib-gh-status></span></small>`
+                        + `<label class="check bw-auto"><input type="checkbox" data-autostart${draft.autostart ? ' checked' : ''}><span>${tt('开机后继续工作', 'Keep working after restart')}</span></label>`
+                      : ''))
             + `<div class="row"><span class="res" role="status"></span>`
             + `<button type="button" class="btn quiet" data-cancel>${isOnboarding ? tt('稍后设置', 'Later') : tt('取消', 'Cancel')}</button>`
             + `<button type="button" class="btn" data-primary data-default>${draft.startFrom === 'import' ? tt('导入', 'Import') : draft.startFrom === 'clone' ? tt('创建', 'Create') : tt('下一步', 'Next')}</button>`
@@ -251,12 +262,14 @@ export async function openBotWizard(app, {
             const wsQuotaEl = d.querySelector('[data-ws-quota]')
             if (wsPathEl) draft.workspacePath = wsPathEl.value
             if (wsQuotaEl) draft.workspaceQuotaMb = wsQuotaEl.value
+            const advEl = d.querySelector('[data-bw-advanced]')
+            if (advEl) draft.advancedOpen = !!advEl.open
             const impProgEl = d.querySelector('[data-improvement-program]')
             if (impProgEl) draft.improvementProgram = impProgEl.checked
             const aEl = d.querySelector('[data-autostart]')
             if (aEl) draft.autostart = aEl.checked
             const csEl = d.querySelector('[data-clone-src]')
-            if (csEl) draft.cloneSource = csEl.value
+            if (csEl) draft.cloneSource = (csEl.dataset && csEl.dataset.value !== undefined) ? csEl.dataset.value : (csEl.value || draft.cloneSource)
             const cpEl = d.querySelector('[data-clone-persona]')
             const ckEl = d.querySelector('[data-clone-skills]')
             const cmEl = d.querySelector('[data-clone-memory]')
@@ -317,6 +330,18 @@ export async function openBotWizard(app, {
                 draft.idTouched = true
                 draft.id = idEl.value
             }
+            const advEl = d.querySelector('[data-bw-advanced]')
+            if (advEl) {
+                advEl.addEventListener('toggle', () => { draft.advancedOpen = !!advEl.open })
+            }
+            const cloneBtn = d.querySelector('[data-clone-src]')
+            if (cloneBtn) {
+                wireSelect(cloneBtn, {
+                    options: cloneOpts,
+                    value: curCloneOpt ? curCloneOpt.value : '',
+                    onChange: (val) => { draft.cloneSource = val },
+                })
+            }
             const wsPickBtn = d.querySelector('[data-ws-pick]')
             const wsPathEl = d.querySelector('[data-ws-path]')
             if (wsPickBtn && wsPathEl) {
@@ -330,35 +355,40 @@ export async function openBotWizard(app, {
                 }
             }
             const modelBtn = d.querySelector('[data-model]')
-            modelBtn.onclick = () => {
-                syncPage1Inputs()
-                models.openModelPicker(modelBtn, {
-                    modelsList: allModels,
-                    selectedId: draft.modelId,
-                    defaultId: llm.id || '',
-                    defaultLabel: defaultModelLabel,
-                    allowDefault: true,
-                    onCatalogModels: (updated) => { allModels = updated },
-                    onBrowseMore: (provider, source, currentModel) => {
-                        models.more(provider, source, {
-                            current: currentModel,
-                            onCancel: () => openBotWizard(app, { mode, found, initial: { ...draft }, onAddProvider }),
-                            then: (kept) => openBotWizard(app, { mode, found, initial: { ...draft, modelId: (kept && kept.id) || draft.modelId }, onAddProvider }),
-                        })
-                    },
-                    onAddProvider: () => {
-                        if (onAddProvider) onAddProvider({ ...draft })
-                    },
-                    onSelect: (m, updated) => {
-                        if (Array.isArray(updated)) allModels = updated
-                        draft.modelId = m ? m.id : ''
-                        modelBtn.dataset.value = draft.modelId
-                        const l = modelBtn.querySelector('.mp-label')
-                        if (l) l.textContent = modelTriggerLabel(draft.modelId)
-                        const bRow = d.querySelector('[data-budget-row]')
-                        if (bRow) bRow.hidden = isAcpSelection()
-                    },
-                })
+            if (modelBtn) {
+                modelBtn.onclick = () => {
+                    syncPage1Inputs()
+                    models.openModelPicker(modelBtn, {
+                        modelsList: allModels,
+                        selectedId: draft.modelId,
+                        defaultId: llm.id || '',
+                        defaultLabel: defaultModelLabel,
+                        allowDefault: true,
+                        onCatalogModels: (updated) => { allModels = updated },
+                        onBrowseMore: (provider, source, currentModel) => {
+                            models.more(provider, source, {
+                                current: currentModel,
+                                onCancel: () => openBotWizard(app, { mode, found, initial: { ...draft }, onAddProvider }),
+                                then: (kept) => openBotWizard(app, { mode, found, initial: { ...draft, modelId: (kept && kept.id) || draft.modelId }, onAddProvider }),
+                            })
+                        },
+                        onAddProvider: () => {
+                            if (onAddProvider) onAddProvider({ ...draft })
+                        },
+                        onSelect: (m, updated) => {
+                            if (Array.isArray(updated)) allModels = updated
+                            draft.modelId = m ? m.id : ''
+                            modelBtn.dataset.value = draft.modelId
+                            const l = modelBtn.querySelector('.mp-label')
+                            if (l) l.textContent = modelTriggerLabel(draft.modelId)
+                            const nextHide = isAcpSelection()
+                            for (const sel of ['[data-budget-row]', '[data-adv-calls]', '[data-adv-reserve]']) {
+                                const row = d.querySelector(sel)
+                                if (row) row.hidden = nextHide
+                            }
+                        },
+                    })
+                }
             }
         }
 
@@ -412,6 +442,10 @@ export async function openBotWizard(app, {
             const reserve = parseNum(draft.reserve, parseFloat)
             const wsQuota = parseNum(draft.workspaceQuotaMb, (s) => parseInt(s, 10))
             if ([budget, calls, reserve, wsQuota].some((v) => Number.isNaN(v))) {
+                if ([calls, reserve, wsQuota].some((v) => Number.isNaN(v))) {
+                    const advEl = d.querySelector('[data-bw-advanced]')
+                    if (advEl) { advEl.open = true; draft.advancedOpen = true }
+                }
                 res.innerHTML = `<span class="c-failed">✕ ${tt('额度与上限请输入 0 或正数', 'Enter 0 or a positive number for limits')}</span>`
                 return
             }

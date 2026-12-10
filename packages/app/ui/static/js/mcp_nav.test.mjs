@@ -40,31 +40,47 @@ globalThis.fetch = async (url) => {
 }
 
 const connectors = await import('./pages/connectors.js')
+const integrations = await import('./pages/integrations.js')
 const customizations = await import('./customizations.js')
 const ui = await import('./ui.js')
 const { prefs } = await import('./prefs.js')
 
-test('Settings › Integrations shows the MCP block of Customizations and browses the directory in place', async () => {
-    const jumps = []
+test('Customizations › MCP & Connectors browses the MCP directory in place while Settings › Integrations shows policy + summary jumps', async () => {
     let reloads = 0
-    const ctx = { id: 'gemini', get: async (p) => ANSWERS[p] || null, reload: async () => { reloads += 1 }, app: { openCustomizations: (tab) => { jumps.push(tab) } } }
-    let html = await connectors.draw(ctx, { only: 'global' })
+    const ctx = {
+        id: 'gemini',
+        section: 'connectors',
+        get: async (p) => ({
+            ...ANSWERS,
+            '/api/agent/channels': { channels: [], kinds: [], problems: {} },
+            '/api/agent/skill_sources': { sources: [] },
+        }[p] || null),
+        reload: async () => { reloads += 1 },
+        app: { openCustomizations: () => {} },
+    }
+    let html = await connectors.drawPage(ctx)
     assert.match(html, /data-mcp-q/, 'the search of the MCP block')
     assert.match(html, /data-mcp-view="browse"/, 'the Installed / Directory switch')
     assert.match(html, /data-act="mcp-browse"/, 'an empty list offers the directory')
-    // "Browse the directory", clicked as the app dispatches it
     connectors.actions()
     let click = null
     ui.wireActions({ addEventListener: (type, run) => { click = run }, contains: () => true })
     const node = { dataset: { act: 'mcp-browse' }, disabled: false, getAttribute: () => null, setAttribute() {}, removeAttribute() {} }
     click({ target: { closest: () => node }, preventDefault() {} })
     await new Promise((resolve) => setImmediate(resolve))
-    assert.deepEqual(jumps, [], 'Settings is not left for Customizations: its Back still works')
     assert.equal(reloads, 1)
-    html = await connectors.draw(ctx, { only: 'global' })
+    html = await connectors.drawPage(ctx)
     assert.match(html, /class="mcp-grid"/, 'the directory, where the list was')
     assert.match(html, /Linear/)
     assert.match(html, /data-act="acp-add"/, 'the rest of the page stays')
+
+    const settingsHtml = await integrations.draw({
+        group: (title, names) => `<div class="lg">${title}</div>${names.map((n) => `<div data-key="${n}"></div>`).join('')}`,
+        get: async (p) => ({ ...ANSWERS, '/api/app/packages': { packages: [] }, '/api/host': { problems: {} } }[p] || null),
+    })
+    assert.match(settingsHtml, /data-key="packages\.auto_install"/)
+    assert.match(settingsHtml, /data-act="customizations-jump" data-arg="connectors"/)
+    assert.doesNotMatch(settingsHtml, /class="mcp-bar"/, 'Settings › Integrations delegates directory browsing to Customizations')
 })
 
 test('a search shows the registry in the MCP block it was typed in, not in one behind it', async () => {
@@ -102,7 +118,7 @@ test('every page that opens Customizations names one of its tabs', async () => {
     }
 })
 
-test('Customizations › MCP & Connectors and Settings › Integrations share identical MCP/ACP markup, ordering, and CSS surface', async () => {
+test('Customizations › MCP & Connectors preserves MCP/ACP/Channels/Sources ordering and shares .cu-page CSS SSOT', async () => {
     const ANSWERS_ALL = {
         ...ANSWERS,
         '/api/agent/channels': { channels: [], kinds: [], problems: {}, from: { zh: '说明', en: 'explanation' } },
@@ -115,11 +131,7 @@ test('Customizations › MCP & Connectors and Settings › Integrations share id
         reload: async () => {},
         app: { openCustomizations: () => {} },
     }
-    // Ensure we test both browse (currently active from prior test) and installed views
-    const settingsBrowse = await connectors.draw(ctx, { only: 'global' })
     const customBrowse = await connectors.drawPage(ctx)
-    assert.ok(customBrowse.startsWith(settingsBrowse), 'Customizations starts with the exact same global MCP + ACP markup as Settings in browse mode')
-    assert.ok(settingsBrowse.indexOf('class="lg"') < settingsBrowse.indexOf('class="mcp-bar"'), 'MCP section heading precedes the search bar in Settings')
     assert.ok(customBrowse.indexOf('class="lg"') < customBrowse.indexOf('class="mcp-bar"'), 'MCP section heading precedes the search bar in Customizations')
 
     // Switch back to installed view via the view toggle
@@ -133,9 +145,7 @@ test('Customizations › MCP & Connectors and Settings › Integrations share id
     connectors.wire(ctx, pane)
     installedBtn.onclick()
 
-    const settingsInstalled = await connectors.draw(ctx, { only: 'global' })
     const customInstalled = await connectors.drawPage(ctx)
-    assert.ok(customInstalled.startsWith(settingsInstalled), 'Customizations starts with the exact same global MCP + ACP markup as Settings in installed mode')
     assert.ok(customInstalled.indexOf('MCP') < customInstalled.indexOf('ACP') && customInstalled.indexOf('ACP') < customInstalled.indexOf('data-act="source-add"'),
         'Global sections (MCP, ACP) precede identity sections (Channels, Skill sources)')
     assert.doesNotMatch(customInstalled, /explanation|说明/, 'Channels empty state carries no explanatory prose')

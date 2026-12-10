@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- Clear stale `end_turn_silent` suppression state inside multi-wakeup ACP turns when the agent resumes with a new tool call, a failed or explicit `send` host call, or a subsequent message wave, so resumed live streaming, commentary, and final replies are never swallowed while genuine final silent endings and parallel tool batches remain silent.
+- Keep streamed agent messages intact when a running tool reports progress, and preserve paragraph breaks between distinct messages.
+- Enforced `bridge_allowed` in `AcpConversationRun._resolve_permission` so owner-authority worker sessions reject non-whitelisted `harness-host` MCP tools instead of auto-allowing them.
+
 ## 0.5.0
 
 - ACP conversations negotiate protocol-native system prompt append (`sessionCapabilities.systemPrompt` and Antigravity `_meta.antigravity.systemPrompt.append`) or unified isolated `AGENTS.md` (with `.gemini/settings.json` for Gemini CLI, never writing into user project folders), while native API conversations deliver per-turn dynamic context chronologically via mid-conversation system messages (folding transparently for providers that restrict system messages to index 0) and remove alienating reference-attachment and disk-filename framing.

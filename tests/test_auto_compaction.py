@@ -553,5 +553,168 @@ class SessionCompactAndWakeBackoffTests(unittest.TestCase):
                 life.chats.close()
 
 
+class CompactionKvCacheAndThoughtWrapperTests(unittest.TestCase):
+    def test_precompute_and_compact_now_preserve_system_extra_tools_and_reasoning_prefix(self):
+        import threading
+
+        class CapturingWrappedChat:
+            model = "deepseek/deepseek-v4.1-flash-1017"
+            uses_native_tools = True
+            streams_text = False
+
+            def __init__(self):
+                self.calls = []
+
+            def complete(self, system, messages, **options):
+                self.calls.append({"system": system, "messages": messages, "options": dict(options)})
+                return ChatReply(text="<summary>Compacted state.</summary>", usage=dict(USAGE))
+
+        chat = CapturingWrappedChat()
+        run = TaskRun.__new__(TaskRun)
+        run.config = SimpleNamespace(
+            system_prompt="Base workspace system prompt.",
+            runtime={"mode": "program", "compact_arm_tokens": 50_000},
+            max_wall_seconds=0.0,
+            max_cost_usd=None,
+        )
+        run.chat = chat
+        run.parent = None
+        run.account = None
+        run.identity = None
+        run.system_extra = lambda: "Resident persona header."
+        run._frozen_system_extra = None
+        run.host_tools = {}
+        run.allow_native_python = True
+        run.shared_room = False
+        run.authority = "owner"
+        run._images = False
+        run._turn_began = None
+        run._waited = 0.0
+        run._revision = 3
+        run._condition = threading.Condition()
+        run._context_tokens = 80_000
+        run._compact_failures = 0
+        run._precomputed = None
+        run._turn_msg_start = 2
+        run._said = ["solve the task"]
+        run.interactive = True
+        run._guides_read = {}
+        run._recorded = 0
+        run._recorded_last = None
+        run._replaces = 0
+        run._logged = 0
+        run._turn_compacted = False
+        run._reflex_told = {}
+        run._learning_told = None
+        run._last_turn_context = ""
+        run._last_turn_context_body = ""
+        run._last_turn_clock = ""
+        run._pre_turn_context = None
+        run._instructions_told = set()
+        run.summary = {"model_calls": 5, "agent_seconds": 0.0, "cost_usd": 0.0}
+        run.agents_usage = {"cost_usd": 0.0}
+        run.charge_up = lambda: None
+        run._save = lambda: None
+        run._record = lambda: None
+        run.trace = SimpleNamespace(emit=lambda *a, **kw: None)
+        run.directory = Path(tempfile.gettempdir())
+        run.messages = [
+            {"role": "user", "content": "initial task " + ("x" * 20_000)},
+            {
+                "role": "assistant",
+                "content": "prior turn answer",
+                "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "old reasoning"}],
+            },
+            {"role": "user", "content": "follow-up " + ("y" * 20_000)},
+            {
+                "role": "assistant",
+                "content": "current turn work",
+                "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "intra-turn reasoning"}],
+            },
+            {"role": "user", "content": "latest tool feedback " + ("z" * 20_000)},
+        ]
+
+        # 1. Precomputed background compaction (_precompute_if_due)
+        run._precompute_if_due(limit=100_000)
+        self.assertIsNotNone(run._precomputed)
+        ahead_thought = run._precomputed["thought"]
+        self.assertTrue(ahead_thought.back(5.0), "compaction-ahead thread did not finish")
+        self.assertIsNone(ahead_thought.error)
+        self.assertEqual(len(chat.calls), 1)
+        pre_call = chat.calls[0]
+        self.assertEqual(pre_call["system"], "Resident persona header.\n\nBase workspace system prompt.")
+        self.assertIsNotNone(pre_call["options"].get("cancellation"))
+        self.assertTrue(pre_call["options"].get("tools"), "compaction-ahead must send active native tools for KV cache")
+        # Prior-turn reasoning stripped; intra-turn reasoning kept (identical to main _think())
+        self.assertNotIn("reasoning_details", pre_call["messages"][1])
+        self.assertIn("reasoning_details", pre_call["messages"][3])
+
+        # 2. Synchronous compaction (_compact_now -> _ask_role)
+        submitted = []
+
+        class ImmediateQueue:
+            def submit(self, thought):
+                submitted.append(thought)
+                thought.reply = thought.complete()
+                thought.ready.set()
+
+        run._thoughts = ImmediateQueue()
+        run._cancelled_origins = set()
+        run._compact_now(loop=SimpleNamespace())
+        self.assertEqual(len(chat.calls), 2)
+        sync_call = chat.calls[1]
+        self.assertEqual(sync_call["system"], "Resident persona header.\n\nBase workspace system prompt.")
+        self.assertIsNotNone(sync_call["options"].get("cancellation"))
+        self.assertEqual(sync_call["options"].get("tools"), pre_call["options"].get("tools"))
+        self.assertNotIn("reasoning_details", sync_call["messages"][1])
+        self.assertIn("reasoning_details", sync_call["messages"][3])
+
+    def test_thought_complete_forwards_cancellation_and_tools_to_wrapped_chat_models(self):
+        from harness.runtime.decision.thoughts import Thought
+
+        tools = [{"type": "function", "function": {"name": "python", "parameters": {"type": "object"}}}]
+
+        class ExplicitWrapper:
+            def __init__(self):
+                self.seen = None
+
+            def complete(self, system, messages, *, cancellation=None, tools=None):
+                self.seen = (cancellation, tools)
+                return ChatReply(text="ok", usage=dict(USAGE))
+
+        class KwargsWrapper:
+            def __init__(self):
+                self.seen = None
+
+            def complete(self, system, messages, **kwargs):
+                self.seen = (kwargs.get("cancellation"), kwargs.get("tools"))
+                return ChatReply(text="ok", usage=dict(USAGE))
+
+        class MinimalFakeChat:
+            def __init__(self):
+                self.called = False
+
+            def complete(self, system, messages):
+                self.called = True
+                return ChatReply(text="ok", usage=dict(USAGE))
+
+        w1 = ExplicitWrapper()
+        t1 = Thought("compaction", "compact", w1, "sys", [{"role": "user", "content": "hi"}], timeout=10, tools=tools)
+        t1.complete()
+        self.assertIs(w1.seen[0], t1.cancellation)
+        self.assertEqual(w1.seen[1], tools)
+
+        w2 = KwargsWrapper()
+        t2 = Thought("compaction", "compact", w2, "sys", [{"role": "user", "content": "hi"}], timeout=10, tools=tools)
+        t2.complete()
+        self.assertIs(w2.seen[0], t2.cancellation)
+        self.assertEqual(w2.seen[1], tools)
+
+        w3 = MinimalFakeChat()
+        t3 = Thought("compaction", "compact", w3, "sys", [{"role": "user", "content": "hi"}], timeout=10, tools=tools)
+        t3.complete()
+        self.assertTrue(w3.called)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -144,7 +144,7 @@ export function renderInspectorHtml(data) {
     if (isExternal) {
         rows = []
         if (used != null) {
-            rows.push({ key: 'used', color: '#2563eb', label: tt('已使用', 'Used'), val: used, seg: true })
+            rows.push({ key: 'used', color: 'var(--ar-chart-1)', label: tt('已使用', 'Used'), val: used, seg: true })
             if (win > 0 && bd.free_space != null) {
                 rows.push({ key: 'free_space', color: 'var(--ar-raise)', label: tt('可用空间', 'Free space'), val: Number(bd.free_space), seg: false })
             }
@@ -153,17 +153,17 @@ export function renderInspectorHtml(data) {
         }
     } else {
         rows = [
-            { key: 'messages', color: '#2563eb', label: tt('消息', 'Messages'), val: Number(bd.messages || 0), seg: true },
-            { key: 'system_tools', color: '#ea580c', label: tt('系统工具', 'System tools'), val: Number(bd.system_tools || 0), seg: true },
-            { key: 'mcp_tools', color: '#059669', label: tt('MCP 工具', 'MCP tools'), val: Number(bd.mcp_tools || 0), seg: true },
-            { key: 'system_prompt', color: '#6b7280', label: tt('系统提示词', 'System prompt'), val: Number(bd.system_prompt || 0), seg: true },
-            { key: 'skills', color: '#7c8594', label: tt('技能 (Skills)', 'Skills'), val: Number(bd.skills || 0), seg: true },
-            { key: 'memory_files', color: '#8b95a5', label: tt('记忆文件', 'Memory files'), val: Number(bd.memory_files || 0), seg: true },
-            { key: 'rules_files', color: '#9ca3af', label: tt('规则文件', 'Rules'), val: Number(bd.rules_files || 0), seg: true },
+            { key: 'messages', color: 'var(--ar-chart-1)', label: tt('消息', 'Messages'), val: Number(bd.messages || 0), seg: true },
+            { key: 'system_tools', color: 'var(--ar-outcome-refused)', label: tt('系统工具', 'System tools'), val: Number(bd.system_tools || 0), seg: true },
+            { key: 'mcp_tools', color: 'var(--ar-outcome-done)', label: tt('MCP 工具', 'MCP tools'), val: Number(bd.mcp_tools || 0), seg: true },
+            { key: 'system_prompt', color: 'var(--ar-chart-2)', label: tt('系统提示词', 'System prompt'), val: Number(bd.system_prompt || 0), seg: true },
+            { key: 'skills', color: 'var(--ar-chart-3)', label: tt('技能 (Skills)', 'Skills'), val: Number(bd.skills || 0), seg: true },
+            { key: 'memory_files', color: 'var(--ar-event-learned)', label: tt('记忆文件', 'Memory files'), val: Number(bd.memory_files || 0), seg: true },
+            { key: 'rules_files', color: 'var(--ar-muted)', label: tt('规则文件', 'Rules'), val: Number(bd.rules_files || 0), seg: true },
         ].filter((r) => r.val > 0 || r.key === 'messages' || r.key === 'system_prompt')
 
         if (buf > 0) {
-            rows.push({ key: 'autocompact_buffer', color: '#b4bcc8', label: tt('自动压缩缓冲区', 'Autocompact buffer'), val: buf, seg: true })
+            rows.push({ key: 'autocompact_buffer', color: 'var(--ar-line)', label: tt('自动压缩缓冲区', 'Autocompact buffer'), val: buf, seg: true })
         }
         if (win > 0 && bd.free_space != null) {
             rows.push({ key: 'free_space', color: 'var(--ar-raise)', label: tt('可用空间', 'Free space'), val: Number(bd.free_space), seg: false })

@@ -95,7 +95,7 @@ def read_sse(lines):
     for raw in lines:
         line = raw.decode("utf-8", "replace").rstrip("\r\n")
         if not line:
-            if data or event:
+            if data:
                 yield event or "message", "\n".join(data)
             event, data = None, []
         elif line.startswith(":"):

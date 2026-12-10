@@ -17,7 +17,7 @@ def app(arguments=None) -> int:
     parser.add_argument("--no-window", action="store_true", help="print the address only, even with the desktop "
                         "shell installed")
     args = parser.parse_args(arguments)
-    from harness.host import Host
+    from harness.sdk import Host
 
     host = Host.connect(log=lambda message: print(message, file=sys.stderr))
     address = host.page()

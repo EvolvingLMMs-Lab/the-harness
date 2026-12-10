@@ -2,7 +2,7 @@
 // per-identity model override (instant save), persona Markdown files, and backup/share/delete.
 import { esc, tt } from '../i18n.js'
 import { post, failed } from '../api.js'
-import { on, flash, lock, row, ic, empty, problem } from '../ui.js'
+import { on, flash, lock, row, ic, mark, empty, problem, dialog, closeDialog, press, toast } from '../ui.js'
 import * as models from '../models.js'
 import * as dataPage from './data.js'
 import { renderAvatarPickerHtml, wireAvatarPicker } from '../avatars.js'
@@ -57,11 +57,26 @@ export async function draw(ctx) {
         + ctx.setting('agent.improvement_program')
         + (about ? fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)) + fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)) : '')
 
+    const isCurrentActive = ctx.id === (ctx.app && ctx.app.identity && ctx.app.identity.id) && !dataPage.isIdentityRetired(ctx)
+    const personaFiles = ((p && p.files) || []).filter((f) => f.name !== 'MEMORY.md')
     const filesHtml = !p
         ? problem(failed.get('/api/app/persona'), { title: tt('无法加载人设文件', 'Failed to load persona files'), retry: 'settings' })
         : `<div class="lg">${tt('人设文件', 'Persona files')}</div>`
-            + ((p.files || []).length
-                ? p.files.map((f) => `<div class="file" data-file="${esc(f.name)}"><div class="fn"><span>${esc(f.name)}</span><span class="fs" role="status"></span><button type="button" data-act="persona-edit" data-arg="${esc(f.name)}">${tt('编辑', 'Edit')}</button></div><pre>${esc(f.text || tt('（空）', '(empty)'))}</pre></div>`).join('')
+            + (personaFiles.length
+                ? personaFiles.map((f) => {
+                    const raw = (f.text || '').trim()
+                    const lines = raw ? raw.split(/\r?\n/).length : 0
+                    const firstLine = raw ? (raw.split(/\r?\n/).find((l) => l.trim()) || '').replace(/^#+\s*/, '').slice(0, 72) : ''
+                    const action = isCurrentActive
+                        ? `<button type="button" class="lb" data-act="customizations-jump" data-arg="rules" data-rule="${esc(`persona:${f.name}`)}">${tt('编辑…', 'Edit…')}</button>`
+                        : `<button type="button" class="lb" data-act="persona-modal-edit" data-arg="${esc(f.name)}">${tt('编辑…', 'Edit…')}</button>`
+                    return row({
+                        title: esc(f.name),
+                        sub: esc(firstLine || tt('空', 'Empty')),
+                        marks: raw ? `<span class="fv">${tt(`${lines} 行`, `${lines} line${lines === 1 ? '' : 's'}`)}</span>` : mark(tt('空', 'empty'), 'off'),
+                        actions: action,
+                    })
+                }).join('')
                 : empty(tt('暂无人设文件', 'No persona files')))
 
     const retiredNotice = dataPage.drawRetiredNotice(ctx)
@@ -215,36 +230,27 @@ export function wire(ctx, pane) {
 }
 
 export function actions(app) {
-    on('persona-edit', (n) => {
-        const box = n.closest('.file'), pre = box.querySelector('pre')
-        if (!pre) return
-        const text = pre.textContent === tt('（空）', '(empty)') ? '' : pre.textContent
-        const area = document.createElement('textarea')
-        area.value = text; area.rows = Math.min(24, Math.max(6, text.split('\n').length + 1))
-        area.setAttribute('aria-label', n.dataset.arg)
-        pre.replaceWith(area)
-        box._text = text
-        n.outerHTML = `<button type="button" data-act="persona-cancel" data-arg="${esc(n.dataset.arg)}">${tt('取消', 'Cancel')}</button><button type="button" class="pri" data-act="persona-save" data-arg="${esc(n.dataset.arg)}">${tt('保存', 'Save')}</button>`
-        area.oninput = () => { box.querySelector('.fs').textContent = area.value === box._text ? '' : tt('未保存', 'unsaved') }
-        area.focus()
-    })
-    const closed = (box, text, name) => {
-        const pre = document.createElement('pre')
-        pre.textContent = text || tt('（空）', '(empty)')
-        box.querySelector('textarea').replaceWith(pre)
-        for (const b of box.querySelectorAll('.fn button')) b.remove()
-        box.querySelector('.fn').insertAdjacentHTML('beforeend', `<button type="button" data-act="persona-edit" data-arg="${esc(name)}">${tt('编辑', 'Edit')}</button>`)
-        box.querySelector('.fn button').focus()
-    }
-    on('persona-cancel', (n) => { const box = n.closest('.file'); box.querySelector('.fs').textContent = ''; closed(box, box._text, n.dataset.arg) })
-    on('persona-save', async (n) => {
-        const box = n.closest('.file'), area = box.querySelector('textarea'), name = n.dataset.arg, text = area.value
-        const r = await post('/api/app/persona', { identity: c.id, file: name, text })
-        const status = box.querySelector('.fs')
-        if (!r.ok) { status.innerHTML = `<span class="c-failed">${esc(r.error || tt('保存失败', 'Failed to save'))}${r.fix ? ' ' + esc(r.fix) : ''}</span>`; return }
-        closed(box, text, name)
-        status.innerHTML = `<span class="c-done">${tt('已保存', 'Saved')}</span>`
-        setTimeout(() => { if (status.textContent === tt('已保存', 'Saved')) status.textContent = '' }, 2400)
+    on('persona-modal-edit', (n) => {
+        const name = n.dataset.arg
+        const entry = ((lastPersona && lastPersona.files) || []).find((f) => f.name === name)
+        const currentText = (entry && entry.text) || ''
+        const d = dialog(`<h5>${esc(name)} · ${esc((c && c.name) || '')}</h5>`
+            + `<textarea class="field persona-ta" rows="12" spellcheck="false" aria-label="${esc(name)}">${esc(currentText)}</textarea>`
+            + `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('保存', 'Save')}</button></div>`)
+        d.classList.add('wide')
+        const area = d.querySelector('textarea')
+        d.querySelector('[data-no]').onclick = closeDialog
+        press(d.querySelector('[data-default]'), async () => {
+            const r = await post('/api/app/persona', { identity: c.id, file: name, text: area.value })
+            if (!r.ok) {
+                d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('保存失败', 'Failed to save'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`
+                return
+            }
+            closeDialog()
+            toast(tt('已保存', 'Saved'))
+            c.reload()
+        })
+        if (area) area.focus()
     })
     dataPage.actions(app)
 }

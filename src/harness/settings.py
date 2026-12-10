@@ -79,6 +79,8 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
         "vision": ("", "text", (0, 200), "a model of the same provider that reads images, asked to describe a "
                                          "view when the main model reads none (empty: such a model is told the "
                                          "view was not sent and works from text)"),
+        "stream": (True, "bool", None, "stream replies over SSE so text arrives live and stalled connections "
+                                       "fail within the read timeout (disable for endpoints that do not support SSE)"),
         "think_while_acting": ("default", "choice", ("default", "off", "on", "on_events", "periodic"),
                                "accepted for older configurations; it has no effect"),
         "think_interval": (0, "int", (0, 600), "accepted for older configurations"),
@@ -230,6 +232,7 @@ _WORDS = {
     "model.max_output_tokens": (_t("Tokens per reply", "每次回复的 token 上限"), "每次回复最多多少 token（0：用默认值）。", None),
     "model.checker": (_t("Checking model", "校验模型"), "同一提供商里用来检查结果的模型（空：用主模型自己）。", None),
     "model.vision": (_t("Vision model", "视觉模型"), "主模型不能看图时，由同一提供商的这个模型描述画面（空：告诉主模型没有画面）。", None),
+    "model.stream": (_t("Stream replies", "流式输出"), "通过 SSE 实时流式接收回复，防止模型长思考时连接静默超时（不支持 SSE 的接口可关闭）。", None),
     "model.think_while_acting": (_t("Think while acting (no longer used)", "边做边想（已不使用）"), "为旧配置保留，没有作用。",
                                  _labels(("default", "Default", "默认"), ("off", "Off", "关"), ("on", "On", "开"),
                                          ("on_events", "On events", "有事件时"), ("periodic", "Periodic", "定时"))),
@@ -289,7 +292,7 @@ _WORDS = {
 # Core settings that are read and kept but no longer do anything: not shown to a person.
 _NOT_SHOWN = ("model.think_while_acting", "model.think_interval")
 # Core settings few people need: a frontend may fold them away.
-_ADVANCED = ("model.max_output_tokens", "model.checker", "model.vision", "instructions.files",
+_ADVANCED = ("model.max_output_tokens", "model.checker", "model.vision", "model.stream", "instructions.files",
              "instructions.root_markers", "instructions.max_bytes", "instructions.exclude", "packages.registry",
              "learning.admission", "learning.active_minutes")
 

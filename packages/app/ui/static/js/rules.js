@@ -10,7 +10,7 @@
 // one of. A rule is added or removed at once: the whole list is saved, and what the host
 // refuses stays as it was, with its reason.
 import { esc, tt } from './i18n.js'
-import { $$, dialog, closeDialog, press, empty } from './ui.js'
+import { $$, dialog, closeDialog, press, empty, selectTriggerHtml, wireSelect } from './ui.js'
 import { choicesOf, settingTitle, settingAbout, readable } from './names.js'
 
 export const count = (n) => tt(`${n} 条规则`, `${n} rule${n === 1 ? '' : 's'}`)
@@ -30,12 +30,35 @@ export function rulesDialog(ctx, name, changed) {
     const fields = spec.fields || {}, when = spec.fields_when || {}, example = spec.example || {}
     let rules = [...(ctx.value(name) || [])]
     const level = (v) => ((levels || []).find((c) => c.value === v) || { label: String(v) }).label
-    const field = (key, kind, only = '') => `<label${only ? ` data-when="${esc(only)}" hidden` : ''}><span>${esc(readable(key))}</span>`
-        + (Array.isArray(kind) ? `<select class="field" data-f="${esc(key)}"><option value=""></option>${kind.map((v) => `<option value="${esc(v)}">${esc(readable(v))}</option>`).join('')}</select>`
-            : `<input class="field" data-f="${esc(key)}" data-kind="${esc(kind)}" ${kind === 'int' || kind === 'float' ? 'type="number" step="any"' : 'spellcheck="false"'} placeholder="${esc(example[key] ?? '')}">`) + `</label>`
+    const anyLabel = tt('不限', 'Any')
+    const field = (key, kind, only = '') => {
+        let ctl
+        if (Array.isArray(kind)) {
+            const opts = [{ value: '', label: anyLabel }, ...kind.map((v) => ({ value: String(v), label: readable(v) }))]
+            ctl = selectTriggerHtml({
+                cls: 'field',
+                value: '',
+                label: anyLabel,
+                placeholder: anyLabel,
+                attrs: `data-f="${esc(key)}" data-select-choices="${esc(JSON.stringify(opts))}"`,
+            })
+        } else {
+            ctl = `<input class="field" data-f="${esc(key)}" data-kind="${esc(kind)}" ${kind === 'int' || kind === 'float' ? 'type="number" step="any"' : 'spellcheck="false"'} placeholder="${esc(example[key] ?? '')}">`
+        }
+        return `<label${only ? ` data-when="${esc(only)}" hidden` : ''}><span>${esc(readable(key))}</span>${ctl}</label>`
+    }
+    const initLevel = levels ? (levels.find((c) => c.value === example.level) || levels[0]) : null
+    const levelControl = levels
+        ? selectTriggerHtml({
+            cls: 'field',
+            value: initLevel ? String(initLevel.value) : '',
+            label: initLevel ? initLevel.label : '',
+            attrs: 'data-level',
+        })
+        : `<input class="field" data-level spellcheck="false" placeholder="${esc(example.level ?? '')}">`
     const d = dialog(`<h5>${esc(settingTitle(name, spec))}</h5><p class="note">${esc(settingAbout(spec))}</p><div class="rl" data-list></div>
 <div class="lg">${tt('添加规则', 'Add rule')}</div>
-<label><span>${tt('档位', 'Level')}</span>${levels ? `<select class="field" data-level>${levels.map((c) => `<option value="${esc(c.value)}"${c.value === example.level ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}</select>` : `<input class="field" data-level spellcheck="false" placeholder="${esc(example.level ?? '')}">`}</label>
+<label><span>${tt('档位', 'Level')}</span>${levelControl}</label>
 ${Object.entries(fields).map(([key, kind]) => field(key, kind)).join('')}${Object.entries(when).map(([lv, more]) => Object.entries(more).map(([key, kind]) => field(key, kind, lv)).join('')).join('')}
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('关闭', 'Close')}</button><button type="button" class="btn" data-default>${tt('添加', 'Add')}</button></div>`)
     d.classList.add('wide')
@@ -55,7 +78,21 @@ ${Object.entries(fields).map(([key, kind]) => field(key, kind)).join('')}${Objec
         list(); changed(rules)
         return true
     }
-    pick.onchange = fit
+    if (levels) {
+        wireSelect(pick, {
+            options: levels.map((c) => ({ value: String(c.value), label: c.label })),
+            value: initLevel ? String(initLevel.value) : '',
+            onChange: fit,
+        })
+    } else {
+        pick.oninput = fit
+        pick.onchange = fit
+    }
+    $$('[data-select-choices]', d).forEach((btn) => {
+        let options = []
+        try { options = JSON.parse(btn.dataset.selectChoices || '[]') } catch { options = [] }
+        wireSelect(btn, { options, value: btn.dataset.value || '', placeholder: anyLabel })
+    })
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
         const rule = { level: pick.value.trim() }

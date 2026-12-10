@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- Block Windows drive-relative chat ID escapes in `_artifacts_dir_from_row()`, `..` parent traversal in `/api/app/skill`, raw UNC paths in `/api/app/open_path`, and symlink crashes/leaks in `place`, `place_search`, and `place_changes`.
+- Render Commons and Showcase SVG previews as inert `<img>` data URIs instead of raw `innerHTML`, escape untrusted channel owner and calendar search text in DOM templates, and harden sandboxed HTML widget CSP injection against comment/tag decoys and bridge spoofing.
+- When the host restarts while waiting for an approval, the chat shows the request as cancelled and removes its answer buttons. The host also drops the obsolete approval reminder from the events it replays.
+- Stopping a chat atomically clears queued background wakes, prevents interrupted turns from chaining follow-up reviews or re-wakes, hides zero-output background stop notices from foreground chat feeds, and localizes interruption reasons across the desktop app and terminal chat.
+- Decouple background learning review and dreaming consolidation onto an invisible internal maintenance lane (`__maintenance__`), enforce a strict L4 host tool boundary, and expose unified background status and cancellation across the desktop app and terminal TUI.
+- Dry-run Behavior Tree events and facts from Customizations. See which paths match and whether Ghost Bot would wake the model, without running actions or recording usage.
+- Update serde_json from 1.0.154 to 1.0.156 in the desktop shell Cargo.lock.
+- Play videos inline in chat (via native video artifacts, self-contained HTML widgets, and local Markdown media with HTTP Range seeking) and resolve relative, doc-relative, line-anchored, and cross-project local file links reliably in the desktop app.
+- Quitting the desktop app from the macOS Dock or `Cmd+Q` now stops the background session host just like Quit in the tray, clicking the Dock icon reopens a closed window, and the macOS Dock menu offers Open and Pause/Resume.
+- Stop first-run and restarted Ghost Bot instances from firing autonomous `world.ready` wakes before a chat's effective model and required credentials are ready, classify missing `*_API_KEY` configuration failures as non-recoverable `config_error` without overriding HTTP 429 rate limits, record the failing turn's actual model/provider on new `error` events (labeling legacy fallback explicitly as current model in "Copy error"), and restrict the error card's "Retry" button to confirmed owner turns while preserving attachments and offering "Continue" after tool/cell steps.
+
 ## 0.3.0
 
 - Add the opt-in Agent Experience Improvement Program (`agent.improvement_program`, off by default) across Settings, the Ghost Bot creator/onboarding wizard, TUI `/settings`, and CLI: - Lets an opted-in identity file sanitized Issues or forked Draft PRs back to the upstream repository under the owner's local `gh` account via L4-guarded `life__contribute` (private chats only, repo-locked, secret-leak rejected, local paths redacted, daily rate-limited, transparent `Co-authored-by` attribution, and zero automatic starring). - Records a one-time contribution milestone and displays a non-intrusive T3-style "Give it a star" / "给它一个 Star" card in the desktop app (silently skipped if already starred or dismissed).

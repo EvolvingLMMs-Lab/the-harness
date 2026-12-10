@@ -27,6 +27,7 @@ import subprocess
 import sys
 from urllib.parse import unquote, urlparse
 
+from harness import sdk
 from harness.sdk import hidden_window_kwargs
 
 from .shell import focus  # noqa: F401  (extensions.focus)
@@ -51,9 +52,7 @@ def _one(body, key, default=None):
 
 def _agent(name):
     """The agent package's API handler `name`, or None when that package is not here."""
-    from harness.extensions import hosts
-
-    for package, module in hosts():
+    for package, module in sdk.hosts():
         if package.name == "agent":
             return (getattr(module, "api", None) or {}).get(name)
     return None
@@ -285,12 +284,12 @@ def _command():
 
 
 def about(server, body):
-    from harness import __version__
+    version = sdk.version
 
     try:  # the build's own version on a channel that numbers its builds (0.87.0-dev.412)
-        from harness import channel
+        from harness.sdk import channel
 
-        __version__ = channel.version()
+        version = channel.version()
     except ImportError:  # a core from before channels
         pass
     row = _identity_row(server, _one(body, "identity"))
@@ -306,7 +305,7 @@ def about(server, body):
     except Exception:
         fingerprint = None
         workspace = None
-    return {"version": __version__, "identity": row["id"], "name": row.get("name"), "fingerprint": fingerprint,
+    return {"version": version, "identity": row["id"], "name": row.get("name"), "fingerprint": fingerprint,
             "folder": f"agents/{row['id']}/", "workspace": workspace,
             "save_to": str(downloads if downloads.is_dir() else Path.home()),
             # The `harness` a new terminal runs ({path, mine, version, fix, ...}); null until it was found.
@@ -1187,14 +1186,13 @@ def pick_file(server, body):
 def rules(server, body):
     """GET/POST {identity, chat?, scope?, file?, text?, action?, mem_scope?, place?}:
     read or edit Global, Project, Persona, and Scoped Memory files."""
-    from harness import paths as harness_paths
     from harness_agent.memory.state import Identity
 
     row = _identity_row(server, _one(body, "identity"))
     chat = _one(body, "chat") or None
     raw_place = _one(body, "place") or None
     identity_dir = Path(row["folder"])
-    global_dir = harness_paths.home()
+    global_dir = sdk.home()
     life = _life(server, row["id"])
     places_map = getattr(life, "places", None) or {}
     if chat:
@@ -1364,29 +1362,21 @@ def _artifacts_dir(server, identity_id: str, chat: str) -> Path:
 
 
 def _list_artifacts(directory: Path) -> list[dict]:
-    from harness.core.artifacts import (
-        chat_artifact_mime,
-        extract_chat_artifact_title,
-        is_image_artifact_mime,
-        is_video_artifact_mime,
-        is_valid_chat_artifact_name,
-    )
-
     if not directory.is_dir():
         return []
     rows = []
     for path in directory.iterdir():
-        if not path.is_file() or path.is_symlink() or not is_valid_chat_artifact_name(path.name):
+        if not path.is_file() or path.is_symlink() or not sdk.artifacts.is_valid_chat_artifact_name(path.name):
             continue
         try:
             st = path.stat()
-            mime = chat_artifact_mime(path.name)
-            is_img = is_image_artifact_mime(mime)
-            is_vid = is_video_artifact_mime(mime)
+            mime = sdk.artifacts.chat_artifact_mime(path.name)
+            is_img = sdk.artifacts.is_image_artifact_mime(mime)
+            is_vid = sdk.artifacts.is_video_artifact_mime(mime)
             text = "" if (is_img or is_vid) else path.read_text(encoding="utf-8", errors="replace")[:16384]
         except (OSError, ValueError):
             continue
-        title = extract_chat_artifact_title(text, mime, path.name)
+        title = sdk.artifacts.extract_chat_artifact_title(text, mime, path.name)
         rows.append({
             "name": path.name,
             "title": title,
@@ -1412,19 +1402,12 @@ def artifact(server, body):
     or serve its raw bytes with strict CSP and nosniff when `raw=1`."""
     import hashlib
     from urllib.parse import urlencode
-    from harness.core.artifacts import (
-        chat_artifact_mime,
-        extract_chat_artifact_title,
-        is_image_artifact_mime,
-        is_video_artifact_mime,
-        is_valid_chat_artifact_name,
-    )
 
     identity = _one(body, "identity")
     chat = _one(body, "chat") or "main"
     directory = _artifacts_dir(server, identity, chat)
     name = str(_one(body, "name") or "").strip()
-    if not is_valid_chat_artifact_name(name):
+    if not sdk.artifacts.is_valid_chat_artifact_name(name):
         raise ValueError("artifact name must be a plain .md, .html, .png, .jpg, .jpeg, .webp, .svg, .mp4, .webm, .ogv, or .mov filename")
     raw_target = directory / name
     if raw_target.is_symlink():
@@ -1434,9 +1417,9 @@ def artifact(server, body):
         raise ValueError(f"artifact not found: {name}")
     st = target.stat()
     raw_bytes = target.read_bytes()
-    mime = chat_artifact_mime(target.name)
-    is_img = is_image_artifact_mime(mime)
-    is_vid = is_video_artifact_mime(mime)
+    mime = sdk.artifacts.chat_artifact_mime(target.name)
+    is_img = sdk.artifacts.is_image_artifact_mime(mime)
+    is_vid = sdk.artifacts.is_video_artifact_mime(mime)
     raw_requested = str(_one(body, "raw") or "").lower() in ("1", "true")
     if raw_requested:
         headers = [
@@ -1445,7 +1428,7 @@ def artifact(server, body):
         ]
         return (raw_bytes, mime, headers)
     text = "" if (is_vid or (is_img and mime != "image/svg+xml")) else raw_bytes.decode("utf-8", errors="replace")
-    title = extract_chat_artifact_title(text, mime, target.name)
+    title = sdk.artifacts.extract_chat_artifact_title(text, mime, target.name)
     rev = hashlib.sha256(raw_bytes).hexdigest()[:12]
     qs = urlencode({"identity": identity, "chat": chat, "name": target.name, "raw": "1", "v": rev})
     return {

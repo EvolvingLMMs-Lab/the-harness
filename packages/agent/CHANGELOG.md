@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+
+- When the host restarts while waiting for an approval, the chat shows the request as cancelled and removes its answer buttons. The host also drops the obsolete approval reminder from the events it replays.
+- Stopping a chat atomically clears queued background wakes, prevents interrupted turns from chaining follow-up reviews or re-wakes, hides zero-output background stop notices from foreground chat feeds, and localizes interruption reasons across the desktop app and terminal chat.
+- Decouple background learning review and dreaming consolidation onto an invisible internal maintenance lane (`__maintenance__`), enforce a strict L4 host tool boundary, and expose unified background status and cancellation across the desktop app and terminal TUI.
+- Dry-run Behavior Tree events and facts from Customizations. See which paths match and whether Ghost Bot would wake the model, without running actions or recording usage.
+- Fixed `Calendar.summary()` crashing with `KeyError: 'code'` whenever any approval request is pending (rows now use `id` / optional `channel_code`), and fixed multi-day summary spending omitting intermediate calendar days.
+- Play videos inline in chat (via native video artifacts, self-contained HTML widgets, and local Markdown media with HTTP Range seeking) and resolve relative, doc-relative, line-anchored, and cross-project local file links reliably in the desktop app.
+- A feed or page the agent did not choose itself — a redirect target, or a feed auto-discovered from an untrusted page's HTML — is now fetched through the same SSRF protection as reading an article: only public http/https addresses, pinned to a validated public IP. A redirect or a discovered link can no longer send the agent to a link-local or internal address. A feed URL the owner subscribes to themselves still reaches any address they choose.
+- Stop first-run and restarted Ghost Bot instances from firing autonomous `world.ready` wakes before a chat's effective model and required credentials are ready, classify missing `*_API_KEY` configuration failures as non-recoverable `config_error` without overriding HTTP 429 rate limits, record the failing turn's actual model/provider on new `error` events (labeling legacy fallback explicitly as current model in "Copy error"), and restrict the error card's "Retry" button to confirmed owner turns while preserving attachments and offering "Continue" after tool/cell steps.
+- Guard `self.current` and `self.sessions` lookups in `Life._is_maintenance_chat()` so partially initialized `Life` instances do not raise `AttributeError` when checking maintenance guards.
+- Fixed `MaintenanceEngine._evict_oldest_maintenance_entry()` ignoring `place`/`chat` and reporting false eviction success, fixed `run_update_memory()` readback verification using flattened `identity.memory()` instead of exact-scope `memory_entry()`, and fixed `run_evolve_tree()` reading `"replayed"` instead of `"replayed_events"`.
+- Blackboard memory search ranks Chinese, Japanese, and Korean matches by relevance, and rewards results that match both CJK and Latin terms.
+- Keep each recurring calendar result on the occurrence that ran, including after catch-up or a host restart during the turn.
+- Harden the L4 read-only shell classifier (`scope.py`) so chained shell wrappers, `python -c` write bypasses (`os.open`, `Path.open('w')`, variable modes, dynamic imports), command substitutions, and mutating flags (`find -delete`, `git -c`, `git diff --output`) cannot bypass foreign-place write isolation.
+- Validate Git ref, branch, tag, and remote arguments in `TreeGitRepo` to prevent option injection (such as `git diff --output=...` or `git branch -D`) and block `ext::` remotes.
+- Fixed `Tree.restore_node_snapshot()` indexing `self._stats["nodes"]` instead of `self._stats` (fixing provenance rollback and preventing phantom `"nodes": {}` corruption in `tree-stats.json`), and fixed `_match_value()`/`holds()` to evaluate all operators in multi-operator `match` dicts and guard against `TypeError` on mismatched types.
+
 ## 0.3.0
 
 - ACP conversations negotiate protocol-native system prompt append (`sessionCapabilities.systemPrompt` and Antigravity `_meta.antigravity.systemPrompt.append`) or unified isolated `AGENTS.md` (with `.gemini/settings.json` for Gemini CLI, never writing into user project folders), while native API conversations deliver per-turn dynamic context chronologically via mid-conversation system messages (folding transparently for providers that restrict system messages to index 0) and remove alienating reference-attachment and disk-filename framing.

@@ -1419,14 +1419,26 @@ class MaintenanceEngine:
 
         Returns `(evicted_ok, delete_op_or_none)` preserving exact inverse-patch recording.
         """
-        all_entries = self.identity.memory(private=True).get("entries") or {}
+        raw_reader = getattr(self.identity, "_all_entries", None)
+        if callable(raw_reader):
+            candidates_iter = [
+                (str(v.get("key") or ""), v)
+                for v in (raw_reader(archived=False) or ())
+                if isinstance(v, dict)
+            ]
+        else:
+            all_entries = self.identity.memory(chat=target_chat, place=place, private=True).get("entries") or {}
+            candidates_iter = list(all_entries.items())
         maint_keys = sorted(
             (
                 (float(v.get("updated") or v.get("created") or 0.0), k)
-                for k, v in all_entries.items()
+                for k, v in candidates_iter
                 if isinstance(v, dict)
                 and str(v.get("source") or "") == "builtin.update_memory"
                 and str(v.get("scope") or "private") == scope
+                and (scope != "project" or v.get("place") == place)
+                and (scope != "chat" or v.get("chat") == target_chat)
+                and k
                 and k != exclude_key
             ),
             key=lambda pair: pair[0],
@@ -1468,7 +1480,7 @@ class MaintenanceEngine:
                 "before": evict_before,
                 "after": None,
             }
-        return True, delete_op
+        return delete_op is not None, delete_op
 
     def run_update_memory(
         self,
@@ -1703,17 +1715,14 @@ class MaintenanceEngine:
                 continue
 
             # Mandatory read-back verification (I5 / G10): verify exact persisted entry on disk.
-            mem_after = self.identity.memory(private=True)
-            verified_entries = mem_after.get("entries") or {}
-            landed = verified_entries.get(key)
             landed_disk = self.identity.memory_entry(key, scope=scope, place=place, chat=target_chat)
-            if not isinstance(landed, dict) or str(landed.get("text") or "").strip() != text or landed_disk is None:
+            if not isinstance(landed_disk, dict) or str(landed_disk.get("text") or "").strip() != text:
                 rejected.append({"key": key, "reason": "readback_mismatch"})
                 continue
 
             # G3 anti-self-loop: maintenance memory writes MUST NOT increment `memory_delta_count`
             # and falsely re-trigger dreaming.
-            rev_after_write = int(mem_after.get("revision") or 0)
+            rev_after_write = int((self.identity.memory(private=True) or {}).get("revision") or 0)
             learning = getattr(self.life, "learning", None)
             if learning is not None and isinstance(getattr(learning, "state", None), dict):
                 with learning._lock:
@@ -2097,7 +2106,9 @@ class MaintenanceEngine:
                 "adoption_event_ids": [],
                 "first_fire_reported": False,
                 "preview": {
-                    "replayed": int(preview_res.get("replayed") or 0) if isinstance(preview_res, dict) else 0,
+                    "replayed": int(preview_res.get("replayed_events") or preview_res.get("replayed") or 0)
+                    if isinstance(preview_res, dict)
+                    else 0,
                 },
                 "epoch": epoch_read,
                 "created_at": float(self.life.clock()),

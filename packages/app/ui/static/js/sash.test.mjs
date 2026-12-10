@@ -161,7 +161,8 @@ test('CSS & JS layout primitives enforce single source of truth across views', (
     assert.match(css, /\.pg-side,\s*\.pg-settings nav\s*\{[^}]*padding:\s*6px var\(--side-pad-x,\s*8px\) 10px/)
 
     // Shared topbar height & elevated rounded stage rules cover all workbench views.
-    assert.match(css, /\.pg-bar,\s*\.pg-panel-head,\s*\.pc-head,\s*\.cu-head\s*\{[^}]*height:\s*var\(--topbar-h,\s*40px\)/)
+    assert.match(css, /\.pg-bar,\s*\.pg-panel-head,\s*\.pc-head,\s*\.cu-head,\s*\.cm-head\s*\{[^}]*height:\s*var\(--topbar-h,\s*40px\)/)
+    assert.equal(css.includes('--head-h'), false, 'app.css must not keep a separate --head-h topbar height')
     assert.match(css, /\.pg-canvas,\s*\.pg-panel-stage,\s*\.pg-settings \.pane,\s*\.pc-main,\s*\.cu-body,\s*\.cm-body\s*\{[^}]*margin:\s*0 var\(--stage-gap,\s*8px\) var\(--stage-gap,\s*8px\) 0/)
 
     // Hiding the main sidebar only hides the main workbench sash, leaving Settings' sash interactive.

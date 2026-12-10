@@ -7,7 +7,7 @@
 // with the next reading of the list. The calendar's entry here is the plan's own.
 import { esc, tt, when } from './i18n.js'
 import { agent, failed } from './api.js'
-import { $, $$, ic, on, menu, said, toast, confirm, ask, loading, empty, problem, copy } from './ui.js'
+import { $, $$, ic, on, menu, overlayHost, said, toast, confirm, ask, loading, empty, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
 import { buildInboxModel, markableReadChats, renderInboxHtml } from './inbox.js'
@@ -315,7 +315,7 @@ export function openBgPopover(app, anchor) {
     node.setAttribute('role', 'dialog')
     node.setAttribute('aria-label', tt('后台任务', 'Background tasks'))
     node.innerHTML = renderBackgroundPopoverHtml(app, bg)
-    document.body.append(node)
+    ;(overlayHost() || document.body).append(node)
     if (anchor && typeof anchor.setAttribute === 'function') anchor.setAttribute('aria-expanded', 'true')
     positionBgPopover(node, anchor)
     const onDown = (e) => {
@@ -806,7 +806,7 @@ function mountProjectDrag(list, app) {
             const labelEl = tog && tog.querySelector('span')
             const isSsh = !!(app.life && (app.life.places || []).find((p) => p.id === draggedId && p.kind === 'ssh'))
             ghost.innerHTML = `${icon(isSsh ? 'server' : 'folder', 13)}<span>${esc(labelEl ? labelEl.textContent : draggedId)}</span>`
-            document.body.appendChild(ghost)
+            ;(overlayHost() || document.body).appendChild(ghost)
             state.ghost = ghost
             positionGhost()
 

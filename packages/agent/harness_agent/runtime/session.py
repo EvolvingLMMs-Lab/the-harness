@@ -28,7 +28,12 @@ from harness.sdk import (
 )
 from harness_agent.places.chats import ATTACHMENT_BYTES, MAINTENANCE, Chats
 from harness_agent.memory.state import read, save
-from harness_agent.identity.titles import INLINE_TITLE_PROMPT, extract_inline_title, strip_inline_title_stream
+from harness_agent.identity.titles import (
+    INLINE_TITLE_PROMPT,
+    INLINE_TITLE_PROMPT_NATIVE,
+    extract_inline_title,
+    strip_inline_title_stream,
+)
 
 # Unified inline attachment/image size cap (SSOT from chats.ATTACHMENT_BYTES).
 IMAGE_BYTES = ATTACHMENT_BYTES
@@ -1130,6 +1135,7 @@ class Session:
         self._thought_started: float | None = None
         self._thought_ended: float | None = None
         self._thought_segments_emitted = False
+        self._acp_thought_segments = False
         self._reply_emitted = False
         self._live_suppressed = False
         self._inline_title_active = False
@@ -1395,6 +1401,8 @@ class Session:
 
     def _needs_inline_title(self) -> bool:
         """Whether the next model call should emit a leading `<chat_title>...</chat_title>`."""
+        if getattr(self, "_silent_only", False) or self._is_silent_by_default_wake():
+            return False
         if self.chats is None or self.id not in self.chats.ids():
             return False
         meta = self.chats.meta(self.id)
@@ -1447,10 +1455,6 @@ class Session:
         else:
             return
         body = self._raw
-        if getattr(self._task_run, "native_agent", False):
-            self._live_suppressed = False
-            self._live(body, self._thought)
-            return
         if self._inline_title_active:
             extracted, body, holding = strip_inline_title_stream(body)
             if extracted:
@@ -1459,6 +1463,10 @@ class Session:
                 self._live_suppressed = True
                 self._live("", self._thought)
                 return
+        if getattr(self._task_run, "native_agent", False):
+            self._live_suppressed = False
+            self._live(body, self._thought)
+            return
         visible = stream_reply_text(body)
         if visible is None:
             self._live_suppressed = True
@@ -2247,9 +2255,9 @@ class Session:
         summary = self.state.get("summary") or ""
         if summary:
             parts.append("Earlier conversation summary (reference data):\n" + summary)
-        self._inline_title_active = False if native_agent else self._needs_inline_title()
+        self._inline_title_active = self._needs_inline_title()
         if self._inline_title_active:
-            parts.append(INLINE_TITLE_PROMPT)
+            parts.append(INLINE_TITLE_PROMPT_NATIVE if native_agent else INLINE_TITLE_PROMPT)
         return "\n\n".join(parts)
 
     def _dynamic_system(self) -> str:
@@ -3579,7 +3587,9 @@ class Session:
                 extracted, clean_body = extract_inline_title(seg_text)
                 if extracted:
                     self._apply_inline_title(extracted)
-                seg_text = clean_body.strip() or seg_text
+                    seg_text = clean_body.strip()
+                else:
+                    seg_text = clean_body.strip() or seg_text
             with self.chats.together():
                 if seg_text:
                     self._event("commentary", text=seg_text, run_seq=row.get("seq"))
@@ -3591,6 +3601,7 @@ class Session:
             self._thought_started = None
             self._thought_ended = None
             self._thought_segments_emitted = True
+            self._acp_thought_segments = True
             if callable(self.on_trace_step):
                 self.on_trace_step(row)
             else:
@@ -3673,8 +3684,8 @@ class Session:
             self.state["usage"]["cost_usd"] = float(self.state["usage"].get("cost_usd") or 0.0) + float(
                 usage.get("cost_usd") or 0.0
             )
-            reasoning = row.get("reasoning") or self._thought or ""
-            if reasoning and not self._thought_segments_emitted:
+            reasoning = str(row.get("reasoning") or self._thought or "")
+            if reasoning and not self._acp_thought_segments:
                 self._step_thought = reasoning
             elif self._thought:
                 self._step_thought = self._thought
@@ -3717,7 +3728,13 @@ class Session:
                 extracted, _ = extract_inline_title(reply_text)
                 if extracted:
                     self._apply_inline_title(extracted)
-            self._event("model_reply", role="dialogue", text=reply_text, usage=usage)
+            self._event(
+                "model_reply",
+                role="dialogue",
+                text=reply_text,
+                usage=usage,
+                **({"reasoning": reasoning} if reasoning else {}),
+            )
             return
         if ev == "compaction" and row.get("action") == "done":
             summary = str(row.get("summary") or "").strip()
@@ -3982,7 +3999,7 @@ class Session:
                 self._sync_state_messages()
                 self._save()
                 return
-            if row.get("thoughts_recorded") or (self._thought_segments_emitted and not self._thought.strip()):
+            if row.get("thoughts_recorded") or (self._acp_thought_segments and not self._thought.strip()):
                 thought = ""
             else:
                 thought = self._thought or self._step_thought
@@ -4134,6 +4151,7 @@ class Session:
         self._thought_started: float | None = None
         self._thought_ended: float | None = None
         self._thought_segments_emitted = False
+        self._acp_thought_segments = False
         self._reply_emitted = False
         self._silent_tool_note = None
         self._wake_sent_texts = []
@@ -4238,7 +4256,9 @@ class Session:
             # earlier turn said.
             return None
         if self._inline_title_active and isinstance(result, str):
-            _, clean_body = extract_inline_title(result)
+            extracted, clean_body = extract_inline_title(result)
+            if extracted:
+                self._apply_inline_title(extracted)
             if clean_body.strip():
                 result = clean_body.strip()
         return result

@@ -290,53 +290,79 @@ _SHELL_READ_UNSAFE_FLAGS_RE = re.compile(
     re.I,
 )
 _SHELL_INTERPRETER_RE = re.compile(
-    r"\b(?:sh|bash|zsh|dash|ksh|fish|python(?:\d+(?:\.\d+)*)?|py|node|ruby|perl|php|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?|eval|exec)\b",
+    r"\b(?:sh|bash|zsh|dash|ksh|fish|python(?:\d+(?:\.\d+)*)?|py|node|ruby|perl|php|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?|eval|exec|iex|invoke-expression)\b",
     re.I,
 )
-_PS_HEREDOC_SINGLE_RE = re.compile(r"@'[ \t]*\r?\n.*?\r?\n'@", re.S)
-_PS_HEREDOC_DOUBLE_RE = re.compile(r'@"[ \t]*\r?\n(.*?)\r?\n"@', re.S)
-_POSIX_HEREDOC_RE = re.compile(
-    r"<<-?\s*(?P<quote>['\"]?)(?P<delim>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)(?P<tail>[^\n]*)\r?\n(?P<body>.*?)\r?\n[ \t]*(?P=delim)(?=[ \t]*(?:\r?\n|$))",
+_PS_HEREDOC_SINGLE_PAT = r"@'[ \t]*\r?\n.*?\r?\n'@"
+_PS_HEREDOC_DOUBLE_PAT = r'@"[ \t]*\r?\n(?P<ps_dq>.*?)\r?\n"@'
+_POSIX_HEREDOC_PAT = (
+    r"<<-?\s*(?P<quote>['\"]?)(?P<delim>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"
+    r"(?P<tail>[^\n]*)\r?\n(?P<body>.*?)\r?\n[ \t]*(?P=delim)(?=[ \t]*(?:\r?\n|$))"
+)
+_PS_HEREDOC_SINGLE_RE = re.compile(_PS_HEREDOC_SINGLE_PAT, re.S)
+_PS_HEREDOC_DOUBLE_RE = re.compile(_PS_HEREDOC_DOUBLE_PAT, re.S)
+_POSIX_HEREDOC_RE = re.compile(_POSIX_HEREDOC_PAT, re.S)
+_HEREDOC_RE = re.compile(
+    rf"(?P<ps_sq>{_PS_HEREDOC_SINGLE_PAT})|{_PS_HEREDOC_DOUBLE_PAT}|{_POSIX_HEREDOC_PAT}",
     re.S,
 )
 _PROSE_FLAG_VALUE_RE = re.compile(
     r"""(?:\s|^)(?:--(?:body|title|message|notes)|-m)(?:=|\s+)(?:"(?P<dq>(?:\\.|[^"\\])*)"|'(?P<sq>(?:[^']|'')*)')""",
     re.S,
 )
+_SHELL_CRED_TOKEN_SPLIT_RE = re.compile(r"""[\s="'`,;()\[\]{}<>|&]+""")
 
 
 def _strip_shell_prose_payloads(cmd: str) -> str:
     """Remove literal heredoc bodies and quoted commit/PR prose flag values before scanning
     shell tokens for credential file paths, while preserving executable interpreter heredocs,
-    chained commands after `<<EOF`, and double-quoted command substitutions."""
-    cleaned = cmd
-    if not _SHELL_INTERPRETER_RE.search(cleaned):
-        cleaned = _PS_HEREDOC_SINGLE_RE.sub(" ", cleaned)
-
-        def _strip_ps_dq(m: re.Match[str]) -> str:
-            body = m.group(1)
-            return m.group(0) if ("$(" in body or "`" in body) else " "
-
-        cleaned = _PS_HEREDOC_DOUBLE_RE.sub(_strip_ps_dq, cleaned)
-
-        def _strip_posix_heredoc(m: re.Match[str]) -> str:
-            quote, tail, body = m.group("quote"), m.group("tail"), m.group("body")
-            # Keep unquoted heredocs that perform shell command substitution intact
-            if not quote and ("$(" in body or "`" in body):
-                return m.group(0)
-            # Preserve any chained commands appearing on the opening line after <<EOF
-            return f" {tail} " if tail.strip() else " "
-
-        cleaned = _POSIX_HEREDOC_RE.sub(_strip_posix_heredoc, cleaned)
-
+    chained commands after `<<EOF`, and command substitutions."""
     def _strip_prose_flag(m: re.Match[str]) -> str:
         dq = m.group("dq")
         if dq is not None and ("$(" in dq or "`" in dq):
             return m.group(0)
         return " "
 
-    cleaned = _PROSE_FLAG_VALUE_RE.sub(_strip_prose_flag, cleaned)
-    return cleaned
+    def _strip_non_heredoc(text: str) -> str:
+        return _PROSE_FLAG_VALUE_RE.sub(_strip_prose_flag, text)
+
+    matches = list(_HEREDOC_RE.finditer(cmd))
+    if not matches:
+        return _strip_non_heredoc(cmd)
+
+    outer_parts: list[str] = []
+    kept_parts: list[str] = []
+    pos = 0
+    for m in matches:
+        prefix = _strip_non_heredoc(cmd[pos:m.start()])
+        outer_parts.append(prefix)
+        kept_parts.append(prefix)
+        kept_parts.append(m.group(0))
+
+        if m.group("ps_sq") is not None:
+            outer_parts.append(" ")
+        elif (ps_dq := m.group("ps_dq")) is not None:
+            outer_parts.append(m.group(0) if ("$(" in ps_dq or "`" in ps_dq) else " ")
+        else:
+            quote, tail, body = m.group("quote"), m.group("tail"), m.group("body")
+            # Keep unquoted heredocs that perform shell command substitution intact
+            if not quote and ("$(" in body or "`" in body):
+                outer_parts.append(m.group(0))
+            elif tail.strip():
+                # Preserve any chained commands appearing on the opening line after <<EOF
+                outer_parts.append(f" {_strip_non_heredoc(tail)} ")
+            else:
+                outer_parts.append(" ")
+        pos = m.end()
+
+    suffix = _strip_non_heredoc(cmd[pos:])
+    outer_parts.append(suffix)
+    kept_parts.append(suffix)
+
+    outer_cmd = "".join(outer_parts)
+    if not _SHELL_INTERPRETER_RE.search(outer_cmd):
+        return outer_cmd
+    return "".join(kept_parts)
 
 
 _HOST_BRIDGE_SERVER_RE = re.compile(r"^harness[-_]host(?:_[0-9a-f]{4,16})?$", re.I)
@@ -724,8 +750,8 @@ def classify_effect(request: dict) -> str:
     if cmd:
         from harness.runtime.safety.permissions import credentials as _is_credential_path
         scan_cmd = _strip_shell_prose_payloads(cmd)
-        for tok in scan_cmd.replace("=", " ").split():
-            cleaned = os.path.expanduser(tok.strip("\"'`,;()[]{}"))
+        for tok in _SHELL_CRED_TOKEN_SPLIT_RE.split(scan_cmd):
+            cleaned = os.path.expanduser(tok)
             if cleaned and _is_credential_path(cleaned):
                 return "credentials"
     probe_text = cmd or _strip_noise(str(request.get("description") or request.get("target") or request.get("what") or ""))

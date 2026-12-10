@@ -1,6 +1,6 @@
 ---
 title: "桌面应用"
-description: "在 Windows、macOS 或 Linux 上安装 The Harness 桌面应用，第一次打开时越过未签名提示，让它开机继续运行，以及如何卸载。"
+description: "在 Windows、macOS 或 Linux 上安装并打开 The Harness 桌面应用，让它开机继续运行，以及如何卸载。"
 ---
 
 桌面应用把 The Harness 需要的一切装在一个安装包里：自带的 Python 运行时、Harness 本身，以及带托盘图标的窗口。你不需要装 Python。开发者照旧用 `pip install the-harness`（见[安装](/docs/zh-cn/getting-started/install/)）。窗口里有什么、有哪些按键，见[应用](/docs/zh-cn/use/app/)。
@@ -13,13 +13,19 @@ description: "在 Windows、macOS 或 Linux 上安装 The Harness 桌面应用�
 | macOS（Apple 芯片） | `The.Harness_X.Y.Z_aarch64.dmg` |
 | Linux | `The.Harness_X.Y.Z_amd64.AppImage` 或 `The.Harness_X.Y.Z_amd64.deb` |
 
-## 第一次打开：未签名提示
+macOS（Apple 芯片）也可以用 Homebrew 安装：
 
-安装包暂未做代码签名，所以第一次打开时系统会提示。只会出现一次。
+```bash
+brew tap EvolvingLMMs-Lab/tap
+brew trust --cask EvolvingLMMs-Lab/tap/the-harness   # Homebrew 7+
+brew install --cask EvolvingLMMs-Lab/tap/the-harness
+```
 
-**Windows。** Microsoft Defender SmartScreen 显示"Windows 已保护你的电脑"，发布者为未知。点 **更多信息**，确认文件是 `The.Harness_…_x64-setup.exe`，再点 **仍要运行**。
+## 安装与第一次打开
 
-**macOS。** 打开 `.dmg`，把 **The Harness** 拖进 **应用程序**。第一次打开时 macOS 说无法验证开发者。点 **完成**，打开 **系统设置 › 隐私与安全性**，滚到关于 The Harness 的那条消息，点 **仍要打开**，再输入密码确认。它第一次在登录时启动，macOS 还会提示"已添加后台项目"，那就是下面说的登录项。
+**Windows。** Windows 安装包暂未做代码签名，第一次运行时 Microsoft Defender SmartScreen 会显示"Windows 已保护你的电脑"，发布者为未知。点 **更多信息**，确认文件是 `The.Harness_…_x64-setup.exe`，再点 **仍要运行**。
+
+**macOS。** `.dmg` 和应用已完成 Apple Developer ID 代码签名与公证。打开 `.dmg`，把 **The Harness** 拖进 **应用程序** 并打开（macOS 首次询问是否打开从互联网下载的应用时，点 **打开**）。第一次启动注册登录项时，macOS 还会提示"已添加后台项目"，那就是下面说的登录项。
 
 **Linux。** AppImage 要先加上可执行权限（`chmod +x The.Harness_*.AppImage`），并需要 FUSE 2（Ubuntu 上是 `libfuse2`）。`.deb` 用 `sudo apt install ./The.Harness_X.Y.Z_amd64.deb` 安装，并带上 `the-harness` 命令。
 
@@ -73,7 +79,7 @@ pip uninstall the-harness        # 或：uv tool uninstall the-harness
 
 ## 托盘
 
-关掉窗口后 The Harness 留在托盘里（macOS 上是菜单栏）。托盘菜单有 **打开 The Harness**、**暂停**（agent 不再被唤醒、不再动作；渠道保持连接，期间发生的事在恢复后处理）、**开机时启动** 和 **退出**（进行中的动作以"已取消"结束，之后 agent 停止，直到你打开应用或再次登录）。只有你必须决定或知道的事才发系统通知：等你批准的请求、花费到达额度、失败或结果未知的动作，以及渠道登录过期。托盘菜单和这些通知用的是应用的语言（**设置 › 通用 › 语言**），没有指定时跟随系统。
+关掉窗口后 The Harness 留在托盘里（macOS 上是菜单栏，同时程序坞图标下仍保留运行小点：点击程序坞图标可重新打开窗口，右键提供 **打开 The Harness**、**暂停 / 继续** 与 **退出**）。托盘菜单有 **打开 The Harness**、**暂停**（agent 不再被唤醒、不再动作；渠道保持连接，期间发生的事在恢复后处理）、**开机时启动** 和 **退出**（进行中的动作以"已取消"结束，之后 agent 停止，直到你打开应用或再次登录；在 macOS 上按 `Cmd+Q` 或在程序坞点 **退出** 效果相同）。只有你必须决定或知道的事才发系统通知：等你批准的请求、花费到达额度、失败或结果未知的动作，以及渠道登录过期。托盘菜单和这些通知用的是应用的语言（**设置 › 通用 › 语言**），没有指定时跟随系统。
 
 ## 启动不了的时候
 
@@ -95,7 +101,7 @@ The Harness 启动不了时，窗口里会直接说明，而不是一直停在�
 | 它安装的东西 | `~/.cache/harness` | `~/.cache/harness-dev` |
 | 更新来源 | 最新的正式发布 | [`dev` prerelease](https://github.com/EvolvingLMMs-Lab/the-harness/releases/tag/dev) |
 
-它和 The Harness 不共用任何东西：第一次打开时走它自己的首次引导，模型要单独配置。从 `dev` prerelease 手动安装一次，之后每当有更新的构建，它会提示 **重启以更新**。它本来就不稳定。
+它和 The Harness 不共用任何东西：第一次打开时走它自己的首次引导，模型要单独配置。从 `dev` prerelease 手动安装一次（macOS Apple 芯片也可以用 `brew trust --cask EvolvingLMMs-Lab/tap/the-harness@dev` 和 `brew install --cask EvolvingLMMs-Lab/tap/the-harness@dev`），之后每当有更新的构建，它会提示 **重启以更新**。它本来就不稳定。
 
 ## 不开窗口安装
 
@@ -115,4 +121,4 @@ sudo loginctl enable-linger "$USER"
 
 ## 卸载
 
-按系统删除应用的方式卸载（Windows：**设置 › 应用**；macOS：把它从 **应用程序** 移到废纸篓；Linux：`sudo apt remove the-harness`，或删掉 AppImage）。在 Windows 上，登录项和 PATH 里的那一项会一起移除。在 macOS 和 Linux 上先运行 `the-harness host uninstall` 删掉登录项；在 macOS 上还要先选 **从 PATH 中卸载“harness”命令** 删掉链接。你的数据留在 `~/.harness/`，和 `pip uninstall` 一样。
+按系统删除应用的方式卸载（Windows：**设置 › 应用**；macOS：把它从 **应用程序** 移到废纸篓，或运行 `brew uninstall --cask the-harness`；Linux：`sudo apt remove the-harness`，或删掉 AppImage）。在 Windows 上，登录项和 PATH 里的那一项会一起移除。在 macOS 和 Linux 上先运行 `the-harness host uninstall` 删掉登录项；在 macOS 上还要先选 **从 PATH 中卸载“harness”命令** 删掉链接。你的数据留在 `~/.harness/`，和 `pip uninstall` 一样。

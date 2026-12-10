@@ -36,14 +36,17 @@ version. Its names, by what they are for:
                    agent_add, agent_remove, agent_test, registry_refresh: what harness mcp and
                    harness agents do), onboarding (found, tryout, choose: the model's sources)
     Session host   Host, HttpServer, sessions (LIVE, ENDED, live, word, ended_status), serve_files;
+                   hosts (installed package host extensions);
                    TaskHost, TaskServer (the server a package's API handlers are given, and its tests')
     Settings       data, Settings, check_setting (a value of section.key as kept, or ValueError),
                    settings_schema ({section: {key: Setting}}, with each setting's scope),
                    describe_setting (a setting as a frontend draws it: title, description, choices),
                    SETTINGS_FILE (the user's configuration file),
+                   read, change (a config.toml as a mapping),
                    Credentials (the API keys: the environment or [keys]),
                    toml_dumps (the one TOML writer)
-    Version        version (the harness's)
+    Version        version (the harness's), channel (the product name and its command tags),
+                   bundled, cached, newer, latest (the pip install's release check)
     Spending       spending (Account: a spending account; cost, line, report), SpendingLimit
     Identities     Agent (the agent package's: an identity, harness agent in Python; the
                    package is installed on first use)
@@ -54,13 +57,15 @@ version. Its names, by what they are for:
                    Preempted (what the cut-off call raises)
     Failures       Problem (a failure with its reason and its fix, as the API and every frontend say it),
                    problems (said: a failure as a command prints it; lines: as a frontend shows it)
-    Files          digest, fetch_verified (a download kept only with the expected hash)
+    Files          digest, fetch_verified (a download kept only with the expected hash),
+                   artifacts (chat artifact names, MIME types, and titles)
     Media          ffmpeg, probe, FRAMES (probe()'s start_from for a start read from the frames)
     Runs           run_name, episodes (summary, usage, ending), resolve_run
     Text           format (cost, duration, clock, timestamp), transcript, approval (the sensitive kinds,
                    request(), and the words of an approval: WORDS, say)
     Evaluation     ResolvedAgent, overridden_agent, task_config, bench_names, declares_channels,
                    TaskRun, saved_conversation (what a run kept to be continued), serve_worker,
+                   DEFAULT_COMPACT_AT_SHARE, DEFAULT_COMPACT_AT_TOKENS,
                    UsageError (a command's usage error: exit status 2),
                    cli_output and cli_table (a command's JSON and text table, as the core's print them)
                    and the terminal chat's timeline (tui_timeline)
@@ -75,6 +80,7 @@ import importlib
 # name -> "module:attribute" (or "module" for a module).
 _NAMES = {
     "Evidence": "harness.core.artifacts:Evidence",
+    "artifacts": "harness.core.artifacts",
     "WorkspaceProvider": "harness.host.workspaces:WorkspaceProvider",
     "WorkerPool": "harness.host.workers:WorkerPool",
     "Worker": "harness.host.workers:Worker",
@@ -217,6 +223,8 @@ _NAMES = {
     # Settings: the user's configuration.
     "data": "harness.paths:data",
     "Settings": "harness.settings:Settings",
+    "read": "harness.settings:read",
+    "change": "harness.settings:change",
     "check_setting": "harness.settings:check",
     "settings_schema": "harness.settings:SCHEMA",
     "describe_setting": "harness.settings:describe",
@@ -265,6 +273,8 @@ _NAMES = {
     "NoEnvironment": "harness.runtime.execution.noenv:NoEnvironment",
     "saved_conversation": "harness.runtime.task.run:saved",
     "think": "harness.runtime.decision.thoughts:think",
+    "DEFAULT_COMPACT_AT_SHARE": "harness.runtime.decision.loop:DEFAULT_COMPACT_AT_SHARE",
+    "DEFAULT_COMPACT_AT_TOKENS": "harness.runtime.decision.loop:DEFAULT_COMPACT_AT_TOKENS",
     "ChatModel": "harness.runtime.decision.model:ChatModel",
     "chat_model": "harness.runtime.decision.model:chat_model",
     "USAGE": "harness.runtime.decision.model:USAGE",
@@ -282,6 +292,7 @@ _NAMES = {
     "ssh": "harness.core.ssh",
     "serve_worker": "harness.core.worker:main",
     "first": "harness.extensions:first",
+    "hosts": "harness.extensions:hosts",
     "episodes": "harness.core.episodes",
     "resolve_run": "harness.host:resolve_run",
     "UsageError": "harness.cli:UsageError",
@@ -291,6 +302,12 @@ _NAMES = {
     "tui_timeline": "harness.tui:timeline",
     "serve_files": "harness.host.http:serve_files",
     "version": "harness:__version__",
+    # Update: the newest release on PyPI and whether this copy is the desktop app's own runtime.
+    "bundled": "harness.update:bundled",
+    "cached": "harness.update:cached",
+    "newer": "harness.update:newer",
+    "latest": "harness.update:latest",
+    "channel": "harness.channel",
     "format": "harness.core.format",
     "transcript": "harness.transcript",
     "approval": "harness.runtime.safety.approval",

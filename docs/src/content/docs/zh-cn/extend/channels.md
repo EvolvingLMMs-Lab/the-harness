@@ -5,7 +5,7 @@ description: "把一个聊天服务声明成渠道：它的字段、登录方式
 
 **渠道**是一个 agent 身份能被找到的聊天服务：你在那里和它的私聊并进主对话，它被放进的每个群各自成为一个对话。The Harness 不认识任何一种具体的聊天服务。渠道来自扩展包；接入一个账号时，app、终端聊天和命令行要问什么、显示什么，全部来自这个包的声明。
 
-一个渠道包都没有安装时，渠道类型的列表是空的，每个前端都会说明渠道从哪里来：`the-harness list --available` 列出 registry 里的包，`the-harness install NAME` 安装一个。
+一个渠道包都没有安装时，渠道类型的列表是空的，每个前端都会说明渠道从哪里来：`the-harness list --available` 列出 registry 里的包，`the-harness install NAME` 安装一个。如需从最小可运行模板起步，可直接复制仓库中的 [`examples/minimal-channel`](https://github.com/EvolvingLMMs-Lab/the-harness/tree/main/examples/minimal-channel)。
 
 ## 渠道是什么
 

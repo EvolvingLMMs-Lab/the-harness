@@ -78,11 +78,38 @@ test('settings identity switcher uses ui.js menu() instead of hand-rolled .id-po
 })
 
 test('popovers mount through overlayHost() instead of raw document.body.append*', () => {
-    for (const rel of ['js/composer.js', 'js/statusbar.js']) {
+    for (const rel of ['js/composer.js', 'js/statusbar.js', 'js/sidebar.js']) {
         const src = read(rel)
         assert.match(src, /overlayHost/, `${rel} must import and use overlayHost()`)
         assert.doesNotMatch(src, /(?<!overlayHost\(\)\s*\|\|\s*)document\.body\.append(?:Child)?\(/, `${rel} must mount popovers through overlayHost()`)
     }
+})
+
+test('palette.js mounts .pal-layer inside .app-body so Row-1 .pg-titlebar stays interactive', () => {
+    const paletteJs = read('js/palette.js')
+    assert.match(paletteJs, /\$\('\.app-body'\)/, 'palette.js must mount .pal-layer inside .app-body')
+    assert.doesNotMatch(paletteJs, /^\s*\$\('\.app'\)\.append\(/m, 'palette.js must not mount .pal-layer directly on .app')
+})
+
+test('tokens.css and app.css reference zero undefined CSS custom properties', () => {
+    const declared = new Set([
+        '--back-rise', '--days', '--dot', '--h', '--h-terminal', '--hour',
+        '--lanes', '--tl-ttft', '--w-calendar', '--w-custom', '--w-panel', '--w-side',
+    ])
+    for (const rel of ['archive/archive.css', 'tokens.css', 'app.css']) {
+        const css = read(rel)
+        for (const m of css.matchAll(/(--[A-Za-z0-9_-]+)\s*:/g)) declared.add(m[1])
+    }
+    const missing = []
+    for (const rel of ['tokens.css', 'app.css']) {
+        const css = read(rel)
+        for (const m of css.matchAll(/var\(\s*(--[A-Za-z0-9_-]+)/g)) {
+            if (!declared.has(m[1])) missing.push(`${rel}: ${m[1]}`)
+        }
+    }
+    assert.deepEqual(missing, [], `undefined CSS custom properties found: ${missing.join(', ')}`)
+    const appCss = read('app.css')
+    assert.equal(appCss.includes('var(--chat-max-width, 820px)'), false, 'Commons rules must align --chat-max-width fallback to 760px')
 })
 
 test('.dlg .dlg-grid2 rules appear after .dlg label and reset min-width to 0', () => {
@@ -102,11 +129,18 @@ test('shared usd() and formatDuration() handle sub-cent costs and localized dura
     assert.match(formatDuration(125), /2/)
 })
 
-test('onboarding, model settings, and general settings fields use zero raw <select> or <datalist>', () => {
-    for (const rel of ['js/onboarding.js', 'js/pages/model.js', 'js/fields.js']) {
-        const src = read(rel)
-        assert.doesNotMatch(src, /<select\b/, `${rel} must use themed ui.js selectTriggerHtml/wireSelect instead of raw <select>`)
-        assert.doesNotMatch(src, /<datalist\b/, `${rel} must use searchable mountModelCombobox instead of raw <datalist>`)
+test('all GUI JS modules use zero raw <select> or <datalist>', () => {
+    const jsDirs = ['js', 'js/pages']
+    for (const dirRel of jsDirs) {
+        const dirPath = path.join(uiRoot, dirRel)
+        for (const entry of fs.readdirSync(dirPath)) {
+            if (!entry.endsWith('.js')) continue
+            const rel = `${dirRel}/${entry}`
+            const src = read(rel)
+            const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+            assert.doesNotMatch(codeOnly, /<select\b/, `${rel} must use themed ui.js selectTriggerHtml/wireSelect instead of raw <select>`)
+            assert.doesNotMatch(codeOnly, /<datalist\b/, `${rel} must use searchable mountModelCombobox instead of raw <datalist>`)
+        }
     }
     const onboardingJs = read('js/onboarding.js')
     assert.match(onboardingJs, /models\.mountModelCombobox\(/, 'onboarding.js must use mountModelCombobox for API model search')
@@ -198,7 +232,7 @@ test('useIdentity avoids serial waterfall and redundant identity list fetches', 
     assert.match(useFn, /loadIdentity\(preloaded\)/, 'useIdentity must reuse identities returned by POST /api/agent/identity')
     assert.doesNotMatch(useFn, /await\s+slow\(/, 'useIdentity must not block switching to main chat on slow()')
     assert.match(useFn, /slow\(\{\s*skipIdentities:\s*true\s*\}\)/, 'useIdentity must skip redundant /api/agent/identities in background slow()')
-    assert.match(useFn, /const listTask = refreshList\(\)[\s\S]*const chatTask = openChat\('main'\)/, 'useIdentity must start refreshList and openChat in parallel')
+    assert.match(useFn, /const listTask = refreshList\(\)[\s\S]*const chatTask = openChat\(/, 'useIdentity must start refreshList and openChat in parallel')
 })
 
 test('native browser occlusion and approval focus share ui.js overlay catalog and avoid recreating ResizeObserver', () => {
@@ -245,4 +279,36 @@ test('sidebar project groups and sub-chat lists share one SSOT for collapse and 
         /\.pg-row\.has-subs:not\(\.main-row\):hover\s+\.sub-tog[\s\S]{0,120}pointer-events:\s*none/,
         'app.css must never hide or disable .sub-tog on hover/focus of non-main parent rows',
     )
+})
+
+test('every js/pages/*.js module is reachable from settings.js or customizations.js and app.css has zero dead component select rules', () => {
+    const reachable = new Set()
+    const queue = []
+    for (const rootRel of ['js/settings.js', 'js/customizations.js']) {
+        const src = read(rootRel)
+        for (const m of src.matchAll(/from\s+['"]\.\/pages\/([A-Za-z0-9_-]+\.js)['"]/g)) {
+            if (!reachable.has(m[1])) {
+                reachable.add(m[1])
+                queue.push(m[1])
+            }
+        }
+    }
+    while (queue.length) {
+        const name = queue.shift()
+        const src = read(`js/pages/${name}`)
+        for (const m of src.matchAll(/from\s+['"]\.\/([A-Za-z0-9_-]+\.js)['"]/g)) {
+            if (!reachable.has(m[1])) {
+                reachable.add(m[1])
+                queue.push(m[1])
+            }
+        }
+    }
+    const onDisk = fs.readdirSync(path.join(uiRoot, 'js/pages')).filter((f) => f.endsWith('.js')).sort()
+    assert.deepEqual(onDisk, [...reachable].sort(), 'js/pages/ must contain no orphan unreferenced modules')
+
+    const appCss = read('app.css')
+    assert.doesNotMatch(appCss, /\.pg-tools\s+select\b/, 'app.css must not retain dead .pg-tools select rules')
+    assert.doesNotMatch(appCss, /\.sr\s+select\b/, 'app.css must not retain dead .sr select rules')
+    assert.doesNotMatch(appCss, /\.dlg\s+\.opt\s+select\b/, 'app.css must not retain dead .dlg .opt select rules')
+    assert.doesNotMatch(appCss, /\.pc-pop\s+select\b/, 'app.css must not retain dead .pc-pop select rules')
 })

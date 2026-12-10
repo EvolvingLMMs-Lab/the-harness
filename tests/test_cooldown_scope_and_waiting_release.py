@@ -418,6 +418,67 @@ class CooldownScopeAndWaitingReleaseTests(unittest.TestCase):
         self.assertFalse(life2.waiting.get(room_chat))
         self.assertNotIn(room_chat, life2._cooldown_recheck_at)
 
+    def test_06_failed_wake_before_popping_waiting_does_not_requeue_or_clear_cooldown(self):
+        """Regression for #321: if a wake fails before popping self.waiting (including
+        empty-message exceptions or missing-key setup failures), finally must not
+        re-queue route_waiting or clear unhandled_world cooldown, and must set fault backoff."""
+        for label, exc_factory in (
+            ("missing_key", lambda: RuntimeError("Set OPENROUTER_API_KEY before selecting the openrouter backend")),
+            ("empty_message", lambda: RuntimeError()),
+        ):
+            with self.subTest(case=label):
+                clock = _Clock(1_796_500_000.0)
+                commons = self._make_commons(f"commons-6-{label}")
+                commons.ensure_room("agent", title="Agent")
+                ident = Identity(f"neon-fail-guard-{label}")
+                ident.set_setting("daily_budget", 0.0)
+                ident.set_setting("proactive", "on")
+                model = _StubModel(["<done>unreachable</done>"])
+                life = self._make_life(ident, commons, model, clock)
+                life.tree.evolve(
+                    authority="owner",
+                    op="edit",
+                    name="unhandled_world",
+                    decorator={"cooldown": 120.0},
+                )
+
+                session_attempts = 0
+
+                def failing_session(*args, **kwargs):
+                    nonlocal session_attempts
+                    session_attempts += 1
+                    raise exc_factory()
+
+                life._session = failing_session  # type: ignore[assignment]
+                life.start()
+
+                room_chat = "place-commons-room-agent"
+                t0 = clock.now
+                life._event("commons", self._commons_entry("agent", 1, "trigger failing wake"))
+
+                self.assertTrue(
+                    _wait_for(lambda: session_attempts == 1 and room_chat not in life.busy),
+                    f"{label}: expected exactly one failed wake attempt",
+                )
+                # Give the loop a moment to ensure no tight retry spin occurs.
+                time.sleep(0.15)
+                self.assertEqual(
+                    session_attempts,
+                    1,
+                    f"{label}: failed wake before popping waiting must not spin-retry",
+                )
+                self.assertGreater(
+                    life._fault_backoff_until,
+                    t0,
+                    f"{label}: failed wake must engage fault backoff",
+                )
+                # Pending world event was never popped, and unhandled_world cooldown remains active.
+                pending = list(life.waiting.get(room_chat) or ())
+                self.assertTrue(pending)
+                res = life.tree.judge_tick(life._view(pending[0], chat=room_chat, now=t0 + 5.0))
+                self.assertFalse(res.taken, f"{label}: unhandled_world cooldown must remain hot after failed wake")
+                self.assertAlmostEqual(res.next_cooldown_at or 0.0, t0 + 120.0, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

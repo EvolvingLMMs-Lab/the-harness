@@ -289,7 +289,7 @@ COMPACT = (
     "7. Pending tasks.\n"
     "8. Current work: precisely what you were doing just before this summary.\n"
     "9. Next step: the step that follows directly from the current work.\n"
-    "Reply with the summary only, no program. You must wrap your summary in a <summary></summary> block.")
+    "Reply with the summary only, no program or tool calls. You must wrap your summary in a <summary></summary> block.")
 COMPACTED = (
     "This session is being continued from a previous conversation that ran out of context. The summary below "
     "covers the earlier portion of the conversation. Recent messages are preserved verbatim. The kernel with "

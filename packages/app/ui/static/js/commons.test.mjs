@@ -65,7 +65,7 @@ describe('Spaces UI unification and sidebar dedup contracts', () => {
     it('app.css places .cm-body in the unified rounded stage and uses only valid --ar-* tokens', () => {
         const css = readFileSync(join(__dirname, '..', 'app.css'), 'utf8')
         assert.match(css, /\.cu-body,\s*\.cm-body\s*\{/)
-        for (const badToken of ['--ar-border', '--ar-card', '--ar-hover', '--ar-active']) {
+        for (const badToken of ['--ar-border', '--ar-card', '--ar-hover', '--ar-active', '--ar-err', '--ar-sans', '--head-h']) {
             assert.ok(!css.includes(badToken), `app.css must not reference undefined token ${badToken}`)
         }
     })

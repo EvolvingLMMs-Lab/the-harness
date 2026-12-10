@@ -1,0 +1,6 @@
+[package]
+name = "minimal-package"
+version = "0.1.0"
+summary = "Minimal starter package demonstrating a custom environment-independent skill"
+harness = ">=0.89.0,<2"
+license = "MIT"

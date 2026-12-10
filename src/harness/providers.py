@@ -382,17 +382,21 @@ def model_role(settings: dict, advanced: dict | None = None) -> dict:
     advanced = advanced or {}
     role = {"model": settings["model"]}
     provider = None if is_agent(settings["provider"]) else PROVIDERS[settings["provider"]]
+    stream = settings.get("stream") if type(settings.get("stream")) is bool else (
+        advanced.get("stream") if type(advanced.get("stream")) is bool else True
+    )
     if provider is None:
         # An ACP agent runs its own turns (runtime/decision/model.py AgentChoice).
         role.update(backend="acp", agent=settings["provider"])
     elif provider.backend == "openrouter":
-        # Streamed, as configs/models' OpenRouter files are: chunks keep coming while the
-        # model thinks, so a dropped connection shows within the read timeout.
-        role.update(backend="openrouter", stream=True)
+        # Streamed by default, as configs/models' OpenRouter files are: chunks keep coming
+        # while the model thinks, so a dropped connection shows within the read timeout.
+        role.update(backend="openrouter", stream=stream)
         if settings.get("base_url"):
             role["base_url"] = settings["base_url"]
     else:
-        role.update(backend="openai_chat", base_url=settings.get("base_url") or provider.base_url)
+        role.update(backend="openai_chat", base_url=settings.get("base_url") or provider.base_url,
+                    stream=stream)
         if provider.key_env:
             role["api_key_env"] = provider.key_env
         if provider.max_tokens_key:

@@ -4,6 +4,26 @@ title: 变更记录
 
 以下记录各个公开版本的变更。
 
+## 0.90.0
+
+- 将审批安全扫描中的解释器检测限定在 heredoc 正文与常规说明参数之外，把 PowerShell/POSIX heredoc 剥离合并为单次扫描，补充 PowerShell `iex`/`invoke-expression` 检测，并加固内联解释器代码中的凭证路径拆分扫描。
+- 停止对话时自动清空排队中的后台唤醒任务，禁止已中断回合继续触发后续复盘或重新唤醒，隐藏零输出后台中断在前台对话中的幽灵提示，并在桌面端与终端对话中本地化中断原因显示。
+- 将后台学习复盘与记忆整理独立至不可见的内部维护通道（`__maintenance__`），在 L4 层强制隔离允许调用的宿主工具边界，并在桌面端与终端 TUI 中统一展示后台状态与取消控制。
+- 在「自定义」中用事件和事实仿真行为树，查看命中路径及是否会唤醒模型，不执行动作，也不记录使用次数。
+- 支持在对话内直接播放视频（原生视频产物、自包含 HTML 交互卡片与本地 Markdown 媒体，带 HTTP Range 分片拖动），并修复桌面端中相对路径、文档内相对链接、带行号链接与跨项目本地文件点击打开时的路径解析。
+- 当该身份尚无任何对话时，`the-harness --continue` 现在会给出清晰的用法错误提示，而不再以内部的 `max() arg is an empty sequence` 回溯报错。
+- 在后台与同步上下文压缩时保留主模型的 KV-Cache 前缀（`system_extra`、已激活 `tools` 及历史推理剥离），并将包装聊天模型的 `Thought._complete()` 参数透传（`cancellation` 与 `tools`）与 `TaskRun._complete()` 对齐。
+- 修复宿主对话进入终态且未生成 summary 文件时 `/api/stream` SSE 流无法结束的问题，并让 `api_limits` 同样作用于 `api_aliases` 别名路由（如 `/api/ghost/attach`）。
+- 修复 `permissions.py` 与 `isolation.py` 中的内核审计钩子绕过漏洞：基于解析后路径检测凭证访问、校验 `os.symlink` 目标路径、为 `os.exec*`/`os.spawn*`/`os.posix_spawn` 还原完整 `argv`、在 `install_private_guard` 中规范化 Windows `\\?\` 扩展路径，并在 `install_network_guard` 中拦截未授权 UDP 与 DNS 解析调用。
+- 加固 L4 审批分类逻辑：防止外部工具通过嵌套参数或自由文本伪造 `harness-host` 桥接工具，阻止带管道/换行/命令替换/危险标志的 Shell 命令被误判为只读或绕过凭证检测，并在规范动词中保留 `irreversible` 效应类型。
+- 对 MCP OAuth 本地回调页进行 HTML 转义并添加严格 CSP，校验所有发现的 OAuth 元数据与端点仅允许 `http://`/`https://` 协议，使用恒定时间比对 `state`，并在客户端注册失败时关闭监听套接字防止泄漏。
+- 对无需分块 `cache_control` 标记的 OpenAI 兼容接口将纯文本消息块数组展平为普通字符串、移除与其他内容并存的空文本块，并将提供商 HTTP 错误详情截断上限从 500 提升至 2000 字符，避免校验报错丢失关键分支信息。
+- 当周期性反应处在尚未成立的条件之下时，不再让反应循环满速空转；它会退避等待，并在条件成立时立即触发。
+- 在 `read_sse()` 中忽略不含数据的 SSE 事件（如 `event: ping\n\n`）并在 `_read_sse()` 中跳过空负载以避免 `JSONDecodeError` 中断流式输出，同时保留流式返回的 `annotations`（`url_citation`）。
+- 拒绝以 `-` 开头的 SSH 主机名和用户名，并在 OpenSSH 命令参数中于目标主机前添加 `--` 选项终止符。
+- 在 `TaskRun._out_program` 中强制执行 `action_guard("python", ...)`，防止 XML `<python>` 代码块绕过生长行为树的 `action_stop` 拦截规则，并将原生 `verify` 的 `ThoughtCancelled` 回退原因由无效的 `"event"` 修正为合法的 `"verify"`。
+- 移除终端 TUI 中 `"merge"` 与 `"steer"` 的仅单会话限制，使 Agent 对话中的 worktree `/merge` 与实时 `/steer` 可正常触发，并将 `/calendar` 重复选项与后端 `(None, "daily", "weekly")` 对齐（将“不重复”规范化为 `None`）。
+
 ## 0.89.0
 
 - ACP 会话优先通过协议原生 `systemPrompt` 追加（标准 `sessionCapabilities.systemPrompt` 与 Antigravity `_meta.antigravity.systemPrompt.append`）或隔离会话目录内统一的 `AGENTS.md`（Gemini CLI 通过 `.gemini/settings.json` 指向同一份 `AGENTS.md`，绝不写入用户项目目录）交付静态身份与行为准则；原生 API 会话将每轮动态上下文按时间顺序以对话中 `system` 消息交付（对仅支持首条 `system` 的模型自动折叠），并移除外部附件式与磁盘文件名提示的异化包装。

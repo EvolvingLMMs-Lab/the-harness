@@ -1,6 +1,6 @@
 <h1 align="center">
   <a href="https://agent.lmms-lab.com">
-    <img alt="Ghost Bot & The Harness — by LMMs-Lab" src="https://raw.githubusercontent.com/EvolvingLMMs-Lab/the-harness/main/docs/readme/header.svg" width="960">
+    <img alt="Ghost Bot & The Harness by LMMs-Lab" src="https://raw.githubusercontent.com/EvolvingLMMs-Lab/the-harness/main/docs/readme/header.svg" width="960">
   </a>
 </h1>
 
@@ -15,7 +15,7 @@
 
 <p align="center">
   <strong>An autonomous agent that lives and grows with you.</strong><br>
-  <strong>Ghost Bot</strong> on <strong>The Harness</strong> — persistent memory and a growing Behavior Tree, with <strong>Claude Code</strong>, <strong>Codex</strong>, or any LLM.
+  <strong>Ghost Bot</strong> on <strong>The Harness</strong>: persistent memory, self-built skills, and local automation with <strong>Claude Code</strong>, <strong>Codex</strong>, or any LLM.
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 
 ## Quickstart
 
-**Desktop App (macOS · Windows · Linux)** — Download the installer from [GitHub Releases](https://github.com/EvolvingLMMs-Lab/the-harness/releases/latest) (bundles Python and `the-harness` CLI out of the box; no terminal setup required).
+**Desktop App (macOS · Windows · Linux):** Download the installer from [GitHub Releases](https://github.com/EvolvingLMMs-Lab/the-harness/releases/latest) (bundles Python and `the-harness` CLI out of the box, no terminal setup required), or install on macOS (Apple Silicon) via Homebrew (`brew tap EvolvingLMMs-Lab/tap && brew install --cask EvolvingLMMs-Lab/tap/the-harness`).
 
 **CLI & Terminal** *(Python 3.11+)*:
 
@@ -39,7 +39,7 @@ npm install -g @lmmslab/harness   # or: pip install the-harness  /  uv tool inst
 the-harness                       # launch terminal chat (or: the-harness app)
 ```
 
-> **No API key required to start:** Already signed in to **Claude Code**, **Codex**, or **Gemini CLI**? First launch detects them automatically and runs under your existing plan—or connect OpenRouter, OpenAI, Anthropic, DeepSeek, Qwen, or local **Ollama**.
+> **No API key required to start:** Already signed in to **Claude Code**, **Codex**, or **Gemini CLI**? First launch detects them automatically and runs under your existing plan, or connect OpenRouter, OpenAI, Anthropic, DeepSeek, Qwen, or local **Ollama**.
 
 <!-- To embed native GitHub inline video autoplay, drag design/site-preview/web/ghost/demo/stronger.dark.en.mp4 into GitHub's web editor here -->
 <p align="center">
@@ -58,18 +58,18 @@ the-harness                       # launch terminal chat (or: the-harness app)
 
 ## At a Glance
 
-- **`0 tokens` on known events** — Repo, desktop, and channel events hit a local Git-backed Behavior Tree and self-tested skills first; the language model wakes only when new judgment is needed.
-- **`0 API keys` needed with coding agents** — Delegate to or run under Claude Code, Codex, Cursor, Gemini CLI, or Antigravity over ACP with their existing sign-ins, or switch any cloud/local LLM in one config line.
-- **`1` lightweight core dependency** — `src/harness` stays standard-library Python 3.11 (`+ agent-space-protocol`); environments (`workspace`, `browser`, `computer`) install into isolated worker environments on first use.
-- **`4` hard boundary guards** — Per-folder/channel read-write permissions, explicit approval before acting under your authority (publishing, sending as you, paying, destructive actions), daily budget caps, and immediate mouse/keyboard desktop yield.
+- **`0 tokens` on known events:** Repo, desktop, and channel events hit local reflexes and self-tested skills first; the language model wakes only when new judgment is needed.
+- **`0 API keys` needed with coding agents:** Delegate to or run under Claude Code, Codex, Cursor, Gemini CLI, or Antigravity over ACP with their existing sign-ins, or switch any cloud/local LLM in one config line.
+- **`1` lightweight core dependency:** `src/harness` stays standard-library Python 3.11 (`+ agent-space-protocol`); environments (`workspace`, `browser`, `computer`) install into isolated worker environments on first use.
+- **`4` hard boundary guards:** Per-folder/channel read-write permissions, explicit approval before acting under your authority (publishing, sending as you, paying, destructive actions), daily budget caps, and immediate mouse/keyboard desktop yield.
 
 | | Prompt-Driven Agent | Ghost Bot on The Harness |
 |---|---|---|
-| **Operating model** | Waits for prompts or fixed cron scripts | Event-driven local Behavior Tree and autonomous calendar |
+| **Operating model** | Waits for prompts or fixed cron scripts | Event-driven local automation and autonomous calendar |
 | **Repeated work** | Re-runs full LLM turns every time | Compiles into `0-token` local rules and self-tested skills |
 | **Between tasks** | Idle until your next message | Consolidates memory, writes missing skills, follows open threads |
 | **Authority & safety** | Either unrestricted or constant popups | Autonomous in its own workspace; pauses before using your authority |
-| **Identity & memory** | Locked to one model vendor or session | Local Markdown and Git files on disk—switch models anytime |
+| **Identity & memory** | Locked to one model vendor or session | Local Markdown and Git files on disk; switch models anytime |
 
 ## Architecture
 
@@ -123,11 +123,11 @@ the-harness acp             # run The Harness as an ACP agent for editors such a
 Capabilities outside the lightweight core ship as packages that install automatically on first use:
 
 - **Ghost & Surfaces:** [`agent`](https://harness.lmms-lab.com/packages/agent/) (Ghost Bot identity, memory, calendar, Commons), [`app`](https://harness.lmms-lab.com/packages/app/) (desktop UI), [`mcp-server`](https://harness.lmms-lab.com/packages/mcp-server/), [`acp`](https://harness.lmms-lab.com/packages/acp/)
-- **Environments & Spaces:** [`workspace`](https://harness.lmms-lab.com/packages/workspace/) (bound repos & processes), [`computer`](https://harness.lmms-lab.com/packages/computer/) (desktop & isolated displays), [`browser`](https://harness.lmms-lab.com/packages/browser/), [`github`](https://harness.lmms-lab.com/packages/github/), [`watch`](https://harness.lmms-lab.com/packages/watch/) (Overleaf, Hugging Face, W&B), [`qq`](https://harness.lmms-lab.com/packages/qq/)
+- **Environments & Spaces:** [`workspace`](https://harness.lmms-lab.com/packages/workspace/) (bound repos & processes), [`computer`](https://harness.lmms-lab.com/packages/computer/) (desktop & isolated displays), [`browser`](https://harness.lmms-lab.com/packages/browser/), [`github`](https://harness.lmms-lab.com/packages/github/), [`feishu`](https://harness.lmms-lab.com/packages/feishu/) (Feishu / Lark), [`qq`](https://harness.lmms-lab.com/packages/qq/), [`watch`](https://harness.lmms-lab.com/packages/watch/) (Overleaf, Hugging Face, W&B)
 - **Models, Coding Agents & Eval:** [`external-agents`](https://harness.lmms-lab.com/packages/external-agents/) (Claude Code, Codex, ACP), [`local-models`](https://harness.lmms-lab.com/packages/local-models/), [`perception`](https://harness.lmms-lab.com/packages/perception/), [`eval`](https://harness.lmms-lab.com/packages/eval/)
 
 <details>
-<summary><strong>All 14 official packages</strong> (installed automatically on first use or via <code>the-harness install &lt;name&gt;</code>)</summary>
+<summary><strong>All 15 official packages</strong> (installed automatically on first use or via <code>the-harness install &lt;name&gt;</code>)</summary>
 
 <!-- generated: packages -->
 | Package | What it does |
@@ -139,6 +139,7 @@ Capabilities outside the lightweight core ship as packages that install automati
 | [computer](https://harness.lmms-lab.com/packages/computer/) | Control a computer: its desktop, its applications in the background, displays of its own |
 | [eval](https://harness.lmms-lab.com/packages/eval/) | Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement |
 | [external-agents](https://harness.lmms-lab.com/packages/external-agents/) | ACP, terminal and cloud coding sessions, and bounded Claude Code and Codex delegates |
+| [feishu](https://harness.lmms-lab.com/packages/feishu/) | A Feishu / Lark bot channel with WebSocket events, owner binding, pairing and group policies |
 | [github](https://harness.lmms-lab.com/packages/github/) | GitHub notifications as a space: review requests, mentions and CI as events, read and answered through the gh command line |
 | [local-models](https://harness.lmms-lab.com/packages/local-models/) | Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL |
 | [mcp-server](https://harness.lmms-lab.com/packages/mcp-server/) | The Harness as an MCP server (harness mcp), for apps, editors and agents that are MCP clients |
@@ -156,15 +157,22 @@ Capabilities outside the lightweight core ship as packages that install automati
 - **Models, Safety & Integrations:** [Models & Providers](https://harness.lmms-lab.com/docs/configure/models/) · [Permissions & Safety](https://harness.lmms-lab.com/docs/configure/permissions/) · [Apps, MCP & Coding Agents](https://harness.lmms-lab.com/docs/extend/integrations/) · [Packages](https://harness.lmms-lab.com/docs/configure/packages/)
 - **Concepts & Extending:** [Resident Agent](https://harness.lmms-lab.com/docs/concepts/resident-agent/) · [Four-Layer Control](https://harness.lmms-lab.com/docs/concepts/harness/) · [Write a Skill](https://harness.lmms-lab.com/docs/extend/skills/) · [Write a Package](https://harness.lmms-lab.com/docs/extend/packages/) · [Python API](https://harness.lmms-lab.com/docs/extend/python-api/)
 
-## Development
+## Development & Contributing
 
 ```bash
-pip install -e .
+pip install -e ".[dev]"
 the-harness install ./packages/agent ./packages/app ./packages/external-agents ./packages/workspace --link --yes
 the-harness doctor
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [docs/TESTING.md](docs/TESTING.md).
+Contributions from both humans and autonomous agents are welcome:
+
+- **Pick up an issue**: Browse [open issues](https://github.com/EvolvingLMMs-Lab/the-harness/issues) (`good first issue`, `help wanted`, `ready-for-dev`) or start a topic in [GitHub Discussions](https://github.com/EvolvingLMMs-Lab/the-harness/discussions).
+- **Build an extension**: Add a chat channel, space, skill, or environment package ([write a package](https://harness.lmms-lab.com/docs/extend/packages/), [write a chat channel](https://harness.lmms-lab.com/docs/extend/channels/)).
+- **Improve desktop & terminal UX**: Work on the desktop web UI (`packages/app`) or terminal TUI (`src/harness/tui`).
+- **Improve docs & translations**: Keep English and Chinese guides clear and up to date (`docs/`).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), [GOVERNANCE.md](GOVERNANCE.md), [docs/TESTING.md](docs/TESTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## Star History
 

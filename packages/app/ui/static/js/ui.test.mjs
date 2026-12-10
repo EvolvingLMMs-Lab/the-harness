@@ -15,6 +15,7 @@ class FakeElement {
         this.className = ''
         this.children = []
         this.parentNode = null
+        this.textContent = ''
         this.attrs = new Map()
         this.dataset = {}
         this.style = {}
@@ -25,6 +26,7 @@ class FakeElement {
         this.disabled = false
         this._innerHTML = ''
     }
+    get parentElement() { return this.parentNode }
     get isConnected() {
         let cur = this
         while (cur) {
@@ -43,6 +45,15 @@ class FakeElement {
             ms.className = 'ms'
             ms.parentNode = this
             this.children.push(ms)
+        }
+        if (this._innerHTML.includes('class="pal-list"')) {
+            const inp = new FakeElement('input')
+            inp.value = ''
+            inp.parentNode = this
+            const palList = new FakeElement('div')
+            palList.className = 'pal-list'
+            palList.parentNode = this
+            this.children.push(inp, palList)
         }
     }
     append(...nodes) {
@@ -86,6 +97,13 @@ class FakeElement {
     }
     querySelector(sel) {
         if (sel === '.ms') return this.children.find((c) => c.className === 'ms') || null
+        if (sel === 'input') return this.children.find((c) => c.tagName === 'INPUT') || null
+        if (sel === '.pal-list') return this.children.find((c) => c.className === 'pal-list') || null
+        if (sel === '.sb-label') return this.children.find((c) => c.className === 'sb-label') || null
+        const hidMatch = sel.match(/^input\[type="hidden"\]\[name="([^"]+)"\]$/)
+        if (hidMatch) {
+            return this.children.find((c) => c.tagName === 'INPUT' && c.attrs.get('type') === 'hidden' && c.attrs.get('name') === hidMatch[1]) || null
+        }
         return null
     }
     querySelectorAll() { return [] }
@@ -158,7 +176,8 @@ globalThis.innerHeight = win.innerHeight
 globalThis.addEventListener = win.addEventListener.bind(win)
 globalThis.removeEventListener = win.removeEventListener.bind(win)
 
-const { menu, closeMenu, menuOpen, scrollAffectsTarget, tips, rectsIntersect, hasOpenOverlay, hasOverlayOccluding, MODAL_OVERLAY_SELECTOR, FLOATING_OVERLAY_SELECTOR } = await import('./ui.js')
+const { menu, closeMenu, menuOpen, scrollAffectsTarget, tips, rectsIntersect, hasOpenOverlay, hasOverlayOccluding, MODAL_OVERLAY_SELECTOR, FLOATING_OVERLAY_SELECTOR, selectTriggerHtml, wireSelect } = await import('./ui.js')
+const { openPalette, closePalette, paletteOpen } = await import('./palette.js')
 
 function buildShellFixture() {
     doc.body.children = []
@@ -368,4 +387,145 @@ test('tooltips flip above anchor when placing below would be occluded by native 
         doc.querySelector = origQs
         root.remove()
     }
+})
+
+test('openPalette mounts .pal-layer inside .app-body below Row-1 .pg-titlebar', () => {
+    const origQs = doc.querySelector
+    const appEl = new FakeElement('div')
+    appEl.className = 'app'
+    const titlebarEl = new FakeElement('header')
+    titlebarEl.className = 'pg-titlebar'
+    const appBodyEl = new FakeElement('div')
+    appBodyEl.className = 'app-body'
+    appEl.append(titlebarEl, appBodyEl)
+    doc.body.append(appEl)
+
+    doc.querySelector = (sel) => {
+        if (sel === '.app-body') return appBodyEl
+        if (sel === '.app') return appEl
+        return null
+    }
+    try {
+        openPalette([{ title: 'New chat', group: 'Everywhere', run() {} }])
+        assert.equal(paletteOpen(), true)
+        const palInBody = appBodyEl.children.find((c) => c.className === 'pal-layer')
+        assert.ok(palInBody, '.pal-layer must mount inside .app-body')
+        assert.deepEqual(appEl.children, [titlebarEl, appBodyEl], '.app direct children must stay [titlebar, appBody]')
+        assert.equal(closePalette(), true)
+        assert.equal(paletteOpen(), false)
+        assert.equal(appBodyEl.children.length, 0)
+
+        // Fallback to .app when .app-body is absent.
+        doc.querySelector = (sel) => (sel === '.app' ? appEl : null)
+        openPalette([{ title: 'Settings', group: 'Everywhere', run() {} }])
+        assert.ok(appEl.children.some((c) => c.className === 'pal-layer'))
+        assert.equal(closePalette(), true)
+    } finally {
+        closePalette()
+        doc.querySelector = origQs
+        appEl.remove()
+    }
+})
+
+test('FLOATING_OVERLAY_SELECTOR registers background, autocomplete, mention, and panel search popovers', () => {
+    for (const token of ['.pg-bg-pop', '.pg-ac', '.cm-mention-pop', '.sp-search-pop']) {
+        assert.ok(FLOATING_OVERLAY_SELECTOR.includes(token), `FLOATING_OVERLAY_SELECTOR missing ${token}`)
+    }
+    const stageRect = { left: 760, right: 1260, top: 80, bottom: 780, width: 500, height: 700 }
+    const origQsa = doc.querySelectorAll
+    try {
+        // Hidden autocomplete / mention / search popovers must not report open or occlude.
+        const hiddenPops = ['.pg-ac', '.cm-mention-pop', '.sp-search-pop'].map((cls) => {
+            const node = new FakeElement('div')
+            node.className = cls.slice(1)
+            node.hidden = true
+            node.getBoundingClientRect = () => ({ left: 800, right: 1000, top: 120, bottom: 320, width: 200, height: 200 })
+            return node
+        })
+        doc.querySelectorAll = (sel) => (sel.includes('.pg-bg-pop') ? hiddenPops : [])
+        assert.equal(hasOpenOverlay(), false)
+        assert.equal(hasOverlayOccluding(stageRect), false)
+
+        // Visible .pg-bg-pop on the left sidebar blocks approval focus-steal but does not occlude right stage.
+        const bgPop = new FakeElement('div')
+        bgPop.className = 'pg-bg-pop'
+        bgPop.getBoundingClientRect = () => ({ left: 10, right: 234, top: 620, bottom: 740, width: 224, height: 120 })
+        doc.querySelectorAll = (sel) => (sel.includes('.pg-bg-pop') ? [bgPop] : [])
+        assert.equal(hasOpenOverlay(), true)
+        assert.equal(hasOverlayOccluding(stageRect), false)
+
+        // Intersecting .pg-bg-pop or visible .sp-search-pop DOES occlude the right native stage.
+        bgPop.getBoundingClientRect = () => ({ left: 620, right: 860, top: 620, bottom: 740, width: 240, height: 120 })
+        assert.equal(hasOverlayOccluding(stageRect), true)
+
+        const searchPop = hiddenPops[2]
+        searchPop.hidden = false
+        doc.querySelectorAll = (sel) => (sel.includes('.sp-search-pop') ? [searchPop] : [])
+        assert.equal(hasOpenOverlay(), true)
+        assert.equal(hasOverlayOccluding(stageRect), true)
+    } finally {
+        doc.querySelectorAll = origQsa
+    }
+})
+
+test('selectTriggerHtml and wireSelect expose synchronous .value, hidden input sync, and onchange firing', () => {
+    const html = selectTriggerHtml({
+        cls: 'field',
+        value: 'wake',
+        label: 'Wake agent',
+        inputName: 'do_kind',
+        attrs: 'data-do-kind',
+    })
+    assert.match(html, /class="select-btn field"/)
+    assert.match(html, /data-input-name="do_kind"/)
+    assert.match(html, /<input type="hidden" name="do_kind" value="wake">/)
+
+    const labelWrap = new FakeElement('label')
+    const btn = new FakeElement('button')
+    btn.className = 'select-btn field'
+    btn.dataset.value = 'wake'
+    btn.dataset.inputName = 'do_kind'
+    const lbl = new FakeElement('span')
+    lbl.className = 'sb-label'
+    btn.append(lbl)
+    const hidden = new FakeElement('input')
+    hidden.setAttribute('type', 'hidden')
+    hidden.setAttribute('name', 'do_kind')
+    hidden.value = 'wake'
+    labelWrap.append(btn, hidden)
+
+    const onChanges = []
+    const domChanges = []
+    const ctrl = wireSelect(btn, {
+        options: [
+            { value: 'wake', label: 'Wake agent' },
+            { value: 'inject', label: 'Inject context' },
+            { value: 'none', label: 'Composite only' },
+        ],
+        value: 'wake',
+        onChange: (val, prev) => onChanges.push([val, prev]),
+    })
+    btn.onchange = (ev) => domChanges.push(ev.target.value)
+
+    assert.equal(btn.value, 'wake')
+    assert.equal(lbl.textContent, 'Wake agent')
+    assert.equal(hidden.value, 'wake')
+    assert.equal(btn._select, ctrl)
+
+    // Programmatic .value assignment updates dataset, label, and hidden input silently.
+    btn.value = 'none'
+    assert.equal(btn.value, 'none')
+    assert.equal(btn.dataset.value, 'none')
+    assert.equal(lbl.textContent, 'Composite only')
+    assert.equal(hidden.value, 'none')
+    assert.equal(onChanges.length, 0)
+    assert.equal(domChanges.length, 0)
+
+    // Non-silent setValue fires both onChange and btn.onchange and syncs hidden input.
+    ctrl.setValue('inject')
+    assert.equal(btn.value, 'inject')
+    assert.equal(lbl.textContent, 'Inject context')
+    assert.equal(hidden.value, 'inject')
+    assert.deepEqual(onChanges, [['inject', 'none']])
+    assert.deepEqual(domChanges, ['inject'])
 })

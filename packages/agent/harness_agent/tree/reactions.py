@@ -450,33 +450,54 @@ def _match_value(have: Any, wanted: Any) -> bool:
     if isinstance(wanted, list):
         return have in wanted
     if isinstance(wanted, dict):
+        if not wanted:
+            return False
+        matched_any = False
         if "matches" in wanted:
+            matched_any = True
             pat = str(wanted["matches"])
             if isinstance(have, (list, tuple, set)):
-                return any(fnmatch.fnmatch(str(item), pat) for item in have)
-            return have is not None and fnmatch.fnmatch(str(have), pat)
+                if not any(fnmatch.fnmatch(str(item), pat) for item in have):
+                    return False
+            elif have is None or not fnmatch.fnmatch(str(have), pat):
+                return False
         if "contains" in wanted:
+            matched_any = True
             needle = wanted["contains"]
             if isinstance(have, str):
-                return str(needle).lower() in have.lower()
-            if isinstance(have, (list, tuple, set)):
-                return needle in have
-            return False
+                if str(needle).lower() not in have.lower():
+                    return False
+            elif isinstance(have, (list, tuple, set)):
+                if needle not in have:
+                    return False
+            else:
+                return False
         if "in" in wanted:
-            return have in wanted["in"]
+            matched_any = True
+            if have not in wanted["in"]:
+                return False
         if "not_is" in wanted:
-            return have != wanted["not_is"]
-        if have is None:
-            return False
-        if "below" in wanted:
-            return have < wanted["below"]
-        if "lte" in wanted:
-            return have <= wanted["lte"]
-        if "above" in wanted:
-            return have > wanted["above"]
-        if "gte" in wanted:
-            return have >= wanted["gte"]
-        return False
+            matched_any = True
+            if have == wanted["not_is"]:
+                return False
+        for op_key in ("below", "lte", "above", "gte"):
+            if op_key in wanted:
+                matched_any = True
+                if have is None:
+                    return False
+                try:
+                    rhs = wanted[op_key]
+                    if op_key == "below" and not (have < rhs):
+                        return False
+                    if op_key == "lte" and not (have <= rhs):
+                        return False
+                    if op_key == "above" and not (have > rhs):
+                        return False
+                    if op_key == "gte" and not (have >= rhs):
+                        return False
+                except TypeError:
+                    return False
+        return matched_any
     return have == wanted
 
 
@@ -594,14 +615,17 @@ def holds(condition: dict, view: dict) -> bool:
             return have is not None and fnmatch.fnmatch(str(have), pat)
         if have is None:
             return False
-        if "below" in condition:
-            return have < condition["below"]
-        if "lte" in condition:
-            return have <= condition["lte"]
-        if "above" in condition:
-            return have > condition["above"]
-        if "gte" in condition:
-            return have >= condition["gte"]
+        try:
+            if "below" in condition:
+                return have < condition["below"]
+            if "lte" in condition:
+                return have <= condition["lte"]
+            if "above" in condition:
+                return have > condition["above"]
+            if "gte" in condition:
+                return have >= condition["gte"]
+        except TypeError:
+            return False
     return False
 
 
@@ -5459,7 +5483,7 @@ class Tree:
                     self._commit_nodes(f"{reason}: remove {clean_name}", author="owner", removed=[clean_name])
                     self._reload_from_disk()
                 if clear_provenance:
-                    st_nodes = self._stats.get("nodes") if isinstance(self._stats.get("nodes"), dict) else {}
+                    st_nodes = self._stats
                     if clean_name in st_nodes:
                         st_nodes.pop(clean_name, None)
                         self._save_stats()
@@ -5476,7 +5500,7 @@ class Tree:
             self._commit_nodes(f"{reason}: restore {clean_name}", author="owner", changed=[restored])
             self._reload_from_disk()
             if clear_provenance or provenance_before is not None:
-                st_nodes = self._stats.setdefault("nodes", {})
+                st_nodes = self._stats
                 if provenance_before is None:
                     cur_st = st_nodes.get(clean_name)
                     if isinstance(cur_st, dict):

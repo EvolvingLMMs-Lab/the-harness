@@ -589,7 +589,9 @@ class Calendar:
         for chat in self.life.chats.ids():
             learned += [r for r in self.life.chats.read(chat) if r["event"] == "learned" and r["time"] >= since]
         spent = self.identity.account()
-        days = {datetime.fromtimestamp(t).date().isoformat() for t in (since, now)}
+        first_day = datetime.fromtimestamp(min(since, now)).date()
+        last_day = datetime.fromtimestamp(max(since, now)).date()
+        days = [(first_day + timedelta(days=i)).isoformat() for i in range((last_day - first_day).days + 1)]
         cost = sum(spent.day(day)["cost_usd"] for day in days)
         waiting = self.life.approvals.pending()
         lines = [f"Since {iso(since)}:"]
@@ -606,8 +608,17 @@ class Calendar:
             lines.append(f"- Asleep: " + ", ".join(f"{iso(r['start'])}–{iso(r['end'])}" for r in asleep))
         lines.append(f"- Learned: " + (", ".join(str(r.get("name")) for r in learned) if learned else "nothing new"))
         lines.append(f"- Spent: ${cost:.2f}")
-        lines.append(f"- Waiting for your approval: " + (", ".join(f"{r['code']} {r['what']}" for r in waiting)
-                                                         if waiting else "nothing"))
+        lines.append(
+            "- Waiting for your approval: "
+            + (
+                ", ".join(
+                    f"{r.get('channel_code') or r.get('code') or r.get('id', '?')} {r.get('what', '')}".strip()
+                    for r in waiting
+                )
+                if waiting
+                else "nothing"
+            )
+        )
         unfinished = [r for r in did if r.get("outcome") in ("failed", "unknown", "cancelled", None)]
         if unfinished:
             lines.append("- Left unfinished: " + "; ".join(str(r.get("title")) for r in unfinished[:5]))

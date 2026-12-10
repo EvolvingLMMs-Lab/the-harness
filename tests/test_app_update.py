@@ -117,7 +117,8 @@ class AppUpdateTests(TestCase):
         self.assertEqual(update.update(self.server, {})["dismissed"], "9.9.9")
 
     def test_without_the_shell_it_is_a_pip_install(self):
-        with mock.patch.object(core_update, "latest", return_value={"version": "99.0.0", "checked": 1}):
+        # update.py imports latest from harness.sdk, so the sdk's name is the one to replace.
+        with mock.patch("harness.sdk.latest", return_value={"version": "99.0.0", "checked": 1}):
             view = update.update(self.server, {"action": "check"})
         self.assertEqual(view["installer"], "pip")
         self.assertTrue(view["pip"]["newer"])
@@ -200,3 +201,32 @@ class PipUpdateTests(TestCase):
         from harness.cli import core_commands
 
         self.assertIn("update", core_commands())
+
+
+class AppSdkImportContractTests(TestCase):
+    """The names `cli.py`, `shell.py` and `update.py` import from `harness.sdk` are public
+    (issue #605): the app package may not reach into `harness.host`, `harness.settings` or
+    `harness.update` directly."""
+
+    def test_the_apps_names_are_sdk_exports(self):
+        from harness import sdk
+
+        for name in ("Host", "channel", "version", "read", "change", "bundled", "cached", "newer", "latest"):
+            with self.subTest(name=name):
+                self.assertIn(name, dir(sdk))
+                self.assertIsNotNone(getattr(sdk, name))
+
+    def test_the_settings_names_are_the_core_ones(self):
+        from harness import sdk
+        from harness import settings
+
+        self.assertIs(sdk.read, settings.read)
+        self.assertIs(sdk.change, settings.change)
+
+    def test_the_update_names_are_the_core_ones(self):
+        from harness import sdk
+        from harness import update
+
+        for name in ("bundled", "cached", "newer", "latest"):
+            with self.subTest(name=name):
+                self.assertIs(getattr(sdk, name), getattr(update, name))

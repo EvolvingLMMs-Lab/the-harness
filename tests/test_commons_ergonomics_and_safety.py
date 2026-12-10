@@ -540,6 +540,255 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         self.assertEqual(ident.presence()["text"], "Deep focus in workspace")
         self.assertEqual(_member_presence(), "Deep focus in workspace")
 
+    def _attach_stub_github_channel(self, ident: Identity, life: Life) -> dict:
+        from harness_agent.places import places as places_module
+
+        row = {"id": "github", "kind": "space", "title": "GitHub", "channel": "github"}
+        places_module.store(ident, [row])
+        place = places_module.Place(dict(row), life.tell)
+        place.online = True
+        life.places["github"] = place
+        life.channel_kinds["github"] = {
+            "login": {"online": "github.online", "verb": "github.login", "text": {}},
+            "owner": None,
+            "pairing": None,
+            "messages": {"event": "github.notification", "reply": None, "send": None},
+        }
+        return place.row
+
+    def test_10_default_channel_space_routes_reactive_events_and_wakes_on_addressed(self):
+        import json
+        from harness_agent.places import places as places_module
+        from harness_agent.runtime.life import REACTIVE_WAITING_CAP
+
+        stub = _StubChat(["<done>reviewed PR</done>"])
+        ident = Identity("gh-reactive")
+        life = self._track(Life(ident, model=lambda *a, **k: stub, orient_on_start=False))
+        life.start()
+        row = self._attach_stub_github_channel(ident, life)
+
+        self.assertEqual(places_module.proactive(ident, row), "off")
+        self.assertFalse(places_module.is_explicit_off(ident, row))
+
+        # 1. Channel lifecycle control event (`github.online`) gets scope="internal", updates
+        #    logged_in state, never queues in waiting, and causes 0 model calls.
+        life.tell(
+            "github",
+            {"type": "github.online", "data": {"online": True, "login": "octo"}, "source": "outside"},
+        )
+        self.assertTrue(_wait_for(lambda: life.logged_in.get("github") is True))
+        time.sleep(0.1)
+        self.assertEqual(life.waiting.get("place-github") or [], [])
+        self.assertEqual(len(stub.calls), 0)
+
+        # 2. Unaddressed notifications on a default channel get scope="reactive":
+        #    recorded in chat history, capped in waiting to REACTIVE_WAITING_CAP, 0 wakes
+        #    (never hitting unhandled_world), has_pending_work=False, uncurated_experience=0.
+        repo_chat = "place-github-repo-acme-app"
+        for i in range(REACTIVE_WAITING_CAP + 5):
+            life.tell(
+                "github",
+                {
+                    "type": "github.notification",
+                    "data": {
+                        "chat": "repo:acme-app",
+                        "repo": "acme/app",
+                        "kind": "Issue",
+                        "reason": "subscribed",
+                        "title": f"Background issue #{i}",
+                        "text": f"Issue in acme/app (subscribed): Background issue #{i}",
+                        "message": f"msg:gh-bg-{i}",
+                        "group_name": "acme/app",
+                        "addressed": False,
+                        "owner": False,
+                    },
+                    "source": "outside",
+                },
+            )
+        self.assertTrue(
+            _wait_for(
+                lambda: len([r for r in life.chats.read(repo_chat, limit=None) if r.get("kind") == "github.notification"])
+                >= REACTIVE_WAITING_CAP + 5
+            )
+        )
+        time.sleep(0.2)
+        self.assertEqual(len(stub.calls), 0)
+        self.assertFalse(life._view(chat="main")["facts"]["has_pending_work"])
+        self.assertEqual(life.maintenance.blackboard_facts(time.time())["uncurated_experience"], 0)
+        buffered = life.waiting.get(repo_chat) or []
+        self.assertEqual(len(buffered), REACTIVE_WAITING_CAP)
+        self.assertTrue(all(ev.get("scope") == "reactive" for ev in buffered))
+        buffered_titles = [(ev.get("data") or {}).get("title") for ev in buffered]
+        self.assertNotIn("Background issue #0", buffered_titles)
+        self.assertIn(f"Background issue #{REACTIVE_WAITING_CAP + 4}", buffered_titles)
+
+        # 3. Addressed PR notification wakes repo chat via `named` with `authority == "other"`
+        #    and delivers both buffered recent context and the addressed PR notification.
+        life.tell(
+            "github",
+            {
+                "type": "github.notification",
+                "data": {
+                    "chat": "repo:acme-app",
+                    "repo": "acme/app",
+                    "kind": "PullRequest",
+                    "reason": "review_requested",
+                    "title": "Fix parser",
+                    "url": "https://github.com/acme/app/pull/7",
+                    "text": "PullRequest in acme/app (review_requested): Fix parser",
+                    "message": "msg:gh-7-1",
+                    "group_name": "acme/app",
+                    "addressed": True,
+                    "owner": False,
+                },
+                "source": "outside",
+            },
+        )
+        self.assertTrue(_wait_for(lambda: len(stub.calls) == 1 and repo_chat not in life.busy, timeout=10.0))
+        reactions = [r for r in life.chats.read(repo_chat, limit=None) if r.get("event") == "reaction"]
+        self.assertTrue(any(r.get("node") == "named" for r in reactions), reactions)
+        self.assertEqual(life._session(repo_chat).authority, "other")
+        shown = json.dumps(stub.calls[-1], ensure_ascii=False)
+        self.assertIn("Fix parser", shown)
+        self.assertIn(f"Background issue #{REACTIVE_WAITING_CAP + 4}", shown)
+
+    def test_11_default_channel_space_honors_explicit_bt_event_rule_without_waking_unmatched(self):
+        stub = _StubChat(["<done>triaged PR</done>"])
+        ident = Identity("gh-bt-rule")
+        life = self._track(Life(ident, model=lambda *a, **k: stub, orient_on_start=False))
+        life.start()
+        self._attach_stub_github_channel(ident, life)
+
+        life.tree.evolve(
+            authority="owner",
+            op="add",
+            name="wake_github_pr",
+            parent="dispatch",
+            before="named",
+            about="wake on any PullRequest notification",
+            when={"event": "github.notification", "match": {"kind": "PullRequest"}},
+            do={"wake": {"whose": "from_event", "mode": "wake"}},
+        )
+
+        repo_chat = "place-github-repo-acme-app"
+        # Unaddressed Issue stays silent.
+        life.tell(
+            "github",
+            {
+                "type": "github.notification",
+                "data": {
+                    "chat": "repo:acme-app",
+                    "repo": "acme/app",
+                    "kind": "Issue",
+                    "reason": "subscribed",
+                    "title": "Unmatched issue",
+                    "text": "Issue in acme/app (subscribed): Unmatched issue",
+                    "message": "msg:gh-issue-1",
+                    "group_name": "acme/app",
+                    "addressed": False,
+                    "owner": False,
+                },
+                "source": "outside",
+            },
+        )
+        self.assertTrue(_wait_for(lambda: any(r.get("kind") == "github.notification" for r in life.chats.read(repo_chat, limit=20))))
+        time.sleep(0.2)
+        self.assertEqual(len(stub.calls), 0)
+
+        # Unaddressed PullRequest matches the explicit BT rule and wakes.
+        life.tell(
+            "github",
+            {
+                "type": "github.notification",
+                "data": {
+                    "chat": "repo:acme-app",
+                    "repo": "acme/app",
+                    "kind": "PullRequest",
+                    "reason": "subscribed",
+                    "title": "New PR #42",
+                    "text": "PullRequest in acme/app (subscribed): New PR #42",
+                    "message": "msg:gh-pr-42",
+                    "group_name": "acme/app",
+                    "addressed": False,
+                    "owner": False,
+                },
+                "source": "outside",
+            },
+        )
+        self.assertTrue(_wait_for(lambda: len(stub.calls) == 1 and repo_chat not in life.busy, timeout=10.0))
+        reactions = [r for r in life.chats.read(repo_chat, limit=None) if r.get("event") == "reaction"]
+        self.assertTrue(any(r.get("node") == "wake_github_pr" for r in reactions), reactions)
+        self.assertEqual(life._session(repo_chat).authority, "other")
+
+    def test_12_explicit_channel_proactive_off_mutes_even_addressed_and_reset_restores_reactive(self):
+        from harness_agent import host
+        from harness_agent.places import places as places_module
+
+        stub = _StubChat(["<done>unmuted wake</done>"])
+        ident = Identity("gh-explicit-mute")
+        life = self._track(Life(ident, model=lambda *a, **k: stub, orient_on_start=False))
+        life.start()
+        self._attach_stub_github_channel(ident, life)
+
+        class _FakeService:
+            def life(self, _name):
+                return life
+
+        srv = SimpleNamespace(background={"agent": _FakeService()})
+        repo_chat = "place-github-repo-acme-app"
+
+        # Explicit spaces.github.proactive="off" mutes even addressed events.
+        host.settings(srv, {"identity": ident.id, "key": "spaces.github.proactive", "value": "off"})
+        self.assertTrue(places_module.is_explicit_off(ident, life.places["github"].row))
+        life.tell(
+            "github",
+            {
+                "type": "github.notification",
+                "data": {
+                    "chat": "repo:acme-app",
+                    "repo": "acme/app",
+                    "kind": "PullRequest",
+                    "reason": "review_requested",
+                    "title": "Muted PR",
+                    "text": "PullRequest in acme/app (review_requested): Muted PR",
+                    "message": "msg:gh-muted-1",
+                    "group_name": "acme/app",
+                    "addressed": True,
+                    "owner": False,
+                },
+                "source": "outside",
+            },
+        )
+        self.assertTrue(_wait_for(lambda: any(r.get("kind") == "github.notification" for r in life.chats.read(repo_chat, limit=20))))
+        time.sleep(0.25)
+        self.assertEqual(len(stub.calls), 0)
+        self.assertEqual(life.waiting.get(repo_chat) or [], [])
+
+        # Resetting spaces.github.proactive=None restores default reactive routing.
+        host.settings(srv, {"identity": ident.id, "key": "spaces.github.proactive", "value": None})
+        self.assertFalse(places_module.is_explicit_off(ident, life.places["github"].row))
+        self.assertEqual(places_module.proactive(ident, life.places["github"].row), "off")
+        life.tell(
+            "github",
+            {
+                "type": "github.notification",
+                "data": {
+                    "chat": "repo:acme-app",
+                    "repo": "acme/app",
+                    "kind": "PullRequest",
+                    "reason": "review_requested",
+                    "title": "PR after unmute",
+                    "text": "PullRequest in acme/app (review_requested): PR after unmute",
+                    "message": "msg:gh-unmuted-2",
+                    "group_name": "acme/app",
+                    "addressed": True,
+                    "owner": False,
+                },
+                "source": "outside",
+            },
+        )
+        self.assertTrue(_wait_for(lambda: len(stub.calls) == 1 and repo_chat not in life.busy, timeout=10.0))
+
 
 if __name__ == "__main__":
     unittest.main()

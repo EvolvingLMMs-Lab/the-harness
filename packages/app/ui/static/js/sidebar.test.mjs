@@ -380,3 +380,97 @@ test('background status pill is hidden when idle, formats ZH/EN labels, renders 
         globalThis.document = prevDoc
     }
 })
+
+test('openBgPopover mounts .pg-bg-pop via overlayHost() and closeBgPopover restores anchor state', () => {
+    const prevDoc = globalThis.document
+    const prevWinAdd = globalThis.window.addEventListener
+    const prevWinRm = globalThis.window.removeEventListener
+    const makeContainer = (tag) => {
+        const children = []
+        return {
+            tagName: tag,
+            children,
+            append(...nodes) {
+                for (const n of nodes) {
+                    n.parentNode = this
+                    children.push(n)
+                }
+            },
+            contains(target) {
+                return target === this || children.includes(target)
+            },
+        }
+    }
+    const body = makeContainer('BODY')
+    const modalDialog = makeContainer('DIALOG')
+    let openDialogs = [modalDialog]
+    const attrs = new Map()
+    let focused = false
+    const anchor = {
+        setAttribute(k, v) { attrs.set(k, String(v)) },
+        getAttribute(k) { return attrs.get(k) ?? null },
+        getBoundingClientRect: () => ({ left: 12, right: 200, top: 680, bottom: 706, width: 188, height: 26 }),
+        focus() { focused = true },
+    }
+    globalThis.window.addEventListener = () => {}
+    globalThis.window.removeEventListener = () => {}
+    globalThis.document = {
+        body,
+        createElement(tag) {
+            const node = {
+                tagName: tag.toUpperCase(),
+                className: '',
+                innerHTML: '',
+                style: {},
+                offsetWidth: 240,
+                offsetHeight: 96,
+                parentNode: null,
+                attrs: new Map(),
+                setAttribute(k, v) { this.attrs.set(k, String(v)) },
+                remove() {
+                    if (!this.parentNode) return
+                    const idx = this.parentNode.children.indexOf(this)
+                    if (idx >= 0) this.parentNode.children.splice(idx, 1)
+                    this.parentNode = null
+                },
+            }
+            return node
+        },
+        querySelectorAll: (sel) => (sel === 'dialog[open]' ? openDialogs : []),
+        contains: (n) => n === anchor,
+        addEventListener() {},
+        removeEventListener() {},
+    }
+    const fakeApp = {
+        identity: { id: 'neon', name: 'Neon' },
+        chats: [{ chat: 'main', kind: 'main', title: 'Main' }],
+        life: { background: { busy: true, stopping: false, tasks: [{ id: 't1', kind: 'dream', target_chat: 'main', started: 900 }] } },
+    }
+    try {
+        // When a modal <dialog open> exists, .pg-bg-pop mounts inside that dialog via overlayHost().
+        const node = sidebar.openBgPopover(fakeApp, anchor)
+        assert.ok(node)
+        assert.equal(node.parentNode, modalDialog, '.pg-bg-pop must mount in active dialog[open] via overlayHost()')
+        assert.equal(body.children.length, 0)
+        assert.equal(anchor.getAttribute('aria-expanded'), 'true')
+
+        // Closing removes popover, resets aria-expanded, and restores anchor focus.
+        assert.equal(sidebar.closeBgPopover(true), true)
+        assert.equal(modalDialog.children.length, 0)
+        assert.equal(anchor.getAttribute('aria-expanded'), 'false')
+        assert.equal(focused, true)
+
+        // When no modal <dialog> is open, mounts in document.body.
+        openDialogs = []
+        const node2 = sidebar.openBgPopover(fakeApp, anchor)
+        assert.ok(node2)
+        assert.equal(node2.parentNode, body)
+        assert.equal(sidebar.closeBgPopover(false), true)
+        assert.equal(body.children.length, 0)
+    } finally {
+        sidebar.closeBgPopover(false)
+        globalThis.document = prevDoc
+        globalThis.window.addEventListener = prevWinAdd
+        globalThis.window.removeEventListener = prevWinRm
+    }
+})

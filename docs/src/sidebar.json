@@ -89,6 +89,16 @@
     }
   },
   {
+    "label": "Contribute",
+    "items": [
+      "contribute/getting-started",
+      "contribute/architecture"
+    ],
+    "translations": {
+      "zh-CN": "参与贡献"
+    }
+  },
+  {
     "label": "Reference",
     "items": [
       "reference/cli",

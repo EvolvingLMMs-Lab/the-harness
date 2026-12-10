@@ -35,17 +35,20 @@ from harness_agent.places.chats import MAIN
 # Shell command prefixes that are strictly read-only inspection (allowed downward via Axiom 1).
 _READONLY_CMD_HEADS = frozenset({
     "ls", "dir", "cat", "type", "head", "tail", "less", "more", "wc", "stat", "file",
-    "pwd", "rg", "grep", "egrep", "fgrep", "find", "fd", "tree", "which", "where", "readlink",
-    "realpath", "du", "df", "echo", "printf", "sort", "uniq", "cut", "tr", "awk", "basename",
-    "dirname", "env", "printenv", "export", "true", "false", "test", "[", "for", "do", "done", "in",
+    "pwd", "rg", "grep", "egrep", "fgrep", "fd", "tree", "which", "where", "readlink",
+    "realpath", "du", "df", "echo", "printf", "sort", "uniq", "cut", "tr", "basename",
+    "dirname", "printenv", "true", "false", "test", "[",
     "nl", "tac", "rev", "comm", "diff", "cmp", "md5sum", "sha256sum", "cksum",
     "uname", "whoami", "id", "hostname", "date",
     "get-childitem", "get-content", "select-string", "get-item", "get-itemproperty", "test-path",
     "resolve-path", "rvpa", "split-path", "join-path", "get-location", "gl", "get-filehash",
     "get-command", "gcm", "get-date", "get-process", "gps", "get-member", "gm", "compare-object",
-    "gci", "gc", "sls", "select-object", "select", "where-object", "where", "sort-object",
+    "gci", "gc", "sls", "select-object", "select", "sort-object",
     "measure-object", "measure", "format-table", "ft", "format-list", "fl", "out-string",
-    "write-output", "write-host", "foreach-object", "foreach", "%", "?",
+    "write-output", "write-host",
+})
+_FIND_UNSAFE_FLAGS = frozenset({
+    "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
 })
 _READONLY_GIT_ALWAYS = frozenset({
     "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree",
@@ -77,12 +80,26 @@ _PS_SUBEXPR_WRAPPER_RE = re.compile(
     r"^[@$]?\((?P<inner>.+)\)(?P<prop>(?:\.[A-Za-z_][A-Za-z0-9_]*)*)$",
     re.S,
 )
-_PY_WRITE_MODULES = frozenset({"subprocess", "shutil", "ctypes", "urllib", "http", "socket"})
-_PY_WRITE_ATTRS = frozenset({
-    "write_text", "write_bytes", "unlink", "rmdir", "remove", "rename", "replace",
-    "mkdir", "makedirs", "system", "popen", "chmod", "chown", "truncate",
+_PY_WRITE_MODULES = frozenset({
+    "subprocess", "shutil", "ctypes", "urllib", "http", "socket",
+    "sqlite3", "zipfile", "tarfile", "importlib", "tempfile", "pty",
+    "fcntl", "mmap", "signal", "webbrowser", "ftplib", "smtplib", "xmlrpc",
 })
-_PY_WRITE_BUILTINS = frozenset({"exec", "eval", "compile"})
+_PY_WRITE_ATTRS = frozenset({
+    "write", "writelines", "write_text", "write_bytes", "touch",
+    "unlink", "rmdir", "removedirs", "remove", "rename", "renames", "replace",
+    "mkdir", "makedirs", "link", "symlink", "symlink_to", "hardlink_to",
+    "system", "popen", "startfile", "fork", "kill", "killpg",
+    "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
+    "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+    "posix_spawn", "posix_spawnp",
+    "chmod", "lchmod", "chown", "lchown", "truncate", "ftruncate", "utime", "mkfifo", "mknod",
+})
+_PY_WRITE_BUILTINS = frozenset({
+    "exec", "eval", "compile", "__import__", "getattr", "setattr", "delattr",
+    "globals", "locals", "vars", "breakpoint",
+})
+_PY_READONLY_OPEN_MODES = frozenset({"r", "rt", "rb", "tr", "br"})
 
 
 @dataclass(frozen=True)
@@ -285,40 +302,123 @@ def can_write_folder(
     return True, None
 
 
+def _open_call_is_readonly(node: ast.Call, *, mode_pos: int) -> bool:
+    """True iff an `open(...)` / `Path.open(...)` call uses an explicit read-only literal mode (or default)."""
+    if any(isinstance(arg, ast.Starred) for arg in node.args):
+        return False
+    if any(kw.arg is None for kw in node.keywords):
+        return False
+    mode_node = None
+    if len(node.args) > mode_pos:
+        mode_node = node.args[mode_pos]
+    for kw in node.keywords:
+        if kw.arg == "mode":
+            mode_node = kw.value
+    if mode_node is None:
+        return True
+    if not isinstance(mode_node, ast.Constant) or not isinstance(mode_node.value, str):
+        return False
+    return mode_node.value in _PY_READONLY_OPEN_MODES
+
+
 def _python_snippet_is_readonly(code: str) -> bool:
     """AST-based check: True iff an inline `python -c` snippet performs no writes or subprocesses."""
     try:
         tree = ast.parse(code)
     except SyntaxError:
         return False
+    os_aliases: set[str] = {"os"}
+    io_aliases: set[str] = {"io"}
+    direct_unsafe_names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.split(".", 1)[0] in _PY_WRITE_MODULES:
+                root_mod = alias.name.split(".", 1)[0]
+                if root_mod in _PY_WRITE_MODULES:
                     return False
+                if alias.name == "os":
+                    os_aliases.add(alias.asname or "os")
+                elif alias.name == "io":
+                    io_aliases.add(alias.asname or "io")
         elif isinstance(node, ast.ImportFrom):
-            if (node.module or "").split(".", 1)[0] in _PY_WRITE_MODULES:
+            root_mod = (node.module or "").split(".", 1)[0]
+            if root_mod in _PY_WRITE_MODULES:
                 return False
+            for alias in node.names:
+                if alias.name == "*":
+                    return False
+                bound = alias.asname or alias.name
+                if root_mod == "os" and (alias.name == "open" or alias.name in _PY_WRITE_ATTRS):
+                    direct_unsafe_names.add(bound)
+                elif alias.name in _PY_WRITE_ATTRS:
+                    direct_unsafe_names.add(bound)
         elif isinstance(node, ast.Attribute):
-            if node.attr in _PY_WRITE_ATTRS:
+            if node.attr in _PY_WRITE_ATTRS or node.attr.startswith("__"):
                 return False
         elif isinstance(node, ast.Call):
             fn = node.func
             if isinstance(fn, ast.Name):
-                if fn.id in _PY_WRITE_BUILTINS:
+                if fn.id in _PY_WRITE_BUILTINS or fn.id in direct_unsafe_names:
                     return False
-                if fn.id == "open":
-                    # Only read-only modes allowed (default 'r' / 'rt' / 'rb').
-                    mode = None
-                    if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
-                        mode = node.args[1].value
-                    else:
-                        for kw in node.keywords:
-                            if kw.arg == "mode" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
-                                mode = kw.value.value
-                    if mode is not None and any(ch in mode for ch in ("w", "a", "x", "+")):
+                if fn.id == "open" and not _open_call_is_readonly(node, mode_pos=1):
+                    return False
+            elif isinstance(fn, ast.Attribute) and fn.attr == "open":
+                # `os.open(path, flags)` takes numeric flags and can create/write files: always reject.
+                if isinstance(fn.value, ast.Name) and fn.value.id in os_aliases:
+                    return False
+                if isinstance(fn.value, ast.Name) and fn.value.id in io_aliases:
+                    if not _open_call_is_readonly(node, mode_pos=1):
+                        return False
+                else:
+                    if not _open_call_is_readonly(node, mode_pos=0):
                         return False
     return True
+
+
+def _has_active_shell_expansion(text: str) -> bool:
+    """True when `text` contains command/process substitution (`$(...)`, backticks, `<(...)`,
+    `>(...)`) outside single quotes, or an unquoted single `&` background separator."""
+    quote: str | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+                i += 1
+                continue
+            if ch == "`" or (ch == "$" and i + 1 < n and text[i + 1] == "("):
+                return True
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "`":
+            return True
+        if ch in ("$", "<", ">") and i + 1 < n and text[i + 1] == "(":
+            return True
+        if ch == "&":
+            prev_ch = text[i - 1] if i > 0 else ""
+            next_ch = text[i + 1] if i + 1 < n else ""
+            # Allow `&&` (handled by segment splitter) and `>&2` / `2>&1` / `&>` fd redirects.
+            if next_ch == "&":
+                i += 2
+                continue
+            if prev_ch != ">" and next_ch != ">":
+                return True
+        i += 1
+    return False
 
 
 def _split_shell_tokens(seg: str) -> list[str]:
@@ -330,9 +430,13 @@ def _split_shell_tokens(seg: str) -> list[str]:
 
 
 def _unwrap_shell_wrapper(text: str) -> str:
-    """Unwrap outer `powershell -Command "..."`, `bash -lc "..."`, `cmd /c "..."` wrappers."""
+    """Unwrap outer `powershell -Command "..."`, `bash -lc "..."`, `cmd /c "..."` wrappers
+    only when the command is a single unchained shell invocation (never discarding trailing
+    `&&` / `;` / `|` segments)."""
     cur = text.strip()
     for _ in range(3):
+        if len(_split_shell_segments(cur)) != 1:
+            break
         parts = _split_shell_tokens(cur)
         if len(parts) < 3:
             break
@@ -347,6 +451,8 @@ def _unwrap_shell_wrapper(text: str) -> str:
         elif head in ("bash", "sh", "zsh"):
             for i, tok in enumerate(parts[1:], start=1):
                 if tok in ("-c", "-lc") and i + 1 < len(parts):
+                    if i + 2 != len(parts):
+                        return cur
                     cur = parts[i + 1].strip()
                     break
             else:
@@ -406,7 +512,9 @@ def _is_readonly_git_command(parts: list[str]) -> bool:
     idx = 1
     while idx < len(parts):
         tok = parts[idx]
-        if tok in ("-C", "-c", "--git-dir", "--work-tree", "--namespace"):
+        if tok in ("-c", "--config-env") or tok.startswith(("-c", "--config-env=")):
+            return False
+        if tok in ("-C", "--git-dir", "--work-tree", "--namespace"):
             idx += 2
             continue
         if tok.startswith("-"):
@@ -417,6 +525,8 @@ def _is_readonly_git_command(parts: list[str]) -> bool:
         break
     if not sub:
         return True
+    if sub == "diff" and any(a == "--output" or a.startswith("--output=") for a in sub_args):
+        return False
     if sub in _READONLY_GIT_ALWAYS:
         return True
     if sub == "worktree":
@@ -469,18 +579,11 @@ def is_readonly_shell_command(command: str, *, _depth: int = 0) -> bool:
     text = _unwrap_shell_wrapper(str(command or "").strip())
     if not text:
         return False
+    if _has_active_shell_expansion(text):
+        return False
     masked = _NULL_REDIR_RE.sub(" ", _mask_quoted(text))
     if ">" in masked or _WRITE_SHELL_RE.search(masked):
         return False
-    # Handle `python -c "..."` before splitting on `;` so Python semicolons stay intact.
-    top_parts = _split_shell_tokens(text)
-    if top_parts:
-        top_head = os.path.basename(top_parts[0].strip("\"'")).lower()
-        if top_head in ("python", "python3", "python.exe", "py", "py.exe"):
-            for i, tok in enumerate(top_parts[1:], start=1):
-                if tok == "-c" and i + 1 < len(top_parts):
-                    return _python_snippet_is_readonly(top_parts[i + 1])
-            return False
     segments = _split_shell_segments(text)
     if not segments:
         return False
@@ -512,6 +615,14 @@ def is_readonly_shell_command(command: str, *, _depth: int = 0) -> bool:
             continue
         if head_low in _READONLY_CMD_HEADS:
             continue
+        if head_low == "find":
+            if any(p.lower() in _FIND_UNSAFE_FLAGS for p in parts[1:]):
+                return False
+            continue
+        if head_low == "env":
+            if len(parts) == 1:
+                continue
+            return False
         if head_low == "sed":
             if any(p == "-i" or p.startswith("-i") or p == "--in-place" for p in parts[1:]):
                 return False

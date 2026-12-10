@@ -1,0 +1,41 @@
+name: Feature request / Proposal
+description: Suggest an improvement or propose a design change
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What user or developer problem does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the desired behavior, interface, or design. Keep core primitives minimal and aligned with L4 safety boundaries.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core runtime / CLI (`src/harness`)
+        - Ghost Bot / Agent (`packages/agent`)
+        - Desktop App (`packages/app`)
+        - Terminal TUI (`src/harness/tui`)
+        - Packages / Channels / Spaces (`packages/`)
+        - Documentation (`docs/`)
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Participation
+      options:
+        - label: I would like to help implement this once the design is aligned

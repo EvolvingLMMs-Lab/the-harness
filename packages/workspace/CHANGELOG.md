@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- The workspace git snapshot now keeps the full path of a changed file whose name contains a space, instead of showing only the part after the last space.
+
 ## 0.4.1
 
 - Resident conversations running on API models and ACP agents now share consistent prompts, execution modes, isolation boundaries, and external MCP connectors.

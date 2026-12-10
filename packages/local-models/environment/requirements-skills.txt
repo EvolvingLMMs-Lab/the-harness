@@ -23,7 +23,7 @@ yapf
 # SDPA and the conv1d uses the torch fallback. The G05 package itself is installed with
 #   pip install --no-deps --ignore-requires-python -e XPolicyLab/policy/G05/G05
 # (its requires-python is <3.11; the code runs on 3.11).
-GitPython==3.1.62               # g05.utils.data.normalizer does `from git import Repo` at import time
+GitPython==3.2.1               # g05.utils.data.normalizer does `from git import Repo` at import time
 gitdb==4.0.12                   # GitPython dependency
 smmap==5.0.3                    # gitdb dependency
 rootutils==1.0.7                # G05 scripts/serve_policy.py (setup, build_obs_dict) imports it at module level

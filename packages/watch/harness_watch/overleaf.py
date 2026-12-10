@@ -21,6 +21,8 @@ import re
 import subprocess
 import tempfile
 
+from harness.sdk import hidden_window_kwargs
+
 from harness_watch.feed import Item, WatchError, chat_of, serve_main
 
 POLL_SECONDS = 900.0
@@ -35,7 +37,8 @@ def run_git(args: list[str], cwd: Path | None = None) -> str:
     try:
         done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False,
                               timeout=GIT_SECONDS, stdin=subprocess.DEVNULL,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                              **hidden_window_kwargs())
     except FileNotFoundError:
         raise WatchError("watch.missing", "git is not installed") from None
     except subprocess.TimeoutExpired:

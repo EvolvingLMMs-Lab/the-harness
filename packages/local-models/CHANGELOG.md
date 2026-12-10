@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.10
+
+- Update GitPython from 3.1.62 to 3.2.1 in the local-models skill environment.
+
 ## 0.3.9
 
 - Handle non-zero `nvidia-smi` exits and malformed or `[N/A]` GPU rows gracefully in `the-harness doctor` instead of crashing with a `ValueError`.

@@ -337,6 +337,22 @@ def detect_core_bump(root: Path = ROOT, prev_ref: str = "HEAD~1", cur_ref: str =
     return new if new != old else None
 
 
+def extract_release_notes(version: str, root: Path = ROOT) -> str:
+    """Return the markdown bullet section for `version` from docs changelog, or '' if absent."""
+    path = root / CORE_LOG
+    if not path.is_file():
+        return ""
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    pattern = re.compile(rf"^## {re.escape(version.lstrip('v'))}\s*$", re.M)
+    match = pattern.search(text)
+    if not match:
+        return ""
+    rest = text[match.end():]
+    next_heading = re.search(r"^## ", rest, re.M)
+    section = rest[:next_heading.start()] if next_heading else rest
+    return section.strip()
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="release.py", description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -350,7 +366,14 @@ def main(argv=None) -> int:
     bump_parser = commands.add_parser("detect-bump", help="print the new core version if core bumped between refs")
     bump_parser.add_argument("--prev", default="HEAD~1", help="previous commit/ref (default HEAD~1)")
     bump_parser.add_argument("--cur", default="HEAD", help="current commit/ref (default HEAD)")
+    notes_parser = commands.add_parser("extract-notes", help="print the changelog section for a release version")
+    notes_parser.add_argument("--version", required=True, help="release version, e.g. 0.89.0 or v0.89.0")
     args = parser.parse_args(argv)
+    if args.command == "extract-notes":
+        section = extract_release_notes(args.version, ROOT)
+        if section:
+            print(section)
+        return 0
     if args.command == "detect-bump":
         bumped = detect_core_bump(ROOT, args.prev, args.cur)
         if bumped:

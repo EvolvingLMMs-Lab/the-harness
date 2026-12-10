@@ -10,7 +10,7 @@
 // gives. With no channel package installed, the page says where channels come from.
 import { esc, tt, when } from '../i18n.js'
 import { get, post, failed } from '../api.js'
-import { $, $$, on, dialog, closeDialog, refocus, press, confirm, said, toast, steps, row, mark, act, empty, problem, radios, toggle, ic, menu } from '../ui.js'
+import { $, $$, on, dialog, closeDialog, refocus, press, confirm, said, toast, steps, row, mark, act, empty, problem, radios, toggle, ic, menu, selectTriggerHtml, wireSelect } from '../ui.js'
 import { icon } from '../icons.js'
 import { said as words } from '../names.js'
 
@@ -114,13 +114,29 @@ export async function draw(ctx, { only = 'all', mcp: withMcp = true } = {}) {
 // ── channels: every step drawn from the kind's declaration ──
 const STEP = { kind: ['渠道', 'Channel'], policies: ['身份和设置', 'Identity and settings'], login: ['登录', 'Log in'], groups: ['群', 'Groups'], owner: ['主人', 'Owner'] }
 const channel = (body) => post('/api/agent/channels', body)
+function wireSelects(root) {
+    if (!root) return
+    $$('[data-select-choices]', root).forEach((btn) => {
+        let options = []
+        try { options = JSON.parse(btn.dataset.selectChoices || '[]') } catch { options = [] }
+        wireSelect(btn, { options, value: btn.dataset.value || '' })
+    })
+}
 // one declared field as a control
 function field(f, value) {
     const v = value !== undefined ? value : f.default
     const label = esc(words(f.label) || f.id), help = words(f.help)
     let control
-    if (f.kind === 'choice') control = `<select class="field" data-f="${esc(f.id)}">${(f.choices || []).map((o) => `<option value="${esc(o.value)}"${String(o.value) === String(v) ? ' selected' : ''}>${esc(words(o) || o.value)}</option>`).join('')}</select>`
-    else if (f.kind === 'bool') return `<label class="check"><input type="checkbox" data-f="${esc(f.id)}"${v ? ' checked' : ''}><span>${label}${help ? `<small>${esc(help)}</small>` : ''}</span></label>`
+    if (f.kind === 'choice') {
+        const opts = (f.choices || []).map((o) => ({ value: String(o.value), label: String(words(o) || o.value) }))
+        const hit = opts.find((o) => o.value === String(v ?? '')) || opts[0]
+        control = selectTriggerHtml({
+            cls: 'field',
+            value: hit ? hit.value : String(v ?? ''),
+            label: hit ? hit.label : String(v ?? ''),
+            attrs: `data-f="${esc(f.id)}" data-select-choices="${esc(JSON.stringify(opts))}"`,
+        })
+    } else if (f.kind === 'bool') return `<label class="check"><input type="checkbox" data-f="${esc(f.id)}"${v ? ' checked' : ''}><span>${label}${help ? `<small>${esc(help)}</small>` : ''}</span></label>`
     else control = `<input class="field" data-f="${esc(f.id)}" ${f.kind === 'secret' ? 'type="password" autocomplete="off"' : 'type="text" spellcheck="false"'} value="${f.kind === 'secret' ? '' : esc(v ?? '')}"${f.required ? ' required' : ''}>`
     return `<label><span>${label}${f.required ? ' *' : ''}</span>${control}</label>${help ? `<p class="note fh">${esc(help)}</p>` : ''}`
 }
@@ -161,9 +177,12 @@ async function connect({ kind = null, account = null, from = null, who = c.id } 
     const title = esc(words(k.name) || k.kind)
     if (step === 'policies') {
         // 1. whose it is, and what the kind asks for
+        const whoOpts = c.app.identities.map((i) => ({ value: String(i.id), label: `${i.name || i.id} (${i.id})` }))
+        const curWho = whoOpts.find((o) => o.value === String(who)) || whoOpts[0]
         const d = dialog(`${names(at)}<h5>${tt('添加渠道', 'Add a channel')} · ${title}</h5>
-<label><span>${tt('归属身份', 'Identity')}</span><select class="field" data-who>${c.app.identities.map((i) => `<option value="${esc(i.id)}"${i.id === who ? ' selected' : ''}>${esc(i.name || i.id)} (${esc(i.id)})</option>`).join('')}</select></label>
+<label><span>${tt('归属身份', 'Identity')}</span>${selectTriggerHtml({ cls: 'field', value: curWho ? curWho.value : String(who || ''), label: curWho ? curWho.label : String(who || ''), attrs: `data-who data-select-choices="${esc(JSON.stringify(whoOpts))}"` })}</label>
 ${(k.fields || []).map((f) => field(f)).join('')}` + foot(tt('添加', 'Add')))
+        wireSelects(d)
         d.querySelector('[data-no]').onclick = closeDialog
         press(d.querySelector('[data-default]'), async () => {
             const owner = d.querySelector('[data-who]').value
@@ -223,9 +242,12 @@ ${(k.fields || []).map((f) => field(f)).join('')}` + foot(tt('添加', 'Add')))
         else if (!groups.length) box.innerHTML = empty(tt('当前未加入任何群组', 'Not in any groups'))
         else {
             const modes = (k.groups || {}).modes || []
+            const modeOpts = modes.map((m) => ({ value: String(m.value), label: String(words(m) || m.value) }))
+            const curMode = modeOpts[0]
             box.innerHTML = `<p class="note">${tt(`${groups.length} 个群`, `${groups.length} group${groups.length === 1 ? '' : 's'}`)}</p>`
                 + `<div class="checks col">${groups.map((g) => `<label class="check"><input type="checkbox" data-g="${esc(g.id)}"${g.entered ? ' checked' : ''}><span>${esc(g.name || g.id)}</span></label>`).join('')}</div>`
-                + (modes.length ? `<label><span>${tt('唤醒条件', 'Wake trigger')}</span><select class="field" data-mode>${modes.map((m) => `<option value="${esc(m.value)}">${esc(words(m) || m.value)}</option>`).join('')}</select></label>` : '')
+                + (modes.length ? `<label><span>${tt('唤醒条件', 'Wake trigger')}</span>${selectTriggerHtml({ cls: 'field', value: curMode ? curMode.value : '', label: curMode ? curMode.label : '', attrs: `data-mode data-select-choices="${esc(JSON.stringify(modeOpts))}"` })}</label>` : '')
+            wireSelects(box)
             refocus(d)
         }
         press(d.querySelector('[data-default]'), async () => {
@@ -267,6 +289,7 @@ async function channelSettings(account) {
     const k = kindOf(a.kind) || { fields: [] }
     const d = dialog(`<h5>${esc([...new Set([a.title || a.account, words(k.name) || a.kind])].join(' · '))}</h5>${(k.fields || []).map((f) => field(f, (a.values || {})[f.id])).join('')}
 <p class="note">${tt('保存后账号重启；密钥留空则不变', 'The account restarts on save; an empty secret stays as it is')}</p>` + foot(tt('保存', 'Save')))
+    wireSelects(d)
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
         const r = await channel({ identity: c.id, action: 'set', account, values: values(d, k.fields || []) })

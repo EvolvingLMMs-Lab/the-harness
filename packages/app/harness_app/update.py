@@ -64,7 +64,7 @@ def _one(body, key, default=None):
 
 def mode(server) -> str:
     """app.update as config.toml has it (read raw: the shell asks every second)."""
-    from harness.settings import read
+    from harness.sdk import read
 
     app = getattr(server, "app", None)
     try:
@@ -76,7 +76,7 @@ def mode(server) -> str:
 
 def agent_self_update_enabled(server) -> bool:
     """L4 owner switch: app.agent_self_update as config.toml has it (defaults to False)."""
-    from harness.settings import read
+    from harness.sdk import read
 
     app = getattr(server, "app", None)
     try:
@@ -88,7 +88,7 @@ def agent_self_update_enabled(server) -> bool:
 
 def _set_agent_self_update(server, enabled: bool) -> None:
     """Persist app.agent_self_update in config.toml atomically (used by the L4 circuit breaker)."""
-    from harness.settings import change
+    from harness.sdk import change
 
     app = getattr(server, "app", None)
     directory = getattr(app, "directory", None) if app is not None else None
@@ -108,7 +108,7 @@ def _set_agent_self_update(server, enabled: bool) -> None:
 def language(server) -> str:
     """general.language as config.toml has it: the page's language, which the shell's own
     words (the tray, its notifications) follow; system is the system's."""
-    from harness.settings import read
+    from harness.sdk import read
 
     app = getattr(server, "app", None)
     try:
@@ -396,7 +396,7 @@ def _present(now=None) -> bool:
 
 
 def _installer() -> str:
-    from harness.update import bundled
+    from harness.sdk import bundled
 
     return "desktop" if _present() or bundled() else "pip"
 
@@ -410,8 +410,8 @@ def _dismissed(server):
 
 
 def view(server, pip=None) -> dict:
-    from harness import __version__
-    from harness.update import cached, newer
+    from harness.sdk import version as __version__
+    from harness.sdk import cached, newer
     from .github_star import read_contribution_milestone
 
     installer = _installer()
@@ -604,7 +604,7 @@ def update(server, body):
         return shell_report(server, body.get("state"))
     if action == "check":
         if _installer() == "pip":
-            from harness.update import latest
+            from harness.sdk import latest
 
             return view(server, pip=latest(refresh=True))
         with _lock:

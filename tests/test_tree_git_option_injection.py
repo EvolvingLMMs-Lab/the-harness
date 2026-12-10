@@ -1,8 +1,11 @@
 """Regression tests blocking Git option/argument injection in TreeGitRepo."""
 
+import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from harness_agent.tree import tree_git
 
@@ -71,6 +74,58 @@ class TreeGitOptionInjectionTests(unittest.TestCase):
         deleted = self.repo.branch("exp/test-1", delete=True)
         self.assertEqual(deleted["deleted"], "exp/test-1")
 
+
+class TreeGitDiscoveryTests(unittest.TestCase):
+    def test_git_is_discovered_after_initial_miss(self):
+        git = shutil.which("git")
+        if git is None:
+            self.skipTest("Git is required for the recovery integration test")
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            with mock.patch.object(tree_git.shutil, "which", side_effect=[None, git, git]):
+                self.assertFalse(tree_git.git_available())
+                self.assertTrue(tree_git.git_available())
+                result = tree_git._run_git(repo, "--version")
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("git version", result.stdout)
+
+    def test_explicit_unavailable_override_does_not_probe(self):
+        with (
+            mock.patch.object(tree_git, "_GIT_BIN", None),
+            mock.patch.object(tree_git.shutil, "which") as which,
+        ):
+            self.assertFalse(tree_git.git_available())
+            with self.assertRaisesRegex(RuntimeError, "git executable not found on PATH"):
+                tree_git._run_git(Path("."), "--version")
+            which.assert_not_called()
+
+    def test_explicit_executable_override_does_not_probe(self):
+        fake_proc = mock.Mock()
+        fake_proc.communicate.return_value = ("git version stub", "")
+        fake_proc.returncode = 0
+        with (
+            mock.patch.object(tree_git, "_GIT_BIN", "git-stub"),
+            mock.patch.object(tree_git.shutil, "which") as which,
+            mock.patch.object(tree_git.subprocess, "Popen", return_value=fake_proc) as popen,
+        ):
+            self.assertTrue(tree_git.git_available())
+            tree_git._run_git(Path("."), "--version")
+            which.assert_not_called()
+            self.assertEqual(popen.call_args.args[0], ["git-stub", "--version"])
+
+    def test_run_git_recovers_after_path_changes(self):
+        git = shutil.which("git")
+        if git is None:
+            self.skipTest("Git is required for the recovery integration test")
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            with mock.patch.dict(os.environ, {"PATH": directory}):
+                with self.assertRaisesRegex(RuntimeError, "git executable not found on PATH"):
+                    tree_git._run_git(repo, "--version")
+                os.environ["PATH"] = str(Path(git).parent)
+                result = tree_git._run_git(repo, "--version")
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("git version", result.stdout)
 
 if __name__ == "__main__":
     unittest.main()

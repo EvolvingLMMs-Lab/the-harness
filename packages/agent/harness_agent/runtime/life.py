@@ -53,6 +53,7 @@ import queue
 import threading
 import time
 import traceback
+import weakref
 
 from harness.sdk import Problem, SpendingLimit, authority as safety
 from harness_agent.memory.experience import ExperienceStream
@@ -115,6 +116,8 @@ from harness_agent.tree.reactions import Tree
 TICK_SECONDS = 1.0
 # Crash-loop cap: stop auto-resuming a chat after this many consecutive restart-resume cycles without completing.
 MAX_AUTO_RESUME_ATTEMPTS = 2
+# Cap unaddressed reactive-space context buffered in `self.waiting[chat]` while idle.
+REACTIVE_WAITING_CAP = 20
 
 
 class Job:
@@ -145,7 +148,7 @@ class Life(
 
     def __init__(self, identity: Identity, *, connection=None, model=None, model_config=None, tasks=None,
                  runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False,
-                 model_ready=None,
+                 model_ready=None, model_entry_ready=None,
                  commons_space: CommonsSpace | None = None, feed_fetcher=None, app_update_handler=None):
         self.identity = identity
         self.connection = connection          # the host (harness.sdk.Host)
@@ -153,6 +156,7 @@ class Life(
         self.model_factory = model            # () -> ChatModel of this identity
         self.model_config_fn = model_config   # (name?) -> ChatModel config dict for dedicated calls
         self.model_ready_fn = model_ready     # (chat?) -> bool: whether a configured model & key are ready
+        self.model_entry_ready_fn = model_entry_ready  # (model_entry?) -> bool: whether a specific entry has valid credentials
         self._model_ready_takes_chat = False
         if callable(model_ready):
             try:
@@ -216,7 +220,11 @@ class Life(
         self.reply_to = {}
         self.tree = Tree(identity)
         if hasattr(self.identity, "__dict__"):
-            self.identity._mount_index_provider = lambda: self.tree.memory_mount_index()
+            # A weak reference so the identity (which outlives any one Life, e.g. across
+            # restarts) never keeps a dropped Life -- and its open chats.db connection --
+            # alive just by holding this callback.
+            life_ref = weakref.ref(self)
+            self.identity._mount_index_provider = lambda life_ref=life_ref: life_ref().tree.memory_mount_index()
         self._inject_errors: list[dict] = []
         self._archived_skip_counts: dict[str, int] = {}
         self._last_matched_leaf: dict[str, str] = {}
@@ -1649,7 +1657,7 @@ class Life(
             # Place proactive policy is 'off': record passively in history, never queue or wake.
             return
         departed = self._is_departed(chat)
-        if not departed:
+        if not departed and (scope == "world" or bool(data.get("addressed"))):
             self._record_experience_event(
                 chat,
                 place,
@@ -1684,8 +1692,9 @@ class Life(
                 self.reconcile_pending_checks(event=event)
             except Exception:
                 pass
+        control_kinds = self._channel_control_kinds(place)
         queued_waiting = (
-            not (scope == "internal" and kind in ("place.online", "place.offline"))
+            not (scope == "internal" and (kind in ("place.online", "place.offline") or kind in control_kinds))
             and not (own and kind == "folder.changed")
         )
         if queued_waiting:
@@ -1694,7 +1703,7 @@ class Life(
             # Departure-Scoped Suspension: while departed from `chat`, persist events into
             # history & `self.waiting[chat]` without waking `chat`, advancing `_commons_seen_seq`,
             # or leaking early into cross-place `self.experience`.
-            if queued_waiting and not own and scope == "world":
+            if queued_waiting and not own and (scope == "world" or event.get("addressed")):
                 with self._lock:
                     dep = self._departures.get(chat)
                     if dep is not None:
@@ -1706,7 +1715,7 @@ class Life(
         # observations (e.g. `ignore_*_folder_changed`, `commons_sidebar_quiet`) never clear
         # `_idle_settled`.
         relevant_world = bool(
-            scope == "world"
+            (scope == "world" or event.get("addressed"))
             and not own
             and (chat == MAIN or event.get("addressed") or not how.get("others"))
         )
@@ -1716,6 +1725,21 @@ class Life(
             taken = self._route(chat, event)
             if not own:
                 self._intentions_on(event)
+        if not self.paused and scope == "reactive" and not event.get("addressed") and taken is None:
+            rows = self.waiting.get(chat)
+            if rows and len(rows) > REACTIVE_WAITING_CAP:
+                reactive_idxs = [
+                    idx for idx, item in enumerate(rows)
+                    if isinstance(item, dict)
+                    and item.get("scope") == "reactive"
+                    and not item.get("addressed")
+                    and not item.get("deferred")
+                ]
+                drop_count = len(reactive_idxs) - REACTIVE_WAITING_CAP
+                if drop_count > 0:
+                    drop_set = set(reactive_idxs[:drop_count])
+                    self.waiting[chat] = [item for idx, item in enumerate(rows) if idx not in drop_set]
+                    self._persist()
         absorbed = self._is_nothing_answer(taken)
         if relevant_world and not absorbed:
             self._mark_active()
@@ -1750,9 +1774,27 @@ class Life(
         "session.compacted",
     })
 
+    def _channel_control_kinds(self, place) -> set[str]:
+        """Lifecycle control event kinds declared by a channel's `[channel]` manifest
+        (`login.online`, `owner.bound`, `pairing.requested`)."""
+        if place is None:
+            return set()
+        channel = self.channel_kinds.get(place)
+        if not isinstance(channel, dict):
+            return set()
+        out: set[str] = set()
+        for section, key in (("login", "online"), ("owner", "bound"), ("pairing", "requested")):
+            sec = channel.get(section)
+            val = sec.get(key) if isinstance(sec, dict) else None
+            if isinstance(val, str) and val:
+                out.add(val)
+        return out
+
     def _event_scope(self, place, kind: str, entry: dict) -> str:
-        """Assign trusted host envelope scope (`world`, `muted`, or `internal`). Never read from payload data."""
+        """Assign trusted host envelope scope (`world`, `reactive`, `muted`, or `internal`). Never read from payload data."""
         if kind in self._INTERNAL_KINDS:
+            return "internal"
+        if kind in self._channel_control_kinds(place):
             return "internal"
         if kind in ("place.online", "place.offline") and place is not None:
             now_online = (kind == "place.online")
@@ -1762,6 +1804,8 @@ class Life(
                 return "internal"
         place_obj = self.places.get(place) if place is not None else None
         if place_obj is not None and places_module.proactive(self.identity, place_obj.row) == "off":
+            if place_obj.kind == "space" and not places_module.is_explicit_off(self.identity, place_obj.row):
+                return "reactive"
             return "muted"
         return "world"
 
@@ -3198,6 +3242,15 @@ class Life(
             self.sessions[chat] = session
         else:
             session.mode = self._chat_mode(chat)
+            if isinstance(getattr(session, "place", None), dict) and not session.place.get("verbs"):
+                found = self.places.get(session.place.get("id"))
+                if found is not None and hasattr(found, "vocabulary"):
+                    try:
+                        verbs = {name: verb.get("line") for name, verb in (found.vocabulary().get("verbs") or {}).items()}
+                        if verbs:
+                            session.place["verbs"] = verbs
+                    except Exception:
+                        pass
         return session
 
     def _live(self, chat, text, reasoning) -> None:
@@ -3341,6 +3394,7 @@ class Life(
             target_model_info = None
             model_bound = False
             queued_review = False
+            had_exception = False
             is_resumed_delegated = bool(
                 job.kind == "wake"
                 and (
@@ -3493,7 +3547,12 @@ class Life(
                                       **({"fix": problem.fix} if problem.fix else {}), code=problem.code,
                                       **({"log": problem.log} if problem.log else {}),
                                       **err_model)
-                    job.result = {"error": str(error), "error_kind": err_kind, "error_recoverable": err_recoverable}
+                    had_exception = True
+                    job.result = {
+                        "error": str(error) or problem.reason or type(error).__name__,
+                        "error_kind": err_kind,
+                        "error_recoverable": err_recoverable,
+                    }
                     if job.kind == "wake":
                         now_ts = self.clock()
                         self._fault_backoff_chat = chat
@@ -3530,7 +3589,7 @@ class Life(
                     if isinstance(job.result, dict)
                     else None
                 )
-                had_error = bool(isinstance(job.result, dict) and job.result.get("error"))
+                had_error = had_exception or bool(isinstance(job.result, dict) and job.result.get("error"))
                 was_interrupted = bool(isinstance(job.result, dict) and job.result.get("interrupted"))
                 with self._ready:
                     self._settling.add(chat)
@@ -3558,7 +3617,7 @@ class Life(
                 if not self.closing.is_set() and not self.paused and not had_error and not was_interrupted:
                     if not self._is_departed(chat):
                         pending = list(self.waiting.get(chat) or ())
-                        if any(e.get("scope") == "world" and not e.get("own") for e in pending):
+                        if any((e.get("scope") in ("world", "reactive") or e.get("addressed")) and not e.get("own") for e in pending):
                             self.inbox.put(("route_waiting", chat))
                     # When a user-started non-worktree `new` thread on a place finishes, release
                     # any world events coalesced on the canonical `place` chat while the thread ran.
@@ -4955,6 +5014,13 @@ class Life(
         thing = meta.get("thing")
         in_chat = obj is None or thing is None or str(obj).startswith("msg:") or obj == thing
         proactive = places_module.proactive(self.identity, row) if row else "do"
+        place_id = getattr(place, "id", None) or row.get("id")
+        if (
+            proactive == "off"
+            and (row.get("channel") or (place_id and place_id in self.channel_kinds))
+            and not places_module.is_explicit_off(self.identity, {"id": str(place_id or ""), **row})
+        ):
+            proactive = "do"
         resolved_kind = place_kind if place_kind is not None else row.get("kind")
         if resolved_kind == "folder":
             own_place = meta.get("place") == getattr(place, "id", None)
@@ -5210,6 +5276,7 @@ class Service:
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
                     orient_on_start=has_model,
                     model_ready=chat_model_ready,
+                    model_entry_ready=lambda name=None: model_ready(name or identity.model_entry()),
                     commons_space=self.get_commons(),
                     app_update_handler=app_update_handler)
 

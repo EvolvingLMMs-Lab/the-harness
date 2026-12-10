@@ -31,13 +31,15 @@ import signal
 import subprocess
 import tempfile
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from harness.sdk import atomic_write, file_lock, hidden_window_kwargs
 
 FORMAT = 8
 
-_GIT_BIN: str | None = shutil.which("git")
+# A sentinel distinguishes normal discovery from explicit test overrides.
+_UNSET = object()
+_GIT_BIN: str | None | object = _UNSET
 _TEMPLATE_LOCK = threading.Lock()
 _TEMPLATE_DIR: Path | None = None
 _TREE_LOCK_GUARD = threading.Lock()
@@ -92,8 +94,16 @@ def tree_migration_lock(identity_or_dir):
         rlock.release()
 
 
+def _resolve_git_bin() -> str | None:
+    """Resolve against the current PATH, including after an earlier miss."""
+    override = _GIT_BIN
+    if override is _UNSET:
+        return shutil.which("git")
+    return cast(str | None, override)
+
+
 def git_available() -> bool:
-    return bool(_GIT_BIN)
+    return bool(_resolve_git_bin())
 
 
 def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
@@ -130,7 +140,8 @@ def _run_git(
     author_email: str = "agent@harness.local",
     timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    if not _GIT_BIN:
+    git_bin = _resolve_git_bin()
+    if not git_bin:
         raise RuntimeError("git executable not found on PATH")
     env_overrides = {
         "GIT_AUTHOR_NAME": author_name,
@@ -140,7 +151,7 @@ def _run_git(
         "GIT_TERMINAL_PROMPT": "0",
     }
     env = {**os.environ, **env_overrides}
-    cmd = [_GIT_BIN, *args]
+    cmd = [git_bin, *args]
     popen_kwargs: dict[str, Any] = {
         "cwd": str(repo_dir),
         "stdout": subprocess.PIPE,

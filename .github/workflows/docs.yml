@@ -50,16 +50,16 @@ jobs:
       # to it in registry/ (the default REGISTRY_DIR of docs/tools/registry.ts). The site
       # is always built from the default branch, whatever triggered the run; every
       # release tag is needed, since each release is built from its own tree.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: harness
           fetch-depth: 0
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: registry
           path: registry
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - uses: denoland/setup-deno@v2

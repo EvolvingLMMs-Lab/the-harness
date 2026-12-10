@@ -447,6 +447,7 @@ class AcpConversationRun:
         self._force_cancel = False
         self.cancel_timeout: float = 8.0
         self._silent_note: str | None = None
+        self._silent_epoch: int = 0
         self._active_tools: dict[str, dict[str, Any]] = {}
         self._seen_tool_calls: dict[str, dict[str, Any]] = {}
         self._suppressed_tools: set[str] = set()
@@ -515,9 +516,20 @@ class AcpConversationRun:
 
     def _end_turn_silent(self, reason: str = "") -> dict[str, Any]:
         """End the current turn silently without sending a visible reply to the user."""
+        note = str(reason or "").strip() or "no reply needed"
         with self._lock:
-            self._silent_note = str(reason or "").strip() or "no reply needed"
+            self._silent_note = note
+            self._silent_epoch += 1
+            self._updates.put({"_silent_state": "set", "note": note, "epoch": self._silent_epoch})
         return {"ok": True, "silent": True}
+
+    def _on_host_tool_start(self, short_name: str, arguments: dict) -> None:
+        if short_name == "end_turn_silent":
+            return
+        with self._lock:
+            if self._silent_note is not None:
+                self._silent_note = None
+                self._updates.put({"_silent_state": "clear"})
 
     def _merged_tools(self) -> dict[str, Any]:
         if self._is_restricted_session():
@@ -565,6 +577,11 @@ class AcpConversationRun:
             self._unmatched_host_calls += 1
         if short_name == "end_turn_silent":
             return
+        if not ok or short_name == "send":
+            with self._lock:
+                if self._silent_note is not None:
+                    self._silent_note = None
+                    self._updates.put({"_silent_state": "clear"})
         self.trace.emit(
             "host_tool",
             name=short_name,
@@ -1028,7 +1045,23 @@ class AcpConversationRun:
                     self._reply_permission(identifier, reject_id)
                 return
             if is_bridge:
-                self._reply_permission(identifier, allow_id)
+                if bridge_allowed:
+                    self._reply_permission(identifier, allow_id)
+                else:
+                    with self._lock:
+                        self._turn_refusals.append(
+                            {
+                                "id": str(tool.get("toolCallId") or identifier),
+                                "target": self._tool_refusal_target(tool, "ACP tool"),
+                                "effect": "",
+                                "reason": (
+                                    "worker sessions allow only read-only host tools"
+                                    if self.is_worker
+                                    else self._restricted_refusal_reason()
+                                ),
+                            }
+                        )
+                    self._reply_permission(identifier, reject_id)
                 return
 
             raw_input = tool.get("rawInput")
@@ -1292,7 +1325,7 @@ class AcpConversationRun:
           `CODEX_HOME` intact and injects `CODEX_CONFIG` JSON (plus `-c` flags for native
           `codex`/`codex-acp` executables) to disable external MCP servers, apps, and plugins.
         """
-        from harness.config import dumps as dump_toml
+        from harness.sdk import toml_dumps as dump_toml
 
         source_home = resolve_codex_home(env)
         budget_target = resolve_harness_instructions_max_bytes(self.config)
@@ -1626,6 +1659,7 @@ class AcpConversationRun:
         merged_tools = self._merged_tools()
         self._tool_server = HostToolServer(
             merged_tools,
+            on_start=self._on_host_tool_start,
             on_call=self._on_host_tool_call,
             bridge_file=self.directory / "host-bridge.json",
         )
@@ -2039,11 +2073,18 @@ class AcpConversationRun:
         title = str(tool.get("title") or tool.get("name") or tool.get("tool") or "").strip().lower()
         return title in ("mcp: tool", "mcp tool", "mcp")
 
-    def _emit_tool_update(self, update: dict) -> None:
+    def _emit_tool_update(self, update: dict) -> tuple[bool, bool]:
+        """Project an ACP `tool_call` / `tool_call_update` onto trace spans.
+
+        Returns `(started_non_host, failed_non_host)` where `started_non_host` is True
+        only when a real non-host tool starts (never for suppressed host-bridge telemetry
+        or still-deferred generic MCP placeholders) and `failed_non_host` is True when a
+        real non-host tool terminates with `status == "failed"`.
+        """
         kind = update.get("sessionUpdate")
         call_id = str(update.get("toolCallId") or "")
         if not call_id:
-            return
+            return False, False
         status_now = str(update.get("status") or "").lower()
         merged = self._hydrate_tool_call(update, call_id=call_id)
         # Host-bridge MCP tools (harness-host: end_turn_silent, life__*) are already
@@ -2064,7 +2105,7 @@ class AcpConversationRun:
                         self._unmatched_host_calls -= 1
             else:
                 self._suppressed_tools.add(call_id)
-            return
+            return False, False
         if self._is_generic_mcp_placeholder(merged):
             if status_now in ("completed", "failed"):
                 deferred = self._deferred_mcp_tools.pop(call_id, None)
@@ -2073,8 +2114,9 @@ class AcpConversationRun:
                     if matched_host:
                         self._unmatched_host_calls -= 1
                 if matched_host:
-                    return
-                if call_id not in self._active_tools:
+                    return False, False
+                started = call_id not in self._active_tools
+                if started:
                     base = deferred["update"] if deferred else merged
                     skill = _normalize_tool_skill(base)
                     args = _tool_args_from_update(base, skill=skill)
@@ -2087,7 +2129,7 @@ class AcpConversationRun:
                     }
                     self.trace.emit("span_start", id=span_id, lane="skill", name=skill, parameters=args)
                 self._finish_tool(call_id, status_now, merged)
-                return
+                return started, status_now == "failed"
             if call_id not in self._deferred_mcp_tools and call_id not in self._active_tools:
                 self._deferred_mcp_tools[call_id] = {
                     "update": dict(merged),
@@ -2095,7 +2137,7 @@ class AcpConversationRun:
                 }
             elif call_id in self._deferred_mcp_tools:
                 self._deferred_mcp_tools[call_id]["update"] = dict(merged)
-            return
+            return False, False
         deferred = self._deferred_mcp_tools.pop(call_id, None)
         if deferred is not None and call_id not in self._active_tools:
             skill = _normalize_tool_skill(merged)
@@ -2110,8 +2152,9 @@ class AcpConversationRun:
             self.trace.emit("span_start", id=span_id, lane="skill", name=skill, parameters=args)
             if status_now in ("completed", "failed"):
                 self._finish_tool(call_id, status_now, merged)
-            return
+            return True, status_now == "failed"
         if kind == "tool_call":
+            started = call_id not in self._active_tools
             skill = _normalize_tool_skill(update)
             args = _tool_args_from_update(update, skill=skill)
             span_id = f"acp-{self._turns}-{call_id}"
@@ -2126,8 +2169,10 @@ class AcpConversationRun:
             status = str(update.get("status") or "").lower()
             if status in ("completed", "failed"):
                 self._finish_tool(call_id, status, update)
+            return started, status == "failed"
         elif kind == "tool_call_update":
             entry = self._active_tools.get(call_id)
+            started = entry is None
             if entry is None:
                 skill = _normalize_tool_skill(update)
                 args = _tool_args_from_update(update, skill=skill)
@@ -2158,6 +2203,8 @@ class AcpConversationRun:
             status = str(update.get("status") or "").lower()
             if status in ("completed", "failed"):
                 self._finish_tool(call_id, status, update)
+            return started, status == "failed"
+        return False, False
 
     def _finish_tool(self, call_id: str, status: str, update: dict) -> None:
         entry = self._active_tools.pop(call_id, None)
@@ -2240,8 +2287,8 @@ class AcpConversationRun:
                 self._cancel_started = None
                 self._force_cancel = False
                 self._unmatched_host_calls = 0
+                self._silent_note = None
             self._deferred_mcp_tools.clear()
-            self._silent_note = None
             self.status = "RUNNING"
 
             while True:
@@ -2288,6 +2335,7 @@ class AcpConversationRun:
             turn_future = peer.request("session/prompt", {"sessionId": self._session_id, "prompt": prompt_blocks})
             self._turn_future = turn_future
 
+            raw_reply_chunks: list[str] = []
             reply_chunks: list[str] = []
             current_reply_chunks: list[str] = []
             live_buffered: list[str] = []
@@ -2301,10 +2349,29 @@ class AcpConversationRun:
             current_message_id: str | None = None
             turn_tool_ids: set[str] = set()
             lost_error: str | None = None
+            loop_silent_note: str | None = None
+            loop_silent_epoch: int | None = None
+            saw_suppressed_text = False
+            suppressed_message_id: str | None = None
+            saw_thought_after_suppressed_text = False
+
+            def _clear_silent_state() -> None:
+                nonlocal loop_silent_note, loop_silent_epoch
+                nonlocal saw_suppressed_text, suppressed_message_id, saw_thought_after_suppressed_text
+                prev_epoch = loop_silent_epoch
+                loop_silent_note = None
+                loop_silent_epoch = None
+                saw_suppressed_text = False
+                suppressed_message_id = None
+                saw_thought_after_suppressed_text = False
+                if prev_epoch is not None:
+                    with self._lock:
+                        if self._silent_epoch == prev_epoch:
+                            self._silent_note = None
 
             def _emit_live_text(piece_text: str) -> None:
                 nonlocal live_streaming_unlocked
-                if not callable(self.on_live) or self._silent_note is not None:
+                if not callable(self.on_live) or loop_silent_note is not None:
                     return
                 if live_streaming_unlocked:
                     self.on_live("text", piece_text)
@@ -2338,7 +2405,7 @@ class AcpConversationRun:
                 current_reply_chunks.clear()
                 live_buffered.clear()
                 live_streaming_unlocked = False
-                if seg_text and self._silent_note is None and parse_silent_done(seg_text) is None:
+                if seg_text and loop_silent_note is None and parse_silent_done(seg_text) is None:
                     self.trace.emit("commentary", text=seg_text)
                     emitted_commentary_segments += 1
                 if callable(self.on_live):
@@ -2369,6 +2436,21 @@ class AcpConversationRun:
                     if "_lost" in update:
                         lost_error = str(update["_lost"])
                         break
+                    silent_op = update.get("_silent_state")
+                    if silent_op == "set":
+                        loop_silent_note = str(update.get("note") or "").strip() or "no reply needed"
+                        loop_silent_epoch = update.get("epoch")
+                        saw_suppressed_text = False
+                        suppressed_message_id = None
+                        saw_thought_after_suppressed_text = False
+                        continue
+                    if silent_op == "clear":
+                        loop_silent_note = None
+                        loop_silent_epoch = None
+                        saw_suppressed_text = False
+                        suppressed_message_id = None
+                        saw_thought_after_suppressed_text = False
+                        continue
                     ukind = update.get("sessionUpdate")
                     if ukind in ("agent_message_chunk", "agent_thought_chunk"):
                         part = update.get("content") or {}
@@ -2377,7 +2459,20 @@ class AcpConversationRun:
                             if ukind == "agent_message_chunk":
                                 if saw_tools and current_thought:
                                     _flush_thought_segment()
+                                raw_reply_chunks.append(piece)
                                 message_id = update.get("messageId")
+                                if loop_silent_note is not None:
+                                    resumed_wave = bool(
+                                        (message_id and suppressed_message_id and message_id != suppressed_message_id)
+                                        or saw_thought_after_suppressed_text
+                                    )
+                                    if resumed_wave:
+                                        _clear_silent_state()
+                                    else:
+                                        saw_suppressed_text = True
+                                        if message_id and not suppressed_message_id:
+                                            suppressed_message_id = str(message_id)
+                                        continue
                                 if message_id:
                                     if current_message_id and message_id != current_message_id:
                                         _flush_commentary_segment()
@@ -2391,6 +2486,8 @@ class AcpConversationRun:
                                 current_reply_chunks.append(piece)
                                 _emit_live_text(piece)
                             else:
+                                if loop_silent_note is not None and saw_suppressed_text:
+                                    saw_thought_after_suppressed_text = True
                                 if thought_started is None:
                                     thought_started = time.monotonic()
                                 current_thought.append(piece)
@@ -2407,7 +2504,9 @@ class AcpConversationRun:
                             _flush_commentary_segment()
                             current_message_id = None
                         saw_tools = True
-                        self._emit_tool_update(update)
+                        tool_started, tool_failed = self._emit_tool_update(update)
+                        if tool_started or tool_failed:
+                            _clear_silent_state()
                     elif ukind == "usage_update":
                         self._apply_usage_update(update, emit=True)
                     elif ukind == "notice":
@@ -2455,6 +2554,7 @@ class AcpConversationRun:
                     _flush_thought_segment()
 
                 reply_text = "".join(reply_chunks)
+                raw_reply_text = "".join(raw_reply_chunks)
                 reasoning_text = "".join(all_thoughts)
                 raw_usage = answer.get("usage") or {}
                 accumulated_input_tokens += sum(
@@ -2462,7 +2562,9 @@ class AcpConversationRun:
                 )
                 accumulated_output_tokens += int(raw_usage.get("outputTokens") or 0)
 
-                silent_note = self._silent_note if self._silent_note is not None else parse_silent_done(reply_text)
+                with self._lock:
+                    active_silent_note = self._silent_note
+                silent_note = active_silent_note if active_silent_note is not None else parse_silent_done(reply_text)
                 with self._lock:
                     refusals = list(self._turn_refusals)
                 if not reply_text.strip() and silent_note is None and refusals:
@@ -2492,7 +2594,7 @@ class AcpConversationRun:
                     **({"context_window": ctx_win} if ctx_win else {}),
                 }
                 self._charge_turn_usage(usage, seconds=max(0.0, time.monotonic() - turn_started_mono))
-                self.trace.emit("model_reply", text=reply_text, reasoning=reasoning_text, usage=usage)
+                self.trace.emit("model_reply", text=raw_reply_text, reasoning=reasoning_text, usage=usage)
 
                 self.messages.append({"role": "user", "content": recorded_user_text})
                 if silent_note is not None:
@@ -2607,10 +2709,10 @@ class AcpConversationRun:
         """Threshold at which ACP sessions auto-compact, sharing the exact same
         `runtime.compact_at_share` / `runtime.compact_at_tokens` SSOT as `TaskRun`."""
         try:
-            from harness.runtime.decision import decisions
+            from harness.sdk import DEFAULT_COMPACT_AT_SHARE, DEFAULT_COMPACT_AT_TOKENS
 
-            default_share = float(decisions.DEFAULT_COMPACT_AT_SHARE)
-            default_tokens = int(decisions.DEFAULT_COMPACT_AT_TOKENS)
+            default_share = float(DEFAULT_COMPACT_AT_SHARE)
+            default_tokens = int(DEFAULT_COMPACT_AT_TOKENS)
         except Exception:
             default_share, default_tokens = 0.80, 150000
         runtime = getattr(self.config, "runtime", None)

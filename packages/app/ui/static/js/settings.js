@@ -147,7 +147,7 @@ function openIdentityPicker(app, anchor) {
     })
 }
 
-function renderNav(app, id) {
+export function renderNav(app, id) {
     const who = activeIdentity(app)
     const navBtn = ([sid, zh, en]) => `<button type="button" data-act="settings" data-arg="${sid}" class="${sid === id && !navSearch ? 'on' : ''}"${sid === id && !navSearch ? ' aria-current="page"' : ''}>${tt(zh, en)}</button>`
     const switcher = `<div class="id-pick-wrap">`
@@ -159,11 +159,13 @@ function renderNav(app, id) {
         + `</div>`
     return `<div class="nt">${tt('设置', 'Settings')}</div>`
         + `<div class="nav-search"><input type="search" data-settings-search value="${esc(navSearch)}" placeholder="${tt('搜索设置…', 'Search settings…')}" aria-label="${tt('搜索设置', 'Search settings')}"></div>`
+        + `<div class="nav-scroll">`
         + `<div class="nav-grp">${tt('本机', 'Global')}</div>`
         + GLOBAL_SECTIONS.filter(([sid]) => PAGES[sid]).map(navBtn).join('')
         + `<div class="nav-grp nav-grp-id"><span>Ghost Bot</span><button type="button" class="nav-add" data-act="settings-new-identity" title="${tt('新建 Ghost Bot', 'New Ghost Bot')}">${icon('plus', 13)}</button></div>`
         + switcher
         + IDENTITY_SECTIONS.filter(([sid]) => PAGES[sid]).map(navBtn).join('')
+        + `</div>`
         + `<div class="nf"><button type="button" class="back" data-act="settings-close" data-tip="${tt('返回对话', 'Back to chat')}" data-keys="Esc">${icon('left', 15)}<span>${tt('返回', 'Back')}</span></button></div>`
 }
 
@@ -250,9 +252,12 @@ export async function open(app, rawId, again = false) {
     }
     pane.dataset.page = markKey
     s.classList.add('open')
-    if (inNav && !again) {
-        const activeBtn = s.querySelector('nav button.on')
-        if (activeBtn) activeBtn.focus({ preventScroll: true })
+    const activeBtn = s.querySelector('nav button.on')
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+        activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    if (inNav && !again && activeBtn) {
+        activeBtn.focus({ preventScroll: true })
     }
 
     if (!again) fresh = new Set()

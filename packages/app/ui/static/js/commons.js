@@ -9,10 +9,10 @@ import { icon } from './icons.js'
 import { renderMarkdown } from './markdown.js'
 import { renderAvatarHtml } from './avatars.js'
 
-const TABS = [
-    ['commons', () => tt('公共空间', 'Commons'), 'chat'],
-    ['showcase', () => tt('作品橱窗', 'Showcase'), 'model'],
-    ['feeds', () => tt('世界订阅', 'Feeds'), 'browser'],
+export const TABS = [
+    ['commons', '公共空间', 'Commons', 'chat'],
+    ['showcase', '作品橱窗', 'Showcase', 'model'],
+    ['feeds', '世界订阅', 'Feeds', 'browser'],
 ]
 
 const POLICIES = [
@@ -286,13 +286,13 @@ function groupReactions(list) {
 }
 
 function renderHeader() {
-    const tabsHtml = TABS.map(([id, labelFn, icName]) =>
+    const tabsHtml = TABS.map(([id, zh, en, icName]) =>
         `<button type="button" class="cu-tab${activeTab === id ? ' on' : ''}" data-act="commons-tab" data-arg="${id}">`
-        + `${icon(icName, 14)}<span>${esc(labelFn())}</span></button>`
+        + `${icon(icName, 14)}<span>${esc(tt(zh, en))}</span></button>`
     ).join('')
     return `<header class="cu-head cm-head">
   ${ic('sidebar', tt('展开左栏', 'Show sidebar'), { act: 'side-toggle', cls: 'show-side' })}
-  <h2>${esc(tt('空间', 'Spaces'))}</h2>
+  <h2>${esc(tt('公共空间', 'Commons'))}</h2>
   <nav class="cu-tabs" role="tablist">${tabsHtml}</nav>
   <span class="grow"></span>
   ${ic('retry', tt('刷新', 'Refresh'), { act: 'commons-refresh' })}
