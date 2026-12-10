@@ -3341,6 +3341,7 @@ class Life(
             target_model_info = None
             model_bound = False
             queued_review = False
+            had_exception = False
             is_resumed_delegated = bool(
                 job.kind == "wake"
                 and (
@@ -3493,7 +3494,12 @@ class Life(
                                       **({"fix": problem.fix} if problem.fix else {}), code=problem.code,
                                       **({"log": problem.log} if problem.log else {}),
                                       **err_model)
-                    job.result = {"error": str(error), "error_kind": err_kind, "error_recoverable": err_recoverable}
+                    had_exception = True
+                    job.result = {
+                        "error": str(error) or problem.reason or type(error).__name__,
+                        "error_kind": err_kind,
+                        "error_recoverable": err_recoverable,
+                    }
                     if job.kind == "wake":
                         now_ts = self.clock()
                         self._fault_backoff_chat = chat
@@ -3530,7 +3536,7 @@ class Life(
                     if isinstance(job.result, dict)
                     else None
                 )
-                had_error = bool(isinstance(job.result, dict) and job.result.get("error"))
+                had_error = had_exception or bool(isinstance(job.result, dict) and job.result.get("error"))
                 was_interrupted = bool(isinstance(job.result, dict) and job.result.get("interrupted"))
                 with self._ready:
                     self._settling.add(chat)
