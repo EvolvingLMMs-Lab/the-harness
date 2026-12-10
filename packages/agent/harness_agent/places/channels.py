@@ -258,7 +258,8 @@ def _secret_name(account, field) -> str:
 
 
 def _serve(declaration, account, identity, config, values) -> list:
-    known = {**values, "config": config, "account": account, "identity": identity}
+    defaults = {field["id"]: "" for field in declaration["fields"] if field["kind"] != "secret"}
+    known = {**defaults, **values, "config": config, "account": account, "identity": identity}
     return [declaration["kind"], *(render(word, known) for word in declaration["serve"])]
 
 
@@ -309,14 +310,23 @@ def change(life, account, given) -> dict:
     row = _row(life, account)
     declaration = _declaration(row["channel"])
     values, secrets = _values(declaration, given, complete=False)
+    cleared = {
+        name for name, val in (given or {}).items()
+        if val in (None, "")
+        and any(
+            f["id"] == name and not f["required"] and f["kind"] != "secret" and f["default"] in (None, "")
+            for f in declaration["fields"]
+        )
+    }
     path = life.identity.directory / row["config"]
-    save(path, {**read(path, {}), **values})
+    current = {k: v for k, v in read(path, {}).items() if k not in cleared}
+    save(path, {**current, **values})
     kept = dict(row.get("secrets") or {})
     for name, value in secrets.items():
         field = next(field for field in declaration["fields"] if field["id"] == name)
         Credentials(data()).keep(_secret_name(account, name), value)
         kept[field["env"]] = _secret_name(account, name)
-    merged = {**(row.get("values") or {}), **values}
+    merged = {**{k: v for k, v in (row.get("values") or {}).items() if k not in cleared}, **values}
     changed = {"values": merged, **({"secrets": kept} if kept else {})}
     if row.get("serve"):
         changed["serve"] = _serve(declaration, account, life.identity.id, row["config"], merged)

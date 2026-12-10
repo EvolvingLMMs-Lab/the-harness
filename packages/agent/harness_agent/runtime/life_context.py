@@ -681,9 +681,30 @@ class _LifeContextMixin:
             if bound is None:
                 return ""
             verbs = getattr(bound, "verbs", None) or (bound.row.get("verbs") if isinstance(getattr(bound, "row", None), dict) else {})
-            if not verbs:
+            pages: list[str] = []
+            if hasattr(bound, "vocabulary"):
+                try:
+                    vocab = bound.vocabulary() or {}
+                    if not verbs:
+                        verbs = {
+                            name: v.get("line")
+                            for name, v in (vocab.get("verbs") or {}).items()
+                            if isinstance(v, dict)
+                        }
+                    pages = [
+                        str(p.get("text")).strip()
+                        for p in (vocab.get("pages") or {}).values()
+                        if isinstance(p, dict) and str(p.get("text") or "").strip()
+                    ]
+                except Exception:
+                    pages = []
+            if not verbs and not pages:
                 return ""
-            return f"Shared space {bound.id} verbs: {json.dumps(verbs, ensure_ascii=False)}"
+            lines: list[str] = []
+            if verbs:
+                lines.append(f"Shared space {bound.id} verbs: {json.dumps(verbs, ensure_ascii=False)}")
+            lines.extend(pages)
+            return "\n".join(lines)
         if provider == "places":
             parts: list[str] = []
             if self._chat_mode(chat) != "plan":

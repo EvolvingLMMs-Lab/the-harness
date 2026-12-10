@@ -3242,6 +3242,15 @@ class Life(
             self.sessions[chat] = session
         else:
             session.mode = self._chat_mode(chat)
+            if isinstance(getattr(session, "place", None), dict) and not session.place.get("verbs"):
+                found = self.places.get(session.place.get("id"))
+                if found is not None and hasattr(found, "vocabulary"):
+                    try:
+                        verbs = {name: verb.get("line") for name, verb in (found.vocabulary().get("verbs") or {}).items()}
+                        if verbs:
+                            session.place["verbs"] = verbs
+                    except Exception:
+                        pass
         return session
 
     def _live(self, chat, text, reasoning) -> None:
@@ -5005,6 +5014,13 @@ class Life(
         thing = meta.get("thing")
         in_chat = obj is None or thing is None or str(obj).startswith("msg:") or obj == thing
         proactive = places_module.proactive(self.identity, row) if row else "do"
+        place_id = getattr(place, "id", None) or row.get("id")
+        if (
+            proactive == "off"
+            and (row.get("channel") or (place_id and place_id in self.channel_kinds))
+            and not places_module.is_explicit_off(self.identity, {"id": str(place_id or ""), **row})
+        ):
+            proactive = "do"
         resolved_kind = place_kind if place_kind is not None else row.get("kind")
         if resolved_kind == "folder":
             own_place = meta.get("place") == getattr(place, "id", None)
