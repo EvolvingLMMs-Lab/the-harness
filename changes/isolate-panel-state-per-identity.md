@@ -1,6 +1,5 @@
 ---
-packages:
-  app: patch
+app: patch
 ---
 ### English
 
