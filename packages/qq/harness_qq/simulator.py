@@ -52,6 +52,8 @@ class Simulator:
     async def close(self) -> None:
         if self._listener:
             await self._listener.close()
+        for conn in list(self.connections) + list(self.kicked):
+            conn.drop()
 
     def _accept(self, conn) -> None:
         for older in self.connections:  # one account, online in one place

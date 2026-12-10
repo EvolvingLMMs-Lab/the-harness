@@ -135,8 +135,8 @@ class Sending(unittest.TestCase):
                 w.onebot.mode = "drop"
                 out = await send()
                 self.assertEqual((out.end, out.reason.code), (End.UNKNOWN, "onebot.closed"))
-                await w.until(lambda: not w.qq.online)
                 await w.onebot.close()
+                await w.until(lambda: not w.qq.online)
                 out = await send()
                 self.assertEqual((out.end, out.reason.code), (End.REFUSED, "qq.offline"))
                 # A chat it is not in.
