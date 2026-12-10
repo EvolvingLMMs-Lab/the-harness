@@ -45,7 +45,7 @@ import time
 
 ENV = "HARNESS_APP_SHELL"
 try:
-    from harness import channel
+    from harness.sdk import channel
 
     PRODUCT = channel.product()
     BINARY = channel.tag("the-harness")
@@ -348,7 +348,7 @@ def command(new: bool = True) -> dict:
       this     this install's version
       fix      what to do when a terminal does not run this install; "" when it does
     """
-    from harness import __version__
+    from harness.sdk import version as __version__
 
     try:  # the build's own version on a channel that numbers its builds
         __version__ = channel.version()

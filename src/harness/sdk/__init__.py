@@ -41,9 +41,11 @@ version. Its names, by what they are for:
                    settings_schema ({section: {key: Setting}}, with each setting's scope),
                    describe_setting (a setting as a frontend draws it: title, description, choices),
                    SETTINGS_FILE (the user's configuration file),
+                   read, change (a config.toml as a mapping),
                    Credentials (the API keys: the environment or [keys]),
                    toml_dumps (the one TOML writer)
-    Version        version (the harness's)
+    Version        version (the harness's), channel (the product name and its command tags),
+                   bundled, cached, newer, latest (the pip install's release check)
     Spending       spending (Account: a spending account; cost, line, report), SpendingLimit
     Identities     Agent (the agent package's: an identity, harness agent in Python; the
                    package is installed on first use)
@@ -218,6 +220,8 @@ _NAMES = {
     # Settings: the user's configuration.
     "data": "harness.paths:data",
     "Settings": "harness.settings:Settings",
+    "read": "harness.settings:read",
+    "change": "harness.settings:change",
     "check_setting": "harness.settings:check",
     "settings_schema": "harness.settings:SCHEMA",
     "describe_setting": "harness.settings:describe",
@@ -294,6 +298,12 @@ _NAMES = {
     "tui_timeline": "harness.tui:timeline",
     "serve_files": "harness.host.http:serve_files",
     "version": "harness:__version__",
+    # Update: the newest release on PyPI and whether this copy is the desktop app's own runtime.
+    "bundled": "harness.update:bundled",
+    "cached": "harness.update:cached",
+    "newer": "harness.update:newer",
+    "latest": "harness.update:latest",
+    "channel": "harness.channel",
     "format": "harness.core.format",
     "transcript": "harness.transcript",
     "approval": "harness.runtime.safety.approval",
