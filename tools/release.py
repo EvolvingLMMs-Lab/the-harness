@@ -3,6 +3,7 @@ CHANGELOG from the change notes (tools/changes.py):
 
     python tools/release.py prepare [--dry-run]       # the release PR's versions and changelogs
     python tools/release.py check-pr --base origin/main  # a PR changes no version unless a release
+    python tools/release.py sync-registry --registry ../registry [--commit] [--json]
     python tools/release.py workspace --registry ../registry [--commit]
     python tools/release.py core --registry ../registry [--tests] [--commit]
 
@@ -125,12 +126,106 @@ def release_core(registry: Path, *, tests: bool = False, log=print) -> dict:
         return publish_core(registry, wheel, log=log)
 
 
+def sync_registry(root: Path, registry: Path, *, test: bool = True, commit: bool = False, log=print) -> dict:
+    """Publish every clean, compatible package under `root` whose current version is not yet
+    in `registry/index.json`. Packages with pending `tools/check.py` violations or an
+    incompatible `harness` range are skipped with a clear reason; clean packages whose clean
+    install or unit tests fail are recorded in `failed` so callers can fail loudly."""
+    from harness import __version__
+    from harness.packages.manifest import load
+    from harness.packages.registry import harness_fits, publish
+
+    registry = Path(registry).resolve()
+    everything = packages_in(root)
+    index = registry / "index.json"
+    existing = json.loads(index.read_text(encoding="utf-8")).get("packages", {}) if index.is_file() else {}
+    published_now: list[dict] = []
+    skipped: list[dict] = []
+    failed: list[dict] = []
+
+    for name, folder in sorted(everything.items()):
+        try:
+            package = load(folder)
+        except ValueError as error:
+            skipped.append({"name": name, "reason": "invalid_manifest", "detail": str(error)})
+            continue
+        if package.version in (existing.get(package.name) or {}).get("versions", {}):
+            skipped.append({"name": package.name, "version": package.version, "reason": "already_published"})
+            continue
+        problems = check(folder, everything)
+        if problems:
+            skipped.append({
+                "name": package.name,
+                "version": package.version,
+                "reason": "check_failed",
+                "problems": len(problems),
+            })
+            continue
+        if not harness_fits({"harness": package.harness}, __version__):
+            skipped.append({
+                "name": package.name,
+                "version": package.version,
+                "reason": "incompatible_harness",
+                "harness": package.harness,
+                "core": __version__,
+            })
+            continue
+        try:
+            clean_install(folder, registry, test=test, log=log)
+            registry.mkdir(parents=True, exist_ok=True)
+            row = publish(registry, folder, log=log)
+        except (RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+            failed.append({"name": package.name, "version": package.version, "error": str(error)})
+            continue
+        published_now.append({
+            "name": package.name,
+            "version": package.version,
+            "file": row["file"],
+            "sha256": row["sha256"],
+        })
+        existing.setdefault(package.name, {}).setdefault("versions", {})[package.version] = row
+
+    if commit and published_now and not failed:
+        summary = ", ".join(f"{item['name']} {item['version']}" for item in published_now)
+        subprocess.run(["git", "add", "-A"], cwd=registry, check=True)
+        subprocess.run(["git", "commit", "-m", f"Publish {summary}"], cwd=registry, check=True)
+
+    return {"published": published_now, "skipped": skipped, "failed": failed}
+
+
+def _main_sync_registry(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="release.py sync-registry",
+                                     description="Publish all clean unpublished package versions to the registry")
+    parser.add_argument("--root", type=Path, default=PACKAGES)
+    parser.add_argument("--registry", type=Path, default=Path(os.environ.get("HARNESS_REGISTRY_DIR", "../registry")),
+                        help="a worktree of the registry branch (default $HARNESS_REGISTRY_DIR, else ../registry)")
+    parser.add_argument("--no-test", action="store_true", help="install packages without running their tests")
+    parser.add_argument("--commit", action="store_true", help="commit the registry checkout when packages are published")
+    parser.add_argument("--json", action="store_true", help="print the sync summary as JSON on stdout")
+    args = parser.parse_args(argv)
+    log = (lambda message: print(message, file=sys.stderr)) if args.json else print
+    report = sync_registry(args.root, args.registry, test=not args.no_test, commit=args.commit, log=log)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for item in report["published"]:
+            print(f"published {item['name']} {item['version']}: {item['file']} ({item['sha256'][:12]})")
+        for item in report["skipped"]:
+            ver = f" {item['version']}" if item.get("version") else ""
+            print(f"skipped {item['name']}{ver}: {item['reason']}")
+        for item in report["failed"]:
+            print(f"FAILED {item['name']} {item['version']}: {item['error']}", file=sys.stderr)
+    return 1 if report["failed"] else 0
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] in (["prepare"], ["check-pr"], ["detect-bump"], ["extract-notes"]):
         # Versions and changelogs from the change notes (tools/changes.py).
         from changes import main as changes
         return changes(argv)
+    if argv[:1] == ["sync-registry"]:
+        return _main_sync_registry(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("name", help="the package (its folder under packages/), or core: the harness's own wheel")
     parser.add_argument("--root", type=Path, default=PACKAGES)

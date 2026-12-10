@@ -1,0 +1,57 @@
+name: registry
+
+# Automatically publishes clean, compatible new or version-bumped packages from `main` to
+# the `registry` branch. When `registry` succeeds, `.github/workflows/docs.yml` runs via
+# `workflow_run` and deploys the updated `https://harness.lmms-lab.com/registry/index.json`
+# and `/packages/` pages automatically.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/*/package.toml"
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: registry-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: harness
+          fetch-depth: 0
+      - uses: actions/checkout@v7
+        with:
+          ref: registry
+          path: registry
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install core harness editable
+        run: python -m pip install --no-deps -e harness
+      - name: Sync unpublished packages into registry branch
+        run: |
+          set -euo pipefail
+          git -C registry config user.name "github-actions[bot]"
+          git -C registry config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BEFORE=$(git -C registry rev-parse HEAD)
+          python harness/tools/release.py sync-registry --registry registry --commit --json
+          AFTER=$(git -C registry rev-parse HEAD)
+          if [ "$AFTER" != "$BEFORE" ]; then
+            git -C registry push origin HEAD:refs/heads/registry
+          else
+            echo "Registry branch is already up to date."
+          fi

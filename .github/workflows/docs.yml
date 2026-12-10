@@ -5,15 +5,15 @@ name: docs
 # `deno task deploy` does from docs/ (docs/README.md, Deployment):
 #   - after the release workflow has published a version (its tag is then the newest
 #     release, served at /docs/);
-#   - when the registry branch moves (a package version was published with
-#     tools/release.py --commit and pushed);
+#   - after the registry workflow publishes new or updated package versions to the
+#     registry branch (or when registry moves directly);
 #   - by hand (Actions > docs > Run workflow), as a production or a preview deployment.
 # The Vercel project has no Git connection: this job builds the site and uploads dist/.
 # It needs the repository secret VERCEL_TOKEN, a token of a member of the team
 # luodians-projects.
 on:
   workflow_run:
-    workflows: [release]
+    workflows: [release, registry]
     types: [completed]
   push:
     branches: [registry]
