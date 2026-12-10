@@ -15,6 +15,7 @@ import { keysOf } from './keys.js'
 import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
 import { sashHtml } from './sash.js'
+import { computeUpwardLayout, computeTreeSummary, ancestorSetOf, renderSkillTreeSvg, wireSkillTreeViewport } from './skill_tree.js'
 import * as connectors from './pages/connectors.js'
 import * as packages from './pages/packages.js'
 
@@ -37,6 +38,8 @@ let selectedNode = null // node name in Behavior Tree
 let treeExpanded = new Set()
 let treeQuery = ''
 let treeNodes = [] // full recursive tree from /api/agent/tree?all=1
+let treeViewMode = prefs.get('customizations.treeView', 'canvas') // 'canvas' | 'list'
+let treeDrawerOpen = false
 let addingNode = false
 let dragNode = null
 let editorDirty = false
@@ -994,6 +997,7 @@ async function renderTree(app, body) {
     treeNodes = got.nodes || []
     simResult = null
     const git = got.git || null
+    const summary = computeTreeSummary(treeNodes, got.summary || null, git)
     const flat = flattenNodes(treeNodes)
     const situations = flat.filter((n) => n.situation)
     if (treeExpanded.size === 0) {
@@ -1005,38 +1009,127 @@ async function renderTree(app, body) {
 
     const gitBranches = (git && git.available && Array.isArray(git.branches) && git.branches.length) ? git.branches : null
     const curGitBranch = gitBranches ? (git.branch || gitBranches[0] || '') : ''
-    const gitBar = gitBranches
-        ? `<div class="cu-bar" style="padding-top:0">
+    const isCanvas = treeViewMode !== 'list'
+    const gitControls = gitBranches
+        ? `<div class="bt-git-ctrl">
             ${selectTriggerHtml({ cls: 'field', value: curGitBranch, label: curGitBranch, attrs: `data-bt-branch aria-label="${esc(tt('分支', 'Branch'))}"` })}
             <span class="fv mono">${esc(git.head || '')}${git.clean === false ? ' *' : ''}</span>
            </div>`
         : ''
 
-    body.innerHTML = `<div class="cu-split">
-        <div class="cu-left">
-            <div class="cu-bar">
-                <input class="field" type="search" data-bt-q value="${esc(treeQuery)}" placeholder="${tt('搜索行为树节点…', 'Search tree…')}">
+    const hudItems = [
+        tt(`${summary.total} 节点`, `${summary.total} nodes`),
+        summary.custom ? tt(`${summary.custom} 自定义`, `${summary.custom} custom`) : '',
+        summary.total_uses ? tt(`${summary.total_uses} 次触发`, `${summary.total_uses} triggers`) : '',
+        summary.commits ? tt(`${summary.commits} 次提交`, `${summary.commits} commits`) : '',
+    ].filter(Boolean)
+
+    body.innerHTML = `<div class="bt-shell${isCanvas ? ' mode-canvas' : ' mode-list'}">
+        <div class="bt-toolbar">
+            <div class="bt-view-sw" role="group" aria-label="${esc(tt('视图模式', 'View mode'))}">
+                <button type="button" class="${isCanvas ? 'on' : ''}" data-bt-view="canvas" aria-pressed="${isCanvas}">${icon('branch', 13)}<span>${tt('技能树', 'Tree')}</span></button>
+                <button type="button" class="${!isCanvas ? 'on' : ''}" data-bt-view="list" aria-pressed="${!isCanvas}">${icon('menu', 13)}<span>${tt('列表', 'List')}</span></button>
+            </div>
+            <input class="field bt-search" type="search" data-bt-q value="${esc(treeQuery)}" placeholder="${tt('搜索行为树节点…', 'Search tree…')}">
+            ${gitControls}
+            <div class="bt-tb-acts">
                 <button type="button" class="b" data-bt-new>${icon('plus', 13)}${tt('新建', 'New')}</button>
                 <button type="button" class="b" data-bt-sim-toggle aria-pressed="${simOpen}">${tt('仿真', 'Simulate')}</button>
             </div>
-            ${gitBar}
-            <div class="bt-explorer" data-bt-root></div>
         </div>
-        ${sashHtml('custom')}
-        <div class="cu-right">
-            <div data-bt-sim${simOpen ? '' : ' hidden'}>${simFormHtml()}</div>
-            <div data-bt-detail></div>
+        <div class="cu-split">
+            <div class="bt-stage"${isCanvas ? '' : ' hidden'}>
+                <div class="st-hud" aria-label="${esc(tt('树统计', 'Tree stats'))}">
+                    ${hudItems.map((txt) => `<span class="st-chip">${esc(txt)}</span>`).join('')}
+                </div>
+                <div class="st-canvas" data-bt-canvas></div>
+                <div class="st-legend" aria-hidden="true">
+                    <span><i class="sw sw-root"></i>${tt('核心', 'Core')}</span>
+                    <span><i class="sw sw-custom"></i>${tt('自定义', 'Custom')}</span>
+                    <span><i class="sw sw-context"></i>${tt('上下文', 'Context')}</span>
+                    <span><i class="sw sw-safety"></i>${tt('安全', 'Safety')}</span>
+                    <span><i class="sw sw-lit"></i>${tt('活跃', 'Active')}</span>
+                </div>
+                <div class="st-zoom" role="group" aria-label="${esc(tt('画布缩放', 'Canvas zoom'))}">
+                    <button type="button" class="pa" data-st-zoom-out aria-label="${esc(tt('缩小', 'Zoom out'))}">${icon('minus', 12)}</button>
+                    <span class="st-zoom-val" data-st-zoom-val>100%</span>
+                    <button type="button" class="pa" data-st-zoom-in aria-label="${esc(tt('放大', 'Zoom in'))}">${icon('plus', 12)}</button>
+                    <button type="button" class="b quiet st-fit" data-st-zoom-fit>${tt('适配', 'Fit')}</button>
+                </div>
+            </div>
+            <div class="cu-left bt-list-pane"${isCanvas ? ' hidden' : ''}>
+                <div class="bt-explorer" data-bt-root></div>
+            </div>
+            ${sashHtml('custom')}
+            <div class="cu-right bt-detail-pane${isCanvas && !treeDrawerOpen && !addingNode && !simOpen ? ' collapsed' : ''}" data-bt-drawer>
+                ${isCanvas ? `<div class="bt-drawer-bar"><span class="bt-drawer-title">${tt('节点详情', 'Inspector')}</span><button type="button" class="pa" data-bt-drawer-close aria-label="${esc(tt('收起', 'Close'))}">${icon('close', 13)}</button></div>` : ''}
+                <div data-bt-sim${simOpen ? '' : ' hidden'}>${simFormHtml()}</div>
+                <div data-bt-detail></div>
+            </div>
         </div>
     </div>`
 
     const exp = body.querySelector('[data-bt-root]')
+    const canvasHost = body.querySelector('[data-bt-canvas]')
+    const stageEl = body.querySelector('.bt-stage')
+    const drawerEl = body.querySelector('[data-bt-drawer]')
     const detail = body.querySelector('[data-bt-detail]')
     const sim = body.querySelector('[data-bt-sim]')
     const simToggle = body.querySelector('[data-bt-sim-toggle]')
     const simForm = sim.querySelector('[data-bt-sim-form]')
     const simStrip = sim.querySelector('[data-bt-sim-result]')
+    let layout = computeUpwardLayout(treeNodes)
+    let viewport = null
+
+    const syncDrawer = () => {
+        if (!drawerEl || !isCanvas) return
+        const show = treeDrawerOpen || addingNode || simOpen
+        drawerEl.classList.toggle('collapsed', !show)
+    }
+
+    const drawCanvas = () => {
+        if (!canvasHost) return
+        if (!treeNodes.length) {
+            canvasHost.innerHTML = empty(tt('行为树为空', 'No nodes'))
+            return
+        }
+        const q = treeQuery.trim().toLowerCase()
+        const pathSet = new Set(simResult?.lit_paths.flat())
+        const hitName = simResult?.primary?.name || null
+        const ctxSet = new Set(simResult?.contexts.map((node) => node.name))
+        const prevState = viewport ? { ...viewport.state } : null
+        canvasHost.innerHTML = renderSkillTreeSvg(layout, {
+            selectedName: addingNode ? null : selectedNode,
+            ancestors: addingNode ? new Set() : ancestorSetOf(treeNodes, selectedNode),
+            query: q,
+            simPathSet: pathSet,
+            simHitName: hitName,
+            simCtxSet: ctxSet,
+        })
+        viewport = wireSkillTreeViewport(stageEl || canvasHost, layout, {
+            onSelect: (name) => {
+                addingNode = false
+                selectedNode = name
+                treeDrawerOpen = true
+                syncDrawer()
+                drawExplorer()
+                drawCanvas()
+                drawInspector()
+            },
+        })
+        if (viewport && prevState) {
+            viewport.state.scale = prevState.scale
+            viewport.state.tx = prevState.tx
+            viewport.state.ty = prevState.ty
+            const vpEl = canvasHost.querySelector('[data-st-viewport]')
+            if (vpEl) vpEl.setAttribute('transform', `translate(${prevState.tx.toFixed(1)} ${prevState.ty.toFixed(1)}) scale(${prevState.scale.toFixed(3)})`)
+            const lbl = (stageEl || canvasHost).querySelector('[data-st-zoom-val]')
+            if (lbl) lbl.textContent = `${Math.round(prevState.scale * 100)}%`
+        }
+    }
 
     const drawExplorer = () => {
+        if (!exp) return
         const q = treeQuery.trim().toLowerCase()
         const pathSet = new Set(simResult?.lit_paths.flat())
         const hitName = simResult?.primary?.name
@@ -1089,7 +1182,7 @@ async function renderTree(app, body) {
                 kind, under, when: whenObj, do: doVal,
             })
             if (!r.ok) return said(r)
-            addingNode = false; selectedNode = String(fd.get('name') || '').trim()
+            addingNode = false; selectedNode = String(fd.get('name') || '').trim(); treeDrawerOpen = true
             if (under) treeExpanded.add(under)
             toast(tt('已添加节点', 'Node created'))
             renderTree(app, body)
@@ -1153,15 +1246,19 @@ async function renderTree(app, body) {
         if (simResult.primary) {
             selectedNode = simResult.primary.name
             addingNode = false
+            treeDrawerOpen = true
         }
+        syncDrawer()
         drawExplorer()
-        exp.querySelector('.sim-hit')?.scrollIntoView({ block: 'nearest' })
+        drawCanvas()
+        if (viewport && simResult.primary) viewport.centerOnNode(simResult.primary.name)
+        exp?.querySelector('.sim-hit')?.scrollIntoView({ block: 'nearest' })
         drawInspector()
         simStrip.innerHTML = simResultHtml()
     }
 
     const qIn = body.querySelector('[data-bt-q]')
-    if (qIn) qIn.oninput = () => { treeQuery = qIn.value; drawExplorer() }
+    if (qIn) qIn.oninput = () => { treeQuery = qIn.value; drawExplorer(); drawCanvas() }
     const branchSel = body.querySelector('[data-bt-branch]')
     if (branchSel && gitBranches) {
         wireSelect(branchSel, {
@@ -1200,20 +1297,38 @@ async function renderTree(app, body) {
     }
 
     body.onclick = async (e) => {
+        const viewBtn = e.target.closest('[data-bt-view]')
+        if (viewBtn) {
+            const next = viewBtn.dataset.btView === 'list' ? 'list' : 'canvas'
+            if (next !== treeViewMode) {
+                treeViewMode = next
+                prefs.set('customizations.treeView', treeViewMode)
+                await renderTree(app, body)
+            }
+            return
+        }
+        if (e.target.closest('[data-bt-drawer-close]')) {
+            treeDrawerOpen = false
+            addingNode = false
+            syncDrawer()
+            return
+        }
         if (e.target.closest('[data-bt-sim-toggle]')) {
             simOpen = !simOpen
             sim.hidden = !simOpen
             simToggle.setAttribute('aria-pressed', String(simOpen))
+            syncDrawer()
             return
         }
         if (e.target.closest('[data-bt-sim-clear]')) {
             simResult = null
             simStrip.innerHTML = ''
             drawExplorer()
+            drawCanvas()
             return
         }
-        if (e.target.closest('[data-bt-new]')) { addingNode = true; drawExplorer(); drawInspector(); return }
-        if (e.target.closest('[data-bt-cancel]')) { addingNode = false; drawExplorer(); drawInspector(); return }
+        if (e.target.closest('[data-bt-new]')) { addingNode = true; treeDrawerOpen = true; syncDrawer(); drawExplorer(); drawCanvas(); drawInspector(); return }
+        if (e.target.closest('[data-bt-cancel]')) { addingNode = false; syncDrawer(); drawExplorer(); drawCanvas(); drawInspector(); return }
         const tog = e.target.closest('[data-bt-toggle]')
         if (tog) {
             const name = tog.dataset.btToggle
@@ -1221,7 +1336,16 @@ async function renderTree(app, body) {
             drawExplorer(); return
         }
         const sel = e.target.closest('[data-bt-sel]')
-        if (sel) { addingNode = false; selectedNode = sel.dataset.btSel; drawExplorer(); drawInspector(); return }
+        if (sel) {
+            addingNode = false
+            selectedNode = sel.dataset.btSel
+            treeDrawerOpen = true
+            syncDrawer()
+            drawExplorer()
+            drawCanvas()
+            drawInspector()
+            return
+        }
         const up = e.target.closest('[data-bt-up]')
         if (up) {
             const name = up.dataset.btUp, sib = siblingsOf(treeNodes, name)
@@ -1254,6 +1378,7 @@ async function renderTree(app, body) {
         }
     }
     drawExplorer()
+    drawCanvas()
     drawInspector()
 }
 
