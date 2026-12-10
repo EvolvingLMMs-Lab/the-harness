@@ -10,9 +10,11 @@ const appPkgRoot = path.resolve(__dirname, '../../..')
 const startPageHtml = fs.readFileSync(path.join(appPkgRoot, 'shell/frontend/index.html'), 'utf8')
 const appCss = fs.readFileSync(path.join(appPkgRoot, 'ui/static/app.css'), 'utf8')
 
-const scriptMatch = startPageHtml.match(/<script>([\s\S]*?)<\/script>/)
-assert.ok(scriptMatch, 'shell/frontend/index.html must contain an inline <script>')
-const startPageScript = scriptMatch[1]
+const scriptOpen = '<script>'
+const scriptStart = startPageHtml.indexOf(scriptOpen)
+const scriptEnd = scriptStart >= 0 ? startPageHtml.indexOf('</script>', scriptStart + scriptOpen.length) : -1
+assert.ok(scriptStart >= 0 && scriptEnd > scriptStart, 'shell/frontend/index.html must contain an inline <script>')
+const startPageScript = startPageHtml.slice(scriptStart + scriptOpen.length, scriptEnd)
 
 function makeElement(id = '') {
     const listeners = new Map()
