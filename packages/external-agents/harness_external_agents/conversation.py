@@ -1325,7 +1325,7 @@ class AcpConversationRun:
           `CODEX_HOME` intact and injects `CODEX_CONFIG` JSON (plus `-c` flags for native
           `codex`/`codex-acp` executables) to disable external MCP servers, apps, and plugins.
         """
-        from harness.config import dumps as dump_toml
+        from harness.sdk import toml_dumps as dump_toml
 
         source_home = resolve_codex_home(env)
         budget_target = resolve_harness_instructions_max_bytes(self.config)
@@ -2709,10 +2709,10 @@ class AcpConversationRun:
         """Threshold at which ACP sessions auto-compact, sharing the exact same
         `runtime.compact_at_share` / `runtime.compact_at_tokens` SSOT as `TaskRun`."""
         try:
-            from harness.runtime.decision import decisions
+            from harness.sdk import DEFAULT_COMPACT_AT_SHARE, DEFAULT_COMPACT_AT_TOKENS
 
-            default_share = float(decisions.DEFAULT_COMPACT_AT_SHARE)
-            default_tokens = int(decisions.DEFAULT_COMPACT_AT_TOKENS)
+            default_share = float(DEFAULT_COMPACT_AT_SHARE)
+            default_tokens = int(DEFAULT_COMPACT_AT_TOKENS)
         except Exception:
             default_share, default_tokens = 0.80, 150000
         runtime = getattr(self.config, "runtime", None)

@@ -72,10 +72,9 @@ def resolve_harness_instructions_max_bytes(config: Any = None) -> int | None:
     `Settings(data()).get()["instructions"]` (default `65536`). Returns `None` when
     instructions loading is disabled (`load == "off"`) or `max_bytes <= 0`.
     """
-    from harness.sdk import data
-    from harness.settings import SCHEMA, Settings
+    from harness.sdk import Settings, data, settings_schema
 
-    default_max = int(SCHEMA["instructions"]["max_bytes"][0])
+    default_max = int(settings_schema["instructions"]["max_bytes"][0])
     merged: dict[str, Any] = {"load": "all", "max_bytes": default_max}
     try:
         inst_settings = Settings(data()).get().get("instructions")

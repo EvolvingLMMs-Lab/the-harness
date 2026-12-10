@@ -25,12 +25,13 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Packages that currently satisfy `python tools/check.py` (strict harness.sdk boundary).
 # Kept here as a ratchet so none of these packages regress while remaining legacy
-# direct imports in `agent`, `app`, and `external-agents` are migrated to `harness.sdk`.
+# direct imports in `agent` and `app` are migrated to `harness.sdk`.
 CLEAN_PACKAGES: tuple[str, ...] = (
     "acp",
     "browser",
     "computer",
     "eval",
+    "external-agents",
     "github",
     "local-models",
     "mcp-example",

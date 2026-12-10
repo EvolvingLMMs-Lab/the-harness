@@ -98,7 +98,7 @@ def environment(settings, *, noninteractive: bool = True):
 
 def _cli_settings(identifier: str) -> dict | None:
     """Settings for a built-in AgentCli that speaks ACP natively (e.g. `agy acp`)."""
-    from harness import providers
+    from harness.sdk import providers
 
     known = providers.AGENTS.get(identifier)
     if known is None or not known.acp_args:
@@ -113,7 +113,7 @@ def _acp_settings(name: str) -> dict | None:
 
 
 def agents():
-    from harness import providers
+    from harness.sdk import providers
 
     catalog = registry.catalog()
     rows = [{"id": f"acp:{identifier}", "name": row.get("name") or identifier,
@@ -318,7 +318,7 @@ def agent_sign_in(name, method=None, timeout=900.0):
 
 
 def import_session(directory, provider, filename, follow):
-    from harness import providers
+    from harness.sdk import providers
 
     spec = providers.TRANSCRIPT_PROVIDERS.get(provider)
     if spec is None:

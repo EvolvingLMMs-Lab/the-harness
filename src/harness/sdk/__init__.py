@@ -61,6 +61,7 @@ version. Its names, by what they are for:
                    request(), and the words of an approval: WORDS, say)
     Evaluation     ResolvedAgent, overridden_agent, task_config, bench_names, declares_channels,
                    TaskRun, saved_conversation (what a run kept to be continued), serve_worker,
+                   DEFAULT_COMPACT_AT_SHARE, DEFAULT_COMPACT_AT_TOKENS,
                    UsageError (a command's usage error: exit status 2),
                    cli_output and cli_table (a command's JSON and text table, as the core's print them)
                    and the terminal chat's timeline (tui_timeline)
@@ -265,6 +266,8 @@ _NAMES = {
     "NoEnvironment": "harness.runtime.execution.noenv:NoEnvironment",
     "saved_conversation": "harness.runtime.task.run:saved",
     "think": "harness.runtime.decision.thoughts:think",
+    "DEFAULT_COMPACT_AT_SHARE": "harness.runtime.decision.loop:DEFAULT_COMPACT_AT_SHARE",
+    "DEFAULT_COMPACT_AT_TOKENS": "harness.runtime.decision.loop:DEFAULT_COMPACT_AT_TOKENS",
     "ChatModel": "harness.runtime.decision.model:ChatModel",
     "chat_model": "harness.runtime.decision.model:chat_model",
     "USAGE": "harness.runtime.decision.model:USAGE",
