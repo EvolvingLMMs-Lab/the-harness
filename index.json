@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-23T02:48:08Z",
+ "updated": "2026-12-10T19:55:05Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -898,6 +898,59 @@
    },
    "latest": "0.3.2"
   },
+  "feishu": {
+   "summary": "A Feishu / Lark bot channel with WebSocket events, owner binding, pairing and group policies",
+   "versions": {
+    "0.1.0": {
+     "file": "feishu/0.1.0/feishu-0.1.0.tar.gz",
+     "sha256": "63204937df2efe3271bb2bb8d8d2ee727eaa89e026c83bb044a885e0b78a3e1a",
+     "size": 24103,
+     "harness": ">=0.90.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "feishu"
+      ]
+     },
+     "published": "2026-12-10T19:54:47Z",
+     "yanked": false,
+     "readme": "feishu/0.1.0/README.md"
+    }
+   },
+   "latest": "0.1.0"
+  },
+  "github": {
+   "summary": "GitHub notifications as a space: review requests, mentions and CI as events, read and answered through the gh command line",
+   "versions": {
+    "0.2.0": {
+     "file": "github/0.2.0/github-0.2.0.tar.gz",
+     "sha256": "ae61f15503d9bfdaaa3653b5fe5ac88c599e80370ea7c5c31baa70f57357ad37",
+     "size": 12867,
+     "harness": ">=0.89.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "github"
+      ]
+     },
+     "published": "2026-12-10T19:54:59Z",
+     "yanked": false,
+     "readme": "github/0.2.0/README.md",
+     "changelog": "github/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
   "local-models": {
    "summary": "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL",
    "versions": {
@@ -1232,6 +1285,35 @@
     }
    },
    "latest": "0.5.4"
+  },
+  "watch": {
+   "summary": "Overleaf commits, Hugging Face notifications and Weights & Biases runs as spaces, read with the logins their own tools keep",
+   "versions": {
+    "0.2.0": {
+     "file": "watch/0.2.0/watch-0.2.0.tar.gz",
+     "sha256": "951631f9d6646cef089ec286fc9e9ca66edc7ed058f4f56fbd609dcf4010a68c",
+     "size": 17519,
+     "harness": ">=0.90.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "huggingface",
+       "overleaf",
+       "wandb"
+      ]
+     },
+     "published": "2026-12-10T19:55:05Z",
+     "yanked": false,
+     "readme": "watch/0.2.0/README.md",
+     "changelog": "watch/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
   },
   "workspace": {
    "summary": "Operate project files and processes in a bound working directory",
