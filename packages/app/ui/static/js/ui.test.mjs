@@ -44,6 +44,15 @@ class FakeElement {
             ms.parentNode = this
             this.children.push(ms)
         }
+        if (this._innerHTML.includes('class="pal-list"')) {
+            const inp = new FakeElement('input')
+            inp.value = ''
+            inp.parentNode = this
+            const palList = new FakeElement('div')
+            palList.className = 'pal-list'
+            palList.parentNode = this
+            this.children.push(inp, palList)
+        }
     }
     append(...nodes) {
         for (const n of nodes) {
@@ -86,6 +95,8 @@ class FakeElement {
     }
     querySelector(sel) {
         if (sel === '.ms') return this.children.find((c) => c.className === 'ms') || null
+        if (sel === 'input') return this.children.find((c) => c.tagName === 'INPUT') || null
+        if (sel === '.pal-list') return this.children.find((c) => c.className === 'pal-list') || null
         return null
     }
     querySelectorAll() { return [] }
@@ -159,6 +170,7 @@ globalThis.addEventListener = win.addEventListener.bind(win)
 globalThis.removeEventListener = win.removeEventListener.bind(win)
 
 const { menu, closeMenu, menuOpen, scrollAffectsTarget, tips, rectsIntersect, hasOpenOverlay, hasOverlayOccluding, MODAL_OVERLAY_SELECTOR, FLOATING_OVERLAY_SELECTOR } = await import('./ui.js')
+const { openPalette, closePalette, paletteOpen } = await import('./palette.js')
 
 function buildShellFixture() {
     doc.body.children = []
@@ -367,5 +379,84 @@ test('tooltips flip above anchor when placing below would be occluded by native 
     } finally {
         doc.querySelector = origQs
         root.remove()
+    }
+})
+
+test('openPalette mounts .pal-layer inside .app-body below Row-1 .pg-titlebar', () => {
+    const origQs = doc.querySelector
+    const appEl = new FakeElement('div')
+    appEl.className = 'app'
+    const titlebarEl = new FakeElement('header')
+    titlebarEl.className = 'pg-titlebar'
+    const appBodyEl = new FakeElement('div')
+    appBodyEl.className = 'app-body'
+    appEl.append(titlebarEl, appBodyEl)
+    doc.body.append(appEl)
+
+    doc.querySelector = (sel) => {
+        if (sel === '.app-body') return appBodyEl
+        if (sel === '.app') return appEl
+        return null
+    }
+    try {
+        openPalette([{ title: 'New chat', group: 'Everywhere', run() {} }])
+        assert.equal(paletteOpen(), true)
+        const palInBody = appBodyEl.children.find((c) => c.className === 'pal-layer')
+        assert.ok(palInBody, '.pal-layer must mount inside .app-body')
+        assert.deepEqual(appEl.children, [titlebarEl, appBodyEl], '.app direct children must stay [titlebar, appBody]')
+        assert.equal(closePalette(), true)
+        assert.equal(paletteOpen(), false)
+        assert.equal(appBodyEl.children.length, 0)
+
+        // Fallback to .app when .app-body is absent.
+        doc.querySelector = (sel) => (sel === '.app' ? appEl : null)
+        openPalette([{ title: 'Settings', group: 'Everywhere', run() {} }])
+        assert.ok(appEl.children.some((c) => c.className === 'pal-layer'))
+        assert.equal(closePalette(), true)
+    } finally {
+        closePalette()
+        doc.querySelector = origQs
+        appEl.remove()
+    }
+})
+
+test('FLOATING_OVERLAY_SELECTOR registers background, autocomplete, mention, and panel search popovers', () => {
+    for (const token of ['.pg-bg-pop', '.pg-ac', '.cm-mention-pop', '.sp-search-pop']) {
+        assert.ok(FLOATING_OVERLAY_SELECTOR.includes(token), `FLOATING_OVERLAY_SELECTOR missing ${token}`)
+    }
+    const stageRect = { left: 760, right: 1260, top: 80, bottom: 780, width: 500, height: 700 }
+    const origQsa = doc.querySelectorAll
+    try {
+        // Hidden autocomplete / mention / search popovers must not report open or occlude.
+        const hiddenPops = ['.pg-ac', '.cm-mention-pop', '.sp-search-pop'].map((cls) => {
+            const node = new FakeElement('div')
+            node.className = cls.slice(1)
+            node.hidden = true
+            node.getBoundingClientRect = () => ({ left: 800, right: 1000, top: 120, bottom: 320, width: 200, height: 200 })
+            return node
+        })
+        doc.querySelectorAll = (sel) => (sel.includes('.pg-bg-pop') ? hiddenPops : [])
+        assert.equal(hasOpenOverlay(), false)
+        assert.equal(hasOverlayOccluding(stageRect), false)
+
+        // Visible .pg-bg-pop on the left sidebar blocks approval focus-steal but does not occlude right stage.
+        const bgPop = new FakeElement('div')
+        bgPop.className = 'pg-bg-pop'
+        bgPop.getBoundingClientRect = () => ({ left: 10, right: 234, top: 620, bottom: 740, width: 224, height: 120 })
+        doc.querySelectorAll = (sel) => (sel.includes('.pg-bg-pop') ? [bgPop] : [])
+        assert.equal(hasOpenOverlay(), true)
+        assert.equal(hasOverlayOccluding(stageRect), false)
+
+        // Intersecting .pg-bg-pop or visible .sp-search-pop DOES occlude the right native stage.
+        bgPop.getBoundingClientRect = () => ({ left: 620, right: 860, top: 620, bottom: 740, width: 240, height: 120 })
+        assert.equal(hasOverlayOccluding(stageRect), true)
+
+        const searchPop = hiddenPops[2]
+        searchPop.hidden = false
+        doc.querySelectorAll = (sel) => (sel.includes('.sp-search-pop') ? [searchPop] : [])
+        assert.equal(hasOpenOverlay(), true)
+        assert.equal(hasOverlayOccluding(stageRect), true)
+    } finally {
+        doc.querySelectorAll = origQsa
     }
 })

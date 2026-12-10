@@ -59,7 +59,7 @@ export function openPalette(commands) {
         + `<div class="pal-in">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="${esc(tt('输入命令、对话的标题或设置页', 'Type a command, a chat title or a settings page'))}"></div>`
         + `<div class="pal-list" id="pal-list" role="listbox" aria-label="${esc(name)}"></div>`
         + `<div class="pal-foot"><kbd>↑</kbd><kbd>↓</kbd> ${esc(tt('移动', 'move'))} · <kbd>${label('enter')}</kbd> ${esc(tt('执行', 'run'))} · <kbd>Esc</kbd> ${esc(tt('关闭', 'close'))}</div></div>`)
-    $('.app').append(box)
+    ;($('.app-body') || $('.app') || document.body).append(box)
     const input = box.querySelector('input')
     input.addEventListener('input', () => { at = 0; draw() })
     box.addEventListener('keydown', (e) => {

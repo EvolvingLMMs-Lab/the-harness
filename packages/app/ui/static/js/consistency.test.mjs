@@ -78,11 +78,38 @@ test('settings identity switcher uses ui.js menu() instead of hand-rolled .id-po
 })
 
 test('popovers mount through overlayHost() instead of raw document.body.append*', () => {
-    for (const rel of ['js/composer.js', 'js/statusbar.js']) {
+    for (const rel of ['js/composer.js', 'js/statusbar.js', 'js/sidebar.js']) {
         const src = read(rel)
         assert.match(src, /overlayHost/, `${rel} must import and use overlayHost()`)
         assert.doesNotMatch(src, /(?<!overlayHost\(\)\s*\|\|\s*)document\.body\.append(?:Child)?\(/, `${rel} must mount popovers through overlayHost()`)
     }
+})
+
+test('palette.js mounts .pal-layer inside .app-body so Row-1 .pg-titlebar stays interactive', () => {
+    const paletteJs = read('js/palette.js')
+    assert.match(paletteJs, /\$\('\.app-body'\)/, 'palette.js must mount .pal-layer inside .app-body')
+    assert.doesNotMatch(paletteJs, /^\s*\$\('\.app'\)\.append\(/m, 'palette.js must not mount .pal-layer directly on .app')
+})
+
+test('tokens.css and app.css reference zero undefined CSS custom properties', () => {
+    const declared = new Set([
+        '--back-rise', '--days', '--dot', '--h', '--h-terminal', '--hour',
+        '--lanes', '--tl-ttft', '--w-calendar', '--w-custom', '--w-panel', '--w-side',
+    ])
+    for (const rel of ['archive/archive.css', 'tokens.css', 'app.css']) {
+        const css = read(rel)
+        for (const m of css.matchAll(/(--[A-Za-z0-9_-]+)\s*:/g)) declared.add(m[1])
+    }
+    const missing = []
+    for (const rel of ['tokens.css', 'app.css']) {
+        const css = read(rel)
+        for (const m of css.matchAll(/var\(\s*(--[A-Za-z0-9_-]+)/g)) {
+            if (!declared.has(m[1])) missing.push(`${rel}: ${m[1]}`)
+        }
+    }
+    assert.deepEqual(missing, [], `undefined CSS custom properties found: ${missing.join(', ')}`)
+    const appCss = read('app.css')
+    assert.equal(appCss.includes('var(--chat-max-width, 820px)'), false, 'Commons rules must align --chat-max-width fallback to 760px')
 })
 
 test('.dlg .dlg-grid2 rules appear after .dlg label and reset min-width to 0', () => {

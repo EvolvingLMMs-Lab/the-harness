@@ -40,7 +40,7 @@ export function overlayHost() {
 //   - MODAL_OVERLAY_SELECTOR: full-viewport scrims / modals / sheets that always occlude or dim the canvas
 //   - FLOATING_OVERLAY_SELECTOR: anchored popovers / menus / drawers that only occlude the region they intersect
 export const MODAL_OVERLAY_SELECTOR = '.pg-layer.open, .pg-settings.open, .pal-layer, dialog[open]'
-export const FLOATING_OVERLAY_SELECTOR = '.menu, .ctx-pop, .pc-pop, .app.side-open .pg-side'
+export const FLOATING_OVERLAY_SELECTOR = '.menu, .ctx-pop, .pc-pop, .pg-bg-pop, .pg-ac, .cm-mention-pop, .sp-search-pop, .app.side-open .pg-side'
 export const INTERACTIVE_OVERLAY_SELECTOR = `${MODAL_OVERLAY_SELECTOR}, ${FLOATING_OVERLAY_SELECTOR}`
 
 function isOverlayVisible(el) {
