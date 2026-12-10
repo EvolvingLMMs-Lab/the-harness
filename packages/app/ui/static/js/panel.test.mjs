@@ -696,3 +696,156 @@ test('panel opens doc-relative links with base_dir, previews video artifacts, an
     assert.equal(postedPaths.length, 1)
     assert.equal(postedPaths[0].path, 'C:/external/report.txt')
 })
+
+test('switching identities on main isolates open artifact tabs, files/changes caches, terminals, and async responses', async () => {
+    let resolveBotAOverview = null
+    let termSeq = 0
+    const workspaceUpdates = []
+    fetchHandler = async (url) => {
+        if (url.startsWith('/api/app/artifact')) {
+            const qs = new URL(url, 'http://localhost').searchParams
+            const id = qs.get('identity')
+            const name = qs.get('name')
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    name,
+                    title: `${id} ${name}`,
+                    mime: 'image/png',
+                    is_image: true,
+                    url: `/api/app/artifact?identity=${id}&chat=main&name=${name}&raw=1&v=1`,
+                    text: '',
+                }),
+            }
+        }
+        if (url.startsWith('/api/app/place_changes')) {
+            const qs = new URL(url, 'http://localhost').searchParams
+            const id = qs.get('identity')
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    folder: `/repo/${id}`,
+                    branch: `branch-${id}`,
+                    files: [{ path: `${id}.txt`, status: 'M', diff: `@@ -1 +1 @@\n-${id}\n+${id}2` }],
+                }),
+            }
+        }
+        if (url.startsWith('/api/app/overview')) {
+            const qs = new URL(url, 'http://localhost').searchParams
+            const id = qs.get('identity')
+            if (id === 'bot-a' && qs.get('refresh') === '1') {
+                return await new Promise((resolve) => {
+                    resolveBotAOverview = () => resolve({
+                        ok: true,
+                        status: 200,
+                        json: async () => ({
+                            identity: 'bot-a',
+                            chat: 'main',
+                            workspace: { project: 'proj-a', is_git: true, dirty_count: 9 },
+                            tools: [],
+                            artifacts: [{ name: 'box.png', title: 'Box A' }],
+                            pull_requests: [],
+                            background_tasks: [],
+                            goals: [],
+                        }),
+                    })
+                })
+            }
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    identity: id,
+                    chat: 'main',
+                    workspace: { project: `proj-${id}`, is_git: true, dirty_count: id === 'bot-a' ? 3 : 0 },
+                    tools: [],
+                    artifacts: id === 'bot-a' ? [{ name: 'box.png', title: 'Box A' }] : [],
+                    pull_requests: [],
+                    background_tasks: [],
+                    goals: [],
+                }),
+            }
+        }
+        if (url === '/api/app/terminal') {
+            termSeq += 1
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({ id: `term-id-${termSeq}`, cwd: `/tmp/${termSeq}`, shell: 'bash', pty: 'pty' }),
+            }
+        }
+        return { ok: true, status: 200, json: async () => ({}) }
+    }
+
+    const app = makeApp('main')
+    app.identity = { id: 'bot-a', name: 'Bot A' }
+    app.updateWorkspaceStats = (chat, ws, identity) => workspaceUpdates.push({ chat, ws, identity })
+
+    // 1. Bot A opens an inline PNG artifact in the side panel on `main`
+    await panel.openArtifact(app, 'box.png')
+    assert.match(paneEl.innerHTML, /identity=bot-a&amp;chat=main&amp;name=box\.png/)
+    assert.equal(panel.getContextInfo(app).tabCount, 1)
+    assert.equal(panel.getContextInfo(app).artifactViewing?.name, 'box.png')
+
+    // 2. Switch to Bot B (also on `main`): Bot A's PNG tab and cached image must NOT appear in Bot B
+    app.identity = { id: 'bot-b', name: 'Bot B' }
+    panel.syncOpen(app)
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(panel.getContextInfo(app).tabCount, 0, 'Bot B main must start with its own clean tab list')
+    assert.equal(panel.getContextInfo(app).artifactViewing, null, 'Bot A artifact viewing must not leak to Bot B')
+    assert.doesNotMatch(paneEl.innerHTML, /box\.png/, 'Bot A PNG image must not render in Bot B side panel')
+
+    // 3. Switch back to Bot A `main`: Bot A's artifact tab is preserved independently
+    app.identity = { id: 'bot-a', name: 'Bot A' }
+    panel.syncOpen(app)
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(panel.getContextInfo(app).tabCount, 1)
+    assert.match(paneEl.innerHTML, /identity=bot-a&amp;chat=main&amp;name=box\.png/)
+
+    // 4. Changes cache on `main` is isolated per identity
+    panel.open(app, 'changes')
+    await new Promise((r) => setTimeout(r, 15))
+    assert.match(paneEl.innerHTML, /bot-a\.txt/)
+    app.identity = { id: 'bot-b', name: 'Bot B' }
+    panel.open(app, 'changes')
+    await new Promise((r) => setTimeout(r, 15))
+    assert.match(paneEl.innerHTML, /bot-b\.txt/)
+    assert.doesNotMatch(paneEl.innerHTML, /bot-a\.txt/)
+
+    // 5. Slow in-flight overview fetch for Bot A `main` finishing after switching to Bot B `main` must be ignored
+    app.identity = { id: 'bot-a', name: 'Bot A' }
+    panel.backToOverview(app)
+    const staleRender = panel.render(app, { force: true })
+    await new Promise((r) => setTimeout(r, 10))
+    app.identity = { id: 'bot-b', name: 'Bot B' }
+    panel.backToOverview(app)
+    await new Promise((r) => setTimeout(r, 20))
+    workspaceUpdates.length = 0
+    if (resolveBotAOverview) resolveBotAOverview()
+    await staleRender
+    await new Promise((r) => setTimeout(r, 15))
+    assert.doesNotMatch(paneEl.innerHTML, /Box A/, 'stale Bot A overview must not overwrite Bot B panel')
+    assert.equal(
+        workspaceUpdates.some((u) => u.ws && u.ws.project === 'proj-a'),
+        false,
+        'stale Bot A workspace stats must not overwrite Bot B stats',
+    )
+
+    // 6. Terminal sessions on `main` are isolated per identity
+    eventSources.length = 0
+    app.identity = { id: 'bot-a', name: 'Bot A' }
+    panel.openTerminal(app)
+    await new Promise((r) => setTimeout(r, 20))
+    const termAStreams = eventSources.filter((es) => !es.closed)
+    assert.equal(termAStreams.length, 1)
+    const termAUrl = termAStreams[0].url
+    app.identity = { id: 'bot-b', name: 'Bot B' }
+    await panel.syncTerminal(app)
+    await new Promise((r) => setTimeout(r, 20))
+    const termBStreams = eventSources.filter((es) => !es.closed)
+    assert.equal(termBStreams.length, 1)
+    assert.notEqual(termBStreams[0].url, termAUrl, 'Bot B main must open its own terminal session')
+    panel.closeTerminal(app)
+})

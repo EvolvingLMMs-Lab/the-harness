@@ -45,18 +45,19 @@ export const isExpanded = () => sidePanelExpanded
 export const isOverviewCardVisible = () => overviewCardVisible
 export const isTerminalOpen = () => terminalOpen
 const tabStore = createTabStore()
-const activeKind = (chat) => {
-    const t = tabStore.activeTab(chat)
+const panelKey = (app, chat = app && app.chat, identity = app && app.identity && app.identity.id) => `${identity || ''}:${chat || 'main'}`
+const activeKind = (app, chat = app && app.chat) => {
+    const t = tabStore.activeTab(panelKey(app, chat))
     return t ? t.kind : 'home'
 }
-export const isTimelineOpen = (app) => sidePanelOpen && !!app && activeKind(app.chat) === 'timeline'
+export const isTimelineOpen = (app) => sidePanelOpen && !!app && activeKind(app) === 'timeline'
 let timelineRenderSeq = 0
 let timelineStampKey = ''
 
-const terms = new Map() // chat -> {id, cwd, shell, mode, term, fit, ro, es, lastSeq, wrap, host, alive, closing}
-const filesState = new Map() // chat -> {root, folder, ssh, loaded, expanded: Set, children: Map}
-const changesState = new Map() // chat -> last /api/app/place_changes response
-const expandedLists = new Set() // keys like `${chat}:prs` or `${chat}:tasks`
+const terms = new Map() // `${identity}:${chat}` -> {id, cwd, shell, mode, term, fit, ro, es, lastSeq, wrap, host, alive, closing}
+const filesState = new Map() // `${identity}:${chat}` -> {root, folder, ssh, loaded, expanded: Set, children: Map}
+const changesState = new Map() // `${identity}:${chat}` -> last /api/app/place_changes response
+const expandedLists = new Set() // keys like `${identity}:${chat}:prs` or `${identity}:${chat}:tasks`
 
 // Native child WebView controller (Tauri 2 Window::add_child("browser")):
 // renders real OS WebView2 / WKWebView / WebKitGTK over `.br-stage` with zero X-Frame-Options/CSP limits.
@@ -99,14 +100,14 @@ function ensureNativeBrowserWatchers(app) {
             const tab = (found && found.tab.kind === 'browser')
                 ? found.tab
                 : (() => {
-                    const a = tabStore.activeTab(nativeApp.chat)
+                    const a = tabStore.activeTab(panelKey(nativeApp))
                     return a && a.kind === 'browser' ? a : null
                 })()
             if (!tab) return
             if (tab.data.url === nextUrl) return
             tab.data.url = nextUrl
             nativeLoadedUrls.set(tab.id, nextUrl)
-            const cur = tabStore.activeTab(nativeApp.chat)
+            const cur = tabStore.activeTab(panelKey(nativeApp))
             if (cur && cur.id === tab.id) {
                 const inp = document.querySelector('.br-url')
                 if (inp && document.activeElement !== inp) inp.value = nextUrl
@@ -121,8 +122,8 @@ function ensureNativeBrowserWatchers(app) {
         window.__harnessBrowserNewTab = (nextUrl, sourceTabId) => {
             if (!nativeApp || !nextUrl) return
             const found = sourceTabId ? tabStore.findTabAcrossChats(sourceTabId) : null
-            const chat = found ? found.chat : nativeApp.chat
-            openUrl(nativeApp, nextUrl, { chat, newTab: true })
+            const scopeKey = found ? found.chat : panelKey(nativeApp)
+            openUrl(nativeApp, nextUrl, { scopeKey, newTab: true })
         }
     }
     if (!nativeDomMo && typeof MutationObserver === 'function' && document.body) {
@@ -164,7 +165,7 @@ function closeNativeBrowserTabs(closedTabs) {
 export function syncNativeBrowser(app, { forceOpen = false } = {}) {
     if (!hasNativeBrowser()) return
     ensureNativeBrowserWatchers(app)
-    const active = tabStore.activeTab(app.chat)
+    const active = tabStore.activeTab(panelKey(app))
     const st = active && active.kind === 'browser' ? active.data : null
     const stage = typeof document !== 'undefined' ? document.querySelector('.br-stage.is-native') : null
     const stageRect = stage && typeof stage.getBoundingClientRect === 'function' ? stage.getBoundingClientRect() : null
@@ -219,31 +220,48 @@ export function syncNativeBrowser(app, { forceOpen = false } = {}) {
     }
 }
 
-const getFileState = (chat) => {
-    if (!filesState.has(chat)) filesState.set(chat, { root: '', folder: '', ssh: false, loaded: false, expanded: new Set(), children: new Map() })
-    return filesState.get(chat)
+const getFileState = (key) => {
+    if (!filesState.has(key)) filesState.set(key, { root: '', folder: '', ssh: false, loaded: false, expanded: new Set(), children: new Map() })
+    return filesState.get(key)
+}
+
+export function forgetChat(app, chat = app && app.chat) {
+    if (!chat) return
+    const key = panelKey(app, chat)
+    const { closed } = tabStore.closeAllTabs(key)
+    if (closed.length) closeNativeBrowserTabs(closed)
+    filesState.delete(key)
+    changesState.delete(key)
+    closeTermSession(key)
+    for (const suffix of ['prs', 'tasks', 'arts']) expandedLists.delete(`${key}:${suffix}`)
+    overviewSnapCache.delete(key)
+    pendingRetryCount.delete(key)
 }
 
 export function syncOpen(app) {
-    const nextKey = overviewCacheKey(app, app.chat)
+    const nextKey = panelKey(app)
     if (lastOverviewChatKey && lastOverviewChatKey !== nextKey) {
         pendingRetryCount.delete(lastOverviewChatKey)
         pendingRetryCount.delete(nextKey)
     }
     lastOverviewChatKey = nextKey
-    tabStore.getChat(app.chat)
+    tabStore.getChat(nextKey)
     render(app)
     syncTerminal(app)
 }
 
 async function refreshWorkspaceStats(app, { force = false } = {}) {
+    const id = app.identity && app.identity.id
     const chat = app.chat
     if (app.isDraft && app.isDraft(chat)) return {}
-    const params = force ? { identity: app.identity.id, chat, refresh: '1' } : { identity: app.identity.id, chat }
+    const key = panelKey(app, chat, id)
+    const params = force ? { identity: id, chat, refresh: '1' } : { identity: id, chat }
     const snap = await get('/api/app/overview', params)
     if (snap) {
-        saveCachedOverview(overviewCacheKey(app, chat), snap)
-        if (snap.workspace && app.updateWorkspaceStats) app.updateWorkspaceStats(chat, snap.workspace)
+        saveCachedOverview(key, snap)
+        if (snap.workspace && app.updateWorkspaceStats && app.identity && app.identity.id === id) {
+            app.updateWorkspaceStats(chat, snap.workspace, id)
+        }
     }
     return snap
 }
@@ -253,20 +271,21 @@ export function open(app, id = 'home') {
         openTerminal(app)
         return
     }
+    const key = panelKey(app)
     const target = (id === 'overview' || id === 'context' || !id) ? 'home' : id
     if (target === 'home') {
-        tabStore.activate(app.chat, null)
+        tabStore.activate(key, null)
     } else if (target === 'browser') {
-        tabStore.openTab(app.chat, { kind: 'browser', reuseExisting: true })
+        tabStore.openTab(key, { kind: 'browser', reuseExisting: true })
     } else {
-        tabStore.openTab(app.chat, { kind: target })
+        tabStore.openTab(key, { kind: target })
     }
     sidePanelOpen = true
     render(app, { force: false })
 }
 
 export function openNewTab(app, { focusInput = true } = {}) {
-    tabStore.openTab(app.chat, { kind: 'newtab' })
+    tabStore.openTab(panelKey(app), { kind: 'newtab' })
     sidePanelOpen = true
     const done = render(app, { force: false })
     if (focusInput && typeof document !== 'undefined') {
@@ -278,7 +297,7 @@ export function openNewTab(app, { focusInput = true } = {}) {
 
 export function openBrowserTab(app, rawUrl = '', { focusInput = true } = {}) {
     const norm = rawUrl ? normalizeBrowserUrl(rawUrl) : ''
-    tabStore.openTab(app.chat, { kind: 'browser', url: norm })
+    tabStore.openTab(panelKey(app), { kind: 'browser', url: norm })
     sidePanelOpen = true
     const done = render(app, { force: false })
     if (focusInput && !norm && typeof document !== 'undefined') {
@@ -289,28 +308,29 @@ export function openBrowserTab(app, rawUrl = '', { focusInput = true } = {}) {
 }
 
 export function activateTab(app, tabId) {
-    const prev = tabStore.activeTab(app.chat)
+    const key = panelKey(app)
+    const prev = tabStore.activeTab(key)
     const same = !!(sidePanelOpen && prev && prev.id === tabId)
-    const hit = tabStore.activate(app.chat, tabId)
+    const hit = tabStore.activate(key, tabId)
     sidePanelOpen = true
     if (same && !(hit && hit.data && hit.data.error)) return
     render(app, { force: false })
 }
 
 export function closeTab(app, tabId) {
-    const { closed } = tabStore.closeTab(app.chat, tabId)
+    const { closed } = tabStore.closeTab(panelKey(app), tabId)
     if (closed) closeNativeBrowserTabs([closed])
     render(app, { force: false })
 }
 
 export function closeOtherTabs(app, keepId) {
-    const { closed } = tabStore.closeOtherTabs(app.chat, keepId)
+    const { closed } = tabStore.closeOtherTabs(panelKey(app), keepId)
     if (closed.length) closeNativeBrowserTabs(closed)
     render(app, { force: false })
 }
 
 export function closeAllTabs(app) {
-    const { closed } = tabStore.closeAllTabs(app.chat)
+    const { closed } = tabStore.closeAllTabs(panelKey(app))
     if (closed.length) closeNativeBrowserTabs(closed)
     render(app, { force: false })
 }
@@ -328,8 +348,9 @@ export function closePanel(app) {
 }
 
 export function backToOverview(app) {
-    if (sidePanelOpen && !tabStore.activeTab(app.chat)) return
-    tabStore.activate(app.chat, null)
+    const key = panelKey(app)
+    if (sidePanelOpen && !tabStore.activeTab(key)) return
+    tabStore.activate(key, null)
     render(app, { force: false })
 }
 
@@ -359,7 +380,7 @@ export function refreshTimeline(app, { force = false } = {}) {
     return timeline.draw(host, recs, {
         chatKey,
         onFocusRecord: app.focusRecord || null,
-        isCurrent: () => timelineRenderSeq === seq && isTimelineOpen(app) && app.chat === chat && $('.pg-pane .tl-host') === host,
+        isCurrent: () => timelineRenderSeq === seq && isTimelineOpen(app) && panelKey(app) === panelKey(app, chat, app.identity && app.identity.id) && `${app.identity && app.identity.id || ''}/${app.chat}` === chatKey && $('.pg-pane .tl-host') === host,
     })
 }
 
@@ -399,7 +420,7 @@ export function openTerminal(app) {
 
 export function openSshAuthTerminal(app, spec) {
     pendingSshAuth = spec ? { ...spec } : null
-    closeTermSession(app.chat)
+    closeTermSession(panelKey(app))
     terminalOpen = true
     syncTerminal(app)
 }
@@ -433,7 +454,7 @@ export async function syncTerminal(app) {
         pauseOtherTermStreams(null)
         return
     }
-    pauseOtherTermStreams(app.chat)
+    pauseOtherTermStreams(panelKey(app))
     await renderTerminal(app, drawer)
 }
 
@@ -473,13 +494,14 @@ function isAbsoluteLocalPath(p) {
     return /^file:\/\//i.test(s) || /^[a-z]:[/\\]/i.test(s) || (s.startsWith('/') && !s.startsWith('//'))
 }
 
-async function loadFileTab(app, chat, tab) {
+async function loadFileTab(app, chat, tab, key = panelKey(app, chat)) {
     if (!tab || !tab.data || !tab.data.path) return
+    const id = app.identity && app.identity.id
     const loadSeq = (tab.data.loadSeq || 0) + 1
     tab.data.loadSeq = loadSeq
     tab.data.error = null
     const query = {
-        identity: app.identity.id,
+        identity: id,
         ...chatScope(app, chat),
         path: tab.data.path,
         ...(tab.data.baseDir ? { base_dir: tab.data.baseDir } : {}),
@@ -489,15 +511,15 @@ async function loadFileTab(app, chat, tab) {
     if (!data) {
         const why = failed.get('/api/app/place_file') || { error: tt('无法加载文件。', 'Failed to load file.') }
         if (why && why.code === 'outside_project' && isAbsoluteLocalPath(tab.data.path)) {
-            tabStore.closeTab(chat, tab.id)
+            tabStore.closeTab(key, tab.id)
             const opened = await post('/api/app/open_path', { path: tab.data.path })
             if (!opened.ok) said(opened)
-            if (app.chat === chat) render(app, { force: false })
+            if (panelKey(app) === key) render(app, { force: false })
             return
         }
         tab.data.error = why
         said({ ok: false, ...why })
-        if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
+        if (panelKey(app) === key && tabStore.activeTab(key) === tab) render(app, { force: false })
         return
     }
     tab.data.viewing = data
@@ -506,12 +528,12 @@ async function loadFileTab(app, chat, tab) {
         tab.data.baseDir = ''
     }
     tab.data.fileQuery = {
-        identity: app.identity.id,
+        identity: id,
         ...chatScope(app, chat),
         path: tab.data.path,
     }
     tab.data.error = null
-    if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
+    if (panelKey(app) === key && tabStore.activeTab(key) === tab) render(app, { force: false })
 }
 
 export async function openFile(app, relPath, line = null, opts = {}) {
@@ -524,32 +546,34 @@ export async function openFile(app, relPath, line = null, opts = {}) {
         : null
     const baseDir = opts && opts.basePath ? parentDirOf(opts.basePath) : String((opts && opts.baseDir) || '')
     const chat = app.chat
-    const { tab } = tabStore.openTab(chat, { kind: 'file', path: clean, targetLine })
+    const key = panelKey(app, chat)
+    const { tab } = tabStore.openTab(key, { kind: 'file', path: clean, targetLine })
     tab.data.targetLine = targetLine
     tab.data.baseDir = baseDir
     if (targetLine) tab.data.fileMode = 'source'
     sidePanelOpen = true
     render(app, { force: false })
-    await loadFileTab(app, chat, tab)
+    await loadFileTab(app, chat, tab, key)
 }
 
-async function loadArtifactTab(app, chat, tab) {
+async function loadArtifactTab(app, chat, tab, key = panelKey(app, chat)) {
     if (!tab || !tab.data || !tab.data.name) return
+    const id = app.identity && app.identity.id
     const loadSeq = (tab.data.loadSeq || 0) + 1
     tab.data.loadSeq = loadSeq
     tab.data.error = null
-    const data = await get('/api/app/artifact', { identity: app.identity.id, chat, name: tab.data.name })
+    const data = await get('/api/app/artifact', { identity: id, chat, name: tab.data.name })
     if (tab.data.loadSeq !== loadSeq) return
     if (!data) {
         const why = failed.get('/api/app/artifact') || { error: tt('无法加载产物文档。', 'Failed to load artifact.') }
         tab.data.error = why
         said({ ok: false, ...why })
-        if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
+        if (panelKey(app) === key && tabStore.activeTab(key) === tab) render(app, { force: false })
         return
     }
     tab.data.viewing = data
     tab.data.error = null
-    if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
+    if (panelKey(app) === key && tabStore.activeTab(key) === tab) render(app, { force: false })
 }
 
 // Open a session Markdown artifact (e.g. implementation_plan.md) rendered inside the Right Side Panel.
@@ -557,10 +581,11 @@ export async function openArtifact(app, name) {
     const clean = String(name || '').trim()
     if (!clean || (app.isDraft && app.isDraft())) return
     const chat = app.chat
-    const { tab } = tabStore.openTab(chat, { kind: 'artifact', name: clean })
+    const key = panelKey(app, chat)
+    const { tab } = tabStore.openTab(key, { kind: 'artifact', name: clean })
     sidePanelOpen = true
     render(app, { force: false })
-    await loadArtifactTab(app, chat, tab)
+    await loadArtifactTab(app, chat, tab, key)
 }
 
 function detachLiveTerminal(container) {
@@ -589,7 +614,7 @@ const overviewSnapCache = new Map() // `${identity}:${chat}` -> snap
 let overviewCacheLoaded = false
 
 function overviewCacheKey(app, chat = app.chat) {
-    return `${(app.identity && app.identity.id) || ''}:${chat || 'main'}`
+    return panelKey(app, chat)
 }
 
 function loadOverviewCacheOnce() {
@@ -657,7 +682,7 @@ export function scheduleOverviewRefresh(app, delayMs = 600, { force = false } = 
         overviewRefreshTimer = null
         const useForce = overviewRefreshForce
         overviewRefreshForce = false
-        const activeView = activeKind(app.chat)
+        const activeView = activeKind(app)
         if (sidePanelOpen && activeView !== 'home' && activeView !== 'newtab') {
             refreshWorkspaceStats(app, { force: useForce })
             return
@@ -665,17 +690,19 @@ export function scheduleOverviewRefresh(app, delayMs = 600, { force = false } = 
         render(app, { force: useForce })
     }, delayMs)
 }
-export function openUrl(app, rawUrl, { chat = app.chat, newTab = false } = {}) {
+export function openUrl(app, rawUrl, { chat = app.chat, scopeKey = null, newTab = false } = {}) {
     const norm = normalizeBrowserUrl(rawUrl)
     if (!norm) return
-    tabStore.openTab(chat, { kind: 'browser', url: norm, reuseBlank: !newTab })
+    const key = scopeKey || panelKey(app, chat)
+    tabStore.openTab(key, { kind: 'browser', url: norm, reuseBlank: !newTab })
     sidePanelOpen = true
-    if (chat === app.chat) render(app, { force: false })
+    if (key === panelKey(app)) render(app, { force: false })
 }
 export function getContextInfo(app) {
-    const fst = getFileState(app.chat)
-    const active = tabStore.activeTab(app.chat)
-    const chatTabs = tabStore.getChat(app.chat)
+    const key = panelKey(app)
+    const fst = getFileState(key)
+    const active = tabStore.activeTab(key)
+    const chatTabs = tabStore.getChat(key)
     return {
         fileViewing: active && active.kind === 'file' ? active.data.viewing : null,
         fileRoot: fst.root || '',
@@ -685,7 +712,7 @@ export function getContextInfo(app) {
     }
 }
 export function getTerminalContext(app) {
-    const s = terms.get(app.chat)
+    const s = terms.get(panelKey(app))
     if (!s || !s.term) return null
     return {
         alive: !!s.alive,
@@ -715,16 +742,19 @@ export function getTerminalContext(app) {
 export async function revertFile(app, relPath) {
     if (!relPath) return false
     if (!(await confirm({ title: tt(`撤销 ${relPath} 的改动？`, `Revert changes to ${relPath}?`), text: tt('该文件将恢复为最近一次提交的内容。', 'Uncommitted changes to this file will be lost.'), yes: tt('撤销', 'Revert'), danger: true }))) return false
+    const key = panelKey(app)
     const r = await post('/api/app/place_changes', { action: 'revert', identity: app.identity.id, ...chatScope(app), path: relPath })
     if (!r.ok) { said(r); return false }
-    changesState.delete(app.chat)
+    changesState.delete(key)
     toast(tt(`已撤销 ${relPath}`, `Reverted ${relPath}`))
-    render(app, { force: true })
-    refreshWorkspaceStats(app)
+    if (panelKey(app) === key) {
+        render(app, { force: true })
+        refreshWorkspaceStats(app)
+    }
     return true
 }
 export function copyViewingArtifact(app) {
-    const active = tabStore.activeTab(app.chat)
+    const active = tabStore.activeTab(panelKey(app))
     const v = active && active.kind === 'artifact' ? active.data.viewing : null
     if (v) copy(v.text || '', tt('Markdown 已复制', 'Markdown copied'))
 }
@@ -740,12 +770,12 @@ export async function render(app, { force = false } = {}) {
     const ovFloat = $('.pg-ov-float')
     if (!panel) return
     const chat = app.chat
-    const chatTabs = tabStore.getChat(chat)
-    const active = tabStore.activeTab(chat)
+    const ovKey = panelKey(app, chat)
+    const chatTabs = tabStore.getChat(ovKey)
+    const active = tabStore.activeTab(ovKey)
     const shown = active ? active.kind : 'home'
     const viewingArt = active && active.kind === 'artifact' ? active.data.viewing : null
     const activeId = active ? active.id : 'home'
-    const ovKey = overviewCacheKey(app, chat)
     const isFloatingOverview = !sidePanelOpen && !!ovFloat && isWideViewport() && overviewCardVisible
     const isSideHome = sidePanelOpen && (shown === 'home' || shown === 'newtab')
     const inflightKey = isFloatingOverview
@@ -818,12 +848,12 @@ export async function render(app, { force = false } = {}) {
                 let html = ''
                 try {
                     html = await renderOverviewCard(app, { force })
-                    if (seq !== renderSeq || app.chat !== chat || sidePanelOpen) return
+                    if (seq !== renderSeq || panelKey(app) !== ovKey || sidePanelOpen) return
                     ovFloat.innerHTML = html
                     ovFloat.dataset.chatKey = ovKey
                     wireOverviewHost(app, ovFloat)
                 } catch (err) {
-                    if (seq === renderSeq && app.chat === chat && !sidePanelOpen && !getCachedOverview(ovKey)) {
+                    if (seq === renderSeq && panelKey(app) === ovKey && !sidePanelOpen && !getCachedOverview(ovKey)) {
                         ovFloat.innerHTML = `<div class="ov-card">${buildOverviewCardHead()}<div class="ov-body">${problem({ error: String((err && err.message) || err || tt('加载失败', 'Failed to load')) }, { retry: 'overview-refresh' })}</div></div>`
                     }
                 } finally {
@@ -832,7 +862,7 @@ export async function render(app, { force = false } = {}) {
                         overviewInflightSeq = 0
                         const runTrailing = overviewTrailingRefresh
                         overviewTrailingRefresh = false
-                        if (runTrailing && seq === renderSeq && app.chat === chat && !sidePanelOpen) {
+                        if (runTrailing && seq === renderSeq && panelKey(app) === ovKey && !sidePanelOpen) {
                             render(app, { force: false })
                         }
                     }
@@ -927,7 +957,7 @@ export async function render(app, { force = false } = {}) {
         }
     }
 
-    const viewKey = `${chat}/${activeId}`
+    const viewKey = `${ovKey}/${activeId}`
     const sameView = pane.dataset.view === viewKey
     pane.dataset.view = viewKey
 
@@ -951,7 +981,7 @@ export async function render(app, { force = false } = {}) {
             active.data.error = null
             if (!active.data.viewing) pane.innerHTML = `<div class="pg-view">${loading()}</div>`
             syncNativeBrowser(app)
-            await loadFileTab(app, chat, active)
+            await loadFileTab(app, chat, active, ovKey)
             return
         }
         pane.innerHTML = `<div class="pg-view">${buildFileHtml(active)}</div>`
@@ -964,7 +994,7 @@ export async function render(app, { force = false } = {}) {
             active.data.error = null
             if (!active.data.viewing) pane.innerHTML = `<div class="pg-view">${loading()}</div>`
             syncNativeBrowser(app)
-            await loadArtifactTab(app, chat, active)
+            await loadArtifactTab(app, chat, active, ovKey)
             return
         }
         pane.innerHTML = `<div class="pg-view">${buildArtifactHtml(active)}</div>`
@@ -996,8 +1026,8 @@ export async function render(app, { force = false } = {}) {
         }
         try {
             const snap = await fetchOverviewSnap(app, { force })
-            const curActive = tabStore.activeTab(chat)
-            if (seq !== renderSeq || app.chat !== chat || !sidePanelOpen || (curActive ? curActive.id : 'home') !== activeId) return
+            const curActive = tabStore.activeTab(ovKey)
+            if (seq !== renderSeq || panelKey(app) !== ovKey || !sidePanelOpen || (curActive ? curActive.id : 'home') !== activeId) return
             const bodyEl = pane.querySelector('.sp-home-body')
             if (bodyEl) {
                 bodyEl.innerHTML = buildSideHomeBodyHtml(app, snap)
@@ -1007,8 +1037,8 @@ export async function render(app, { force = false } = {}) {
             }
             syncNativeBrowser(app)
         } catch (err) {
-            const curActive = tabStore.activeTab(chat)
-            if (seq === renderSeq && app.chat === chat && sidePanelOpen && (curActive ? curActive.id : 'home') === activeId) {
+            const curActive = tabStore.activeTab(ovKey)
+            if (seq === renderSeq && panelKey(app) === ovKey && sidePanelOpen && (curActive ? curActive.id : 'home') === activeId) {
                 const bodyEl = pane.querySelector('.sp-home-body')
                 const errHtml = problem({ error: String((err && err.message) || err || tt('加载失败', 'Failed to load')) }, { retry: 'tool-retry' })
                 if (bodyEl) bodyEl.innerHTML = errHtml
@@ -1020,7 +1050,7 @@ export async function render(app, { force = false } = {}) {
                 overviewInflightSeq = 0
                 const runTrailing = overviewTrailingRefresh
                 overviewTrailingRefresh = false
-                if (runTrailing && seq === renderSeq && app.chat === chat && sidePanelOpen && (activeKind(chat) === 'home' || activeKind(chat) === 'newtab')) {
+                if (runTrailing && seq === renderSeq && panelKey(app) === ovKey && sidePanelOpen && (activeKind(app) === 'home' || activeKind(app) === 'newtab')) {
                     render(app, { force: false })
                 }
             }
@@ -1030,7 +1060,7 @@ export async function render(app, { force = false } = {}) {
 
     let hadImmediate = false
     if (shown === 'files') {
-        const st = getFileState(chat)
+        const st = getFileState(ovKey)
         if (st.loaded && !force) {
             const prevScroll = sameView ? ((pane.querySelector('.pane-scroll') && pane.querySelector('.pane-scroll').scrollTop) || 0) : 0
             pane.innerHTML = `<div class="pg-view">${buildFilesHtml(st)}</div>`
@@ -1040,7 +1070,7 @@ export async function render(app, { force = false } = {}) {
             hadImmediate = true
         }
     } else if (shown === 'changes') {
-        const cached = changesState.get(chat)
+        const cached = changesState.get(ovKey)
         if (cached && !force) {
             const prevScroll = sameView ? ((pane.querySelector('.pane-scroll') && pane.querySelector('.pane-scroll').scrollTop) || 0) : 0
             pane.innerHTML = `<div class="pg-view">${buildChangesHtml(cached)}</div>`
@@ -1058,8 +1088,8 @@ export async function render(app, { force = false } = {}) {
     const fn = VIEWS[shown] || VIEWS.home
     try {
         const html = await fn(app, { force, tab: active, hadImmediate })
-        const curActive = tabStore.activeTab(chat)
-        if (seq !== renderSeq || app.chat !== chat || !sidePanelOpen || (curActive ? curActive.id : 'home') !== activeId) return
+        const curActive = tabStore.activeTab(ovKey)
+        if (seq !== renderSeq || panelKey(app) !== ovKey || !sidePanelOpen || (curActive ? curActive.id : 'home') !== activeId) return
         if (html == null) return
         const prevScroll = (pane.querySelector('.pane-scroll') && pane.querySelector('.pane-scroll').scrollTop) || 0
         pane.innerHTML = `<div class="pg-view">${html}</div>`
@@ -1067,8 +1097,8 @@ export async function render(app, { force = false } = {}) {
         if (prevScroll) { const sc = pane.querySelector('.pane-scroll'); if (sc) sc.scrollTop = prevScroll }
         syncNativeBrowser(app)
     } catch (err) {
-        const curActive = tabStore.activeTab(chat)
-        if (seq === renderSeq && app.chat === chat && sidePanelOpen && (curActive ? curActive.id : 'home') === activeId && !hadImmediate) {
+        const curActive = tabStore.activeTab(ovKey)
+        if (seq === renderSeq && panelKey(app) === ovKey && sidePanelOpen && (curActive ? curActive.id : 'home') === activeId && !hadImmediate) {
             pane.innerHTML = `<div class="pg-view">${problem({ error: String((err && err.message) || err || tt('加载失败', 'Failed to load')) }, { retry: 'tool-retry' })}</div>`
         }
     }
@@ -1099,8 +1129,8 @@ function termTheme() {
     }
 }
 
-function closeTermSession(chat) {
-    const s = terms.get(chat)
+function closeTermSession(key) {
+    const s = terms.get(key)
     if (!s) return
     s.closing = true
     if (s.es) { try { s.es.close() } catch { /* ignore */ } s.es = null }
@@ -1108,15 +1138,17 @@ function closeTermSession(chat) {
     if (s.term) { try { s.term.dispose() } catch { /* ignore */ } s.term = null }
     if (s.id) post('/api/app/terminal', { action: 'close', id: s.id })
     if (s.wrap && s.wrap.parentNode) s.wrap.parentNode.removeChild(s.wrap)
-    terms.delete(chat)
+    terms.delete(key)
 }
 
 async function renderTerminal(app, container) {
+    const id = app.identity && app.identity.id
     const chat = app.chat
-    let s = terms.get(chat)
+    const key = panelKey(app, chat, id)
+    let s = terms.get(key)
     if (!s) {
         s = { id: null, cwd: '', shell: '', mode: 'shell', term: null, fit: null, ro: null, es: null, lastSeq: 0, wrap: null, host: null, alive: false, closing: false }
-        terms.set(chat, s)
+        terms.set(key, s)
     }
     if (!s.wrap) {
         s.wrap = document.createElement('div')
@@ -1148,7 +1180,7 @@ async function renderTerminal(app, container) {
             const act = ab.dataset.tact
             if (act === 'clear' && s.term) s.term.clear()
             else if (act === 'restart') {
-                closeTermSession(chat)
+                closeTermSession(key)
                 syncTerminal(app)
             } else if (act === 'max') {
                 terminalMaximized = !terminalMaximized
@@ -1169,7 +1201,7 @@ async function renderTerminal(app, container) {
     }
     updateTermMode(app, s)
     if (s.mode === 'shell' && !s.id && !s.starting) {
-        await startTermSession(app, chat, s)
+        await startTermSession(app, chat, s, key, id)
     } else {
         if (s.mode === 'shell' && s.id && s.alive) ensureTermStream(s)
         if (s.term) {
@@ -1234,7 +1266,7 @@ function ensureTermStream(s) {
     })
 }
 
-async function startTermSession(app, chat, s) {
+async function startTermSession(app, chat, s, key = panelKey(app, chat), id = app.identity && app.identity.id) {
     s.starting = true
     const metaEl = s.wrap.querySelector('[data-meta]')
     metaEl.textContent = tt('启动中…', 'Starting…')
@@ -1271,7 +1303,7 @@ async function startTermSession(app, chat, s) {
     const sshAuth = pendingSshAuth
     pendingSshAuth = null
     const r = await post('/api/app/terminal', {
-        action: 'open', identity: app.identity.id, ...chatScope(app, chat), cols, rows,
+        action: 'open', identity: id, ...chatScope(app, chat), cols, rows,
         ...(sshAuth ? { ssh_auth: sshAuth } : {}),
     })
     s.starting = false
@@ -1343,7 +1375,7 @@ async function startTermSession(app, chat, s) {
             }
         })
     }
-    if (terminalOpen && app.chat === chat) ensureTermStream(s)
+    if (terminalOpen && panelKey(app) === key) ensureTermStream(s)
 }
 
 function highlightCode(text, lang) {
@@ -1417,19 +1449,21 @@ async function fetchOverviewSnap(app, { force = false } = {}) {
     const id = app.identity.id
     const chat = app.chat
     if (app.isDraft && app.isDraft(chat)) return {}
-    const cacheKey = overviewCacheKey(app, chat)
+    const cacheKey = panelKey(app, chat, id)
     if (force) pendingRetryCount.delete(cacheKey)
     const params = force ? { identity: id, chat, refresh: '1' } : { identity: id, chat }
     const snap = await get('/api/app/overview', params)
     if (!snap) return {}
     saveCachedOverview(cacheKey, snap)
     const ws = snap.workspace || {}
-    if (app.updateWorkspaceStats) app.updateWorkspaceStats(chat, ws)
+    if (app.updateWorkspaceStats && app.identity && app.identity.id === id) app.updateWorkspaceStats(chat, ws, id)
     if (snap.pull_requests_pending || snap.git_pending) {
-        const tries = pendingRetryCount.get(cacheKey) || 0
-        if (tries < PENDING_BACKOFF_MS.length) {
-            pendingRetryCount.set(cacheKey, tries + 1)
-            scheduleOverviewRefresh(app, PENDING_BACKOFF_MS[tries], { force: false })
+        if (panelKey(app) === cacheKey) {
+            const tries = pendingRetryCount.get(cacheKey) || 0
+            if (tries < PENDING_BACKOFF_MS.length) {
+                pendingRetryCount.set(cacheKey, tries + 1)
+                scheduleOverviewRefresh(app, PENDING_BACKOFF_MS[tries], { force: false })
+            }
         }
     } else {
         pendingRetryCount.delete(cacheKey)
@@ -1483,10 +1517,11 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
         + `</div>`
 
     const secCls = isFull ? 'sp-sec' : 'ov-sec'
+    const expPrefix = panelKey(app)
 
     // Pull Requests (clean borderless rows, state-colored PR icon, regular #num, hover chevron, first 4 + See all up to 20)
     const prs = Array.isArray(snap.pull_requests) ? snap.pull_requests : []
-    const prExpKey = `${app.chat}:prs`
+    const prExpKey = `${expPrefix}:prs`
     const prShowAll = expandedLists.has(prExpKey)
     const visiblePrs = prShowAll ? prs : prs.slice(0, 4)
     const prHtml = prs.length
@@ -1505,7 +1540,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
 
     // Background Tasks (collapsed by default in floating card; expanded first 4 + See all in full Side Panel!)
     const bgTasks = Array.isArray(snap.background_tasks) ? snap.background_tasks : []
-    const taskExpKey = `${app.chat}:tasks`
+    const taskExpKey = `${expPrefix}:tasks`
     const taskShowAll = expandedLists.has(taskExpKey)
     const visibleTasks = taskShowAll ? bgTasks : bgTasks.slice(0, 4)
     const tasksHtml = bgTasks.length
@@ -1525,7 +1560,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
 
     // Artifacts (open by default, first 4 + See all like Antigravity 2.0; clickable -> opens Markdown Artifact viewer)
     const arts = Array.isArray(snap.artifacts) ? snap.artifacts : []
-    const artExpKey = `${app.chat}:arts`
+    const artExpKey = `${expPrefix}:arts`
     const artShowAll = expandedLists.has(artExpKey)
     const visibleArts = artShowAll ? arts : arts.slice(0, 4)
     const artHtml = arts.length
@@ -1848,7 +1883,8 @@ const VIEWS = {
     async file(app, { tab } = {}) { return buildFileHtml(tab) },
 
     async files(app, { hadImmediate = false } = {}) {
-        const st = getFileState(app.chat)
+        const key = panelKey(app)
+        const st = getFileState(key)
         const got = await get('/api/app/place_tree', { identity: app.identity.id, ...chatScope(app), path: '' })
         if (!got) return hadImmediate ? null : broke('/api/app/place_tree')
         st.loaded = true
@@ -1864,9 +1900,10 @@ const VIEWS = {
     },
 
     async changes(app, { hadImmediate = false } = {}) {
+        const key = panelKey(app)
         const got = await get('/api/app/place_changes', { identity: app.identity.id, ...chatScope(app) })
         if (!got) return hadImmediate ? null : broke('/api/app/place_changes')
-        changesState.set(app.chat, got)
+        changesState.set(key, got)
         return buildChangesHtml(got)
     },
 }
@@ -2032,7 +2069,8 @@ function wireView(app, pane, shown, activeTab = null) {
         }
     }
     if (shown === 'files') {
-        const st = getFileState(app.chat)
+        const key = panelKey(app)
+        const st = getFileState(key)
         pane.onclick = async (e) => {
             const fa = e.target.closest('[data-ft-act]')
             if (fa) {
@@ -2046,6 +2084,7 @@ function wireView(app, pane, shown, activeTab = null) {
             const rel = row.dataset.ftPath
             if (row.dataset.ftDir === '1') {
                 const redrawTree = () => {
+                    if (panelKey(app) !== key) return
                     const tree = pane.querySelector('.ft-tree')
                     if (tree) tree.innerHTML = renderTreeRows(st, '', 0)
                     else render(app, { force: false })
@@ -2087,9 +2126,10 @@ function wireView(app, pane, shown, activeTab = null) {
         }
     }
     if (shown === 'changes') {
+        const key = panelKey(app)
         pane.onclick = async (e) => {
             const ref = e.target.closest('[data-ch-act="refresh"]')
-            if (ref) { changesState.delete(app.chat); render(app, { force: true }); return }
+            if (ref) { changesState.delete(key); render(app, { force: true }); return }
             const op = e.target.closest('[data-ch-open]')
             if (op) { e.preventDefault(); openFile(app, op.dataset.chOpen); return }
             const rev = e.target.closest('[data-ch-revert]')
@@ -2108,10 +2148,12 @@ function wireView(app, pane, shown, activeTab = null) {
                 const r = await post('/api/agent/worktree', { action: act, identity: app.identity.id, chat: app.chat })
                 if (!r.ok) return said(r)
                 toast(act === 'merge' ? tt('已合并到主分支', 'Merged into base branch') : tt('已丢弃 Worktree', 'Worktree discarded'))
-                changesState.delete(app.chat)
+                changesState.delete(key)
                 await app.refreshList()
-                render(app, { force: true })
-                refreshWorkspaceStats(app)
+                if (panelKey(app) === key) {
+                    render(app, { force: true })
+                    refreshWorkspaceStats(app)
+                }
             }
         }
     }
