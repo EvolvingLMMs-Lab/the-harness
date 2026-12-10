@@ -1,6 +1,6 @@
 ---
 title: "Desktop app"
-description: "Install The Harness desktop app on Windows, macOS or Linux, get past the unsigned-app warning on first open, keep it running at login, and remove it."
+description: "Install and open The Harness desktop app on Windows, macOS or Linux, keep it running at login, and remove it."
 ---
 
 The desktop app is The Harness with everything it needs in one installer: its own Python
@@ -25,20 +25,17 @@ brew trust --cask EvolvingLMMs-Lab/tap/the-harness   # Homebrew 7+
 brew install --cask EvolvingLMMs-Lab/tap/the-harness
 ```
 
-## First open: the unsigned-app warning
+## Install and first open
 
-The installers are not code-signed yet, so the system warns the first time you open one.
-This happens once.
+**Windows.** The Windows installer is not code-signed yet, so on first run Microsoft Defender
+SmartScreen shows "Windows protected your PC" and names an unknown publisher. Click **More
+info**, check that the file is `The.Harness_…_x64-setup.exe`, then click **Run anyway**.
 
-**Windows.** Microsoft Defender SmartScreen shows "Windows protected your PC" and names an
-unknown publisher. Click **More info**, check that the app is `The.Harness_…_x64-setup.exe`,
-then click **Run anyway**.
-
-**macOS.** Open the `.dmg` and drag **The Harness** into **Applications**. The first time you
-open it, macOS says it cannot verify the developer. Click **Done**, open **System Settings ›
-Privacy & Security**, scroll to the message about The Harness and click **Open Anyway**, then
-confirm with your password. The first time it starts at login, macOS also shows a "Background
-item added" notice; that is the login item below.
+**macOS.** The `.dmg` and app are code-signed and notarized with an Apple Developer ID. Open
+the `.dmg`, drag **The Harness** into **Applications**, and open it (click **Open** when macOS
+asks to confirm opening an app downloaded from the internet). When it registers its login item
+on first start, macOS also shows a "Background Items Added" notice; that is the login item
+below.
 
 **Linux.** An AppImage needs to be made executable (`chmod +x The.Harness_*.AppImage`) and
 needs FUSE 2 (`libfuse2` on Ubuntu). A `.deb` installs with

@@ -1,6 +1,6 @@
 ---
 title: "桌面应用"
-description: "在 Windows、macOS 或 Linux 上安装 The Harness 桌面应用，第一次打开时越过未签名提示，让它开机继续运行，以及如何卸载。"
+description: "在 Windows、macOS 或 Linux 上安装并打开 The Harness 桌面应用，让它开机继续运行，以及如何卸载。"
 ---
 
 桌面应用把 The Harness 需要的一切装在一个安装包里：自带的 Python 运行时、Harness 本身，以及带托盘图标的窗口。你不需要装 Python。开发者照旧用 `pip install the-harness`（见[安装](/docs/zh-cn/getting-started/install/)）。窗口里有什么、有哪些按键，见[应用](/docs/zh-cn/use/app/)。
@@ -21,13 +21,11 @@ brew trust --cask EvolvingLMMs-Lab/tap/the-harness   # Homebrew 7+
 brew install --cask EvolvingLMMs-Lab/tap/the-harness
 ```
 
-## 第一次打开：未签名提示
+## 安装与第一次打开
 
-安装包暂未做代码签名，所以第一次打开时系统会提示。只会出现一次。
+**Windows。** Windows 安装包暂未做代码签名，第一次运行时 Microsoft Defender SmartScreen 会显示"Windows 已保护你的电脑"，发布者为未知。点 **更多信息**，确认文件是 `The.Harness_…_x64-setup.exe`，再点 **仍要运行**。
 
-**Windows。** Microsoft Defender SmartScreen 显示"Windows 已保护你的电脑"，发布者为未知。点 **更多信息**，确认文件是 `The.Harness_…_x64-setup.exe`，再点 **仍要运行**。
-
-**macOS。** 打开 `.dmg`，把 **The Harness** 拖进 **应用程序**。第一次打开时 macOS 说无法验证开发者。点 **完成**，打开 **系统设置 › 隐私与安全性**，滚到关于 The Harness 的那条消息，点 **仍要打开**，再输入密码确认。它第一次在登录时启动，macOS 还会提示"已添加后台项目"，那就是下面说的登录项。
+**macOS。** `.dmg` 和应用已完成 Apple Developer ID 代码签名与公证。打开 `.dmg`，把 **The Harness** 拖进 **应用程序** 并打开（macOS 首次询问是否打开从互联网下载的应用时，点 **打开**）。第一次启动注册登录项时，macOS 还会提示"已添加后台项目"，那就是下面说的登录项。
 
 **Linux。** AppImage 要先加上可执行权限（`chmod +x The.Harness_*.AppImage`），并需要 FUSE 2（Ubuntu 上是 `libfuse2`）。`.deb` 用 `sudo apt install ./The.Harness_X.Y.Z_amd64.deb` 安装，并带上 `the-harness` 命令。
 

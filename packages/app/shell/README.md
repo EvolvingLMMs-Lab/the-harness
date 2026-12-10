@@ -83,5 +83,5 @@ For GitHub Actions (`installers.yml` and `dev-builds.yml`), set repository secre
 `APPLE_API_PRIVATE_KEY` (raw `.p8` PEM or base64). Without these secrets macOS installers build
 unsigned.
 
-What users see on first open of the unsigned installers is in the documentation:
+What users see on install and first open on each platform is in the documentation:
 `docs/src/content/docs/getting-started/desktop-app.md`.
