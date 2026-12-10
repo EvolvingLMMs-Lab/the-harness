@@ -1,5 +1,6 @@
 """Source-aware registry replacement and incompatible-lock recovery, entirely offline."""
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -12,6 +13,11 @@ from harness.packages import manifest, sources, state
 from harness.packages.manager import MissingPackage, Packages
 from harness.packages.registry import Registry, RegistryError, publish
 from harness.packages.resolve import ResolveError
+
+
+def expected_repair_spec(spec):
+    """Expected shell spelling, independent of the manager implementation."""
+    return f'"{spec}"' if os.name == "nt" else shlex.quote(spec)
 
 
 class PackageSourceRecoveryTests(Temporary):
@@ -542,7 +548,7 @@ class PackageSourceRecoveryTests(Temporary):
                     user = manager.user()
                     user.packages["widget"].range = "^0.1"
                     user.write()
-                command = "the-harness install" + (" --project" if project else "") + " " + shlex.quote("widget@^0.1")
+                command = "the-harness install" + (" --project" if project else "") + " " + expected_repair_spec("widget@^0.1")
                 with self.assertRaises(MissingPackage) as failure:
                     manager.ensure("skills", "probe", log=self.quiet)
                 self.assertIn(command, str(failure.exception))
@@ -594,7 +600,7 @@ class PackageSourceRecoveryTests(Temporary):
                     dev.rename(case / "detached-dev")
                 before = manager.user().path.read_bytes()
                 stored = sorted(state.store_root().glob("*/*"))
-                with self.assertRaisesRegex(ResolveError, "repair.*the-harness install dep"):
+                with self.assertRaisesRegex(ResolveError, "repair.*the-harness install " + re.escape(expected_repair_spec("dep"))):
                     manager.ensure("skills", "probe", log=self.quiet)
                 self.assertEqual(manager.user().path.read_bytes(), before)
                 self.assertEqual(sorted(state.store_root().glob("*/*")), stored)
@@ -774,7 +780,7 @@ class PackageSourceRecoveryTests(Temporary):
         target.write_lock([manager.user().packages["dep"]])
         self.assertIsNone(manager.project())
         before = target.lock_file.read_bytes()
-        with self.assertRaisesRegex(ResolveError, "repair.*the-harness install --project dep"):
+        with self.assertRaisesRegex(ResolveError, "repair.*the-harness install --project " + re.escape(expected_repair_spec("dep"))):
             manager.install(["parent"], project=True, log=self.quiet)
         self.assertFalse(target.file.exists())
         self.assertEqual(target.lock_file.read_bytes(), before)
@@ -844,7 +850,7 @@ class PackageSourceRecoveryTests(Temporary):
         target.write_lock([manager.user().packages["lib"]])
         selected = self.manager(case, b)
         self.assertIsNone(selected.project())
-        command = "the-harness install --project lib"
+        command = "the-harness install --project " + expected_repair_spec("lib")
         with self.assertRaises(ResolveError) as failure:
             selected.install(["newpkg"], project=True, log=self.quiet)
         self.assertIn(command, str(failure.exception))

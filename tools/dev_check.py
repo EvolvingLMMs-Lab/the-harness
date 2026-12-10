@@ -117,6 +117,8 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_packages",
     "test_cli",
+    "test_package_source_recovery",
+    "test_cli_prepare",
     "test_release_notes",
     "test_dev_check",
     "test_readme_packages_sync",
