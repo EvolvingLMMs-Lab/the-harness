@@ -661,6 +661,20 @@ test('panel opens doc-relative links with base_dir, previews video artifacts, an
             }
         }
         if (url.startsWith('/api/app/artifact')) {
+            const parsed = new URL(url, 'http://localhost')
+            const artName = parsed.searchParams.get('name') || ''
+            if (artName === 'research.md') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        name: 'research.md',
+                        title: 'Research Report',
+                        mime: 'text/markdown',
+                        text: '# Report\n![Mockup](skill-tree.png)\n![Workspace](docs/arch.png)\n![Clip](./demo.mp4)',
+                    }),
+                }
+            }
             return {
                 ok: true,
                 status: 200,
@@ -690,6 +704,12 @@ test('panel opens doc-relative links with base_dir, previews video artifacts, an
     // Video artifact in side panel renders native <video class="art-vid">
     await panel.openArtifact(app, 'cover.mp4')
     assert.match(paneEl.innerHTML, /<video class="art-vid" src="\/api\/app\/artifact\?[^"]*name=cover\.mp4[^"]*raw=1/)
+
+    // Markdown artifact resolves sibling artifact images/videos via /api/app/artifact and workspace paths via /api/app/place_file
+    await panel.openArtifact(app, 'research.md')
+    assert.match(paneEl.innerHTML, /<img class="md-img" src="\/api\/app\/artifact\?[^"]*identity=gemini[^"]*chat=chat-links-media[^"]*name=skill-tree\.png[^"]*raw=1/)
+    assert.match(paneEl.innerHTML, /<img class="md-img" src="\/api\/app\/place_file\?[^"]*identity=gemini[^"]*chat=chat-links-media[^"]*path=docs%2Farch\.png[^"]*raw=1/)
+    assert.match(paneEl.innerHTML, /<video class="md-vid" src="\/api\/app\/artifact\?[^"]*name=demo\.mp4[^"]*raw=1/)
 
     // Absolute file outside connected project delegates cleanly to /api/app/open_path
     await panel.openFile(app, 'C:/external/report.txt')
