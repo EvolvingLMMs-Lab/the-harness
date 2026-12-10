@@ -1,21 +1,24 @@
 name: registry
 
 # Automatically publishes clean, compatible new or version-bumped packages from `main` to
-# the `registry` branch. When `registry` succeeds, `.github/workflows/docs.yml` runs via
-# `workflow_run` and deploys the updated `https://harness.lmms-lab.com/registry/index.json`
-# and `/packages/` pages automatically.
+# the `registry` branch. When new package versions are pushed to `registry`, this workflow
+# dispatches `.github/workflows/docs.yml` directly so Vercel deploys the updated
+# `https://harness.lmms-lab.com/registry/index.json` and `/packages/` pages once (and
+# never runs a redundant site build when `registry` is already up to date).
 on:
   push:
     branches: [main]
     paths:
-      - "packages/*/package.toml"
-  workflow_run:
-    workflows: [release]
-    types: [completed]
+      - "packages/**"
+      - "src/harness/__init__.py"
+      - "tools/check.py"
+      - "tools/release.py"
+      - ".github/workflows/registry.yml"
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: registry-sync
@@ -23,7 +26,6 @@ concurrency:
 
 jobs:
   sync:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -31,18 +33,19 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: harness
-          fetch-depth: 0
       - uses: actions/checkout@v7
         with:
           ref: registry
           path: registry
-          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - name: Install core harness editable
-        run: python -m pip install --no-deps -e harness
+      - name: Install core harness and its protocol dependency
+        run: python -m pip install -e harness
       - name: Sync unpublished packages into registry branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           git -C registry config user.name "github-actions[bot]"
@@ -52,6 +55,7 @@ jobs:
           AFTER=$(git -C registry rev-parse HEAD)
           if [ "$AFTER" != "$BEFORE" ]; then
             git -C registry push origin HEAD:refs/heads/registry
+            gh workflow run docs.yml --ref "${{ github.event.repository.default_branch }}" -f target=production
           else
             echo "Registry branch is already up to date."
           fi
