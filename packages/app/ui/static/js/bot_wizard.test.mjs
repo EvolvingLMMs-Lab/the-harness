@@ -1,0 +1,351 @@
+// Regression and contract tests for bot_wizard.js Page 1 progressive disclosure,
+// mode-specific fields (onboarding vs. + New Ghost Bot), and themed clone selector.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const wizardSrcPath = path.join(__dirname, 'bot_wizard.js')
+
+const requests = []
+const store = new Map()
+
+function toCamel(k) {
+    return k.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())
+}
+
+// Lightweight DOM node with HTML parser for <details>, <label>, <input>, <button>, <select>, <span>
+// so openBotWizard() runs end-to-end in Node without external dependencies.
+class MiniEl {
+    constructor(tag = 'div', attrs = {}) {
+        this.tagName = tag.toUpperCase()
+        this.children = []
+        this.parentNode = null
+        this.attrs = new Map()
+        this.dataset = {}
+        this.style = {
+            setProperty(k, v) { this[k] = String(v) },
+            removeProperty(k) { delete this[k] },
+        }
+        this.listeners = new Map()
+        this.className = ''
+        this.value = ''
+        this.checked = false
+        this.hidden = false
+        this.disabled = false
+        this.open = false
+        this.textContent = ''
+        this.offsetWidth = 180
+        this.offsetHeight = 34
+        this.onclick = null
+        this.oninput = null
+        this.onchange = null
+        this._innerHTML = ''
+        this.classList = {
+            add: (...cls) => {
+                const cur = new Set(this.className.split(/\s+/).filter(Boolean))
+                cls.forEach((c) => cur.add(c))
+                this.className = [...cur].join(' ')
+            },
+            remove: (...cls) => {
+                const cur = new Set(this.className.split(/\s+/).filter(Boolean))
+                cls.forEach((c) => cur.delete(c))
+                this.className = [...cur].join(' ')
+            },
+            toggle: (c, force) => {
+                const cur = new Set(this.className.split(/\s+/).filter(Boolean))
+                const on = force === undefined ? !cur.has(c) : !!force
+                if (on) cur.add(c); else cur.delete(c)
+                this.className = [...cur].join(' ')
+                return on
+            },
+            contains: (c) => this.className.split(/\s+/).includes(c),
+        }
+        for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v)
+    }
+    get parentElement() { return this.parentNode }
+    get isConnected() { return true }
+    setAttribute(k, v) {
+        const val = String(v ?? '')
+        this.attrs.set(k, val)
+        if (k === 'class') this.className = val
+        else if (k === 'value') this.value = val
+        else if (k === 'checked') this.checked = true
+        else if (k === 'hidden') this.hidden = true
+        else if (k === 'disabled') this.disabled = true
+        else if (k === 'open') this.open = true
+        else if (k.startsWith('data-')) this.dataset[toCamel(k.slice(5))] = val
+    }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null }
+    removeAttribute(k) {
+        this.attrs.delete(k)
+        if (k === 'hidden') this.hidden = false
+        if (k === 'disabled') this.disabled = false
+        if (k === 'open') this.open = false
+    }
+    append(...nodes) {
+        for (const n of nodes) {
+            if (!n || typeof n === 'string') continue
+            n.parentNode = this
+            this.children.push(n)
+        }
+    }
+    remove() {
+        if (!this.parentNode) return
+        const idx = this.parentNode.children.indexOf(this)
+        if (idx >= 0) this.parentNode.children.splice(idx, 1)
+        this.parentNode = null
+    }
+    contains(other) {
+        let cur = other
+        while (cur) {
+            if (cur === this) return true
+            cur = cur.parentNode
+        }
+        return false
+    }
+    focus() { doc.activeElement = this }
+    getBoundingClientRect() { return { left: 20, right: 200, top: 80, bottom: 114, width: 180, height: 34 } }
+    addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set())
+        this.listeners.get(type).add(fn)
+    }
+    removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn) }
+    async click() {
+        const ev = { target: this, preventDefault() {} }
+        if (typeof this.onclick === 'function') await this.onclick(ev)
+        for (const fn of [...(this.listeners.get('click') || [])]) await fn(ev)
+    }
+    get innerHTML() { return this._innerHTML }
+    set innerHTML(html) {
+        this._innerHTML = String(html ?? '')
+        this.children = []
+        parseInto(this, this._innerHTML)
+    }
+    matches(sel) {
+        sel = sel.trim()
+        if (sel.startsWith('.')) return this.classList.contains(sel.slice(1))
+        const attrMatch = sel.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/)
+        if (attrMatch) {
+            const [, k, val] = attrMatch
+            if (!this.attrs.has(k)) return false
+            return val === undefined ? true : this.attrs.get(k) === val
+        }
+        return this.tagName === sel.toUpperCase()
+    }
+    closest(sel) {
+        const parts = sel.split(',').map((s) => s.trim()).filter(Boolean)
+        let cur = this
+        while (cur) {
+            if (typeof cur.matches === 'function' && parts.some((p) => cur.matches(p))) return cur
+            cur = cur.parentNode
+        }
+        return null
+    }
+    querySelectorAll(sel) {
+        const parts = sel.split(',').map((s) => s.trim()).filter(Boolean)
+        const out = []
+        const walk = (node) => {
+            for (const c of node.children) {
+                if (parts.some((p) => c.matches(p))) out.push(c)
+                walk(c)
+            }
+        }
+        walk(this)
+        return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null }
+}
+
+const VOID_TAGS = new Set(['input', 'img', 'br', 'hr', 'meta', 'link', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon'])
+
+function parseInto(root, html) {
+    const stack = [root]
+    const tokenRe = /<(\/?)([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g
+    let m
+    while ((m = tokenRe.exec(html))) {
+        if (m[4] !== undefined) {
+            const top = stack[stack.length - 1]
+            if (top) top.textContent += m[4]
+            continue
+        }
+        const [, closing, rawTag, rawAttrs] = m
+        const tag = rawTag.toLowerCase()
+        if (closing) {
+            for (let i = stack.length - 1; i > 0; i--) {
+                if (stack[i].tagName.toLowerCase() === tag) {
+                    stack.length = i
+                    break
+                }
+            }
+            continue
+        }
+        const attrs = {}
+        for (const am of rawAttrs.matchAll(/([a-zA-Z0-9_:-]+)(?:="([^"]*)")?/g)) {
+            attrs[am[1]] = am[2] !== undefined ? am[2] : ''
+        }
+        const el = new MiniEl(tag, attrs)
+        stack[stack.length - 1].append(el)
+        if (!VOID_TAGS.has(tag) && !rawAttrs.trim().endsWith('/')) {
+            stack.push(el)
+        }
+    }
+}
+
+const doc = {
+    documentElement: new MiniEl('html'),
+    body: new MiniEl('body'),
+    activeElement: null,
+    createElement: (tag) => new MiniEl(tag),
+    querySelector: (sel) => doc.body.querySelector(sel),
+    querySelectorAll: (sel) => doc.body.querySelectorAll(sel),
+    contains: (node) => !!node,
+    addEventListener() {},
+    removeEventListener() {},
+}
+doc.documentElement.append(doc.body)
+
+globalThis.window = globalThis
+globalThis.document = doc
+globalThis.innerWidth = 1280
+globalThis.innerHeight = 800
+globalThis.location = { search: '', href: 'http://localhost/', origin: 'http://localhost' }
+globalThis.history = { replaceState() {} }
+globalThis.addEventListener = () => {}
+globalThis.removeEventListener = () => {}
+globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)) },
+    removeItem: (k) => { store.delete(k) },
+}
+
+globalThis.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    requests.push({ url: String(url), method: init.method || 'GET', body })
+    const u = String(url)
+    let payload = { ok: true }
+    if (u.startsWith('/api/agent/presets')) payload = {}
+    else if (u.startsWith('/api/app/models')) payload = { models: [{ id: 'anthropic/claude', provider: 'anthropic', model: 'claude-sonnet', enabled: true }] }
+    else if (u.startsWith('/api/app/elsewhere')) payload = { found: [] }
+    else if (u.startsWith('/api/app/github_star')) payload = { available: true, starred: false }
+    else if (u.startsWith('/api/app')) payload = { llm: { id: 'anthropic/claude', provider: 'anthropic', model: 'claude-sonnet' } }
+    else if (u.startsWith('/api/agent/identity')) payload = { ok: true, id: (body && body.id) || 'cloned-bot' }
+    return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => payload,
+        text: async () => JSON.stringify(payload),
+    }
+}
+
+const { openBotWizard } = await import('./bot_wizard.js')
+
+function makeApp() {
+    return {
+        identity: { id: 'default', name: 'Default' },
+        identities: [
+            { id: 'default', name: 'Default' },
+            { id: 'helper', name: 'Helper' },
+        ],
+        switchIdentity: async () => {},
+        reloadIdentities: async () => {},
+        refresh: async () => {},
+        modelHint: () => {},
+    }
+}
+
+test('bot_wizard.js uses zero raw <select>/<datalist> and preserves Improvement Program copy verbatim', () => {
+    const src = fs.readFileSync(wizardSrcPath, 'utf8')
+    const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    assert.doesNotMatch(codeOnly, /<select\b/, 'bot_wizard.js must use themed selectTriggerHtml/wireSelect instead of raw <select>')
+    assert.doesNotMatch(codeOnly, /<datalist\b/, 'bot_wizard.js must not use raw <datalist>')
+    assert.match(src, /selectTriggerHtml\(/, 'bot_wizard.js must use selectTriggerHtml for clone source selection')
+    assert.match(src, /wireSelect\(/, 'bot_wizard.js must wire themed clone source selector with wireSelect')
+
+    // Preserve exact Improvement Program copy without altering wording.
+    assert.ok(src.includes('Agent 体验提升计划'))
+    assert.ok(src.includes('Agent Experience Improvement Program'))
+    assert.ok(src.includes('让它帮你以 GitHub 身份向此项目贡献脱敏 Issue 或 Draft PR'))
+    assert.ok(src.includes('Let it contribute sanitized issues or Draft PRs to this project under your GitHub account'))
+})
+
+test('onboarding mode keeps budget & workspace primary, folds secondary limits, hides duplicate model picker, and keeps onboarding options', async () => {
+    requests.length = 0
+    const dlg = new MiniEl('div')
+    doc.body.append(dlg)
+
+    await openBotWizard(makeApp(), { mode: 'onboarding', existingDialog: dlg })
+
+    assert.equal(dlg.querySelector('[data-model]'), null, 'onboarding Basics step must omit duplicate Model selector')
+    const wsPath = dlg.querySelector('[data-ws-path]')
+    const budget = dlg.querySelector('[data-budget]')
+    const adv = dlg.querySelector('[data-bw-advanced]')
+    assert.ok(wsPath, 'onboarding must keep personal space folder visible on Page 1')
+    assert.ok(budget, 'onboarding must keep daily budget visible on Page 1')
+    assert.ok(adv && adv.tagName === 'DETAILS', 'secondary limits must live inside collapsible <details data-bw-advanced>')
+    assert.equal(adv.open, false, 'Advanced limits must be collapsed by default when empty')
+    assert.equal(adv.contains(wsPath), false, 'personal space folder must stay outside Advanced limits')
+    assert.equal(adv.contains(budget), false, 'daily budget must stay outside Advanced limits')
+    assert.ok(adv.querySelector('[data-calls]'), 'Unpriced calls must live inside Advanced limits')
+    assert.ok(adv.querySelector('[data-reserve]'), 'Reserved budget must live inside Advanced limits')
+    assert.ok(adv.querySelector('[data-ws-quota]'), 'Space limit (MB) must live inside Advanced limits')
+
+    assert.ok(dlg.querySelector('[data-improvement-program]'), 'onboarding must show Improvement Program opt-in')
+    assert.ok(dlg.querySelector('[data-autostart]'), 'onboarding must show Keep working after restart opt-in')
+    dlg.remove()
+})
+
+test('new bot mode shows model picker, hides onboarding-only checkboxes, auto-opens populated Advanced limits, and themes clone selector', async () => {
+    requests.length = 0
+    const dlg = new MiniEl('div')
+    doc.body.append(dlg)
+
+    await openBotWizard(makeApp(), {
+        mode: 'new',
+        existingDialog: dlg,
+        initial: {
+            startFrom: 'clone',
+            name: 'Clone Bot',
+            id: 'clone-bot',
+            budget: '15',
+            calls: '200',
+            reserve: '2',
+            workspacePath: '/tmp/ws',
+            workspaceQuotaMb: '2048',
+        },
+    })
+
+    assert.ok(dlg.querySelector('[data-model]'), '+ New Ghost Bot must keep Model selector')
+    assert.equal(dlg.querySelector('[data-improvement-program]'), null, '+ New Ghost Bot must omit Improvement Program checkbox')
+    assert.equal(dlg.querySelector('[data-autostart]'), null, '+ New Ghost Bot must omit Keep working after restart checkbox')
+
+    const adv = dlg.querySelector('[data-bw-advanced]')
+    assert.ok(adv && adv.open === true, 'Advanced limits must auto-open when secondary limits are pre-populated')
+
+    const cloneBtn = dlg.querySelector('[data-clone-src]')
+    assert.ok(cloneBtn && cloneBtn.tagName === 'BUTTON', 'clone source must render as themed button trigger')
+    assert.ok(cloneBtn.classList.contains('select-btn'), 'clone source button must carry .select-btn class')
+    assert.equal(dlg.querySelector('select'), null, 'wizard dialog must render zero raw <select> elements')
+
+    // Simulate selecting second identity via wireSelect controller / dataset update and submitting Clone.
+    cloneBtn.dataset.value = 'helper'
+    const primaryBtn = dlg.querySelector('[data-primary]')
+    await primaryBtn.click()
+    await new Promise((ok) => setTimeout(ok, 0))
+
+    const postReq = requests.find((r) => r.url === '/api/agent/identity' && r.method === 'POST')
+    assert.ok(postReq, 'expected POST /api/agent/identity on clone submit')
+    assert.equal(postReq.body.action, 'new')
+    assert.equal(postReq.body.from, 'helper')
+    assert.equal(postReq.body.daily_budget, 15)
+    assert.equal(postReq.body.daily_calls, 200)
+    assert.equal(postReq.body.reserve, 2)
+    assert.equal(postReq.body.workspace_path, '/tmp/ws')
+    assert.equal(postReq.body.workspace_quota_mb, 2048)
+    assert.equal(postReq.body.improvement_program, false)
+    assert.equal('autostart' in postReq.body, false)
+    dlg.remove()
+})
