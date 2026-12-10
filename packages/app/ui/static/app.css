@@ -1214,6 +1214,7 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .dlg h5 { margin: 6px 0 12px; font: 500 20px var(--ar-display); }
 .dlg p.say { margin: -4px 0 12px; color: var(--ar-muted); font-size: 14px; white-space: pre-line; overflow-wrap: anywhere; }
 .dlg textarea.field { padding: 6px 10px; min-height: 48px; resize: vertical; font: 400 13px var(--ar-mono); }
+.dlg textarea.persona-ta { width: 100%; min-height: 220px; }
 .dlg .note.fh { margin: -4px 0 8px 108px; }
 .dlg label.check small { display: block; color: var(--ar-dim); font-size: 12px; }
 .dlg .picks { max-height: 240px; overflow-y: auto; margin-top: 6px; }
@@ -1766,10 +1767,11 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 .pg-custom { display: none; flex: 1; min-width: 0; min-height: 0; flex-direction: column; background: var(--ar-surface); border-left: 0; }
 .app[data-view="customizations"] .pg-main { display: none; }
 .app[data-view="customizations"] .pg-custom { display: flex; }
-.cu-head { display: flex; align-items: center; gap: 12px; padding: 0 14px; border-bottom: 0; background: var(--ar-surface); }
+.cu-head { display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 0; background: var(--ar-surface); }
 .cu-head h2 { margin: 0; font: 600 15px var(--ar-display); white-space: nowrap; flex-shrink: 0; }
-.cu-tabs { display: flex; align-items: center; gap: 3px; height: 100%; overflow-x: auto; }
-.cu-tabs button { display: inline-flex; align-items: center; gap: 6px; height: var(--control-h, 28px); padding: 0 11px; border-radius: var(--r-sm, 6px); font-size: 13px; color: var(--ar-muted); border-bottom: 0; white-space: nowrap; flex-shrink: 0; }
+.cu-tabs { display: flex; align-items: center; gap: 2px; height: 100%; overflow-x: auto; scrollbar-width: none; }
+.cu-tabs::-webkit-scrollbar { display: none; }
+.cu-tabs button { display: inline-flex; align-items: center; gap: 5px; height: var(--control-h, 28px); padding: 0 9px; border-radius: var(--r-sm, 6px); font-size: 13px; color: var(--ar-muted); border-bottom: 0; white-space: nowrap; flex-shrink: 0; }
 .cu-tabs button:hover { color: var(--ar-fg); background: color-mix(in srgb, var(--ar-raise) 65%, transparent); }
 .cu-tabs button.on { color: var(--ar-fg); background: var(--ar-raise); font-weight: 500; }
 .cu-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -1802,11 +1804,11 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 .cu-it-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .cu-it-main b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cu-it-main small { font: 400 11px var(--ar-mono); color: var(--ar-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cu-ins-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap; padding-bottom: 12px; border-bottom: 1px solid var(--ar-line); flex: none; }
-.cu-ins-head > div:first-child { flex: 1; min-width: 0; }
+.cu-ins-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--ar-line); flex: none; }
+.cu-ins-head > div:first-child { flex: 1 1 220px; min-width: 0; }
 .cu-ins-head h3 { margin: 0; font: 600 15px var(--ar-display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cu-sub { margin: 2px 0 0; font: 400 11.5px var(--ar-mono); color: var(--ar-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cu-ins-acts { display: flex; align-items: center; gap: 6px; flex: none; }
+.cu-sub { margin: 2px 0 0; font: 400 11.5px/1.4 var(--ar-mono); color: var(--ar-dim); overflow-wrap: anywhere; }
+.cu-ins-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 0 1 auto; max-width: 100%; }
 .cu-dirty { font: 500 11.5px var(--ar-mono); color: var(--ar-outcome-refused); white-space: nowrap; }
 .cu-editor { flex: 1; min-height: 280px; width: 100%; padding: 12px 14px; border: 1px solid var(--ar-line); border-radius: var(--r-md, 10px); background: var(--ar-surface); color: var(--ar-fg); font: 400 13px/1.6 var(--ar-mono); resize: none; outline: 0; }
 .cu-editor:focus { border-color: var(--ar-accent); }

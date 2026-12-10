@@ -668,7 +668,7 @@ function openCommons(tab = null) {
     settings.closeSettings(app); sidebar.draw(app)
     return commons.open(app, tab)
 }
-function openCustomizations(tab = null) {
+function openCustomizations(tab = null, opts = {}) {
     userNavigated = true
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
@@ -676,7 +676,7 @@ function openCustomizations(tab = null) {
     app.view = 'customizations'; root.dataset.view = 'customizations'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
     settings.closeSettings(app); sidebar.draw(app)
-    return customizations.open(app, tab)
+    return customizations.open(app, tab, opts)
 }
 app.openCustomizations = openCustomizations
 app.openCommons = openCommons
@@ -1329,6 +1329,7 @@ function actions() {
     settings.actions(app)
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })
     commons.actions(app)
+    customizations.actions(app)
     on('copy-text', (n) => copy(n.dataset.arg))
     on('identity-menu', (n) => idMenu(n))
     on('identity-unretire', async () => {

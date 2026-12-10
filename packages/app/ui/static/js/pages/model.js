@@ -67,7 +67,7 @@ export async function draw(ctx) {
     })
     const others = `<div class="lg">${tt('更多提供方', 'More providers')}</div>` + absent.join('')
         + row({ title: tt('ACP 公开目录里的其它代理', 'Other agents in the ACP Registry'), sub: '', marks: '',
-            actions: act(tt('打开连接与扩展…', 'Open Integrations…'), 'model-connectors', '') })
+            actions: act(tt('在自定义中管理…', 'Manage in Customizations…'), 'model-connectors', '') })
         + `<div class="btns"><button type="button" class="b" data-act="model-add">${icon('plus', 14)}${tt('添加提供方…', 'Add provider…')}</button></div>`
     return main + saved + here + others
 }
@@ -166,7 +166,7 @@ function add(given = {}) {
 }
 
 export function actions() {
-    on('model-connectors', () => c.app.openSettings('integrations'))
+    on('model-connectors', () => c.app.openCustomizations('connectors'))
     on('model-more', (n) => models.more(n.dataset.arg, n.dataset.source, { then: () => c.reload() }))
     on('model-add', (n) => add({ provider: n.dataset.provider, model: n.dataset.model }))
     on('model-enable', async (n) => {

@@ -6,9 +6,9 @@
 //   - Behavior Tree: two-pane Explorer (drag-and-drop, priority ordering, live search zero focus loss)
 //   - MCP & Connectors: real settings context wired to /api/app/settings & /api/agent/settings
 //   - Packages: real settings context wired to /api/app/settings & /api/agent/settings
-import { esc, tt, evidence, treeNodeLabel } from './i18n.js'
+import { esc, tt, evidence, when, treeNodeLabel } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $, $$, ic, loading, empty, problem, toast, said, confirm, dialog, closeDialog, mark, selectTriggerHtml, wireSelect } from './ui.js'
+import { $, $$, ic, on, loading, empty, problem, toast, said, confirm, dialog, closeDialog, mark, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import { keysOf } from './keys.js'
@@ -119,13 +119,48 @@ async function makeSubCtx(app) {
     return c
 }
 
-export async function open(app, nextTab = null) {
+export async function open(app, nextTab = null, opts = {}) {
     if (nextTab && TABS.some((t) => t[0] === nextTab)) {
         tab = nextTab
         prefs.set('customizations.tab', tab)
     }
+    if (opts && opts.rule) selectedRule = opts.rule
+    if (opts && opts.skill) selectedSkill = opts.skill
+    if (opts && opts.memory) selectedMemory = opts.memory
+    if (opts && opts.node) selectedNode = opts.node
     editorDirty = false
     return render(app)
+}
+
+export function formatSkillDiffHtml(text) {
+    return String(text || '').split(/\r?\n/).map((l) => {
+        const cls = l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : ''
+        return cls ? `<span class="${cls}">${esc(l)}</span>` : esc(l)
+    }).join('\n')
+}
+
+export function skillMetaText(app, s) {
+    if (!s) return ''
+    const parts = []
+    const src = s.source || {}
+    if (src.chat || src.from || src.source) {
+        const row = src.chat && Array.isArray(app && app.chats) ? app.chats.find((x) => x.chat === src.chat) : null
+        const where = src.chat
+            ? (row ? (row.kind === 'main' ? tt('主对话', 'Main conversation') : row.title) : (src.chat === 'main' ? tt('主对话', 'Main conversation') : src.chat))
+            : (src.from || src.source)
+        const origin = [
+            `${tt('来自', 'from')} ${where}`,
+            src.time ? when(src.time) : '',
+            src.expired ? tt('原始记录已过期', 'raw record expired') : '',
+        ].filter(Boolean).join(' · ')
+        if (origin) parts.push(origin)
+    }
+    if (s.success_rate !== null && s.success_rate !== undefined) {
+        parts.push(tt(`完成率 ${Math.round(s.success_rate * 100)}%`, `${Math.round(s.success_rate * 100)}% done`))
+    }
+    if (s.file) parts.push(s.file)
+    if (s.instructions_only) parts.push(tt('仅说明', 'instructions only'))
+    return parts.join(' · ')
 }
 
 export async function render(app) {
@@ -192,9 +227,13 @@ async function renderSkills(app, body) {
         listEl.innerHTML = (filtered.length
             ? filtered.map((s) => `<button type="button" class="cu-item${s.name === selectedSkill ? ' on' : ''}${s.archived ? ' dim' : ''}" data-sk-sel="${esc(s.name)}">
                 ${icon('command', 14)}<span class="cu-it-main"><b>${esc(s.name)}</b><small>${esc(s.description || '')}</small></span>
+                ${s.archived ? mark(tt('已归档', 'archived'), 'off') : s.waiting ? mark(tt('待批准', 'pending'), 'prop') : ''}
             </button>`).join('')
             : empty(q ? tt('没有匹配的技能', 'No matching skills') : tt('暂无技能', 'No skills yet'), ''))
-            + (shared.length ? `<div class="cu-sec">${tt('共享只读库', 'Shared libraries')}</div>` + shared.map((l) => `<div class="cu-item static">${icon('folder', 14)}<span class="cu-it-main"><b>${esc(l.name || l)}</b><small>${esc(l.path || l.folder || '')}</small></span></div>`).join('') : '')
+            + (shared.length ? `<div class="cu-sec">${tt('共享只读库', 'Shared libraries')}</div>` + shared.map((l) => {
+                const sub = [l.path || l.folder || '', l.entries !== undefined ? tt(`${l.entries} 项`, `${l.entries} entries`) : ''].filter(Boolean).join(' · ')
+                return `<div class="cu-item static">${icon('folder', 14)}<span class="cu-it-main"><b>${esc(l.name || l)}</b><small>${esc(sub)}</small></span></div>`
+            }).join('') : '')
     }
 
     const drawDetail = async () => {
@@ -209,11 +248,15 @@ async function renderSkills(app, body) {
         const e = evidence(cur.evidence)
         const doc = files && (files.files || []).find((f) => f.name === 'SKILL.md')
         const prog = files && (files.files || []).find((f) => f.name.endsWith('.py') && !f.name.startsWith('test'))
+        const meta = skillMetaText(app, cur)
+        const src = cur.source || {}
+        const statusMark = cur.archived ? mark(tt('已归档', 'archived'), 'off') : cur.waiting ? mark(tt('待批准', 'pending'), 'prop') : ''
         detailEl.innerHTML = `<div class="cu-ins-head">
-            <div><h3>${esc(cur.name)}</h3>${cur.description ? `<p class="cu-sub">${esc(cur.description)}</p>` : ''}</div>
+            <div><h3>${esc(cur.name)}</h3>${cur.description ? `<p class="cu-sub">${esc(cur.description)}</p>` : ''}${meta ? `<p class="cu-sub">${esc(meta)}</p>` : ''}</div>
             <div class="cu-ins-acts">
-                ${mark(e.text, e.cls)}
+                ${mark(e.text, e.cls)}${statusMark}
                 <span class="fv">${tt(`使用 ${cur.uses ?? 0} 次`, `${cur.uses ?? 0} uses`)}</span>
+                ${src.chat && !src.expired ? `<button type="button" class="b quiet" data-sk-chat="${esc(src.chat)}">${tt('打开来源对话', 'Open chat')}</button>` : ''}
                 ${cur.waiting ? `<button type="button" class="b" data-sk-act="approve" data-sk="${esc(cur.name)}">${tt('批准', 'Approve')}</button>` : ''}
                 ${cur.archived || cur.loaded === false
                     ? `<button type="button" class="b" data-sk-act="restore" data-sk="${esc(cur.name)}">${tt('恢复', 'Restore')}</button>`
@@ -232,6 +275,8 @@ async function renderSkills(app, body) {
         const sel = e.target.closest('[data-sk-sel]')
         if (sel) { selectedSkill = sel.dataset.skSel; drawList(); drawDetail(); return }
         if (e.target.closest('[data-sk-src]')) { tab = 'connectors'; render(app); return }
+        const chatBtn = e.target.closest('[data-sk-chat]')
+        if (chatBtn) { if (app.openChat) await app.openChat(chatBtn.dataset.skChat); return }
         const ab = e.target.closest('[data-sk-act]')
         if (!ab) return
         const actName = ab.dataset.skAct, name = ab.dataset.sk
@@ -242,7 +287,7 @@ async function renderSkills(app, body) {
         if (!r.ok) return said(r)
         if (actName === 'diff') {
             const txt = ((r.data.result || r.data).diff) || ''
-            const d = dialog(`<h5>${tt('差异', 'Diff')} · ${esc(name)}</h5>` + (txt ? `<pre class="logtail">${esc(txt)}</pre>` : `<p class="say">${tt('暂无历史版本差异。', 'No previous version diff.')}</p>`) + `<div class="row"><button type="button" class="btn" data-default>${tt('关闭', 'Close')}</button></div>`)
+            const d = dialog(`<h5>${tt('差异', 'Diff')} · ${esc(name)}</h5>` + (txt ? `<pre class="logtail">${formatSkillDiffHtml(txt)}</pre>` : `<p class="say">${tt('暂无历史版本差异。', 'No previous version diff.')}</p>`) + `<div class="row"><button type="button" class="btn" data-default>${tt('关闭', 'Close')}</button></div>`)
             d.classList.add('wide'); d.querySelector('[data-default]').onclick = closeDialog
             return
         }
@@ -1226,4 +1271,22 @@ async function renderPackages(app, body) {
     body.innerHTML = `<div class="cu-page">${await packages.draw(ctx)}</div>`
     wireSettings(body, (name, v) => ctx.save(name, v), (name, told) => rulesDialog(ctx, name, told))
     if (packages.wire && !body.querySelector('.st-problem')) packages.wire(ctx, body)
+}
+
+export function actions(app) {
+    connectors.actions(app)
+    packages.actions(app)
+    on('customizations-jump', async (n) => {
+        const targetTab = (n && n.dataset && n.dataset.arg) || 'skills'
+        const targetId = (n && n.dataset && n.dataset.identity) || ''
+        const opts = {}
+        if (n && n.dataset && n.dataset.rule) opts.rule = n.dataset.rule
+        if (n && n.dataset && n.dataset.skill) opts.skill = n.dataset.skill
+        if (targetId && app.identity && targetId !== app.identity.id) {
+            const row = (app.identities || []).find((i) => i.id === targetId)
+            if (row && row.moved) return
+            if (app.switchIdentity) await app.switchIdentity(targetId)
+        }
+        if (app.openCustomizations) return app.openCustomizations(targetTab, opts)
+    })
 }
