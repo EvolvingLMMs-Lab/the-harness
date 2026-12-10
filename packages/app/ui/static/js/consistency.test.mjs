@@ -129,15 +129,13 @@ test('shared usd() and formatDuration() handle sub-cent costs and localized dura
     assert.match(formatDuration(125), /2/)
 })
 
-test('onboarding, model settings, and general settings fields use zero raw <select> or <datalist>', () => {
+test('all GUI JS modules use zero raw <select> or <datalist>', () => {
     const jsDirs = ['js', 'js/pages']
-    const deferredWizard = new Set(['js/bot_wizard.js'])
     for (const dirRel of jsDirs) {
         const dirPath = path.join(uiRoot, dirRel)
         for (const entry of fs.readdirSync(dirPath)) {
             if (!entry.endsWith('.js')) continue
             const rel = `${dirRel}/${entry}`
-            if (deferredWizard.has(rel)) continue
             const src = read(rel)
             const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
             assert.doesNotMatch(codeOnly, /<select\b/, `${rel} must use themed ui.js selectTriggerHtml/wireSelect instead of raw <select>`)
@@ -281,4 +279,36 @@ test('sidebar project groups and sub-chat lists share one SSOT for collapse and 
         /\.pg-row\.has-subs:not\(\.main-row\):hover\s+\.sub-tog[\s\S]{0,120}pointer-events:\s*none/,
         'app.css must never hide or disable .sub-tog on hover/focus of non-main parent rows',
     )
+})
+
+test('every js/pages/*.js module is reachable from settings.js or customizations.js and app.css has zero dead component select rules', () => {
+    const reachable = new Set()
+    const queue = []
+    for (const rootRel of ['js/settings.js', 'js/customizations.js']) {
+        const src = read(rootRel)
+        for (const m of src.matchAll(/from\s+['"]\.\/pages\/([A-Za-z0-9_-]+\.js)['"]/g)) {
+            if (!reachable.has(m[1])) {
+                reachable.add(m[1])
+                queue.push(m[1])
+            }
+        }
+    }
+    while (queue.length) {
+        const name = queue.shift()
+        const src = read(`js/pages/${name}`)
+        for (const m of src.matchAll(/from\s+['"]\.\/([A-Za-z0-9_-]+\.js)['"]/g)) {
+            if (!reachable.has(m[1])) {
+                reachable.add(m[1])
+                queue.push(m[1])
+            }
+        }
+    }
+    const onDisk = fs.readdirSync(path.join(uiRoot, 'js/pages')).filter((f) => f.endsWith('.js')).sort()
+    assert.deepEqual(onDisk, [...reachable].sort(), 'js/pages/ must contain no orphan unreferenced modules')
+
+    const appCss = read('app.css')
+    assert.doesNotMatch(appCss, /\.pg-tools\s+select\b/, 'app.css must not retain dead .pg-tools select rules')
+    assert.doesNotMatch(appCss, /\.sr\s+select\b/, 'app.css must not retain dead .sr select rules')
+    assert.doesNotMatch(appCss, /\.dlg\s+\.opt\s+select\b/, 'app.css must not retain dead .dlg .opt select rules')
+    assert.doesNotMatch(appCss, /\.pc-pop\s+select\b/, 'app.css must not retain dead .pc-pop select rules')
 })

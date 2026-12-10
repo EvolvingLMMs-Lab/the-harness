@@ -421,3 +421,18 @@ test('statusbar.renderInspectorHtml uses semantic CSS custom properties with zer
     }
     assert.doesNotMatch(nativeHtml, /background:#[0-9a-fA-F]{3,8}/)
 })
+
+test('.ts-ext file extension badges use theme-adaptive semantic tokens with zero hardcoded hex colors', () => {
+    const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8')
+    const extLines = css.match(/^\.ts-ext[^\n]*$/gm) || []
+    assert.ok(extLines.length >= 6, `expected at least 6 .ts-ext rules, found ${extLines.length}`)
+    for (const line of extLines) {
+        assert.doesNotMatch(line, /#[0-9a-fA-F]{3,8}\b/, `hardcoded hex color in .ts-ext rule: ${line}`)
+    }
+    assert.match(css, /\.ts-ext\.is-js,\s*\.ts-ext\.is-data\s*\{[^}]*var\(--ar-outcome-refused\)/)
+    assert.match(css, /\.ts-ext\.is-ts,\s*\.ts-ext\.is-py\s*\{[^}]*var\(--ar-event-learned\)/)
+    assert.match(css, /\.ts-ext\.is-css\s*\{[^}]*var\(--ar-accent\)/)
+    assert.match(css, /\.ts-ext\.is-sh\s*\{[^}]*var\(--ar-outcome-done\)/)
+    assert.match(css, /\.ts-ext\.is-code\s*\{[^}]*var\(--ar-outcome-unknown\)/)
+    assert.match(css, /\.ts-ext\.is-md\s*\{[^}]*var\(--ar-muted\)/)
+})
