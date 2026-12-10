@@ -235,6 +235,9 @@ def entry(raw):
     images = raw.get("images")
     if images is not None and type(images) is not bool:
         raise ValueError("images must be true or false (whether the model reads images)")
+    stream = raw.get("stream")
+    if stream is not None and type(stream) is not bool:
+        raise ValueError("stream must be true or false (whether the model streams replies over SSE)")
     prices = raw.get("prices")
     if prices is not None:
         from .spending import check_prices
@@ -260,6 +263,7 @@ def entry(raw):
             **({"effort_labels": effort_labels} if effort_labels else {}),
             **({"options": options} if options else {}),
             **({"images": images} if images is not None else {}),
+            **({"stream": stream} if stream is not None else {}),
             **({"prices": prices} if prices is not None else {}),
             **({"context_window": context_window} if context_window is not None else {})}
 

@@ -663,6 +663,7 @@ def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> d
     agent: {"seconds", "reply"}.
     A Problem says why it did not answer and what to do. `key` is one just typed; else
     the one found for the provider is used. Nothing is kept (choose keeps)."""
+    from . import settings as app_settings
     from .runtime.decision.model import ChatModel
     from .settings import Credentials
 
@@ -701,7 +702,13 @@ def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> d
         previous = os.environ.get(provider.key_env)
         if key:
             os.environ[provider.key_env] = key
-    role = {**providers.model_role(entry), "max_output_tokens": 256, "retries": 0, "timeout_seconds": 90.0}
+    try:
+        model_cfg = app_settings.Settings(Path(directory)).get().get("model") or {}
+    except (OSError, ValueError):
+        model_cfg = {}
+    probe_advanced = {"stream": model_cfg["stream"]} if type(model_cfg.get("stream")) is bool else None
+    probe_entry = {**entry, **({"stream": choice["stream"]} if type(choice.get("stream")) is bool else {})}
+    role = {**providers.model_role(probe_entry, probe_advanced), "max_output_tokens": 256, "retries": 0, "timeout_seconds": 90.0}
     log(f"asking {name} for one word")
     started = time.monotonic()
     model = None
