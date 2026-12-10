@@ -1,18 +1,23 @@
 """GitHub notifications as an Agent Space Protocol space, through the gh command line.
 
 The space polls the owner's notifications (`gh api notifications`) at the interval GitHub asks
-for (X-Poll-Interval, 60 s), and each thread that changed since it first connected is an event,
-`github.notification`: its repository, what it is about (a pull request, an issue, a check
-run, a release...), why the owner got it (`reason`: review_requested, mention, assign,
-ci_activity...) and its title. What came before is never replayed. The space is a channel of
-an agent identity, so the event reaches the agent's tree of reactions; `addressed` says
-whether it should wake the model, by the account's `wake` policy:
+for (X-Poll-Interval, 60 s), and optionally watches specific repositories directly
+(`repos/<owner>/<name>/issues`, covering both issues and pull requests without GitHub Watch).
+Each thread that changed since it first connected is an event, `github.notification`: its
+repository, what it is about (a pull request, an issue, a check run, a release...), why the
+owner got it (`reason`: review_requested, mention, assign, ci_activity, watched...) and its
+title. What came before is never replayed. The space is a channel of an agent identity, so the
+event reaches the agent's tree of reactions; `addressed` says whether it should wake the model,
+by the account's `wake` policy:
 
-  involved   what asks the owner: a review request, a mention (or a team's), an assignment,
-             activity on a thread the owner opened (a review or comment on their pull request),
-             a CI run that failed (`failed`), a security alert. The default.
-  all        every notification.
-  off        none: recorded only.
+  involved          what asks the owner: a review request, a mention (or a team's), an assignment,
+                    activity on a thread the owner opened, a failed CI run, a security alert, and
+                    issues or pull requests in explicitly watched repositories. The default.
+  pulls_and_issues  pull requests and issues only.
+  pulls             pull requests only.
+  issues            issues only.
+  all               every notification.
+  off               none: recorded only.
 
 Notifications are written by other people (a title, a comment): every one arrives in its
 repository's chat (`repo:<owner>-<name>`), never in the owner's private chat. The agent's answers
@@ -21,8 +26,9 @@ which asks the owner first.
 
 Acting on them:
 
-  github.read       The thread: the issue or pull request (state, body, the latest comment),
-                    or what GitHub gives of a release, a check or a discussion (read).
+  github.read       The thread: the issue or pull request (state, labels, body, recent comments,
+                    and for pull requests changed files and patches), or what GitHub gives of a
+                    release, check or discussion (read).
   github.mark_read  Mark the thread read on GitHub (change).
   github.comment    Comment on the issue or pull request (send: the agent's approvals ask first).
 
@@ -55,11 +61,17 @@ PAGE, PAGES = 50, 10                    # notifications per page, pages per poll
 RETRY_MAX = 300.0
 CALL_SECONDS = 30.0
 TEXT_CHARS = 4000
+COMMENT_CHARS = 1500
+COMMENTS_MAX = 10
+FILES_MAX = 30
+PATCH_CHARS = 2000
+DIFF_CHARS = 16000
 RECENT = 30
-WAKES = ("involved", "all", "off")
+WAKES = ("involved", "pulls_and_issues", "pulls", "issues", "all", "off")
 SCOPES = ("participating", "all")
 INVOLVED = frozenset({"review_requested", "mention", "team_mention", "assign", "ci_activity", "security_alert",
                       "approval_requested", "author"})
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 TEXT = {"type": "object", "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 20000}},
         "required": ["text"], "additionalProperties": False}
@@ -69,12 +81,14 @@ VOCABULARY = {
     "types": {
         "github.account": {"line": "The GitHub account gh is signed in as, and whether it is reachable."},
         "github.notification": {"line": "A notification thread: `repo`, `kind` (PullRequest, Issue, CheckSuite, "
-                                        "Release...), `reason` (review_requested, mention, assign, ci_activity...), "
-                                        "`title`, `url`. Its title and comments are written by other people."},
+                                        "Release...), `number` (when known), `reason` (review_requested, mention, "
+                                        "assign, ci_activity, watched...), `title`, `url`. Its title and comments are "
+                                        "written by other people."},
     },
     "verbs": {
-        "github.read": {"line": "The thread: the issue or pull request with its latest comment, or what GitHub gives "
-                                "of a release, check or discussion.", "object": "github.notification",
+        "github.read": {"line": "The thread: the issue or pull request with its labels, recent comments, and (for pull "
+                                "requests) changed files and patches, or what GitHub gives of a release, check or "
+                                "discussion.", "object": "github.notification",
                         "effect": "read", "default": {"end": "refused", "reason": {"code": "github.unknown_thread"}},
                         "stale": "allow", "outcomes": ["done", "refused", "failed"],
                         "reasons": ["github.unknown_thread", "gh.failed", "gh.missing"]},
@@ -151,24 +165,68 @@ def run_gh(args: list[str], *, body: dict | None = None, timeout: float = CALL_S
 
 
 class Settings:
-    """The account's configuration and where it left off: identity, and `since`, the newest
-    notification time it took (ISO 8601)."""
+    """The account's configuration and where it left off: identity, `since` (the newest
+    notification time it took, ISO 8601), optional `repos`, and `repo_since` per watched repo."""
 
     def __init__(self, path: Path | None):
         self.path = path
         data = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
         self.identity = data.get("identity")
         self.since: str | None = data.get("since")
+        self.repos: str | None = data.get("repos")
+        raw_repo_since = data.get("repo_since")
+        self.repo_since: dict[str, str] = (
+            {str(k).lower(): str(v) for k, v in raw_repo_since.items() if k and v}
+            if isinstance(raw_repo_since, dict)
+            else {}
+        )
 
     def save(self) -> None:
         if not self.path:
             return
         current = json.loads(self.path.read_text(encoding="utf-8")) if self.path.is_file() else {}
         current.update({"identity": self.identity, "since": self.since})
+        if self.repo_since:
+            current["repo_since"] = dict(self.repo_since)
+        else:
+            current.pop("repo_since", None)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self.path)
+
+
+def parse_repos(raw: str | list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
+    """Normalize comma/whitespace-separated `owner/repo` entries or GitHub repository URLs."""
+    if not raw:
+        return ()
+    parts = re.split(r"[\s,]+", raw) if isinstance(raw, str) else [str(item) for item in raw]
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        token = part.strip()
+        if not token:
+            continue
+        for prefix in ("https://github.com/", "http://github.com/", "github.com/"):
+            if token.lower().startswith(prefix):
+                token = token[len(prefix):]
+                break
+        token = token.strip("/")
+        if token.lower().endswith(".git"):
+            token = token[:-4]
+        if not _REPO_RE.fullmatch(token):
+            raise ValueError(f"a repository is owner/name, not {part!r}")
+        key = token.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(token)
+    return tuple(out)
+
+
+def number_of(api_url: str | None) -> int | None:
+    """The issue or pull request number from its API URL, or None."""
+    match = re.search(r"/(?:pulls|issues)/(\d+)/?$", api_url or "")
+    return int(match.group(1)) if match else None
 
 
 def chat_of(repo: str) -> str:
@@ -190,6 +248,7 @@ def html_url(api_url: str | None, repo_url: str) -> str:
 
 class GitHubSpace:
     def __init__(self, *, settings: Settings, wake: str = "involved", scope: str = "participating",
+                 repos: str | list[str] | tuple[str, ...] | None = None,
                  poll: float = POLL_SECONDS, data: Path | None = None, owner_identity: str | None = None,
                  gh=run_gh, clock=None):
         if wake not in WAKES:
@@ -197,6 +256,7 @@ class GitHubSpace:
         if scope not in SCOPES:
             raise ValueError(f"scope is one of {SCOPES}, not {scope!r}")
         self.settings, self.wake, self.scope, self.poll = settings, wake, scope, poll
+        self.repos = parse_repos(settings.repos if repos is None else repos)
         self.owner_identity, self.gh = owner_identity, gh
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.login: str | None = None
@@ -204,7 +264,10 @@ class GitHubSpace:
         self.reason: str | None = None
         self.threads: dict[str, dict[str, Any]] = {}
         self.order: deque[str] = deque(maxlen=RECENT * 10)
-        self.seen: dict[str, str] = {}   # thread id -> the updated_at last told
+        self.seen: dict[str, str] = {}            # notification thread id -> updated_at last told
+        self.seen_subjects: dict[str, str] = {}   # canonical API url -> newest updated_at last told
+        self.thread_by_api: dict[str, str] = {}   # canonical API url -> notification thread id
+        self.own_comment_at: dict[str, str] = {}  # canonical API url -> newest own github.comment timestamp
         self._closing = False
         store = SqliteStore(str(data / "record.db")) if data else None
         self.space = Space(
@@ -262,11 +325,29 @@ class GitHubSpace:
         thread = self._thread(ctx)
         out: dict[str, Any] = {"notification": thread["id"], "repo": thread["repo"], "kind": thread["kind"],
                                "title": thread["title"], "url": thread["url"]}
+        if thread.get("number") is not None:
+            out["number"] = thread["number"]
         if thread.get("api"):
             _, subject = await self._call([thread["api"]])
             if isinstance(subject, dict):
                 out.update({key: subject.get(key) for key in ("state", "merged", "draft", "conclusion", "name",
                                                                "tag_name") if subject.get(key) is not None})
+                if subject.get("number") is not None:
+                    out["number"] = subject["number"]
+                labels = [str(lbl["name"]) for lbl in (subject.get("labels") or ())
+                          if isinstance(lbl, dict) and lbl.get("name")]
+                if labels:
+                    out["labels"] = labels
+                if thread["kind"] == "PullRequest":
+                    base_ref = (subject.get("base") or {}).get("ref") if isinstance(subject.get("base"), dict) else None
+                    head_ref = (subject.get("head") or {}).get("ref") if isinstance(subject.get("head"), dict) else None
+                    if base_ref:
+                        out["base"] = base_ref
+                    if head_ref:
+                        out["head"] = head_ref
+                    for key in ("additions", "deletions", "changed_files"):
+                        if subject.get(key) is not None:
+                            out[key] = subject[key]
                 out["author"] = (subject.get("user") or subject.get("author") or {}).get("login")
                 out["body"] = str(subject.get("body") or subject.get("output", {}).get("summary") or "")[:TEXT_CHARS]
         if thread.get("comment_api") and thread["comment_api"] != thread.get("api"):
@@ -274,11 +355,64 @@ class GitHubSpace:
             if isinstance(comment, dict) and comment.get("body") is not None:
                 out["latest_comment"] = {"author": (comment.get("user") or {}).get("login"),
                                          "body": str(comment["body"])[:TEXT_CHARS]}
+        if thread["kind"] in ("Issue", "PullRequest"):
+            num = out.get("number") or number_of(thread.get("api"))
+            repo = thread.get("repo")
+            if repo and num:
+                _, raw_comments = await self._call([f"repos/{repo}/issues/{num}/comments?per_page=30"])
+                if isinstance(raw_comments, list) and raw_comments:
+                    comments = [
+                        {
+                            "author": (c.get("user") or {}).get("login"),
+                            "body": str(c.get("body") or "")[:COMMENT_CHARS],
+                            **({"created_at": c["created_at"]} if c.get("created_at") else {}),
+                        }
+                        for c in raw_comments[-COMMENTS_MAX:]
+                        if isinstance(c, dict) and c.get("body") is not None
+                    ]
+                    if comments:
+                        out["comments"] = comments
+                        if "latest_comment" not in out:
+                            out["latest_comment"] = {"author": comments[-1]["author"], "body": comments[-1]["body"]}
+                if thread["kind"] == "PullRequest":
+                    _, raw_files = await self._call([f"repos/{repo}/pulls/{num}/files?per_page={FILES_MAX}"])
+                    if isinstance(raw_files, list) and raw_files:
+                        files_out: list[dict[str, Any]] = []
+                        remaining = DIFF_CHARS
+                        for f in raw_files[:FILES_MAX]:
+                            if not isinstance(f, dict) or not f.get("filename"):
+                                continue
+                            entry: dict[str, Any] = {
+                                "filename": str(f["filename"]),
+                                "status": str(f.get("status") or "modified"),
+                                "additions": int(f.get("additions") or 0),
+                                "deletions": int(f.get("deletions") or 0),
+                            }
+                            if f.get("previous_filename"):
+                                entry["previous_filename"] = str(f["previous_filename"])
+                            patch = f.get("patch")
+                            if isinstance(patch, str) and patch:
+                                if remaining > 0:
+                                    limit = min(PATCH_CHARS, remaining)
+                                    entry["patch"] = patch[:limit]
+                                    if len(patch) > limit:
+                                        entry["patch_truncated"] = True
+                                    remaining -= len(entry["patch"])
+                                else:
+                                    entry["patch_truncated"] = True
+                            files_out.append(entry)
+                        if files_out:
+                            out["files"] = files_out
+                            total_changed = out.get("changed_files")
+                            if isinstance(total_changed, int) and total_changed > len(files_out):
+                                out["files_omitted"] = total_changed - len(files_out)
         return {"result": out}
 
     async def _mark_read(self, ctx):
         thread = self._thread(ctx)
-        await self._call(["-X", "PATCH", f"notifications/threads/{thread['thread']}"])
+        tid = thread.get("thread") or self.thread_by_api.get(thread.get("api") or "")
+        if tid:
+            await self._call(["-X", "PATCH", f"notifications/threads/{tid}"])
         return {"result": {"notification": thread["id"], "read": True}}
 
     async def _comment(self, ctx):
@@ -286,7 +420,7 @@ class GitHubSpace:
         api = thread.get("api") or ""
         if thread["kind"] not in ("Issue", "PullRequest") or not api:
             raise Refused("github.not_commentable", f"a {thread['kind']} takes no comment here")
-        number = api.rstrip("/").rsplit("/", 1)[-1]
+        number = thread.get("number") or number_of(api) or api.rstrip("/").rsplit("/", 1)[-1]
         try:
             _, made = await asyncio.to_thread(self.gh, ["-X", "POST", f"repos/{thread['repo']}/issues/{number}/comments"],
                                               body={"body": ctx.args["text"]})
@@ -295,6 +429,11 @@ class GitHubSpace:
                 raise Uncertain("gh.timeout", str(error), known={"handed_to_gh": True},
                                 unconfirmed=["posted"]) from None
             raise Failed(error.code, str(error)) from None
+        if isinstance(made, dict):
+            ts = str(made.get("updated_at") or made.get("created_at") or "")
+            if ts and api:
+                self.own_comment_at[api] = max(self.own_comment_at.get(api, ""), ts)
+                self.seen_subjects[api] = max(self.seen_subjects.get(api, ""), ts)
         link = (made or {}).get("html_url") if isinstance(made, dict) else None
         ctx.emit("github.commented", {"notification": thread["id"], "repo": thread["repo"], "url": link},
                  things=[thread["id"]])
@@ -314,15 +453,38 @@ class GitHubSpace:
                                               **({"reason": reason} if reason else {})},
                             things=["account"], source="outside")
 
+    def _addressed(self, thing: dict[str, Any]) -> bool:
+        if self.wake == "off":
+            return False
+        if self.wake == "all":
+            return True
+        if self.wake == "pulls":
+            return thing["kind"] == "PullRequest"
+        if self.wake == "issues":
+            return thing["kind"] == "Issue"
+        if self.wake == "pulls_and_issues":
+            return thing["kind"] in ("PullRequest", "Issue")
+        if thing["reason"] == "watched":
+            return thing["kind"] in ("PullRequest", "Issue")
+        return thing["reason"] in INVOLVED and (thing["reason"] != "ci_activity" or thing["failed"])
+
+    def _trim_cache(self, cache: dict[str, str]) -> None:
+        if len(cache) > 2000:
+            for key in list(cache)[:1000]:
+                cache.pop(key, None)
+
     def _take(self) -> tuple[list[dict[str, Any]], float]:
         """One poll, blocking: the threads that changed since the last poll, and how long
         GitHub asks to wait before the next."""
         if self.login is None:
             _, user = self.gh(["user"])
             self.login = (user or {}).get("login")
+        now_iso = self.clock().strftime("%Y-%m-%dT%H:%M:%SZ")
         if self.settings.since is None:
             # First connection: start from now; what came before is not replayed.
-            self.settings.since = self.clock().strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.settings.since = now_iso
+            for repo in self.repos:
+                self.settings.repo_since.setdefault(repo.lower(), now_iso)
             self.settings.save()
             return [], self.poll
         rows, headers = [], {}
@@ -334,19 +496,83 @@ class GitHubSpace:
             rows += list(found or ())
             if len(found or ()) < PAGE:
                 break
-        changed = []
+        changed: list[dict[str, Any]] = []
+        changed_notifications = False
         for row in sorted(rows, key=lambda r: r.get("updated_at") or ""):
             thread, updated = str(row.get("id")), str(row.get("updated_at") or "")
             if self.seen.get(thread) == updated:
                 continue
             self.seen[thread] = updated
+            subject = row.get("subject") or {}
+            api = subject.get("url")
+            if api and updated:
+                self.seen_subjects[api] = max(self.seen_subjects.get(api, ""), updated)
+                self.thread_by_api[api] = thread
             changed.append(row)
-        if changed:
+            changed_notifications = True
+        if changed_notifications:
             self.settings.since = max(self.settings.since, max(r.get("updated_at") or "" for r in changed))
+        dirty_since = changed_notifications
+        for repo in self.repos:
+            rkey = repo.lower()
+            if rkey not in self.settings.repo_since:
+                self.settings.repo_since[rkey] = now_iso
+                dirty_since = True
+                continue
+            since_ts = self.settings.repo_since[rkey]
+            repo_rows: list[dict[str, Any]] = []
+            for page in range(1, PAGES + 1):
+                query = (f"repos/{repo}/issues?state=all&sort=updated&direction=desc"
+                         f"&since={since_ts}&per_page={PAGE}&page={page}")
+                _, found = self.gh([query])
+                batch = list(found or ()) if isinstance(found, list) else []
+                repo_rows.extend(batch)
+                if len(batch) < PAGE:
+                    break
+            max_repo_updated = since_ts
+            for row in sorted(repo_rows, key=lambda r: r.get("updated_at") or ""):
+                if not isinstance(row, dict):
+                    continue
+                is_pr = isinstance(row.get("pull_request"), dict)
+                kind = "PullRequest" if is_pr else "Issue"
+                number = row.get("number")
+                pr_url = (row.get("pull_request") or {}).get("url") if is_pr else None
+                api = pr_url or row.get("url") or f"https://api.github.com/repos/{repo}/{'pulls' if is_pr else 'issues'}/{number}"
+                if is_pr and "/issues/" in api:
+                    api = api.replace("/issues/", "/pulls/", 1)
+                updated = str(row.get("updated_at") or "")
+                if updated > max_repo_updated:
+                    max_repo_updated = updated
+                if updated and self.seen_subjects.get(api, "") >= updated:
+                    continue
+                if updated and self.own_comment_at.get(api, "") and updated <= self.own_comment_at[api]:
+                    self.seen_subjects[api] = updated
+                    continue
+                if updated:
+                    self.seen_subjects[api] = updated
+                labels = [str(lbl["name"]) for lbl in (row.get("labels") or ())
+                          if isinstance(lbl, dict) and lbl.get("name")]
+                changed.append({
+                    "_repo_watch": True,
+                    "repo": repo,
+                    "kind": kind,
+                    "number": number,
+                    "api": api,
+                    "updated_at": updated,
+                    "title": row.get("title"),
+                    "html_url": row.get("html_url"),
+                    "state": row.get("state"),
+                    **({"draft": bool(row["draft"])} if is_pr and "draft" in row else {}),
+                    "author": (row.get("user") or {}).get("login"),
+                    **({"labels": labels} if labels else {}),
+                })
+            if max_repo_updated > since_ts:
+                self.settings.repo_since[rkey] = max_repo_updated
+                dirty_since = True
+        if dirty_since:
             self.settings.save()
-        if len(self.seen) > 2000:
-            for key in list(self.seen)[:1000]:
-                self.seen.pop(key, None)
+        for cache in (self.seen, self.seen_subjects, self.thread_by_api, self.own_comment_at):
+            self._trim_cache(cache)
         try:
             wait = max(self.poll, float(headers.get("x-poll-interval") or 0))
         except ValueError:
@@ -354,15 +580,45 @@ class GitHubSpace:
         return changed, wait
 
     def _record(self, row: dict[str, Any]) -> None:
-        subject, repository = row.get("subject") or {}, row.get("repository") or {}
-        repo = str(repository.get("full_name") or "")
-        stamp = re.sub(r"[^0-9A-Za-z]", "", str(row.get("updated_at") or ""))
-        thing = {"id": f"msg:gh-{row.get('id')}-{stamp}", "type": "github.notification",
-                 "thread": str(row.get("id")), "repo": repo, "kind": str(subject.get("type") or ""),
-                 "reason": str(row.get("reason") or ""), "title": str(subject.get("title") or "")[:300],
-                 "url": html_url(subject.get("url"), str(repository.get("html_url") or "")),
-                 "api": subject.get("url"), "comment_api": subject.get("latest_comment_url"),
-                 "updated": row.get("updated_at"), "chat": chat_of(repo), "time": now()}
+        if row.get("_repo_watch"):
+            repo = str(row.get("repo") or "")
+            api = row.get("api")
+            number = row.get("number")
+            stamp = re.sub(r"[^0-9A-Za-z]", "", str(row.get("updated_at") or ""))
+            repo_slug = re.sub(r"[^0-9A-Za-z]+", "-", repo).strip("-") or "repo"
+            thing: dict[str, Any] = {
+                "id": f"msg:gh-repo-{repo_slug}-{number}-{stamp}",
+                "type": "github.notification",
+                "thread": self.thread_by_api.get(api or ""),
+                "repo": repo,
+                "kind": str(row.get("kind") or ""),
+                "reason": "watched",
+                "title": str(row.get("title") or "")[:300],
+                "url": str(row.get("html_url") or html_url(api, f"https://github.com/{repo}")),
+                "api": api,
+                "comment_api": None,
+                "updated": row.get("updated_at"),
+                "chat": chat_of(repo),
+                "time": now(),
+                **({"number": number} if number is not None else {}),
+                **({"state": row["state"]} if row.get("state") is not None else {}),
+                **({"draft": row["draft"]} if "draft" in row else {}),
+                **({"author": row["author"]} if row.get("author") else {}),
+                **({"labels": row["labels"]} if row.get("labels") else {}),
+            }
+        else:
+            subject, repository = row.get("subject") or {}, row.get("repository") or {}
+            repo = str(repository.get("full_name") or "")
+            stamp = re.sub(r"[^0-9A-Za-z]", "", str(row.get("updated_at") or ""))
+            api = subject.get("url")
+            number = number_of(api)
+            thing = {"id": f"msg:gh-{row.get('id')}-{stamp}", "type": "github.notification",
+                     "thread": str(row.get("id")), "repo": repo, "kind": str(subject.get("type") or ""),
+                     "reason": str(row.get("reason") or ""), "title": str(subject.get("title") or "")[:300],
+                     "url": html_url(api, str(repository.get("html_url") or "")),
+                     "api": api, "comment_api": subject.get("latest_comment_url"),
+                     "updated": row.get("updated_at"), "chat": chat_of(repo), "time": now(),
+                     **({"number": number} if number is not None else {})}
         self.threads[thing["id"]] = thing
         self.order.append(thing["id"])
         while len(self.threads) > self.order.maxlen:
@@ -370,15 +626,17 @@ class GitHubSpace:
         # CI tells of runs that pass too ("... succeeded for main branch"): only a failed one asks
         # the owner. Its title says which; `failed` is there for the tree's conditions as well.
         thing["failed"] = bool(re.search(r"\b(failed|failure|cancelled|timed out)\b", thing["title"], re.I))
-        involved = thing["reason"] in INVOLVED and (thing["reason"] != "ci_activity" or thing["failed"])
-        addressed = self.wake == "all" or (self.wake == "involved" and involved)
-        text = f"{thing['kind']} in {repo} ({thing['reason']}): {thing['title']}"
-        self.space.emit("github.notification",
-                        {**{k: thing[k] for k in ("chat", "repo", "kind", "reason", "title", "url", "failed")},
-                         "text": text,
-                         "message": thing["id"], "group_name": repo, "addressed": addressed, "named": False,
-                         "owner": False},
-                        things=[thing["id"]], source="outside")
+        addressed = self._addressed(thing)
+        num_s = f" #{thing['number']}" if thing.get("number") is not None else ""
+        text = f"{thing['kind']}{num_s} in {repo} ({thing['reason']}): {thing['title']}"
+        payload: dict[str, Any] = {
+            **{k: thing[k] for k in ("chat", "repo", "kind", "reason", "title", "url", "failed")},
+            **{k: thing[k] for k in ("number", "state", "draft", "author", "labels") if k in thing},
+            "text": text,
+            "message": thing["id"], "group_name": repo, "addressed": addressed, "named": False,
+            "owner": False,
+        }
+        self.space.emit("github.notification", payload, things=[thing["id"]], source="outside")
 
     async def run_notifications(self) -> None:
         wait = self.poll
@@ -418,6 +676,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="the-harness space github", description="GitHub notifications as a space")
     parser.add_argument("--wake", choices=WAKES, default="involved", help="which notifications are addressed to the agent")
     parser.add_argument("--scope", choices=SCOPES, default="participating", help="participating threads only, or all")
+    parser.add_argument("--repos", default=None, help="comma-separated owner/repo repositories to watch directly")
     parser.add_argument("--poll", type=float, default=POLL_SECONDS, help="the least seconds between polls")
     parser.add_argument("--config", help="the account's settings and where it left off (JSON)")
     parser.add_argument("--data", help="a folder for the record (in memory without)")
@@ -428,7 +687,7 @@ def main(argv=None) -> int:
     if data:
         data.mkdir(parents=True, exist_ok=True)
     space = GitHubSpace(settings=Settings(Path(args.config) if args.config else None), wake=args.wake,
-                        scope=args.scope, poll=args.poll, data=data, owner_identity=args.owner)
+                        scope=args.scope, repos=args.repos, poll=args.poll, data=data, owner_identity=args.owner)
 
     def ready(address):
         if address != "stdio":
