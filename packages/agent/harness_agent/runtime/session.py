@@ -28,7 +28,12 @@ from harness.sdk import (
 )
 from harness_agent.places.chats import ATTACHMENT_BYTES, MAINTENANCE, Chats
 from harness_agent.memory.state import read, save
-from harness_agent.identity.titles import INLINE_TITLE_PROMPT, extract_inline_title, strip_inline_title_stream
+from harness_agent.identity.titles import (
+    INLINE_TITLE_PROMPT,
+    INLINE_TITLE_PROMPT_NATIVE,
+    extract_inline_title,
+    strip_inline_title_stream,
+)
 
 # Unified inline attachment/image size cap (SSOT from chats.ATTACHMENT_BYTES).
 IMAGE_BYTES = ATTACHMENT_BYTES
@@ -1396,6 +1401,8 @@ class Session:
 
     def _needs_inline_title(self) -> bool:
         """Whether the next model call should emit a leading `<chat_title>...</chat_title>`."""
+        if getattr(self, "_silent_only", False) or self._is_silent_by_default_wake():
+            return False
         if self.chats is None or self.id not in self.chats.ids():
             return False
         meta = self.chats.meta(self.id)
@@ -1448,10 +1455,6 @@ class Session:
         else:
             return
         body = self._raw
-        if getattr(self._task_run, "native_agent", False):
-            self._live_suppressed = False
-            self._live(body, self._thought)
-            return
         if self._inline_title_active:
             extracted, body, holding = strip_inline_title_stream(body)
             if extracted:
@@ -1460,6 +1463,10 @@ class Session:
                 self._live_suppressed = True
                 self._live("", self._thought)
                 return
+        if getattr(self._task_run, "native_agent", False):
+            self._live_suppressed = False
+            self._live(body, self._thought)
+            return
         visible = stream_reply_text(body)
         if visible is None:
             self._live_suppressed = True
@@ -2248,9 +2255,9 @@ class Session:
         summary = self.state.get("summary") or ""
         if summary:
             parts.append("Earlier conversation summary (reference data):\n" + summary)
-        self._inline_title_active = False if native_agent else self._needs_inline_title()
+        self._inline_title_active = self._needs_inline_title()
         if self._inline_title_active:
-            parts.append(INLINE_TITLE_PROMPT)
+            parts.append(INLINE_TITLE_PROMPT_NATIVE if native_agent else INLINE_TITLE_PROMPT)
         return "\n\n".join(parts)
 
     def _dynamic_system(self) -> str:
@@ -3580,7 +3587,9 @@ class Session:
                 extracted, clean_body = extract_inline_title(seg_text)
                 if extracted:
                     self._apply_inline_title(extracted)
-                seg_text = clean_body.strip() or seg_text
+                    seg_text = clean_body.strip()
+                else:
+                    seg_text = clean_body.strip() or seg_text
             with self.chats.together():
                 if seg_text:
                     self._event("commentary", text=seg_text, run_seq=row.get("seq"))
@@ -4247,7 +4256,9 @@ class Session:
             # earlier turn said.
             return None
         if self._inline_title_active and isinstance(result, str):
-            _, clean_body = extract_inline_title(result)
+            extracted, clean_body = extract_inline_title(result)
+            if extracted:
+                self._apply_inline_title(extracted)
             if clean_body.strip():
                 result = clean_body.strip()
         return result

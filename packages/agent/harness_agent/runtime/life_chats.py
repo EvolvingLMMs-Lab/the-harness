@@ -104,7 +104,14 @@ class _LifeChatsMixin:
             pass
         if None not in candidates:
             candidates.append(None)
+        ready_fn = getattr(self, "model_entry_ready_fn", None)
         for cand in candidates:
+            if callable(ready_fn):
+                try:
+                    if not ready_fn(cand):
+                        continue
+                except Exception:
+                    continue
             try:
                 raw = self.model_config_fn(cand)
             except Exception:

@@ -147,7 +147,7 @@ class Life(
 
     def __init__(self, identity: Identity, *, connection=None, model=None, model_config=None, tasks=None,
                  runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False,
-                 model_ready=None,
+                 model_ready=None, model_entry_ready=None,
                  commons_space: CommonsSpace | None = None, feed_fetcher=None, app_update_handler=None):
         self.identity = identity
         self.connection = connection          # the host (harness.sdk.Host)
@@ -155,6 +155,7 @@ class Life(
         self.model_factory = model            # () -> ChatModel of this identity
         self.model_config_fn = model_config   # (name?) -> ChatModel config dict for dedicated calls
         self.model_ready_fn = model_ready     # (chat?) -> bool: whether a configured model & key are ready
+        self.model_entry_ready_fn = model_entry_ready  # (model_entry?) -> bool: whether a specific entry has valid credentials
         self._model_ready_takes_chat = False
         if callable(model_ready):
             try:
@@ -5254,6 +5255,7 @@ class Service:
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
                     orient_on_start=has_model,
                     model_ready=chat_model_ready,
+                    model_entry_ready=lambda name=None: model_ready(name or identity.model_entry()),
                     commons_space=self.get_commons(),
                     app_update_handler=app_update_handler)
 

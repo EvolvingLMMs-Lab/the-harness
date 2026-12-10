@@ -352,7 +352,7 @@ class AppUiPolishTests(TestCase):
         }
         built = titles.build_title_model_config(http_cfg)
         self.assertIsNotNone(built)
-        self.assertEqual(built["max_output_tokens"], 48)
+        self.assertEqual(built["max_output_tokens"], titles.TITLE_MAX_OUTPUT_TOKENS)
         self.assertIsNone(built["reasoning_effort"])
         self.assertFalse(built["stream"])
         self.assertEqual(built["retries"], 0)
@@ -385,7 +385,7 @@ class AppUiPolishTests(TestCase):
             transport=stub_transport,
         )
         self.assertEqual(titles.clean_title(raw or ""), "Optimize SQL Index")
-        self.assertEqual(captured["payload"]["max_tokens"], 48)
+        self.assertEqual(captured["payload"]["max_tokens"], titles.TITLE_MAX_OUTPUT_TOKENS)
         self.assertNotIn("stream", captured["payload"])
         self.assertNotIn("reasoning_effort", captured["payload"])
         self.assertEqual(captured["timeout"], 15.0)
