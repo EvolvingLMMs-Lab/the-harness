@@ -53,6 +53,7 @@ import queue
 import threading
 import time
 import traceback
+import weakref
 
 from harness.sdk import Problem, SpendingLimit, authority as safety
 from harness_agent.memory.experience import ExperienceStream
@@ -218,7 +219,11 @@ class Life(
         self.reply_to = {}
         self.tree = Tree(identity)
         if hasattr(self.identity, "__dict__"):
-            self.identity._mount_index_provider = lambda: self.tree.memory_mount_index()
+            # A weak reference so the identity (which outlives any one Life, e.g. across
+            # restarts) never keeps a dropped Life -- and its open chats.db connection --
+            # alive just by holding this callback.
+            life_ref = weakref.ref(self)
+            self.identity._mount_index_provider = lambda life_ref=life_ref: life_ref().tree.memory_mount_index()
         self._inject_errors: list[dict] = []
         self._archived_skip_counts: dict[str, int] = {}
         self._last_matched_leaf: dict[str, str] = {}
