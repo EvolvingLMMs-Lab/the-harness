@@ -943,7 +943,8 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 /* ── Settings: shares the primary left-rail slot and elevated stage primitive ── */
 .pg-settings { position: absolute; inset: 0; z-index: var(--z-settings, 20); display: none; background: var(--ar-surface); }
 .pg-settings.open { display: flex; animation: fadein .2s ease both; }
-.pg-settings nav { overflow-y: auto; }
+.pg-settings nav { overflow: hidden; }
+.pg-settings nav .nav-scroll { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow-y: auto; }
 .pg-settings nav .nt { height: 34px; display: flex; align-items: center; padding: 0 10px; margin-bottom: 4px; font: 600 15px var(--ar-display); color: var(--ar-fg); flex: none; }
 .pg-settings nav .nav-search { padding: 0 2px 8px; flex: none; }
 .pg-settings nav .nav-search input { width: 100%; padding: 6px 10px; font: 400 12.5px var(--ar-body); color: var(--ar-fg); background: var(--ar-bg); border: 1px solid var(--ar-line); border-radius: var(--r-sm, 6px); outline-offset: -2px; }
@@ -2104,12 +2105,25 @@ details.act[open] + .task-live { display: none; }
 	.msg-att-img { width: 108px; height: 108px; }
 	.pg-panel.open, .pg-panel.open.is-overview, .pg-panel.open.is-workpane { width: min(320px, 94vw); }
 	.pg-settings { flex-direction: column; }
-	.pg-settings nav { width: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 8px; border-right: 0; border-bottom: 1px solid var(--ar-line); }
-	.pg-settings nav .nt { height: auto; margin-bottom: 0; padding: 4px 8px; }
-	.pg-settings nav button { height: auto; padding: 4px 8px; font-size: 13px; border-left: 0; border-bottom: 2px solid transparent; }
-	.pg-settings nav button.on { border-bottom-color: var(--ar-accent); }
-	.pg-settings nav .nf { margin-top: 0; margin-left: auto; padding: 0; border-top: 0; flex-direction: row; }
-	.pg-settings nav .nf .back { width: auto; }
+	.pg-settings nav {
+		width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr);
+		grid-template-areas: "back search" "tabs tabs"; gap: 6px 8px; align-items: center;
+		padding: 8px 10px 6px; border-right: 0; border-bottom: 1px solid var(--ar-line); overflow: visible;
+	}
+	.pg-settings nav .nt, .pg-settings nav .nav-grp { display: none; }
+	.pg-settings nav .nf { grid-area: back; margin: 0; padding: 0; border-top: 0; flex-direction: row; }
+	.pg-settings nav .nf .back { width: auto; height: 28px; padding: 0 8px; font-size: 12.5px; gap: 5px; border-bottom: 0; }
+	.pg-settings nav .nav-search { grid-area: search; padding: 0; }
+	.pg-settings nav .nav-search input { height: 28px; padding: 0 10px; font-size: 12.5px; }
+	.pg-settings nav .nav-scroll {
+		grid-area: tabs; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 4px;
+		overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding-bottom: 2px;
+	}
+	.pg-settings nav .nav-scroll::-webkit-scrollbar { display: none; }
+	.pg-settings nav .id-pick-wrap { margin: 0 2px 0 4px; padding-left: 8px; border-left: 1px solid var(--ar-line); flex: none; }
+	.pg-settings nav button.id-pick { width: auto; max-width: 148px; height: 28px; padding: 0 8px 0 5px; gap: 6px; border-radius: var(--r-pill, 999px); font-size: 12.5px; border-bottom: 0; }
+	.pg-settings nav .id-pick .id-av { width: 18px; height: 18px; border-radius: 50%; }
+	.pg-settings nav .nav-scroll > button { height: 28px; padding: 0 10px; font-size: 12.5px; border-left: 0; border-bottom: 0; flex: none; }
 	.pg-settings .pane, .cu-page { padding: 14px 14px 40px; }
 	.li .la { margin-left: 0; }
 	.dlg .note.fh, .dlg .presets { margin-left: 0; }

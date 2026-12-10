@@ -23,7 +23,7 @@ import * as models from './models.js'
 import { sortIdentities, slugifyIdentityId, identitySubtitle } from './settings_logic.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
-import { openPalette, closePalette, paletteOpen, openShortcuts } from './palette.js'
+import { openPalette, closePalette, paletteOpen, openShortcuts, buildViewCommands } from './palette.js'
 import * as sidebar from './sidebar.js'
 import * as thread from './thread.js'
 import { reconcilePending, collectPreviewHandoff, mergeChatRecords, inspectErrorTurn, formatErrorCopy } from './chat.js'
@@ -1287,9 +1287,17 @@ function commands() {
         { title: tt('收件箱（优先事项）', 'Inbox (Priority)'), group: go, icon: 'inbox', keys: keys.keysOf('inbox'), also: 'inbox priority approvals 通知 待批准 收件箱 优先事项', run: () => sidebar.toggleInbox(app) },
         { title: tt('切换当前对话模型…', 'Switch conversation model…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
         ...sidebar.commands(app),
-        { title: tt('日历', 'Calendar'), group: go, icon: 'calendar', run: openCalendar },
-        { title: tt('自定义（技能、规则、记忆、行为树、MCP）', 'Customizations (Skills, Rules, Memory, Tree, MCP)'), group: go, icon: 'sliders', also: 'skills rules memory tree mcp 技能 规则 记忆 行为树', run: () => openCustomizations() },
-        { title: tt('设置', 'Settings'), group: go, icon: 'settings', keys: keys.keysOf('settings'), run: () => settings.open(app, app.section || 'general') },
+        ...buildViewCommands({
+            tt,
+            go,
+            commonsTabs: commons.TABS,
+            customizationsTabs: customizations.TABS,
+            openCalendar,
+            openCommons,
+            openCustomizations,
+            openSettings: () => settings.open(app, app.section || 'general'),
+            settingsKeys: keys.keysOf('settings'),
+        }),
         { title: tt('收起或展开左栏', 'Hide or show the sidebar'), group: act, icon: 'sidebar', keys: keys.keysOf('sidebar'), run: sideToggle },
         { title: tt('打开或收起概览面板', 'Toggle Overview panel'), group: act, icon: 'overview', keys: keys.keysOf('tools'), run: () => panel.toggle(app) },
         { title: tt('打开或收起底部终端', 'Toggle bottom terminal'), group: act, icon: 'terminal', keys: keys.keysOf('terminal'), run: async () => { if (!inChat) await openChat(app.chat); panel.toggleTerminal(app) } },

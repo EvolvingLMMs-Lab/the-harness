@@ -18,7 +18,7 @@ import { sashHtml } from './sash.js'
 import * as connectors from './pages/connectors.js'
 import * as packages from './pages/packages.js'
 
-const TABS = [
+export const TABS = [
     ['skills', '技能', 'Skills', 'command'],
     ['rules', '规则', 'Rules', 'file'],
     ['memory', '记忆', 'Memory', 'context'],
