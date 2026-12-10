@@ -278,3 +278,146 @@ test('statusbar inspector renders Option A for external ACP and preserves full b
     assert.ok(nativeHtml.includes('System tools') || nativeHtml.includes('系统工具'))
     assert.ok(nativeHtml.includes('Autocompact buffer') || nativeHtml.includes('自动压缩缓冲区'))
 })
+
+function parseThemeHexTokens(css, selectorRe) {
+    const out = {}
+    const blockRe = new RegExp(`${selectorRe.source}\\s*\\{([^}]*)\\}`, 'g')
+    let m
+    while ((m = blockRe.exec(css))) {
+        const body = m[1]
+        for (const tm of body.matchAll(/(--[A-Za-z0-9_-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
+            out[tm[1]] = tm[2].toLowerCase()
+        }
+    }
+    return out
+}
+
+function relativeLuminance(hex) {
+    const h = hex.replace('#', '')
+    const lin = [0, 2, 4].map((i) => {
+        const c = parseInt(h.slice(i, i + 2), 16) / 255
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+}
+
+function contrastRatio(a, b) {
+    const la = relativeLuminance(a)
+    const lb = relativeLuminance(b)
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+}
+
+test('Dark and Light theme text, status, and border tokens meet WCAG 2.1 AA contrast ratios across surfaces', () => {
+    const archiveCss = readFileSync(new URL('../archive/archive.css', import.meta.url), 'utf8')
+    const tokensCss = readFileSync(new URL('../tokens.css', import.meta.url), 'utf8')
+
+    // index.html loads archive.css first, then tokens.css overrides local/app tokens.
+    const dark = {
+        ...parseThemeHexTokens(archiveCss, /:root(?![\[.a-zA-Z0-9_-])/),
+        ...parseThemeHexTokens(tokensCss, /:root(?![\[.a-zA-Z0-9_-])/),
+    }
+    const light = {
+        ...dark,
+        ...parseThemeHexTokens(archiveCss, /:root\[data-theme="light"\](?:,\s*\.pearl)?/),
+        ...parseThemeHexTokens(tokensCss, /:root\[data-theme="light"\]/),
+    }
+
+    const textAndStatusTokens = [
+        '--ar-fg',
+        '--ar-muted',
+        '--ar-dim',
+        '--ar-accent',
+        '--ar-outcome-done',
+        '--ar-outcome-refused',
+        '--ar-outcome-failed',
+        '--ar-outcome-cancelled',
+        '--ar-outcome-unknown',
+        '--ar-event-learned',
+    ]
+    const chartTokens = ['--ar-chart-1', '--ar-chart-2', '--ar-chart-3']
+
+    for (const [themeName, tokens, surfaces] of [
+        ['dark', dark, ['--ar-bg', '--ar-surface', '--ar-raise']],
+        ['light', light, ['--ov-card-bg', '--ar-bg', '--ar-surface', '--ar-raise']],
+    ]) {
+        for (const tok of textAndStatusTokens) {
+            assert.ok(tokens[tok], `${themeName} theme missing hex token ${tok}`)
+            for (const surf of surfaces) {
+                assert.ok(tokens[surf], `${themeName} theme missing surface token ${surf}`)
+                const ratio = contrastRatio(tokens[tok], tokens[surf])
+                assert.ok(
+                    ratio >= 4.5,
+                    `${themeName} ${tok} (${tokens[tok]}) on ${surf} (${tokens[surf]}) contrast ${ratio.toFixed(2)}:1 < 4.5:1 WCAG AA`,
+                )
+            }
+        }
+        for (const surf of ['--ar-bg', '--ar-surface']) {
+            const lineRatio = contrastRatio(tokens['--ar-line'], tokens[surf])
+            assert.ok(
+                lineRatio >= 3.0,
+                `${themeName} --ar-line (${tokens['--ar-line']}) on ${surf} (${tokens[surf]}) contrast ${lineRatio.toFixed(2)}:1 < 3.0:1 WCAG 1.4.11`,
+            )
+        }
+        for (const chartTok of chartTokens) {
+            assert.ok(tokens[chartTok], `${themeName} theme missing chart token ${chartTok}`)
+            for (const surf of ['--ar-bg', '--ar-surface', '--ar-raise']) {
+                const ratio = contrastRatio(tokens[chartTok], tokens[surf])
+                assert.ok(
+                    ratio >= 3.0,
+                    `${themeName} ${chartTok} (${tokens[chartTok]}) on ${surf} (${tokens[surf]}) contrast ${ratio.toFixed(2)}:1 < 3.0:1`,
+                )
+            }
+        }
+    }
+})
+
+test('statusbar.renderInspectorHtml uses semantic CSS custom properties with zero hardcoded hex colors', () => {
+    const src = readFileSync(new URL('./statusbar.js', import.meta.url), 'utf8')
+    assert.doesNotMatch(src, /#[0-9a-fA-F]{3,8}\b/, 'statusbar.js must use theme CSS variables instead of hardcoded hex colors')
+
+    const extHtml = statusbar.renderInspectorHtml({
+        context_tokens: 50000,
+        window: 200000,
+        model: 'gemini-4-neon',
+        external: true,
+        source: 'reported',
+        breakdown: { used: 50000, free_space: 150000 },
+        details: {},
+    })
+    assert.match(extHtml, /background:var\(--ar-chart-1\)/)
+    assert.doesNotMatch(extHtml, /background:#[0-9a-fA-F]{3,8}/)
+
+    const nativeHtml = statusbar.renderInspectorHtml({
+        context_tokens: 60000,
+        window: 200000,
+        model: 'claude-sonnet',
+        external: false,
+        source: 'reported',
+        breakdown: {
+            messages: 30000,
+            system_tools: 4000,
+            mcp_tools: 3000,
+            system_prompt: 2000,
+            skills: 5000,
+            memory_files: 6000,
+            rules_files: 4000,
+            autocompact_buffer: 6000,
+            free_space: 140000,
+        },
+        details: {},
+    })
+    for (const token of [
+        '--ar-chart-1',
+        '--ar-outcome-refused',
+        '--ar-outcome-done',
+        '--ar-chart-2',
+        '--ar-chart-3',
+        '--ar-event-learned',
+        '--ar-muted',
+        '--ar-line',
+        '--ar-raise',
+    ]) {
+        assert.ok(nativeHtml.includes(`var(${token})`), `native inspector missing semantic token ${token}`)
+    }
+    assert.doesNotMatch(nativeHtml, /background:#[0-9a-fA-F]{3,8}/)
+})
