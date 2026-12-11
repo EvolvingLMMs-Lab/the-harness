@@ -110,6 +110,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_scope_readonly_shell_hardening",
     "test_l4_approval_spoof_and_shell_classification",
     "test_app_host_path_and_symlink_safety",
+    "test_app_terminal_shell",
     "test_tree_git_option_injection",
     "test_windows_isolation_and_codex_mcp_approval",
 )
@@ -132,6 +133,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_windows_hidden_subprocesses",
     "test_windows_isolation_and_codex_mcp_approval",
     "test_app_host_path_and_symlink_safety",
+    "test_app_terminal_shell",
     "test_l4_approval_spoof_and_shell_classification",
     "test_tree_git_option_injection",
     "test_maintenance_scoped_eviction_readback_and_preview",
