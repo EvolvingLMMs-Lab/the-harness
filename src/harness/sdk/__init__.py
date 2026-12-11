@@ -33,7 +33,9 @@ version. Its names, by what they are for:
                    session over another transport), load_services, SERVICES_ROOT, ServiceSpec
     Paths          ROOT, CHECKOUT_ROOT, home, active_packages, import_roots, python_path, third_party, find,
                    atomic_write, atomic_read_bytes, atomic_read_text (atomic file I/O)
-    Spaces         served_spaces (what the enabled packages serve as spaces, with their declarations)
+    Spaces         served_spaces (what the enabled packages serve as spaces, with their declarations),
+                   SpaceEnvironment (a space reached as an environment: connect, local, for_worker),
+                   outcome_message (an outcome as the space gave it)
     Connectors     connectors (mcp_servers, mcp_add, mcp_update, mcp_remove, mcp_enable, mcp_tools,
                    mcp_test, mcp_from_json, mcp_name; agents,
                    agent_add, agent_remove, agent_test, registry_refresh: what harness mcp and
@@ -264,6 +266,8 @@ _NAMES = {
     "sessions": "harness.host.sessions",
     # The spaces the enabled packages serve ({name: (package, declaration)}: spaces/<name>.toml).
     "served_spaces": "harness.space.serve:provided",
+    "SpaceEnvironment": "harness.space.environment:SpaceEnvironment",
+    "outcome_message": "harness.space.environment:outcome_message",
     # Evaluation (the eval package): experiments, suites, their command line and pages.
     "ResolvedAgent": "harness.config.agent:ResolvedAgent",
     "overridden_agent": "harness.config.agent:overridden_agent",

@@ -364,7 +364,7 @@ def owner_act(life, account, verb, args):
     if environment is None or not getattr(place, "online", False):
         raise Problem(f"channel {account} is not connected yet", "it starts with the session host; the-harness channels "
                       "shows when it is there", code="channel_offline")
-    from harness.space.environment import SpaceEnvironment
+    from harness.sdk import SpaceEnvironment
 
     owner = SpaceEnvironment.connect(environment.address, key=_key(life), role="owner", timeout=30)
     try:

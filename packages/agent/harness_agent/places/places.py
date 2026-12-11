@@ -776,7 +776,7 @@ class SpacePlace(Place):
                          daemon=True).start()
 
     def _enter(self, token, delay=0.0, closing=None) -> None:
-        from harness.space.environment import SpaceEnvironment
+        from harness.sdk import SpaceEnvironment
 
         try:
             if closing is not None:
@@ -914,7 +914,7 @@ class SpacePlace(Place):
         with code, text and data, effects, known, unconfirmed, seq). When none comes within
         `act_timeout` seconds, an unknown outcome that says the action may still finish and
         names its ID; the life is told its outcome if it comes."""
-        from harness.space.environment import outcome_message
+        from harness.sdk import outcome_message
 
         environment = self.environment
         if environment is None or not self.online:
