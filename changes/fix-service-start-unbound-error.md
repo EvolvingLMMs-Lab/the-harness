@@ -1,4 +1,5 @@
 ---
+core: patch
 agent: patch
 ---
 Fix an `UnboundLocalError` in `Service.start()` when an identity fails to boot and deterministic self-healing finds nothing to repair, restoring per-identity fault isolation and surfacing the real startup error instead of aborting the entire agent background service.
