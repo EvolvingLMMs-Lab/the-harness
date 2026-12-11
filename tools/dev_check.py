@@ -39,6 +39,7 @@ CLEAN_PACKAGES: tuple[str, ...] = (
     "mcp-server",
     "perception",
     "qq",
+    "telegram",
     "watch",
     "workspace",
 )
