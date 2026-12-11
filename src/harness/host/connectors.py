@@ -662,7 +662,10 @@ def agents(*, registry: bool = False, directory=None, wait: bool = True) -> list
         rows[row["id"]] = {"id": row["id"], "name": (row.get("name") or row["id"]).removeprefix("custom/"), "kind": "acp",
                            "source": "custom" if row.get("source") == "custom" else "registry",
                            "state": "connected" if row.get("installed") else "available",
-                           "version": row.get("version"), "signed_in": None, "sign_in": "", "plan": "",
+                           "version": row.get("version"),
+                           **({"installed_version": row.get("installed_version")} if row.get("installed_version") else {}),
+                           **({"update_available": True} if row.get("update_available") else {}),
+                           "signed_in": None, "sign_in": "", "plan": "",
                            "runs_here": row.get("platform_available", True)}
     for row in onboarding.agent_sources(wait=wait):
         if not row["installed"]:
@@ -671,7 +674,10 @@ def agents(*, registry: bool = False, directory=None, wait: bool = True) -> list
         rows[row["provider"]] = {"id": row["provider"], "name": row["name"].removeprefix("custom/"), "kind": "acp",
                                  "source": known.get("source") if known.get("source") == "custom" else "found",
                                  "state": "connected" if known.get("state") == "connected" else "found",
-                                 "version": known.get("version"), "signed_in": row.get("signed_in"),
+                                 "version": known.get("version"),
+                                 **({"installed_version": known.get("installed_version")} if known.get("installed_version") else {}),
+                                 **({"update_available": True} if known.get("update_available") else {}),
+                                 "signed_in": row.get("signed_in"),
                                  "sign_in": row.get("sign_in") or "", "plan": row.get("plan") or "", "runs_here": True}
     found = [row for row in rows.values() if registry or row["state"] != "available"]
     return sorted(found, key=lambda row: (row["state"] == "available", row["name"].lower()))
@@ -704,6 +710,19 @@ def agent_remove(identifier: str) -> dict:
         raise Problem(f"{identifier} is not connected: {error}", "the-harness agents list shows the ones that are",
                       code="no_agent") from None
     return {"removed": identifier}
+
+
+def agent_update(identifier: str, *, force: bool = False) -> dict:
+    """Refresh the ACP Registry and upgrade an installed registry adapter when newer."""
+    identifier = _agent_id(identifier)
+    try:
+        return _hook("agent_update")(identifier, refresh=True, force=force)
+    except Problem:
+        raise
+    except (ValueError, OSError, RuntimeError) as error:
+        raise Problem(f"the agent {identifier} could not be updated: {error}",
+                      "check the network or inspect `the-harness agents list --registry`",
+                      code="agent_unavailable") from None
 
 
 def agent_test(identifier: str, directory=None, log=None) -> dict:

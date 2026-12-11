@@ -10,7 +10,11 @@ from harness.sdk import home
 
 from .acp import AcpSession, Peer
 from .acp_runtime import apply_claude_model_env
-from .codex_config import apply_codex_instructions_budget
+from .codex_config import (
+    apply_codex_binary_path,
+    apply_codex_instructions_budget,
+    codex_binary_fingerprint,
+)
 from . import registry
 from .project import Project
 from .terminal import TerminalSession
@@ -116,11 +120,23 @@ def agents():
     from harness.sdk import providers
 
     catalog = registry.catalog()
-    rows = [{"id": f"acp:{identifier}", "name": row.get("name") or identifier,
-             "kind": "acp", "version": row.get("version"), "source": "registry",
-             "platform_available": bool(registry.distribution(row)[0]),
-             "installed": bool(registry.installed(identifier)), "verified": False}
-            for identifier, row in catalog.items()]
+    rows = []
+    for identifier, row in catalog.items():
+        inst = registry.installed(identifier)
+        inst_ver = inst.get("version") if isinstance(inst, dict) else None
+        latest_ver = row.get("version")
+        rows.append({
+            "id": f"acp:{identifier}",
+            "name": row.get("name") or identifier,
+            "kind": "acp",
+            "version": latest_ver,
+            "installed_version": inst_ver,
+            "update_available": bool(inst_ver and latest_ver and inst_ver != latest_ver),
+            "source": "registry",
+            "platform_available": bool(registry.distribution(row)[0]),
+            "installed": bool(inst),
+            "verified": False,
+        })
     listed = {row["id"] for row in rows}
     for agent in providers.AGENTS.values():
         identifier = f"acp:{agent.id}"
@@ -136,6 +152,45 @@ def agents():
     rows.extend({"id": f"cloud:{name}", "name": name, "kind": "cloud", "source": "cloud",
                  "installed": f"cloud:{name}" in configured(), "verified": False} for name in PROVIDERS)
     return sorted(rows, key=lambda row: row["id"])
+
+
+def _invalidate_offered(name: str) -> None:
+    try:
+        from harness.sdk import onboarding
+
+        invalidate = getattr(onboarding, "invalidate_offered", None)
+        if callable(invalidate):
+            invalidate(name)
+    except Exception:  # noqa: BLE001 - best-effort cache invalidation
+        pass
+
+
+def adapter_fingerprint(name: str) -> tuple:
+    """Cheap O(1) fingerprint of an ACP adapter's installed manifest and active CLI binary.
+
+    Used by `onboarding.offered()` to detect adapter upgrades or newer local CLIs (such as
+    updating global `codex`) and recycle warm probe sessions without restarting the app.
+    """
+    short = str(name).removeprefix("acp:")
+    installed_path = registry.root() / "installed" / f"{short}.json"
+    inst_mtime = 0
+    try:
+        if installed_path.is_file():
+            inst_mtime = installed_path.stat().st_mtime_ns
+    except OSError:
+        pass
+    settings = _acp_settings(name)
+    if not isinstance(settings, dict):
+        return (short, inst_mtime, None, None)
+    argv = settings.get("argv") or []
+    reg_env = settings.get("registry_env") or {}
+    return (
+        short,
+        inst_mtime,
+        settings.get("version"),
+        tuple(str(part) for part in argv),
+        codex_binary_fingerprint(name, argv, reg_env),
+    )
 
 
 def agent_add(name, argv, env=(), terminal=False) -> str:
@@ -161,11 +216,28 @@ def agent_remove(identifier) -> None:
     if identifier in rows:
         del rows[identifier]
         atomic_write(config_path(), json.dumps(rows, indent=2), private=True)
+        _invalidate_offered(identifier)
         return
     short = str(identifier).removeprefix("acp:")
     if registry.installed(short) is None:
         raise ValueError("no such agent is configured or installed")
     (registry.root() / "installed" / f"{short}.json").unlink()
+    _invalidate_offered(f"acp:{short}")
+
+
+def agent_update(name: str, *, refresh: bool = True, force: bool = False) -> dict:
+    """Refresh the ACP Registry and upgrade an installed registry adapter when newer."""
+    short = str(name).removeprefix("acp:")
+    full = f"acp:{short}"
+    if configured().get(full):
+        raise ValueError(f"{full} is a custom agent command; update it directly")
+    if refresh:
+        registry.refresh()
+    if short not in registry.catalog():
+        raise ValueError(f"the ACP Registry has no agent {short!r}")
+    result = registry.upgrade(short, force=force)
+    _invalidate_offered(full)
+    return {"id": full, **result}
 
 
 def agents_refresh() -> int:
@@ -205,6 +277,7 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
     argv, env = command(settings), environment(settings, noninteractive=not terminal)
     if not terminal:
         argv, env = apply_codex_instructions_budget(name, argv, env)
+        env = apply_codex_binary_path(name, argv, env)
         env = apply_claude_model_env(name, env, model)
     project = Project(cwd, isolation, directory.name)
     session = (TerminalSession(directory, name, project.cwd, argv, env) if terminal else
@@ -234,12 +307,14 @@ def conversation_runner(config, directory, *, cwd, restore=None, authority="owne
 
     is_restricted = bool(authority == "other" or (getattr(config, "runtime", None) or {}).get("shared_room"))
     effective_mode = None if is_restricted else ("plan" if mode == "plan" else (main.get("mode") or None))
+    launch_argv = command(settings)
+    launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
     return AcpConversationRun(
         config,
         directory,
-        command(settings),
+        launch_argv,
         cwd=cwd,
-        environment=environment(settings),
+        environment=launch_env,
         auth_method=settings.get("auth_method"),
         restore=restore,
         authority=authority,
@@ -290,7 +365,9 @@ def agent_sign_in(name, method=None, timeout=900.0):
         raise ValueError(f"{name} is not connected here (the-harness agents add)")
     # (the agent may still hold its folder for a moment after it is closed: Windows refuses to remove it then)
     with tempfile.TemporaryDirectory(prefix="harness-acp-sign-in-", ignore_cleanup_errors=True) as folder:
-        peer = Peer(command(settings), folder, lambda message: None, lambda problem: None, environment(settings))
+        launch_argv = command(settings)
+        launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
+        peer = Peer(launch_argv, folder, lambda message: None, lambda problem: None, launch_env)
         peer.start()
         try:
             answer = peer.request("initialize", {"protocolVersion": 1, "clientCapabilities": {},
@@ -343,7 +420,9 @@ def discover_sessions(name, folder, cursor=None):
     cwd = Path(folder).expanduser().resolve(strict=True)
     if not cwd.is_dir():
         raise ValueError("select a project directory")
-    peer = Peer(command(settings), cwd, lambda message: None, lambda problem: None, environment(settings))
+    launch_argv = command(settings)
+    launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
+    peer = Peer(launch_argv, cwd, lambda message: None, lambda problem: None, launch_env)
     peer.start()
     try:
         result = peer.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}}).result(20)

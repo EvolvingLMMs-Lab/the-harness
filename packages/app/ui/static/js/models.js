@@ -627,9 +627,20 @@ export function mountModelCombobox(host, {
 
 // What a source offers, asked once a session for each source (an agent is started for it).
 const asked = new Map()
-export function offered(provider, model = '') {
+export function clearOfferedCache(provider = '') {
+    if (!provider) { asked.clear(); return }
+    const prefix = `${provider}\n`
+    for (const key of Array.from(asked.keys())) {
+        if (key.startsWith(prefix)) asked.delete(key)
+    }
+}
+export function offered(provider, model = '', { refresh = false } = {}) {
     const key = `${provider}\n${model}`
-    if (!asked.has(key)) asked.set(key, get('/api/app/models/catalog', { provider, ...(model ? { model } : {}) }).then((got) => { if (!got) asked.delete(key); return got }))
+    if (refresh) clearOfferedCache(provider)
+    if (!asked.has(key)) {
+        const params = { provider, ...(model ? { model } : {}), ...(refresh ? { refresh: '1' } : {}) }
+        asked.set(key, get('/api/app/models/catalog', params).then((got) => { if (!got) asked.delete(key); return got }))
+    }
     return asked.get(key)
 }
 // Keep a model of a source in the list (as its source describes it) and give its entry.
@@ -644,28 +655,39 @@ export async function more(provider, source, { current = '', then, onCancel = nu
     let accepted = false
     const d = dialog(`<h5>${esc(title || tt(`${source} 的模型`, `Models of ${source}`))}</h5>
 <div data-list>${loading(tt(`正在获取 ${source} 模型列表…`, `Fetching models from ${source}…`))}</div>
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default disabled>${tt('使用此模型', 'Use model')}</button></div>`, {
+<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-refresh>${tt('刷新', 'Refresh')}</button><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default disabled>${tt('使用此模型', 'Use model')}</button></div>`, {
         onClose: () => { if (!accepted && onCancel) setTimeout(onCancel, 0) },
     })
     d.querySelector('[data-no]').onclick = closeDialog
-    const box = d.querySelector('[data-list]'), ok = d.querySelector('[data-default]'), res = d.querySelector('.res')
-    const got = await offered(provider)
-    if (!d.isConnected) return
-    const rows = (got && got.models) || []
-    if (!got) { box.innerHTML = problem(failed.get('/api/app/models/catalog'), { title: tt(`无法获取 ${source} 模型列表`, `Failed to fetch models from ${source}`) }); return }
-    if (!rows.length) { box.innerHTML = empty(tt(`${source} 未返回可用模型`, `${source} returned no available models`)); return }
-    const at = current || got.current || ''
-    let chosen = rows.some((m) => m.id === at) ? at : null
-    box.innerHTML = (rows.length > 8 ? `<input class="field" data-find placeholder="${tt('搜索模型', 'Search models')}" aria-label="${tt('搜索模型', 'Search models')}">` : '')
-        + `<div class="picks" role="radiogroup" aria-label="${esc(source)}">${rows.map((m) => `<button type="button" class="opt${m.id === chosen ? ' on' : ''}" role="radio" aria-checked="${m.id === chosen}" data-id="${esc(m.id)}"><b>${esc(m.name || modelName(m.id))}${m.id === got.current ? ` <em>${tt('当前', 'current')}</em>` : ''}</b><small>${esc(m.description || m.id)}</small></button>`).join('')}</div>`
-    ok.disabled = !chosen
-    const group = radios(box.querySelector('.picks'), (b) => { chosen = b.dataset.id; ok.disabled = false }, { enter: true })
-    const find = box.querySelector('[data-find]')
-    if (find) {
-        find.oninput = () => { const q = find.value.toLowerCase(); $$('[data-id]', box).forEach((b) => { b.hidden = !!q && !b.textContent.toLowerCase().includes(q) }); group.stops() }
-        find.onkeydown = (e) => { if (e.key === 'ArrowDown' && group.first()) { e.preventDefault(); group.first().click(); group.first().focus() } }
-        find.focus()
-    } else (box.querySelector('.opt.on') || box.querySelector('.opt')).focus()
+    const box = d.querySelector('[data-list]'), ok = d.querySelector('[data-default]'), res = d.querySelector('.res'), refreshBtn = d.querySelector('[data-refresh]')
+    let chosen = null
+    const render = async (refresh = false) => {
+        chosen = null
+        ok.disabled = true
+        if (refreshBtn) refreshBtn.disabled = true
+        res.textContent = ''
+        box.innerHTML = loading(tt(`正在获取 ${source} 模型列表…`, `Fetching models from ${source}…`))
+        const got = await offered(provider, '', { refresh })
+        if (!d.isConnected) return
+        if (refreshBtn) refreshBtn.disabled = false
+        const rows = (got && got.models) || []
+        if (!got) { box.innerHTML = problem(failed.get('/api/app/models/catalog'), { title: tt(`无法获取 ${source} 模型列表`, `Failed to fetch models from ${source}`) }); return }
+        if (!rows.length) { box.innerHTML = empty(tt(`${source} 未返回可用模型`, `${source} returned no available models`)); return }
+        const at = current || got.current || ''
+        chosen = rows.some((m) => m.id === at) ? at : null
+        box.innerHTML = (rows.length > 8 ? `<input class="field" data-find placeholder="${tt('搜索模型', 'Search models')}" aria-label="${tt('搜索模型', 'Search models')}">` : '')
+            + `<div class="picks" role="radiogroup" aria-label="${esc(source)}">${rows.map((m) => `<button type="button" class="opt${m.id === chosen ? ' on' : ''}" role="radio" aria-checked="${m.id === chosen}" data-id="${esc(m.id)}"><b>${esc(m.name || modelName(m.id))}${m.id === got.current ? ` <em>${tt('当前', 'current')}</em>` : ''}</b><small>${esc(m.description || m.id)}</small></button>`).join('')}</div>`
+        ok.disabled = !chosen
+        const group = radios(box.querySelector('.picks'), (b) => { chosen = b.dataset.id; ok.disabled = false }, { enter: true })
+        const find = box.querySelector('[data-find]')
+        if (find) {
+            find.oninput = () => { const q = find.value.toLowerCase(); $$('[data-id]', box).forEach((b) => { b.hidden = !!q && !b.textContent.toLowerCase().includes(q) }); group.stops() }
+            find.onkeydown = (e) => { if (e.key === 'ArrowDown' && group.first()) { e.preventDefault(); group.first().click(); group.first().focus() } }
+            find.focus()
+        } else (box.querySelector('.opt.on') || box.querySelector('.opt')).focus()
+    }
+    if (refreshBtn) refreshBtn.onclick = () => render(true)
+    await render(false)
     ok.onclick = async () => {
         if (!chosen) return
         ok.disabled = true

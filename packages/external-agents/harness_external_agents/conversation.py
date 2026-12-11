@@ -51,9 +51,11 @@ from .acp_runtime import (
 )
 from .bt_hook import BTHookSessionConfig, detect_hook_vendor
 from .codex_config import (
+    apply_codex_binary_path,
     apply_codex_instructions_budget,
     effective_codex_project_doc_max_bytes,
     is_codex_agent,
+    resolve_codex_binary_path,
     resolve_codex_home,
     resolve_harness_instructions_max_bytes,
 )
@@ -1313,6 +1315,9 @@ class AcpConversationRun:
         budget = self._effective_codex_doc_max_bytes()
         if budget is not None:
             suffixes.append(f"codex_doc_max={budget}")
+        codex_bin = resolve_codex_binary_path(self.agent, self.argv, self.environment)
+        if codex_bin:
+            suffixes.append(f"codex_path={codex_bin}")
         claude_model = claude_launch_model(self.agent, self.model)
         if claude_model is not None:
             suffixes.append(f"claude_model={claude_model}")
@@ -1519,6 +1524,8 @@ class AcpConversationRun:
         argv, env = self._prepare_restricted_peer_launch()
         if not self._is_restricted_session() and is_codex_agent(self.agent):
             argv, env = apply_codex_instructions_budget(self.agent, argv, env, config=self.config)
+        if is_codex_agent(self.agent):
+            env = apply_codex_binary_path(self.agent, argv, env)
         env = apply_claude_model_env(self.agent, env, self.model)
         hook_session = self._bt_hook_session
         if hook_session is not None and hook_session.active:
