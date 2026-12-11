@@ -29,6 +29,7 @@ import {
 const HIDDEN = new Set(['model_request', 'model_reply', 'queued', 'wake_queued', 'turn_started', 'compacted', 'opened',
     'intention', 'span_start', 'span_end', 'approval_answer', 'deferred', 'awake', 'dreamed', 'model_cancelled', 'queue',
     'checkpoint', 'msg_reaction'])
+const SILENT_BG_KINDS = new Set(['wake', 'review_only', 'dream_only'])
 const label = { event: ['事件', 'event'], reaction: ['反应', 'reaction'], action: ['操作', 'action'], learned: ['已学习', 'learned'],
     review: ['回顾', 'review'], calendar: ['日历', 'calendar'], noted: ['已记录', 'noted'] }
 const L = (k) => tt(label[k][0], label[k][1])
@@ -520,9 +521,15 @@ export function deriveFeedModel(records, ctx = {}) {
                 }
                 if (open) Object.assign(open, done)
                 else {
-                    // an outcome whose action was said elsewhere (a task that ended later, a skill the tree ran)
-                    if (!group) { group = { kind: 'activity', actions: [] }; out.push(group) }
-                    group.actions.push({ seq: r.seq, verb: r.verb, call: `${r.verb || 'action'}()`, start: r.time, ...done })
+                    const syn = r.verb !== 'task' ? findOpenSynthetic() : null
+                    if (syn) {
+                        syn.steps = syn.steps || []
+                        syn.steps.push({ kind: 'action', seq: r.seq, verb: r.verb, call: `${r.verb || 'action'}()`, start: r.time, time: r.time, ...done })
+                    } else {
+                        // an outcome whose action was said elsewhere (a task that ended later, a skill the tree ran)
+                        if (!group) { group = { kind: 'activity', actions: [] }; out.push(group) }
+                        group.actions.push({ seq: r.seq, verb: r.verb, call: `${r.verb || 'action'}()`, start: r.time, ...done })
+                    }
                 }
             }
         } else if (ev === 'action_result') {
@@ -752,7 +759,7 @@ export function deriveFeedModel(records, ctx = {}) {
     const hasWaitingApproval = Boolean(last && last.kind === 'approval' && (!last.data.state || last.data.state === 'waiting'))
     const hasOpenActivity = Boolean(last && last.kind === 'activity' && last.actions.some((a) => !a.end))
     const silentBgRunning = bgMode === 'hidden'
-        && Boolean(ctx && ctx.runningKind && ctx.runningKind !== 'owner')
+        && Boolean(ctx && ctx.runningKind && SILENT_BG_KINDS.has(ctx.runningKind))
         && !hasLiveText
         && !hasWaitingApproval
 
@@ -1610,11 +1617,14 @@ function activity(actions, live, rowIdx = 0, ctx = {}) {
     if (live) return `<div class="pe acts">${list}</div>`
     const counts = {}
     for (const a of actions) counts[a.end || 'pending'] = (counts[a.end || 'pending'] || 0) + 1
-    const said = [...WORST, 'pending'].filter((end) => counts[end]).map((end) => `${counts[end]} ${outcome(end)}`).join(' · ')
-    const worst = counts.pending ? null : WORST.find((end) => counts[end])
-    const first = actions[0].start, lastStop = Math.max(...actions.map((a) => a.stop || 0))
-    const dur = first && lastStop > first ? seconds(lastStop - first) : ''
-    const lead = dur ? tt(`已工作 ${dur}`, `Worked for ${dur}`) : tt('已完成', 'Done')
+    const hasPending = Boolean(counts.pending)
+    const worst = hasPending ? null : WORST.find((end) => counts[end])
+    const first = actions[0].start
+    const lastStop = hasPending ? 0 : Math.max(...actions.map((a) => a.stop || 0))
+    const dur = !hasPending && first && lastStop > first ? seconds(lastStop - first) : ''
+    const lead = hasPending
+        ? (ctx && ctx.stopping ? tt('正在停止…', 'Stopping…') : tt('工作中', 'Working'))
+        : (dur ? tt(`已工作 ${dur}`, `Worked for ${dur}`) : tt('已完成', 'Done'))
     const statusNote = worst && worst !== 'done' ? ` · <span class="sum-st is-${esc(worst)}">${esc(outcome(worst))}</span>` : ''
     const sumKey = actions[0].seq != null ? `sumup:${actions[0].seq}` : `sumup:${rowIdx}`
     return `<details class="pe acts sumup" data-dk="${esc(sumKey)}"><summary><span class="t">${esc(lead)} · ${tt(`${actions.length} 项操作`, actions.length === 1 ? '1 action' : `${actions.length} actions`)}${statusNote}</span></summary><div class="al">${list}</div></details>`

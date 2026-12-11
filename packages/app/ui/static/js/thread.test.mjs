@@ -2217,3 +2217,210 @@ test('silent interrupted wake renders nothing in foreground feed and reason_code
         setLanguage(prevLang)
     }
 })
+
+test('delegated sub-chat stays live in hidden backgroundActivity mode while true silent wakes stay idle', () => {
+    const prevLang = language()
+    try {
+        const delegatedRecs = [
+            { seq: 1, event: 'user', text: 'Fix bug in worktree', from_owner: false, delegated: true, sender: 'Neon', time: 1000 },
+            { seq: 2, event: 'task_step', kind: 'skill', skill: 'read', args: { path: 'chat.js' }, ok: true, time: 1001 },
+            { seq: 3, event: 'task_step', kind: 'skill', skill: 'run', args: { command: 'node --test' }, ok: true, time: 1060 },
+        ]
+        for (const lang of ['zh', 'en']) {
+            setLanguage(lang)
+            const model = deriveFeedModel(delegatedRecs, {
+                name: 'Neon',
+                identity: 'neon',
+                chat: 'sub-1',
+                titles: {},
+                thinking: 'collapsed',
+                busy: true,
+                backgroundActivity: 'hidden',
+                runningKind: 'delegated',
+                now: 1355,
+            })
+            assert.equal(model.phase, 'activity_group', `${lang}: delegated sub-chat must keep activity_group phase`)
+            const html = model.html.join('\n')
+            assert.doesNotMatch(html, /class="pe acts sumup"/, `${lang}: delegated sub-chat must not collapse into sumup`)
+            assert.doesNotMatch(html, /已工作|Worked for|已完成|Done/, `${lang}: live delegated sub-chat must not render settled summary`)
+            assert.match(html, /class="spin"/, `${lang}: live delegated sub-chat must render active spinner`)
+
+            // Compact turns also stay active instead of being misclassified as silent background wakes.
+            const compactModel = deriveFeedModel(delegatedRecs, {
+                name: 'Neon',
+                identity: 'neon',
+                chat: 'sub-1',
+                titles: {},
+                busy: true,
+                backgroundActivity: 'hidden',
+                runningKind: 'compact',
+                now: 1355,
+            })
+            assert.equal(compactModel.phase, 'activity_group', `${lang}: compact turn must not be forced idle`)
+
+            // True silent background wakes still stay idle when backgroundActivity is hidden (#435).
+            for (const bgKind of ['wake', 'review_only', 'dream_only']) {
+                const wakeModel = deriveFeedModel(
+                    [{ seq: 1, event: 'woken', why: ['quiet check'], time: 1000 }],
+                    {
+                        name: 'Neon',
+                        identity: 'neon',
+                        chat: 'main',
+                        titles: {},
+                        busy: true,
+                        backgroundActivity: 'hidden',
+                        runningKind: bgKind,
+                        now: 1005,
+                    },
+                )
+                assert.equal(wakeModel.phase, 'idle', `${lang}: silent ${bgKind} must remain idle when backgroundActivity is hidden`)
+            }
+        }
+    } finally {
+        setLanguage(prevLang)
+    }
+})
+
+test('non-live multi-action activity group with pending action shows Working/Stopping instead of settled duration', () => {
+    const prevLang = language()
+    try {
+        const pendingWithApproval = [
+            { seq: 1, event: 'user', text: 'Deploy build', time: 1000 },
+            { seq: 2, event: 'action', verb: 'read_file', args: { path: 'a.js' }, time: 1000 },
+            { seq: 3, event: 'outcome', verb: 'read_file', end: 'done', time: 1001 },
+            { seq: 4, event: 'action', verb: 'run_command', args: { cmd: 'deploy' }, time: 1002 },
+            { seq: 5, event: 'approval', id: 'ap-1', title: 'Run deploy', state: 'waiting', time: 1003 },
+        ]
+
+        const outerSummaryText = (htmlList) => {
+            const host = new MockElement('div')
+            host.innerHTML = htmlList.join('')
+            const sumup = host.querySelector('details.sumup')
+            assert.ok(sumup, 'expected non-live multi-action sumup before waiting approval')
+            const summary = sumup.children.find((c) => c.tagName === 'SUMMARY')
+            assert.ok(summary, 'expected direct summary child on details.sumup')
+            return summary.textContent
+        }
+
+        // zh: normal pending + stopping
+        setLanguage('zh')
+        const zhModel = deriveFeedModel(pendingWithApproval, {
+            name: 'Neon',
+            chat: 'c-pend',
+            busy: true,
+            runningKind: 'owner',
+            now: 1010,
+        })
+        assert.equal(zhModel.phase, 'waiting_approval')
+        const zhSummary = outerSummaryText(zhModel.html)
+        assert.equal(zhSummary, '工作中 · 2 项操作')
+        assert.doesNotMatch(zhSummary, /已工作|已完成|1\s*秒/)
+
+        const zhStoppingSummary = outerSummaryText(deriveFeedModel(pendingWithApproval, {
+            name: 'Neon',
+            chat: 'c-pend',
+            busy: true,
+            stopping: true,
+            runningKind: 'owner',
+            now: 1010,
+        }).html)
+        assert.equal(zhStoppingSummary, '正在停止… · 2 项操作')
+        assert.doesNotMatch(zhStoppingSummary, /已工作|已完成|1\s*秒/)
+
+        // en: normal pending + stopping
+        setLanguage('en')
+        const enModel = deriveFeedModel(pendingWithApproval, {
+            name: 'Neon',
+            chat: 'c-pend',
+            busy: true,
+            runningKind: 'owner',
+            now: 1010,
+        })
+        assert.equal(enModel.phase, 'waiting_approval')
+        const enSummary = outerSummaryText(enModel.html)
+        assert.equal(enSummary, 'Working · 2 actions')
+        assert.doesNotMatch(enSummary, /Worked for|Done|1\s*s\b/)
+
+        const enStoppingSummary = outerSummaryText(deriveFeedModel(pendingWithApproval, {
+            name: 'Neon',
+            chat: 'c-pend',
+            busy: true,
+            stopping: true,
+            runningKind: 'owner',
+            now: 1010,
+        }).html)
+        assert.equal(enStoppingSummary, 'Stopping… · 2 actions')
+        assert.doesNotMatch(enStoppingSummary, /Worked for|Done|1\s*s\b/)
+
+        // Settled multi-action group still displays Worked for / 已工作 duration normally.
+        const settled = [
+            { seq: 1, event: 'user', text: 'Check', time: 1000 },
+            { seq: 2, event: 'action', verb: 'read_file', args: { path: 'a.js' }, time: 1000 },
+            { seq: 3, event: 'outcome', verb: 'read_file', end: 'done', time: 1001 },
+            { seq: 4, event: 'action', verb: 'read_file', args: { path: 'b.js' }, time: 1002 },
+            { seq: 5, event: 'outcome', verb: 'read_file', end: 'done', time: 1004 },
+            { seq: 6, event: 'reply', text: 'All good.', time: 1005 },
+        ]
+        assert.match(rows(settled, { name: 'Neon', busy: false }).join('\n'), /Worked for 4 s · 2 actions/)
+        setLanguage('zh')
+        assert.match(rows(settled, { name: 'Neon', busy: false }).join('\n'), /已工作 4 秒 · 2 项操作/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})
+
+test('unmatched non-task outcome folds into open synthetic timeline and stays standalone outside synthetic tasks', () => {
+    const prevLang = language()
+    try {
+        const midTurnRecs = [
+            { seq: 1, event: 'user', text: 'Ship PR', from_owner: false, delegated: true, sender: 'Neon', time: 1000 },
+            { seq: 2, event: 'task_step', kind: 'skill', skill: 'life__run_skill', args: { name: 'ship_pr' }, ok: true, time: 1000 },
+            { seq: 3, event: 'outcome', verb: 'skill ship_pr', end: 'done', result: { end: 'done' }, time: 1001 },
+            { seq: 4, event: 'task_step', kind: 'skill', skill: 'run', args: { command: 'node --test' }, ok: true, time: 1005 },
+        ]
+        for (const lang of ['zh', 'en']) {
+            setLanguage(lang)
+            for (const runningKind of ['delegated', 'owner']) {
+                const liveModel = deriveFeedModel(midTurnRecs, {
+                    name: 'Neon',
+                    chat: 'sub-2',
+                    busy: true,
+                    backgroundActivity: 'hidden',
+                    runningKind,
+                    now: 1355,
+                })
+                assert.equal(liveModel.phase, 'activity_group', `${lang}/${runningKind}: active turn with unmatched outcome must stay live`)
+                const liveHost = new MockElement('div')
+                liveHost.innerHTML = liveModel.html.join('')
+                assert.equal(liveHost.querySelector('details.sumup'), null, `${lang}/${runningKind}: must not create outer 2-action sumup`)
+                const liveActs = liveHost.querySelectorAll('.pe.acts details.act')
+                assert.equal(liveActs.length, 1, `${lang}/${runningKind}: expected 1 unified synthetic activity, got ${liveActs.length}`)
+                assert.doesNotMatch(liveHost.textContent, /2 项操作|2 actions|已工作|Worked for/)
+                const liveStepKeys = liveActs[0].querySelectorAll('.ts-list [data-step-key]').map((el) => el.getAttribute('data-step-key'))
+                assert.deepEqual(liveStepKeys, ['s:2', 's:3', 's:4'], `${lang}/${runningKind}: unmatched outcome folds chronologically into synthetic steps`)
+            }
+
+            // Once settled with a reply, it remains 1 unified activity (not a 2-action sumup) with full 5s duration.
+            const settledRecs = [...midTurnRecs, { seq: 5, event: 'reply', text: 'PR opened.', time: 1006 }]
+            const settledHost = new MockElement('div')
+            settledHost.innerHTML = rows(settledRecs, { name: 'Neon', chat: 'sub-2', busy: false, backgroundActivity: 'hidden' }).join('')
+            assert.equal(settledHost.querySelector('details.sumup'), null, `${lang}: settled turn must stay 1 unified activity, not sumup`)
+            const settledActs = settledHost.querySelectorAll('.pe.acts details.act')
+            assert.equal(settledActs.length, 1)
+            const summaryText = settledActs[0].querySelector('summary').textContent
+            assert.match(summaryText, lang === 'zh' ? /已工作 5 秒/ : /Worked for 5 s/)
+            assert.doesNotMatch(summaryText, /2 项操作|2 actions/)
+
+            // Standalone unmatched outcome when no synthetic task is open preserves standalone action rendering.
+            const standaloneRecs = [
+                { seq: 10, event: 'user', text: 'Run skill', time: 2000 },
+                { seq: 11, event: 'outcome', verb: 'skill ship_pr', end: 'done', time: 2001 },
+                { seq: 12, event: 'reply', text: 'Done.', time: 2002 },
+            ]
+            const standaloneHtml = rows(standaloneRecs, { name: 'Neon', chat: 'c-stand', busy: false }).join('\n')
+            assert.match(standaloneHtml, /skill ship_pr\(\)/)
+        }
+    } finally {
+        setLanguage(prevLang)
+    }
+})
