@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- Fix an `UnboundLocalError` in `Service.start()` when an identity fails to boot and deterministic self-healing finds nothing to repair, restoring per-identity fault isolation and surfacing the real startup error instead of aborting the entire agent background service.
+
 ## 0.5.0
 
 - Connected channel spaces (`github`, `qq`, `watch`, and other Agent Space Protocol channels) now route addressed notifications, `@`-mentions, and explicit Behavior Tree event rules out of the box without switching `spaces.<account>.proactive` away from its default `"off"`, while keeping unaddressed channel traffic off `unhandled_world` and honoring explicit `"off"` mutes.
