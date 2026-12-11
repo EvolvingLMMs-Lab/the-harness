@@ -69,6 +69,7 @@ CORE_TESTS: tuple[str, ...] = (
 
 AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_agent_package_layout",
+    "test_agent_self_healing",
     "test_atomic_stop_and_interruption",
     "test_background_maintenance_lane",
     "test_approval_place_scope",

@@ -5293,7 +5293,7 @@ class Service:
             except IdentityError as error:
                 self.errors[name] = str(error)
                 print(json.dumps({"agent": name, "not_started": str(error)}), flush=True)
-            except Exception:
+            except Exception as error:
                 # Isolate a single broken identity so it never brings down the whole agent
                 # background service, and attempt one safe deterministic self-heal first.
                 folder = agents_root() / name
