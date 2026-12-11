@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-11T03:09:30Z",
+ "updated": "2026-12-11T08:26:22Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -1066,9 +1066,37 @@
      "yanked": false,
      "readme": "external-agents/0.5.1/README.md",
      "changelog": "external-agents/0.5.1/CHANGELOG.md"
+    },
+    "0.5.2": {
+     "file": "external-agents/0.5.2/external-agents-0.5.2.tar.gz",
+     "sha256": "b4ddd6bf4c6bd06ac3fcd62b0d16f75fe437ecbd0f80d3574c1571fb7db1688f",
+     "size": 121038,
+     "harness": ">=0.91.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "agents"
+      ],
+      "agents": [
+       "claude-code",
+       "codex"
+      ],
+      "host": [
+       "harness_external_agents.host"
+      ]
+     },
+     "published": "2026-12-11T08:26:16Z",
+     "yanked": false,
+     "readme": "external-agents/0.5.2/README.md",
+     "changelog": "external-agents/0.5.2/CHANGELOG.md"
     }
    },
-   "latest": "0.5.1"
+   "latest": "0.5.2"
   },
   "feishu": {
    "summary": "A Feishu / Lark bot channel with WebSocket events, owner binding, pairing and group policies",
@@ -1092,9 +1120,30 @@
      "published": "2026-12-10T19:54:47Z",
      "yanked": false,
      "readme": "feishu/0.1.0/README.md"
+    },
+    "0.2.0": {
+     "file": "feishu/0.2.0/feishu-0.2.0.tar.gz",
+     "sha256": "bd9534008810769b85bd03a168f9c7a33dd5a5f52da46a20ec105f8998edc89a",
+     "size": 24215,
+     "harness": ">=0.91.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "feishu"
+      ]
+     },
+     "published": "2026-12-11T08:26:18Z",
+     "yanked": false,
+     "readme": "feishu/0.2.0/README.md",
+     "changelog": "feishu/0.2.0/CHANGELOG.md"
     }
    },
-   "latest": "0.1.0"
+   "latest": "0.2.0"
   },
   "github": {
    "summary": "GitHub notifications as a space: review requests, mentions and CI as events, read and answered through the gh command line",
@@ -1119,9 +1168,30 @@
      "yanked": false,
      "readme": "github/0.2.0/README.md",
      "changelog": "github/0.2.0/CHANGELOG.md"
+    },
+    "0.3.0": {
+     "file": "github/0.3.0/github-0.3.0.tar.gz",
+     "sha256": "4669f32c80a3762d293a2af5a00cf3ce0d16f9b1cda19d5e277077005efb96c9",
+     "size": 18816,
+     "harness": ">=0.91.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "github"
+      ]
+     },
+     "published": "2026-12-11T08:26:21Z",
+     "yanked": false,
+     "readme": "github/0.3.0/README.md",
+     "changelog": "github/0.3.0/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.3.0"
   },
   "local-models": {
    "summary": "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL",
@@ -1563,9 +1633,32 @@
      "yanked": false,
      "readme": "watch/0.2.0/README.md",
      "changelog": "watch/0.2.0/CHANGELOG.md"
+    },
+    "0.2.1": {
+     "file": "watch/0.2.1/watch-0.2.1.tar.gz",
+     "sha256": "ecd937b179e5d5240737b554e0919a32a4b1324234dd03f8f5b593286610436e",
+     "size": 17334,
+     "harness": ">=0.91.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "huggingface",
+       "overleaf",
+       "wandb"
+      ]
+     },
+     "published": "2026-12-11T08:26:22Z",
+     "yanked": false,
+     "readme": "watch/0.2.1/README.md",
+     "changelog": "watch/0.2.1/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.2.1"
   },
   "workspace": {
    "summary": "Operate project files and processes in a bound working directory",
