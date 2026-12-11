@@ -93,6 +93,8 @@ PROMPT_ADDED = "From now on, in addition to your instructions:\n{text}"
 PROMPT_REMOVED = "This part of your instructions no longer holds:\n{text}"
 LIBRARY_CHANGED = ("The entries of your library in force changed. This list replaces the one in your instructions:\n"
                    "{text}")
+# Maximum consecutive unexpected Python kernel crashes before failing closed (Axiom F6).
+MAX_CONSECUTIVE_KERNEL_CRASHES = 3
 
 
 def _guide_page(file) -> str:
@@ -269,6 +271,7 @@ class TaskRun:
         self._lazy_kernel = bool(config.runtime.get("lazy_kernel", False))
         self._kernel_factory = None
         self._kernel_lock = threading.Lock()
+        self._consecutive_kernel_crashes = 0
         self.host_tools = None
         self.system_extra = None
         self.turn_context = None
@@ -3077,6 +3080,37 @@ class TaskRun:
                                 guarded=self.kernel.private)
             return self.kernel
 
+    def _recover_dead_kernel(self, dead_kernel) -> None:
+        """Close a crashed kernel, detach it, drop dangling program/unit state, and re-enqueue
+        previously active library entries so they re-activate on the respawned kernel."""
+        if dead_kernel is not None:
+            try:
+                dead_kernel.close()
+            except Exception:
+                pass
+        with self._kernel_lock:
+            if dead_kernel is None or self.kernel is dead_kernel:
+                self.kernel = None
+        with self._condition:
+            self._programs.clear()
+            self._units.clear()
+            self._asked.clear()
+            if self._still_since is None:
+                self._still_since = time.time()
+            for key, entry in self._active_library.items():
+                self._activation_queue.setdefault(key, entry)
+            self._active_library.clear()
+
+    @staticmethod
+    def _kernel_recovery_feedback(error: KernelDied) -> str:
+        return (
+            f"KernelDied: {error}\n"
+            "The Python kernel process exited unexpectedly (for example, due to OOM/SIGKILL, "
+            "a native crash, or a cell timeout). In-memory variables and definitions from the "
+            "previous kernel were lost. A fresh Python kernel will start automatically on your "
+            "next python call."
+        )
+
     def run(self) -> dict:
         """Run the conversation to its end and return its summary (the status of its last
         turn, evaluator outcome, model calls, tokens, cost, times), also written with the
@@ -4253,15 +4287,32 @@ class TaskRun:
                 except KernelDied as error:
                     trace.emit("span_end", id=span, error=f"KernelDied: {error}"[:300])
                     trace.emit("kernel_died", message=str(error))
-                    _append_tool_result(call_id, name, f"KernelDied: {error}")
                     batch_errors.append(f"python: KernelDied: {error}")
                     if self._interrupt:
+                        _append_tool_result(call_id, name, f"KernelDied: {error}")
                         self.kernel = None
                         continue
-                    if not time_expired(self.seconds_left()):
+                    if time_expired(self.seconds_left()):
+                        _append_tool_result(call_id, name, f"KernelDied: {error}")
+                        turn_end = "wall_time"
+                        continue
+                    if self._closing or ("code -15" in str(error) and getattr(self.env, "closed", False)):
+                        _append_tool_result(call_id, name, f"KernelDied: {error}")
                         raise
-                    turn_end = "wall_time"
+                    self._consecutive_kernel_crashes = getattr(self, "_consecutive_kernel_crashes", 0) + 1
+                    self._recover_dead_kernel(kernel)
+                    if self._consecutive_kernel_crashes >= MAX_CONSECUTIVE_KERNEL_CRASHES:
+                        _append_tool_result(call_id, name, f"KernelDied: {error}")
+                        raise
+                    trace.emit(
+                        "kernel_recovered",
+                        crashes=self._consecutive_kernel_crashes,
+                        error=str(error)[:300],
+                    )
+                    _append_tool_result(call_id, name, self._kernel_recovery_feedback(error))
+                    self.reason = "error"
                     continue
+                self._consecutive_kernel_crashes = 0
 
                 if result["status"] != "running":
                     self._unit_arrived(result, post_notice=False)
@@ -4529,9 +4580,23 @@ class TaskRun:
             if self._interrupt:
                 self.kernel = None
                 raise Interrupted()
-            if not time_expired(self.seconds_left()):
+            if time_expired(self.seconds_left()):
+                return "wall_time"
+            if self._closing or ("code -15" in str(error) and getattr(self.env, "closed", False)):
                 raise
-            return "wall_time"
+            self._consecutive_kernel_crashes = getattr(self, "_consecutive_kernel_crashes", 0) + 1
+            self._recover_dead_kernel(kernel)
+            if self._consecutive_kernel_crashes >= MAX_CONSECUTIVE_KERNEL_CRASHES:
+                raise
+            trace.emit(
+                "kernel_recovered",
+                crashes=self._consecutive_kernel_crashes,
+                error=str(error)[:300],
+            )
+            self._came_to(self._kernel_recovery_feedback(error))
+            self.reason = "error"
+            return None
+        self._consecutive_kernel_crashes = 0
         if result["status"] != "running":
             self._unit_arrived(result)
             return None

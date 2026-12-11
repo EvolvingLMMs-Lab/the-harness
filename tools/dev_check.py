@@ -65,6 +65,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_repo_package_ranges",
     "test_sse_dataless_events_and_annotations",
     "test_taskrun_out_program_guard_and_verify_cancel",
+    "test_kernel_crash_recovery",
     "test_host_tool_validation",
     "test_registry_sync",
 )
@@ -136,6 +137,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_repo_package_ranges",
     "test_sse_dataless_events_and_annotations",
     "test_taskrun_out_program_guard_and_verify_cancel",
+    "test_kernel_crash_recovery",
     "test_folder_watcher_windows_parity",
     "test_windows_hidden_subprocesses",
     "test_windows_isolation_and_codex_mcp_approval",
