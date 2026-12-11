@@ -186,6 +186,35 @@ test('hydrateWidgets mounts inline video artifacts and local Markdown media via 
         assert.equal(vidEl.controls, true)
         assert.match(vidEl.src, /^\/api\/app\/artifact\?.*name=cover\.mp4.*raw=1/)
         assert.match(mdVidAttrs.get('src') || '', /^\/api\/app\/place_file\?.*path=exports%2Fdemo\.mp4.*raw=1/)
+
+        // Re-hydrating an image card under a different identity/chat must refresh src even with same key
+        const imgStage = { innerHTML: '', children: [], appendChild(c) { this.children.push(c) } }
+        const imgCard = {
+            isConnected: true,
+            getAttribute(k) {
+                return ({
+                    'data-art-img-key': 'img:box.png:abc123',
+                    'data-art-img-name': 'box.png',
+                    'data-art-img-rev': 'abc123',
+                    'data-art-img-title': 'Box',
+                })[k] || ''
+            },
+            querySelector(sel) {
+                if (sel === '.art-img-stage') return imgStage
+                if (sel === 'img.art-img') return imgStage.children[0] || null
+                return null
+            },
+        }
+        const imgRoot = {
+            querySelectorAll(sel) {
+                if (sel === '.pe.art-img-card[data-art-img-key]') return [imgCard]
+                return []
+            },
+        }
+        hydrateWidgets(imgRoot, { identity: { id: 'bot-a' }, chat: 'main' })
+        assert.match(imgStage.children[0].src, /identity=bot-a&chat=main&name=box\.png/)
+        hydrateWidgets(imgRoot, { identity: { id: 'bot-b' }, chat: 'main' })
+        assert.match(imgStage.children[imgStage.children.length - 1].src, /identity=bot-b&chat=main&name=box\.png/)
     } finally {
         globalThis.document.createElement = prevCreate
     }

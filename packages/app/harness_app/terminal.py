@@ -71,6 +71,9 @@ def _default_shell() -> list[str]:
                 return [found, "-NoLogo"] if "powershell" in name or "pwsh" in name else [found]
         return ["cmd.exe"]
     shell = os.environ.get("SHELL") or shutil.which("bash") or shutil.which("zsh") or "/bin/sh"
+    # The PTY makes the shell interactive; login mode loads its startup profile.
+    if os.path.basename(shell) in {"bash", "zsh", "fish", "ksh", "tcsh", "csh"}:
+        return [shell, "-l"]
     return [shell, "-i"]
 
 

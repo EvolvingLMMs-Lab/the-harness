@@ -6,8 +6,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import urlparse
 
 from agent_space import End, Participant, generate_key
+from agent_space.transport import connect
 
 from harness_qq import space as qq
 from harness_qq.simulator import Simulator
@@ -135,13 +137,65 @@ class Sending(unittest.TestCase):
                 w.onebot.mode = "drop"
                 out = await send()
                 self.assertEqual((out.end, out.reason.code), (End.UNKNOWN, "onebot.closed"))
-                await w.until(lambda: not w.qq.online)
                 await w.onebot.close()
+                await w.until(lambda: not w.qq.online and w.qq.conn is None)
                 out = await send()
                 self.assertEqual((out.end, out.reason.code), (End.REFUSED, "qq.offline"))
                 # A chat it is not in.
                 out = await w.agent.act("qq.send", "group:456", {"text": "hi"})
                 self.assertEqual((out.end, out.reason.code), (End.REFUSED, "qq.unknown_chat"))
+        run(go())
+
+    def test_closing_the_simulator_drops_active_kicked_and_in_flight_connections(self):
+        async def go():
+            sim = Simulator()
+            address = await sim.start()
+            port = urlparse(address).port
+            first_closed = asyncio.Event()
+            second_closed = asyncio.Event()
+            first = await connect(address)
+            first.on_close = first_closed.set
+            for _ in range(200):
+                if len(sim.connections) == 1:
+                    break
+                await asyncio.sleep(0.01)
+            second = await connect(address)
+            second.on_close = second_closed.set
+            for _ in range(200):
+                if len(sim.kicked) == 1 and len(sim.connections) == 1:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual((len(sim.kicked), len(sim.connections)), (1, 1))
+
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            try:
+                await asyncio.sleep(0.02)
+                closing = asyncio.create_task(sim.close())
+                await asyncio.sleep(0.02)
+                try:
+                    writer.write(
+                        b"GET / HTTP/1.1\r\n"
+                        b"Host: 127.0.0.1\r\n"
+                        b"Upgrade: websocket\r\n"
+                        b"Connection: Upgrade\r\n"
+                        b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                        b"Sec-WebSocket-Version: 13\r\n\r\n"
+                    )
+                    await writer.drain()
+                except (ConnectionError, OSError):
+                    pass
+                await asyncio.wait_for(closing, 1.5)
+                await asyncio.wait_for(first_closed.wait(), 2.0)
+                await asyncio.wait_for(second_closed.wait(), 2.0)
+                await asyncio.sleep(0.05)
+                self.assertEqual(sim.connections, [])
+                self.assertEqual(sim.kicked, [])
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except (ConnectionError, OSError):
+                    pass
         run(go())
 
 

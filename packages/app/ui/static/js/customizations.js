@@ -15,6 +15,16 @@ import { keysOf } from './keys.js'
 import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
 import { sashHtml } from './sash.js'
+import {
+    computeUpwardLayout,
+    computeTreeSummary,
+    ancestorSetOf,
+    defaultCollapsedSet,
+    projectSkillTree,
+    displayNodeLabel,
+    renderSkillTreeSvg,
+    wireSkillTreeViewport,
+} from './skill_tree.js'
 import * as connectors from './pages/connectors.js'
 import * as packages from './pages/packages.js'
 
@@ -37,6 +47,11 @@ let selectedNode = null // node name in Behavior Tree
 let treeExpanded = new Set()
 let treeQuery = ''
 let treeNodes = [] // full recursive tree from /api/agent/tree?all=1
+let treeViewMode = prefs.get('customizations.treeView', 'canvas') // 'canvas' | 'list'
+let treeFocusMode = prefs.get('customizations.treeFocus', 'auto') // 'auto' | 'learned' | 'all'
+let canvasCollapsed = null // Set<string> of collapsed composite node names on canvas
+let canvasExpandedCore = new Set() // Set<string> of planes with core nodes locally revealed in Learned mode
+let treeDrawerOpen = false
 let addingNode = false
 let dragNode = null
 let editorDirty = false
@@ -823,8 +838,20 @@ function simResultHtml() {
             `<button type="button" class="bt-sim-path" data-bt-sel="${esc(path.at(-1))}">${esc(path.join(' › '))}</button>`).join('')}</div>` : ''}`
 }
 
-function renderTreeNodesHtml(nodes, depth, q, pathSet, hitName, ctxSet) {
-    const visible = (nodes || []).filter((n) => matchesFilter(n, q))
+function hasCustomInSubtree(node) {
+    if (!node) return false
+    if (node.custom) return true
+    return (node.children || []).some((c) => hasCustomInSubtree(c))
+}
+
+function renderTreeNodesHtml(nodes, depth, q, pathSet, hitName, ctxSet, learnedOnly = false) {
+    const visible = (nodes || []).filter((n) => {
+        if (!matchesFilter(n, q)) return false
+        if (learnedOnly && depth >= 1 && !q && !pathSet.has(n.name) && !ctxSet.has(n.name) && n.name !== hitName) {
+            return hasCustomInSubtree(n)
+        }
+        return true
+    })
     return visible.map((n, idx) => {
         const hasChildren = !!(n.children && n.children.length > 0)
         const kind = n.kind || (hasChildren || !n.do || n.slot ? 'selector' : 'leaf')
@@ -833,12 +860,13 @@ function renderTreeNodesHtml(nodes, depth, q, pathSet, hitName, ctxSet) {
         const pad = 8 + depth * 16
         const selected = !addingNode && selectedNode === n.name
         const glyph = KIND_GLYPH[kind] || ''
+        const lbl = depth <= 1 ? displayNodeLabel(n, depth) : nodeLabel(n)
         const rowHtml = `<div class="bt-row${selected ? ' on' : ''}${n.enabled === false ? ' dim' : ''}${n.lit ? ' lit' : ''}${pathSet.has(n.name) ? ' sim-path' : ''}${n.name === hitName ? ' sim-hit' : ''}${ctxSet.has(n.name) ? ' sim-ctx' : ''}" draggable="true" data-bt-node="${esc(n.name)}" data-bt-folder="${isFolder ? '1' : '0'}" style="padding-left:${pad}px">
             <button type="button" class="bt-tw" data-bt-toggle="${esc(n.name)}" aria-label="${isOpen ? tt('折叠', 'Collapse') : tt('展开', 'Expand')}">${isFolder ? icon(isOpen ? 'down' : 'right', 11) : ''}</button>
             <button type="button" class="bt-pick" data-bt-sel="${esc(n.name)}">
                 <span class="bt-ord">${glyph || (idx + 1)}</span>
                 ${icon(isFolder ? 'folder' : 'file', 14)}
-                <span class="bt-name">${esc(nodeLabel(n))}</span>
+                <span class="bt-name">${esc(lbl)}</span>
                 ${isFolder && !hasChildren ? '<em class="bt-off">0</em>' : ''}
                 ${n.lit ? '<i class="bt-dot" title="Active"></i>' : ''}
                 ${n.enabled === false ? `<em class="bt-off">${tt('停用', 'off')}</em>` : ''}
@@ -850,7 +878,7 @@ function renderTreeNodesHtml(nodes, depth, q, pathSet, hitName, ctxSet) {
         </div>`
         const childrenHtml = isOpen
             ? (hasChildren
-                ? renderTreeNodesHtml(n.children, depth + 1, q, pathSet, hitName, ctxSet)
+                ? renderTreeNodesHtml(n.children, depth + 1, q, pathSet, hitName, ctxSet, learnedOnly)
                 : `<div class="bt-row dim" style="padding-left:${pad + 24}px"><span class="bt-off">${tt('空', 'Empty')}</span></div>`)
             : ''
         return rowHtml + childrenHtml
@@ -994,6 +1022,7 @@ async function renderTree(app, body) {
     treeNodes = got.nodes || []
     simResult = null
     const git = got.git || null
+    const summary = computeTreeSummary(treeNodes, got.summary || null, git)
     const flat = flattenNodes(treeNodes)
     const situations = flat.filter((n) => n.situation)
     if (treeExpanded.size === 0) {
@@ -1005,44 +1034,175 @@ async function renderTree(app, body) {
 
     const gitBranches = (git && git.available && Array.isArray(git.branches) && git.branches.length) ? git.branches : null
     const curGitBranch = gitBranches ? (git.branch || gitBranches[0] || '') : ''
-    const gitBar = gitBranches
-        ? `<div class="cu-bar" style="padding-top:0">
+    const isCanvas = treeViewMode !== 'list'
+    const hasCustom = summary.custom > 0
+    const showFocusToggle = hasCustom && summary.custom < summary.total
+    const effectiveFocus = !hasCustom
+        ? 'all'
+        : (treeFocusMode === 'auto' ? (summary.total > 24 ? 'learned' : 'all') : treeFocusMode)
+    if (canvasCollapsed === null) {
+        canvasCollapsed = defaultCollapsedSet(treeNodes, { focusMode: effectiveFocus })
+    }
+    const gitControls = gitBranches
+        ? `<div class="bt-git-ctrl">
             ${selectTriggerHtml({ cls: 'field', value: curGitBranch, label: curGitBranch, attrs: `data-bt-branch aria-label="${esc(tt('分支', 'Branch'))}"` })}
             <span class="fv mono">${esc(git.head || '')}${git.clean === false ? ' *' : ''}</span>
            </div>`
         : ''
 
-    body.innerHTML = `<div class="cu-split">
-        <div class="cu-left">
-            <div class="cu-bar">
-                <input class="field" type="search" data-bt-q value="${esc(treeQuery)}" placeholder="${tt('搜索行为树节点…', 'Search tree…')}">
+    const focusToggleHtml = showFocusToggle
+        ? `<div class="bt-view-sw bt-focus-sw" role="group" aria-label="${esc(tt('聚焦范围', 'Focus scope'))}">
+            <button type="button" class="${effectiveFocus === 'learned' ? 'on' : ''}" data-bt-focus="learned" aria-pressed="${effectiveFocus === 'learned'}">${esc(tt(`成长 ${summary.custom}`, `Learned ${summary.custom}`))}</button>
+            <button type="button" class="${effectiveFocus === 'all' ? 'on' : ''}" data-bt-focus="all" aria-pressed="${effectiveFocus === 'all'}">${esc(tt(`全部 ${summary.total}`, `All ${summary.total}`))}</button>
+           </div>`
+        : ''
+
+    const hudItems = [
+        tt(`${summary.total} 节点`, `${summary.total} nodes`),
+        summary.custom ? tt(`${summary.custom} 成长`, `${summary.custom} learned`) : '',
+        summary.total_uses ? tt(`${summary.total_uses} 次触发`, `${summary.total_uses} triggers`) : '',
+        summary.commits ? tt(`${summary.commits} 次提交`, `${summary.commits} commits`) : '',
+    ].filter(Boolean)
+
+    body.innerHTML = `<div class="bt-shell${isCanvas ? ' mode-canvas' : ' mode-list'}">
+        <div class="bt-toolbar">
+            <div class="bt-view-sw" role="group" aria-label="${esc(tt('视图模式', 'View mode'))}">
+                <button type="button" class="${isCanvas ? 'on' : ''}" data-bt-view="canvas" aria-pressed="${isCanvas}">${icon('branch', 13)}<span>${tt('技能树', 'Tree')}</span></button>
+                <button type="button" class="${!isCanvas ? 'on' : ''}" data-bt-view="list" aria-pressed="${!isCanvas}">${icon('menu', 13)}<span>${tt('列表', 'List')}</span></button>
+            </div>
+            ${focusToggleHtml}
+            <input class="field bt-search" type="search" data-bt-q value="${esc(treeQuery)}" placeholder="${tt('搜索行为树节点…', 'Search tree…')}">
+            ${gitControls}
+            <div class="bt-tb-acts">
                 <button type="button" class="b" data-bt-new>${icon('plus', 13)}${tt('新建', 'New')}</button>
                 <button type="button" class="b" data-bt-sim-toggle aria-pressed="${simOpen}">${tt('仿真', 'Simulate')}</button>
             </div>
-            ${gitBar}
-            <div class="bt-explorer" data-bt-root></div>
         </div>
-        ${sashHtml('custom')}
-        <div class="cu-right">
-            <div data-bt-sim${simOpen ? '' : ' hidden'}>${simFormHtml()}</div>
-            <div data-bt-detail></div>
+        <div class="cu-split">
+            <div class="bt-stage"${isCanvas ? '' : ' hidden'}>
+                <div class="st-hud" aria-label="${esc(tt('树统计', 'Tree stats'))}">
+                    ${hudItems.map((txt) => `<span class="st-chip">${esc(txt)}</span>`).join('')}
+                </div>
+                <div class="st-canvas" data-bt-canvas></div>
+                <div class="st-legend" aria-hidden="true">
+                    <span><i class="sw sw-custom"></i>${tt('后天成长', 'Learned')}</span>
+                    <span><i class="sw sw-skeleton"></i>${tt('系统底座', 'Core')}</span>
+                    <span><i class="sw sw-context"></i>${tt('情境记忆', 'Context')}</span>
+                    <span><i class="sw sw-safety"></i>${tt('安全边界', 'Safety')}</span>
+                </div>
+                <div class="st-zoom" role="group" aria-label="${esc(tt('画布缩放', 'Canvas zoom'))}">
+                    <button type="button" class="b quiet st-fit" data-bt-fold-all>${canvasCollapsed.size > 0 ? tt('展开', 'Expand') : tt('收拢', 'Fold')}</button>
+                    <button type="button" class="pa" data-st-zoom-out aria-label="${esc(tt('缩小', 'Zoom out'))}">${icon('minus', 12)}</button>
+                    <span class="st-zoom-val" data-st-zoom-val>100%</span>
+                    <button type="button" class="pa" data-st-zoom-in aria-label="${esc(tt('放大', 'Zoom in'))}">${icon('plus', 12)}</button>
+                    <button type="button" class="b quiet st-fit" data-st-zoom-fit>${tt('适配', 'Fit')}</button>
+                </div>
+            </div>
+            <div class="cu-left bt-list-pane"${isCanvas ? ' hidden' : ''}>
+                <div class="bt-explorer" data-bt-root></div>
+            </div>
+            ${sashHtml('custom')}
+            <div class="cu-right bt-detail-pane${isCanvas && !treeDrawerOpen && !addingNode && !simOpen ? ' collapsed' : ''}" data-bt-drawer>
+                ${isCanvas ? `<div class="bt-drawer-bar"><span class="bt-drawer-title">${tt('节点详情', 'Inspector')}</span><button type="button" class="pa" data-bt-drawer-close aria-label="${esc(tt('收起', 'Close'))}">${icon('close', 13)}</button></div>` : ''}
+                <div data-bt-sim${simOpen ? '' : ' hidden'}>${simFormHtml()}</div>
+                <div data-bt-detail></div>
+            </div>
         </div>
     </div>`
 
     const exp = body.querySelector('[data-bt-root]')
+    const canvasHost = body.querySelector('[data-bt-canvas]')
+    const stageEl = body.querySelector('.bt-stage')
+    const drawerEl = body.querySelector('[data-bt-drawer]')
     const detail = body.querySelector('[data-bt-detail]')
     const sim = body.querySelector('[data-bt-sim]')
     const simToggle = body.querySelector('[data-bt-sim-toggle]')
     const simForm = sim.querySelector('[data-bt-sim-form]')
     const simStrip = sim.querySelector('[data-bt-sim-result]')
+    const foldAllBtn = body.querySelector('[data-bt-fold-all]')
+    let curFocus = effectiveFocus
+    let layout = null
+    let viewport = null
+
+    const syncDrawer = () => {
+        if (!drawerEl || !isCanvas) return
+        const show = treeDrawerOpen || addingNode || simOpen
+        drawerEl.classList.toggle('collapsed', !show)
+    }
+
+    const syncFoldAllBtn = () => {
+        if (!foldAllBtn) return
+        const hasFolded = canvasCollapsed.size > 0
+        foldAllBtn.textContent = hasFolded ? tt('展开', 'Expand') : tt('收拢', 'Fold')
+    }
+
+    const drawCanvas = ({ refit = false } = {}) => {
+        if (!canvasHost) return
+        if (!treeNodes.length) {
+            canvasHost.innerHTML = empty(tt('行为树为空', 'No nodes'))
+            return
+        }
+        const q = treeQuery.trim().toLowerCase()
+        const pathSet = new Set(simResult?.lit_paths.flat())
+        const hitName = simResult?.primary?.name || null
+        const ctxSet = new Set(simResult?.contexts.map((node) => node.name))
+        const forceVisible = new Set([...pathSet, ...ctxSet])
+        if (hitName) forceVisible.add(hitName)
+        const projected = projectSkillTree(treeNodes, {
+            focusMode: curFocus,
+            collapsed: canvasCollapsed,
+            expandedCore: canvasExpandedCore,
+            forceVisible,
+            query: q,
+        })
+        const prevWidth = layout ? layout.width : 0
+        layout = computeUpwardLayout(projected.nodes)
+        const prevState = (!refit && viewport && Math.abs(layout.width - prevWidth) < 40) ? { ...viewport.state } : null
+        canvasHost.innerHTML = renderSkillTreeSvg(layout, {
+            selectedName: addingNode ? null : selectedNode,
+            ancestors: addingNode ? new Set() : ancestorSetOf(projected.nodes, selectedNode),
+            query: q,
+            simPathSet: pathSet,
+            simHitName: hitName,
+            simCtxSet: ctxSet,
+        })
+        viewport = wireSkillTreeViewport(stageEl || canvasHost, layout, {
+            onSelect: (name) => {
+                addingNode = false
+                selectedNode = name
+                treeDrawerOpen = true
+                syncDrawer()
+                drawExplorer()
+                drawCanvas()
+                drawInspector()
+            },
+            onFold: (name) => {
+                if (canvasCollapsed.has(name)) canvasCollapsed.delete(name)
+                else canvasCollapsed.add(name)
+                syncFoldAllBtn()
+                drawCanvas({ refit: true })
+            },
+        })
+        if (viewport && prevState) {
+            viewport.state.scale = prevState.scale
+            viewport.state.tx = prevState.tx
+            viewport.state.ty = prevState.ty
+            const vpEl = canvasHost.querySelector('[data-st-viewport]')
+            if (vpEl) vpEl.setAttribute('transform', `translate(${prevState.tx.toFixed(1)} ${prevState.ty.toFixed(1)}) scale(${prevState.scale.toFixed(3)})`)
+            const lbl = (stageEl || canvasHost).querySelector('[data-st-zoom-val]')
+            if (lbl) lbl.textContent = `${Math.round(prevState.scale * 100)}%`
+        }
+        syncFoldAllBtn()
+    }
 
     const drawExplorer = () => {
+        if (!exp) return
         const q = treeQuery.trim().toLowerCase()
         const pathSet = new Set(simResult?.lit_paths.flat())
         const hitName = simResult?.primary?.name
         const ctxSet = new Set(simResult?.contexts.map((node) => node.name))
         exp.innerHTML = treeNodes.length
-            ? (renderTreeNodesHtml(treeNodes, 0, q, pathSet, hitName, ctxSet) || empty(tt('没有匹配的节点', 'No matching nodes'), ''))
+            ? (renderTreeNodesHtml(treeNodes, 0, q, pathSet, hitName, ctxSet, curFocus === 'learned') || empty(tt('没有匹配的节点', 'No matching nodes'), ''))
             : empty(tt('行为树为空', 'No nodes'))
     }
 
@@ -1089,7 +1249,7 @@ async function renderTree(app, body) {
                 kind, under, when: whenObj, do: doVal,
             })
             if (!r.ok) return said(r)
-            addingNode = false; selectedNode = String(fd.get('name') || '').trim()
+            addingNode = false; selectedNode = String(fd.get('name') || '').trim(); treeDrawerOpen = true
             if (under) treeExpanded.add(under)
             toast(tt('已添加节点', 'Node created'))
             renderTree(app, body)
@@ -1153,15 +1313,18 @@ async function renderTree(app, body) {
         if (simResult.primary) {
             selectedNode = simResult.primary.name
             addingNode = false
+            treeDrawerOpen = true
         }
+        syncDrawer()
         drawExplorer()
-        exp.querySelector('.sim-hit')?.scrollIntoView({ block: 'nearest' })
+        drawCanvas({ refit: true })
+        exp?.querySelector('.sim-hit')?.scrollIntoView({ block: 'nearest' })
         drawInspector()
         simStrip.innerHTML = simResultHtml()
     }
 
     const qIn = body.querySelector('[data-bt-q]')
-    if (qIn) qIn.oninput = () => { treeQuery = qIn.value; drawExplorer() }
+    if (qIn) qIn.oninput = () => { treeQuery = qIn.value; drawExplorer(); drawCanvas() }
     const branchSel = body.querySelector('[data-bt-branch]')
     if (branchSel && gitBranches) {
         wireSelect(branchSel, {
@@ -1200,20 +1363,82 @@ async function renderTree(app, body) {
     }
 
     body.onclick = async (e) => {
+        const viewBtn = e.target.closest('[data-bt-view]')
+        if (viewBtn) {
+            const next = viewBtn.dataset.btView === 'list' ? 'list' : 'canvas'
+            if (next !== treeViewMode) {
+                treeViewMode = next
+                prefs.set('customizations.treeView', treeViewMode)
+                await renderTree(app, body)
+            }
+            return
+        }
+        const focusBtn = e.target.closest('[data-bt-focus]')
+        if (focusBtn) {
+            const next = focusBtn.dataset.btFocus === 'learned' ? 'learned' : 'all'
+            if (next !== curFocus) {
+                curFocus = next
+                treeFocusMode = next
+                prefs.set('customizations.treeFocus', next)
+                canvasExpandedCore = new Set()
+                canvasCollapsed = defaultCollapsedSet(treeNodes, { focusMode: curFocus })
+                body.querySelectorAll('[data-bt-focus]').forEach((b) => {
+                    const on = b.dataset.btFocus === curFocus
+                    b.classList.toggle('on', on)
+                    b.setAttribute('aria-pressed', String(on))
+                })
+                drawExplorer()
+                drawCanvas({ refit: true })
+            }
+            return
+        }
+        const foldBtn = e.target.closest('[data-bt-fold]')
+        if (foldBtn) {
+            const name = foldBtn.dataset.btFold
+            if (canvasCollapsed.has(name)) canvasCollapsed.delete(name)
+            else canvasCollapsed.add(name)
+            drawCanvas({ refit: true })
+            return
+        }
+        const coreBtn = e.target.closest('[data-bt-core-toggle]')
+        if (coreBtn) {
+            const name = coreBtn.dataset.btCoreToggle
+            if (canvasExpandedCore.has(name)) canvasExpandedCore.delete(name)
+            else canvasExpandedCore.add(name)
+            drawCanvas({ refit: true })
+            return
+        }
+        if (e.target.closest('[data-bt-fold-all]')) {
+            if (canvasCollapsed.size > 0) {
+                canvasCollapsed = new Set()
+            } else {
+                canvasCollapsed = defaultCollapsedSet(treeNodes, { focusMode: curFocus, budget: 0 })
+            }
+            drawCanvas({ refit: true })
+            return
+        }
+        if (e.target.closest('[data-bt-drawer-close]')) {
+            treeDrawerOpen = false
+            addingNode = false
+            syncDrawer()
+            return
+        }
         if (e.target.closest('[data-bt-sim-toggle]')) {
             simOpen = !simOpen
             sim.hidden = !simOpen
             simToggle.setAttribute('aria-pressed', String(simOpen))
+            syncDrawer()
             return
         }
         if (e.target.closest('[data-bt-sim-clear]')) {
             simResult = null
             simStrip.innerHTML = ''
             drawExplorer()
+            drawCanvas()
             return
         }
-        if (e.target.closest('[data-bt-new]')) { addingNode = true; drawExplorer(); drawInspector(); return }
-        if (e.target.closest('[data-bt-cancel]')) { addingNode = false; drawExplorer(); drawInspector(); return }
+        if (e.target.closest('[data-bt-new]')) { addingNode = true; treeDrawerOpen = true; syncDrawer(); drawExplorer(); drawCanvas(); drawInspector(); return }
+        if (e.target.closest('[data-bt-cancel]')) { addingNode = false; syncDrawer(); drawExplorer(); drawCanvas(); drawInspector(); return }
         const tog = e.target.closest('[data-bt-toggle]')
         if (tog) {
             const name = tog.dataset.btToggle
@@ -1221,7 +1446,16 @@ async function renderTree(app, body) {
             drawExplorer(); return
         }
         const sel = e.target.closest('[data-bt-sel]')
-        if (sel) { addingNode = false; selectedNode = sel.dataset.btSel; drawExplorer(); drawInspector(); return }
+        if (sel) {
+            addingNode = false
+            selectedNode = sel.dataset.btSel
+            treeDrawerOpen = true
+            syncDrawer()
+            drawExplorer()
+            drawCanvas()
+            drawInspector()
+            return
+        }
         const up = e.target.closest('[data-bt-up]')
         if (up) {
             const name = up.dataset.btUp, sib = siblingsOf(treeNodes, name)
@@ -1254,6 +1488,7 @@ async function renderTree(app, body) {
         }
     }
     drawExplorer()
+    drawCanvas()
     drawInspector()
 }
 

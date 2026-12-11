@@ -579,6 +579,162 @@ class AcpSilentDoneRegressionTests(unittest.TestCase):
                 else:
                     os.environ["HARNESS_HOME"] = prev
 
+    def test_direct_owner_turn_rejects_end_turn_silent_and_never_swallows_acp_reply(self):
+        """Exact regression for a direct 1:1 owner turn where `end_turn_silent` is called
+        while waiting for a background task and the resumed answer arrives in the same batch
+        with a thought + reply and zero intermediate suppressed text."""
+        silent_result: list[dict] = []
+
+        def _script(run):
+            run.allow_silent_turn = False
+            silent_result.append(run._end_turn_silent("Waiting 1s for background task"))
+            run.on_acp_update({
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": "Background task finished; answering owner."},
+            })
+            run.on_acp_update({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Here is the verified answer."},
+            })
+
+        live, done, trace, messages = self._run_acp_script(_script)
+        self.assertEqual(len(silent_result), 1)
+        self.assertFalse(silent_result[0]["ok"])
+        self.assertFalse(silent_result[0]["silent"])
+        self.assertIn("error", silent_result[0])
+        self.assertEqual("".join(p for k, p in live if k == "text"), "Here is the verified answer.")
+        self.assertEqual(done, [("reply", "Here is the verified answer.")])
+        self.assertEqual([r for r in trace if r.get("event") == "done"], [])
+        self.assertEqual([r["text"] for r in trace if r.get("event") == "agent_message"], ["Here is the verified answer."])
+        self.assertEqual(messages[-1]["content"], "Here is the verified answer.")
+
+    def test_session_allow_silent_turn_matrix_and_api_parity(self):
+        from harness_agent.memory.state import Identity
+        from harness_agent.places.chats import Chats
+        from harness_agent.runtime.session import Session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prev = os.environ.get("HARNESS_HOME")
+            os.environ["HARNESS_HOME"] = tmp
+            try:
+                ident = Identity("default")
+                chats = Chats(ident)
+                try:
+                    sess = Session(ident, None, session="main", chats=chats)
+                    # Direct 1:1 private owner `say()` turn: silent exit is refused.
+                    sess._job_kind = "owner"
+                    sess.authority = "owner"
+                    sess._silent_only = False
+                    sess.place = {"id": "repo", "others": False}
+                    sess._current_action = {"name": "respond", "chat": "main"}
+                    self.assertFalse(sess._allow_silent_turn())
+                    host_tools = sess._host_tools(None)
+                    res_owner = host_tools["life"]["end_turn_silent"](reason="waiting")
+                    self.assertFalse(res_owner["ok"])
+                    self.assertFalse(res_owner["silent"])
+                    self.assertIsNone(getattr(sess, "_silent_tool_note", None))
+
+                    # Autonomous wake turn: silent exit is allowed.
+                    sess._job_kind = "wake"
+                    sess._current_action = {"name": "wake", "chat": "main"}
+                    self.assertTrue(sess._allow_silent_turn())
+                    res_wake = host_tools["life"]["end_turn_silent"](reason="nothing new")
+                    self.assertTrue(res_wake["ok"])
+                    self.assertTrue(res_wake["silent"])
+                    self.assertEqual(sess._silent_tool_note, "nothing new")
+
+                    # Shared room turn: silent exit is allowed even on owner/member traffic.
+                    sess._job_kind = "owner"
+                    sess._current_action = {"name": "respond", "chat": "main"}
+                    sess.place = {"id": "commons", "others": True}
+                    self.assertTrue(sess._allow_silent_turn())
+
+                    # Quiet review: silent exit is allowed.
+                    sess.place = {"id": "repo", "others": False}
+                    sess._silent_only = True
+                    self.assertTrue(sess._allow_silent_turn())
+
+                    # Non-owner authority or delegated turn: silent exit is allowed.
+                    sess._silent_only = False
+                    sess.authority = "other"
+                    self.assertTrue(sess._allow_silent_turn())
+                    sess.authority = "owner"
+                    sess._job_kind = "delegated"
+                    self.assertTrue(sess._allow_silent_turn())
+                finally:
+                    chats.close()
+            finally:
+                if prev is None:
+                    os.environ.pop("HARNESS_HOME", None)
+                else:
+                    os.environ["HARNESS_HOME"] = prev
+
+    def test_native_api_task_run_rejects_end_turn_silent_when_disallowed(self):
+        import json
+        from types import SimpleNamespace
+        from harness_agent.memory.state import Identity
+        from harness_agent.runtime.life import Life
+
+        class _ScriptedNativeChat:
+            model = "scripted-native-test"
+            backend = "openrouter"
+            uses_native_tools = True
+
+            def __init__(self):
+                self.calls = []
+
+            def complete(self, system, messages, **options):
+                self.calls.append(json.loads(json.dumps(messages, default=str)))
+                if len(self.calls) == 1:
+                    return SimpleNamespace(
+                        text="",
+                        reasoning="",
+                        reasoning_details=[],
+                        tool_calls=[{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "end_turn_silent", "arguments": '{"reason": "wait"}'},
+                        }],
+                        usage={"input_tokens": 10, "output_tokens": 5, "cost_usd": 0.0, "finish_reason": "tool_calls"},
+                        response_id=None,
+                        seconds=0.01,
+                    )
+                return SimpleNamespace(
+                    text="Direct reply to owner.",
+                    reasoning="",
+                    reasoning_details=[],
+                    tool_calls=[],
+                    usage={"input_tokens": 10, "output_tokens": 5, "cost_usd": 0.0, "finish_reason": "stop"},
+                    response_id=None,
+                    seconds=0.01,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prev = os.environ.get("HARNESS_HOME")
+            os.environ["HARNESS_HOME"] = tmp
+            try:
+                chat = _ScriptedNativeChat()
+                life = Life(Identity("default"), model=lambda *a, **k: chat, orient_on_start=False)
+                life.start()
+                try:
+                    sess = life._session("main")
+                    sess.chat = chat
+                    ans = sess.turn("Did I turn this setting on before?")
+                    self.assertEqual(ans, "Direct reply to owner.")
+                    self.assertEqual(len(chat.calls), 2)
+                    tool_msg = next(m for m in chat.calls[1] if m.get("role") == "tool")
+                    payload = json.loads(tool_msg["content"])
+                    self.assertFalse(payload["ok"])
+                    self.assertFalse(payload["silent"])
+                    self.assertIn("error", payload)
+                finally:
+                    life.close()
+            finally:
+                if prev is None:
+                    os.environ.pop("HARNESS_HOME", None)
+                else:
+                    os.environ["HARNESS_HOME"] = prev
+
 
 if __name__ == "__main__":
     unittest.main()

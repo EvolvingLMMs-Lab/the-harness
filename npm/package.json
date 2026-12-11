@@ -1,7 +1,7 @@
 {
   "name": "@lmmslab/harness",
   "version": "0.0.0",
-  "description": "Automatic Control for intelligence in action",
+  "description": "An autonomous agent that lives and grows with you: persistent memory, self-built skills, and local automation for Claude Code, Codex, or any LLM.",
   "license": "MIT",
   "homepage": "https://harness.lmms-lab.com",
   "repository": {
@@ -11,7 +11,7 @@
   "bugs": {
     "url": "https://github.com/EvolvingLMMs-Lab/the-harness/issues"
   },
-  "keywords": ["agent", "harness", "automation", "computer-use", "mcp"],
+  "keywords": ["agent", "autonomous-agent", "agent-harness", "harness", "ghost-bot", "behavior-tree", "claude-code", "codex", "coding-agent", "memory", "browser", "computer-use", "acp", "mcp"],
   "bin": {
     "the-harness": "bin/harness.js",
     "harness": "bin/harness.js"

@@ -148,12 +148,13 @@ test('Behavior Tree dry run posts the probe, expands and highlights paths, and c
     requests.length = 0
     const body = hostEl.querySelector('.cu-body')
     const explorer = new MockEl()
+    const canvas = new MockEl()
     const inspector = new MockEl()
     const panel = new MockEl()
     const toggle = new MockEl('button')
     const form = new MockEl('form')
     const strip = new MockEl()
-    body.parts = { '[data-bt-root]': explorer, '[data-bt-detail]': inspector,
+    body.parts = { '[data-bt-root]': explorer, '[data-bt-canvas]': canvas, '[data-bt-detail]': inspector,
         '[data-bt-sim]': panel, '[data-bt-sim-toggle]': toggle }
     panel.parts = { '[data-bt-sim-form]': form, '[data-bt-sim-result]': strip }
     panel.hidden = true
@@ -164,6 +165,11 @@ test('Behavior Tree dry run posts the probe, expands and highlights paths, and c
 
     await customizations.open(makeApp(), 'tree')
     assert.equal(requests[0].url, '/api/agent/tree?identity=gemini&all=1')
+    assert.match(body.innerHTML, /class="bt-shell mode-canvas"/)
+    assert.match(body.innerHTML, /data-bt-view="canvas"/)
+    assert.match(body.innerHTML, /data-bt-view="list"/)
+    assert.match(canvas.innerHTML, /<svg class="st-svg"/)
+    assert.match(canvas.innerHTML, /data-bt-sel="mute_folder"/)
     assert.match(body.innerHTML, /data-bt-sim-toggle aria-pressed="false"/)
     assert.doesNotMatch(explorer.innerHTML, /data-bt-node="mute_folder"/)
     await click('[data-bt-sim-toggle]')
@@ -186,6 +192,8 @@ test('Behavior Tree dry run posts the probe, expands and highlights paths, and c
     assert.match(explorer.innerHTML, /class="bt-row sim-path"[^>]+data-bt-node="folders"/)
     assert.match(explorer.innerHTML, /class="bt-row on sim-path sim-hit"[^>]+data-bt-node="mute_folder"/)
     assert.match(explorer.innerHTML, /class="bt-row sim-path sim-ctx"[^>]+data-bt-node="folder_hint"/)
+    assert.match(canvas.innerHTML, /class="st-node[^"]*sim-hit[^"]*"[^>]+data-bt-sel="mute_folder"/)
+    assert.match(canvas.innerHTML, /class="st-node[^"]*sim-ctx[^"]*"[^>]+data-bt-sel="folder_hint"/)
     assert.match(inspector.innerHTML, /data-bt-edit="mute_folder"/)
     assert.match(strip.innerHTML, /0-LLM/)
     assert.match(strip.innerHTML, /1\.25 ms/)
@@ -196,4 +204,10 @@ test('Behavior Tree dry run posts the probe, expands and highlights paths, and c
     await click('[data-bt-sim-clear]')
     assert.equal(strip.innerHTML, '')
     assert.doesNotMatch(explorer.innerHTML, /sim-(?:path|hit|ctx)/)
+    assert.doesNotMatch(canvas.innerHTML, /sim-(?:path|hit|ctx)/)
+
+    await click('[data-bt-view]', { btView: 'list' })
+    assert.match(body.innerHTML, /class="bt-shell mode-list"/)
+    await click('[data-bt-view]', { btView: 'canvas' })
+    assert.match(body.innerHTML, /class="bt-shell mode-canvas"/)
 })

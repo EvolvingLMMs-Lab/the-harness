@@ -111,7 +111,7 @@ def classify_error_kind(error: BaseException | str | None, *, code: str | None =
     )):
         return "rate_limit"
     try:
-        from harness.runtime.decision.model import is_context_overflow
+        from harness.sdk import is_context_overflow
 
         if error is not None and is_context_overflow(error):
             return "context_overflow"

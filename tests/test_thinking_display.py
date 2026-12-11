@@ -204,18 +204,22 @@ class TuiThinkingDisplayTests(unittest.TestCase):
             "time": 1700000001,
         }
 
-        # Collapsed (default): no raw monologue leaks into main scrollback
-        self.assertEqual(tui_agent.lines(reply_rec, thinking="collapsed"), [("answer", "Final answer.")])
+        # Collapsed (default): single-line dim header above plain replies and thought steps
+        self.assertEqual(
+            tui_agent.lines(reply_rec, thinking="collapsed"),
+            [("  · Thought (3.4s)", "dim"), ("answer", "Final answer.")],
+        )
         collapsed_step = tui_agent.lines(thought_step, thinking="collapsed")
         self.assertEqual(collapsed_step, [("  · Thought (2.4s)", "dim")])
 
-        # Expanded: reply shows dimmed italic reasoning before answer; step includes snippet
+        # Expanded: reply shows dimmed italic reasoning before answer; step renders multiline dim italic
         expanded_reply = tui_agent.lines(reply_rec, thinking="expanded")
         self.assertEqual(len(expanded_reply), 2)
         self.assertEqual(expanded_reply[0], ("Line 1 internal\nLine 2 internal", "dim italic"))
         self.assertEqual(expanded_reply[1], ("answer", "Final answer."))
         expanded_step = tui_agent.lines(thought_step, thinking="expanded")
-        self.assertIn("Internal monologue", expanded_step[0][0])
+        self.assertEqual(expanded_step[0], ("  · Thought (2.4s)", "dim"))
+        self.assertEqual(expanded_step[1], ("Internal monologue about checking git status first.", "dim italic"))
 
         # Hidden: omits thought steps and reasoning from main scrollback
         self.assertEqual(tui_agent.lines(reply_rec, thinking="hidden"), [("answer", "Final answer.")])
@@ -243,7 +247,9 @@ class TuiThinkingDisplayTests(unittest.TestCase):
         item = {"kind": "reasoning", "text": "Step A\nStep B", "keys": {}}
 
         chat.thinking_mode = "collapsed"
-        self.assertEqual(chat._item(item, {}), [])
+        collapsed = chat._item(item, {})
+        self.assertEqual(len(collapsed), 1)
+        self.assertEqual(collapsed[0].plain, "  · Thought")
 
         chat.thinking_mode = "hidden"
         self.assertEqual(chat._item(item, {}), [])
@@ -252,6 +258,55 @@ class TuiThinkingDisplayTests(unittest.TestCase):
         rendered = chat._item(item, {})
         self.assertEqual(len(rendered), 1)
         self.assertIn("Step A", rendered[0].plain)
+
+    def test_classic_task_show_wires_thinking_mode_through_transcript_items(self):
+        from types import SimpleNamespace
+        from harness.core.lanes import Lanes
+
+        record = {"event": "thought_segment", "text": "Step A\nStep B"}
+
+        def _run_show(mode: str) -> list:
+            printed = []
+            chat = object.__new__(TuiChat)
+            chat.generation = 0
+            chat.program = None
+            chat.host = None
+            chat.seen = []
+            chat.answers = []
+            chat.names = {}
+            chat.lanes = Lanes()
+            chat.thinking_mode = mode
+            chat.app = SimpleNamespace(invalidate=lambda: None)
+            chat._print = lambda *lines: printed.extend(lines)
+            chat.show(record)
+            return printed
+
+        collapsed = _run_show("collapsed")
+        self.assertEqual(len(collapsed), 1)
+        self.assertEqual(collapsed[0].plain, "  · Thought")
+
+        expanded = _run_show("expanded")
+        self.assertEqual(len(expanded), 1)
+        self.assertIn("Step A", expanded[0].plain)
+        self.assertIn("Step B", expanded[0].plain)
+
+        self.assertEqual(_run_show("hidden"), [])
+
+    def test_live_thinking_pane_streams_only_in_expanded_mode_before_text(self):
+        chat = object.__new__(TuiChat)
+        chat.live = {"text": "", "reasoning": "Analyzing step 1\nAnalyzing step 2"}
+
+        chat.thinking_mode = "collapsed"
+        self.assertFalse(chat._show_live_thinking())
+
+        chat.thinking_mode = "hidden"
+        self.assertFalse(chat._show_live_thinking())
+
+        chat.thinking_mode = "expanded"
+        self.assertTrue(chat._show_live_thinking())
+
+        chat.live = {"text": "Answer started", "reasoning": "Analyzing step 1"}
+        self.assertFalse(chat._show_live_thinking())
 
     def test_details_skips_slim_stubs_reads_message_count_and_hydrates_ctrl_o(self):
         from urllib.parse import parse_qs, urlsplit

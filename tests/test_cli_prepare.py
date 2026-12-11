@@ -25,7 +25,7 @@ class PrepareTests(unittest.TestCase):
         install.assert_called_once_with(environment, log=cli._note)
         packages.install.assert_not_called()
         self.assertEqual(output.call_args.args[0]["provisioned"], [
-            {"name": "tui", "what": "frontend", "installed": True, "environment": "/prepared/tui"}])
+            {"name": "tui", "what": "frontend", "installed": True, "environment": str(environment.directory)}])
 
     def test_terminal_preparation_is_not_silently_ignored_with_update(self):
         args = cli.parser(packages=False).parse_args(["install", "--tui", "--update"])

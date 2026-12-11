@@ -637,6 +637,10 @@ class AcpSession(Session):
             self.options = value.get("configOptions") or []
         elif kind == "available_commands_update":
             self.commands = value.get("availableCommands") or []
+        elif kind == "agent_thought_chunk" and self.active is not None and self.replay is None:
+            part = value.get("content") or {}
+            if part.get("type") == "text" and part.get("text"):
+                self.trace.emit("thought_segment", text=str(part["text"]))
         elif kind == "agent_message_chunk" and self.active is not None:
             part = value.get("content") or {}
             if part.get("type") == "text":

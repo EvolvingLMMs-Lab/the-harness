@@ -86,10 +86,25 @@ def _item(kind: str, role: str, text="", **keys) -> dict:
     return {"kind": kind, "role": role, "text": "" if text is None else str(text), "keys": keys}
 
 
-def items(record: dict, names: dict, timeline: bool = False) -> list[dict]:
-    """A record's items; `names` (filled in here) names the spans and entries started so far,
-    `timeline` adds the model calls and how the episode ended."""
+# Private key in the per-stream context, separate from span and entry identifiers.
+_THOUGHT_SEGMENT_SEEN = object()
+
+
+def items(record: dict, names: dict, timeline: bool = False, *, thinking: bool | None = None) -> list[dict]:
+    """A record's items; `names` retains span/entry names and per-turn display state.
+    `timeline` adds model calls and episode endings. `thinking` independently controls
+    provider-reported reasoning; by default it follows `timeline`."""
     kind, get = record.get("event") or "", record.get
+    show_thinking = timeline if thinking is None else thinking
+    if kind in ("reset", "user_message", "agent_message", "turn_result", "external_turn_end", "done", "interrupted"):
+        names.pop(_THOUGHT_SEGMENT_SEEN, None)
+    if kind == "thought_segment":
+        text = str(get("text") or "")
+        if show_thinking and text.strip():
+            names[_THOUGHT_SEGMENT_SEEN] = True
+            return [_item("reasoning", "thinking", text)]
+        return []
+    segments_seen = names.pop(_THOUGHT_SEGMENT_SEEN, False) if kind == "model_reply" else False
     said = SAID.get(kind)
     if said and (timeline or len(said) == 3) and get("reason") != "think":
         fields = defaultdict(str, {"source": "model", **{key: value for key, value in record.items() if value is not None}})
@@ -138,7 +153,8 @@ def items(record: dict, names: dict, timeline: bool = False) -> list[dict]:
     if kind == "model_reply":
         reply = presentation(record)
         shown, body, thought = reply.get("kind"), reply.get("body") or "", reply.get("thought") or ""
-        out = [_item("reasoning", "thinking", get("reasoning"))] if timeline and get("reasoning") else []
+        out = ([_item("reasoning", "thinking", get("reasoning"))]
+               if show_thinking and get("reasoning") and not segments_seen else [])
         if shown in ("invalid", "message"):
             out.append(_item(shown, "agent", (get("text") or "") if shown == "invalid" else body))
         else:
@@ -299,9 +315,9 @@ def item_lines(item: dict) -> list[tuple[str, str]]:
             if not (len(form) > 2 and form[2]) or line.strip()]
 
 
-def record_lines(record, names, timeline=False) -> list[tuple[str, str]]:
-    """The lines of one record, each with its role. Names and timeline are passed to items()."""
-    return [line for found in items(record, names, timeline) for line in item_lines(found)]
+def record_lines(record, names, timeline=False, *, thinking=None) -> list[tuple[str, str]]:
+    """The lines of one record, each with its role, using the shared item renderer."""
+    return [line for found in items(record, names, timeline, thinking=thinking) for line in item_lines(found)]
 
 
 class TextTranscript:
@@ -309,15 +325,16 @@ class TextTranscript:
     lane (blank for the conversation's own: the user's messages, its status); with
     `timeline`, the lines a finished episode's record shows too (record_lines)."""
 
-    def __init__(self, timeline=False):
+    def __init__(self, timeline=False, *, thinking=None):
         self.names = {}
         self.lanes = Lanes()
         self.timeline = timeline
+        self.thinking = thinking
         self.width = len("model")
 
     def parts(self, record) -> list[tuple[str, str, str]]:
         """The lines of `record` as (kind, lane path, text)."""
-        lines = record_lines(record, self.names, timeline=self.timeline)
+        lines = record_lines(record, self.names, timeline=self.timeline, thinking=self.thinking)
         path = self.lanes.add(record) or ""
         self.width = max(self.width, len(path))
         return [(kind, path, text) for kind, text in lines]

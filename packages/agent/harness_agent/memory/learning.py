@@ -1038,7 +1038,7 @@ def run_test(code, test, *, name=None, folder=None) -> dict:
 def check_loader_gate(item) -> dict:
     """Validate an executable Candidate through the real kernel `stage_entries` loader gate
     before admission so a skill that passes `run_test` cannot break TaskRun startup."""
-    from harness.runtime.learning.library import stage_entries
+    from harness.sdk import stage_entries
 
     rev = item.revision()
     try:
@@ -1118,7 +1118,7 @@ class Learning:
         return value if value in MODES else "on"
 
     def learner(self):
-        from harness.runtime.learning.learner import Learner
+        from harness.sdk import Learner
 
         return Learner(self.identity.library, {"path": str(self.identity.library), "learn": "on"}, create=True)
 
@@ -1885,7 +1885,7 @@ class Learning:
         - an executable skill (`SKILL.md` + `program.py` + `test.py`, self-tested in a fresh stdlib interpreter), or
         - a reusable non-code behavior (`SKILL.md` only, e.g. `write_blog`, `review_pr`) that becomes a first-class
           action in the agent's growing repertoire and triggers Behavior Tree context branches when invoked."""
-        from harness.runtime.learning.learner import candidate
+        from harness.sdk import candidate
 
         raw_name = str(proposal.get("name") or "").strip()
         if not raw_name:
@@ -2236,7 +2236,7 @@ class Learning:
         row = learner.index().get(key) or {}
         previous = [h for h in row.get("history") or [] if h.get("revision") and h.get("revision") != row.get("revision")]
         if previous:
-            from harness.runtime.learning.library import Revision
+            from harness.sdk import Revision
 
             item = Revision.read(learner.directory, previous[-1]["revision"])
             atomic_write(learner.directory / "skills" / f"{_slug(name)}.py", item.source)
@@ -2261,7 +2261,7 @@ class Learning:
         previous = ""
         older = [r for r in revisions if r != row.get("revision")]
         if older:
-            from harness.runtime.learning.library import Revision
+            from harness.sdk import Revision
 
             previous = Revision.read(learner.directory, older[-1]).source
         text = "".join(difflib.unified_diff(previous.splitlines(True), current.splitlines(True),

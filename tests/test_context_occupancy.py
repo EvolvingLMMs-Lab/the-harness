@@ -3,6 +3,7 @@ Session, Life.context(), overview, and TUI."""
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import sqlite3
@@ -193,6 +194,23 @@ class ChatsLifecycleTests(unittest.TestCase):
                 # On Windows, unlink also checks that SQLite has released the OS handle.
                 path.unlink()
                 self.assertFalse(path.exists())
+
+    def test_dropped_life_without_close_still_closes_chats_connection(self):
+        """Dropping a `Life` the caller no longer references (without calling `.close()`)
+        must not leave its chats.db connection open: `Life.__init__` must not plant a
+        callback on `identity` (`_mount_index_provider`) that keeps the whole `Life` --
+        and its open SQLite handle -- alive for as long as `identity` itself is alive."""
+        with tempfile.TemporaryDirectory() as tmp:
+            identity = Identity("cleanup-dropped-life", root=tmp)
+            life = Life(identity, orient_on_start=False)
+            connection = life.chats._db()
+            del life
+            gc.collect()
+            with self.assertRaises(
+                sqlite3.ProgrammingError,
+                msg="chats.db connection stayed open after Life was dropped",
+            ):
+                connection.execute("SELECT 1")
 
 
 if __name__ == "__main__":

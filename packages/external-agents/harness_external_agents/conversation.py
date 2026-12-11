@@ -448,6 +448,7 @@ class AcpConversationRun:
         self.cancel_timeout: float = 8.0
         self._silent_note: str | None = None
         self._silent_epoch: int = 0
+        self.allow_silent_turn: bool = True
         self._active_tools: dict[str, dict[str, Any]] = {}
         self._seen_tool_calls: dict[str, dict[str, Any]] = {}
         self._suppressed_tools: set[str] = set()
@@ -515,7 +516,16 @@ class AcpConversationRun:
         return server.schema_hash() != opened_hash
 
     def _end_turn_silent(self, reason: str = "") -> dict[str, Any]:
-        """End the current turn silently without sending a visible reply to the user."""
+        """End the current autonomous wake or shared-room turn silently without sending a visible reply. Do not call this to wait for background tasks or during a direct 1:1 reply to the owner."""
+        if not getattr(self, "allow_silent_turn", True):
+            return {
+                "ok": False,
+                "silent": False,
+                "error": (
+                    "end_turn_silent is only available on autonomous wakes and shared rooms; "
+                    "reply in plain text to the owner instead (do not use it to wait for background tasks)."
+                ),
+            }
         note = str(reason or "").strip() or "no reply needed"
         with self._lock:
             self._silent_note = note

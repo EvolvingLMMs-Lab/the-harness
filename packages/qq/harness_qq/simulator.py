@@ -43,17 +43,28 @@ class Simulator:
         self._message_id = 1000
         self.address = ""
         self._listener = None
+        self._closed = False
 
     async def start(self, address: str = "ws://127.0.0.1:0") -> str:
+        self._closed = False
         self._listener = await listen(address, self._accept)
         self.address = self._listener.address
         return self.address
 
     async def close(self) -> None:
+        self._closed = True
+        for conn in list(self.connections) + list(self.kicked):
+            conn.drop()
         if self._listener:
-            await self._listener.close()
+            listener, self._listener = self._listener, None
+            await listener.close()
+        for conn in list(self.connections) + list(self.kicked):
+            conn.drop()
 
     def _accept(self, conn) -> None:
+        if self._closed:
+            conn.drop()
+            return
         for older in self.connections:  # one account, online in one place
             older.send({"post_type": "meta_event", "meta_event_type": "heartbeat", "self_id": self.self_id,
                         "time": int(time.time()), "interval": 5000, "status": {"online": False, "good": False}})

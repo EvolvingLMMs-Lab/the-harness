@@ -12,13 +12,22 @@ about = { en = "Your GitHub notifications through the gh command line (signed in
 serve = ["--config", "{config}", "--wake", "{wake}", "--scope", "{scope}"]
 
 [[channel.fields]]
+id = "repos"
+kind = "text"
+label = { en = "Repositories", zh = "仓库" }
+help = { en = "owner/repo, comma-separated; watches issues and pull requests directly", zh = "owner/repo，用逗号分隔；直接跟进这些仓库的 Issue 和 PR" }
+
+[[channel.fields]]
 id = "wake"
 kind = "choice"
 label = { en = "Wake the agent for", zh = "哪些通知唤醒 agent" }
 help = { en = "Every notification is recorded; only these wake the model", zh = "每条通知都会记录，只有这些会唤醒模型" }
 default = "involved"
 choices = [
-    { value = "involved", en = "What asks you: review requests, mentions, assignments, activity on what you opened, CI and security alerts", zh = "需要你处理的：请你 review、@ 你、指派给你、你发起的 PR 或 issue 有新动态、CI 和安全告警" },
+    { value = "involved", en = "What asks you: review requests, mentions, assignments, activity on yours, CI, security alerts, and watched repositories", zh = "需要你处理的：请你 review、@ 你、指派给你、你发起的动态、CI、安全告警及所填仓库" },
+    { value = "pulls_and_issues", en = "Pull requests and issues", zh = "Pull Request 和 Issue" },
+    { value = "pulls", en = "Pull requests", zh = "仅 Pull Request" },
+    { value = "issues", en = "Issues", zh = "仅 Issue" },
     { value = "all", en = "Every notification", zh = "每条通知" },
     { value = "off", en = "None: record only", zh = "都不唤醒，只记录" },
 ]

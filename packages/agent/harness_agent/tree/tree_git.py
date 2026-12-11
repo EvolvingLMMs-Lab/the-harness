@@ -31,13 +31,15 @@ import signal
 import subprocess
 import tempfile
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from harness.sdk import atomic_write, file_lock, hidden_window_kwargs
 
 FORMAT = 8
 
-_GIT_BIN: str | None = shutil.which("git")
+# A sentinel distinguishes normal discovery from explicit test overrides.
+_UNSET = object()
+_GIT_BIN: str | None | object = _UNSET
 _TEMPLATE_LOCK = threading.Lock()
 _TEMPLATE_DIR: Path | None = None
 _TREE_LOCK_GUARD = threading.Lock()
@@ -92,8 +94,16 @@ def tree_migration_lock(identity_or_dir):
         rlock.release()
 
 
+def _resolve_git_bin() -> str | None:
+    """Resolve against the current PATH, including after an earlier miss."""
+    override = _GIT_BIN
+    if override is _UNSET:
+        return shutil.which("git")
+    return cast(str | None, override)
+
+
 def git_available() -> bool:
-    return bool(_GIT_BIN)
+    return bool(_resolve_git_bin())
 
 
 def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
@@ -130,7 +140,8 @@ def _run_git(
     author_email: str = "agent@harness.local",
     timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    if not _GIT_BIN:
+    git_bin = _resolve_git_bin()
+    if not git_bin:
         raise RuntimeError("git executable not found on PATH")
     env_overrides = {
         "GIT_AUTHOR_NAME": author_name,
@@ -140,7 +151,7 @@ def _run_git(
         "GIT_TERMINAL_PROMPT": "0",
     }
     env = {**os.environ, **env_overrides}
-    cmd = [_GIT_BIN, *args]
+    cmd = [git_bin, *args]
     popen_kwargs: dict[str, Any] = {
         "cwd": str(repo_dir),
         "stdout": subprocess.PIPE,
@@ -1339,7 +1350,8 @@ class TreeGitRepo:
 
     def __init__(self, repo_dir: Path):
         self.dir = repo_dir
-        self._log_cache: dict[tuple[str, int], list[dict[str, str]]] = {}
+        self._log_cache: dict[tuple[str, int, bool], list[dict[str, Any]]] = {}
+        self._count_cache: dict[str, int] = {}
         self._status_cache: tuple[tuple[Any, ...], list[str]] | None = None
 
     def is_repo(self) -> bool:
@@ -1457,26 +1469,90 @@ class TreeGitRepo:
             "dirty": dirty,
         }
 
-    def log(self, limit: int = 20) -> list[dict[str, str]]:
+    def commit_count(self) -> int:
+        if not self.is_repo():
+            return 0
+        head = self.head_sha()
+        if head and head in self._count_cache:
+            return self._count_cache[head]
+        res = _run_git(self.dir, "rev-list", "--count", "HEAD", check=False)
+        if res.returncode != 0:
+            return 0
+        try:
+            count = int((res.stdout or "").strip())
+        except ValueError:
+            return 0
+        if head:
+            if len(self._count_cache) > 64:
+                self._count_cache.clear()
+            self._count_cache[head] = count
+        return count
+
+    def log(self, limit: int = 20, *, include_nodes: bool = False) -> list[dict[str, Any]]:
         if not self.is_repo():
             return []
         eff_limit = max(1, min(100, int(limit)))
         head = self.head_sha()
-        cache_key = (head, eff_limit)
+        cache_key = (head, eff_limit, bool(include_nodes))
         if head and cache_key in self._log_cache:
-            return [dict(r) for r in self._log_cache[cache_key]]
-        fmt = "%H%x1f%h%x1f%an%x1f%ai%x1f%s"
-        res = _run_git(self.dir, "log", f"-n{eff_limit}", f"--format={fmt}", check=False)
-        rows = []
-        for line in res.stdout.splitlines():
-            parts = line.split("\x1f")
-            if len(parts) == 5:
-                rows.append({"sha": parts[0], "short": parts[1], "author": parts[2], "date": parts[3], "message": parts[4]})
+            return [
+                {**r, **({"nodes": list(r["nodes"])} if "nodes" in r else {})}
+                for r in self._log_cache[cache_key]
+            ]
+        rows: list[dict[str, Any]] = []
+        if include_nodes:
+            marker = "@@HARNESS_COMMIT@@"
+            fmt = f"{marker}%H%x1f%h%x1f%an%x1f%ai%x1f%s"
+            res = _run_git(self.dir, "log", f"-n{eff_limit}", "--name-only", f"--format={fmt}", check=False)
+            cur: dict[str, Any] | None = None
+            for raw in res.stdout.split("\n"):
+                line = raw.rstrip("\r")
+                if not line:
+                    continue
+                if line.startswith(marker):
+                    parts = line[len(marker):].split("\x1f")
+                    if len(parts) == 5:
+                        cur = {
+                            "sha": parts[0],
+                            "short": parts[1],
+                            "author": parts[2],
+                            "date": parts[3],
+                            "message": parts[4],
+                            "nodes": [],
+                        }
+                        rows.append(cur)
+                    else:
+                        cur = None
+                elif cur is not None:
+                    norm = line.strip().replace("\\", "/")
+                    if norm.startswith("nodes/") and norm.endswith(".json"):
+                        stem = norm[len("nodes/"):-len(".json")]
+                        if stem and stem not in cur["nodes"]:
+                            cur["nodes"].append(stem)
+        else:
+            fmt = "%H%x1f%h%x1f%an%x1f%ai%x1f%s"
+            res = _run_git(self.dir, "log", f"-n{eff_limit}", f"--format={fmt}", check=False)
+            for line in res.stdout.splitlines():
+                parts = line.split("\x1f")
+                if len(parts) == 5:
+                    rows.append({"sha": parts[0], "short": parts[1], "author": parts[2], "date": parts[3], "message": parts[4]})
         if head:
             if len(self._log_cache) > 32:
                 self._log_cache.clear()
-            self._log_cache[cache_key] = [dict(r) for r in rows]
+            self._log_cache[cache_key] = [
+                {**r, **({"nodes": list(r["nodes"])} if "nodes" in r else {})}
+                for r in rows
+            ]
         return rows
+
+    def commit_diff(self, ref: str) -> str:
+        if not self.is_repo():
+            return ""
+        clean = _validate_git_ref(ref, "ref")
+        res = _run_git(self.dir, "show", "--no-color", "--first-parent", "-m", "--stat", "--patch", clean, "--", check=False)
+        if res.returncode != 0:
+            raise ValueError((res.stderr or res.stdout or f"git show failed for {clean}").strip())
+        return res.stdout
 
     def diff(self, ref_a: str | None = None, ref_b: str | None = None) -> str:
         if not self.is_repo():

@@ -63,6 +63,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_repo_package_ranges",
     "test_sse_dataless_events_and_annotations",
     "test_taskrun_out_program_guard_and_verify_cancel",
+    "test_host_tool_validation",
     "test_registry_sync",
 )
 
@@ -94,6 +95,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_agent_automaton_acp_tier2",
     "test_acp_hook_idle_settled_and_bridge",
     "test_acp_error_teardown_recovery",
+    "test_cli_thinking",
     "test_folder_watcher_windows_parity",
     "test_agent_window_spawning",
     "test_commons_room_read_position",
@@ -111,6 +113,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_scope_readonly_shell_hardening",
     "test_l4_approval_spoof_and_shell_classification",
     "test_app_host_path_and_symlink_safety",
+    "test_app_terminal_shell",
     "test_tree_git_option_injection",
     "test_windows_isolation_and_codex_mcp_approval",
 )
@@ -118,6 +121,8 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_packages",
     "test_cli",
+    "test_package_source_recovery",
+    "test_cli_prepare",
     "test_release_notes",
     "test_dev_check",
     "test_readme_packages_sync",
@@ -131,9 +136,11 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_windows_hidden_subprocesses",
     "test_windows_isolation_and_codex_mcp_approval",
     "test_app_host_path_and_symlink_safety",
+    "test_app_terminal_shell",
     "test_l4_approval_spoof_and_shell_classification",
     "test_tree_git_option_injection",
     "test_maintenance_scoped_eviction_readback_and_preview",
+    "test_host_tool_validation",
     "test_registry_sync",
 )
 

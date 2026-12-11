@@ -391,6 +391,9 @@ class ChatModel:
         # Streaming keeps bytes flowing while a reasoning model thinks; some networks reset
         # a connection that stays silent for minutes waiting for a non-streamed reply.
         self.stream = bool(config.get("stream", False))
+        # Set to True after a strict openai_chat gateway rejects stream_options so subsequent
+        # calls on this instance omit it without incurring an extra failed round trip.
+        self._omit_stream_options = False
         self.supports_prefill = bool(config.get("supports_prefill", False))
         raw_tc = str(config.get("tool_calling") or "auto").strip().lower()
         if raw_tc not in ("auto", "native", "text"):
@@ -478,6 +481,8 @@ class ChatModel:
             payload["tools"] = list(tools)
         if self.stream:
             payload["stream"] = True
+            if self.provider == "openai_chat" and not self._omit_stream_options:
+                payload.setdefault("stream_options", {"include_usage": True})
         if self.temperature is not None:
             payload["temperature"] = self.temperature
         if self.provider == "openrouter":
@@ -512,6 +517,13 @@ class ChatModel:
 
             ensure({"on_demand": self.on_demand})
         payload = self.payload(system, messages, tools=tools)
+        auto_stream_options = (
+            self.stream
+            and self.provider == "openai_chat"
+            and not self._omit_stream_options
+            and "stream_options" not in self.extra_body
+            and "stream_options" in payload
+        )
         headers = {"authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         # Explicit OpenRouter backends include relays; compatible clients can also
         # target OpenRouter directly. Match the hostname, never URL substrings.
@@ -522,8 +534,11 @@ class ChatModel:
         last_error = None
         # A completion has no side effects, so transient provider failures may be retried.
         attempt = 0
+        immediate_retry = False
         while True:
-            if attempt:
+            if immediate_retry:
+                immediate_retry = False
+            elif attempt:
                 waited = time.perf_counter() - started
                 if attempt > self.retries and (self.retry_seconds is None or waited >= self.retry_seconds):
                     raise last_error
@@ -544,15 +559,34 @@ class ChatModel:
             except Exception as error:
                 if cancellation is not None:
                     cancellation.check()
-                last_error = RuntimeError(redact(str(error), self._api_key))
+                error_text = str(error)
+                if (
+                    auto_stream_options
+                    and ("Provider HTTP 400" in error_text or "Provider HTTP 422" in error_text)
+                    and _is_stream_options_rejected(error_text)
+                ):
+                    self._omit_stream_options = True
+                    auto_stream_options = False
+                    payload = {k: v for k, v in payload.items() if k != "stream_options"}
+                    attempt -= 1
+                    immediate_retry = True
+                    continue
+                last_error = RuntimeError(redact(error_text, self._api_key))
                 if getattr(error, "retryable", True) is False:
                     raise last_error from None
-                if "Provider HTTP 4" in str(error) and "HTTP 429" not in str(error):
+                if "Provider HTTP 4" in error_text and "HTTP 429" not in error_text:
                     raise last_error from None  # a client error will not pass on retry
                 continue
             if isinstance(body, dict) and body.get("error"):
                 detail = body["error"]
                 text = detail.get("message", str(detail)) if isinstance(detail, dict) else str(detail)
+                if auto_stream_options and _is_stream_options_rejected(str(detail)):
+                    self._omit_stream_options = True
+                    auto_stream_options = False
+                    payload = {k: v for k, v in payload.items() if k != "stream_options"}
+                    attempt -= 1
+                    immediate_retry = True
+                    continue
                 last_error = RuntimeError(f"{self.provider} error: {redact(text, self._api_key)}")
                 continue
             choices = body.get("choices") or []
@@ -587,6 +621,14 @@ class ChatModel:
                 response_id=body.get("id"),
                 seconds=time.perf_counter() - started,
             )
+
+
+_STREAM_OPTIONS_REJECTED = re.compile(r"stream_options|include_usage", re.IGNORECASE)
+
+
+def _is_stream_options_rejected(detail: str) -> bool:
+    """Whether an error message indicates the endpoint rejected `stream_options`."""
+    return bool(_STREAM_OPTIONS_REJECTED.search(detail or ""))
 
 
 # Context-window overflow error detection (SSOT across TaskRun, Session, and onboarding).

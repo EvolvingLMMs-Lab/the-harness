@@ -207,6 +207,7 @@ class Chat(Commands):
 
         body = HSplit([part(self._queued, lambda: bool(self.queue["queued"]), dont_extend_height=True),
                        part(self._writing, lambda: bool(self.live and self.live["text"]), dont_extend_height=True),
+                       part(self._thinking_live, self._show_live_thinking, dont_extend_height=True),
                        part(self._working, self._busy, height=1),
                        part(self._asking, lambda: self.ask is not None, dont_extend_height=True),
                        rule, field, rule,
@@ -295,6 +296,35 @@ class Chat(Commands):
         if len(rows) > QUEUE_ROWS:
             out += [("class:queued", f"  and {len(rows) - QUEUE_ROWS} more"), ("", "\n")]
         return out[:-1]
+
+    def _show_live_thinking(self) -> bool:
+        """Whether the bounded live reasoning pane should render above `_working()`."""
+        return (
+            getattr(self, "thinking_mode", "collapsed") == "expanded"
+            and bool(self.live and not self.live.get("text") and str(self.live.get("reasoning") or "").strip())
+        )
+
+    def _thinking_live(self):
+        """In-flight reasoning streamed above `_working()` when `general.thinking == 'expanded'`."""
+        size = self.app.output.get_size()
+        reasoning = str((self.live or {}).get("reasoning") or "").strip()
+        max_rows = min(12, max(3, size.rows - 14))
+        lines = reasoning.splitlines()[-max_rows:]
+        text = "\n".join(lines)
+        kept = self.__dict__.get("_thought_written")
+        if not kept or kept[0] != (text, size.columns):
+            stream = io.StringIO()
+            Console(
+                file=stream,
+                force_terminal=True,
+                legacy_windows=False,
+                highlight=False,
+                soft_wrap=False,
+                color_system=self.console.color_system,
+                width=size.columns,
+            ).print(Text(text, style="dim italic"))
+            kept = self._thought_written = ((text, size.columns), stream.getvalue().rstrip("\n").split("\n"))
+        return ANSI("\n".join(kept[1][-max_rows:]))
 
     def _writing(self):
         """The reply while it is written: its last rows, as the Markdown read so far."""
@@ -1522,7 +1552,9 @@ class Chat(Commands):
             known += [(item["label"], item["path"]) for item in record.get("files") or ()
                       if (item["label"], item["path"]) not in known]
         # The timeline's items too, for the reasoning and the answer of finish() in a program.
-        items = [item for item in transcript.items(record, self.names, timeline=True) if item["kind"] not in TIMELINE]
+        thinking = getattr(self, "thinking_mode", "collapsed") != "hidden"
+        items = [item for item in transcript.items(record, self.names, timeline=True, thinking=thinking)
+                 if item["kind"] not in TIMELINE]
         if kind == "cell" and self.program is not None:
             out = self._ended(record, items)
         else:
@@ -1612,8 +1644,15 @@ class Chat(Commands):
             self.answers.append(text.strip())
             return [Answer(text), Text("")]
         if kind == "reasoning":
-            if getattr(self, "thinking_mode", "collapsed") == "expanded":
+            mode = getattr(self, "thinking_mode", "collapsed")
+            if mode == "expanded":
                 return [Text("\n".join(formats.clip_lines(text, 12)), style="dim italic")]
+            if mode == "collapsed" and text.strip():
+                sec = record.get("thinking_seconds") if isinstance(record, dict) else None
+                if sec is None and isinstance(record, dict):
+                    sec = record.get("seconds")
+                dur_str = f" ({float(sec):.1f}s)" if isinstance(sec, (int, float)) and sec >= 0 else ""
+                return [Text(f"  · Thought{dur_str}", style="dim")]
             return []
         if kind == "program":
             self.programs += 1

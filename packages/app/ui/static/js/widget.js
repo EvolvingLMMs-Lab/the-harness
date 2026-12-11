@@ -546,10 +546,11 @@ export function hydrateWidgets(root, app) {
         const rev = card.getAttribute('data-art-img-rev') || ''
         const title = card.getAttribute('data-art-img-title') || name
         if (!key || !name) return
-        if (card._artImgKey === key && card.querySelector('img.art-img')) return
+        const scopedKey = `${id}/${chat || ''}/${key}`
+        if (card._artImgKey === scopedKey && card.querySelector('img.art-img')) return
         const stage = card.querySelector('.art-img-stage')
         if (!stage) return
-        card._artImgKey = key
+        card._artImgKey = scopedKey
         const img = document.createElement('img')
         img.className = 'art-img'
         img.alt = title
@@ -570,10 +571,11 @@ export function hydrateWidgets(root, app) {
         const name = card.getAttribute('data-art-vid-name') || ''
         const rev = card.getAttribute('data-art-vid-rev') || ''
         if (!key || !name) return
-        if (card._artVidKey === key && card.querySelector('video.art-vid')) return
+        const scopedKey = `${id}/${chat || ''}/${key}`
+        if (card._artVidKey === scopedKey && card.querySelector('video.art-vid')) return
         const stage = card.querySelector('.art-vid-stage')
         if (!stage) return
-        card._artVidKey = key
+        card._artVidKey = scopedKey
         const video = document.createElement('video')
         video.className = 'art-vid'
         video.controls = true
@@ -622,20 +624,23 @@ export function hydrateWidgets(root, app) {
         const rev = node.getAttribute('data-widget-rev') || ''
         const title = node.getAttribute('data-widget-title') || name
         if (!name || !widgetKey) return
-        if (node._widgetKey === widgetKey && node.querySelector('iframe.wg-frame')) return
-        if (node._widgetLoading === widgetKey) return
+        const scopedWidgetKey = `${id}/${chat || ''}/${widgetKey}`
+        if (node._widgetKey === scopedWidgetKey && node.querySelector('iframe.wg-frame')) return
+        if (node._widgetLoading === scopedWidgetKey) return
         const body = node.querySelector('.wg-body')
         if (!body) return
 
         const mount = () => {
             if (!node.isConnected) return
-            if (node._widgetKey === widgetKey && node.querySelector('iframe.wg-frame')) return
-            node._widgetLoading = widgetKey
+            if (!app.identity || app.identity.id !== id || app.chat !== chat) return
+            if (node._widgetKey === scopedWidgetKey && node.querySelector('iframe.wg-frame')) return
+            node._widgetLoading = scopedWidgetKey
             fetchWidgetHtml(id, chat, name, rev)
                 .then((data) => {
                     if (!node.isConnected) return
+                    if (!app.identity || app.identity.id !== id || app.chat !== chat) return
                     if (node.getAttribute('data-widget-key') !== widgetKey) return
-                    node._widgetKey = widgetKey
+                    node._widgetKey = scopedWidgetKey
                     node._widgetLoading = ''
                     mountWidgetIframe(body, {
                         html: data.text,
@@ -648,6 +653,7 @@ export function hydrateWidgets(root, app) {
                 })
                 .catch((err) => {
                     if (!node.isConnected) return
+                    if (!app.identity || app.identity.id !== id || app.chat !== chat) return
                     if (node.getAttribute('data-widget-key') !== widgetKey) return
                     node._widgetLoading = ''
                     body.innerHTML = `<div class="wg-err">${esc(err && err.message ? err.message : tt('无法加载交互卡片', 'Failed to load interactive widget'))}</div>`

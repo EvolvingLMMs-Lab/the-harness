@@ -53,6 +53,7 @@ import queue
 import threading
 import time
 import traceback
+import weakref
 
 from harness.sdk import Problem, SpendingLimit, authority as safety
 from harness_agent.memory.experience import ExperienceStream
@@ -219,7 +220,11 @@ class Life(
         self.reply_to = {}
         self.tree = Tree(identity)
         if hasattr(self.identity, "__dict__"):
-            self.identity._mount_index_provider = lambda: self.tree.memory_mount_index()
+            # A weak reference so the identity (which outlives any one Life, e.g. across
+            # restarts) never keeps a dropped Life -- and its open chats.db connection --
+            # alive just by holding this callback.
+            life_ref = weakref.ref(self)
+            self.identity._mount_index_provider = lambda life_ref=life_ref: life_ref().tree.memory_mount_index()
         self._inject_errors: list[dict] = []
         self._archived_skip_counts: dict[str, int] = {}
         self._last_matched_leaf: dict[str, str] = {}
@@ -3237,6 +3242,15 @@ class Life(
             self.sessions[chat] = session
         else:
             session.mode = self._chat_mode(chat)
+            if isinstance(getattr(session, "place", None), dict) and not session.place.get("verbs"):
+                found = self.places.get(session.place.get("id"))
+                if found is not None and hasattr(found, "vocabulary"):
+                    try:
+                        verbs = {name: verb.get("line") for name, verb in (found.vocabulary().get("verbs") or {}).items()}
+                        if verbs:
+                            session.place["verbs"] = verbs
+                    except Exception:
+                        pass
         return session
 
     def _live(self, chat, text, reasoning) -> None:
@@ -5000,6 +5014,13 @@ class Life(
         thing = meta.get("thing")
         in_chat = obj is None or thing is None or str(obj).startswith("msg:") or obj == thing
         proactive = places_module.proactive(self.identity, row) if row else "do"
+        place_id = getattr(place, "id", None) or row.get("id")
+        if (
+            proactive == "off"
+            and (row.get("channel") or (place_id and place_id in self.channel_kinds))
+            and not places_module.is_explicit_off(self.identity, {"id": str(place_id or ""), **row})
+        ):
+            proactive = "do"
         resolved_kind = place_kind if place_kind is not None else row.get("kind")
         if resolved_kind == "folder":
             own_place = meta.get("place") == getattr(place, "id", None)

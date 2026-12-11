@@ -1064,6 +1064,10 @@ def lines(record, *, thinking: str = "collapsed", background_activity: str = "co
             clipped = "\n".join(formats.clip_lines(reasoning, 12))
             if clipped:
                 out.append((clipped, "dim italic"))
+        elif reasoning and mode == "collapsed":
+            t_dur = _fmt_step_duration({"seconds": record.get("thinking_seconds")})
+            dur_str = f" ({t_dur})" if t_dur else ""
+            out.append((f"  · Thought{dur_str}", "dim"))
         out.append(("answer", str(record.get("text") or "")))
         rline = _reaction_line(record.get("reactions"))
         if rline:
@@ -1167,7 +1171,11 @@ def lines(record, *, thinking: str = "collapsed", background_activity: str = "co
             t_dur = _fmt_step_duration(record)
             dur_str = f" ({t_dur})" if t_dur else ""
             if mode == "expanded":
-                return [(f"  · Thought{dur_str} — {_text(raw_text, 88)}", "dim")]
+                clipped = "\n".join(formats.clip_lines(raw_text, 12))
+                out = [(f"  · Thought{dur_str}", "dim")]
+                if clipped:
+                    out.append((clipped, "dim italic"))
+                return out
             return [(f"  · Thought{dur_str}", "dim")]
         if step_kind == "think":
             if record.get("history"):

@@ -112,6 +112,7 @@ app.forgetChat = (chat) => {
         if (bag && chat in bag) delete bag[chat]
     }
     delete lastSseBusyAt[chat]
+    panel.forgetChat(app, chat)
 }
 // A turn is at work in the chat: a reply is being written, a message of the owner is being
 // answered, a sent message is awaiting its first server frame, or the life says so (its own turns).
@@ -269,8 +270,9 @@ function drawDiffBar() {
     bar.hidden = false
     if (bar._html !== html) { bar._html = html; bar.innerHTML = html }
 }
-app.updateWorkspaceStats = (chat, ws) => {
+app.updateWorkspaceStats = (chat, ws, identity = app.identity && app.identity.id) => {
     if (!ws) return
+    if (identity && app.identity && app.identity.id !== identity) return
     app.workspaceStats[chat] = ws
     if (app.view === 'chat' && app.chat === chat) {
         drawDiffBar()
@@ -897,7 +899,7 @@ function resetIdentitySessionState(nextIdentity = null) {
     for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
     for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
     if (nextIdentity) app.identity = nextIdentity
-    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, hasMore: {}, loadingOlder: {}, stopping: {}, chats: [], approvals: [], chat: 'main' })
+    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, hasMore: {}, loadingOlder: {}, stopping: {}, workspaceStats: {}, chats: [], approvals: [], chat: 'main' })
     navHistory.length = 0; navIndex = -1
     return identityEpoch
 }
