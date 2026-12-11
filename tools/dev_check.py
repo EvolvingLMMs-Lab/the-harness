@@ -63,6 +63,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_repo_package_ranges",
     "test_sse_dataless_events_and_annotations",
     "test_taskrun_out_program_guard_and_verify_cancel",
+    "test_host_tool_validation",
 )
 
 AGENT_CONTRACT_TESTS: tuple[str, ...] = (
@@ -135,6 +136,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_l4_approval_spoof_and_shell_classification",
     "test_tree_git_option_injection",
     "test_maintenance_scoped_eviction_readback_and_preview",
+    "test_host_tool_validation",
 )
 
 AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (

@@ -133,6 +133,52 @@ class HostToolValidationTests(unittest.TestCase):
             )
         )
 
+    def test_host_tool_request_validates_schema_and_answers_kernel(self) -> None:
+        called = []
+
+        def remember(op: str = "save", key: str = "", text: str = "") -> dict:
+            called.append((op, key, text))
+            return {"ok": True}
+
+        remember._mcp_schema = {
+            "type": "object",
+            "properties": {"op": {"type": "string"}, "key": {"type": "string"}, "text": {"type": "string"}},
+            "required": ["op"],
+            "additionalProperties": False,
+        }
+
+        answers: list[tuple[object, dict]] = []
+
+        class _FakeKernel:
+            def answer(self, identifier: object, reply: dict) -> None:
+                answers.append((identifier, reply))
+
+        run = _make_stub_run({"life": {"remember": remember}})
+        run.kernel = _FakeKernel()
+        run._host_tool_request(
+            {
+                "id": "req_bad",
+                "namespace": "life",
+                "name": "remember",
+                "args": [],
+                "kwargs": {"op": "save", "key": "ma_waiting_model", "value": "wrong"},
+            }
+        )
+
+        self.assertEqual(called, [])
+        self.assertEqual(len(answers), 1)
+        identifier, reply = answers[0]
+        self.assertEqual(identifier, "req_bad")
+        self.assertIn("unexpected field", reply["error"])
+        self.assertEqual(reply["unexpected_fields"], ["value"])
+        self.assertEqual(reply["valid_fields"], ["key", "op", "text"])
+        self.assertEqual(len(run.trace.events), 1)
+        kind, payload = run.trace.events[0]
+        self.assertEqual(kind, "host_tool")
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["refused"])
+        self.assertEqual(payload["error_kind"], "invalid_arguments")
+
 
 if __name__ == "__main__":
     unittest.main()
