@@ -4,7 +4,7 @@
 // - Sidebar "+ New Ghost Bot"
 import { esc, tt, language } from './i18n.js'
 import { get, post } from './api.js'
-import { $$, dialog, closeDialog, refocus, press, steps, toast, selectTriggerHtml, wireSelect } from './ui.js'
+import { $$, dialog, closeDialog, setDialogOnClose, refocus, press, steps, toast, selectTriggerHtml, wireSelect } from './ui.js'
 import * as models from './models.js'
 import { GHOST_PRESETS, renderAvatarPickerHtml, wireAvatarPicker } from './avatars.js'
 import { fetchStarStatus } from './star_prompt.js'
@@ -135,6 +135,23 @@ export async function openBotWizard(app, {
     const d = existingDialog || dialog('', { cls: 'bw-dlg' })
     d.classList.add('bw-dlg')
 
+    const cancelLabel = () => (isOnboarding ? tt('稍后设置', 'Later') : tt('取消', 'Cancel'))
+    let settled = false
+    const cancelWizard = async () => {
+        if (settled) return
+        settled = true
+        if (isOnboarding) await post('/api/app/onboarded', {})
+        closeDialog()
+        if (app.modelHint) app.modelHint()
+    }
+    setDialogOnClose(() => {
+        if (!settled && isOnboarding) {
+            settled = true
+            post('/api/app/onboarded', {})
+            if (app.modelHint) app.modelHint()
+        }
+    })
+
     const stepNames = () => (
         isOnboarding
             ? [tt('模型', 'Model'), tt('基本信息', 'Basics'), tt('性格与主动性', 'Style'), tt('称呼与人设', 'Persona')]
@@ -241,8 +258,8 @@ export async function openBotWizard(app, {
                         + `<small class="bw-contrib-sub">${tt('让它帮你以 GitHub 身份向此项目贡献脱敏 Issue 或 Draft PR', 'Let it contribute sanitized issues or Draft PRs to this project under your GitHub account')}<span data-contrib-gh-status></span></small>`
                         + `<label class="check bw-auto"><input type="checkbox" data-autostart${draft.autostart ? ' checked' : ''}><span>${tt('开机后继续工作', 'Keep working after restart')}</span></label>`
                       : ''))
-            + `<div class="row"><span class="res" role="status"></span>`
-            + `<button type="button" class="btn quiet" data-cancel>${isOnboarding ? tt('稍后设置', 'Later') : tt('取消', 'Cancel')}</button>`
+            + `<div class="row bw-foot"><span class="res" role="status"></span>`
+            + `<button type="button" class="btn quiet" data-cancel>${cancelLabel()}</button>`
             + `<button type="button" class="btn" data-primary data-default>${draft.startFrom === 'import' ? tt('导入', 'Import') : draft.startFrom === 'clone' ? tt('创建', 'Create') : tt('下一步', 'Next')}</button>`
             + `</div>`
 
@@ -366,6 +383,7 @@ export async function openBotWizard(app, {
                         allowDefault: true,
                         onCatalogModels: (updated) => { allModels = updated },
                         onBrowseMore: (provider, source, currentModel) => {
+                            settled = true
                             models.more(provider, source, {
                                 current: currentModel,
                                 onCancel: () => openBotWizard(app, { mode, found, initial: { ...draft }, onAddProvider }),
@@ -373,6 +391,7 @@ export async function openBotWizard(app, {
                             })
                         },
                         onAddProvider: () => {
+                            settled = true
                             if (onAddProvider) onAddProvider({ ...draft })
                         },
                         onSelect: (m, updated) => {
@@ -392,11 +411,7 @@ export async function openBotWizard(app, {
             }
         }
 
-        d.querySelector('[data-cancel]').onclick = async () => {
-            if (isOnboarding) await post('/api/app/onboarded', {})
-            closeDialog()
-            if (app.modelHint) app.modelHint()
-        }
+        d.querySelector('[data-cancel]').onclick = cancelWizard
 
         press(d.querySelector('[data-primary]'), async () => {
             syncPage1Inputs()
@@ -413,6 +428,7 @@ export async function openBotWizard(app, {
                     return
                 }
                 const made = (r.data && (r.data.identity || r.data.id)) || ''
+                settled = true
                 if (isOnboarding) await post('/api/app/onboarded', {})
                 closeDialog()
                 if (made && app.switchIdentity) await app.switchIdentity(made)
@@ -497,8 +513,9 @@ export async function openBotWizard(app, {
                 return `<button type="button" class="preset${on ? ' on' : ''}" aria-pressed="${on}" data-tag="${esc(t.id)}">${esc(lbl(t.label))}</button>`
             }).join('')
             + `</div>`
-            + `<div class="row"><span class="res" role="status"></span>`
-            + `<button type="button" class="btn quiet" data-back>${tt('上一步', 'Back')}</button>`
+            + `<div class="row bw-foot"><span class="res" role="status"></span>`
+            + `<button type="button" class="btn quiet" data-cancel>${cancelLabel()}</button>`
+            + `<button type="button" class="btn quiet bw-push" data-back>${tt('上一步', 'Back')}</button>`
             + `<button type="button" class="btn quiet" data-skip>${tt('跳过，直接手写', 'Skip to SOUL.md')}</button>`
             + `<button type="button" class="btn" data-next data-default>${tt('下一步', 'Next')}</button>`
             + `</div>`
@@ -536,6 +553,7 @@ export async function openBotWizard(app, {
                 if (cntEl) cntEl.textContent = `${draft.traits.length} / ${maxTags}`
             }
         })
+        d.querySelector('[data-cancel]').onclick = cancelWizard
         d.querySelector('[data-back]').onclick = () => renderPage1()
         d.querySelector('[data-skip]').onclick = () => {
             draft.skippedPersonality = true
@@ -562,8 +580,9 @@ export async function openBotWizard(app, {
             + `<div class="bw-field-block"><div class="bw-ta-head"><label for="bw-soul">${tt('角色说明（SOUL.md）', 'Persona (SOUL.md)')}</label>`
             + `<button type="button" class="bw-link" data-regen>${tt('按选项重新生成', 'Reset from choices')}</button></div>`
             + `<textarea id="bw-soul" class="field bw-ta-lg" rows="9" data-soul placeholder="${tt('支持多行 Markdown，留空则在首次聊天中边聊边定', 'Multi-line Markdown supported')}">${esc(draft.soul)}</textarea></div>`
-            + `<div class="row"><span class="res" role="status"></span>`
-            + `<button type="button" class="btn quiet" data-back>${tt('上一步', 'Back')}</button>`
+            + `<div class="row bw-foot"><span class="res" role="status"></span>`
+            + `<button type="button" class="btn quiet" data-cancel>${cancelLabel()}</button>`
+            + `<button type="button" class="btn quiet bw-push" data-back>${tt('上一步', 'Back')}</button>`
             + `<button type="button" class="btn" data-finish data-default>${isOnboarding ? tt('开始聊天', 'Start chatting') : tt('创建', 'Create')}</button>`
             + `</div>`
 
@@ -585,6 +604,7 @@ export async function openBotWizard(app, {
             soulEl.value = draft.soul
             res.innerHTML = ''
         }
+        d.querySelector('[data-cancel]').onclick = cancelWizard
         d.querySelector('[data-back]').onclick = () => renderPage2()
         press(d.querySelector('[data-finish]'), () => submitWizard(res))
         refocus(d)
@@ -661,6 +681,7 @@ export async function openBotWizard(app, {
             res.innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('保存失败', 'Could not save'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`
             return
         }
+        settled = true
         if (isOnboarding) {
             await post('/api/app/onboarded', {})
             closeDialog()

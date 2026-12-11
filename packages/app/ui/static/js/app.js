@@ -740,7 +740,7 @@ app.showStatus = () => {
     ]
     const d = dialog(`<h5>${tt('会话状态', 'Session status')}</h5>`
         + `<div class="keys">${rows.map(([k, v]) => `<div class="kr"><span>${esc(k)}</span><span>${esc(String(v))}</span></div>`).join('')}</div>`
-        + `<div class="row"><span class="res"></span><button type="button" class="btn" data-default>${tt('关闭', 'Close')}</button></div>`)
+        + `<div class="row"><span class="res"></span><button type="button" class="btn" data-default data-dismiss>${tt('关闭', 'Close')}</button></div>`)
     d.querySelector('[data-default]').onclick = closeDialog
 }
 function sideToggle() {
@@ -1267,7 +1267,7 @@ function copyError(seq) {
 // Open logs: the end of the host's log, in the window (the page may be on another computer than the log).
 async function openLogs(seq) {
     const r = record(seq) || {}
-    const close = `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-copy hidden>${tt('复制', 'Copy')}</button><button type="button" class="btn" data-default>${tt('关闭', 'Close')}</button></div>`
+    const close = `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-copy hidden>${tt('复制', 'Copy')}</button><button type="button" class="btn" data-default data-dismiss>${tt('关闭', 'Close')}</button></div>`
     const d = dialog(`<h5>${tt('日志', 'Logs')}</h5><div class="logs">${loading()}</div>${close}`)
     d.classList.add('wide')
     d.querySelector('[data-default]').onclick = closeDialog

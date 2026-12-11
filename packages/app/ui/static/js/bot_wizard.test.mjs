@@ -242,6 +242,7 @@ globalThis.fetch = async (url, init = {}) => {
 }
 
 const { openBotWizard } = await import('./bot_wizard.js')
+const { findDialogDismiss } = await import('./ui.js')
 
 function makeApp() {
     return {
@@ -348,4 +349,69 @@ test('new bot mode shows model picker, hides onboarding-only checkboxes, auto-op
     assert.equal(postReq.body.improvement_program, false)
     assert.equal('autostart' in postReq.body, false)
     dlg.remove()
+})
+
+test('bot_wizard renders [data-cancel] on Pages 1, 2, and 3, resolves via findDialogDismiss, and cancels cleanly from Page 2/3', async () => {
+    // 1. Onboarding mode: every page renders [data-cancel] ("Later"), Pages 2/3 group navigation right with .bw-push[data-back],
+    //    and clicking [data-cancel] on Page 3 posts /api/app/onboarded + calls modelHint() without creating an identity.
+    requests.length = 0
+    let hintCalls = 0
+    const appOnboard = makeApp()
+    appOnboard.modelHint = () => { hintCalls += 1 }
+    const dlg1 = new MiniEl('div')
+    doc.body.append(dlg1)
+
+    await openBotWizard(appOnboard, { mode: 'onboarding', existingDialog: dlg1 })
+    const p1Cancel = dlg1.querySelector('[data-cancel]')
+    assert.ok(p1Cancel, 'Page 1 must render [data-cancel]')
+    assert.equal(findDialogDismiss(dlg1), p1Cancel, 'findDialogDismiss must resolve to Page 1 [data-cancel]')
+
+    // Advance to Page 2
+    await dlg1.querySelector('[data-primary]').click()
+    await new Promise((ok) => setTimeout(ok, 0))
+    const p2Cancel = dlg1.querySelector('[data-cancel]')
+    const p2Back = dlg1.querySelector('[data-back]')
+    assert.ok(p2Cancel, 'Page 2 must render [data-cancel]')
+    assert.ok(p2Back && p2Back.classList.contains('bw-push'), 'Page 2 [data-back] must carry .bw-push to right-align navigation')
+    assert.equal(findDialogDismiss(dlg1), p2Cancel, 'findDialogDismiss must resolve to Page 2 [data-cancel]')
+
+    // Advance to Page 3 via Skip to SOUL.md
+    await dlg1.querySelector('[data-skip]').click()
+    await new Promise((ok) => setTimeout(ok, 0))
+    const p3Cancel = dlg1.querySelector('[data-cancel]')
+    const p3Back = dlg1.querySelector('[data-back]')
+    assert.ok(p3Cancel, 'Page 3 must render [data-cancel]')
+    assert.ok(p3Back && p3Back.classList.contains('bw-push'), 'Page 3 [data-back] must carry .bw-push to right-align navigation')
+    assert.equal(findDialogDismiss(dlg1), p3Cancel, 'findDialogDismiss must resolve to Page 3 [data-cancel]')
+
+    // Cancel from Page 3 in onboarding mode
+    requests.length = 0
+    await p3Cancel.click()
+    await new Promise((ok) => setTimeout(ok, 0))
+    assert.ok(requests.some((r) => r.url === '/api/app/onboarded' && r.method === 'POST'), 'onboarding Page 3 cancel must post /api/app/onboarded')
+    assert.equal(requests.some((r) => r.url === '/api/agent/identity'), false, 'onboarding cancel must not post /api/agent/identity')
+    assert.equal(hintCalls, 1, 'onboarding Page 3 cancel must call app.modelHint()')
+    dlg1.remove()
+
+    // 2. New bot mode: cancel from Page 2 posts neither /api/app/onboarded nor /api/agent/identity.
+    requests.length = 0
+    const dlg2 = new MiniEl('div')
+    doc.body.append(dlg2)
+    await openBotWizard(makeApp(), {
+        mode: 'new',
+        existingDialog: dlg2,
+        initial: { name: 'Scout', id: 'scout' },
+    })
+    await dlg2.querySelector('[data-primary]').click()
+    await new Promise((ok) => setTimeout(ok, 0))
+    const newP2Cancel = dlg2.querySelector('[data-cancel]')
+    assert.ok(newP2Cancel, 'new-bot Page 2 must render [data-cancel]')
+    assert.equal(findDialogDismiss(dlg2), newP2Cancel)
+
+    requests.length = 0
+    await newP2Cancel.click()
+    await new Promise((ok) => setTimeout(ok, 0))
+    assert.equal(requests.some((r) => r.url === '/api/app/onboarded'), false, 'new-bot cancel must not post /api/app/onboarded')
+    assert.equal(requests.some((r) => r.url === '/api/agent/identity'), false, 'new-bot cancel must not post /api/agent/identity')
+    dlg2.remove()
 })

@@ -8,7 +8,8 @@
 //              click answers at once (the button shows it is working) and cannot fire twice.
 //   buttons    ic(): an icon button always has a name and a tooltip (with its shortcut).
 //   dialogs    dialog(), confirm(), ask(): the keyboard stays inside, Enter is the main button,
-//              Esc cancels, and the focus goes back to where it was.
+//              Esc cancels, clicking the backdrop preserves focus and highlights the dismiss
+//              button, and the focus goes back to where it was.
 //   menus      menu(): a popup list for the arrow keys, Enter and Esc as well as the mouse.
 //   choices    radios(): a group of radio buttons under the arrows
 //   feedback   toast() (with one action, as in "Saved" and Undo) and said() for a failure's reason and fix, flash() beside a control
@@ -218,10 +219,61 @@ export function dialog(html, { onClose, label } = {}) {
     refocus(d)
     return d
 }
-export const dialogOpen = () => $('.pg-layer').classList.contains('open')
+export const DIALOG_DISMISS_SELECTORS = [
+    '[data-cancel]',
+    '[data-later]',
+    '[data-no]',
+    '[data-ssh-cancel]',
+    '[data-act="update-cancel"]',
+    '[data-dismiss]',
+    '[data-act="ssh-close"]',
+    '.ssh-x',
+]
+
+function isControlReachable(node) {
+    if (!node || node.hidden || node.disabled) return false
+    if (typeof node.closest === 'function' && node.closest('[hidden]')) return false
+    if ('offsetParent' in node && node.offsetParent === null) return false
+    return true
+}
+
+export function findDialogDismiss(d) {
+    if (!d || typeof d.querySelectorAll !== 'function') return null
+    for (const sel of DIALOG_DISMISS_SELECTORS) {
+        for (const node of d.querySelectorAll(sel)) {
+            if (isControlReachable(node)) return node
+        }
+    }
+    return null
+}
+
+export function pulseDialogDismiss(d, { durationMs = 560 } = {}) {
+    const btn = findDialogDismiss(d)
+    if (!btn) return null
+    if (typeof btn.scrollIntoView === 'function') btn.scrollIntoView({ block: 'nearest' })
+    if (btn._dismissHintTimer) clearTimeout(btn._dismissHintTimer)
+    btn.classList.remove('is-dismiss-hint')
+    void btn.offsetWidth
+    btn.classList.add('is-dismiss-hint')
+    btn._dismissHintTimer = setTimeout(() => {
+        btn.classList.remove('is-dismiss-hint')
+        btn._dismissHintTimer = null
+    }, durationMs)
+    return btn
+}
+
+export function setDialogOnClose(onClose) {
+    const layer = $('.pg-layer')
+    if (layer) layer._onClose = onClose
+}
+
+export const dialogOpen = () => {
+    const layer = $('.pg-layer')
+    return !!(layer && layer.classList.contains('open'))
+}
 export function closeDialog() {
     const layer = $('.pg-layer')
-    if (!layer.classList.contains('open')) return false
+    if (!layer || !layer.classList.contains('open')) return false
     closeMenu()
     $$('.mcb-menu').forEach((n) => n.remove())
     layer.classList.remove('open'); layer.innerHTML = ''
@@ -234,8 +286,35 @@ export function closeDialog() {
 export function wireDialogs() {
     const layer = $('.pg-layer')
     let downOnScrim = false
-    layer.addEventListener('mousedown', (e) => { downOnScrim = e.target === layer })
-    layer.addEventListener('click', (e) => { if (e.target === layer && downOnScrim) closeDialog() })
+    let hadMenuOnDown = false
+    let menuAnchorOnDown = null
+    addEventListener('mousedown', (e) => {
+        if (!layer || !layer.classList.contains('open')) return
+        if (e.target === layer) {
+            hadMenuOnDown = menuOpen() || !!document.querySelector('.mcb-menu')
+            menuAnchorOnDown = openMenu ? openMenu.anchor : null
+        } else {
+            hadMenuOnDown = false
+            menuAnchorOnDown = null
+        }
+    }, true)
+    layer.addEventListener('mousedown', (e) => {
+        downOnScrim = e.target === layer
+        if (!downOnScrim) return
+        e.preventDefault()
+        const d = layer.firstElementChild
+        if (d && !d.contains(document.activeElement)) {
+            if (menuAnchorOnDown && d.contains(menuAnchorOnDown) && !menuAnchorOnDown.disabled) menuAnchorOnDown.focus()
+            else refocus(d)
+        }
+    })
+    layer.addEventListener('click', (e) => {
+        const shouldPulse = e.target === layer && downOnScrim && !hadMenuOnDown
+        downOnScrim = false
+        hadMenuOnDown = false
+        menuAnchorOnDown = null
+        if (shouldPulse) pulseDialogDismiss(layer.firstElementChild)
+    })
     layer.addEventListener('keydown', (e) => {
         const d = layer.firstElementChild
         if (!d || e.isComposing) return

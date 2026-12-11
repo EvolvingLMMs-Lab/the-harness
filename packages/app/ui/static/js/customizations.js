@@ -287,7 +287,7 @@ async function renderSkills(app, body) {
         if (!r.ok) return said(r)
         if (actName === 'diff') {
             const txt = ((r.data.result || r.data).diff) || ''
-            const d = dialog(`<h5>${tt('差异', 'Diff')} · ${esc(name)}</h5>` + (txt ? `<pre class="logtail">${formatSkillDiffHtml(txt)}</pre>` : `<p class="say">${tt('暂无历史版本差异。', 'No previous version diff.')}</p>`) + `<div class="row"><button type="button" class="btn" data-default>${tt('关闭', 'Close')}</button></div>`)
+            const d = dialog(`<h5>${tt('差异', 'Diff')} · ${esc(name)}</h5>` + (txt ? `<pre class="logtail">${formatSkillDiffHtml(txt)}</pre>` : `<p class="say">${tt('暂无历史版本差异。', 'No previous version diff.')}</p>`) + `<div class="row"><button type="button" class="btn" data-default data-dismiss>${tt('关闭', 'Close')}</button></div>`)
             d.classList.add('wide'); d.querySelector('[data-default]').onclick = closeDialog
             return
         }

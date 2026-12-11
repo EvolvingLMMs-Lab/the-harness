@@ -1249,6 +1249,30 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .dlg .btn.quiet:hover { color: var(--ar-fg); border-color: var(--ar-fg); }
 .dlg .btn.danger { background: var(--ar-outcome-failed); color: #fff; }
 .dlg .btn:disabled { opacity: .5; cursor: default; }
+@keyframes dlg-dismiss-pulse {
+	0% { transform: scale(1); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ar-accent) 0%, transparent); }
+	24% { transform: scale(1.045); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ar-accent) 38%, transparent); }
+	52% { transform: scale(1); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ar-accent) 20%, transparent); }
+	76% { transform: scale(1.025); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ar-accent) 30%, transparent); }
+	100% { transform: scale(1); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ar-accent) 0%, transparent); }
+}
+.dlg .btn.quiet.is-dismiss-hint,
+.dlg .pg-ic.is-dismiss-hint {
+	color: var(--ar-fg);
+	border-color: var(--ar-accent);
+	background: color-mix(in srgb, var(--ar-accent) 18%, var(--ar-surface));
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--ar-accent) 32%, transparent);
+	animation: dlg-dismiss-pulse .56s ease-out;
+}
+.dlg .btn:not(.quiet).is-dismiss-hint {
+	outline: 2px solid var(--ar-accent);
+	outline-offset: 2px;
+	box-shadow: 0 0 0 4px color-mix(in srgb, var(--ar-accent) 32%, transparent);
+	animation: dlg-dismiss-pulse .56s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+	.dlg .is-dismiss-hint { animation: none !important; }
+}
 .dlg label { display: flex; align-items: center; gap: 12px; margin: 8px 0; color: var(--ar-muted); }
 .dlg label > span:first-child { flex: none; min-width: 96px; }
 .dlg .dlg-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin: 8px 0; }
@@ -2224,6 +2248,11 @@ details.act[open] + .task-live { display: none; }
 .dlg textarea.bw-ta-sm { min-height: 68px; }
 .dlg textarea.bw-ta-lg { min-height: 176px; font-family: var(--ar-mono); font-size: 12.5px; }
 .dlg textarea.bw-ta-sm:focus, .dlg textarea.bw-ta-lg:focus { outline: none; border-color: var(--ar-accent); }
+
+.dlg .bw-foot .res:empty { display: none; }
+.dlg .bw-foot .res { flex: 1 0 100%; }
+.dlg .bw-foot .bw-push { margin-left: auto; }
+.dlg .bw-foot .bw-push ~ .btn { margin-left: 0; }
 
 .sr[data-avatar-row] .av-pick { margin: 0; background: transparent; border: 0; padding: 0; }
 
