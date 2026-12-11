@@ -27,6 +27,7 @@ from collections.abc import Mapping
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import tomllib
 
@@ -73,6 +74,9 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
         "reasoning_effort": ("default", "choice", ("default", "none", "minimal", "low", "medium", "high", "xhigh", "max"),
                              "how much the model reasons before it answers (default: the model's own); a model "
                              "has some of these levels or none, and one it does not have counts as default"),
+        "model_options": ({}, "map", (0, 32),
+                          "default model options for the default model (e.g. context window, fast mode, thinking); "
+                          "unsupported options are ignored", "now"),
         "max_output_tokens": (0, "int", (0, 200000), "tokens per reply (0: the harness's default)"),
         "checker": ("", "text", (0, 200), "a model of the same provider that checks the result (empty: the "
                                           "model itself)"),
@@ -229,6 +233,8 @@ _WORDS = {
                                _labels(("default", "The model's default", "模型默认"), ("none", "None", "不思考"),
                                        ("minimal", "Minimal", "最少"), ("low", "Low", "低"), ("medium", "Medium", "中"),
                                        ("high", "High", "高"), ("xhigh", "Extra high", "很高"), ("max", "Max", "最高"))),
+    "model.model_options": (_t("Model options", "模型选项"),
+                            "全局默认模型的额外选项（如上下文窗口、快速模式、深度思考）；当前模型不支持的选项会被自动忽略。", None),
     "model.max_output_tokens": (_t("Tokens per reply", "每次回复的 token 上限"), "每次回复最多多少 token（0：用默认值）。", None),
     "model.checker": (_t("Checking model", "校验模型"), "同一提供商里用来检查结果的模型（空：用主模型自己）。", None),
     "model.vision": (_t("Vision model", "视觉模型"), "主模型不能看图时，由同一提供商的这个模型描述画面（空：告诉主模型没有画面）。", None),
@@ -402,7 +408,10 @@ PRIVATE = ("model", "keys")
 
 
 def defaults() -> dict:
-    return {section: {key: (list(spec[0]) if isinstance(spec[0], list) else spec[0]) for key, spec in keys.items()}
+    return {section: {key: (list(spec[0]) if isinstance(spec[0], list)
+                            else dict(spec[0]) if isinstance(spec[0], dict)
+                            else spec[0])
+                      for key, spec in keys.items()}
             for section, keys in SCHEMA.items()}
 
 
@@ -435,6 +444,28 @@ def check(section: str, key: str, value):
         if not isinstance(value, bool):
             raise ValueError(f"{section}.{key} is true or false")
         return value
+    if kind == "map":
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError(f"{section}.{key} is a key-value map")
+        max_entries = bounds[1] if bounds is not None else 32
+        cleaned = {}
+        for raw_k, raw_v in value.items():
+            if raw_v is None:
+                continue
+            k = str(raw_k).strip()
+            v = str(raw_v).strip()
+            if v in ("", "default"):
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", k):
+                raise ValueError(f"{section}.{key}: invalid key {raw_k!r}")
+            if len(v) > 128:
+                raise ValueError(f"{section}.{key}.{k} has at most 128 characters")
+            cleaned[k] = v
+        if len(cleaned) > max_entries:
+            raise ValueError(f"{section}.{key} has at most {max_entries} entries")
+        return cleaned
     if kind == "rules":
         if not isinstance(value, (list, tuple)):
             raise ValueError(f"{section}.{key} is a list of rules")
@@ -861,6 +892,8 @@ _KEY_PAGE = {
     "agent.autostart": "general",
     "agent.auto_resume": "general",
     "agent.model": "profile",
+    "agent.reasoning_effort": "profile",
+    "agent.model_options": "profile",
     "agent.workspace_path": "profile",
     "agent.workspace_quota_mb": "profile",
     "agent.improvement_program": "profile",
@@ -873,6 +906,8 @@ _KEY_PAGE = {
 }
 
 _MODEL_KEYS = frozenset({"agent.model", "learning.review_model", "model.checker", "model.vision"})
+_EFFORT_KEYS = frozenset({"model.reasoning_effort", "agent.reasoning_effort"})
+_MODEL_OPTIONS_KEYS = frozenset({"model.model_options", "agent.model_options"})
 _CURRENCY_KEYS = frozenset({"agent.daily_budget", "agent.reserve"})
 
 
@@ -895,10 +930,14 @@ def widget_of(section: str, key: str, spec: Setting) -> str:
     name = f"{section}.{key}"
     if name in _MODEL_KEYS:
         return "model"
+    if name in _EFFORT_KEYS:
+        return "effort"
+    if name in _MODEL_OPTIONS_KEYS:
+        return "model_options"
     if name in _CURRENCY_KEYS:
         return "currency"
     return {"bool": "toggle", "choice": "select", "int": "number", "float": "number",
-            "rules": "rules"}.get(spec.kind, "text")
+            "rules": "rules", "map": "map"}.get(spec.kind, "text")
 
 
 def catalog() -> dict:

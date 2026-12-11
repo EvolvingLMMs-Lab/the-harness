@@ -102,7 +102,16 @@ class TaskHost:
         provider = providers.PROVIDERS.get(settings["provider"])
         key_env = provider.key_env if provider else None
         key = self.credentials.status(key_env) if key_env else {"set": True, "source": None}
-        return {**self._named(settings), "key_env": key_env, "key": key,
+        extras = {}
+        if hasattr(self, "settings"):
+            try:
+                model_settings = self.settings.get().get("model") or {}
+            except Exception:
+                model_settings = {}
+            effort = str(model_settings.get("reasoning_effort") or "default").strip() or "default"
+            m_opts = model_list.filter_model_options(settings, model_settings.get("model_options"))
+            extras = {"effort": effort, "model_options": m_opts or None}
+        return {**self._named(settings), "key_env": key_env, "key": key, **extras,
                 "ready": chosen is not None and (key["set"] or not providers.requires_key(settings["provider"]))}
 
     @staticmethod
@@ -340,14 +349,30 @@ class TaskHost:
             if choice is None:
                 raise
             current = {}
-        advanced = values["model"]
-        if choice is not None:
-            advanced = {**advanced, "reasoning_effort": effort}
-        if isinstance(model_options, dict) and model_options:
-            advanced = {**advanced, "model_options": dict(model_options)}
+        explicit_choice = choice is not None
         choice = choice if choice is not None else model_list.select(self.directory, native=True)
         if choice is None:
             raise ValueError("add an enabled Harness model in Settings")
+        advanced = dict(values["model"])
+        if explicit_choice:
+            advanced["reasoning_effort"] = "default" if effort in ("", "default") else effort
+        elif effort is not None:
+            advanced["reasoning_effort"] = "default" if effort in ("", "default") else effort
+        if model_options is not None:
+            clean_opts = dict(model_options) if isinstance(model_options, dict) else {}
+            if clean_opts:
+                advanced["model_options"] = clean_opts
+            else:
+                advanced.pop("model_options", None)
+        elif not explicit_choice:
+            raw_opts = advanced.get("model_options")
+            filtered = model_list.filter_model_options(choice, raw_opts) if raw_opts else {}
+            if filtered:
+                advanced["model_options"] = filtered
+            else:
+                advanced.pop("model_options", None)
+        else:
+            advanced.pop("model_options", None)
         if any(choice.get(key) != current.get(key) for key in ("provider", "base_url")):
             advanced = dict(advanced)
             advanced.pop("checker", None)
@@ -794,9 +819,9 @@ class TaskHost:
             config = self.learning(config, learn)
         if managed:
             config.runtime = {**config.runtime, "library": None, "agent_skills": []}
-        if reasoning_effort:
+        if reasoning_effort and reasoning_effort != "default":
             config.main = {**config.main, "reasoning_effort": reasoning_effort}
-        elif reasoning_effort == "":
+        elif reasoning_effort in ("", "default"):
             config.main.pop("reasoning_effort", None)
         options, metadata = self.workspaces.bind(kind, directory, request)
         conversation = TaskRun(config, 0, directory, interactive=True,
@@ -1007,9 +1032,9 @@ class TaskHost:
             from harness.runtime.learning.learner import settings as library_settings
             library_settings(library)
             config.runtime = {**config.runtime, "library": dict(library)}
-        if reasoning_effort:
+        if reasoning_effort and reasoning_effort != "default":
             config.main = {**config.main, "reasoning_effort": reasoning_effort}
-        elif reasoning_effort == "":
+        elif reasoning_effort in ("", "default"):
             config.main.pop("reasoning_effort", None)
         options, metadata = self.workspaces.bind(kind, directory, request)
         lease_key = f"resident/{directory.parent.name}/{directory.name}-{secrets.token_hex(4)}"

@@ -3,7 +3,7 @@
 // Per-identity model overrides live in Identity › Profile & Persona.
 import { esc, tt } from '../i18n.js'
 import { post, failed } from '../api.js'
-import { on, confirm, said, flash, row, mark, act, empty, problem, selectTriggerHtml, wireSelect } from '../ui.js'
+import { on, confirm, said, flash, row, mark, act, empty, problem } from '../ui.js'
 import { icon } from '../icons.js'
 import { modelDialog } from '../onboarding.js'
 import * as models from '../models.js'
@@ -23,13 +23,21 @@ export async function draw(ctx) {
     const llm = status.llm || {}
     const usable = list.filter((m) => m.enabled !== false)
     const activeEntry = list.find((m) => m.id === llm.id) || (llm.model ? llm : null)
-    const activeLabel = activeEntry ? shown(activeEntry) : tt('选择模型…', 'Select model…')
-    const curEffort = ctx.value('model.reasoning_effort') || 'default'
+    const curEffort = models.resolveEffectiveEffort({
+        modelEntry: activeEntry,
+        globalEffort: ctx.value('model.reasoning_effort') || llm.effort || 'default',
+    })
+    const curOpts = models.resolveEffectiveModelOptions({
+        modelEntry: activeEntry,
+        globalOptions: ctx.value('model.model_options') || llm.model_options || {},
+    })
+    const activeHtml = activeEntry
+        ? models.modelSummaryHtml(activeEntry, { effort: curEffort, modelOptions: curOpts })
+        : esc(tt('选择模型…', 'Select model…'))
     const state = llm.ready === false ? mark(tt('不可用', 'unavailable'), 'prop') : llm.model ? mark(tt('可用', 'ready'), 'eff') : ''
     const main = `<div class="lg">${tt('全局默认模型', 'Default model')}</div>`
         + (usable.length ? `<div class="model-defaults" data-main>`
-            + `<div class="sr" data-default-row><div><b id="mm-default">${tt('默认模型', 'Default model')} ${state}</b><small data-default-status></small></div><div class="ctl">${models.modelTriggerHtml({ label: activeLabel, attrs: `aria-labelledby="mm-default" data-default-model data-value="${esc(llm.id || '')}"` })}</div></div>`
-            + `<div class="sr" data-effort-row><div><b id="mm-effort">${tt('思考强度', 'Reasoning effort')}</b></div><div class="ctl">${selectTriggerHtml({ value: curEffort, label: models.effortLabel(curEffort, activeEntry), attrs: `aria-labelledby="mm-effort" data-default-effort data-was="${esc(curEffort)}"` })}</div></div>`
+            + `<div class="sr" data-default-row><div><b id="mm-default">${tt('默认模型', 'Default model')} ${state}</b><small data-default-status></small></div><div class="ctl">${models.modelTriggerHtml({ html: activeHtml, attrs: `aria-labelledby="mm-default" data-default-model data-value="${esc(llm.id || '')}"` })}</div></div>`
             + `</div>`
             : empty(tt('暂无可用模型', 'No models configured'), ''))
         + ctx.setting('model.max_output_tokens') + ctx.setting('model.checker') + ctx.setting('model.vision')
@@ -108,49 +116,65 @@ export function wire(ctx, pane) {
     const box = pane.querySelector('[data-main]')
     if (!box) return
     const base = box.querySelector('[data-default-model]')
-    const effortBtn = box.querySelector('[data-default-effort]')
     const statusNode = box.querySelector('[data-default-status]')
-    const effortCtrl = wireSelect(effortBtn, {
-        options: [],
-        value: effortBtn.dataset.was || 'default',
-        align: 'end',
-        label: tt('思考强度', 'Reasoning effort'),
-        onChange: async (val, prev) => {
-            effortCtrl.setDisabled(true)
-            const r = await ctx.save('model.reasoning_effort', val)
-            effortCtrl.setDisabled(false)
-            if (!r.ok) {
-                effortCtrl.setValue(prev, { silent: true })
-                return flash(effortBtn.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
-            }
-            effortBtn.dataset.was = val
-            flash(effortBtn.parentElement, tt('已保存', 'Saved'))
-            await ctx.app.modelHint()
-        },
-    })
-    const levels = () => {
-        const m = list.find((x) => x.id === (base.dataset.value || '')) || {}, hasLevels = (m.efforts || []).length > 0
-        const cur = effortCtrl.value || effortBtn.dataset.was || 'default'
-        const keep = hasLevels && m.efforts.includes(cur) ? cur : 'default'
-        effortCtrl.setOptions(['default', ...(m.efforts || [])].map((e) => ({ value: e, label: models.effortLabel(e, m) })), keep)
-        effortCtrl.setDisabled(!hasLevels)
-    }
-    base.onclick = () => {
-        models.openModelPicker(base, {
-            modelsList: list,
+    const activeModelEntry = () => list.find((x) => x.id === (base.dataset.value || '')) || (status && status.llm && status.llm.model ? status.llm : null)
+    const getMenuState = () => {
+        const m = activeModelEntry()
+        const effVal = models.resolveEffectiveEffort({
+            modelEntry: m,
+            globalEffort: ctx.value('model.reasoning_effort') || (status && status.llm && status.llm.effort) || 'default',
+        })
+        const resolvedOpts = models.resolveEffectiveModelOptions({
+            modelEntry: m,
+            globalOptions: ctx.value('model.model_options') || (status && status.llm && status.llm.model_options) || {},
+        })
+        return {
+            modelEntry: m,
             selectedId: base.dataset.value || '',
             defaultId: (status && status.llm && status.llm.id) || '',
+            modelsList: list,
+            effort: effVal,
+            modelOptions: resolvedOpts,
+        }
+    }
+    const refreshTrigger = () => {
+        const st = getMenuState()
+        const lbl = base.querySelector('.mp-label')
+        if (!lbl) return
+        lbl.innerHTML = st.modelEntry
+            ? models.modelSummaryHtml(st.modelEntry, { effort: st.effort, modelOptions: st.modelOptions })
+            : esc(tt('选择模型…', 'Select model…'))
+    }
+    base.onclick = () => {
+        models.openModelConfigPopover(base, {
+            getState: getMenuState,
+            side: 'bottom',
             align: 'end',
             onAddProvider: () => add(),
             onCatalogModels: (allModels) => { list = allModels },
-            onSelect: async (m, allModels) => {
+            onSelectModel: async (m, allModels) => {
                 if (Array.isArray(allModels)) list = allModels
                 if (!m) return
-                await applyDefaultModel(base, effortBtn, statusNode, m)
+                await applyDefaultModel(base, null, statusNode, m)
+            },
+            onSelectEffort: async (lvl) => {
+                const r = await ctx.save('model.reasoning_effort', lvl || 'default')
+                if (!r.ok) return flash(base.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
+                refreshTrigger()
+                flash(base.parentElement, tt('已保存', 'Saved'))
+                await ctx.app.modelHint()
+            },
+            onSelectOption: async (optId, optVal) => {
+                const cur = ctx.value('model.model_options') || {}
+                const nextMap = { ...(typeof cur === 'object' && cur ? cur : {}), [optId]: optVal }
+                const r = await ctx.save('model.model_options', nextMap)
+                if (!r.ok) return flash(base.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
+                refreshTrigger()
+                flash(base.parentElement, tt('已保存', 'Saved'))
+                await ctx.app.modelHint()
             },
         })
     }
-    levels()
 }
 
 function add(given = {}) {

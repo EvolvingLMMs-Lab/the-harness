@@ -292,9 +292,10 @@ async function runSlashAction(app, name, arg = '') {
             const wanted = rest.toLowerCase()
             const hit = m.efforts.find((lvl) => lvl.toLowerCase() === wanted) || (wanted === 'default' ? 'default' : null)
             if (hit) {
+                const effToSend = effortChoiceToSend(app, row, m, hit)
                 const r = await agent.chatsAct(app.identity.id, 'model', app.chat, {
                     model: row.model || m.id,
-                    effort: hit === 'default' ? null : hit,
+                    effort: effToSend,
                     model_options: row.model_options || null,
                 })
                 if (!r.ok) return said(r)
@@ -1226,462 +1227,87 @@ const current = (app) => models.resolveChatModel(sources.models, sources.status,
     identityModel: identityModelId(app),
 })
 
-const effectiveOptVal = (row, opt) => {
-    const saved = row && row.model_options && row.model_options[opt.id]
-    if (saved && (opt.options || []).some((o) => o.value === saved)) return saved
-    if (opt.default && (opt.options || []).some((o) => o.value === opt.default)) return opt.default
-    return (opt.options && opt.options[0] && opt.options[0].value) || ''
+const identityEffort = (app) => (app && app.identity && app.identity.effort) || ''
+const identityModelOptions = (app) => (app && app.identity && app.identity.model_options) || null
+const globalLlmStatus = () => (sources.status || {}).llm || {}
+
+const effectiveEffortVal = (app, row, m) => {
+    const def = defaultEntry(app)
+    return models.resolveEffectiveEffort({
+        modelEntry: m,
+        chatModel: (row && row.model) || '',
+        chatEffort: (row && row.effort) || '',
+        defaultEntryId: (def && def.id) || '',
+        identityEffort: identityEffort(app),
+        globalEffort: globalLlmStatus().effort || '',
+    })
 }
-const effectiveEffortVal = (row, m) => {
-    if (row && row.effort && (m.efforts || []).includes(row.effort)) return row.effort
-    if (m && m.effort_default && (m.efforts || []).includes(m.effort_default)) return m.effort_default
-    return 'default'
+const effortChoiceToSend = (app, row, m, lvl) => {
+    if (lvl !== 'default') return lvl
+    const def = defaultEntry(app)
+    const chatSwitched = !!(row && row.model && def && def.id && row.model !== def.id)
+    if (chatSwitched) return null
+    const inherited = models.resolveEffectiveEffort({
+        modelEntry: m,
+        chatModel: (row && row.model) || '',
+        chatEffort: '',
+        defaultEntryId: (def && def.id) || '',
+        identityEffort: identityEffort(app),
+        globalEffort: globalLlmStatus().effort || '',
+    })
+    const efforts = Array.isArray(m && m.efforts) ? m.efforts : []
+    const modelDefault = (m && m.effort_default && efforts.includes(m.effort_default)) ? m.effort_default : 'default'
+    return inherited && inherited !== modelDefault ? 'default' : null
 }
 
-let openModelPop = null
-function closeModelPop(refocus = false) {
-    if (!openModelPop) return false
-    const { root, sub, anchor, off } = openModelPop
-    openModelPop = null
-    off()
-    if (sub) sub.remove()
-    root.remove()
-    if (anchor) anchor.setAttribute('aria-expanded', 'false')
-    if (refocus && anchor && document.contains(anchor)) anchor.focus()
-    return true
-}
-
-function positionPopover(el, anchorRect, { side = 'top', align = 'start', gap = 6 } = {}) {
-    const w = el.offsetWidth || 240, h = el.offsetHeight || 200
-    let left = align === 'end' ? anchorRect.right - w : anchorRect.left
-    left = Math.max(6, Math.min(innerWidth - w - 6, left))
-    const below = side === 'bottom' ? anchorRect.bottom + gap + h <= innerHeight || anchorRect.top < innerHeight / 2 : anchorRect.top - gap - h < 0
-    el.style.left = `${left}px`
-    if (below) {
-        el.style.top = `${anchorRect.bottom + gap}px`
-        el.style.bottom = ''
-        el.style.maxHeight = `${Math.max(140, innerHeight - anchorRect.bottom - 12)}px`
-    } else {
-        el.style.bottom = `${innerHeight - anchorRect.top + gap}px`
-        el.style.top = ''
-        el.style.maxHeight = `${Math.max(140, anchorRect.top - 12)}px`
-    }
-}
-
-function positionSideSub(subEl, rowRect, rootRect, { anchorBottom = false } = {}) {
-    const pad = 12
-    const maxCap = anchorBottom ? 390 : 300
-    const availH = Math.max(160, Math.min(maxCap, innerHeight - pad * 2))
-    subEl.style.maxHeight = `${availH}px`
-    const w = subEl.offsetWidth || (anchorBottom ? 300 : 172)
-    const h = Math.min(subEl.offsetHeight || 160, availH)
-    const rightSpace = innerWidth - rootRect.right - pad
-    const leftSpace = rootRect.left - pad
-    let left
-    if (rightSpace >= w + 4) left = rootRect.right + 4
-    else if (leftSpace >= w + 4) left = rootRect.left - w - 4
-    else left = Math.max(pad, Math.min(innerWidth - w - pad, rootRect.left))
-    subEl.style.left = `${left}px`
-    // Anchor bottom-aligned to root menu (grows upward cleanly even as async ACP catalogs populate)
-    // so the submenu can never overflow below the viewport edge.
-    if (anchorBottom) {
-        const bottom = Math.max(pad, Math.min(innerHeight - h - pad, innerHeight - rootRect.bottom))
-        subEl.style.top = ''
-        subEl.style.bottom = `${bottom}px`
-        return
-    }
-    let top = rowRect.top - 4
-    if (top + h > innerHeight - pad) top = innerHeight - h - pad
-    top = Math.max(pad, top)
-    subEl.style.bottom = ''
-    subEl.style.top = `${top}px`
-}
-
-// Model picker aligned with Cursor / Zed ACP / OpenCode / T3:
-//   - When the active model exposes ACP configOptions (e.g. Fast, Context, Thinking) or reasoning
-//     effort levels, opens a Cursor-style unified parameter menu (toggles inline, enum submenus on
-//     the side, and Model › opening the searchable grouped catalog).
-//   - When the active model has no configurable parameters, opens the searchable model list directly.
+// Model picker aligned with Cursor / Zed ACP / OpenCode / T3 — delegates directly to
+// the shared SSOT `models.openModelConfigPopover()` also used by Settings › Models & Profile.
 export async function pickModel(app, anchor) {
     const btn = anchor && document.contains(anchor) ? anchor : $('.pick.model')
-    if (openModelPop && openModelPop.anchor === btn) { closeModelPop(true); return }
-    closeModelPop()
     if (sources.read) loadSources({ found: true })
     else if (!(await loadSources({ found: true }))) return said(failed.get('/api/app/models'), tt('无法加载模型列表', 'Failed to load models'))
-    const active = current(app)
-    const hasParams = !!(active && ((active.options || []).length > 0 || (active.efforts || []).length > 0))
-    if (!hasParams) return openModelCatalogMenu(app, btn)
-    return openModelOptionsPopover(app, btn)
-}
-
-function buildModelCatalogData(app, extraCatalog, onPickDone) {
-    const base = defaultEntry(app), active = current(app)
-    const listed = sources.models.filter((m) => m.enabled !== false)
-    const setUp = () => { closeModelPop(); closeMenu(); onboarding.modelDialog(app, { after: () => app.refresh() }) }
-    let picking = false
-    const pickCatalogModel = async (provider, modelId, modelLabel = '') => {
-        if (picking) return
-        const existing = listed.find((m) => m.provider === provider && m.model === modelId)
-        if (existing) {
-            if (onPickDone) onPickDone()
-            await choose(app, base && existing.id === base.id ? null : existing.id)
-            return
-        }
-        picking = true
-        if (onPickDone) onPickDone()
-        try {
-            const kept = await models.use(provider, modelId, { name: modelLabel, fast: models.isAgent(provider) })
-            if (!kept.entry) return toast(kept.error || tt('未能切换模型', 'Could not switch model'), { error: true, fix: kept.fix || '' })
-            if (Array.isArray(kept.models)) sources.models = kept.models
-            else await loadSources()
-            await choose(app, kept.entry.id)
-        } finally {
-            picking = false
+    const getState = () => {
+        const row = chatRow(app), m = current(app), base = defaultEntry(app)
+        return {
+            modelEntry: m,
+            selectedId: (m && m.id) || '',
+            defaultId: (base && base.id) || '',
+            modelsList: sources.models,
+            effort: m ? effectiveEffortVal(app, row, m) : '',
+            modelOptions: m ? models.resolveEffectiveModelOptions({
+                modelEntry: m,
+                chatModel: (row && row.model) || '',
+                defaultEntryId: (base && base.id) || '',
+                chatOptions: (row && row.model_options) || null,
+                identityModel: identityModelId(app),
+                identityOptions: identityModelOptions(app),
+                globalOptions: globalLlmStatus().model_options || null,
+            }) : {},
         }
     }
-    const buildItems = (query = '') => {
-        const groups = models.bySource(listed, { activeId: active && active.id, defaultId: base && base.id })
-        if (!groups.length) return [{ note: tt('还没有已配置的模型', 'No configured models yet') }]
-        const q = String(query || '').trim()
-        return groups.flatMap((g) => {
-            const cat = extraCatalog.get(g.provider) || []
-            const savedIds = new Set(g.models.map((m) => m.model))
-            const unsaved = cat.filter((x) => !savedIds.has(x.id))
-            const inlineCat = models.isAgent(g.provider)
-                ? unsaved
-                : (q ? models.filterCatalogModels(unsaved, q, { limit: 15 }).items : [])
-            const rows = g.models.map((m) => {
-                const isActive = !!(active && active.id === m.id)
-                const isBase = !!(base && base.id === m.id)
-                const lbl = models.modelLabel(m, { inGroup: true })
-                const isDefaultName = lbl === tt('默认模型', 'Default model')
-                return {
-                    label: lbl,
-                    right: isBase && !isDefaultName ? tt('默认', 'Default') : '',
-                    checked: isActive,
-                    run: async () => { await choose(app, isBase ? null : m.id); if (onPickDone) onPickDone() },
-                }
-            })
-            const extraRows = inlineCat.map((x) => {
-                const lbl = x.name || modelName(x.id)
-                return {
-                    label: lbl,
-                    sub: lbl !== x.id ? x.id : '',
-                    checked: false,
-                    run: () => pickCatalogModel(g.provider, x.id, lbl),
-                }
-            })
-            const hasConcrete = g.models.some((m) => m.model && m.model !== 'default') || inlineCat.length > 0
-            const needMore = !models.isAgent(g.provider) || (!hasConcrete && !extraCatalog.has(g.provider))
-            return [
-                { head: g.source, badge: g.badge },
-                ...rows,
-                ...extraRows,
-                ...(needMore ? [{
-                    label: tt('浏览更多模型…', 'Browse more models…'),
-                    icon: 'plus',
-                    run: () => {
-                        closeModelPop()
-                        models.more(g.provider, g.label, {
-                            current: (active || {}).provider === g.provider ? (active || {}).model : '',
-                            then: async (kept) => { await loadSources(); choose(app, kept.id) },
-                        })
-                    },
-                }] : []),
-            ]
-        })
-    }
-    const footer = [
-        { label: tt('添加提供方…', 'Add provider…'), icon: 'plus', run: setUp },
-        { label: tt('管理模型…', 'Manage models…'), icon: 'settings', run: () => { closeModelPop(); app.openSettings('model') } },
-    ]
-    const agentProviders = [...new Set(listed.filter((m) => models.isAgent(m)).map((m) => m.provider))]
-    const apiProviders = [...new Set(listed.filter((m) => !models.isAgent(m)).map((m) => m.provider))]
-    return { buildItems, footer, agentProviders, apiProviders }
-}
-
-function openModelCatalogMenu(app, anchor) {
-    const extraCatalog = new Map()
-    const apiLoaded = new Set()
-    let currentQuery = ''
-    const { buildItems, footer, agentProviders, apiProviders } = buildModelCatalogData(app, extraCatalog)
-    const ensureApiCatalogs = () => {
-        for (const provider of apiProviders) {
-            if (apiLoaded.has(provider)) continue
-            apiLoaded.add(provider)
-            models.offered(provider).then((got) => {
-                if (!node || !node.isConnected) return
-                extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
-                if (currentQuery.trim()) node.updateItems(buildItems(currentQuery))
-            })
-        }
-    }
-    const node = menu(anchor, buildItems(), {
-        side: 'top', align: 'start', cls: 'model-menu',
-        label: tt('选择模型', 'Select model'),
-        filter: tt('搜索模型或提供方…', 'Search models or providers…'),
-        footer,
-        onFilter: (q) => {
-            const wasEmpty = !currentQuery.trim()
-            currentQuery = String(q || '')
-            const isEmpty = !currentQuery.trim()
-            if (!isEmpty) ensureApiCatalogs()
-            if (!isEmpty || !wasEmpty) node.updateItems(buildItems(currentQuery))
+    return models.openModelConfigPopover(btn, {
+        getState,
+        side: 'top',
+        align: 'start',
+        onCatalogModels: (allModels) => { sources.models = allModels },
+        onAddProvider: () => { closeMenu(); onboarding.modelDialog(app, { after: () => app.refresh() }) },
+        onManage: () => app.openSettings('model'),
+        onSelectModel: async (m, allModels) => {
+            if (Array.isArray(allModels)) sources.models = allModels
+            if (!m) return
+            const base = defaultEntry(app)
+            await choose(app, base && m.id === base.id ? null : m.id)
+        },
+        onSelectEffort: async (lvl) => {
+            const row = chatRow(app), m = current(app)
+            await choose(app, row.model || null, effortChoiceToSend(app, row, m, lvl), row.model_options || null)
+        },
+        onSelectOption: async (optId, optVal) => {
+            const row = chatRow(app)
+            const nextOpts = { ...(row.model_options || {}), [optId]: optVal }
+            await choose(app, row.model || null, row.effort || null, nextOpts)
         },
     })
-    if (!node) return
-    for (const provider of agentProviders) {
-        models.offered(provider).then((got) => {
-            if (!node.isConnected) return
-            extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
-            node.updateItems(buildItems(currentQuery))
-        })
-    }
-}
-
-function openModelOptionsPopover(app, anchor) {
-    closeMenu()
-    const root = document.createElement('div')
-    root.className = 'menu model-opts-menu'
-    root.setAttribute('role', 'menu')
-    root.setAttribute('aria-label', tt('模型与参数', 'Model and parameters'))
-    ;(overlayHost() || document.body).append(root)
-
-    let subEl = null
-    let activeSubKey = null
-    let hoverTimer = null
-    const extraCatalog = new Map()
-
-    const cancelHover = () => { if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null } }
-    const clearSub = () => {
-        cancelHover()
-        if (subEl) { subEl.remove(); subEl = null }
-        activeSubKey = null
-        if (openModelPop) openModelPop.sub = null
-        root.querySelectorAll('.mo-row.is-open').forEach((x) => x.classList.remove('is-open'))
-    }
-
-    const renderRoot = () => {
-        const row = chatRow(app), m = current(app)
-        if (!m) { closeModelPop(); return }
-        const opts = Array.isArray(m.options) ? m.options : []
-        const toggles = opts.filter((o) => !!models.toggleSpec(o))
-        const selects = opts.filter((o) => !models.toggleSpec(o))
-        const efforts = Array.isArray(m.efforts) ? m.efforts : []
-        const parts = []
-        for (const opt of toggles) {
-            const spec = models.toggleSpec(opt)
-            const cur = effectiveOptVal(row, opt)
-            const isOn = cur === spec.on.value
-            parts.push(`<button type="button" class="mo-row mo-tog-row" role="menuitemcheckbox" aria-checked="${isOn}" data-mo-tog="${esc(opt.id)}">`
-                + `<span class="mo-label">${esc(models.optionName(opt))}</span>`
-                + `<span class="mo-switch${isOn ? ' on' : ''}" aria-hidden="true"></span></button>`)
-        }
-        for (const opt of selects) {
-            const cur = effectiveOptVal(row, opt)
-            const valLabel = models.optionValueLabel(opt, cur)
-            parts.push(`<button type="button" class="mo-row mo-sub-row${activeSubKey === `opt:${opt.id}` ? ' is-open' : ''}" role="menuitem" aria-haspopup="menu" data-mo-sub="opt:${esc(opt.id)}">`
-                + `<span class="mo-label">${esc(models.optionName(opt))}</span>`
-                + `<span class="mo-val">${esc(valLabel)}</span><span class="mo-chev">${icon('right', 12)}</span></button>`)
-        }
-        if (efforts.length) {
-            const curEff = effectiveEffortVal(row, m)
-            parts.push(`<button type="button" class="mo-row mo-sub-row${activeSubKey === 'effort' ? ' is-open' : ''}" role="menuitem" aria-haspopup="menu" data-mo-sub="effort">`
-                + `<span class="mo-label">${esc(tt('思考强度', 'Effort'))}</span>`
-                + `<span class="mo-val">${esc(models.effortLabel(curEff, m))}</span><span class="mo-chev">${icon('right', 12)}</span></button>`)
-        }
-        if (parts.length) parts.push('<hr>')
-        parts.push(`<button type="button" class="mo-row mo-sub-row${activeSubKey === 'model' ? ' is-open' : ''}" role="menuitem" aria-haspopup="menu" data-mo-sub="model">`
-            + `<span class="mo-label">${esc(tt('模型', 'Model'))}</span>`
-            + `<span class="mo-val">${esc(shownName(m))}</span><span class="mo-chev">${icon('right', 12)}</span></button>`)
-        root.innerHTML = parts.join('')
-        positionPopover(root, anchor.getBoundingClientRect(), { side: 'top', align: 'start', gap: 6 })
-    }
-
-    const openSubmenu = (subKey, triggerBtn, { force = false } = {}) => {
-        if (!force && activeSubKey === subKey && subEl && subEl.isConnected) return
-        clearSub()
-        const row = chatRow(app), m = current(app)
-        if (!m) return
-        activeSubKey = subKey
-        triggerBtn.classList.add('is-open')
-        const sub = document.createElement('div')
-        sub.className = 'menu mo-sub' + (subKey === 'model' ? ' model-menu' : '')
-        sub.setAttribute('role', 'menu')
-
-        if (subKey === 'model') {
-            const apiLoaded = new Set()
-            const { buildItems, footer, agentProviders, apiProviders } = buildModelCatalogData(app, extraCatalog, () => closeModelPop(true))
-            const renderList = (items, q = '') => {
-                const ql = q.trim().toLowerCase()
-                let curGrp = ''
-                const visible = []
-                for (let i = 0; i < items.length; i++) {
-                    const it = items[i]
-                    if (!it) continue
-                    if (it.head !== undefined) { curGrp = `${it.head} ${it.badge || ''}`.trim(); visible.push({ it, i, grp: curGrp }); continue }
-                    if (it.note !== undefined) { visible.push({ it, i, grp: '' }); continue }
-                    const hay = `${it.label || ''} ${it.sub || ''} ${curGrp}`.toLowerCase()
-                    if (!ql || hay.includes(ql)) visible.push({ it, i, grp: curGrp })
-                }
-                const out = []
-                for (let idx = 0; idx < visible.length; idx++) {
-                    const { it, i } = visible[idx]
-                    if (it.head !== undefined) {
-                        const next = visible[idx + 1]
-                        if (!next || next.it.head !== undefined) continue
-                        out.push(`<div class="mh"><span>${esc(it.head)}</span>${it.badge ? `<em>${esc(it.badge)}</em>` : ''}</div>`)
-                    } else if (it.note !== undefined) {
-                        out.push(`<div class="mn">${esc(it.note)}</div>`)
-                    } else {
-                        out.push(`<button type="button" role="menuitemradio" aria-checked="${it.checked ? 'true' : 'false'}" class="mi${it.checked ? ' on' : ''}" data-cat-i="${i}">`
-                            + `<span class="mk">${it.checked ? icon('check', 14) : it.icon ? icon(it.icon, 14) : ''}</span>`
-                            + `<span class="ml"><b>${esc(it.label)}</b>${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</span>`
-                            + `${it.right ? `<span class="mr">${esc(it.right)}</span>` : ''}</button>`)
-                    }
-                }
-                return out.join('') || `<div class="mempty">${esc(tt('没有匹配项', 'No matches'))}</div>`
-            }
-            let currentItems = buildItems()
-            sub.innerHTML = `<div class="mf-wrap">${icon('search', 13)}<input class="mf" type="text" placeholder="${esc(tt('搜索模型或提供方…', 'Search models or providers…'))}"></div>`
-                + `<div class="ms">${renderList(currentItems)}</div>`
-                + `<div class="mfoot">${footer.map((it, i) => `<button type="button" role="menuitem" class="mi" data-foot-i="${i}"><span class="mk">${it.icon ? icon(it.icon, 14) : ''}</span><span class="ml"><b>${esc(it.label)}</b></span></button>`).join('')}</div>`
-            const body = sub.querySelector('.ms'), input = sub.querySelector('.mf')
-            const reposition = () => {
-                if (sub.isConnected && root.isConnected) {
-                    positionSideSub(sub, triggerBtn.getBoundingClientRect(), root.getBoundingClientRect(), { anchorBottom: true })
-                }
-            }
-            const refreshList = () => { currentItems = buildItems(input.value); body.innerHTML = renderList(currentItems, input.value); reposition() }
-            const ensureApiCatalogs = () => {
-                for (const provider of apiProviders) {
-                    if (apiLoaded.has(provider)) continue
-                    apiLoaded.add(provider)
-                    models.offered(provider).then((got) => {
-                        if (!sub.isConnected) return
-                        extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
-                        if (input.value.trim()) refreshList()
-                    })
-                }
-            }
-            input.oninput = () => {
-                if (input.value.trim()) ensureApiCatalogs()
-                refreshList()
-            }
-            sub.onclick = (e) => {
-                const f = e.target.closest('[data-foot-i]')
-                if (f) { const it = footer[+f.dataset.footI]; if (it && it.run) it.run(); return }
-                const b = e.target.closest('[data-cat-i]')
-                if (b) { const it = currentItems[+b.dataset.catI]; if (it && it.run) it.run() }
-            }
-            for (const provider of agentProviders) {
-                models.offered(provider).then((got) => {
-                    if (!sub.isConnected) return
-                    extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
-                    refreshList()
-                })
-            }
-        } else if (subKey === 'effort') {
-            const efforts = Array.isArray(m.efforts) ? m.efforts : []
-            const cur = effectiveEffortVal(row, m)
-            const list = m.effort_default ? efforts : ['default', ...efforts]
-            sub.innerHTML = `<div class="ms">${list.map((lvl) => `<button type="button" role="menuitemradio" aria-checked="${cur === lvl}" class="mi mo-choice${cur === lvl ? ' on' : ''}" data-eff="${esc(lvl)}">`
-                + `<span class="ml"><b>${esc(models.effortLabel(lvl, m))}</b></span>`
-                + `<span class="mk">${cur === lvl ? icon('check', 14) : ''}</span></button>`).join('')}</div>`
-            sub.onclick = async (e) => {
-                const b = e.target.closest('[data-eff]')
-                if (!b) return
-                const lvl = b.dataset.eff
-                await choose(app, row.model || null, lvl === 'default' ? null : lvl, row.model_options || null)
-                if (root.isConnected) { renderRoot(); openSubmenu('effort', root.querySelector('[data-mo-sub="effort"]') || triggerBtn, { force: true }) }
-            }
-        } else if (subKey.startsWith('opt:')) {
-            const optId = subKey.slice(4)
-            const opt = (m.options || []).find((o) => o.id === optId)
-            if (!opt) return
-            const cur = effectiveOptVal(row, opt)
-            sub.innerHTML = `<div class="ms">${(opt.options || []).map((ch) => `<button type="button" role="menuitemradio" aria-checked="${cur === ch.value}" class="mi mo-choice${cur === ch.value ? ' on' : ''}" data-opt-val="${esc(ch.value)}">`
-                + `<span class="ml"><b>${esc(models.optionValueLabel(opt, ch.value))}</b></span>`
-                + `<span class="mk">${cur === ch.value ? icon('check', 14) : ''}</span></button>`).join('')}</div>`
-            sub.onclick = async (e) => {
-                const b = e.target.closest('[data-opt-val]')
-                if (!b) return
-                const nextOpts = { ...(row.model_options || {}), [optId]: b.dataset.optVal }
-                await choose(app, row.model || null, row.effort || null, nextOpts)
-                if (root.isConnected) { renderRoot(); const t = root.querySelector(`[data-mo-sub="opt:${optId}"]`); if (t) openSubmenu(subKey, t, { force: true }) }
-            }
-        }
-
-        ;(overlayHost() || document.body).append(sub)
-        sub.addEventListener('mouseenter', cancelHover)
-        if (force) sub.style.animation = 'none'
-        subEl = sub
-        if (openModelPop) openModelPop.sub = sub
-        positionSideSub(sub, triggerBtn.getBoundingClientRect(), root.getBoundingClientRect(), { anchorBottom: subKey === 'model' })
-        if (subKey === 'model') {
-            const inp = sub.querySelector('.mf')
-            if (inp) inp.focus()
-        }
-    }
-
-    root.onclick = async (e) => {
-        cancelHover()
-        const tog = e.target.closest('[data-mo-tog]')
-        if (tog) {
-            const row = chatRow(app), m = current(app)
-            const opt = ((m && m.options) || []).find((o) => o.id === tog.dataset.moTog)
-            const spec = opt && models.toggleSpec(opt)
-            if (!spec) return
-            const cur = effectiveOptVal(row, opt)
-            const nextVal = cur === spec.on.value ? spec.off.value : spec.on.value
-            const nextOpts = { ...(row.model_options || {}), [opt.id]: nextVal }
-            await choose(app, row.model || null, row.effort || null, nextOpts)
-            if (root.isConnected) renderRoot()
-            return
-        }
-        const subBtn = e.target.closest('[data-mo-sub]')
-        if (subBtn) openSubmenu(subBtn.dataset.moSub, subBtn)
-    }
-    root.onmousemove = (e) => {
-        const subBtn = e.target.closest('[data-mo-sub]')
-        if (subBtn) {
-            const nextKey = subBtn.dataset.moSub
-            if (nextKey === activeSubKey) { cancelHover(); return }
-            cancelHover()
-            const delay = activeSubKey ? 130 : 0
-            if (!delay) { openSubmenu(nextKey, subBtn); return }
-            hoverTimer = setTimeout(() => {
-                hoverTimer = null
-                if (root.isConnected && subBtn.isConnected) openSubmenu(nextKey, subBtn)
-            }, delay)
-            return
-        }
-        if (e.target.closest('[data-mo-tog]') && activeSubKey) {
-            cancelHover()
-            hoverTimer = setTimeout(() => { hoverTimer = null; if (root.isConnected) clearSub() }, 130)
-        }
-    }
-
-    const onOutside = (e) => {
-        if (!root.contains(e.target) && !(subEl && subEl.contains(e.target)) && !(anchor && anchor.contains(e.target))) closeModelPop()
-    }
-    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); closeModelPop(true) } }
-    const onGone = () => closeModelPop()
-    document.addEventListener('mousedown', onOutside, true)
-    document.addEventListener('keydown', onKey, true)
-    addEventListener('resize', onGone)
-    addEventListener('blur', onGone)
-    if (anchor) { anchor.setAttribute('aria-haspopup', 'menu'); anchor.setAttribute('aria-expanded', 'true') }
-    openModelPop = {
-        root, sub: null, anchor, refresh: renderRoot,
-        off: () => {
-            document.removeEventListener('mousedown', onOutside, true)
-            document.removeEventListener('keydown', onKey, true)
-            removeEventListener('resize', onGone)
-            removeEventListener('blur', onGone)
-        },
-    }
-    renderRoot()
 }
 
 async function choose(app, id, effort, modelOptions) {
@@ -1708,7 +1334,7 @@ async function choose(app, id, effort, modelOptions) {
             if (!declared.size || (opt && (opt.options || []).some((ch) => ch.value === v))) cleanOpts[k] = v
         }
     }
-    const effVal = level && (next.efforts || []).includes(level) ? level : null
+    const effVal = level === 'default' ? 'default' : (level && (next.efforts || []).includes(level) ? level : null)
     const optsVal = Object.keys(cleanOpts).length ? cleanOpts : null
     if (app.isDraft && app.isDraft(chat)) {
         app.updateDraft({ model: id || null, effort: effVal, model_options: optsVal })
@@ -1729,8 +1355,9 @@ async function choose(app, id, effort, modelOptions) {
 // How hard this chat's model thinks: the levels that model has, as its source names them.
 export function pickEffort(app, anchor) {
     const row = chatRow(app), m = current(app) || {}
+    const curEff = effectiveEffortVal(app, row, m) || 'default'
     menu(anchor, [{ head: tt(`思考强度 · ${shownName(m)}`, `Reasoning effort · ${shownName(m)}`) },
-        ...['default', ...(m.efforts || [])].map((e) => ({ label: models.effortLabel(e, m), checked: (row.effort || 'default') === e, run: () => choose(app, row.model || null, e === 'default' ? null : e, row.model_options || null) }))],
+        ...['default', ...(m.efforts || [])].map((e) => ({ label: models.effortLabel(e, m), checked: curEff === e, run: () => choose(app, row.model || null, effortChoiceToSend(app, row, m, e), row.model_options || null) }))],
     { side: 'top', align: 'end' })
 }
 // A model kept before its source was asked what it has (missing efforts/options or legacy Cursor bracket ID):
@@ -1762,7 +1389,7 @@ async function describe(app, m) {
     }
     if (changed || mig) {
         draw(app)
-        if (openModelPop && openModelPop.refresh) openModelPop.refresh()
+        models.refreshModelConfigPopover()
     }
 }
 
@@ -2456,21 +2083,22 @@ export function draw(app) {
         model.dataset.tip = tt('模型', 'Model')
     } else {
         const opts = Array.isArray(m.options) ? m.options : []
-        const fastOpt = opts.find((o) => String(o.id || '').toLowerCase() === 'fast' && models.toggleSpec(o))
-        const fastOn = !!(fastOpt && effectiveOptVal(row, fastOpt) === models.toggleSpec(fastOpt).on.value)
-        const ctxOpt = opts.find((o) => String(o.id || '').toLowerCase() === 'context')
-        const ctxVal = ctxOpt ? effectiveOptVal(row, ctxOpt) : ''
-        const effVal = (m.efforts || []).length ? effectiveEffortVal(row, m) : ''
-        const suffix = []
-        if (effVal && effVal !== 'default') suffix.push(models.effortLabel(effVal, m))
-        if (ctxOpt && ctxVal && ctxVal !== ctxOpt.default) suffix.push(models.optionValueLabel(ctxOpt, ctxVal))
-        const pillHtml = `${fastOn ? `<span class="mo-fast-ic">${icon('bolt', 12)}</span>` : ''}`
-            + `<span>${esc(shownName(m))}</span>`
-            + `${suffix.length ? `<span class="mo-pill-meta">${esc(suffix.join(' · '))}</span>` : ''}`
+        const def = defaultEntry(app)
+        const resolvedOpts = models.resolveEffectiveModelOptions({
+            modelEntry: m,
+            chatModel: (row && row.model) || '',
+            defaultEntryId: (def && def.id) || '',
+            chatOptions: (row && row.model_options) || null,
+            identityModel: identityModelId(app),
+            identityOptions: identityModelOptions(app),
+            globalOptions: globalLlmStatus().model_options || null,
+        })
+        const effVal = (m.efforts || []).length ? effectiveEffortVal(app, row, m) : ''
+        const pillHtml = models.modelSummaryHtml(m, { effort: effVal, modelOptions: resolvedOpts })
         if (model._html !== pillHtml) { model.innerHTML = pillHtml; model._html = pillHtml }
         const tipParts = [shownName(m), models.sourceLabel(m)]
         if (effVal && effVal !== 'default') tipParts.push(`${tt('思考强度', 'Effort')} ${models.effortLabel(effVal, m)}`)
-        for (const opt of opts) tipParts.push(`${models.optionName(opt)} ${models.optionValueLabel(opt, effectiveOptVal(row, opt))}`)
+        for (const opt of opts) tipParts.push(`${models.optionName(opt)} ${models.optionValueLabel(opt, resolvedOpts[opt.id] || '')}`)
         model.dataset.tip = tipParts.filter(Boolean).join(' · ')
     }
     if (usable && m) describe(app, m)

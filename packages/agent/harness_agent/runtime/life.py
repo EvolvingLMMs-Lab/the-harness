@@ -137,6 +137,107 @@ class Job:
 
 
 
+def resolve_chat_model_settings(
+    identity,
+    meta: dict | None = None,
+    *,
+    directory=None,
+) -> tuple[str | None, str | None, dict[str, str]]:
+    """Canonical 3-tier SSOT resolver for a chat's effective ``(model, effort, model_options)``:
+    Chat override -> Identity default -> Global default.
+
+    - ``effective_model``: ``chat_model or identity.model_entry()`` (``None`` for global default).
+    - ``effective_effort``:
+        1. chat ``meta["effort"]`` if set (including ``"default"``), else
+        2. ``""`` if the chat explicitly switched to a different model than the identity's effective model, else
+        3. ``identity.model_effort()`` if set (including ``"default"``), else
+        4. global ``model.reasoning_effort`` if valid for the effective model (else ``None`` / ``""``).
+    - ``effective_options``:
+        - if chat switched models: chat ``meta["model_options"]`` filtered against effective model;
+        - else: base (``identity.model_options()`` if identity sets its own ``agent.model``, else
+          ``{**global_model_options, **identity.model_options()}``) overlaid with chat ``meta["model_options"]``,
+          filtered via ``model_list.filter_model_options``.
+    """
+    from harness.sdk import Settings, data as harness_data, model_list, providers
+
+    meta = meta if isinstance(meta, dict) else {}
+    base_dir = directory if directory is not None else harness_data()
+
+    chat_model_raw = str(meta.get("model") or "").strip() or None
+    id_model_raw = str(identity.model_entry() or "").strip() if hasattr(identity, "model_entry") else ""
+    id_model_raw = id_model_raw or None
+    effective_model = chat_model_raw or id_model_raw
+
+    identity_entry = None
+    effective_entry = None
+    try:
+        identity_entry = model_list.resolve_entry(base_dir, id_model_raw)
+        effective_entry = identity_entry if not chat_model_raw else model_list.resolve_entry(base_dir, effective_model)
+    except Exception:
+        identity_entry = None
+        effective_entry = None
+
+    chat_switched_model = False
+    if chat_model_raw:
+        if identity_entry and effective_entry and identity_entry.get("id") and effective_entry.get("id"):
+            chat_switched_model = effective_entry["id"] != identity_entry["id"]
+        elif id_model_raw:
+            chat_switched_model = chat_model_raw != id_model_raw
+        else:
+            chat_switched_model = True
+
+    global_model_settings: dict = {}
+    try:
+        global_model_settings = dict((Settings(base_dir).get().get("model") or {}))
+    except Exception:
+        global_model_settings = {}
+
+    chat_effort = str(meta.get("effort") or "").strip() or None
+    id_effort = identity.model_effort() if hasattr(identity, "model_effort") else None
+    if chat_effort:
+        effective_effort: str | None = chat_effort
+    elif chat_switched_model:
+        effective_effort = ""
+    elif id_effort:
+        effective_effort = id_effort
+    else:
+        g_eff = str(global_model_settings.get("reasoning_effort") or "default").strip()
+        if not g_eff or g_eff == "default":
+            effective_effort = None
+        else:
+            levels = list((effective_entry or {}).get("efforts") or ())
+            is_acp = bool(effective_entry and providers.is_agent(effective_entry.get("provider")))
+            if effective_entry is not None and (levels or is_acp) and g_eff not in levels:
+                effective_effort = ""
+            else:
+                effective_effort = g_eff
+
+    chat_opts = meta.get("model_options") if isinstance(meta.get("model_options"), dict) else {}
+    id_opts = identity.model_options() if hasattr(identity, "model_options") else {}
+    global_opts = (
+        global_model_settings.get("model_options")
+        if isinstance(global_model_settings.get("model_options"), dict)
+        else {}
+    )
+
+    if chat_switched_model:
+        merged_opts = dict(chat_opts)
+    else:
+        base_opts = dict(id_opts) if id_model_raw else {**global_opts, **id_opts}
+        merged_opts = {**base_opts, **chat_opts}
+
+    if effective_entry is not None:
+        effective_options = model_list.filter_model_options(effective_entry, merged_opts)
+    else:
+        effective_options = {
+            str(k).strip(): str(v).strip()
+            for k, v in merged_opts.items()
+            if str(k).strip() and v is not None and str(v).strip() not in ("", "default")
+        }
+
+    return effective_model, effective_effort, effective_options
+
+
 class Life(
     _LifeContextMixin,
     _LifeSkillsMixin,
@@ -653,18 +754,25 @@ class Life(
             return job.result
         return {"queued": job.id, "chat": chat}
 
+    def _resolve_chat_model_settings(self, chat) -> tuple[str | None, str | None, dict[str, str]]:
+        """Resolve effective (model, effort, model_options) for `chat` via canonical 3-tier SSOT."""
+        return resolve_chat_model_settings(self.identity, self.chats.meta(chat))
+
     def _model(self, chat):
-        """The model of a turn in `chat`: the chat's own (its `model`: an entry of the model
-        list, with its `effort`) when it has one, else the identity's as its settings stand now."""
-        meta = self.chats.meta(chat)
+        """The model of a turn in `chat`: resolved via 3-tier SSOT
+        (Chat override -> Identity default -> Global default)."""
+        eff_model, eff_effort, eff_options = self._resolve_chat_model_settings(chat)
         takes = inspect.signature(self.model_factory).parameters
-        if (meta.get("model") or meta.get("effort") or meta.get("model_options")) and takes:
+        if (eff_model is not None or eff_effort is not None or eff_options) and takes:
             extra = {}
-            if meta.get("effort") and "effort" in takes:
-                extra["effort"] = meta["effort"]
-            if meta.get("model_options") and "model_options" in takes:
-                extra["model_options"] = meta["model_options"]
-            return self.model_factory(meta.get("model"), **extra)
+            if eff_effort is not None and "effort" in takes:
+                extra["effort"] = eff_effort
+            if "model_options" in takes:
+                if eff_options:
+                    extra["model_options"] = eff_options
+                elif eff_model is not None or eff_effort is not None:
+                    extra["model_options"] = {}
+            return self.model_factory(eff_model, **extra)
         return self.model_factory()
 
     def _open_place(self, row) -> None:
@@ -5350,11 +5458,11 @@ class Service:
             configuration. An agent that runs its own turns is only named (AgentChoice)."""
             from harness.sdk import chat_model as named
 
-            config = model_config(name or identity.model_entry())
-            if effort:
-                config = {**config, "reasoning_effort": effort}
-            if isinstance(model_options, dict) and model_options:
-                config = {**config, "model_options": dict(model_options)}
+            config = model_config(
+                name or identity.model_entry(),
+                effort=effort,
+                model_options=model_options,
+            )
             key = json.dumps(config, sort_keys=True, default=str)
             if key not in models:
                 models[key] = named(config)
@@ -5395,12 +5503,13 @@ class Service:
                 "learn": "off",
                 "reflect": False,
             }
+            eff_model, eff_effort, eff_options = resolve_chat_model_settings(identity, meta)
             return app.build_conversation(
                 self.server, run_dir,
                 workspace=workspace, folder=folder, ssh=ssh_spec,
-                model_entry=(meta or {}).get("model") or identity.model_entry(),
-                reasoning_effort=(meta or {}).get("effort"),
-                model_options=(meta or {}).get("model_options"),
+                model_entry=eff_model,
+                reasoning_effort=eff_effort,
+                model_options=eff_options or None,
                 runtime={"identity": identity.id, "lazy_kernel": True, **extra_rt},
                 library=library, restore=restore, chat=chat, account=account,
                 allow_environments=allow_envs, allow_agents=allow_agents,

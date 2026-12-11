@@ -914,6 +914,8 @@ async function loadIdentity(preloaded) {
             id: current.id,
             name: current.name || current.id,
             model: current.model || '',
+            effort: current.effort || '',
+            model_options: current.model_options || null,
             avatar_preset: current.avatar_preset,
             has_avatar: !!current.has_avatar,
             avatar_mtime: current.avatar_mtime || 0,
@@ -958,7 +960,7 @@ async function useIdentity(id) {
     if (app.view === 'chat') composer.leave(app)
     const target = (app.identities || []).find((i) => i.id === id)
     const savedChat = resolveRestoredChat(lastChats.get(id), null, { draftId: DRAFT_CHAT })
-    const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '' })
+    const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '', effort: (target && target.effort) || '', model_options: (target && target.model_options) || null })
     settings.follow()
     const preloaded = r.data && (Array.isArray(r.data) || Array.isArray(r.data.identities)) ? r.data : null
     if (preloaded) await loadIdentity(preloaded)
