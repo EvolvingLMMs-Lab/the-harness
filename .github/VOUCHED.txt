@@ -1,0 +1,7 @@
+# Verified first-time contributor allowlist for .github/workflows/pr-gate.yml.
+# Logins listed here (one per line, case-insensitive) may open pull requests
+# before their first merged commit without waiting for issue assignment.
+# Blank lines and lines starting with # are ignored.
+
+xianyu9n
+linyaosunny-ui

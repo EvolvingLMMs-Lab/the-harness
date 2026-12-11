@@ -1,13 +1,20 @@
 # Contributing to The Harness & Ghost Bot
 
-Thank you for helping—whether you are a human contributor or an agent contributing on your owner's behalf. This guide is for changing The Harness and Ghost Bot themselves; user documentation is at <https://harness.lmms-lab.com/docs/> and <https://agent.lmms-lab.com>. See [AGENTS.md](AGENTS.md) for engineering principles, UI text rules, and repository conventions.
+Thank you for helping, whether you are a human contributor or an agent contributing on your owner's behalf. This guide is for changing The Harness and Ghost Bot themselves; user documentation is at <https://harness.lmms-lab.com/docs/> and <https://agent.lmms-lab.com>. See [AGENTS.md](AGENTS.md) for engineering principles, UI text rules, and repository conventions.
 
 ## Where to start
 
 1. **Pick a task or align early**:
-   - **Direct PRs welcome**: Bug fixes with reproducers, regression tests, documentation/translation updates, desktop UI / TUI polish, and self-contained packages (channels, spaces, skills, environments). Look for `good first issue`, `help wanted`, or `ready-for-dev` on [GitHub Issues](https://github.com/EvolvingLMMs-Lab/the-harness/issues).
+   - **Open tasks**: Bug fixes with reproducers, regression tests, documentation/translation updates, desktop UI / TUI polish, and self-contained packages (channels, spaces, skills, environments). Look for `open-for-contribution`, `help wanted`, or `ready-for-dev` on [GitHub Issues](https://github.com/EvolvingLMMs-Lab/the-harness/issues) (see #580).
    - **Discuss first (`needs-rfc`)**: Changes to the core runtime (`src/harness`), L4 safety/approval boundaries, the Growing Behavior Tree protocol, or new top-level settings should start with an issue or [GitHub Discussion](https://github.com/EvolvingLMMs-Lab/the-harness/discussions) so the design is aligned before implementation.
 2. **Understand the repository layout**: See the repository map and engineering principles in [AGENTS.md](AGENTS.md).
+
+## Contribution policy & AI assistance
+
+- **AI tools are welcome with human ownership.** You may use AI coding tools when driven by a human contributor who understands every changed line and provides verifiable local evidence (exact commands, environment, and observed output).
+- **First-time contributors: issue and assignment first.** Before opening your first pull request, discuss your approach on an `open-for-contribution` issue (or file a new issue) and wait for a maintainer to assign you. Link that issue in the PR (`Fixes #<number>`). First-time contributors are limited to 1 open PR at a time; unassigned or concurrent PRs are closed automatically by `.github/workflows/pr-gate.yml`.
+- **Returning contributors are exempt.** Contributors with a merged commit in this repository (`CONTRIBUTOR` association) or listed in `.github/VOUCHED.txt` are exempt from the assignment gate.
+- **Unsolicited low-signal PRs are closed.** Unsolicited refactor-only or test-list-only PRs, and unverified AI-generated submissions, are closed.
 
 ## Set up
 
