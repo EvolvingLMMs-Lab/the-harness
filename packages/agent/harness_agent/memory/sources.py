@@ -60,7 +60,7 @@ def _spec(text: str) -> str:
 
 def _fetched(text: str, into: Path, log) -> tuple:
     """(the folder holding what the source `text` has, its kind: path, git or url)."""
-    from harness.packages import sources
+    from harness.sdk import package_sources as sources
 
     text = str(text or "").strip()
     if not text:
@@ -228,7 +228,7 @@ def listing(life) -> dict:
     """{sources: [{id, from, kind, added, checked, skills: [{name, evidence, there}]}],
     shared: [{name, package, entries, read_only}]}: the sources added to this identity, and
     the shared libraries."""
-    from harness.runtime.learning.learner import libraries
+    from harness.sdk import learning_libraries as libraries
 
     have = {skill["name"]: skill for skill in life.learning.skills()}
     rows = []

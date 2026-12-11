@@ -1237,7 +1237,7 @@ def learned(server, body):
     elif action:
         raise Problem(f"no action {action!r} for what it learned", "the actions are undo, approve, restore, install, "
                       "diff, delete and forget", code="no_action")
-    from harness.runtime.learning.learner import libraries
+    from harness.sdk import learning_libraries as libraries
 
     try:
         shared = [{"name": row.get("name"), "path": str(row.get("directory")), "read_only": True} for row in libraries()]

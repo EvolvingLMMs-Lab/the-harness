@@ -9,7 +9,8 @@ version. Its names, by what they are for:
                    span, spans, control, events, Escalation, Event, ExecutionTrace,
                    ProgramFinished, record_kind, ReactiveFault, call_reactive,
                    json_list (the JSON list in a model's reply),
-                   Learner, candidate, entry_key, Library, SECTIONS, WorkingMemory, MemoryKind, memory_entries,
+                   Learner, candidate, entry_key, Library, Revision, stage_entries, SECTIONS, WorkingMemory,
+                   MemoryKind, memory_entries, learning_libraries (the shared libraries under $HARNESS_HOME),
                    keep_probe, BUILTIN_ACTIONS, STOP, HOLD, Refused
     Sessions       EpisodeCore, create_session, session_class (an embodiment kind's kernel
                    session builds on the episode core), PhysicalInput, REMEMBER,
@@ -25,6 +26,7 @@ version. Its names, by what they are for:
                    (its hooks: the eval package's, imported only there); load_deploy,
                    load_embodiment, TaskConfig, scripted_models, apply_sets, load_layered,
                    DEFAULT_AGENT, resolve_agent, repo_modules, bench_environment, environments,
+                   package_sources (registry names, git, archive URLs, folders: parse, fetch),
                    read_toml, parse_set, service_names
     Services       ensure, McpClient, McpError, McpSession, McpSessionGone, MCP_PROTOCOL_VERSION (an MCP
                    session over another transport), load_services, SERVICES_ROOT, ServiceSpec
@@ -111,6 +113,9 @@ _NAMES = {
     "candidate": "harness.runtime.learning.learner:candidate",
     "entry_key": "harness.runtime.learning.learner:entry_key",
     "Library": "harness.runtime.learning.library:Library",
+    "Revision": "harness.runtime.learning.library:Revision",
+    "stage_entries": "harness.runtime.learning.library:stage_entries",
+    "learning_libraries": "harness.runtime.learning.learner:libraries",
     "WorkingMemory": "harness.runtime.task.context:WorkingMemory",
     "memory_entries": "harness.runtime.learning.views:library_entries",
     "MemoryKind": "harness.runtime.task.context:Kind",
@@ -189,6 +194,7 @@ _NAMES = {
     "service_names": "harness.config.agent:_service_names",
     "bench_environment": "harness.packages.provision:bench_environment",
     "environments": "harness.packages.environments",
+    "package_sources": "harness.packages.sources",
     # Services.
     "ensure": "harness.services.broker:ensure",
     "StdioServer": "harness.services.mcp_stdio:StdioServer",
