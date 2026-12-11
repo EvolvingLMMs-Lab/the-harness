@@ -429,3 +429,86 @@ test('projectSkillTree applies Learned figure-ground separation, DOITree collaps
     assert.match(simSvg, /class="st-node[^"]*sim-hit[^"]*"[^>]*data-bt-sel="ignore_noise"/)
     assert.match(simSvg, /class="st-node[^"]*sim-dim[^"]*"[^>]*data-bt-sel="ctx_skill_0"/)
 })
+
+test('radial layout enforces uniform depth-normalized radial steps across unbalanced trees', () => {
+    const skewedTree = [{
+        name: 'root',
+        kind: 'parallel',
+        children: [
+            { name: 'safety', kind: 'selector', children: Array.from({ length: 4 }, (_, i) => ({ name: `sf_${i}`, kind: 'leaf', do: { stop: true } })) },
+            {
+                name: 'context_assembly',
+                kind: 'parallel',
+                children: [
+                    ...Array.from({ length: 13 }, (_, i) => ({ name: `ctx_${i}`, kind: 'leaf', do: { inject: { memory: ['m'] } } })),
+                    ...Array.from({ length: 7 }, (_, i) => ({
+                        name: `grp_${i}`,
+                        kind: 'parallel',
+                        custom: true,
+                        children: [
+                            { name: `grp_${i}_a`, kind: 'leaf', custom: true, do: { inject: { memory: ['a'] } } },
+                            { name: `grp_${i}_b`, kind: 'leaf', custom: true, do: { inject: { memory: ['b'] } } },
+                        ],
+                    })),
+                ],
+            },
+            {
+                name: 'dispatch',
+                kind: 'selector',
+                children: [
+                    ...Array.from({ length: 4 }, (_, i) => ({ name: `dl_${i}`, kind: 'leaf', do: { wake: true } })),
+                    {
+                        name: 'awake_own',
+                        kind: 'selector',
+                        children: [
+                            ...Array.from({ length: 9 }, (_, i) => ({ name: `aw_${i}`, kind: 'leaf', do: { wake: true } })),
+                            {
+                                name: 'paced_own',
+                                kind: 'selector',
+                                children: Array.from({ length: 8 }, (_, i) => ({ name: `pc_${i}`, kind: 'leaf', do: { nothing: true } })),
+                            },
+                        ],
+                    },
+                ],
+            },
+            {
+                name: 'self_maintenance',
+                kind: 'parallel',
+                children: [
+                    { name: 'compact', kind: 'leaf', do: { skill: 'compact' } },
+                    {
+                        name: 'consolidate',
+                        kind: 'parallel',
+                        children: Array.from({ length: 3 }, (_, i) => ({ name: `mc_${i}`, kind: 'leaf', do: { skill: `s${i}` } })),
+                    },
+                ],
+            },
+        ],
+    }]
+
+    const layout = computeTreeLayout(skewedTree, { layout: 'radial' })
+    const rc = layout.rootCenter
+    const depthRadii = new Map()
+    for (const n of layout.nodes) {
+        const r = Math.hypot(n.x - rc.x, n.y - rc.y)
+        if (!depthRadii.has(n.depth)) depthRadii.set(n.depth, [])
+        depthRadii.get(n.depth).push(r)
+    }
+
+    const avgR = []
+    for (let d = 0; d <= layout.maxDepth; d++) {
+        const list = depthRadii.get(d) || [0]
+        const mean = list.reduce((a, b) => a + b, 0) / list.length
+        avgR.push(mean)
+        for (const r of list) {
+            assert.ok(Math.abs(r - mean) < 2.0, `depth ${d} nodes must share one concentric ring (got ${r} vs ${mean})`)
+        }
+    }
+
+    const steps = []
+    for (let d = 1; d < avgR.length; d++) steps.push(avgR[d] - avgR[d - 1])
+    const minStep = Math.min(...steps)
+    const maxStep = Math.max(...steps)
+    assert.ok(maxStep / minStep <= 1.05, `radial ring steps must be uniform (got steps=[${steps.map((s) => s.toFixed(1)).join(', ')}], ratio=${(maxStep / minStep).toFixed(2)})`)
+    assert.ok(avgR[2] < 900, `depth-2 radius must not bloat from depth-blind leaf weights (got R2=${avgR[2].toFixed(1)})`)
+})

@@ -736,61 +736,91 @@ export function computeTreeLayout(treeNodes, opts = {}) {
         parentPairs = res.parentPairs
         maxDepth = res.maxDepth
     } else {
-        // Pure clean single-ring-per-depth geometric Radial (zero inward squeeze, generous label arc clearance)
-        const depthNodes = new Map()
-        const weightOf = new Map()
-        const measure = (node, depth) => {
+        // Metric-normalized uniform-step Radial distribution:
+        //   mu(v) = max( w(theta_v) / depth(v), sum_{c in ch(v)} mu(c) )
+        //   deltaR* = max( minStep, (1 / 2pi) * sum_{u in ch(root)} mu(u) )
+        //   r(d) = d * deltaR*
+        // Guarantees strictly equal ring steps (1:1 ratio across all depths), uniform sibling
+        // arc-length clearance, zero edge crossings, and zero node/label overlaps.
+        const Wx = opts.radialNodeWidth || 116
+        const Wy = opts.radialNodeHeight || 84
+        const minStep = opts.radialMinStep || 162
+        const isoW = Math.sqrt(0.5 * (Wx * Wx + Wy * Wy))
+        const widthAtAngle = (ang) => {
+            if (ang === undefined || ang === null) return isoW
+            const s = Math.sin(ang)
+            const c = Math.cos(ang)
+            return Math.sqrt(Wx * Wx * s * s + Wy * Wy * c * c)
+        }
+
+        const walkDepth = (node, depth) => {
             if (depth > maxDepth) maxDepth = depth
-            if (!depthNodes.has(depth)) depthNodes.set(depth, [])
-            depthNodes.get(depth).push(node)
-            const kids = Array.isArray(node.children) ? node.children : []
-            if (!kids.length) {
-                const w = depth === 1 ? 2.0 : 1.0
-                weightOf.set(node, w)
-                return w
-            }
-            let sum = 0
-            for (const c of kids) sum += measure(c, depth + 1)
-            weightOf.set(node, sum)
-            return sum
+            for (const c of Array.isArray(node.children) ? node.children : []) walkDepth(c, depth + 1)
         }
-        for (const r of roots) measure(r, 0)
+        for (const r of roots) walkDepth(r, 0)
 
-        const totalRootW = Math.max(1, roots.reduce((s, r) => s + (weightOf.get(r) || 1), 0))
-        // Precompute exact angular midpoints so top/bottom horizontal labels receive full 124px chord clearance
-        const angleOf = new Map()
-        const assignAngles = (node, a0, a1) => {
-            angleOf.set(node, (a0 + a1) / 2)
-            const kids = Array.isArray(node.children) ? node.children : []
-            const totalW = Math.max(1, weightOf.get(node) || 1)
-            let cur = a0
-            for (const c of kids) {
-                const span = (a1 - a0) * ((weightOf.get(c) || 1) / totalW)
-                assignAngles(c, cur, cur + span)
-                cur += span
-            }
-        }
-        let initAngle = -Math.PI / 2
-        for (const r of roots) {
-            const span = Math.PI * 2 * ((weightOf.get(r) || 1) / totalRootW)
-            assignAngles(r, initAngle, initAngle + span)
-            initAngle += span
-        }
+        let angleOf = new Map()
+        let muOf = new Map()
+        let deltaR = minStep
+        let radii = [0]
 
-        const radii = [0]
-        for (let d = 1; d <= maxDepth; d++) {
-            const list = depthNodes.get(d) || []
-            let minArcRadius = 0
-            for (const u of list) {
-                const ang = angleOf.get(u) || 0
-                // Top & bottom arcs place labels side-by-side horizontally -> wider 124px chord clearance
-                const horizFactor = Math.abs(Math.sin(ang))
-                const reqArc = 102 + horizFactor * 24
-                const wu = Math.max(0.8, weightOf.get(u) || 1)
-                const needed = (reqArc * totalRootW) / (2 * Math.PI * wu)
-                if (needed > minArcRadius) minArcRadius = needed
+        for (let pass = 0; pass < 3; pass++) {
+            muOf = new Map()
+            const calcMu = (node, depth) => {
+                const kids = Array.isArray(node.children) ? node.children : []
+                let childSum = 0
+                for (const c of kids) childSum += calcMu(c, depth + 1)
+                if (depth === 0) {
+                    muOf.set(node, childSum)
+                    return childSum
+                }
+                const w = pass === 0 ? isoW : widthAtAngle(angleOf.get(node))
+                const m = Math.max(w / depth, childSum)
+                muOf.set(node, m)
+                return m
             }
-            radii[d] = Math.max(radii[d - 1] + 162, minArcRadius)
+            let rootTotalMu = 0
+            for (const r of roots) rootTotalMu += calcMu(r, 0)
+
+            deltaR = Math.max(minStep, rootTotalMu / (2 * Math.PI))
+            radii = [0]
+            for (let d = 1; d <= maxDepth; d++) radii[d] = d * deltaR
+
+            const nextAngle = new Map()
+            const assignAngles = (node, a0, a1, depth) => {
+                const kids = Array.isArray(node.children) ? node.children : []
+                if (!kids.length) {
+                    nextAngle.set(node, (a0 + a1) / 2)
+                    return
+                }
+                const kidSum = Math.max(1e-6, kids.reduce((s, c) => s + (muOf.get(c) || 0), 0))
+                let cur = a0
+                const kidAngles = []
+                for (const c of kids) {
+                    const span = (a1 - a0) * ((muOf.get(c) || 0) / kidSum)
+                    assignAngles(c, cur, cur + span, depth + 1)
+                    kidAngles.push(nextAngle.get(c))
+                    cur += span
+                }
+                if (depth === 0) {
+                    nextAngle.set(node, (a0 + a1) / 2)
+                } else {
+                    const target = (kidAngles[0] + kidAngles[kidAngles.length - 1]) / 2
+                    const r = radii[depth] || 1
+                    const w = pass === 0 ? isoW : widthAtAngle((a0 + a1) / 2)
+                    const margin = Math.min((a1 - a0) * 0.45, w / (2 * r))
+                    nextAngle.set(node, Math.max(a0 + margin, Math.min(a1 - margin, target)))
+                }
+            }
+
+            let initAngle = -Math.PI / 2
+            const totalRoots = Math.max(1e-6, roots.reduce((s, r) => s + (muOf.get(r) || 1), 0))
+            for (const r of roots) {
+                const span = Math.PI * 2 * ((muOf.get(r) || 1) / totalRoots)
+                assignAngles(r, initAngle, initAngle + span, 0)
+                initAngle += span
+            }
+            angleOf = nextAngle
         }
 
         const place = (node, depth, branchRoot) => {
