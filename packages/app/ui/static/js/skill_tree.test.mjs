@@ -4,10 +4,16 @@ import test from 'node:test'
 globalThis.document ??= { documentElement: { lang: 'en' } }
 globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} }
 
+const { setLanguage } = await import('./i18n.js')
+setLanguage('en')
+
 const {
     computeUpwardLayout,
     computeTreeSummary,
     ancestorSetOf,
+    displayNodeLabel,
+    defaultCollapsedSet,
+    projectSkillTree,
     renderSkillTreeSvg,
 } = await import('./skill_tree.js')
 
@@ -157,6 +163,137 @@ test('renderSkillTreeSvg highlights selected ancestor path, simulate hits, searc
     assert.match(svg, /class="st-node[^"]*sim-path[^"]*sim-hit[^"]*"[^>]*data-bt-sel="ignore_folder_noise"/)
     assert.match(svg, /class="st-edge[^"]*sel-path[^"]*"[^>]*data-edge="root:context_assembly"/)
     assert.match(svg, /class="st-edge[^"]*sim-path[^"]*"[^>]*data-edge="dispatch:ignore_folder_noise"/)
-    assert.match(svg, /class="st-node[^"]*muted"[^>]*data-bt-sel="desktop_yield"/)
+    assert.match(svg, /class="st-node[^"]*sim-dim[^"]*muted"[^>]*data-bt-sel="desktop_yield"/)
     assert.match(svg, /class="st-uses"/)
+})
+
+test('displayNodeLabel maps 4 real planes to human labels in en & zh and strips ctx_ noise', () => {
+    setLanguage('en')
+    assert.equal(displayNodeLabel({ name: 'safety' }, 1), 'Safety')
+    assert.equal(displayNodeLabel({ name: 'context_assembly' }, 1), 'Context')
+    assert.equal(displayNodeLabel({ name: 'dispatch' }, 1), 'Dispatch')
+    assert.equal(displayNodeLabel({ name: 'self_maintenance' }, 1), 'Self-care')
+    assert.equal(displayNodeLabel({ name: 'ctx_ship_pr', about: 'ship_pr -> very long explanation that should not truncate poorly' }, 2), 'ship pr')
+
+    setLanguage('zh')
+    assert.equal(displayNodeLabel({ name: 'safety' }, 1), '安全边界')
+    assert.equal(displayNodeLabel({ name: 'context_assembly' }, 1), '情境记忆')
+    assert.equal(displayNodeLabel({ name: 'dispatch' }, 1), '事件反射')
+    assert.equal(displayNodeLabel({ name: 'self_maintenance' }, 1), '自主维护')
+    setLanguage('en')
+})
+
+test('projectSkillTree applies Learned figure-ground separation, DOITree collapse, and Simulate reveal', () => {
+    const largeTree = [
+        {
+            name: 'root',
+            kind: 'parallel',
+            children: [
+                {
+                    name: 'safety',
+                    kind: 'selector',
+                    children: [
+                        { name: 's1', kind: 'leaf', custom: false, do: { stop: true } },
+                        { name: 's2', kind: 'leaf', custom: false, do: { remind: 'a' } },
+                    ],
+                },
+                {
+                    name: 'context_assembly',
+                    kind: 'parallel',
+                    children: [
+                        ...Array.from({ length: 10 }, (_, i) => ({
+                            name: `builtin_ctx_${i}`,
+                            kind: 'leaf',
+                            custom: false,
+                            do: { inject: { text: 'x' } },
+                        })),
+                        ...Array.from({ length: 6 }, (_, i) => ({
+                            name: `ctx_skill_${i}`,
+                            kind: 'parallel',
+                            custom: true,
+                            children: [
+                                { name: `ctx_skill_${i}_a`, kind: 'leaf', custom: true, uses: 5, do: { inject: { memory: ['a'] } } },
+                                { name: `ctx_skill_${i}_b`, kind: 'leaf', custom: true, uses: 3, do: { inject: { memory: ['b'] } } },
+                            ],
+                        })),
+                    ],
+                },
+                {
+                    name: 'dispatch',
+                    kind: 'selector',
+                    children: [
+                        { name: 'owner_message', kind: 'leaf', custom: false, do: { wake: true } },
+                        {
+                            name: 'awake_own',
+                            kind: 'selector',
+                            custom: false,
+                            children: [
+                                { name: 'daily_sync', kind: 'leaf', custom: true, uses: 4, do: { skill: 'sync' } },
+                                {
+                                    name: 'paced_own',
+                                    kind: 'selector',
+                                    custom: false,
+                                    children: [
+                                        { name: 'ignore_noise', kind: 'leaf', custom: true, uses: 12, do: { nothing: true } },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        },
+    ]
+
+    // Small tree stays completely expanded by default
+    assert.equal(defaultCollapsedSet(sampleTree, { focusMode: 'all' }).size, 0)
+
+    // Large tree collapses depth >= 2 composites while keeping sole bridge awake_own open
+    const collapsed = defaultCollapsedSet(largeTree, { focusMode: 'learned' })
+    assert.ok(collapsed.has('ctx_skill_0'))
+    assert.ok(collapsed.has('paced_own'))
+    assert.ok(!collapsed.has('awake_own'))
+
+    const proj = projectSkillTree(largeTree, { focusMode: 'learned', collapsed })
+    assert.equal(proj.learnedActive, true)
+    const layout = computeUpwardLayout(proj.nodes)
+    // Builtin-only safety children are folded into +2 core badge, builtin_ctx_* folded into +10 core
+    assert.equal(layout.byName.has('s1'), false)
+    assert.equal(layout.byName.has('builtin_ctx_0'), false)
+    assert.equal(layout.byName.get('safety').hiddenCoreCount, 2)
+    assert.equal(layout.byName.get('context_assembly').hiddenCoreCount, 10)
+    assert.equal(layout.byName.get('ctx_skill_0').isCollapsed, true)
+    assert.equal(layout.byName.get('ctx_skill_0').hiddenCount, 2)
+    assert.equal(layout.byName.get('awake_own').isSkeleton, true)
+    assert.equal(layout.byName.get('daily_sync').isSkeleton, false)
+
+    const svg = renderSkillTreeSvg(layout)
+    assert.match(svg, /data-bt-fold="ctx_skill_0"/)
+    assert.match(svg, /data-bt-core-toggle="safety"/)
+    assert.match(svg, /\+2 core/)
+
+    // Expanding core locally on safety reveals s1/s2 without exposing context_assembly builtins
+    const projSafetyCore = projectSkillTree(largeTree, {
+        focusMode: 'learned',
+        collapsed,
+        expandedCore: new Set(['safety']),
+    })
+    const layoutSafety = computeUpwardLayout(projSafetyCore.nodes)
+    assert.equal(layoutSafety.byName.has('s1'), true)
+    assert.equal(layoutSafety.byName.has('builtin_ctx_0'), false)
+
+    // Simulate hit inside a collapsed + builtin path auto-reveals and dims non-matching branches
+    const projSim = projectSkillTree(largeTree, {
+        focusMode: 'learned',
+        collapsed,
+        forceVisible: new Set(['root', 'dispatch', 'awake_own', 'paced_own', 'ignore_noise']),
+    })
+    const layoutSim = computeUpwardLayout(projSim.nodes)
+    assert.equal(layoutSim.byName.has('ignore_noise'), true)
+    const simSvg = renderSkillTreeSvg(layoutSim, {
+        simPathSet: new Set(['root', 'dispatch', 'awake_own', 'paced_own', 'ignore_noise']),
+        simHitName: 'ignore_noise',
+    })
+    assert.match(simSvg, /class="st-node[^"]*sim-hit[^"]*"[^>]*data-bt-sel="ignore_noise"/)
+    assert.match(simSvg, /class="st-node[^"]*sim-dim[^"]*"[^>]*data-bt-sel="ctx_skill_0"/)
 })
