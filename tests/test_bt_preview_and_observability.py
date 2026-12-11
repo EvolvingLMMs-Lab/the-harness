@@ -389,7 +389,7 @@ class TestBTPreviewAndObservability(unittest.TestCase):
         })
         self.life.learning.learn_skill(
             MAIN,
-            {"name": "ship_pr", "description": "Ship a clean PR", "body": "Run tests first."},
+            {"name": "ship_pr", "description": "Ship a clean PR", "body": "Run tests first.", "code": "def main(event=None, **args):\n    return dict(shipped=True)\n", "test": "assert main() == dict(shipped=True)\n"},
         )
 
         err = self.life.tree_evolve(

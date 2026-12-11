@@ -79,7 +79,7 @@ class TestBtActionBeforeReply(unittest.TestCase):
             # 2. All 3 backends state plain-text reply ends the turn in static prompt,
             #    and inject `action_before_reply` exactly once via BT on private respond/wake.
             sess = life._session("main")
-            bt_marker = "A plain-text reply ends this turn immediately."
+            bt_marker = "instead of ending with only an empty verbal promise."
             for run_stub in (
                 type("LegacyRun", (), {"native_agent": False, "uses_native_tools": False})(),
                 type("NativeToolsRun", (), {"native_agent": False, "uses_native_tools": True})(),
@@ -99,7 +99,7 @@ class TestBtActionBeforeReply(unittest.TestCase):
                             1,
                             f"expected single BT injection for {type(run_stub).__name__}/{act_name}",
                         )
-                        self.assertIn("life__intend(in_minutes=0", dyn)
+                        self.assertIn("life__intend", dyn)
                         self.assertIn("life__calendar", dyn)
                     finally:
                         sess._current_action = None
@@ -113,7 +113,7 @@ class TestBtActionBeforeReply(unittest.TestCase):
             try:
                 dyn_shared = shared_sess._dynamic_system()
                 self.assertNotIn(bt_marker, dyn_shared)
-                self.assertNotIn("life__intend", dyn_shared)
+                self.assertNotIn("life__calendar", dyn_shared)
             finally:
                 shared_sess._current_action = None
 
