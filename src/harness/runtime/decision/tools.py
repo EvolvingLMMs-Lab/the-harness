@@ -136,19 +136,26 @@ def _fallback_schema(fn) -> tuple[str, dict[str, Any]]:
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
         return desc, {"type": "object", "properties": {}}
+    try:
+        import typing
+
+        resolved = typing.get_type_hints(fn)
+    except Exception:
+        resolved = {}
     for pname, param in sig.parameters.items():
         if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
             continue
-        ann = param.annotation
-        if ann is bool:
+        ann = resolved.get(pname, param.annotation)
+        ann_name = ann if isinstance(ann, str) else getattr(ann, "__name__", "")
+        if ann is bool or ann_name == "bool":
             ptype = "boolean"
-        elif ann is int:
+        elif ann is int or ann_name == "int":
             ptype = "integer"
-        elif ann is float:
+        elif ann is float or ann_name == "float":
             ptype = "number"
-        elif ann is dict:
+        elif ann is dict or ann_name == "dict":
             ptype = "object"
-        elif ann is list:
+        elif ann is list or ann_name == "list":
             ptype = "array"
         else:
             ptype = "string"
@@ -159,6 +166,83 @@ def _fallback_schema(fn) -> tuple[str, dict[str, Any]]:
     if required:
         schema["required"] = required
     return desc, schema
+
+
+_JSON_TYPE_CHECKS = {
+    "string": lambda v: isinstance(v, str),
+    "boolean": lambda v: isinstance(v, bool),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "object": lambda v: isinstance(v, dict),
+    "array": lambda v: isinstance(v, list),
+}
+
+
+def validate_host_tool_args(fn, args: dict[str, Any]) -> dict[str, Any] | None:
+    """Validate model-supplied arguments against the tool's declared schema before dispatch.
+
+    Returns ``None`` when the call may proceed. Otherwise returns a structured error
+    payload naming the unexpected, missing, and invalid fields plus the valid field
+    list, so the model can correct itself in the same turn instead of receiving a raw
+    Python ``TypeError`` leaked from the call (issue #566).
+
+    Tools that accept ``**kwargs`` and carry no declared schema cannot be judged and
+    always pass. Only clear mismatches are flagged: unknown keys when the schema
+    forbids additional properties (or derives from the signature), missing required
+    fields, enum violations, and primitive JSON type mismatches.
+    """
+    if not isinstance(args, dict):
+        return {"error": "tool arguments must be a JSON object"}
+    schema = getattr(fn, "_mcp_schema", None)
+    declared = isinstance(schema, dict)
+    if not declared:
+        _, schema = _fallback_schema(fn)
+        try:
+            params = inspect.signature(fn).parameters.values()
+        except (TypeError, ValueError):
+            return None
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
+            return None
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    strict_keys = declared and schema.get("additionalProperties") is False
+    unexpected = sorted(set(args) - set(props)) if (strict_keys or not declared) else []
+    missing = [name for name in (schema.get("required") or []) if name not in args]
+    invalid: dict[str, str] = {}
+    for key, value in args.items():
+        spec = props.get(key)
+        if not isinstance(spec, dict):
+            continue
+        enum = spec.get("enum")
+        if isinstance(enum, list) and enum and value not in enum:
+            invalid[key] = f"must be one of {enum}"
+            continue
+        check = _JSON_TYPE_CHECKS.get(str(spec.get("type") or ""))
+        if check is not None and not check(value):
+            invalid[key] = f"must be of type {spec.get('type')}"
+    if not unexpected and not missing and not invalid:
+        return None
+    valid_fields = sorted(props)
+    parts = []
+    if unexpected:
+        parts.append(f"unexpected fields {unexpected}")
+    if missing:
+        parts.append(f"missing required fields {missing}")
+    if invalid:
+        parts.append(f"invalid fields {invalid}")
+    payload: dict[str, Any] = {
+        "error": (
+            "invalid tool arguments: " + "; ".join(parts)
+            + f". Valid fields are {valid_fields}. Retry with corrected arguments."
+        ),
+        "valid_fields": valid_fields,
+    }
+    if unexpected:
+        payload["unexpected_fields"] = unexpected
+    if missing:
+        payload["missing_fields"] = missing
+    if invalid:
+        payload["invalid_fields"] = invalid
+    return payload
 
 
 def build_native_tools(

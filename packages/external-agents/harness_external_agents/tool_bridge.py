@@ -480,6 +480,20 @@ class HostToolServer:
         if entry is None:
             return {"ok": False, "error": f"unknown host tool: {mcp_name}"}
         _, short_name, fn = entry
+        from harness.sdk import validate_host_tool_args
+
+        problem = validate_host_tool_args(fn, arguments)
+        if problem is not None:
+            err = str(problem.get("error") or "invalid tool arguments")
+            if callable(self._on_call):
+                try:
+                    if self._on_call_accepts_refused:
+                        self._on_call(short_name, arguments, False, None, err, refused=False)
+                    else:
+                        self._on_call(short_name, arguments, False, None, err)
+                except Exception:
+                    pass
+            return {"ok": False, "error": err, **{k: v for k, v in problem.items() if k != "error"}}
         try:
             output = fn(**arguments)
             blocks = _normalize_mcp_content(output.get("_mcp_content")) if isinstance(output, dict) else []

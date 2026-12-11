@@ -172,6 +172,7 @@ _NAMES = {
     "load_embodiment": "harness.embodiments:load_embodiment",
     "TaskConfig": "harness.config.agent:TaskConfig",
     "scripted_models": "harness.runtime.decision.model:scripted_models",
+    "validate_host_tool_args": "harness.runtime.decision.tools:validate_host_tool_args",
     "apply_sets": "harness.config:apply_sets",
     "load_layered": "harness.config:load_layered",
     "DEFAULT_AGENT": "harness.config.agent:DEFAULT_AGENT",

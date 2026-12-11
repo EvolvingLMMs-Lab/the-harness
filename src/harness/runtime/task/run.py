@@ -76,7 +76,7 @@ from harness.runtime.decision.messages import (chunk_messages_by_tokens, clear_r
 from harness.runtime.decision.model import is_context_overflow, parse_context_overflow_limit
 from harness.runtime.decision.protocol import (DIRECT_KINDS, KINDS, ProtocolError, looks_like_action,
                                                parse_reply, wait_check, wait_seconds)
-from harness.runtime.decision.tools import build_native_tools
+from harness.runtime.decision.tools import build_native_tools, validate_host_tool_args
 
 import harness.runtime.learning.views as library_view
 
@@ -4078,6 +4078,15 @@ class TaskRun:
                 if not callable(host_fn):
                     _append_tool_result(call_id, name, json.dumps({"error": f"unknown host tool {name}"}))
                     batch_errors.append(f"{name}: unknown host tool")
+                    self.reason = "error"
+                    continue
+                problem = validate_host_tool_args(host_fn, args)
+                if problem is not None:
+                    err_text = str(problem.get("error") or "invalid tool arguments")
+                    trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs=args, ok=False,
+                               error=err_text, refused=False, error_kind="invalid_arguments")
+                    _append_tool_result(call_id, name, json.dumps(problem, ensure_ascii=False))
+                    batch_errors.append(f"{name}: {err_text[:120]}")
                     self.reason = "error"
                     continue
                 try:

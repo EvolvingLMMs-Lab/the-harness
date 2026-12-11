@@ -346,5 +346,102 @@ class TaskRunNativeToolsAndConcurrencyTests(unittest.TestCase):
             life.close()
 
 
+class HostToolArgValidationTests(unittest.TestCase):
+    """Issue #566 part (1): schema validation before host-tool dispatch.
+
+    A model call with an unexpected field (``value`` instead of ``text`` on
+    ``life__remember``) must be rejected with a structured error naming the
+    unexpected and valid fields, never a raw Python ``TypeError``.
+    """
+
+    def _remember_fn(self):
+        def remember(key: str = "", text: str = ""):
+            return {"ok": True}
+
+        remember._mcp_description = "Store a memory."
+        remember._mcp_schema = {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string"},
+                "text": {"type": "string"},
+                "scope": {"type": "string", "enum": ["global", "chat"]},
+            },
+            "required": ["key", "text"],
+            "additionalProperties": False,
+        }
+        return remember
+
+    def test_unexpected_field_is_structured_error(self):
+        from harness.runtime.decision.tools import validate_host_tool_args
+
+        problem = validate_host_tool_args(
+            self._remember_fn(), {"key": "ma_waiting_model", "value": "x", "scope": "global"}
+        )
+        self.assertIsNotNone(problem)
+        self.assertEqual(problem["unexpected_fields"], ["value"])
+        self.assertEqual(problem["missing_fields"], ["text"])
+        self.assertEqual(problem["valid_fields"], ["key", "scope", "text"])
+        self.assertNotIn("TypeError", problem["error"])
+        self.assertNotIn("unexpected keyword", problem["error"])
+
+    def test_valid_call_passes_and_enum_and_type_are_checked(self):
+        from harness.runtime.decision.tools import validate_host_tool_args
+
+        fn = self._remember_fn()
+        self.assertIsNone(validate_host_tool_args(fn, {"key": "k", "text": "t"}))
+        bad_enum = validate_host_tool_args(fn, {"key": "k", "text": "t", "scope": "everywhere"})
+        self.assertIn("scope", bad_enum["invalid_fields"])
+        bad_type = validate_host_tool_args(fn, {"key": "k", "text": 3})
+        self.assertIn("text", bad_type["invalid_fields"])
+
+    def test_kwargs_tool_without_schema_passes(self):
+        from harness.runtime.decision.tools import validate_host_tool_args
+
+        def flexible(**kwargs):
+            return {}
+
+        self.assertIsNone(validate_host_tool_args(flexible, {"anything": 1}))
+
+    def test_dispatch_rejects_then_model_corrects_and_saves(self):
+        from harness_agent.runtime.life import Life
+        from harness_agent.memory.state import Identity
+
+        chat = _ScriptedNativeChat([
+            {
+                "text": "",
+                "tool_calls": [
+                    _tc("call_bad", "life__remember", {"key": "style", "value": "concise", "scope": "global"}),
+                ],
+            },
+            {
+                "text": "",
+                "tool_calls": [
+                    _tc("call_good", "life__remember", {"key": "style", "text": "concise", "scope": "global"}),
+                ],
+            },
+            {"text": "Saved."},
+        ])
+        life = Life(Identity("default"), model=lambda *a, **k: chat, orient_on_start=False)
+        life.start()
+        try:
+            session = life._session("main")
+            session.chat = chat
+            res = session.turn("Remember my style.")
+            self.assertEqual(res, "Saved.")
+            self.assertEqual(len(chat.calls), 3)
+            tool_msgs = [m for m in chat.calls[1]["messages"] if m["role"] == "tool" and m["tool_call_id"] == "call_bad"]
+            self.assertTrue(tool_msgs)
+            payload = json.loads(tool_msgs[0]["content"])
+            self.assertEqual(payload["unexpected_fields"], ["value"])
+            self.assertIn("text", payload["valid_fields"])
+            self.assertNotIn("TypeError", tool_msgs[0]["content"])
+            self.assertNotIn("unexpected keyword", tool_msgs[0]["content"])
+            good_msgs = [m for m in chat.calls[2]["messages"] if m["role"] == "tool" and m["tool_call_id"] == "call_good"]
+            self.assertTrue(good_msgs)
+            self.assertIn('"style": "concise"', good_msgs[-1]["content"])
+        finally:
+            life.close()
+
+
 if __name__ == "__main__":
     unittest.main()
