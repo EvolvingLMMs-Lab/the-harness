@@ -126,7 +126,7 @@ def build_title_model_config(config: dict | None) -> dict | None:
     Returns `None` for non-HTTP / external-agent / ACP backends so titling never spawns an
     extra external agent session.
     """
-    from harness.runtime.decision.model import BUILT_IN, effort_levels
+    from harness.sdk import BUILT_IN, effort_levels
 
     if not isinstance(config, dict) or not config.get("model"):
         return None
@@ -160,7 +160,7 @@ def complete_title_from_config(
     budget solely on reasoning (yielding empty content), retries once with provider-default
     reasoning and a larger output budget.
     """
-    from harness.runtime.decision.model import ChatModel
+    from harness.sdk import ChatModel
 
     title_cfg = build_title_model_config(config)
     if title_cfg is None:

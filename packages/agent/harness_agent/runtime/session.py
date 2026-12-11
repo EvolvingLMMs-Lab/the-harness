@@ -4786,9 +4786,13 @@ class Session:
         when the history exceeds the model's context window, and NEVER holds `.turn.lock` across
         slow HTTP summarization calls so incoming owner messages are never blocked or rejected
         (G8/B1 CAS commit on re-acquire)."""
-        from harness.runtime.decision.messages import chunk_messages_by_tokens, tokens as message_tokens
-        from harness.runtime.decision.model import is_context_overflow, parse_context_overflow_limit
-        from harness.sdk import saved_conversation
+        from harness.sdk import (
+            chunk_messages_by_tokens,
+            is_context_overflow,
+            parse_context_overflow_limit,
+            saved_conversation,
+            tokens as message_tokens,
+        )
 
         def _acquire_turn_lock_bounded(total_budget: float = 0.5):
             """Acquire `.turn.lock` using bounded backoff slices within `total_budget` seconds (C6).
