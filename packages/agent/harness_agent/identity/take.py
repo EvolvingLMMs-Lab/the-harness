@@ -205,7 +205,7 @@ def skills_of(identity) -> dict:
     """Its skills as they travel: {name: {file: bytes}}, the SKILL.md folders (skills/<name>/)
     with the current program and test of a learned one from its learning library; archived,
     failed and waiting ones stay."""
-    from harness.runtime.learning.library import Library
+    from harness.sdk import Library
     from harness_agent.memory.learning import skill_md
 
     found = {}
@@ -303,7 +303,7 @@ def preview_of(name, found) -> dict:
 
 def write_package(identity, folder, *, name, version, found, source) -> dict:
     """The package of `found` (collect()) in `folder`: package.toml, identity/<name>/ and a README."""
-    from harness.config import dumps
+    from harness.sdk import toml_dumps as dumps
     from harness.packages.manifest import load
 
     folder = Path(folder)
@@ -497,7 +497,7 @@ def test_adopted(identity, names=None) -> list:
     """Run the own test of each adopted skill whose program waits (or of `names`): passed,
     its program is used and it is "own test passed"; failed or without a test, it stays
     proposed and its program is not used."""
-    from harness.runtime.learning.learner import Learner, candidate
+    from harness.sdk import Learner, candidate
     from harness_agent.memory.learning import parse_skill_md, run_test
 
     results = []
@@ -736,13 +736,12 @@ def retire(identity, *, notify_host: bool = True) -> dict:
     paused = False
     if notify_host:
         try:
-            from harness.host import _reachable, read_address
-            from harness.host.client import _call
+            from harness.sdk import host_call, reachable_host, read_address
 
-            host = _reachable(read_address())
+            host = reachable_host(read_address())
             if host is not None:
-                _call(host.url, host.token, "/api/agent/take",
-                      {"identity": identity.id, "action": "retire"}, 10.0)
+                host_call(host.url, host.token, "/api/agent/take",
+                          {"identity": identity.id, "action": "retire"}, 10.0)
                 paused = True
         except Exception:
             paused = False
@@ -768,13 +767,12 @@ def unretire(identity, *, notify_host: bool = True) -> dict:
     resumed = False
     if notify_host:
         try:
-            from harness.host import _reachable, read_address
-            from harness.host.client import _call
+            from harness.sdk import host_call, reachable_host, read_address
 
-            host = _reachable(read_address())
+            host = reachable_host(read_address())
             if host is not None:
-                _call(host.url, host.token, "/api/agent/take",
-                      {"identity": identity.id, "action": "unretire"}, 10.0)
+                host_call(host.url, host.token, "/api/agent/take",
+                          {"identity": identity.id, "action": "unretire"}, 10.0)
                 resumed = True
         except Exception:
             resumed = False

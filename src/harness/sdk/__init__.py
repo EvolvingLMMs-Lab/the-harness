@@ -42,7 +42,8 @@ version. Its names, by what they are for:
                    harness agents do), onboarding (found, tryout, choose: the model's sources)
     Session host   Host, HttpServer, sessions (LIVE, ENDED, live, word, ended_status), serve_files;
                    hosts (installed package host extensions);
-                   TaskHost, TaskServer (the server a package's API handlers are given, and its tests')
+                   TaskHost, TaskServer (the server a package's API handlers are given, and its tests');
+                   read_address, reachable_host, host_call (locate and call a running session host)
     Settings       data, Settings, check_setting (a value of section.key as kept, or ValueError),
                    settings_schema ({section: {key: Setting}}, with each setting's scope),
                    describe_setting (a setting as a frontend draws it: title, description, choices),
@@ -260,6 +261,9 @@ _NAMES = {
     # The session host: its client and its HTTP server.
     "Host": "harness.host:Host",
     "index_file": "harness.host:index_file",
+    "read_address": "harness.host:read_address",
+    "reachable_host": "harness.host:_reachable",
+    "host_call": "harness.host.client:_call",
     "HttpServer": "harness.host.http:Server",
     "TaskHost": "harness.host.tasks:TaskHost",
     "TaskServer": "harness.host.tasks:TaskServer",
