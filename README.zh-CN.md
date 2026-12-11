@@ -7,6 +7,9 @@
 <p align="center">
   <a href="README.md">English</a> &nbsp;·&nbsp;
   <strong>简体中文</strong> &nbsp;·&nbsp;
+  <a href="README.ja.md">日本語</a> &nbsp;·&nbsp;
+  <a href="README.ko.md">한국어</a> &nbsp;·&nbsp;
+  <a href="README.es.md">Español</a> &nbsp;·&nbsp;
   <a href="https://agent.lmms-lab.com/?lang=zh">Ghost Bot</a> &nbsp;·&nbsp;
   <a href="https://harness.lmms-lab.com/docs/zh-cn/getting-started/quickstart/">快速上手</a> &nbsp;·&nbsp;
   <a href="https://harness.lmms-lab.com/docs/zh-cn/">文档</a> &nbsp;·&nbsp;
