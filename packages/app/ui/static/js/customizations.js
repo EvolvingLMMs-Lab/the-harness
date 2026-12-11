@@ -52,8 +52,8 @@ let treeExpanded = new Set()
 let treeQuery = ''
 let treeNodes = [] // full recursive tree from /api/agent/tree?all=1
 let treeViewMode = prefs.get('customizations.treeView', 'canvas') // 'canvas' | 'list'
-let treeLayoutMode = prefs.get('customizations.treeLayout', 'up') // 'up' | 'radial' | 'down' | 'right'
-if (!TREE_LAYOUTS.includes(treeLayoutMode)) treeLayoutMode = 'up'
+let treeLayoutMode = prefs.get('customizations.treeLayout', 'radial') // 'radial' | 'up' | 'down' | 'right'
+if (!TREE_LAYOUTS.includes(treeLayoutMode)) treeLayoutMode = 'radial'
 let treeFocusMode = prefs.get('customizations.treeFocus', 'auto') // 'auto' | 'learned' | 'all'
 let layoutMenuOpen = false
 let canvasCollapsed = null // Set<string> of collapsed composite node names on canvas
@@ -1496,7 +1496,7 @@ async function renderTree(app, body) {
                     b.setAttribute('aria-pressed', String(on))
                 })
                 drawExplorer()
-                drawCanvas({ anchorName: selectedNode || 'root' })
+                drawCanvas({ refit: true })
             }
             return
         }

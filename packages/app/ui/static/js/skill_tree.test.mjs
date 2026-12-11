@@ -155,40 +155,40 @@ test('computeTreeLayout supports all 4 isomorphic layouts with zero overlaps eve
         }
     }
 
+    // Default layout is radial (first entry in TREE_LAYOUTS)
+    assert.equal(TREE_LAYOUTS[0], 'radial')
+    assert.equal(computeTreeLayout(sampleTree).layoutMode, 'radial')
+
     // Empty tree fallback
     const emptyL = computeUpwardLayout([])
     assert.equal(emptyL.nodes.length, 0)
     assert.equal(emptyL.viewBox, '0 0 960 540')
 })
 
-test('computeAnchoredViewport locks expanded node screen pixel with zero zoom drift', () => {
+test('computeAnchoredViewport locks expanded node screen pixel with zero zoom drift in 1:1 CSS pixels', () => {
     const collapsed = new Set(['dispatch'])
     const projBefore = projectSkillTree(sampleTree, { focusMode: 'all', collapsed })
-    const layoutBefore = computeTreeLayout(projBefore.nodes, { layout: 'up' })
+    const layoutBefore = computeTreeLayout(projBefore.nodes, { layout: 'radial' })
     const projAfter = projectSkillTree(sampleTree, { focusMode: 'all', collapsed: new Set() })
-    const layoutAfter = computeTreeLayout(projAfter.nodes, { layout: 'up' })
+    const layoutAfter = computeTreeLayout(projAfter.nodes, { layout: 'radial' })
 
-    const rect = { width: 1000, height: 600 }
     const prevState = { scale: 1.15, tx: -40, ty: 25 }
-    const nextState = computeAnchoredViewport(layoutBefore, layoutAfter, prevState, 'dispatch', rect)
+    const nextState = computeAnchoredViewport(layoutBefore, layoutAfter, prevState, 'dispatch')
     assert.ok(nextState)
 
     const toScreen = (l, st, name) => {
         const item = l.byName.get(name)
-        const aspect = Math.min(rect.width / l.width, rect.height / l.height)
-        const offX = (rect.width - l.width * aspect) / 2
-        const offY = (rect.height - l.height * aspect) / 2
         return {
-            sx: offX + (st.tx + item.x * st.scale) * aspect,
-            sy: offY + (st.ty + item.y * st.scale) * aspect,
-            screenZoom: st.scale * aspect,
+            sx: st.tx + item.x * st.scale,
+            sy: st.ty + item.y * st.scale,
+            screenZoom: st.scale,
         }
     }
     const beforePt = toScreen(layoutBefore, prevState, 'dispatch')
     const afterPt = toScreen(layoutAfter, nextState, 'dispatch')
-    assert.ok(Math.abs(afterPt.sx - beforePt.sx) < 0.05, `anchor X drifted: ${beforePt.sx} -> ${afterPt.sx}`)
-    assert.ok(Math.abs(afterPt.sy - beforePt.sy) < 0.05, `anchor Y drifted: ${beforePt.sy} -> ${afterPt.sy}`)
-    assert.ok(Math.abs(afterPt.screenZoom - beforePt.screenZoom) < 0.002, 'visual screen zoom drifted on expand')
+    assert.ok(Math.abs(afterPt.sx - beforePt.sx) < 0.01, `anchor X drifted: ${beforePt.sx} -> ${afterPt.sx}`)
+    assert.ok(Math.abs(afterPt.sy - beforePt.sy) < 0.01, `anchor Y drifted: ${beforePt.sy} -> ${afterPt.sy}`)
+    assert.equal(afterPt.screenZoom, prevState.scale, 'visual screen zoom must not drift on expand')
 })
 
 test('displayNodeLabel derives crisp short titles without dumping long about prose or hardcoding domain planes', () => {

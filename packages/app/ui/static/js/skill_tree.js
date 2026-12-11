@@ -8,7 +8,7 @@
 //   - Dynamic AST probe synthesis (deriveProbeFromWhen / collectTreeProbes) for zero-hardcoding Simulate
 import { esc, tt, treeNodeLabel } from './i18n.js'
 
-export const TREE_LAYOUTS = ['up', 'radial', 'down', 'right']
+export const TREE_LAYOUTS = ['radial', 'up', 'down', 'right']
 
 const ATOM_ICONS = {
     selector: '<path class="st-glyph" d="M -2.5 -3 A 2.5 2.5 0 1 1 1.2 -0.8 C 0.4 -0.4 0 0.2 0 1 V 1.6" /><circle class="st-glyph-dot" cx="0" cy="4.4" r="0.9" />',
@@ -522,9 +522,9 @@ function makeEdge(parentItem, childItem, layoutMode, orderIndex) {
     }
 }
 
-// Unified 4-projection isomorphic layout engine: layout ∈ {'up', 'radial', 'down', 'right'}.
+// Unified 4-projection isomorphic layout engine: layout ∈ {'radial', 'up', 'down', 'right'}.
 export function computeTreeLayout(treeNodes, opts = {}) {
-    const layoutMode = TREE_LAYOUTS.includes(opts.layout) ? opts.layout : 'up'
+    const layoutMode = TREE_LAYOUTS.includes(opts.layout) ? opts.layout : 'radial'
     const roots = Array.isArray(treeNodes) ? treeNodes : []
     if (!roots.length) {
         return {
@@ -706,33 +706,22 @@ export function computeUpwardLayout(treeNodes, opts = {}) {
     return computeTreeLayout(treeNodes, { ...opts, layout: 'up' })
 }
 
-// Compute camera transform that locks `anchorName` to its exact previous screen pixel with zero zoom drift.
-export function computeAnchoredViewport(prevLayout, nextLayout, prevState, anchorName, rect = { width: 960, height: 560 }) {
+// Compute camera transform in true 1:1 CSS pixels locking `anchorName` to its exact previous screen pixel with zero zoom drift.
+export function computeAnchoredViewport(prevLayout, nextLayout, prevState, anchorName) {
     if (!prevLayout || !nextLayout || !prevState || !anchorName) return null
     const oldItem = prevLayout.byName && prevLayout.byName.get(anchorName)
     const newItem = nextLayout.byName && nextLayout.byName.get(anchorName)
     if (!oldItem || !newItem) return null
 
-    const rw = Math.max(1, rect.width || 960)
-    const rh = Math.max(1, rect.height || 560)
-    const prevAspect = Math.min(rw / prevLayout.width, rh / prevLayout.height)
-    const nextAspect = Math.min(rw / nextLayout.width, rh / nextLayout.height)
-    const prevOffX = (rw - prevLayout.width * prevAspect) / 2
-    const prevOffY = (rh - prevLayout.height * prevAspect) / 2
-    const nextOffX = (rw - nextLayout.width * nextAspect) / 2
-    const nextOffY = (rh - nextLayout.height * nextAspect) / 2
+    const nextScale = Math.max(0.22, Math.min(3.0, Number(prevState.scale) || 1))
+    const oldScreenX = prevState.tx + oldItem.x * nextScale
+    const oldScreenY = prevState.ty + oldItem.y * nextScale
 
-    // Preserve visual zoom on screen even when the SVG viewBox dimensions grow/shrink on expand!
-    const screenZoom = prevState.scale * prevAspect
-    const nextScale = Math.max(0.22, Math.min(3.0, screenZoom / Math.max(0.001, nextAspect)))
-
-    const oldScreenX = prevOffX + (prevState.tx + oldItem.x * prevState.scale) * prevAspect
-    const oldScreenY = prevOffY + (prevState.ty + oldItem.y * prevState.scale) * prevAspect
-
-    const nextTx = (oldScreenX - nextOffX) / Math.max(0.001, nextAspect) - newItem.x * nextScale
-    const nextTy = (oldScreenY - nextOffY) / Math.max(0.001, nextAspect) - newItem.y * nextScale
-
-    return { scale: nextScale, tx: nextTx, ty: nextTy }
+    return {
+        scale: nextScale,
+        tx: oldScreenX - newItem.x * nextScale,
+        ty: oldScreenY - newItem.y * nextScale,
+    }
 }
 
 function atomShapeSvg(item) {
@@ -909,7 +898,7 @@ export function renderSkillTreeSvg(layout, state = {}) {
         </g>`
     }).join('')
 
-    return `<svg class="st-svg" viewBox="${layout.viewBox}" width="${layout.width}" height="${layout.height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(tt('生长行为树', 'Growing Behavior Tree'))}">
+    return `<svg class="st-svg" data-layout-w="${layout.width}" data-layout-h="${layout.height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(tt('生长行为树', 'Growing Behavior Tree'))}">
         <g class="st-vp" data-st-viewport>
             <g class="st-edges">${edgesHtml}</g>
             <g class="st-nodes">${nodesHtml}</g>
@@ -928,24 +917,34 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
     const maxScale = 3.0
     const zoomLabel = container.querySelector('[data-st-zoom-val]')
 
+    const stageSize = () => {
+        const rect = container.getBoundingClientRect ? container.getBoundingClientRect() : { width: 960, height: 560 }
+        return {
+            cw: Math.max(320, rect.width || 960),
+            ch: Math.max(260, rect.height || 560),
+        }
+    }
+
     const apply = () => {
         vp.setAttribute('transform', `translate(${state.tx.toFixed(1)} ${state.ty.toFixed(1)}) scale(${state.scale.toFixed(3)})`)
         if (zoomLabel) zoomLabel.textContent = `${Math.round(state.scale * 100)}%`
     }
 
     const fit = () => {
-        const rect = container.getBoundingClientRect ? container.getBoundingClientRect() : { width: 960, height: 560 }
-        const cw = Math.max(320, rect.width || 960)
-        const ch = Math.max(260, rect.height || 560)
-        const baseAspect = Math.min(cw / layout.width, ch / layout.height)
-        const desired = Math.min(1.05, Math.min((cw - 40) / layout.width, (ch - 56) / layout.height))
-        state.scale = Math.max(minScale, Math.min(1.25, desired / Math.max(0.01, baseAspect)))
-        state.tx = (layout.width * (1 - state.scale)) / 2
-        state.ty = (layout.height * (1 - state.scale)) / 2
+        const { cw, ch } = stageSize()
+        const fitScale = Math.min((cw - 48) / Math.max(1, layout.width), (ch - 64) / Math.max(1, layout.height))
+        state.scale = Math.max(minScale, Math.min(1.0, fitScale))
+        state.tx = (cw - layout.width * state.scale) / 2
+        state.ty = (ch - layout.height * state.scale) / 2
         apply()
     }
 
-    const zoomBy = (factor, anchorX = layout.width / 2, anchorY = layout.height / 2) => {
+    const viewportCenterSvg = () => {
+        const { cw, ch } = stageSize()
+        return { x: cw / 2, y: ch / 2 }
+    }
+
+    const zoomBy = (factor, anchorX = viewportCenterSvg().x, anchorY = viewportCenterSvg().y) => {
         const prev = state.scale
         const next = Math.max(minScale, Math.min(maxScale, prev * factor))
         if (Math.abs(next - prev) < 0.001) return
@@ -956,7 +955,7 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
         apply()
     }
 
-    const zoomTo = (nextScale, anchorX = layout.width / 2, anchorY = layout.height / 2) => {
+    const zoomTo = (nextScale, anchorX = viewportCenterSvg().x, anchorY = viewportCenterSvg().y) => {
         const prev = state.scale
         const next = Math.max(minScale, Math.min(maxScale, nextScale))
         const ratio = next / Math.max(0.001, prev)
@@ -977,9 +976,10 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
     const centerOnNode = (name) => {
         const item = layout.byName && layout.byName.get(name)
         if (!item) return
+        const { cw, ch } = stageSize()
         state.scale = Math.max(state.scale, 1.0)
-        state.tx = layout.width / 2 - item.x * state.scale
-        state.ty = layout.height / 2 - item.y * state.scale
+        state.tx = cw / 2 - item.x * state.scale
+        state.ty = ch / 2 - item.y * state.scale
         apply()
     }
 
@@ -991,20 +991,12 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
     let origTy = 0
 
     const clientToSvg = (e) => {
-        const rect = svg.getBoundingClientRect()
-        const rw = Math.max(1, rect.width)
-        const rh = Math.max(1, rect.height)
-        const aspect = Math.min(rw / layout.width, rh / layout.height)
-        const offX = (rw - layout.width * aspect) / 2
-        const offY = (rh - layout.height * aspect) / 2
+        const rect = svg.getBoundingClientRect ? svg.getBoundingClientRect() : { left: 0, top: 0 }
         return {
-            x: (e.clientX - rect.left - offX) / Math.max(0.01, aspect),
-            y: (e.clientY - rect.top - offY) / Math.max(0.01, aspect),
-            aspect: Math.max(0.01, aspect),
+            x: e.clientX - rect.left,
+            y: e.clientY - rect.top,
         }
     }
-
-    const viewportCenterSvg = () => ({ x: layout.width / 2, y: layout.height / 2 })
 
     svg.onpointerdown = (e) => {
         if (e.button !== 0) return
@@ -1024,9 +1016,8 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
         const dx = e.clientX - startX
         const dy = e.clientY - startY
         if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true
-        const pt = clientToSvg(e)
-        state.tx = origTx + dx / pt.aspect
-        state.ty = origTy + dy / pt.aspect
+        state.tx = origTx + dx
+        state.ty = origTy + dy
         apply()
     }
 
