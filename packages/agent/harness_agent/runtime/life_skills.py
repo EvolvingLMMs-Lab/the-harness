@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import fnmatch
 import json
+import math
 from pathlib import Path
 import secrets
 import time
@@ -2019,8 +2020,12 @@ class _LifeSkillsMixin:
                 "data = json.load(sys.stdin)\n"
                 "ev = data.get('event') or {}\n"
                 "ev_data = ev.get('data') if isinstance(ev, dict) and isinstance(ev.get('data'), dict) else {}\n"
-                "kw = {**ev_data, **(data.get('args') or {})}\n"
+                "explicit_args = data.get('args') or {}\n"
+                "kw = {**ev_data, **explicit_args}\n"
                 "sig = inspect.signature(fn)\n"
+                "for _ctx_k in ('waiting', 'now', 'chat_busy'):\n"
+                "    if _ctx_k in sig.parameters and _ctx_k not in explicit_args:\n"
+                "        kw[_ctx_k] = data.get(_ctx_k)\n"
                 "params = list(sig.parameters.values())\n"
                 "has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)\n"
                 "pos_params = [p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]\n"
@@ -2037,6 +2042,26 @@ class _LifeSkillsMixin:
                 "    result = fn(ev, **call_kw) if pos_params and pos_params[0].name not in call_kw else fn(**call_kw)\n"
                 "print(json.dumps(result, default=str))\n"
             )
+            now_ts = float(self.clock())
+            claimed_seqs = self._claimed_consume_seqs(chat)
+            with self._lock:
+                raw_waiting = list(self.waiting.get(chat) or ())
+            waiting_snapshot = [
+                r for r in raw_waiting
+                if isinstance(r, dict) and r.get("scope") != "muted" and r.get("seq") not in claimed_seqs
+            ]
+            if isinstance(event, dict) and event.get("kind") and event.get("scope") != "muted":
+                ev_seq = event.get("seq")
+                if ev_seq is not None:
+                    if ev_seq not in claimed_seqs and not any(r.get("seq") == ev_seq for r in waiting_snapshot):
+                        waiting_snapshot.append(event)
+                elif event not in waiting_snapshot:
+                    waiting_snapshot.append(event)
+            scoped_seqs = self._valid_seqs((taken or {}).get("_scoped_seqs"))
+            if scoped_seqs:
+                by_seq = {r.get("seq"): r for r in waiting_snapshot if isinstance(r.get("seq"), int) and not isinstance(r.get("seq"), bool)}
+                waiting_snapshot = [by_seq[s] for s in scoped_seqs if s in by_seq]
+            chat_busy_flag = False if is_manual else self._chat_has_active_or_queued_work(chat)
             started = time.monotonic()
             executed = True
             try:
@@ -2044,7 +2069,16 @@ class _LifeSkillsMixin:
 
                 done = subprocess.run(
                     [_sys.executable, "-c", runner, str(program_path), name],
-                    input=json.dumps({"event": event or {}, "args": args or {}}),
+                    input=json.dumps(
+                        {
+                            "event": event or {},
+                            "args": args or {},
+                            "waiting": waiting_snapshot,
+                            "now": now_ts,
+                            "chat_busy": chat_busy_flag,
+                        },
+                        default=str,
+                    ),
                     text=True, capture_output=True, cwd=str(folder), timeout=600, encoding="utf-8",
                     **hidden_window_kwargs(),
                 )
@@ -2055,8 +2089,28 @@ class _LifeSkillsMixin:
                 if done.returncode == 0 and stdout.strip():
                     try:
                         parsed_result = json.loads(stdout.strip().splitlines()[-1])
-                        if isinstance(parsed_result, dict) and parsed_result.get("escalate"):
-                            escalate_reason = str(parsed_result["escalate"])[:300]
+                        if isinstance(parsed_result, dict):
+                            if parsed_result.get("escalate"):
+                                escalate_reason = str(parsed_result["escalate"])[:300]
+                            raw_rin = parsed_result.get("recheck_in")
+                            recheck_in = (
+                                max(0.0, min(86400.0, float(raw_rin)))
+                                if (not isinstance(raw_rin, bool) and isinstance(raw_rin, (int, float)) and math.isfinite(float(raw_rin)))
+                                else None
+                            )
+                            allowed_seqs = {r.get("seq") for r in waiting_snapshot if isinstance(r.get("seq"), int) and not isinstance(r.get("seq"), bool)}
+                            valid_cseqs = [s for s in self._valid_seqs(parsed_result.get("consume_seqs")) if s in allowed_seqs]
+                            if bool(parsed_result.get("defer")) or (recheck_in is not None and not escalate_reason and not valid_cseqs):
+                                outcome["defer"] = True
+                                if recheck_in is not None:
+                                    outcome["recheck_in"] = recheck_in
+                            else:
+                                if "recheck_in" in parsed_result:
+                                    outcome["recheck_in"] = recheck_in
+                                if valid_cseqs:
+                                    outcome["consume_seqs"] = valid_cseqs
+                                    if escalate_reason:
+                                        outcome["keep_waiting"] = True
                     except ValueError:
                         pass
             except subprocess.TimeoutExpired:
@@ -2264,6 +2318,7 @@ class _LifeSkillsMixin:
                 "time": self.clock(),
                 "addressed": False,
                 "data": {"skill": name, "node": node_name, "reason": escalate_reason},
+                **({"consume_seqs": list(outcome["consume_seqs"])} if outcome.get("consume_seqs") else {}),
             }
             esc_view = self._view(esc_ev, chat=chat)
             esc_taken = self.tree.judge(esc_view)
@@ -2289,7 +2344,7 @@ class _LifeSkillsMixin:
                 step_kind="program",
                 attempts=1,
             )
-        elif executed and outcome.get("end") == "done":
+        elif executed and outcome.get("end") == "done" and not outcome.get("defer"):
             prev_depth = 0
             if isinstance(event, dict) and event.get("kind") == "skill.completed":
                 try:

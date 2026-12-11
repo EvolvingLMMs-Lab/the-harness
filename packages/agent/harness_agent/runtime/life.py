@@ -214,6 +214,8 @@ class Life(
             if pending:
                 self.waiting[chat] = pending
         self._cooldown_recheck_at: dict[str, float] = {}
+        self._bt_cooldown_at: dict[str, float] = {}
+        self._route_waiting_locks: dict[str, threading.RLock] = {}
         self._departures: dict[str, dict] = {}
         self._settling: set[str] = set()
         self._waiting_for_chat: dict[str, set[str]] = {}
@@ -891,6 +893,8 @@ class Life(
         self.chats.record(MAIN, "life", state="stopped")
         self.alive = False
         self._cooldown_recheck_at.clear()
+        self._bt_cooldown_at.clear()
+        self._route_waiting_locks.clear()
         self.chats.notify()
         self._persist()
         self.chats.close()
@@ -1683,7 +1687,7 @@ class Life(
                 else ("peer" if kind.startswith("commons.") else "external")
             )
         )
-        event = {"seq": row["seq"], "time": row["time"], "kind": kind, "scope": scope, "place": place, "data": data,
+        event = {"seq": row["seq"], "time": float(self.clock()), "kind": kind, "scope": scope, "place": place, "data": data,
                  "addressed": bool(data.get("addressed")), "end": entry.get("end"), "verb": entry.get("verb"),
                  "own": own, "provenance": ev_provenance, "others": how.get("others")}
         # Zero-hidden-timer event-driven CDL receipt check closure & lazy expiration.
@@ -2166,6 +2170,55 @@ class Life(
             facts["action"] = action
         return {"event": event, "action": action, "facts": facts, "now": t}
 
+    @staticmethod
+    def _valid_seqs(raw) -> list[int]:
+        if not isinstance(raw, list):
+            return []
+        seen: set[int] = set()
+        out: list[int] = []
+        for s in raw:
+            if isinstance(s, int) and not isinstance(s, bool) and s not in seen:
+                seen.add(s)
+                out.append(s)
+        return out
+
+    def _schedule_recheck_deadline(self, chat: str, due_at: float | None, *, now: float) -> None:
+        with self._lock:
+            bt_cd = self._bt_cooldown_at.get(chat)
+            valid_bt = bt_cd if (bt_cd is not None and bt_cd > now) else None
+            candidates = [float(x) for x in (valid_bt, due_at) if isinstance(x, (int, float)) and not isinstance(x, bool)]
+            if candidates:
+                self._cooldown_recheck_at[chat] = min(candidates)
+            else:
+                self._cooldown_recheck_at.pop(chat, None)
+
+    def _claimed_consume_seqs(self, chat: str) -> set[int]:
+        with self._lock:
+            return {
+                s
+                for row in self._queued.values()
+                if row.get("chat") == chat and row.get("kind") == "wake"
+                for s in self._valid_seqs(row.get("consume_seqs"))
+            }
+
+    def _pop_waiting_seqs(self, chat: str, seqs: set[int]) -> None:
+        if not seqs:
+            return
+        with self._lock:
+            rows = self.waiting.get(chat)
+            if not rows:
+                return
+            kept = [e for e in rows if not (isinstance(e, dict) and e.get("seq") in seqs)]
+            if len(kept) == len(rows):
+                return
+            if kept:
+                self.waiting[chat] = kept
+            else:
+                self.waiting.pop(chat, None)
+                self._cooldown_recheck_at.pop(chat, None)
+                self._bt_cooldown_at.pop(chat, None)
+        self._persist()
+
     def _route(self, chat, event) -> dict | None:
         """Evaluate the Behavior Tree from its root on `event`. Supports multi-step `Sequence`
         skill subtrees (halting on first skill failure) and `Selector` fallbacks (advancing to
@@ -2198,7 +2251,8 @@ class Life(
                 self.maintenance.run_same_tick_maintenance(chat, arb.selected)
                 break
             step_failed = False
-            for taken in arb.selected:
+            tick_ctx: dict = {}
+            for step_idx, taken in enumerate(arb.selected):
                 node_name = str(taken.get("node") or "")
                 if node_name in executed_nodes:
                     continue
@@ -2210,22 +2264,34 @@ class Life(
                     has_fallback = bool(
                         probe.taken and any(str(t.get("node") or "") not in executed_nodes for t in probe.taken)
                     )
+                has_next_step = any(
+                    str(t.get("node") or "") not in executed_nodes for t in arb.selected[step_idx + 1:]
+                )
+                extra_taken: dict = {}
                 if has_fallback:
-                    taken = {**taken, "_suppress_fail_wake": True}
-                ok = self._answer(chat, taken, event, view=view)
+                    extra_taken["_suppress_fail_wake"] = True
+                if has_next_step:
+                    extra_taken["_has_next_step"] = True
+                if tick_ctx.get("consume_seqs"):
+                    extra_taken["_scoped_seqs"] = list(tick_ctx["consume_seqs"])
+                if extra_taken:
+                    taken = {**taken, **extra_taken}
+                ok = self._answer(chat, taken, event, view=view, tick_ctx=tick_ctx)
                 if not ok:
                     failed_nodes.add(node_name)
                     step_failed = True
+                    break
+                if tick_ctx.get("running"):
                     break
             if not step_failed:
                 break
         if primary_taken is None and earliest_cooldown_at is not None and self.waiting.get(chat):
             now = float(view.get("now") if view.get("now") is not None else self.clock())
-            prev = self._cooldown_recheck_at.get(chat)
-            if prev is not None and prev > now:
-                self._cooldown_recheck_at[chat] = min(prev, earliest_cooldown_at)
-            else:
-                self._cooldown_recheck_at[chat] = earliest_cooldown_at
+            with self._lock:
+                prev_bt = self._bt_cooldown_at.get(chat)
+                self._bt_cooldown_at[chat] = min(prev_bt, earliest_cooldown_at) if (prev_bt is not None and prev_bt > now) else earliest_cooldown_at
+                prev = self._cooldown_recheck_at.get(chat)
+                self._cooldown_recheck_at[chat] = min(prev, earliest_cooldown_at) if (prev is not None and prev > now) else earliest_cooldown_at
         return primary_taken
 
     def _facts_from(self, event) -> None:
@@ -2378,7 +2444,7 @@ class Life(
             return True
         return False
 
-    def _answer(self, chat, taken, event=None, *, view=None) -> bool:
+    def _answer(self, chat, taken, event=None, *, view=None, tick_ctx=None) -> bool:
         answer = taken.get("answer") or {}
         target_chat = chat
         if "wake" in answer and self._is_endogenous_idle_wake(
@@ -2482,6 +2548,12 @@ class Life(
                 or (event.get("own") and event.get("kind") == "folder.changed")
             ):
                 extra["trigger_events"] = [event]
+            ctx_cseqs = tick_ctx.get("consume_seqs") if isinstance(tick_ctx, dict) else None
+            ev_cseqs = self._valid_seqs(event.get("consume_seqs")) if (isinstance(event, dict) and event.get("kind") == "skill.escalated") else []
+            if ev_cseqs:
+                extra["consume_seqs"] = ev_cseqs
+            elif ctx_cseqs:
+                extra["consume_seqs"] = list(ctx_cseqs)
             self.wake(target_chat, self._wake_reason(taken, event), whose=whose, node=taken["node"], **extra)
             return True
         elif "stop" in answer:
@@ -2495,6 +2567,8 @@ class Life(
         elif "remind" in answer:
             self.remind(answer["remind"], chat=chat, node=taken["node"])
             self._maybe_notify(answer, chat, event)
+            if isinstance(tick_ctx, dict) and tick_ctx.get("consume_seqs"):
+                self._pop_waiting_seqs(chat, set(tick_ctx["consume_seqs"]))
             self.tree.counted(taken["node"], True)
             return True
         elif "skill" in answer:
@@ -2506,33 +2580,38 @@ class Life(
                     self.chats.record(chat, "learned", kind="reaction", name=taken["node"], evidence="demoted")
                 return False
             outcome = runner(chat, answer["skill"], answer.get("args") or {}, event, taken)
+            now_ts = float(view.get("now") if isinstance(view, dict) and view.get("now") is not None else self.clock())
+            if (outcome or {}).get("defer") is True:
+                rin = (outcome or {}).get("recheck_in")
+                self._schedule_recheck_deadline(chat, (now_ts + float(rin)) if isinstance(rin, (int, float)) else None, now=now_ts)
+                if isinstance(tick_ctx, dict):
+                    tick_ctx["running"] = True
+                return True
             ok = (outcome or {}).get("end") == "done"
             force_demote = bool((outcome or {}).get("_permanent_skill_error"))
-            if ok and isinstance(event, dict) and event.get("seq") is not None:
-                rows = self.waiting.get(chat)
-                if rows:
-                    kept = [e for e in rows if e.get("seq") != event.get("seq")]
-                    if kept:
-                        self.waiting[chat] = kept
-                    else:
-                        self.waiting.pop(chat, None)
-                        self._cooldown_recheck_at.pop(chat, None)
-                    self._persist()
+            if ok:
+                if "recheck_in" in (outcome or {}):
+                    rin = (outcome or {}).get("recheck_in")
+                    self._schedule_recheck_deadline(chat, (now_ts + float(rin)) if isinstance(rin, (int, float)) else None, now=now_ts)
+                out_cseqs = self._valid_seqs((outcome or {}).get("consume_seqs"))
+                ctx_cseqs = tick_ctx.get("consume_seqs") if isinstance(tick_ctx, dict) else None
+                if not (outcome or {}).get("keep_waiting"):
+                    if out_cseqs and isinstance(tick_ctx, dict) and taken.get("_has_next_step"):
+                        tick_ctx["consume_seqs"] = out_cseqs
+                    elif not (ctx_cseqs and not out_cseqs and taken.get("_has_next_step")):
+                        pop_seqs = out_cseqs or ctx_cseqs or ([event["seq"]] if isinstance(event, dict) and event.get("seq") is not None else [])
+                        if pop_seqs:
+                            self._pop_waiting_seqs(chat, set(pop_seqs))
             demoted = self.tree.counted(taken["node"], ok, force_demote=force_demote)
             if demoted:
                 self.chats.record(chat, "learned", kind="reaction", name=taken["node"], evidence="demoted")
             return ok
         else:
-            if answer.get("nothing") and isinstance(event, dict) and event.get("seq") is not None:
-                rows = self.waiting.get(chat)
-                if rows:
-                    kept = [e for e in rows if e.get("seq") != event.get("seq")]
-                    if kept:
-                        self.waiting[chat] = kept
-                    else:
-                        self.waiting.pop(chat, None)
-                        self._cooldown_recheck_at.pop(chat, None)
-                    self._persist()
+            if answer.get("nothing"):
+                ctx_cseqs = tick_ctx.get("consume_seqs") if isinstance(tick_ctx, dict) else None
+                pop_seqs = ctx_cseqs or ([event["seq"]] if isinstance(event, dict) and event.get("seq") is not None else [])
+                if pop_seqs:
+                    self._pop_waiting_seqs(chat, set(pop_seqs))
             self.tree.counted(taken["node"], True)
             return True
 
@@ -2545,23 +2624,32 @@ class Life(
             if chat == MAIN:
                 self._pending_orient_routed = False
             return
-        try:
-            events = list(self.waiting.get(chat) or ())
-            if (
-                chat == MAIN
-                and self._has_ready_model(MAIN)
-                and any(isinstance(e, dict) and e.get("kind") == "world.ready" for e in events)
-            ):
-                if not self._oriented:
-                    self._oriented = True
-                    self._persist()
-            for event in events:
-                self._route(chat, event)
-            if not self._chat_has_active_or_queued_work(chat) and not self._is_departed(chat):
-                self._settle_departures_for(chat)
-        finally:
-            if chat == MAIN:
-                self._pending_orient_routed = False
+        with self._lock:
+            route_lock = self._route_waiting_locks.setdefault(chat, threading.RLock())
+        with route_lock:
+            try:
+                events = list(self.waiting.get(chat) or ())
+                if (
+                    chat == MAIN
+                    and self._has_ready_model(MAIN)
+                    and any(isinstance(e, dict) and e.get("kind") == "world.ready" for e in events)
+                ):
+                    if not self._oriented:
+                        self._oriented = True
+                        self._persist()
+                for event in events:
+                    seq = event.get("seq") if isinstance(event, dict) else None
+                    if seq is not None:
+                        if seq in self._claimed_consume_seqs(chat):
+                            continue
+                        if not any(isinstance(r, dict) and r.get("seq") == seq for r in (self.waiting.get(chat) or ())):
+                            continue
+                    self._route(chat, event)
+                if not self._chat_has_active_or_queued_work(chat) and not self._is_departed(chat):
+                    self._settle_departures_for(chat)
+            finally:
+                if chat == MAIN:
+                    self._pending_orient_routed = False
 
     def _emit_internal_event(
         self,
@@ -2700,8 +2788,14 @@ class Life(
             return
         with self._lock:
             incoming_wait = data.get("wait_for_chat")
+            incoming_cseq_set = set(self._valid_seqs(data.get("consume_seqs"))) or None
             for jid, row in self._queued.items():
                 if row["chat"] == chat and row["kind"] == "wake" and not row.get("started"):
+                    row_cseq_set = set(self._valid_seqs(row.get("consume_seqs"))) or None
+                    if row_cseq_set is not None and incoming_cseq_set is not None and row_cseq_set != incoming_cseq_set:
+                        continue
+                    if row_cseq_set is not None and incoming_cseq_set is None:
+                        row.pop("consume_seqs", None)
                     if why not in row["why"]:
                         row["why"].append(why)
                     if whose == "owner":
@@ -2722,6 +2816,8 @@ class Life(
                             row["wait_for_chat"] = merged_wait
                     for qjob in self.queues.get(chat) or ():
                         if qjob.id == jid:
+                            if row_cseq_set is not None and incoming_cseq_set is None:
+                                qjob.data.pop("consume_seqs", None)
                             if why not in (qjob.data.get("why") or ()):
                                 qjob.data.setdefault("why", []).append(why)
                             if whose == "owner":
@@ -2788,15 +2884,21 @@ class Life(
     def _release_cooldown_waiting(self, now: float) -> None:
         """Re-route chats whose waiting events were suppressed solely by a BT cooldown
         once that BT node's explicit cooldown deadline has elapsed."""
-        for chat, due_at in list(self._cooldown_recheck_at.items()):
-            if due_at > now:
-                continue
-            if not self.waiting.get(chat):
+        due_chats: list[str] = []
+        with self._lock:
+            for chat, due_at in list(self._cooldown_recheck_at.items()):
+                if due_at > now:
+                    continue
+                if not self.waiting.get(chat):
+                    self._cooldown_recheck_at.pop(chat, None)
+                    self._bt_cooldown_at.pop(chat, None)
+                    continue
+                if chat in self.busy or self._is_departed(chat):
+                    continue
                 self._cooldown_recheck_at.pop(chat, None)
-                continue
-            if chat in self.busy or self._is_departed(chat):
-                continue
-            self._cooldown_recheck_at.pop(chat, None)
+                self._bt_cooldown_at.pop(chat, None)
+                due_chats.append(chat)
+        for chat in due_chats:
             self._route_waiting(chat)
 
     def _release_deferred(self) -> None:
@@ -3951,7 +4053,22 @@ class Life(
     def _take_wake_events(self, chat, job):
         with self._lock:
             triggers = list(job.data.get("trigger_events") or ())
-            waiting = self.waiting.pop(chat, [])
+            wanted = self._valid_seqs(job.data.get("consume_seqs"))
+            if wanted:
+                wanted_set = set(wanted)
+                rows = list(self.waiting.get(chat) or ())
+                by_seq: dict[int, list[dict]] = {}
+                kept = [r for r in rows if not (isinstance(r, dict) and r.get("seq") in wanted_set)]
+                for r in rows:
+                    if isinstance(r, dict) and r.get("seq") in wanted_set:
+                        by_seq.setdefault(r["seq"], []).append(r)
+                if kept:
+                    self.waiting[chat] = kept
+                else:
+                    self.waiting.pop(chat, None)
+                waiting = [r for s in wanted for r in by_seq.get(s, ())]
+            else:
+                waiting = self.waiting.pop(chat, [])
             events = list(job.data.get("resume_events") or ()) + triggers
             events.extend(e for e in waiting if e not in triggers)
 
@@ -3983,7 +4100,10 @@ class Life(
         else:
             # The lowest of the sources that triggered it: someone else's words, else its own.
             sources = []
+            cseq_set = set(self._valid_seqs(job.data.get("consume_seqs"))) or None
             for event in self.waiting.get(chat) or ():
+                if cseq_set is not None and event.get("seq") not in cseq_set:
+                    continue
                 if event.get("own"):
                     continue
                 data = event.get("data") or {}
@@ -4331,7 +4451,9 @@ class Life(
                     jpath = self.tree.path_of(jleaf)
                     if jpath:
                         self._last_matched_path[chat] = jpath
-            self._cooldown_recheck_at.pop(chat, None)
+            if not self.waiting.get(chat):
+                self._cooldown_recheck_at.pop(chat, None)
+                self._bt_cooldown_at.pop(chat, None)
             self._persist()
             commons_room = self._commons_room_of(chat)
             room_position = None
