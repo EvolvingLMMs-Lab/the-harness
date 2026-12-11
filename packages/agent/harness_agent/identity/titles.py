@@ -28,6 +28,16 @@ _INLINE_TITLE_REFUSAL_RE = re.compile(
     r"^(?:i\s+(?:cannot|can't|am unable to|only)\b|sorry\b|抱歉|无法生成)",
     re.IGNORECASE,
 )
+_CHAT_TITLE_OPEN_RE = re.compile(r"^\s*<chat_title(?:\s[^>]*)?>", re.IGNORECASE)
+_CHAT_TITLE_TAG_RE = re.compile(r"</?chat_title(?:\s[^>]*)?>", re.IGNORECASE)
+_CHAT_TITLE_TRUNCATED_CLOSE_RE = re.compile(
+    r"</(?:c(?:h(?:a(?:t(?:_(?:t(?:i(?:t(?:l(?:e)?)?)?)?)?)?)?)?)?)?(?:\s*(?:\.{2,}|…))?\s*$",
+    re.IGNORECASE,
+)
+_CHAT_TITLE_TRUNCATED_OPEN_RE = re.compile(
+    r"^\s*<(?:c(?:h(?:a(?:t(?:_(?:t(?:i(?:t(?:l(?:e)?)?)?)?)?)?)?)?)?)?(?:\s*(?:\.{2,}|…))?\s*$",
+    re.IGNORECASE,
+)
 
 INLINE_TITLE_PROMPT = (
     "This chat does not have a summary title yet. Start this response with a single leading "
@@ -67,16 +77,71 @@ def _strip_quotes(text: str) -> str:
     return s.strip(_QUOTE_CHARS).strip()
 
 
+def is_title_refusal(text: str) -> bool:
+    """Return True when cleaned title text looks like a model refusal rather than a title."""
+    return bool(text and _INLINE_TITLE_REFUSAL_RE.match(text.strip()))
+
+
+def _strip_chat_title_tags(raw: str) -> str:
+    """Unwrap/strip `<chat_title>` markup, including nested, unclosed, stray, and truncated tags."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    open_m = _CHAT_TITLE_OPEN_RE.match(s)
+    if open_m:
+        depth = 1
+        for tok in _CHAT_TITLE_TAG_RE.finditer(s, open_m.end()):
+            if tok.group(0).startswith("</"):
+                depth -= 1
+                if depth == 0:
+                    s = s[open_m.end() : tok.start()]
+                    break
+            else:
+                depth += 1
+    s = _CHAT_TITLE_TAG_RE.sub("", s)
+    s = _CHAT_TITLE_TRUNCATED_CLOSE_RE.sub("", s)
+    if _CHAT_TITLE_TRUNCATED_OPEN_RE.match(s):
+        return ""
+    return s.strip()
+
+
+def _strip_leading_chat_title_wrapper(text: str) -> str:
+    """Strip a leading `<chat_title>` wrapper from raw assistant text without altering mid-text mentions."""
+    s = text.strip()
+    if not s:
+        return ""
+    open_m = _CHAT_TITLE_OPEN_RE.match(s)
+    if open_m:
+        depth = 1
+        for tok in _CHAT_TITLE_TAG_RE.finditer(s, open_m.end()):
+            if tok.group(0).startswith("</"):
+                depth -= 1
+                if depth == 0:
+                    inner = _strip_chat_title_tags(s[open_m.end() : tok.start()])
+                    if inner and not is_title_refusal(inner):
+                        return inner
+                    return s[tok.end() :].strip()
+            else:
+                depth += 1
+        return _strip_chat_title_tags(s[open_m.end() :])
+    if _CHAT_TITLE_TRUNCATED_OPEN_RE.match(s):
+        return ""
+    return s
+
+
 def clean_title(raw: str, max_len: int = MAX_TITLE_LEN) -> str:
     """Clean a raw model-generated title into a single crisp line."""
-    text = str(raw or "").strip()
+    text = _strip_chat_title_tags(raw)
     if not text:
         return ""
     first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    first_line = _CHAT_TITLE_TRUNCATED_CLOSE_RE.sub("", first_line).strip()
     first_line = _TITLE_PREFIX_RE.sub("", first_line)
     first_line = _MD_PREFIX_RE.sub("", first_line)
     first_line = " ".join(first_line.split()).rstrip(".。:：;；")
     first_line = _strip_quotes(first_line).rstrip(".。:：;；")
+    if not first_line or is_title_refusal(first_line):
+        return ""
     if len(first_line) > max_len:
         cut = first_line[: max_len - 1].rstrip()
         if " " in cut and cut.rfind(" ") >= max_len // 2:
@@ -87,7 +152,7 @@ def clean_title(raw: str, max_len: int = MAX_TITLE_LEN) -> str:
 
 def fallback_title(seed_text: str, max_len: int = MAX_TITLE_LEN) -> str:
     """Deterministic fallback title: strip quotes, markdown, and filler prefixes, then truncate cleanly."""
-    text = str(seed_text or "").strip()
+    text = _strip_leading_chat_title_wrapper(str(seed_text or ""))
     if not text:
         return ""
     line = ""
@@ -242,8 +307,6 @@ def extract_inline_title(text: str, *, max_len: int = MAX_TITLE_LEN) -> tuple[st
     if not match:
         return None, raw
     cleaned = clean_title(match.group(1), max_len=max_len)
-    if cleaned and _INLINE_TITLE_REFUSAL_RE.match(cleaned):
-        cleaned = ""
     return (cleaned or None), raw[match.end():]
 
 

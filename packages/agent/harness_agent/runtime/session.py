@@ -31,7 +31,9 @@ from harness_agent.memory.state import read, save
 from harness_agent.identity.titles import (
     INLINE_TITLE_PROMPT,
     INLINE_TITLE_PROMPT_NATIVE,
+    clean_title,
     extract_inline_title,
+    is_title_refusal,
     strip_inline_title_stream,
 )
 
@@ -1424,8 +1426,11 @@ class Session:
     def _apply_inline_title(self, title: str | None) -> None:
         if not title or self.chats is None or not hasattr(self.chats, "set_auto_title"):
             return
+        cleaned = clean_title(title)
+        if not cleaned or is_title_refusal(cleaned):
+            return
         try:
-            self.chats.set_auto_title(self.id, title, fallback=False)
+            self.chats.set_auto_title(self.id, cleaned, fallback=False)
         except Exception:
             pass
 

@@ -278,6 +278,175 @@ class AutoTitleFixesTests(unittest.TestCase):
         finally:
             sess.close()
 
+    def test_05_clean_title_and_fallback_title_strip_chat_title_tags_and_refusals(self):
+        # Standard wrapped tag, nested tags, unclosed leading tag, stray & truncated closing tags
+        self.assertEqual(
+            titles.clean_title("<chat_title>热挂载插件化架构探讨</chat_title>"),
+            "热挂载插件化架构探讨",
+        )
+        self.assertEqual(
+            titles.clean_title("<chat_title><chat_title>热挂载插件化架构探讨</chat_title></chat_title>"),
+            "热挂载插件化架构探讨",
+        )
+        self.assertEqual(
+            titles.clean_title("<chat_title>Inner <chat_title>Sub</chat_title> Rest</chat_title>"),
+            "Inner Sub Rest",
+        )
+        self.assertEqual(
+            titles.clean_title("<chat_title>热挂载插件化架构探讨"),
+            "热挂载插件化架构探讨",
+        )
+        self.assertEqual(
+            titles.clean_title("热挂载插件化架构探讨</chat_title>"),
+            "热挂载插件化架构探讨",
+        )
+        self.assertEqual(
+            titles.clean_title("<chat_title>热挂载插件化架构探讨</chat_titl..."),
+            "热挂载插件化架构探讨",
+        )
+        self.assertEqual(
+            titles.clean_title("<chat_title>热挂载插件化架构探讨</chat_titl…"),
+            "热挂载插件化架构探讨",
+        )
+        self.assertEqual(
+            titles.clean_title("<chat_title>热挂载插件化架构探讨</chat_"),
+            "热挂载插件化架构探讨",
+        )
+        self.assertEqual(
+            titles.clean_title('<chat_title>Title: "Fix Bug."</chat_title>'),
+            "Fix Bug",
+        )
+        # Empty tags and refusal strings return ""
+        self.assertEqual(titles.clean_title("<chat_title></chat_title>"), "")
+        self.assertEqual(titles.clean_title("<chat_title>   </chat_title>"), "")
+        self.assertEqual(titles.clean_title("<chat_title>"), "")
+        self.assertEqual(titles.clean_title("<chat_title>I cannot generate a title</chat_title>"), "")
+        self.assertEqual(titles.clean_title("<chat_title>抱歉，无法生成标题</chat_title>"), "")
+
+        # fallback_title strips leading <chat_title> wrappers if fed raw assistant text
+        self.assertEqual(
+            titles.fallback_title("<chat_title>热挂载插件化架构探讨</chat_title>"),
+            "热挂载插件化架构探讨",
+        )
+        self.assertEqual(
+            titles.fallback_title("<chat_title>热挂载插件化架构探讨</chat_title>\nHere is the reply."),
+            "热挂载插件化架构探讨",
+        )
+        self.assertEqual(
+            titles.fallback_title("<chat_title>热挂载插件化架构探讨</chat_titl..."),
+            "热挂载插件化架构探讨",
+        )
+        self.assertEqual(
+            titles.fallback_title("<chat_title></chat_title>"),
+            "",
+        )
+        self.assertEqual(
+            titles.fallback_title("<chat_title></chat_title>\nPlease help me fix login"),
+            "fix login",
+        )
+        # Non-leading literal <chat_title> in a user prompt stays intact
+        self.assertEqual(
+            titles.fallback_title("Why is <chat_title> leaking into the sidebar?"),
+            "Why is <chat_title> leaking into the sidebar?",
+        )
+
+    def _run_native_session_with_session_titles(self, session_titles, reply):
+        chats = Chats(self.identity)
+        chat_id = chats.new("New conversation")
+
+        class _FakeTrace:
+            def __init__(self):
+                self._subs = []
+
+            def subscribe(self, fn):
+                self._subs.append(fn)
+
+            def emit(self, event, **fields):
+                row = {"event": event, **fields}
+                for fn in list(self._subs):
+                    fn(row)
+
+        class _FakeNativeRun:
+            native_agent = True
+
+            def __init__(self):
+                self.trace = _FakeTrace()
+                self.on_live = None
+                self.on_turn_done = None
+                self.turn_context = None
+                self.messages = []
+                self.summary = {}
+                self.status = "IDLE"
+                self._closed = False
+
+            def run(self):
+                import time
+                self.trace.emit("state", status="IDLE", reason="ready")
+                while not self._closed:
+                    time.sleep(0.01)
+
+            def send_message(self, text, files=()):
+                if callable(self.turn_context):
+                    self.turn_context()
+                for st in session_titles:
+                    self.trace.emit("session_title", title=st)
+                if callable(self.on_live):
+                    self.on_live("text", reply)
+                self.trace.emit("agent_message", text=reply, seq=2)
+                if callable(self.on_turn_done):
+                    self.on_turn_done("reply", reply)
+
+            def close(self):
+                self._closed = True
+
+        fake_run = _FakeNativeRun()
+
+        def runner_factory(*a, **k):
+            return fake_run, (lambda: None), (lambda: None)
+
+        class _DummyModel:
+            model = "gemini-pro"
+            images = True
+
+        sess = Session(
+            self.identity,
+            _DummyModel(),
+            session=chat_id,
+            chats=chats,
+            runner_factory=runner_factory,
+        )
+        sess.has_out_of_band_title = lambda: False
+        try:
+            ans = sess.turn("我们也把 app 做成热挂载插件化架构行吗")
+            return ans, chats.meta(chat_id)
+        finally:
+            sess.close()
+
+    def test_06_native_session_title_strips_chat_title_tags_before_reply(self):
+        ans, meta = self._run_native_session_with_session_titles(
+            session_titles=["<chat_title>热挂载插件化架构探讨</chat_title>"],
+            reply="<chat_title>热挂载插件化架构探讨</chat_title>\n完全可以做到。",
+        )
+        self.assertEqual(ans, "完全可以做到。")
+        self.assertEqual(meta["title"], "热挂载插件化架构探讨")
+        self.assertNotIn("<chat_title>", meta["title"])
+        self.assertNotIn("</chat_title>", meta["title"])
+        self.assertEqual(meta["title_source"], "auto")
+        self.assertFalse(meta.get("title_fallback"))
+
+    def test_07_native_session_title_ignores_empty_or_refusal_tags_so_inline_title_applies(self):
+        ans, meta = self._run_native_session_with_session_titles(
+            session_titles=[
+                "<chat_title></chat_title>",
+                "<chat_title>I cannot generate a title</chat_title>",
+            ],
+            reply="<chat_title>热挂载插件化架构探讨</chat_title>\n完全可以做到。",
+        )
+        self.assertEqual(ans, "完全可以做到。")
+        self.assertEqual(meta["title"], "热挂载插件化架构探讨")
+        self.assertEqual(meta["title_source"], "auto")
+        self.assertFalse(meta.get("title_fallback"))
+
 
 if __name__ == "__main__":
     unittest.main()
