@@ -1080,7 +1080,7 @@ async function renderTree(app, body) {
         ? 'all'
         : (treeFocusMode === 'auto' ? (summary.total > 24 ? 'learned' : 'all') : treeFocusMode)
     if (canvasCollapsed === null) {
-        canvasCollapsed = defaultCollapsedSet(treeNodes, { focusMode: effectiveFocus })
+        canvasCollapsed = new Set()
     }
     const gitControls = gitBranches
         ? `<div class="bt-git-ctrl">
@@ -1489,7 +1489,7 @@ async function renderTree(app, body) {
                 treeFocusMode = next
                 prefs.set('customizations.treeFocus', next)
                 canvasExpandedCore = new Set()
-                canvasCollapsed = defaultCollapsedSet(treeNodes, { focusMode: curFocus })
+                canvasCollapsed = new Set()
                 body.querySelectorAll('[data-bt-focus]').forEach((b) => {
                     const on = b.dataset.btFocus === curFocus
                     b.classList.toggle('on', on)

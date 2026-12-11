@@ -490,11 +490,12 @@ function buildItemMeta(node, depth, x, y, nextBranch) {
 function makeEdge(parentItem, childItem, layoutMode, orderIndex) {
     let d
     if (layoutMode === 'up' || layoutMode === 'down') {
-        const my = Math.round(((parentItem.y + childItem.y) / 2) * 10) / 10
-        d = `M ${parentItem.x} ${parentItem.y} C ${parentItem.x} ${my}, ${childItem.x} ${my}, ${childItem.x} ${childItem.y}`
+        const dir = layoutMode === 'down' ? 1 : -1
+        const fanY = Math.round((parentItem.y + dir * Math.min(58, Math.abs(childItem.y - parentItem.y) * 0.45)) * 10) / 10
+        d = `M ${parentItem.x} ${parentItem.y} C ${parentItem.x} ${fanY}, ${childItem.x} ${fanY}, ${childItem.x} ${childItem.y}`
     } else if (layoutMode === 'right') {
-        const mx = Math.round(((parentItem.x + childItem.x) / 2) * 10) / 10
-        d = `M ${parentItem.x} ${parentItem.y} C ${mx} ${parentItem.y}, ${mx} ${childItem.y}, ${childItem.x} ${childItem.y}`
+        const fanX = Math.round((parentItem.x + Math.min(68, Math.abs(childItem.x - parentItem.x) * 0.45)) * 10) / 10
+        d = `M ${parentItem.x} ${parentItem.y} C ${fanX} ${parentItem.y}, ${fanX} ${childItem.y}, ${childItem.x} ${childItem.y}`
     } else {
         // Radial cubic Bezier curving smoothly outward
         const c1x = Math.round((parentItem.x + (childItem.x - parentItem.x) * 0.35) * 10) / 10
@@ -522,6 +523,83 @@ function makeEdge(parentItem, childItem, layoutMode, orderIndex) {
     }
 }
 
+// Subtree depth relative to node (0 = leaf/tip, 1 = children are all leaves, etc.)
+function subtreeHeightOf(node) {
+    const kids = Array.isArray(node?.children) ? node.children : []
+    if (!kids.length) return 0
+    let h = 0
+    for (const c of kids) {
+        const ch = subtreeHeightOf(c) + 1
+        if (ch > h) h = ch
+    }
+    return h
+}
+
+// Partition a parent's children into runs for multi-tier band staggering:
+//   - Consecutive leaf runs (len >= 4) pack across 2-4 compact staggered tiers
+//   - Consecutive shallow-subtree runs (subtreeHeight <= 1, len >= 4) interleave across 2 disjoint depth bands
+function partitionChildRuns(kids, minRun = 4) {
+    const list = Array.isArray(kids) ? kids : []
+    const heights = list.map((c) => subtreeHeightOf(c))
+    const runs = []
+    let i = 0
+    while (i < list.length) {
+        if (heights[i] > 1) {
+            runs.push({ kind: 'single', items: [list[i]] })
+            i++
+            continue
+        }
+        // First collect a pure-leaf run if >= minRun
+        if (heights[i] === 0) {
+            let j = i
+            while (j < list.length && heights[j] === 0) j++
+            if (j - i >= minRun) {
+                runs.push({ kind: 'leaves', items: list.slice(i, j) })
+                i = j
+                continue
+            }
+        }
+        // Otherwise collect a shallow run (heights <= 1) if >= minRun
+        let j = i
+        while (j < list.length && heights[j] <= 1) j++
+        if (j - i >= minRun) {
+            const allLeaves = list.slice(i, j).every((_, idx) => heights[i + idx] === 0)
+            runs.push({ kind: allLeaves ? 'leaves' : 'shallow', items: list.slice(i, j) })
+            i = j
+        } else {
+            for (let k = i; k < j; k++) runs.push({ kind: 'single', items: [list[k]] })
+            i = j
+        }
+    }
+    return runs
+}
+
+// Compute staggered sub-tier assignments for radial leaf runs.
+function computeSiblingStagger(kids, { minRun = 6, maxTiers = 2 } = {}) {
+    const meta = new Map()
+    const list = Array.isArray(kids) ? kids : []
+    const isTip = (n) => !Array.isArray(n.children) || n.children.length === 0
+    let i = 0
+    while (i < list.length) {
+        if (!isTip(list[i])) {
+            meta.set(list[i], { tier: 0, tiers: 1 })
+            i++
+            continue
+        }
+        let j = i
+        while (j < list.length && isTip(list[j])) j++
+        const len = j - i
+        if (len >= minRun) {
+            const tiers = Math.min(maxTiers, len >= 14 ? 4 : (len >= 8 ? 3 : 2))
+            for (let k = 0; k < len; k++) meta.set(list[i + k], { tier: k % tiers, tiers })
+        } else {
+            for (let k = i; k < j; k++) meta.set(list[k], { tier: 0, tiers: 1 })
+        }
+        i = j
+    }
+    return meta
+}
+
 // Unified 4-projection isomorphic layout engine: layout ∈ {'radial', 'up', 'down', 'right'}.
 export function computeTreeLayout(treeNodes, opts = {}) {
     const layoutMode = TREE_LAYOUTS.includes(opts.layout) ? opts.layout : 'radial'
@@ -547,89 +625,189 @@ export function computeTreeLayout(treeNodes, opts = {}) {
     if (layoutMode === 'up' || layoutMode === 'down') {
         const dx = opts.minLeafGap || 122
         const dy = opts.levelHeight || 132
-        let leafCursor = 0
-        const place = (node, depth, branchRoot) => {
+        const staggerDy = opts.staggerHeight || 88
+        const bandGapY = dy + 96
+        const dir = layoutMode === 'down' ? 1 : -1
+        const cursor = { v: 0 }
+
+        const place = (node, depth, branchRoot, yShift = 0, lane = cursor) => {
             if (depth > maxDepth) maxDepth = depth
             const kids = Array.isArray(node.children) ? node.children : []
             const nextBranch = depth === 0 ? (node.name || 'root') : (depth === 1 ? (node.name || 'custom') : branchRoot)
             let x
             if (!kids.length) {
-                x = leafCursor * dx
-                leafCursor += (node._collapsed || node._hiddenCoreCount > 0) ? 1.15 : 1
+                const stride = (node._collapsed || node._hiddenCoreCount > 0) ? Math.round(dx * 1.12) : dx
+                x = lane.v
+                lane.v += stride
             } else {
-                const childXs = kids.map((c) => {
-                    const cx = place(c, depth + 1, nextBranch)
-                    parentPairs.push([node.name, c.name])
-                    return cx
-                })
-                x = (childXs[0] + childXs[childXs.length - 1]) / 2
+                const runs = partitionChildRuns(kids, 4)
+                const childXs = []
+                for (const run of runs) {
+                    if (run.kind === 'leaves') {
+                        const tiers = run.items.length >= 12 ? 4 : (run.items.length >= 7 ? 3 : 2)
+                        const sameTierGap = 136
+                        const subStep = Math.round(sameTierGap / tiers)
+                        if (lane.v > 0) lane.v += 20
+                        const runStart = lane.v
+                        const lanes = Array.from({ length: tiers }, (_, t) => ({ v: runStart + t * subStep }))
+                        run.items.forEach((c, idx) => {
+                            const t = idx % tiers
+                            const cx = lanes[t].v
+                            lanes[t].v += sameTierGap
+                            const cy = dir * ((depth + 1) * dy + yShift + t * staggerDy)
+                            const cBranch = depth === 0 ? (c.name || 'custom') : nextBranch
+                            if (depth + 1 > maxDepth) maxDepth = depth + 1
+                            rawPos.set(c.name, { node: c, depth: depth + 1, x: cx, y: cy, branchRoot: cBranch })
+                            parentPairs.push([node.name, c.name])
+                            childXs.push(cx)
+                        })
+                        lane.v = Math.max(...lanes.map((l) => l.v)) + 20
+                    } else if (run.kind === 'shallow') {
+                        if (lane.v > 0) lane.v += 24
+                        const runStart = lane.v
+                        const bandLanes = [{ v: runStart }, { v: runStart + 46 }]
+                        run.items.forEach((c, idx) => {
+                            const b = idx % 2
+                            const cx = place(c, depth + 1, nextBranch, yShift + b * bandGapY, bandLanes[b])
+                            parentPairs.push([node.name, c.name])
+                            childXs.push(cx)
+                        })
+                        lane.v = Math.max(bandLanes[0].v, bandLanes[1].v) + 24
+                    } else {
+                        const c = run.items[0]
+                        const cx = place(c, depth + 1, nextBranch, yShift, lane)
+                        parentPairs.push([node.name, c.name])
+                        childXs.push(cx)
+                    }
+                }
+                x = (Math.min(...childXs) + Math.max(...childXs)) / 2
             }
-            const y = layoutMode === 'down' ? depth * dy : -depth * dy
+            const y = dir * (depth * dy + yShift)
             rawPos.set(node.name, { node, depth, x, y, branchRoot: nextBranch })
             return x
         }
         roots.forEach((r, idx) => {
-            if (idx > 0) leafCursor += 0.6
-            place(r, 0, r.name || 'root')
+            if (idx > 0) cursor.v += Math.round(dx * 0.6)
+            place(r, 0, r.name || 'root', 0, cursor)
         })
     } else if (layoutMode === 'right') {
         const dx = opts.levelWidth || 168
         const dy = opts.rowGap || 92
-        let leafCursor = 0
-        const place = (node, depth, branchRoot) => {
+        const staggerDx = opts.staggerWidth || 132
+        const bandGapX = dx + 124
+        const cursor = { v: 0 }
+
+        const place = (node, depth, branchRoot, xShift = 0, lane = cursor) => {
             if (depth > maxDepth) maxDepth = depth
             const kids = Array.isArray(node.children) ? node.children : []
             const nextBranch = depth === 0 ? (node.name || 'root') : (depth === 1 ? (node.name || 'custom') : branchRoot)
             let y
             if (!kids.length) {
-                y = leafCursor * dy
-                leafCursor += 1
+                y = lane.v
+                lane.v += dy
             } else {
-                const childYs = kids.map((c) => {
-                    const cy = place(c, depth + 1, nextBranch)
-                    parentPairs.push([node.name, c.name])
-                    return cy
-                })
-                y = (childYs[0] + childYs[childYs.length - 1]) / 2
+                const runs = partitionChildRuns(kids, 4)
+                const childYs = []
+                for (const run of runs) {
+                    if (run.kind === 'leaves') {
+                        const tiers = run.items.length >= 12 ? 4 : (run.items.length >= 7 ? 3 : 2)
+                        const sameTierGap = 104
+                        const subStep = Math.round(sameTierGap / tiers)
+                        if (lane.v > 0) lane.v += 18
+                        const runStart = lane.v
+                        const lanes = Array.from({ length: tiers }, (_, t) => ({ v: runStart + t * subStep }))
+                        run.items.forEach((c, idx) => {
+                            const t = idx % tiers
+                            const cy = lanes[t].v
+                            lanes[t].v += sameTierGap
+                            const cx = (depth + 1) * dx + xShift + t * staggerDx
+                            const cBranch = depth === 0 ? (c.name || 'custom') : nextBranch
+                            if (depth + 1 > maxDepth) maxDepth = depth + 1
+                            rawPos.set(c.name, { node: c, depth: depth + 1, x: cx, y: cy, branchRoot: cBranch })
+                            parentPairs.push([node.name, c.name])
+                            childYs.push(cy)
+                        })
+                        lane.v = Math.max(...lanes.map((l) => l.v)) + 18
+                    } else if (run.kind === 'shallow') {
+                        if (lane.v > 0) lane.v += 20
+                        const runStart = lane.v
+                        const bandLanes = [{ v: runStart }, { v: runStart + 36 }]
+                        run.items.forEach((c, idx) => {
+                            const b = idx % 2
+                            const cy = place(c, depth + 1, nextBranch, xShift + b * bandGapX, bandLanes[b])
+                            parentPairs.push([node.name, c.name])
+                            childYs.push(cy)
+                        })
+                        lane.v = Math.max(bandLanes[0].v, bandLanes[1].v) + 20
+                    } else {
+                        const c = run.items[0]
+                        const cy = place(c, depth + 1, nextBranch, xShift, lane)
+                        parentPairs.push([node.name, c.name])
+                        childYs.push(cy)
+                    }
+                }
+                y = (Math.min(...childYs) + Math.max(...childYs)) / 2
             }
-            const x = depth * dx
+            const x = depth * dx + xShift
             rawPos.set(node.name, { node, depth, x, y, branchRoot: nextBranch })
             return y
         }
         roots.forEach((r, idx) => {
-            if (idx > 0) leafCursor += 0.6
-            place(r, 0, r.name || 'root')
+            if (idx > 0) cursor.v += Math.round(dy * 0.6)
+            place(r, 0, r.name || 'root', 0, cursor)
         })
     } else {
-        // Radial with mathematically exact per-ring radii (guarantees 0 overlaps at any node count)
-        const depthCounts = new Map()
+        // Radial with exact per-node weighted dual-ring staggering (guarantees 0 overlaps + compact radius)
+        const depthNodes = new Map()
+        const depthStaggered = new Map()
+        const nodeStagger = new Map()
         const weightOf = new Map()
+        const radialStaggerDr = 92
         const measure = (node, depth) => {
             if (depth > maxDepth) maxDepth = depth
-            depthCounts.set(depth, (depthCounts.get(depth) || 0) + 1)
+            if (!depthNodes.has(depth)) depthNodes.set(depth, [])
+            depthNodes.get(depth).push(node)
             const kids = Array.isArray(node.children) ? node.children : []
             if (!kids.length) {
-                const w = depth === 1 ? 2.0 : 1
+                const st = nodeStagger.get(node)
+                const w = depth === 1 ? 2.0 : ((st && st.tiers > 1) ? 0.66 : 1.0)
                 weightOf.set(node, w)
                 return w
             }
+            const sibMeta = computeSiblingStagger(kids, { minRun: 6, maxTiers: 2 })
             let sum = 0
-            for (const c of kids) sum += measure(c, depth + 1)
+            for (const c of kids) {
+                const st = sibMeta.get(c) || { tier: 0, tiers: 1 }
+                nodeStagger.set(c, st)
+                if (st.tiers > 1) depthStaggered.set(depth + 1, (depthStaggered.get(depth + 1) || 0) + 1)
+                sum += measure(c, depth + 1)
+            }
             weightOf.set(node, sum)
             return sum
         }
         for (const r of roots) measure(r, 0)
 
+        const totalRootW = Math.max(1, roots.reduce((s, r) => s + (weightOf.get(r) || 1), 0))
         const radii = [0]
         for (let d = 1; d <= maxDepth; d++) {
-            const cnt = depthCounts.get(d) || 1
-            const minArcRadius = (cnt * 102) / (2 * Math.PI)
-            radii[d] = Math.max(radii[d - 1] + 150, minArcRadius)
+            const list = depthNodes.get(d) || []
+            const prevHadStagger = (depthStaggered.get(d - 1) || 0) > 0
+            let minArcRadius = 0
+            for (const u of list) {
+                const st = nodeStagger.get(u)
+                const reqArc = (st && st.tiers > 1) ? 68 : 102
+                const wu = Math.max(0.5, weightOf.get(u) || 1)
+                const needed = (reqArc * totalRootW) / (2 * Math.PI * wu)
+                if (needed > minArcRadius) minArcRadius = needed
+            }
+            const stepFromPrev = prevHadStagger ? (radialStaggerDr + 128) : 150
+            radii[d] = Math.max(radii[d - 1] + stepFromPrev, minArcRadius)
         }
 
         const place = (node, depth, a0, a1, branchRoot) => {
             const mid = (a0 + a1) / 2
-            const r = radii[depth] || 0
+            const st = nodeStagger.get(node)
+            const r = (radii[depth] || 0) + ((st && st.tier) ? st.tier * radialStaggerDr : 0)
             const x = r * Math.cos(mid)
             const y = r * Math.sin(mid)
             const nextBranch = depth === 0 ? (node.name || 'root') : (depth === 1 ? (node.name || 'custom') : branchRoot)
@@ -644,10 +822,9 @@ export function computeTreeLayout(treeNodes, opts = {}) {
                 cur += span
             }
         }
-        const totalRootW = roots.reduce((s, r) => s + (weightOf.get(r) || 1), 0)
         let curAngle = -Math.PI / 2
         for (const r of roots) {
-            const span = Math.PI * 2 * ((weightOf.get(r) || 1) / Math.max(1, totalRootW))
+            const span = Math.PI * 2 * ((weightOf.get(r) || 1) / totalRootW)
             place(r, 0, curAngle, curAngle + span, r.name || 'root')
             curAngle += span
         }

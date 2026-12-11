@@ -159,6 +159,23 @@ test('computeTreeLayout supports all 4 isomorphic layouts with zero overlaps eve
     assert.equal(TREE_LAYOUTS[0], 'radial')
     assert.equal(computeTreeLayout(sampleTree).layoutMode, 'radial')
 
+    // High-fanout sibling runs stagger across multiple depth/radius tiers in all 4 layouts
+    const upBig = computeTreeLayout(bigTree, { layout: 'up' })
+    const upYs = new Set(Array.from({ length: 12 }, (_, i) => upBig.byName.get(`c_${i}`).y))
+    assert.ok(upYs.size >= 3, `expected >= 3 staggered Y tiers in upward layout, got ${upYs.size}`)
+
+    const rightBig = computeTreeLayout(bigTree, { layout: 'right' })
+    const rightXs = new Set(Array.from({ length: 12 }, (_, i) => rightBig.byName.get(`c_${i}`).x))
+    assert.ok(rightXs.size >= 3, `expected >= 3 staggered X tiers in rightward layout, got ${rightXs.size}`)
+
+    const radBig = computeTreeLayout(bigTree, { layout: 'radial' })
+    const radCenter = radBig.rootCenter
+    const radRadii = new Set(Array.from({ length: 12 }, (_, i) => {
+        const n = radBig.byName.get(`c_${i}`)
+        return Math.round(Math.hypot(n.x - radCenter.x, n.y - radCenter.y))
+    }))
+    assert.ok(radRadii.size >= 2, `expected >= 2 staggered radial sub-rings, got ${radRadii.size}`)
+
     // Empty tree fallback
     const emptyL = computeUpwardLayout([])
     assert.equal(emptyL.nodes.length, 0)
