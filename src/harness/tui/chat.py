@@ -1522,7 +1522,9 @@ class Chat(Commands):
             known += [(item["label"], item["path"]) for item in record.get("files") or ()
                       if (item["label"], item["path"]) not in known]
         # The timeline's items too, for the reasoning and the answer of finish() in a program.
-        items = [item for item in transcript.items(record, self.names, timeline=True) if item["kind"] not in TIMELINE]
+        thinking = getattr(self, "thinking_mode", "collapsed") == "expanded"
+        items = [item for item in transcript.items(record, self.names, timeline=True, thinking=thinking)
+                 if item["kind"] not in TIMELINE]
         if kind == "cell" and self.program is not None:
             out = self._ended(record, items)
         else:

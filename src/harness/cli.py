@@ -355,6 +355,7 @@ def parser(packages: bool = True):
     output_mode = run.add_mutually_exclusive_group()
     output_mode.add_argument("-p", "--print", action="store_true", help="print only the agent's answer")
     output_mode.add_argument("--json", action="store_true", help="print every record of its trace as a JSON line")
+    output_mode.add_argument("--thinking", action="store_true", help="show provider-reported reasoning in text output")
     run.add_argument("--learn", nargs="?", const=True, type=_minutes, metavar="MINUTES",
                      help="learn this environment for the task instead of doing it: read, try the controls, write "
                           "skills with tests, practise, for MINUTES of live time (default: the settings' "
@@ -432,7 +433,9 @@ def parser(packages: bool = True):
     replay = commands.add_parser("replay", help="Replay a run in the terminal")
     replay.add_argument("run", help="an episode directory, a conversation (its name under conversations/), or a "
                                     "session (SESSION or SESSION/AGENT)")
-    replay.add_argument("--json", action="store_true", help="every record of its trace as a JSON line")
+    replay_output = replay.add_mutually_exclusive_group()
+    replay_output.add_argument("--json", action="store_true", help="every record of its trace as a JSON line")
+    replay_output.add_argument("--thinking", action="store_true", help="show provider-reported reasoning in text output")
     instructions = commands.add_parser("instructions", help="The instruction files (AGENTS.md) a conversation "
                                                             "working in FOLDER reads, and why others are left out")
     instructions.add_argument("folder", nargs="?", type=Path, default=Path("."),
@@ -1276,7 +1279,7 @@ def _run_task(args):
                 place = dict(zip(("workspace", "folder"), _choose_environment(error.choice)))
             else:
                 _choose_first_use(error.choice)
-    printer, answer, failed = Printer(), None, False
+    printer, answer, failed = Printer(thinking=getattr(args, "thinking", False)), None, False
     asking = threading.Lock()
 
     def sub_agent(agent, what, request_id):
@@ -1734,7 +1737,7 @@ def _replay(args):
         raise ValueError(f"no trace at {directory}")
     from .terminal import Printer
 
-    printer = Printer()
+    printer = Printer(thinking=getattr(args, "thinking", False))
     for record in records:
         if args.json:
             print(json.dumps(record, ensure_ascii=False), flush=True)
@@ -2896,7 +2899,7 @@ def _main(argv=None):
                 "replay": _replay, "instructions": _instructions, "share": _share}
     if args.command == "run":
         if args.task == "rpc" and not explicit_task:
-            if args.print or args.json:
+            if args.print or args.json or args.thinking:
                 command_parser.error("the-harness run rpc already uses JSON lines")
             return _guarded(lambda: _rpc(args))
         return _guarded(lambda: _run_task(args))

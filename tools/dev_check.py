@@ -93,6 +93,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_agent_automaton_acp_tier2",
     "test_acp_hook_idle_settled_and_bridge",
     "test_acp_error_teardown_recovery",
+    "test_cli_thinking",
     "test_folder_watcher_windows_parity",
     "test_agent_window_spawning",
     "test_commons_room_read_position",
