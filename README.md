@@ -137,6 +137,7 @@ Capabilities outside the lightweight core ship as packages that install automati
 | [app](https://harness.lmms-lab.com/packages/app/) | The Harness app: the chats, the calendar and the settings of every identity, in a page of the session host |
 | [browser](https://harness.lmms-lab.com/packages/browser/) | Search and browse the web in a background browser |
 | [computer](https://harness.lmms-lab.com/packages/computer/) | Control a computer: its desktop, its applications in the background, displays of its own |
+| [discord](https://harness.lmms-lab.com/packages/discord/) | A Discord Bot channel with Gateway WebSocket events, owner binding, pairing and guild channel/thread policies |
 | [eval](https://harness.lmms-lab.com/packages/eval/) | Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement |
 | [external-agents](https://harness.lmms-lab.com/packages/external-agents/) | ACP, terminal and cloud coding sessions, and bounded Claude Code and Codex delegates |
 | [feishu](https://harness.lmms-lab.com/packages/feishu/) | A Feishu / Lark bot channel with WebSocket events, owner binding, pairing and group policies |
