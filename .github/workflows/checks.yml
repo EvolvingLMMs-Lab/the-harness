@@ -90,12 +90,13 @@ jobs:
         if: steps.changed.outputs.run == 'true'
         with:
           deno-version: v2.x
-      - name: Type-check documentation site
+      - name: Check documentation site and size-budget contracts
         if: steps.changed.outputs.run == 'true'
         working-directory: docs
         run: |
           deno install --frozen
           deno task check
+          deno task test:bundle
 
   terminal:
     strategy:

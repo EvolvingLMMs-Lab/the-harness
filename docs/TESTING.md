@@ -87,6 +87,7 @@ For documentation and generated-reference changes, also run these from `docs/`:
 
 ```bash
 deno task check
+deno task test:bundle
 deno task build
 deno task check:bundle
 ```

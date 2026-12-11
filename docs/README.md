@@ -23,7 +23,7 @@ with no animated background or neon shadows. The page-wide cathode-ray glass fro
 | `docs/vercel.json` | Redirects of moved pages, security and cache headers, and trailing slashes for the Vercel project `harness-site`, which serves the whole `harness.lmms-lab.com` host. `build` copies it to `dist/`, with the docs 404 page as the site's `404.html`. |
 | `docs/tools/site.ts` | The whole site with versioned documentation (`deno task site`, see below). |
 | `docs/site/` | The version menu (`versions.js`, `versions.css`) that `site.ts` adds to every documentation page. |
-| `docs/tools/bundle.ts` | Size budgets: 64 KiB gzip JS, 24 KiB gzip CSS, 256 KiB of fonts, 32 KiB gzip for the largest page. They cover `dist/docs` only. |
+| `docs/tools/bundle.ts` | Size budgets for `dist/docs`: 64 KiB gzip JS, 24 KiB gzip CSS and 256 KiB of fonts across the build; per-page HTML limits of 32 KiB gzip for guides, 64 KiB for references and 128 KiB for release history. |
 | `docs/tools/registry.ts` | The package registry: validates a worktree of the repository's `registry` branch (`index.json` schema 1, every listed file present, every archive's size and sha256), copies it to `dist/registry/`, and writes the package pages to `dist/packages/` (English) and `dist/packages/zh-cn/` (Chinese) with their stylesheet `packages.css`. Package READMEs and changelogs are rendered by Sätteri with raw HTML shown as text. |
 
 ## Dependencies
@@ -67,6 +67,7 @@ Run from this directory:
 deno install --frozen
 deno task dev            # http://localhost:4321/docs/
 deno task check
+deno task test:bundle    # size-budget regression tests
 deno task build          # main's documentation at dist/docs, the homepage and dist/vercel.json
 deno task site           # the same with every release's documentation (below)
 deno task check:bundle
@@ -74,6 +75,12 @@ deno task registry       # dist/registry and the pages under dist/packages
 deno task preview:local  # local static pages and assets, no account required
 deno task preview        # Vercel redirect/header checks (project access required)
 ```
+
+`deno task check:bundle` reports every oversized page with its path and limit.
+Reference pages and release history have separate caps because their complete content
+is longer than ordinary guides: the 0.90.0 build's largest API page is about 35 KiB
+gzip, and its largest changelog is about 90 KiB. Guides retain the 32 KiB limit.
+These are transfer-size checks; they do not measure page-load timing.
 
 `deno task registry [REGISTRY_DIR]` is optional for documentation contributors. It runs after `build` and accepts a local registry export containing `index.json` and every referenced archive, README and changelog. The directory defaults to `HARNESS_REGISTRY_DIR`, then `../../registry`; no private Git checkout is needed for the documentation build or local preview. The public registry is served at `https://harness.lmms-lab.com/registry/`.
 

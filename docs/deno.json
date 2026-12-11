@@ -14,6 +14,7 @@
     "site": "deno run --allow-read --allow-write --allow-run --allow-env tools/site.ts",
     "check": "deno check astro.config.mts src/content.config.ts src/integrations/inline-csp-hashes.ts src/integrations/snippets.ts src/scripts/figures.ts src/components/search/controller.ts src/scripts/llms.ts tools/bundle.ts tools/registry.ts tools/homepage.ts tools/site.ts",
     "check:bundle": "deno run --allow-read tools/bundle.ts dist/docs",
+    "test:bundle": "deno test --allow-read --allow-write tools/bundle.test.ts",
     "registry": "deno run --allow-read --allow-write=dist --allow-env --allow-ffi tools/registry.ts",
     "preview": "VERCEL_ORG_ID=team_OLsVmcRnShsLl6tJ4PCS3wwr VERCEL_PROJECT_ID=prj_QaZBA6Vx8hvkdkOm8hzEit6zvvwP deno run -A --no-lock npm:vercel@latest dev dist --listen 8787",
     "deploy:preview": "deno task site && deno task registry --require && VERCEL_ORG_ID=team_OLsVmcRnShsLl6tJ4PCS3wwr VERCEL_PROJECT_ID=prj_QaZBA6Vx8hvkdkOm8hzEit6zvvwP deno run -A --no-lock npm:vercel@latest deploy dist --yes",
