@@ -61,6 +61,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_starter_examples",
     "test_host_path",
     "test_repo_package_ranges",
+    "test_community_locales",
     "test_sse_dataless_events_and_annotations",
     "test_taskrun_out_program_guard_and_verify_cancel",
     "test_host_tool_validation",

@@ -65,7 +65,7 @@ app = "code"
 
 | 键 | 取值（默认值） | 作用 |
 |---|---|---|
-| `general.language` | `system`、`zh`、`en`（默认 `system`） | app 页面的语言；`system` 跟随浏览器 |
+| `general.language` | `system`、`zh`、`en`，或 `ja` 这样的社区语言代码（默认 `system`） | app 页面的语言；`system` 跟随浏览器，社区代码读取 `packages/app/ui/static/locales/<代码>.json`，缺的词回落到英文 |
 | `general.theme` | `system`、`light`、`dark`（默认 `system`） | 浅色或深色页面；`system` 跟随电脑 |
 | `general.open_browser` | `true`、`false`（默认 `true`） | app 启动时在浏览器中打开 app 的页面 |
 | `general.notifications` | `true`、`false`（默认 `true`） | 页面在后台时，agent 提问或完成后发出通知 |
