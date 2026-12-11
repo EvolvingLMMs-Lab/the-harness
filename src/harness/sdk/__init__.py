@@ -110,6 +110,7 @@ _NAMES = {
     "record_kind": "harness.runtime.events:record_kind",
     "ReactiveFault": "harness.runtime.reactive.rules:ReactiveFault",
     "call_reactive": "harness.runtime.reactive.rules:call_reactive",
+    "Reflexes": "harness.runtime.reactive.tree:Reflexes",
     "Learner": "harness.runtime.learning.learner:Learner",
     "candidate": "harness.runtime.learning.learner:candidate",
     "entry_key": "harness.runtime.learning.learner:entry_key",
@@ -199,6 +200,7 @@ _NAMES = {
     "package_sources": "harness.packages.sources",
     # Services.
     "ensure": "harness.services.broker:ensure",
+    "ensure_package": "harness.packages:ensure",
     "StdioServer": "harness.services.mcp_stdio:StdioServer",
     "McpClient": "harness.services.mcp:McpClient",
     "McpError": "harness.services.mcp:McpError",
@@ -255,6 +257,7 @@ _NAMES = {
     "FRAMES": "harness.core.media:FRAMES",
     # The session host: its client and its HTTP server.
     "Host": "harness.host:Host",
+    "index_file": "harness.host:index_file",
     "HttpServer": "harness.host.http:Server",
     "TaskHost": "harness.host.tasks:TaskHost",
     "TaskServer": "harness.host.tasks:TaskServer",

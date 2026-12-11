@@ -1328,10 +1328,9 @@ class Identity:
         answers of its record) and where the original is; the originals stay as they were."""
         count = 0
         try:
-            from harness.host import index_file
-            from harness.host.sessions import history
+            from harness.sdk import index_file, sessions
 
-            rows = history(index_file())
+            rows = sessions.history(index_file())
         except Exception:  # no host index, or one this version cannot read: nothing to list
             rows = []
         for row in rows:

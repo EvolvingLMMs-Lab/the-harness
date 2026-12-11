@@ -655,10 +655,10 @@ def _channel_add(args, client, values):
     kind = next((row for row in found["kinds"] if row["kind"] == args.kind), None)
     if kind is None and not args.address:
         # A package that provides this kind is installed first, as the settings allow.
-        from harness.packages import ensure
+        from harness.sdk import ensure_package
 
         try:
-            ensure("spaces", args.kind, log=lambda message: print(message, file=sys.stderr))
+            ensure_package("spaces", args.kind, log=lambda message: print(message, file=sys.stderr))
         except (ValueError, OSError, RuntimeError):
             pass  # nothing provides it, or nothing may be installed: said below, with where channels come from
         found = client.channel_kinds()

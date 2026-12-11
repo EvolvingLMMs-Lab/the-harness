@@ -37,8 +37,7 @@ import threading
 import time
 from typing import Any, Callable, Iterable
 
-from harness.runtime.reactive.tree import Reflexes
-from harness.sdk import atomic_write
+from harness.sdk import Reflexes, atomic_write
 from harness_agent.memory.state import read
 from harness_agent.tree.tree_git import (
     CANONICAL_CONTROL_NODES,
