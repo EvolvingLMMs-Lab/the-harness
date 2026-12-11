@@ -1,0 +1,53 @@
+name: Bug 反馈 (中文)
+description: 反馈 The Harness 或 Ghost Bot 中的问题与异常
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么？
+      description: 请清晰描述遇到的问题，并附上相关报错输出或日志。
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望的行为是什么？
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 运行 `...`
+        2. 触发 `...`
+        3. 观察到 `...`
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 所属模块
+      options:
+        - 核心运行时 / CLI (`src/harness`)
+        - Ghost Bot / Agent (`packages/agent`)
+        - 桌面应用 (`packages/app`)
+        - 终端 TUI (`src/harness/tui`)
+        - 扩展包 / 渠道 / 空间 (`packages/`)
+        - 文档 (`docs/`)
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 请粘贴 `the-harness --version`、操作系统、Python 版本，以及 `the-harness doctor --json` 的相关输出。提交前请移除隐私路径、Token 或个人对话日志。
+      render: shell
+    validations:
+      required: false

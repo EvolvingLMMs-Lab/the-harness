@@ -1,4 +1,4 @@
-name: Channel / Space / Package request
+name: Channel / Space / Package request (English)
 description: Request or propose a new integration package (e.g. Telegram, Discord, Slack, Feishu, Notion)
 labels: ["channel-request", "area:packages"]
 body:

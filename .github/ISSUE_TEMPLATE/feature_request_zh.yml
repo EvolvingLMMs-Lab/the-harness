@@ -1,0 +1,41 @@
+name: 功能建议 / 方案提案 (中文)
+description: 提出功能改进建议或架构设计方案
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 背景与动机
+      description: 这个建议希望解决什么用户或开发者痛点？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 描述期望的行为、接口或设计思路。请尽量保持核心原语简洁，并遵循 L4 安全边界。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 所属模块
+      options:
+        - 核心运行时 / CLI (`src/harness`)
+        - Ghost Bot / Agent (`packages/agent`)
+        - 桌面应用 (`packages/app`)
+        - 终端 TUI (`src/harness/tui`)
+        - 扩展包 / 渠道 / 空间 (`packages/`)
+        - 文档 (`docs/`)
+        - 其他
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: 参与意向
+      options:
+        - label: 设计方案对齐后，我愿意参与实现
