@@ -6,7 +6,7 @@ title: 变更记录
 
 ## 0.91.2
 
-- Auto-recover from unexpected Python `KernelDied` crashes (such as container OOM SIGKILL `-9`, native crashes, or cell timeouts) in both native-tool and XML `<python>` execution paths instead of aborting the entire `TaskRun` session. A crashed kernel is closed, cleared alongside stale running program/unit state, and its active library entries are re-enqueued so a fresh kernel starts automatically on the next `python` call, bounded by `MAX_CONSECUTIVE_KERNEL_CRASHES = 3` while preserving interrupt, wall-time, and SIGTERM episode-shutdown handling. <!-- untranslated -->
+- 在原生工具与 XML `<python>` 两条执行路径中自动从意外 Python `KernelDied` 崩溃（如容器 OOM SIGKILL `-9`、原生崩溃或单次执行超时）中恢复，而不再直接中止整局 `TaskRun` 会话。崩溃的内核会被安全关闭，并同步清理残留的运行中程序/单元状态、重新排队已激活的技能库条目，使下一次 `python` 调用自动拉起全新内核；连续崩溃上限为 `MAX_CONSECUTIVE_KERNEL_CRASHES = 3`，同时保留手动中断、超时墙钟与 SIGTERM 回合终止处理。
 - 模型请求现在会以带抖动退避和默认最多 4 次重试的方式，自动重试瞬时 HTTP/SSE 断连、截断的流式 JSON 分块以及空的完成选项响应。
 - 在 macOS 上，打开桌面应用时，如果空闲宿主的权限归属于其他程序，应用会重新启动宿主，使自己的辅助功能和屏幕录制授权生效。已有会话会继续在原宿主上运行。
 
