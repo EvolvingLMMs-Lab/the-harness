@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0
+
+- Connected channel spaces (`github`, `qq`, `watch`, and other Agent Space Protocol channels) now route addressed notifications, `@`-mentions, and explicit Behavior Tree event rules out of the box without switching `spaces.<account>.proactive` away from its default `"off"`, while keeping unaddressed channel traffic off `unhandled_world` and honoring explicit `"off"` mutes.
+- Bound channel space turns now inject space vocabulary verbs and guidance pages via `place_verbs` (and refresh empty session verbs once the space comes online), allow unmuted channel checks on `level="own"` turns while preserving `DEFAULT_PROACTIVE["space"] = "off"`, explicit `"off"` mutes, and L4 `level="other"` boundaries, and expand or clear optional non-secret channel fields cleanly.
+- ### English - Fix conversation auto-title generation across reasoning models and ACP backends: disable thinking where supported, raise the one-shot output budget with an automatic reasoning retry when empty or rejected, skip unconfigured HTTP fallback entries lacking credentials, and enable clean inline `<chat_title>` extraction for native ACP new chats. ### 中文 - 修复推理模型与 ACP 后端的对话自动标题生成：在支持的提供商上关闭思考并提高单次取名输出预算（返回空正文或拒绝关闭思考时自动重试一次），跳过未配置密钥的 HTTP 回退模型，并为原生 ACP 新对话补齐无闪烁的内联标题提取。
+- Refuse `end_turn_silent` on direct 1:1 private owner message turns across both ACP and native API backends so an accidental mid-turn call (such as waiting for a background task) cannot swallow the visible reply to the owner.
+- A dropped `Life` no longer stays pinned alive by its identity's memory-mount-index callback, so its `sessions/chats.db` connection is released once nothing else references it instead of lingering open (causing `WinError 32` on Windows teardown).
+- Strip `<chat_title>` markup (including nested, unclosed, and truncated tags) and reject refusal strings in `clean_title()`, `fallback_title()`, and `Session._apply_inline_title()`, preventing literal `<chat_title>...</chat_title>` tags from leaking into sidebar chat titles when native ACP backends emit `session_title` updates.
+- Failed autonomous wakes no longer bypass the cooldown and retry guard when an error has an empty message.
+- Expose objective tree summary counts, per-node custom flags, cached Git commit counts, changed node lists per commit, and read-only `git_log` / `git_diff` actions on `/api/agent/tree`.
+- The terminal transcript viewer (`Ctrl+O` / `/transcript`) now loads full model call details and reasoning instead of stripped placeholders, and multi-step turns retain non-streamed model reasoning after tool calls.
+- Behavior Trees discover Git on demand, so installing Git or updating PATH no longer requires restarting the session host.
+
 ## 0.4.0
 
 - When the host restarts while waiting for an approval, the chat shows the request as cancelled and removes its answer buttons. The host also drops the obsolete approval reminder from the events it replays.

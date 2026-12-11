@@ -4,6 +4,15 @@ title: Changelog
 
 Changes in each public release are recorded below.
 
+## 0.91.0
+
+- Use `--thinking` with `run` or `replay` to display provider-reported reasoning. ACP thought chunks appear chronologically without repeating aggregated reasoning; ordinary text, answer-only and JSON output retain their defaults.
+- Refuse `end_turn_silent` on direct 1:1 private owner message turns across both ACP and native API backends so an accidental mid-turn call (such as waiting for a background task) cannot swallow the visible reply to the owner.
+- Validate host-tool arguments against their declared JSON Schema before dispatch (returning structured field errors instead of raw Python `TypeError`s) and surface interrupted/dropped tool calls explicitly in trace events and turn summaries (#566).
+- OpenAI-compatible providers (`openai_chat`, including `custom` and `ollama`) now stream replies over SSE by default with `stream_options.include_usage` for token accounting (falling back automatically on gateways that reject `stream_options`). Streaming can be toggled globally via `model.stream` in `config.toml` or per model entry in `models.json` (applies to both `openai_chat` and `openrouter`).
+- The terminal transcript viewer (`Ctrl+O` / `/transcript`) now loads full model call details and reasoning instead of stripped placeholders, and multi-step turns retain non-streamed model reasoning after tool calls.
+- Align TUI `general.thinking` display with the settings contract and Desktop GUI: render a single-line `· Thought` header in `collapsed` mode for plain replies and classic reasoning items, stream in-flight reasoning above `_working()` in `expanded` mode before reply text starts, and render settled `task_step(kind="thought")` rows as capped multi-line dim italic (#614).
+
 ## 0.90.0
 
 - Scoped shell interpreter detection in approval prose stripping to outer command text outside heredocs and benign prose flags, unified PowerShell/POSIX heredoc stripping into a single left-to-right pass, added PowerShell `iex`/`invoke-expression` detection, and hardened shell credential token scanning for inline interpreter code.

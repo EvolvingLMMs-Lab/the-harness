@@ -4,6 +4,15 @@ title: 变更记录
 
 以下记录各个公开版本的变更。
 
+## 0.91.0
+
+- Use `--thinking` with `run` or `replay` to display provider-reported reasoning. ACP thought chunks appear chronologically without repeating aggregated reasoning; ordinary text, answer-only and JSON output retain their defaults. <!-- untranslated -->
+- Refuse `end_turn_silent` on direct 1:1 private owner message turns across both ACP and native API backends so an accidental mid-turn call (such as waiting for a background task) cannot swallow the visible reply to the owner. <!-- untranslated -->
+- Validate host-tool arguments against their declared JSON Schema before dispatch (returning structured field errors instead of raw Python `TypeError`s) and surface interrupted/dropped tool calls explicitly in trace events and turn summaries (#566). <!-- untranslated -->
+- OpenAI 兼容提供商（`openai_chat`，含 `custom`、`ollama` 等）现在默认开启 SSE 流式输出并附带 `stream_options.include_usage` 统计 token 用量（遇到拒绝该字段的严格网关时自动降级兼容）。可通过 `config.toml` 的 `model.stream` 或 `models.json` 单条模型的 `stream` 字段按需开关（同时作用于 `openai_chat` 与 `openrouter`）。
+- 终端详情视图（`Ctrl+O` / `/transcript`）现在会加载完整的模型调用详情与思考过程（不再显示被裁剪的空占位行），且多步工具调用回合在工具执行后也能保留非流式返回的思考内容。
+- Align TUI `general.thinking` display with the settings contract and Desktop GUI: render a single-line `· Thought` header in `collapsed` mode for plain replies and classic reasoning items, stream in-flight reasoning above `_working()` in `expanded` mode before reply text starts, and render settled `task_step(kind="thought")` rows as capped multi-line dim italic (#614). <!-- untranslated -->
+
 ## 0.90.0
 
 - 将审批安全扫描中的解释器检测限定在 heredoc 正文与常规说明参数之外，把 PowerShell/POSIX heredoc 剥离合并为单次扫描，补充 PowerShell `iex`/`invoke-expression` 检测，并加固内联解释器代码中的凭证路径拆分扫描。

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- Use `--thinking` with `run` or `replay` to display provider-reported reasoning. ACP thought chunks appear chronologically without repeating aggregated reasoning; ordinary text, answer-only and JSON output retain their defaults.
+- Refuse `end_turn_silent` on direct 1:1 private owner message turns across both ACP and native API backends so an accidental mid-turn call (such as waiting for a background task) cannot swallow the visible reply to the owner.
+
 ## 0.5.1
 
 - Clear stale `end_turn_silent` suppression state inside multi-wakeup ACP turns when the agent resumes with a new tool call, a failed or explicit `send` host call, or a subsequent message wave, so resumed live streaming, commentary, and final replies are never swallowed while genuine final silent endings and parallel tool batches remain silent.
