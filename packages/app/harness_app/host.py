@@ -639,11 +639,26 @@ def _authorized_local_roots(server, identity: str, chat: str | None, *, place_id
     return primary, secondary
 
 
-def _unique_suffix_match(root: Path, rel: str, *, max_entries: int = 4000) -> Path | None:
-    """Find a unique file inside `root` whose relative posix path ends with `rel` (bounded BFS)."""
+_AMBIGUOUS_MATCH_LIMIT = 10
+
+
+class _AmbiguousFile(ValueError):
+    """A bare file reference matches several files inside the project root."""
+
+    def __init__(self, raw_path: str, matches: list[str], truncated: bool):
+        super().__init__(f"{len(matches)}{'+' if truncated else ''} files match {raw_path!r}")
+        self.matches = matches
+        self.truncated = truncated
+
+
+def _suffix_matches(root: Path, rel: str, *, max_entries: int = 4000, limit: int = 2) -> list[Path]:
+    """Files inside `root` whose relative posix path ends with `rel` (bounded BFS, at most `limit`).
+
+    Exact-case hits win; case-insensitive hits are returned only when there is no exact one.
+    """
     clean = rel.strip("/")
     if not clean or ".." in clean.split("/"):
-        return None
+        return []
     base = root.resolve()
     suffix = "/" + clean
     low_clean = clean.lower()
@@ -675,17 +690,20 @@ def _unique_suffix_match(root: Path, rel: str, *, max_entries: int = 4000) -> Pa
                 item_rel = item.relative_to(base).as_posix()
                 if item_rel == clean or item_rel.endswith(suffix):
                     exact_hits.append(item)
-                    if len(exact_hits) > 1:
-                        return None
+                    if len(exact_hits) >= limit:
+                        return exact_hits
                 elif item_rel.lower() == low_clean or item_rel.lower().endswith(low_suffix):
-                    ci_hits.append(item)
+                    if len(ci_hits) < limit:
+                        ci_hits.append(item)
             if visited >= max_entries:
                 break
-    if len(exact_hits) == 1:
-        return exact_hits[0]
-    if not exact_hits and len(ci_hits) == 1:
-        return ci_hits[0]
-    return None
+    return exact_hits or ci_hits
+
+
+def _unique_suffix_match(root: Path, rel: str, *, max_entries: int = 4000) -> Path | None:
+    """Find a unique file inside `root` whose relative posix path ends with `rel` (bounded BFS)."""
+    hits = _suffix_matches(root, rel, max_entries=max_entries, limit=2)
+    return hits[0] if len(hits) == 1 else None
 
 
 def _try_file_in_root(root: Path, rel: str) -> tuple[Path, str] | None:
@@ -805,15 +823,18 @@ def _resolve_place_file(server, identity: str, chat: str | None, place_id: str |
                     if hit is not None:
                         return root, hit[0], f"artifacts/{hit[1]}"
 
-    # 4. Bounded unique suffix match inside primary project root
+    # 4. Bounded unique suffix match inside primary project root (several matches are listed if nothing else resolves)
+    ambiguous: list[Path] = []
     if primary is not None:
         for cand in candidates:
             rel_cand = cand.lstrip("/")
             if rel_cand.startswith("./"):
                 rel_cand = rel_cand[2:]
-            matched = _unique_suffix_match(primary, rel_cand)
-            if matched is not None:
-                return primary, matched, matched.relative_to(primary.resolve()).as_posix()
+            hits = _suffix_matches(primary, rel_cand, limit=_AMBIGUOUS_MATCH_LIMIT + 1)
+            if len(hits) == 1:
+                return primary, hits[0], hits[0].relative_to(primary.resolve()).as_posix()
+            if len(hits) > 1 and not ambiguous:
+                ambiguous = hits
 
     # 5. Connected sibling local folder places (private chats only; exact match first, then unique multi-segment suffix)
     place_roots = [root for kind, root in secondary if kind.startswith("place:")]
@@ -847,11 +868,21 @@ def _resolve_place_file(server, identity: str, chat: str | None, place_id: str |
             if len(suffix_hits) == 1:
                 return suffix_hits[0]
 
+    if ambiguous:
+        base = primary.resolve()
+        raise _AmbiguousFile(
+            raw_path,
+            [hit.relative_to(base).as_posix() for hit in ambiguous[:_AMBIGUOUS_MATCH_LIMIT]],
+            len(ambiguous) > _AMBIGUOUS_MATCH_LIMIT,
+        )
     raise ValueError(f"no file {raw_path!r}")
 
 
 def place_file(server, body):
-    """GET {identity, chat?, place?, path, base_dir?, raw?}: inspect a project file, or get its bytes locally."""
+    """GET {identity, chat?, place?, path, base_dir?, raw?}: inspect a project file, or get its bytes locally.
+
+    A bare name that several project files end with returns `{ambiguous, query, matches, truncated}` instead.
+    """
     identity = _identity_row(server, _one(body, "identity"))["id"]
     chat = _one(body, "chat") or None
     place_id = _one(body, "place") or None
@@ -876,7 +907,12 @@ def place_file(server, body):
         if mime == PDF_MIME:
             got = {**got, "binary": True, "text": "", "lines": 0, "truncated": False, "language": ""}
         return {**got, "mime": mime, "full_path": f"ssh://{ssh_row.get('target')}:{got.get('full_path') or rel}", "ssh": True}
-    _matched_root, target, rel = _resolve_place_file(server, identity, chat, place_id, raw_input, base_dir=base_dir)
+    try:
+        _matched_root, target, rel = _resolve_place_file(server, identity, chat, place_id, raw_input, base_dir=base_dir)
+    except _AmbiguousFile as err:
+        if raw_requested:
+            raise
+        return {"ambiguous": True, "query": raw_input, "matches": err.matches, "truncated": err.truncated}
     size = target.stat().st_size
     with target.open("rb") as stream:
         raw = stream.read() if raw_requested else stream.read(_FILE_LIMIT)

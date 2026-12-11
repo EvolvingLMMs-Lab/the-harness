@@ -498,6 +498,52 @@ test('failed file and artifact loads show retryable error instead of permanent l
     assert.ok(paneEl.innerHTML.includes('art-view'))
 })
 
+test('a bare file name with several project matches lists them, and a click opens that file in the same tab', async () => {
+    const app = makeApp('chat-file-matches')
+    const requested = []
+    fetchHandler = async (url) => {
+        if (url.startsWith('/api/app/place_file')) {
+            const p = new URL(url, 'http://localhost').searchParams.get('path')
+            requested.push(p)
+            if (p === 'architecture.md') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ambiguous: true,
+                        query: 'architecture.md',
+                        matches: ['docs/contribute/architecture.md', 'docs/zh-cn/contribute/architecture.md'],
+                        truncated: false,
+                    }),
+                }
+            }
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ path: p, name: 'architecture.md', full_path: `/project/${p}`, mime: 'text/plain', binary: false, size: 7, lines: 1, text: '# Arch', language: '' }),
+            }
+        }
+        return { ok: true, status: 200, json: async () => ({}) }
+    }
+
+    await panel.openFile(app, 'architecture.md')
+    assert.equal(paneEl.innerHTML.includes('st-problem'), false)
+    assert.equal(paneEl.innerHTML.includes('st-load'), false)
+    assert.match(paneEl.innerHTML, /2 matches/)
+    assert.match(paneEl.innerHTML, /data-fv="match" data-path="docs\/contribute\/architecture\.md"/)
+    assert.match(paneEl.innerHTML, /data-fv="match" data-path="docs\/zh-cn\/contribute\/architecture\.md"/)
+
+    await paneEl.onclick({ target: { closest: () => ({ dataset: { fv: 'match', path: 'docs/zh-cn/contribute/architecture.md' } }) } })
+    assert.equal(requested.at(-1), 'docs/zh-cn/contribute/architecture.md')
+    assert.doesNotMatch(paneEl.innerHTML, /data-fv="match"/)
+    assert.match(paneEl.innerHTML, /<span class="ft-crumb" title="docs\/zh-cn\/contribute\/architecture\.md">/)
+
+    // The chosen file stays in the tab that was opened for the bare name
+    panel.openBrowserTab(app)
+    panel.activateTab(app, 'file:architecture.md')
+    assert.match(paneEl.innerHTML, /<span class="ft-crumb" title="docs\/zh-cn\/contribute\/architecture\.md">/)
+})
+
 test('terminal drawer keeps at most one active EventSource and resumes from lastSeq', async () => {
     eventSources.length = 0
     let seqId = 0

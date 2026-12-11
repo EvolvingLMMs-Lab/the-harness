@@ -478,6 +478,7 @@ async function loadFileTab(app, chat, tab) {
     const loadSeq = (tab.data.loadSeq || 0) + 1
     tab.data.loadSeq = loadSeq
     tab.data.error = null
+    tab.data.matches = null
     const query = {
         identity: app.identity.id,
         ...chatScope(app, chat),
@@ -497,6 +498,11 @@ async function loadFileTab(app, chat, tab) {
         }
         tab.data.error = why
         said({ ok: false, ...why })
+        if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
+        return
+    }
+    if (data.ambiguous) {
+        tab.data.matches = data
         if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
         return
     }
@@ -1689,10 +1695,26 @@ export function filePreviewKind(f) {
     return null
 }
 
+// A bare file name that several project files end with: list them, each opens in this tab.
+function buildFileMatchesHtml(m) {
+    const paths = Array.isArray(m.matches) ? m.matches : []
+    const count = `${paths.length}${m.truncated ? '+' : ''}`
+    return `<div class="ft-bar">
+        <button type="button" class="b quiet" data-fv="tree">${icon('files', 13)}${tt('文件树', 'Files')}</button>
+        <span class="ft-crumb" title="${esc(m.query)}">${esc(m.query)}</span>
+        <span class="grow"></span>
+        <span class="ft-crumb">${tt(`${count} 个匹配`, `${count} matches`)}</span>
+    </div><div class="ft-tree">`
+        + paths.map((p) => `<button type="button" class="ft-row" data-fv="match" data-path="${esc(p)}" title="${esc(p)}">`
+            + `<span class="ft-tw"></span>${icon('file', 14)}<span class="ft-name">${esc(p)}</span></button>`).join('')
+        + '</div>'
+}
+
 function buildFileHtml(tab) {
     const f = tab && tab.data ? tab.data.viewing : null
     if (!f) {
         if (tab && tab.data && tab.data.error) return problem(tab.data.error, { retry: 'tool-retry' })
+        if (tab && tab.data && tab.data.matches) return buildFileMatchesHtml(tab.data.matches)
         return loading()
     }
     const previewKind = filePreviewKind(f)
@@ -2022,6 +2044,13 @@ function wireView(app, pane, shown, activeTab = null) {
                 if (activeTab.data.fileMode === nextMode) return
                 activeTab.data.fileMode = nextMode
                 await render(app, { force: true })
+            }
+            else if (act === 'match' && fv.dataset.path) {
+                activeTab.data.path = fv.dataset.path
+                activeTab.data.baseDir = ''
+                activeTab.data.matches = null
+                render(app, { force: false })
+                await loadFileTab(app, app.chat, activeTab)
             }
             else if (act === 'mention') { insertText(`@file:${fv.dataset.path} `); toast(`@file:${fv.dataset.path}`) }
             else if (act === 'copy') copy(fv.dataset.path, tt('路径已复制', 'Path copied'))

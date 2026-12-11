@@ -264,11 +264,11 @@ class TestPlaceFileAndLinkResolution(unittest.TestCase):
                 r5 = app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "artifacts/plan.md"})
                 self.assertEqual(r5["path"], "artifacts/plan.md")
 
-                # 6. Bounded unique suffix match inside project, and refusing ambiguous matches
+                # 6. Bounded unique suffix match inside project; ambiguous matches are listed, not opened
                 r6 = app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "pieces/cover/cover.js"})
                 self.assertEqual(r6["path"], "nested/pieces/cover/cover.js")
-                with self.assertRaises(ValueError):
-                    app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "dup.txt"})
+                r6b = app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "dup.txt"})
+                self.assertEqual(r6b["matches"], ["a/dup.txt", "b/dup.txt"])
 
                 # 7. Connected sibling folder place in private chat (collision-free prefix!)
                 r7 = app_host.place_file(
@@ -304,6 +304,54 @@ class TestPlaceFileAndLinkResolution(unittest.TestCase):
                         app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": bad})
                 with self.assertRaises(ValueError):
                     app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "../../outside_secret.txt", "base_dir": "docs"})
+
+    def test_ambiguous_bare_filename_lists_project_matches_inside_the_root(self):
+        from harness_app import host as app_host
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._make_env(Path(tmp))
+            srv = env["srv"]
+            project = env["project"]
+            for lang in ("en", "zh-cn"):
+                (project / "docs" / lang / "contribute").mkdir(parents=True)
+                (project / "docs" / lang / "contribute" / "architecture.md").write_text("# Architecture\n", encoding="utf-8")
+            # A same-named file outside the project, reachable only through a symlink, is never listed
+            (Path(tmp) / "linked").mkdir()
+            (Path(tmp) / "linked" / "architecture.md").write_text("# Outside\n", encoding="utf-8")
+            try:
+                (project / "linked").symlink_to(Path(tmp) / "linked", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                pass
+            for i in range(12):
+                (project / "many" / f"d{i:02d}").mkdir(parents=True)
+                (project / "many" / f"d{i:02d}" / "notes.txt").write_text("n\n", encoding="utf-8")
+            with (
+                mock.patch.object(app_host, "_identity_row", return_value=env["identity_row"]),
+                mock.patch.object(app_host, "_life", return_value=env["life"]),
+            ):
+                got = app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "architecture.md"})
+                self.assertEqual(got, {
+                    "ambiguous": True,
+                    "query": "architecture.md",
+                    "matches": ["docs/en/contribute/architecture.md", "docs/zh-cn/contribute/architecture.md"],
+                    "truncated": False,
+                })
+                # A longer suffix that is unique still opens the file directly
+                one = app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "zh-cn/contribute/architecture.md"})
+                self.assertEqual(one["path"], "docs/zh-cn/contribute/architecture.md")
+                # A file at the exact path wins over suffix matches
+                (project / "architecture.md").write_text("# Root\n", encoding="utf-8")
+                root_hit = app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "architecture.md"})
+                self.assertEqual(root_hit["path"], "architecture.md")
+                # The list is bounded
+                many = app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "notes.txt"})
+                self.assertEqual(len(many["matches"]), 10)
+                self.assertTrue(many["truncated"])
+                # Raw bytes need one file, and zero matches still report the missing file
+                with self.assertRaises(ValueError):
+                    app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "dup.txt", "raw": "1"})
+                with self.assertRaisesRegex(ValueError, "no file 'missing.md'"):
+                    app_host.place_file(srv, {"identity": "neon", "chat": "c-proj", "path": "missing.md"})
 
 
 if __name__ == "__main__":
