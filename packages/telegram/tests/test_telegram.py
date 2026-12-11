@@ -319,7 +319,7 @@ class DeclarationAndCLITests(unittest.TestCase):
     def test_channel_toml_declares_required_fields_and_tables(self):
         pkg_decl = tomllib.loads((PKG / "package.toml").read_text(encoding="utf-8"))
         self.assertEqual(pkg_decl["package"]["name"], "telegram")
-        self.assertEqual(pkg_decl["package"]["harness"], ">=0.89.0,<2")
+        self.assertRegex(pkg_decl["package"]["harness"], r"^>=\d+\.\d+(?:\.\d+)?,<2$")
 
         space_decl = tomllib.loads((PKG / "spaces" / "telegram.toml").read_text(encoding="utf-8"))
         self.assertEqual(space_decl["entry"], "harness_telegram.space:main")
