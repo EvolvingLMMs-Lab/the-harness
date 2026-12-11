@@ -3043,20 +3043,7 @@ class _LifeChatsMixin:
         artifact inside this chat's artifacts/ folder and record an artifact event in the chat timeline."""
         import hashlib
         import os
-        from harness.core.artifacts import (
-            CHAT_ARTIFACT_MAX_BYTES,
-            CHAT_IMAGE_MAX_BYTES,
-            CHAT_VIDEO_ARTIFACT_TYPES,
-            CHAT_VIDEO_MAX_BYTES,
-            default_chat_artifact_display,
-            extract_chat_artifact_title,
-            is_image_artifact_mime,
-            is_video_artifact_mime,
-            normalize_chat_artifact_name,
-            validate_image_artifact_bytes,
-            validate_video_artifact_bytes,
-        )
-        from harness.sdk import atomic_write
+        from harness.sdk import artifacts, atomic_write
 
         denied = self._deny_if_worker(chat, "write_artifact") or self._deny_if_maintenance(chat, "write_artifact")
         if denied is not None:
@@ -3067,17 +3054,17 @@ class _LifeChatsMixin:
         if raw_path:
             hint_name = str(request.get("name") or raw_path).strip()
             hint_ext = Path(hint_name).suffix.lower()
-            max_bytes = CHAT_VIDEO_MAX_BYTES if hint_ext in CHAT_VIDEO_ARTIFACT_TYPES else CHAT_IMAGE_MAX_BYTES
+            max_bytes = artifacts.CHAT_VIDEO_MAX_BYTES if hint_ext in artifacts.CHAT_VIDEO_ARTIFACT_TYPES else artifacts.CHAT_IMAGE_MAX_BYTES
             src = self._resolve_readable_file(chat, raw_path, verb="write_artifact", max_bytes=max_bytes)
-            safe, mime = normalize_chat_artifact_name(request.get("name") or src.name)
+            safe, mime = artifacts.normalize_chat_artifact_name(request.get("name") or src.name)
             raw_bytes = src.read_bytes()
-            if is_image_artifact_mime(mime):
-                validate_image_artifact_bytes(raw_bytes, mime)
-            elif is_video_artifact_mime(mime):
-                validate_video_artifact_bytes(raw_bytes, mime)
+            if artifacts.is_image_artifact_mime(mime):
+                artifacts.validate_image_artifact_bytes(raw_bytes, mime)
+            elif artifacts.is_video_artifact_mime(mime):
+                artifacts.validate_video_artifact_bytes(raw_bytes, mime)
             else:
-                if len(raw_bytes) > CHAT_ARTIFACT_MAX_BYTES:
-                    raise ValueError(f"artifact content exceeds maximum size of {CHAT_ARTIFACT_MAX_BYTES} bytes")
+                if len(raw_bytes) > artifacts.CHAT_ARTIFACT_MAX_BYTES:
+                    raise ValueError(f"artifact content exceeds maximum size of {artifacts.CHAT_ARTIFACT_MAX_BYTES} bytes")
                 text_for_title = raw_bytes.decode("utf-8", errors="replace")
                 if not text_for_title.strip():
                     raise ValueError("write_artifact requires non-empty content")
@@ -3085,21 +3072,21 @@ class _LifeChatsMixin:
         else:
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("write_artifact requires non-empty content or a readable local path")
-            safe, mime = normalize_chat_artifact_name(request.get("name"))
-            if is_video_artifact_mime(mime):
+            safe, mime = artifacts.normalize_chat_artifact_name(request.get("name"))
+            if artifacts.is_video_artifact_mime(mime):
                 raise ValueError("video artifacts must be published from a readable local file via `path`")
             encoded = content.encode("utf-8")
-            if is_image_artifact_mime(mime):
-                validate_image_artifact_bytes(encoded, mime)
+            if artifacts.is_image_artifact_mime(mime):
+                artifacts.validate_image_artifact_bytes(encoded, mime)
             else:
-                if len(encoded) > CHAT_ARTIFACT_MAX_BYTES:
-                    raise ValueError(f"artifact content exceeds maximum size of {CHAT_ARTIFACT_MAX_BYTES} bytes")
+                if len(encoded) > artifacts.CHAT_ARTIFACT_MAX_BYTES:
+                    raise ValueError(f"artifact content exceeds maximum size of {artifacts.CHAT_ARTIFACT_MAX_BYTES} bytes")
                 text_for_title = content
 
         size = len(encoded)
-        display = default_chat_artifact_display(mime, request.get("display"))
+        display = artifacts.default_chat_artifact_display(mime, request.get("display"))
         target = self.chats.folder(chat) / "artifacts" / safe
-        is_binary_media = is_video_artifact_mime(mime) or (is_image_artifact_mime(mime) and mime != "image/svg+xml")
+        is_binary_media = artifacts.is_video_artifact_mime(mime) or (artifacts.is_image_artifact_mime(mime) and mime != "image/svg+xml")
         if is_binary_media:
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
@@ -3109,7 +3096,7 @@ class _LifeChatsMixin:
             atomic_write(target, encoded.decode("utf-8"))
         title = str(request.get("title") or "").strip()[:120]
         if not title:
-            title = extract_chat_artifact_title(text_for_title, mime, safe)
+            title = artifacts.extract_chat_artifact_title(text_for_title, mime, safe)
         summary = str(request.get("summary") or "").strip()[:400]
         req_approval = bool(request.get("request_approval"))
         rev = hashlib.sha256(encoded).hexdigest()[:12]
@@ -3348,8 +3335,8 @@ class _LifeChatsMixin:
                                     body = _clip(raw_text, remaining)
                                     break
                 elif kind == "artifact":
-                    from harness.core.artifacts import is_valid_chat_artifact_name
-                    if is_valid_chat_artifact_name(ref):
+                    from harness.sdk import artifacts
+                    if artifacts.is_valid_chat_artifact_name(ref):
                         art_dir = self.chats.folder(chat) / "artifacts"
                         raw_target = art_dir / ref
                         if not raw_target.is_symlink():
@@ -3422,7 +3409,7 @@ class _LifeChatsMixin:
         """What a task's records tell the chat: live sub-step progress (status, model calls,
         executed cells, structured skills, web searches, MCP calls, errors) and in-flight
         `live.step` updates so frontends show real-time progress and expandable details."""
-        from harness.runtime.events import sanitize_skill_args, summarize_skill_result
+        from harness.sdk import events
 
         active_span_id = None
         active_span_since = None
@@ -3515,7 +3502,7 @@ class _LifeChatsMixin:
                 skill = str(row.get("name") or "").strip()
                 if not skill or skill in ("output", "status"):
                     return
-                safe_args = sanitize_skill_args(skill, row.get("parameters") or {})
+                safe_args = events.sanitize_skill_args(skill, row.get("parameters") or {})
                 span_id = row.get("id")
                 active_span_id = span_id
                 active_span_since = self.clock()
@@ -3534,7 +3521,7 @@ class _LifeChatsMixin:
                 span_id = row.get("id")
                 if active_span_id is not None and span_id and span_id != active_span_id:
                     return
-                safe_args = sanitize_skill_args(skill, row.get("parameters") or {})
+                safe_args = events.sanitize_skill_args(skill, row.get("parameters") or {})
                 since = active_span_since if active_span_since is not None else self.clock()
                 active_span_id = span_id or active_span_id
                 active_span_since = since
@@ -3577,8 +3564,8 @@ class _LifeChatsMixin:
                 skill = str(execution.get("skill") or "").strip()
                 if skill:
                     ev_kind = str(happened.get("kind") or "")
-                    args = sanitize_skill_args(skill, execution.get("args") or execution.get("parameters") or {})
-                    res = summarize_skill_result(skill, execution.get("result"))
+                    args = events.sanitize_skill_args(skill, execution.get("args") or execution.get("parameters") or {})
+                    res = events.summarize_skill_result(skill, execution.get("result"))
                     ok = bool(execution["ok"]) if "ok" in execution else ev_kind in ("COMPLETED", "PREDICATE_SATISFIED", "")
                     if ok and isinstance(res, dict):
                         if res.get("status") in ("error", "refused", "timeout", "output_limit", "output_error", "cancelled", "failed"):
@@ -3644,7 +3631,7 @@ class _LifeChatsMixin:
                 if server:
                     args["server"] = server
                 if isinstance(row.get("arguments"), dict) and row["arguments"]:
-                    args["arguments"] = sanitize_skill_args("mcp", row["arguments"])
+                    args["arguments"] = events.sanitize_skill_args("mcp", row["arguments"])
                 res = {}
                 if outcome:
                     res["outcome"] = outcome
@@ -3653,7 +3640,7 @@ class _LifeChatsMixin:
                     if isinstance(val, str):
                         res["value"] = val[:2000]
                     else:
-                        summarized = summarize_skill_result("mcp", val)
+                        summarized = events.summarize_skill_result("mcp", val)
                         res["value"] = summarized.get("value", summarized) if isinstance(summarized, dict) and list(summarized.keys()) == ["value"] else summarized
                 if err:
                     res["error"] = err[:500]
