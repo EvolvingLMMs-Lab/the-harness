@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2
+
+- On macOS, opening the desktop app replaces an idle session host started under another app so the desktop app’s Accessibility and Screen Recording permissions apply. Open sessions continue on their existing host.
+
 ## 0.10.1
 
 - Background subprocesses on Windows now consistently pass `CREATE_NO_WINDOW` through a shared helper so the desktop app no longer flashes black console windows.

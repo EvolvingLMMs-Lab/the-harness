@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- Keep focus inside the active modal dialog and pulse its cancel or close button when clicking the backdrop instead of discarding in-progress setup or form drafts, and keep a cancel action available on every step of the Ghost Bot wizard.
+- Replaced force-directed layout squeezing with exact 2D contour packing and multi-row canopy wrapping for directional Behavior Tree layouts (`up`, `down`, `right`), and restored pure single-ring concentric geometry with label-aware arc spacing for Radial (`radial`) so dense branches fill empty canvas pockets without crowding Radial nodes.
+- Fix Behavior Tree radial ring spacing by normalizing angular demand by depth (`mu(v) = max(w(theta) / depth, sum(mu(c)))`) with anisotropic label clearance and a single uniform ring step (`r(d) = d * deltaR*`), eliminating disproportionate radial gaps across unbalanced branches while keeping all directional (`up`/`down`/`right`) layouts unchanged.
+
 ## 0.5.0
 
 - Clicking a bare file name in chat that several project files share lists those files in the file panel, instead of reporting `no file`; clicking one opens it in the same tab.

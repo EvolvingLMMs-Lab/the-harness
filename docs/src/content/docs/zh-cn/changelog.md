@@ -4,6 +4,12 @@ title: 变更记录
 
 以下记录各个公开版本的变更。
 
+## 0.91.2
+
+- Auto-recover from unexpected Python `KernelDied` crashes (such as container OOM SIGKILL `-9`, native crashes, or cell timeouts) in both native-tool and XML `<python>` execution paths instead of aborting the entire `TaskRun` session. A crashed kernel is closed, cleared alongside stale running program/unit state, and its active library entries are re-enqueued so a fresh kernel starts automatically on the next `python` call, bounded by `MAX_CONSECUTIVE_KERNEL_CRASHES = 3` while preserving interrupt, wall-time, and SIGTERM episode-shutdown handling. <!-- untranslated -->
+- 模型请求现在会以带抖动退避和默认最多 4 次重试的方式，自动重试瞬时 HTTP/SSE 断连、截断的流式 JSON 分块以及空的完成选项响应。
+- 在 macOS 上，打开桌面应用时，如果空闲宿主的权限归属于其他程序，应用会重新启动宿主，使自己的辅助功能和屏幕录制授权生效。已有会话会继续在原宿主上运行。
+
 ## 0.91.1
 
 - 修复 `Service.start()` 在某个身份启动异常且自动修复无匹配项时因缺少 `as error` 触发 `UnboundLocalError` 导致整个 agent 后台服务跳过启动的问题，恢复单身份故障隔离并透出真实错误原因。

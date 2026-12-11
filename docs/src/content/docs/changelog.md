@@ -4,6 +4,12 @@ title: Changelog
 
 Changes in each public release are recorded below.
 
+## 0.91.2
+
+- Auto-recover from unexpected Python `KernelDied` crashes (such as container OOM SIGKILL `-9`, native crashes, or cell timeouts) in both native-tool and XML `<python>` execution paths instead of aborting the entire `TaskRun` session. A crashed kernel is closed, cleared alongside stale running program/unit state, and its active library entries are re-enqueued so a fresh kernel starts automatically on the next `python` call, bounded by `MAX_CONSECUTIVE_KERNEL_CRASHES = 3` while preserving interrupt, wall-time, and SIGTERM episode-shutdown handling.
+- Model requests now retry transient HTTP/SSE disconnects, truncated stream chunks, and empty completion choice frames with jittered backoff and up to four default retries.
+- On macOS, opening the desktop app replaces an idle session host started under another app so the desktop app’s Accessibility and Screen Recording permissions apply. Open sessions continue on their existing host.
+
 ## 0.91.1
 
 - Fix an `UnboundLocalError` in `Service.start()` when an identity fails to boot and deterministic self-healing finds nothing to repair, restoring per-identity fault isolation and surfacing the real startup error instead of aborting the entire agent background service.
