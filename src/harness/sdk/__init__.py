@@ -28,6 +28,7 @@ version. Its names, by what they are for:
                    load_embodiment, TaskConfig, scripted_models, apply_sets, load_layered,
                    DEFAULT_AGENT, resolve_agent, repo_modules, bench_environment, environments,
                    package_sources (registry names, git, archive URLs, folders: parse, fetch),
+                   load_package_manifest, library_places, library_scrub, package_name, send_package,
                    read_toml, parse_set, service_names
     Services       ensure, McpClient, McpError, McpSession, McpSessionGone, MCP_PROTOCOL_VERSION (an MCP
                    session over another transport), load_services, SERVICES_ROOT, ServiceSpec
@@ -200,6 +201,11 @@ _NAMES = {
     "bench_environment": "harness.packages.provision:bench_environment",
     "environments": "harness.packages.environments",
     "package_sources": "harness.packages.sources",
+    "load_package_manifest": "harness.packages.manifest:load",
+    "library_places": "harness.packages.libraries:_places",
+    "library_scrub": "harness.packages.libraries:_scrub",
+    "package_name": "harness.packages.libraries:package_name",
+    "send_package": "harness.packages.libraries:send",
     # Services.
     "ensure": "harness.services.broker:ensure",
     "ensure_package": "harness.packages:ensure",

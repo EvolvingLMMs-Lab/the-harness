@@ -99,7 +99,7 @@ def _free_id(wanted: str, root=None) -> str:
 
 
 def _places():
-    from harness.packages.libraries import _places as places
+    from harness.sdk import library_places as places
 
     return places()
 
@@ -190,7 +190,7 @@ def _placeholders(value, names: dict, known: list, key=None):
 def _scrubbed(value, places, key=None):
     """`value` without this computer's places: a folder field becomes its last name, the
     home folder inside any text ~ (as harness share does)."""
-    from harness.packages.libraries import _scrub
+    from harness.sdk import library_scrub as _scrub
 
     if isinstance(value, dict):
         return {name: _scrubbed(item, places, name) for name, item in value.items()}
@@ -304,7 +304,7 @@ def preview_of(name, found) -> dict:
 def write_package(identity, folder, *, name, version, found, source) -> dict:
     """The package of `found` (collect()) in `folder`: package.toml, identity/<name>/ and a README."""
     from harness.config import dumps
-    from harness.packages.manifest import load
+    from harness.sdk import load_package_manifest as load
 
     folder = Path(folder)
     target = folder / "identity" / name
@@ -339,7 +339,7 @@ def share(identity, where, *, name=None, version=None, with_memory=False, public
     """Send `identity` as a package to `where` (as harness share sends a library), after
     `confirm(preview)` said yes; a GitHub repository it creates is private unless `public`.
     Without confirm, or when it says no, nothing is sent ({"needs_consent": True, ...})."""
-    from harness.packages.libraries import package_name, send
+    from harness.sdk import package_name, send_package as send
 
     name = package_name(name or identity.id)
     found = collect(identity, with_memory=with_memory)
@@ -404,7 +404,7 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
     folder or archive) or a character card. It gets a new id, a new key pair and
     adopted.json (where it came from); its skills are proposed with their programs waiting
     for their own tests, its reactions disabled, the other owner's USER.md left behind."""
-    from harness.packages import sources
+    from harness.sdk import package_sources as sources
     from harness_agent.tree.reactions import Tree
 
     text = str(source).strip()
@@ -427,7 +427,7 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
         for candidate in (folder.parent.parent, found):
             if (candidate / "package.toml").is_file():
                 try:
-                    from harness.packages.manifest import load
+                    from harness.sdk import load_package_manifest as load
 
                     loaded = load(candidate)
                     package = {"package": loaded.name, "version": loaded.version}
