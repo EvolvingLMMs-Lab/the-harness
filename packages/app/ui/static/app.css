@@ -1871,7 +1871,7 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 .bt-toolbar [data-bt-sim-toggle][aria-pressed="true"] { color: var(--ar-accent); background: var(--ar-raise); }
 
 .bt-shell.mode-canvas > .cu-split > .sash { display: none; }
-.bt-stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background-color: var(--ar-bg); background-image: radial-gradient(ellipse 76% 48% at 50% 96%, color-mix(in srgb, var(--ar-accent) 11%, transparent), transparent 72%), radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--ar-line) 24%, transparent) 1px, transparent 0); background-size: 100% 100%, 26px 26px; cursor: grab; user-select: none; }
+.bt-stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background-color: var(--ar-bg); background-image: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--ar-fg) 8%, transparent) 1px, transparent 0); background-size: 20px 20px; cursor: grab; user-select: none; }
 .bt-stage[hidden] { display: none; }
 .bt-stage.panning { cursor: grabbing; }
 .st-canvas { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
@@ -1884,101 +1884,110 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 .bt-drawer-title { font: 500 11px var(--ar-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ar-dim); }
 
 .st-hud { position: absolute; top: 12px; left: 14px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; z-index: 2; pointer-events: none; }
-.st-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: var(--r-pill, 999px); border: 1px solid color-mix(in srgb, var(--ar-line) 65%, transparent); background: color-mix(in srgb, var(--ar-surface) 86%, transparent); backdrop-filter: blur(8px); font: 500 11px var(--ar-mono); color: var(--ar-muted); }
+.st-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: var(--r-pill, 999px); border: 1px solid color-mix(in srgb, var(--ar-line) 55%, transparent); background: color-mix(in srgb, var(--ar-surface) 88%, transparent); backdrop-filter: blur(8px); font: 500 11px var(--ar-mono); color: var(--ar-muted); }
 
-.st-legend { position: absolute; left: 14px; bottom: 12px; display: inline-flex; align-items: center; gap: 10px; padding: 5px 10px; border-radius: var(--r-pill, 999px); border: 1px solid color-mix(in srgb, var(--ar-line) 60%, transparent); background: color-mix(in srgb, var(--ar-surface) 84%, transparent); backdrop-filter: blur(8px); font: 400 11px var(--ar-body); color: var(--ar-muted); z-index: 2; pointer-events: none; }
+/* Quiet monochrome geometric legend (○ Combinator · ▢ Effect · ◈ Guard) */
+.st-legend { position: absolute; left: 14px; bottom: 12px; display: inline-flex; align-items: center; gap: 12px; padding: 5px 11px; border-radius: var(--r-sm, 6px); border: 1px solid color-mix(in srgb, var(--ar-line) 50%, transparent); background: color-mix(in srgb, var(--ar-surface) 86%, transparent); backdrop-filter: blur(8px); font: 400 11px var(--ar-body); color: var(--ar-dim); z-index: 2; pointer-events: none; }
 .st-legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.st-legend .sw { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.st-legend .sw-root { background: var(--ar-accent); }
-.st-legend .sw-custom { background: var(--ar-outcome-done); }
-.st-legend .sw-skeleton { background: transparent; border: 1.5px dashed var(--ar-muted); box-sizing: border-box; }
-.st-legend .sw-context { background: var(--ar-event-learned); }
-.st-legend .sw-safety { background: var(--ar-outcome-refused); }
-.st-legend .sw-lit { background: var(--ar-outcome-done); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ar-outcome-done) 35%, transparent); }
+.st-legend .sw { width: 8px; height: 8px; display: inline-block; box-sizing: border-box; border: 1.4px solid var(--ar-muted); }
+.st-legend .sw-comp { border-radius: 999px; }
+.st-legend .sw-leaf { border-radius: 2.5px; }
+.st-legend .sw-gate { width: 6.5px; height: 6.5px; border-radius: 1.2px; transform: rotate(45deg); }
 
-.st-zoom { position: absolute; right: 14px; bottom: 12px; display: inline-flex; align-items: center; gap: 2px; padding: 3px 5px; border-radius: var(--r-sm, 6px); border: 1px solid color-mix(in srgb, var(--ar-line) 70%, transparent); background: color-mix(in srgb, var(--ar-surface) 88%, transparent); backdrop-filter: blur(8px); z-index: 2; }
+.st-zoom { position: absolute; right: 14px; bottom: 12px; display: inline-flex; align-items: center; gap: 2px; padding: 3px 5px; border-radius: var(--r-sm, 6px); border: 1px solid color-mix(in srgb, var(--ar-line) 60%, transparent); background: color-mix(in srgb, var(--ar-surface) 90%, transparent); backdrop-filter: blur(8px); z-index: 4; }
 .st-zoom .pa { width: 24px; height: 24px; }
-.st-zoom-val { min-width: 38px; text-align: center; font: 500 11px var(--ar-mono); color: var(--ar-muted); }
+.st-zoom-val { min-width: 38px; text-align: center; font: 500 11px var(--ar-mono); color: var(--ar-muted); cursor: pointer; border-radius: 4px; padding: 2px 3px; }
+.st-zoom-val:hover { background: var(--ar-raise); color: var(--ar-fg); }
 .st-zoom .st-fit { height: 24px; padding: 0 7px; font-size: 11px; }
 
-/* Skill Tree SVG geometry & semantic tones */
-.st-arc { fill: none; stroke: color-mix(in srgb, var(--ar-line) 24%, transparent); stroke-width: 1; stroke-dasharray: 4 7; }
-.st-edge { fill: none; stroke: color-mix(in srgb, var(--ar-line) 68%, transparent); stroke-linecap: round; opacity: 0.58; transition: opacity .16s ease, stroke .16s ease; }
-.st-edge.tone-custom, .st-edge.tone-growth { stroke: color-mix(in srgb, var(--ar-outcome-done) 76%, var(--ar-line)); opacity: 0.78; }
-.st-edge.tone-context { stroke: color-mix(in srgb, var(--ar-event-learned) 76%, var(--ar-line)); opacity: 0.68; }
-.st-edge.tone-safety { stroke: color-mix(in srgb, var(--ar-outcome-refused) 74%, var(--ar-line)); opacity: 0.64; }
-.st-edge.tone-dispatch, .st-edge.tone-core, .st-edge.tone-root { stroke: color-mix(in srgb, var(--ar-accent) 72%, var(--ar-line)); opacity: 0.68; }
-.st-edge.skeleton { stroke-dasharray: 4 4; opacity: 0.36; }
-.st-edge.dim { stroke-dasharray: 4 5; opacity: 0.28; }
+/* Compact view/layout popover anchored above bottom-right canvas HUD */
+.st-layout-pop { position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 152px; padding: 4px; border-radius: var(--r-md, 10px); border: 1px solid var(--ar-line); background: var(--ar-bg); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32); display: flex; flex-direction: column; gap: 1px; z-index: var(--z-popover, 60); }
+.st-layout-pop[hidden] { display: none; }
+.st-layout-opt { height: 28px; padding: 0 10px; border-radius: 6px; text-align: left; font: 400 12px var(--ar-body); color: var(--ar-muted); white-space: nowrap; }
+.st-layout-opt:hover { background: var(--ar-raise); color: var(--ar-fg); }
+.st-layout-opt.on { background: var(--ar-surface); color: var(--ar-fg); font-weight: 500; }
+.st-layout-sep { height: 1px; background: color-mix(in srgb, var(--ar-line) 55%, transparent); margin: 3px 4px; }
+
+/* First-principles Atomic BT SVG geometry (monochrome at rest; color strictly reserved for Tick/Simulate signal) */
+.st-edge { fill: none; stroke: color-mix(in srgb, var(--ar-fg) 30%, transparent); stroke-linecap: round; transition: opacity .16s ease, stroke .16s ease; }
+.st-edge.skeleton { stroke-dasharray: 4 4; stroke: color-mix(in srgb, var(--ar-fg) 22%, transparent); }
+.st-edge.dim { stroke-dasharray: 4 5; opacity: 0.25; }
 .st-edge.muted { opacity: 0.14; }
-.st-edge.sim-dim { opacity: 0.12; }
-.st-edge.sel-path { stroke: var(--ar-accent); opacity: 0.96; filter: url(#stGlow); }
-.st-edge.sim-path { stroke: var(--ar-outcome-done); opacity: 1; stroke-dasharray: none; filter: url(#stGlow); }
+.st-edge.sim-dim { opacity: 0.14; }
+.st-edge.sel-path { stroke: color-mix(in srgb, var(--ar-fg) 68%, transparent); stroke-width: 1.9; }
+.st-edge.sim-path { stroke: var(--ar-outcome-done); stroke-width: 2.2; stroke-dasharray: 6 4; opacity: 1; }
+.st-edge.sim-ctx { stroke: var(--ar-accent); stroke-width: 2.1; stroke-dasharray: 6 4; opacity: 1; }
+.st-edge.sim-stop { stroke: var(--ar-outcome-failed); stroke-width: 2.3; stroke-dasharray: 6 4; opacity: 1; }
+
+.st-ord { font: 500 10px var(--ar-mono); fill: var(--ar-dim); pointer-events: none; paint-order: stroke; stroke: var(--ar-bg); stroke-width: 4px; stroke-linejoin: round; }
+.st-ord.sim-dim { opacity: 0.16; }
 
 .st-node { cursor: pointer; outline: none; transition: opacity .16s ease; }
-.st-node.dim { opacity: 0.44; }
+.st-node.dim { opacity: 0.42; }
 .st-node.muted { opacity: 0.22; }
 .st-node.sim-dim { opacity: 0.20; }
-.st-node .st-halo { fill: var(--st-tone, var(--ar-accent)); opacity: 0; transition: opacity .16s ease; }
-.st-node .st-ring { fill: none; stroke: var(--st-tone, var(--ar-accent)); stroke-width: 1.4; opacity: 0.34; transition: opacity .16s ease, stroke-width .16s ease; }
-.st-node .st-core { fill: var(--ar-surface); stroke: var(--st-tone, var(--ar-accent)); stroke-width: 2; transition: fill .16s ease, stroke-width .16s ease; }
-.st-node.skeleton:not(.tier-root) .st-core { stroke-dasharray: 3.5 3; stroke-width: 1.6; fill: color-mix(in srgb, var(--ar-surface) 72%, var(--ar-bg)); }
-.st-node.skeleton:not(.tier-root) .st-ring { opacity: 0.18; }
-.st-node.skeleton:not(.tier-root) .st-lbl text { fill: var(--ar-muted); }
-.st-node.tier-root .st-core { fill: color-mix(in srgb, var(--ar-accent) 18%, var(--ar-surface)); stroke-width: 2.6; }
-.st-node.tier-trunk .st-core { fill: color-mix(in srgb, var(--st-tone, var(--ar-accent)) 14%, var(--ar-surface)); stroke-width: 2.1; }
-.st-node.custom .st-core { fill: color-mix(in srgb, var(--st-tone, var(--ar-outcome-done)) 18%, var(--ar-surface)); stroke-dasharray: none; }
-.st-node.collapsed .st-ring { stroke-dasharray: 5 3; opacity: 0.62; }
-.st-node .st-glyph { fill: none; stroke: var(--st-tone, var(--ar-accent)); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.st-node .st-glyph-dot { fill: var(--st-tone, var(--ar-accent)); }
 
-.st-node.tone-root, .st-node.tone-core, .st-node.tone-dispatch { --st-tone: var(--ar-accent); }
-.st-node.tone-custom, .st-node.tone-growth { --st-tone: var(--ar-outcome-done); }
-.st-node.tone-context { --st-tone: var(--ar-event-learned); }
-.st-node.tone-safety { --st-tone: var(--ar-outcome-refused); }
+.st-node .st-core { fill: var(--ar-surface); stroke: color-mix(in srgb, var(--ar-fg) 26%, var(--ar-line)); stroke-width: 1.5; transition: fill .14s ease, stroke .14s ease, stroke-width .14s ease; }
+.st-node.skeleton:not(.tier-root) .st-core { stroke-dasharray: 3.5 3; fill: color-mix(in srgb, var(--ar-surface) 70%, var(--ar-bg)); stroke: color-mix(in srgb, var(--ar-fg) 18%, var(--ar-line)); }
+.st-node .st-hard-ring { fill: none; stroke: color-mix(in srgb, var(--ar-fg) 14%, transparent); stroke-width: 1; pointer-events: none; }
+.st-node .st-fold-ring { fill: none; stroke: color-mix(in srgb, var(--ar-fg) 28%, transparent); stroke-width: 1; stroke-dasharray: 3.5 3; pointer-events: none; }
+.st-node .st-glyph { fill: none; stroke: var(--ar-fg); stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.st-node .st-glyph-dot { fill: var(--ar-fg); pointer-events: none; }
+.st-node.skeleton:not(.tier-root) .st-glyph { stroke: var(--ar-muted); }
+.st-node.skeleton:not(.tier-root) .st-glyph-dot { fill: var(--ar-muted); }
 
-.st-node:hover .st-halo, .st-node:focus-visible .st-halo, .st-node.on .st-halo { opacity: 0.16; }
-.st-node:hover .st-ring, .st-node:focus-visible .st-ring { opacity: 0.88; stroke-width: 1.8; }
-.st-node.on .st-ring { opacity: 1; stroke-width: 2.2; stroke: var(--ar-accent); }
-.st-node.on .st-core { stroke: var(--ar-accent); stroke-width: 2.6; stroke-dasharray: none; }
-.st-node.lit .st-halo { opacity: 0.14; }
-.st-node.lit .st-ring { opacity: 0.82; stroke-dasharray: 3 2; }
-.st-node.q-hit .st-halo { opacity: 0.2; }
-.st-node.q-hit .st-ring { opacity: 1; stroke-width: 2.2; }
-.st-node.sim-hit .st-halo { opacity: 0.28; fill: var(--ar-accent); }
-.st-node.sim-hit .st-ring { opacity: 1; stroke: var(--ar-accent); stroke-width: 2.5; }
-.st-node.sim-ctx .st-ring { opacity: 1; stroke: var(--ar-outcome-done); stroke-width: 2.2; }
+.st-node:hover .st-core, .st-node:focus-visible .st-core { stroke: var(--ar-fg); stroke-width: 1.8; }
+.st-node.on .st-core { stroke: var(--ar-fg); stroke-width: 2.2; stroke-dasharray: none; fill: var(--ar-raise); }
+.st-node.q-hit .st-core { stroke: var(--ar-fg); stroke-width: 2.1; }
 
-.st-lbl-bg { fill: color-mix(in srgb, var(--ar-bg) 94%, var(--ar-surface)); stroke: color-mix(in srgb, var(--ar-line) 58%, transparent); stroke-width: 1; }
-.st-node.on .st-lbl-bg { stroke: var(--ar-accent); fill: var(--ar-surface); }
-.st-lbl text { font: 500 11.5px var(--ar-body); fill: var(--ar-fg); pointer-events: none; }
-.st-node.tier-root .st-lbl text, .st-node.tier-trunk .st-lbl text { font: 600 12.5px var(--ar-display); }
+/* Runtime Tick / Simulate signal states (the ONLY colored states on the canvas) */
+.st-node.sim-path .st-core, .st-node.sim-hit .st-core { stroke: var(--ar-outcome-done); stroke-width: 2; stroke-dasharray: none; fill: color-mix(in srgb, var(--ar-outcome-done) 12%, var(--ar-surface)); }
+.st-node.sim-path .st-glyph, .st-node.sim-hit .st-glyph { stroke: var(--ar-outcome-done); }
+.st-node.sim-path .st-glyph-dot, .st-node.sim-hit .st-glyph-dot { fill: var(--ar-outcome-done); }
+.st-node.sim-ctx .st-core { stroke: var(--ar-accent); stroke-width: 2; stroke-dasharray: none; fill: color-mix(in srgb, var(--ar-accent) 12%, var(--ar-surface)); }
+.st-node.sim-ctx .st-glyph { stroke: var(--ar-accent); }
+.st-node.sim-ctx .st-glyph-dot { fill: var(--ar-accent); }
+.st-node.sim-stop .st-core { stroke: var(--ar-outcome-failed); stroke-width: 2.2; stroke-dasharray: none; fill: color-mix(in srgb, var(--ar-outcome-failed) 14%, var(--ar-surface)); }
+.st-node.sim-stop .st-glyph { stroke: var(--ar-outcome-failed); }
 
-.st-uses rect { fill: var(--ar-bg); stroke: var(--st-tone, var(--ar-accent)); stroke-width: 1.2; }
-.st-uses text { font: 600 9.5px var(--ar-mono); fill: var(--ar-fg); pointer-events: none; }
+.st-lbl-text { font: 500 11.5px var(--ar-body); fill: var(--ar-muted); pointer-events: none; paint-order: stroke; stroke: var(--ar-bg); stroke-width: 4.5px; stroke-linejoin: round; }
+.st-node:hover .st-lbl-text, .st-node.on .st-lbl-text { fill: var(--ar-fg); }
+.st-node.sim-hit .st-lbl-text, .st-node.sim-path .st-lbl-text { fill: var(--ar-outcome-done); }
+.st-node.sim-ctx .st-lbl-text { fill: var(--ar-accent); }
+.st-node.sim-stop .st-lbl-text { fill: var(--ar-outcome-failed); }
+
+.st-gate { fill: var(--ar-bg); stroke: var(--ar-muted); stroke-width: 1.3; pointer-events: none; }
+.st-cool circle { fill: var(--ar-bg); stroke: var(--ar-muted); stroke-width: 1.2; }
+.st-cool text { font: 600 8px var(--ar-mono); fill: var(--ar-muted); pointer-events: none; }
+.st-custom-dot { fill: var(--ar-fg); opacity: 0.72; pointer-events: none; }
+
+.st-res rect { fill: var(--ar-bg); stroke: color-mix(in srgb, var(--ar-fg) 24%, var(--ar-line)); stroke-width: 1; }
+.st-res text { font: 500 9.5px var(--ar-mono); fill: var(--ar-muted); pointer-events: none; }
 
 .st-fold { cursor: pointer; }
-.st-fold rect { fill: var(--ar-surface); stroke: var(--st-tone, var(--ar-accent)); stroke-width: 1.3; transition: fill .12s ease, stroke .12s ease; }
-.st-fold text { font: 600 10px var(--ar-mono); fill: var(--ar-fg); pointer-events: none; }
-.st-fold.is-open { opacity: 0.55; transition: opacity .14s ease; }
-.st-node:hover .st-fold.is-open, .st-fold.is-open:hover { opacity: 1; }
-.st-fold:hover rect { fill: color-mix(in srgb, var(--st-tone, var(--ar-accent)) 22%, var(--ar-surface)); }
+.st-fold rect { fill: var(--ar-bg); stroke: color-mix(in srgb, var(--ar-fg) 30%, var(--ar-line)); stroke-width: 1.2; transition: fill .12s ease, stroke .12s ease; }
+.st-fold text { font: 600 10px var(--ar-mono); fill: var(--ar-muted); pointer-events: none; }
+.st-fold.is-open { opacity: 0; transition: opacity .14s ease; }
+.st-node:hover .st-fold.is-open, .st-node.on .st-fold.is-open, .st-fold.is-open:hover { opacity: 1; }
+.st-fold:hover rect { fill: var(--ar-fg); stroke: var(--ar-fg); }
+.st-fold:hover text { fill: var(--ar-bg); }
 
 .st-core-pill { cursor: pointer; }
-.st-core-pill rect { fill: color-mix(in srgb, var(--ar-bg) 86%, var(--ar-surface)); stroke: color-mix(in srgb, var(--ar-line) 75%, transparent); stroke-width: 1; stroke-dasharray: 3 2; transition: border-color .12s ease, fill .12s ease; }
-.st-core-pill text { font: 500 10px var(--ar-mono); fill: var(--ar-muted); pointer-events: none; }
-.st-core-pill:hover rect { stroke: var(--ar-accent); fill: var(--ar-surface); }
+.st-core-pill rect { fill: var(--ar-bg); stroke: color-mix(in srgb, var(--ar-fg) 22%, var(--ar-line)); stroke-width: 1; stroke-dasharray: 3 2; transition: stroke .12s ease, fill .12s ease; }
+.st-core-pill text { font: 500 9.5px var(--ar-mono); fill: var(--ar-dim); pointer-events: none; }
+.st-core-pill:hover rect { stroke: var(--ar-fg); fill: var(--ar-surface); }
 .st-core-pill:hover text { fill: var(--ar-fg); }
 
 :root[data-theme="light"] .bt-stage {
-    background-image: radial-gradient(ellipse 76% 48% at 50% 96%, color-mix(in srgb, var(--ar-accent) 9%, transparent), transparent 72%), radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--ar-line) 32%, transparent) 1px, transparent 0);
+    background-image: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--ar-fg) 10%, transparent) 1px, transparent 0);
 }
-:root[data-theme="light"] .st-node .st-core { fill: #ffffff; }
+:root[data-theme="light"] .st-edge { stroke: color-mix(in srgb, var(--ar-fg) 26%, transparent); }
+:root[data-theme="light"] .st-edge.skeleton { stroke: color-mix(in srgb, var(--ar-fg) 18%, transparent); }
+:root[data-theme="light"] .st-node .st-core { fill: #ffffff; stroke: color-mix(in srgb, var(--ar-fg) 24%, var(--ar-line)); }
 :root[data-theme="light"] .st-node.skeleton:not(.tier-root) .st-core { fill: rgba(255, 255, 255, 0.72); }
-:root[data-theme="light"] .st-node.tier-root .st-core { fill: color-mix(in srgb, var(--ar-accent) 12%, #ffffff); }
-:root[data-theme="light"] .st-node.custom .st-core { fill: color-mix(in srgb, var(--st-tone, var(--ar-outcome-done)) 12%, #ffffff); }
-:root[data-theme="light"] .st-lbl-bg { fill: rgba(255, 255, 255, 0.92); stroke: color-mix(in srgb, var(--ar-line) 65%, transparent); }
-:root[data-theme="light"] .st-uses rect, :root[data-theme="light"] .st-fold rect, :root[data-theme="light"] .st-core-pill rect { fill: #ffffff; }
+:root[data-theme="light"] .st-node.on .st-core { fill: var(--ar-surface); stroke: var(--ar-fg); }
+:root[data-theme="light"] .st-res rect, :root[data-theme="light"] .st-fold rect, :root[data-theme="light"] .st-core-pill rect, :root[data-theme="light"] .st-gate, :root[data-theme="light"] .st-cool circle { fill: #ffffff; }
+:root[data-theme="light"] .st-layout-pop { box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12); }
 
 /* Syntax highlighting mapped to archive tokens */
 .hljs { color: var(--ar-fg); background: transparent; }

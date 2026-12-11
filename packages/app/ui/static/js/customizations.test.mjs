@@ -210,4 +210,17 @@ test('Behavior Tree dry run posts the probe, expands and highlights paths, and c
     assert.match(body.innerHTML, /class="bt-shell mode-list"/)
     await click('[data-bt-view]', { btView: 'canvas' })
     assert.match(body.innerHTML, /class="bt-shell mode-canvas"/)
+    assert.match(body.innerHTML, /data-bt-layout-toggle/)
+    assert.match(body.innerHTML, /data-bt-layout="radial"/)
+
+    // Switch layout projection via bottom-right compact menu and verify persistence in prefs
+    await click('[data-bt-layout]', { btLayout: 'radial' })
+    const savedRaw = [...store.values()].join(' ')
+    assert.match(savedRaw, /radial/)
+
+    // One-click "Test" button in Inspector derives probe directly from selected node's `when` AST
+    const reqBefore = requests.length
+    await click('[data-bt-test-node]', { btTestNode: reflex.name })
+    assert.equal(requests.length, reqBefore + 1)
+    assert.equal(requests.at(-1).body.action, 'simulate')
 })

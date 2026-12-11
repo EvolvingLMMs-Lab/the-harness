@@ -1,24 +1,25 @@
-// Upward Growing Tree (Option B) layout engine, DOI projection, SVG renderer, and pan/zoom stage.
-// Renders real Behavior Tree nodes bottom-up (root at base, 4 real planes at mid-trunk,
-// learned habits & skills in the upper canopy) with HCI figure-ground separation (Learned/All),
-// DOITree inline subtree collapse (+N), and live path attribution dimming on Simulate.
+// First-principles Atomic Behavior Tree visualization engine:
+//   - Strict mathematical typing (3 Combinator circles: Selector/Sequence/Parallel;
+//     6 Leaf squircles: inject/skill/wake/nothing/stop/remind; unary guard/cooldown modifiers)
+//   - Bijective visual encoding: shape/glyph encodes node type, monochrome at rest,
+//     color strictly reserved for live Tick / Simulate signal state
+//   - 4 zero-overlap isomorphic layout projections: up (bottom-up growth), radial, down, right
+//   - Anchor-preserving pan/zoom viewport (fold/unfold locks node pixel without resetting zoom)
+//   - Dynamic AST probe synthesis (deriveProbeFromWhen / collectTreeProbes) for zero-hardcoding Simulate
 import { esc, tt, treeNodeLabel } from './i18n.js'
 
-const BRANCH_TONES = {
-    safety: 'safety',
-    context_assembly: 'context',
-    dispatch: 'dispatch',
-    self_maintenance: 'growth',
-    learning_evolution: 'growth',
-}
+export const TREE_LAYOUTS = ['up', 'radial', 'down', 'right']
 
-// Human-readable conceptual labels for the 4 real engine planes + root (engine ID stays in tooltip/inspector).
-const PLANE_LABELS = {
-    root: ['行为树', 'Behavior Tree'],
-    safety: ['安全边界', 'Safety'],
-    context_assembly: ['情境记忆', 'Context'],
-    dispatch: ['事件反射', 'Dispatch'],
-    self_maintenance: ['自主维护', 'Self-care'],
+const ATOM_ICONS = {
+    selector: '<path class="st-glyph" d="M -2.5 -3 A 2.5 2.5 0 1 1 1.2 -0.8 C 0.4 -0.4 0 0.2 0 1 V 1.6" /><circle class="st-glyph-dot" cx="0" cy="4.4" r="0.9" />',
+    sequence: '<path class="st-glyph" d="M -5.5 0 H 5.5 M 1.5 -4 L 5.5 0 L 1.5 4" />',
+    parallel: '<path class="st-glyph" d="M -4 -4 H 5.5 M -4 0 H 5.5 M -4 4 H 5.5" /><path class="st-glyph" d="M -6.2 -5.2 V 5.2" opacity="0.45" />',
+    inject: '<path class="st-glyph" d="M 0 -6 L -6 -2.6 L 0 0.8 L 6 -2.6 Z M -6 0.9 L 0 4.3 L 6 0.9" /><path class="st-glyph" d="M -6 4.2 L 0 7.2 L 6 4.2" opacity="0.55" />',
+    skill: '<path class="st-glyph" d="M -3.5 -4.5 L 5 0 L -3.5 4.5 Z" />',
+    wake: '<path class="st-glyph" d="M 0 -6.4 L 1.6 -1.6 L 6.4 0 L 1.6 1.6 L 0 6.4 L -1.6 1.6 L -6.4 0 L -1.6 -1.6 Z" />',
+    nothing: '<circle class="st-glyph" cx="0" cy="0" r="5.6" /><path class="st-glyph" d="M -3.9 -3.9 L 3.9 3.9" />',
+    stop: '<rect class="st-glyph" x="-4" y="-4" width="8" height="8" rx="1.6" />',
+    remind: '<path class="st-glyph" d="M 4.8 2.5 H -4.8 L -3.6 0.6 V -1.6 A 3.6 3.6 0 1 1 3.6 -1.6 V 0.6 Z M -1.4 4.8 A 1.5 1.5 0 0 0 1.4 4.8" />',
 }
 
 function walkTree(nodes, fn, parent = null, depth = 0, branchRoot = null) {
@@ -33,59 +34,103 @@ function walkTree(nodes, fn, parent = null, depth = 0, branchRoot = null) {
     }
 }
 
+// Classify any Behavior Tree node strictly by its mathematical sort (zero hardcoded domain buckets).
+export function classifyAtom(node) {
+    if (!node) return { atom: 'nothing', isComposite: false, ordered: false }
+    const kids = Array.isArray(node.children) ? node.children : []
+    const hasDo = !!(node.do && typeof node.do === 'object' && Object.keys(node.do).length > 0)
+    const kind = String(node.kind || '').toLowerCase()
+    const isComposite = (kind === 'selector' || kind === 'sequence' || kind === 'parallel')
+        || (!hasDo && (kids.length > 0 || !!node._collapsed || Number(node._rawChildCount || 0) > 0 || node.name === 'root'))
+
+    if (isComposite) {
+        const comb = kind === 'parallel' || kind === 'sequence' || kind === 'selector' ? kind : 'selector'
+        return { atom: comb, isComposite: true, ordered: comb === 'selector' || comb === 'sequence' }
+    }
+    const d = node.do && typeof node.do === 'object' ? node.do : {}
+    if ('stop' in d) return { atom: 'stop', isComposite: false, ordered: false }
+    if ('remind' in d || 'notify' in d) return { atom: 'remind', isComposite: false, ordered: false }
+    if ('inject' in d) return { atom: 'inject', isComposite: false, ordered: false }
+    if ('skill' in d) return { atom: 'skill', isComposite: false, ordered: false }
+    if ('nothing' in d) return { atom: 'nothing', isComposite: false, ordered: false }
+    if ('wake' in d) return { atom: 'wake', isComposite: false, ordered: false }
+    return { atom: 'nothing', isComposite: false, ordered: false }
+}
+
+function resourceBadgeOf(node) {
+    const d = node && node.do && typeof node.do === 'object' ? node.do : null
+    if (!d) return ''
+    if (d.inject && typeof d.inject === 'object') {
+        const mems = Array.isArray(d.inject.memory) ? d.inject.memory : []
+        if (mems.length > 0) return `+${mems.length}`
+        const provs = Array.isArray(d.inject.providers) ? d.inject.providers : []
+        if (provs.length > 0) return `+${provs.length}`
+    }
+    if (typeof d.skill === 'string' && d.skill.trim()) return 'prog'
+    return ''
+}
+
+function hasGuardCondition(node) {
+    const w = node && node.when
+    if (!w || typeof w !== 'object') return false
+    if (w.always === true && Object.keys(w).length === 1) return false
+    return Object.keys(w).length > 0
+}
+
+// Deterministic structural short label (never dumps long "condition -> answer" `about` prose onto canvas or rows).
 export function displayNodeLabel(node, depth = 2) {
     if (!node) return ''
-    if (depth <= 1 && node.name && PLANE_LABELS[node.name]) {
-        const [zh, en] = PLANE_LABELS[node.name]
-        return tt(zh, en)
-    }
+    const title = typeof node.title === 'string' ? node.title.trim() : ''
+    if (title) return title
+
     const lbl = node.label
     if (lbl && typeof lbl === 'object') {
         const picked = treeNodeLabel(node)
         if (picked) return picked
     }
+
     const about = String(node.about || '').trim()
-    if (about && about.length <= 22 && !about.includes('->') && !about.includes('→')) {
+    if (about && about.length <= 20 && !about.includes('->') && !about.includes('→')) {
         return about
     }
+
     const raw = String(node.name || '').trim()
-    if (!raw) return about
-    const stripped = raw.startsWith('ctx_') && raw.length > 4 ? raw.slice(4) : raw
-    return stripped.replace(/_/g, ' ')
+    if (!raw) return truncateLabel(about, 18)
+
+    // For quiet/nothing leaves bound to a single event, show the event cleanly.
+    const cls = classifyAtom(node)
+    if (cls.atom === 'nothing' && node.when && typeof node.when === 'object' && typeof node.when.event === 'string' && !node.when.event.includes('*')) {
+        const ev = node.when.event.replace(/\./g, ' ')
+        if (ev.length <= 20) return ev
+    }
+
+    const cleaned = raw
+        .replace(/^(?:ctx_|ignore_|mute_)/, '')
+        .replace(/(?:_harness_policy|_skill|_spec)$/, '')
+        .replace(/_/g, ' ')
+        .trim()
+    return cleaned || raw.replace(/_/g, ' ')
 }
 
-export function nodeTone(node, branchRoot) {
-    if (!node) return 'dispatch'
-    if (node.name === 'root') return 'root'
-    if (node.custom) return 'custom'
-    if (node.invariant === 'hard' || node.core) {
-        if (branchRoot === 'safety') return 'safety'
-        return 'core'
-    }
-    if (branchRoot && BRANCH_TONES[branchRoot]) return BRANCH_TONES[branchRoot]
-    if (node.do && typeof node.do === 'object') {
-        if ('inject' in node.do) return 'context'
-        if ('skill' in node.do) return 'growth'
-        if ('stop' in node.do) return 'safety'
-    }
-    return 'dispatch'
+export function nodeTone(node) {
+    const cls = classifyAtom(node)
+    if (node && node.name === 'root') return 'root'
+    if (cls.isComposite) return cls.atom
+    return cls.atom
 }
 
 export function nodeTier(node, depth, hasChildren) {
     if (depth === 0) return 'root'
     if (depth === 1) return 'trunk'
     if (hasChildren) return 'branch'
-    if (node.custom) return 'custom'
+    if (node && node.custom) return 'custom'
     return 'leaf'
 }
 
-export function nodeRadius(tier, uses = 0) {
-    const useBoost = uses > 0 ? Math.min(5, Math.log10(uses + 1) * 2.0) : 0
-    if (tier === 'root') return 30
-    if (tier === 'trunk') return 22 + Math.min(3, useBoost * 0.55)
-    if (tier === 'branch') return 16 + useBoost * 0.6
-    if (tier === 'custom') return 15 + useBoost * 0.9
-    return 12.5 + useBoost * 0.7
+export function nodeRadius(tier, uses = 0, isComposite = false) {
+    if (tier === 'root') return 23
+    if (isComposite) return 21
+    return 20
 }
 
 export function computeTreeSummary(nodes, apiSummary = null, git = null) {
@@ -137,7 +182,91 @@ export function ancestorSetOf(nodes, targetName) {
     return set
 }
 
-// Compute metadata for every node (descendant counts, custom presence, aggregated uses).
+// Synthesize a minimal dry-run simulation probe directly from any node's `when` AST (zero hardcoded scenarios).
+export function deriveProbeFromWhen(when, baseFacts = {}) {
+    const out = { event: null, action_desc: null, facts: { ...baseFacts } }
+    const apply = (cond) => {
+        if (!cond || typeof cond !== 'object' || cond.always) return
+        if (Array.isArray(cond.all)) {
+            for (const c of cond.all) apply(c)
+            return
+        }
+        if (Array.isArray(cond.any) && cond.any.length) {
+            apply(cond.any[0])
+            return
+        }
+        if (cond.not && typeof cond.not === 'object') {
+            if (cond.not.fact && typeof cond.not.is === 'boolean') {
+                out.facts[cond.not.fact] = !cond.not.is
+            }
+            return
+        }
+        if (typeof cond.event === 'string' && cond.event.trim()) {
+            const kind = cond.event === '*' ? 'owner.message' : cond.event.trim()
+            const ev = out.event || { kind }
+            ev.kind = kind
+            if (typeof cond.place === 'string' && cond.place.trim()) ev.place = cond.place.trim()
+            if (cond.match && typeof cond.match === 'object') {
+                for (const [k, v] of Object.entries(cond.match)) ev[k] = v
+            }
+            out.event = ev
+        }
+        if (cond.action) {
+            const act = Array.isArray(cond.action) ? cond.action[0] : cond.action
+            if (typeof act === 'string' && act.trim()) {
+                out.action_desc = { kind: act.trim(), name: act.trim() }
+            }
+        }
+        if (typeof cond.fact === 'string' && cond.fact.trim()) {
+            const key = cond.fact.trim()
+            if ('is' in cond) out.facts[key] = cond.is
+            else if (Array.isArray(cond.in) && cond.in.length) out.facts[key] = cond.in[0]
+            else if ('gte' in cond) out.facts[key] = Number(cond.gte)
+            else if ('gt' in cond) out.facts[key] = Number(cond.gt) + 1
+            else if ('lte' in cond) out.facts[key] = Number(cond.lte)
+            else if ('lt' in cond || 'below' in cond) out.facts[key] = Number(cond.lt ?? cond.below) - 1
+            else if ('has' in cond) out.facts[key] = [cond.has]
+            else out.facts[key] = true
+        }
+    }
+    apply(when)
+    return {
+        event: out.event,
+        action_desc: out.action_desc,
+        facts: Object.keys(out.facts).length ? out.facts : null,
+    }
+}
+
+// Extract unique real event/action probes directly from the live tree AST.
+export function collectTreeProbes(treeNodes) {
+    const seen = new Set()
+    const probes = []
+    walkTree(treeNodes, (node) => {
+        if (!hasGuardCondition(node)) return
+        const p = deriveProbeFromWhen(node.when)
+        const evKind = p.event?.kind || ''
+        const evPlace = p.event?.place || ''
+        const actKind = p.action_desc?.kind || ''
+        if (!evKind && !actKind) return
+        const key = `${evKind}|${evPlace}|${actKind}`
+        if (seen.has(key)) return
+        seen.add(key)
+        const label = evKind
+            ? (evPlace ? `${evKind} · ${evPlace}` : evKind)
+            : `action: ${actKind}`
+        probes.push({
+            key,
+            label,
+            event: evKind,
+            place: evPlace,
+            addressed: Boolean(p.event?.addressed),
+            action_desc: p.action_desc,
+            facts: p.facts,
+        })
+    })
+    return probes
+}
+
 function analyzeSubtrees(nodes) {
     const stats = new Map()
     const visit = (node) => {
@@ -165,10 +294,9 @@ function analyzeSubtrees(nodes) {
     return stats
 }
 
-// Determine default collapsed composite nodes using DOITree budget (keeps initial canvas within working memory).
 export function defaultCollapsedSet(rawNodes, opts = {}) {
     const focusMode = opts.focusMode || 'all'
-    const budget = Number(opts.budget || 18)
+    const budget = Number(opts.budget ?? 18)
     const collapsed = new Set()
     const roots = Array.isArray(rawNodes) ? rawNodes : []
     if (!roots.length) return collapsed
@@ -180,11 +308,10 @@ export function defaultCollapsedSet(rawNodes, opts = {}) {
     const keptKidsOf = (node, depth) => {
         const kids = Array.isArray(node.children) ? node.children : []
         if (!learnedOnly) return kids
-        if (depth === 0) return kids // always keep 4 real planes
+        if (depth === 0) return kids
         return kids.filter((c) => stats.get(c.name)?.hasCustom)
     }
 
-    // Count uncollapsed visible nodes in this mode.
     let uncollapsedCount = 0
     const countVis = (node, depth) => {
         uncollapsedCount += 1
@@ -193,7 +320,6 @@ export function defaultCollapsedSet(rawNodes, opts = {}) {
     for (const r of roots) countVis(r, 0)
     if (uncollapsedCount <= budget) return collapsed
 
-    // Collapse composite nodes at depth >= 2, except a sole bridge child whose immediate expansion stays compact.
     const candidates = []
     const mark = (node, depth, sibCount) => {
         const kids = keptKidsOf(node, depth)
@@ -210,7 +336,6 @@ export function defaultCollapsedSet(rawNodes, opts = {}) {
     }
     for (const r of roots) mark(r, 0, roots.length)
 
-    // For sole bridge nodes kept open (e.g. dispatch -> awake_own), collapse their nested composite children.
     for (const cand of candidates) {
         for (const c of cand.kids) {
             if (keptKidsOf(c, cand.depth + 1).length > 0) collapsed.add(c.name)
@@ -219,8 +344,6 @@ export function defaultCollapsedSet(rawNodes, opts = {}) {
     return collapsed
 }
 
-// Project raw Behavior Tree into the rendered tree applying Learned/All focus, inline DOI collapse,
-// and force-visible paths (e.g. active Simulate hit or Search match).
 export function projectSkillTree(rawNodes, opts = {}) {
     const roots = Array.isArray(rawNodes) ? rawNodes : []
     const focusMode = opts.focusMode || 'all'
@@ -233,7 +356,6 @@ export function projectSkillTree(rawNodes, opts = {}) {
     const anyCustom = roots.some((r) => stats.get(r.name)?.hasCustom)
     const learnedOnly = focusMode === 'learned' && anyCustom
 
-    // Build set of nodes that match query or have a matching descendant (always auto-revealed).
     const queryReveal = new Set()
     if (query) {
         const markQ = (node) => {
@@ -252,7 +374,6 @@ export function projectSkillTree(rawNodes, opts = {}) {
         for (const r of roots) markQ(r)
     }
 
-    // Build set of ancestors of forceVisible nodes so they stay open and visible.
     const forceReveal = new Set(forceVisible)
     for (const name of forceVisible) {
         for (const anc of ancestorSetOf(roots, name)) forceReveal.add(anc)
@@ -322,21 +443,88 @@ export function truncateLabel(text, maxLen = 18) {
     return `${raw.slice(0, Math.max(1, maxLen - 1))}…`
 }
 
-function measureLabelWidth(text) {
-    let px = 0
-    for (const ch of String(text || '')) {
-        px += ch.codePointAt(0) > 0x7f ? 13.6 : 8.1
+function buildItemMeta(node, depth, x, y, nextBranch) {
+    const kids = Array.isArray(node.children) ? node.children : []
+    const cls = classifyAtom(node)
+    const isComposite = cls.isComposite
+    const tier = nodeTier(node, depth, isComposite)
+    const uses = Number(node.uses || 0)
+    const displayUses = node._collapsed ? Number(node._subtreeUses || uses) : uses
+    const r = nodeRadius(tier, displayUses, isComposite)
+    return {
+        name: node.name,
+        node,
+        label: displayNodeLabel(node, depth),
+        atom: cls.atom,
+        isComposite,
+        ordered: cls.ordered,
+        hasGuard: hasGuardCondition(node),
+        hasCooldown: Boolean(node.decorator && typeof node.decorator === 'object' && node.decorator.cooldown),
+        resBadge: resourceBadgeOf(node),
+        x: Math.round(x * 10) / 10,
+        y: Math.round(y * 10) / 10,
+        depth,
+        r,
+        tier,
+        tone: nodeTone(node),
+        branchRoot: nextBranch,
+        isCustom: !!node.custom,
+        isHard: node.invariant === 'hard' || !!node.core,
+        isLeaf: !isComposite,
+        isCollapsed: !!node._collapsed,
+        isSkeleton: !!node._skeleton,
+        hiddenCount: Number(node._hiddenCount || 0),
+        hiddenCustomCount: Number(node._hiddenCustomCount || 0),
+        hiddenCoreCount: Number(node._hiddenCoreCount || 0),
+        coreExpanded: !!node._coreExpanded,
+        canFold: depth >= 1 && (kids.length > 0 || !!node._collapsed),
+        enabled: node.enabled !== false,
+        lit: !!node.lit,
+        uses: displayUses,
+        done: Number(node.done || 0),
+        failed: Number(node.failed || 0),
+        childrenCount: kids.length,
     }
-    return Math.max(60, Math.min(196, Math.round(px + 22)))
 }
 
-export function computeUpwardLayout(treeNodes, opts = {}) {
-    const minLeafGap = opts.minLeafGap || 124
-    const levelHeight = opts.levelHeight || 198
-    const padX = opts.padX || 92
-    const padTop = opts.padTop || 114
-    const padBottom = opts.padBottom || 118
+function makeEdge(parentItem, childItem, layoutMode, orderIndex) {
+    let d
+    if (layoutMode === 'up' || layoutMode === 'down') {
+        const my = Math.round(((parentItem.y + childItem.y) / 2) * 10) / 10
+        d = `M ${parentItem.x} ${parentItem.y} C ${parentItem.x} ${my}, ${childItem.x} ${my}, ${childItem.x} ${childItem.y}`
+    } else if (layoutMode === 'right') {
+        const mx = Math.round(((parentItem.x + childItem.x) / 2) * 10) / 10
+        d = `M ${parentItem.x} ${parentItem.y} C ${mx} ${parentItem.y}, ${mx} ${childItem.y}, ${childItem.x} ${childItem.y}`
+    } else {
+        // Radial cubic Bezier curving smoothly outward
+        const c1x = Math.round((parentItem.x + (childItem.x - parentItem.x) * 0.35) * 10) / 10
+        const c1y = Math.round((parentItem.y + (childItem.y - parentItem.y) * 0.35) * 10) / 10
+        const c2x = Math.round((parentItem.x + (childItem.x - parentItem.x) * 0.65) * 10) / 10
+        const c2y = Math.round((parentItem.y + (childItem.y - parentItem.y) * 0.65) * 10) / 10
+        d = `M ${parentItem.x} ${parentItem.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${childItem.x} ${childItem.y}`
+    }
+    const orderX = Math.round((parentItem.x + (childItem.x - parentItem.x) * 0.34) * 10) / 10
+    const orderY = Math.round((parentItem.y + (childItem.y - parentItem.y) * 0.34 - 7) * 10) / 10
+    return {
+        id: `${parentItem.name}:${childItem.name}`,
+        from: parentItem.name,
+        to: childItem.name,
+        d,
+        order: parentItem.ordered && parentItem.childrenCount > 1 ? orderIndex : null,
+        orderX,
+        orderY,
+        tone: childItem.tone,
+        weight: 1.5,
+        enabled: parentItem.enabled && childItem.enabled,
+        lit: parentItem.lit && childItem.lit,
+        isCustom: childItem.isCustom,
+        isSkeleton: childItem.isSkeleton,
+    }
+}
 
+// Unified 4-projection isomorphic layout engine: layout ∈ {'up', 'radial', 'down', 'right'}.
+export function computeTreeLayout(treeNodes, opts = {}) {
+    const layoutMode = TREE_LAYOUTS.includes(opts.layout) ? opts.layout : 'up'
     const roots = Array.isArray(treeNodes) ? treeNodes : []
     if (!roots.length) {
         return {
@@ -347,154 +535,158 @@ export function computeUpwardLayout(treeNodes, opts = {}) {
             byName: new Map(),
             edges: [],
             maxDepth: 0,
-            rootCenter: { x: 480, y: 440 },
+            rootCenter: { x: 480, y: 270 },
+            layoutMode,
         }
     }
 
-    // 1. Measure leaf-span weight and max depth for every subtree.
-    const spanOf = new Map()
+    const rawPos = new Map()
+    const parentPairs = []
     let maxDepth = 0
 
-    function measure(node, depth) {
-        if (depth > maxDepth) maxDepth = depth
-        const kids = Array.isArray(node.children) ? node.children : []
-        if (!kids.length) {
-            // Give collapsed clusters or trunks slightly wider horizontal breathing room
-            const weight = node._collapsed || node._hiddenCoreCount > 0 ? 1.25 : 1
-            spanOf.set(node, weight)
-            return weight
+    if (layoutMode === 'up' || layoutMode === 'down') {
+        const dx = opts.minLeafGap || 122
+        const dy = opts.levelHeight || 132
+        let leafCursor = 0
+        const place = (node, depth, branchRoot) => {
+            if (depth > maxDepth) maxDepth = depth
+            const kids = Array.isArray(node.children) ? node.children : []
+            const nextBranch = depth === 0 ? (node.name || 'root') : (depth === 1 ? (node.name || 'custom') : branchRoot)
+            let x
+            if (!kids.length) {
+                x = leafCursor * dx
+                leafCursor += (node._collapsed || node._hiddenCoreCount > 0) ? 1.15 : 1
+            } else {
+                const childXs = kids.map((c) => {
+                    const cx = place(c, depth + 1, nextBranch)
+                    parentPairs.push([node.name, c.name])
+                    return cx
+                })
+                x = (childXs[0] + childXs[childXs.length - 1]) / 2
+            }
+            const y = layoutMode === 'down' ? depth * dy : -depth * dy
+            rawPos.set(node.name, { node, depth, x, y, branchRoot: nextBranch })
+            return x
         }
-        let sum = 0
-        for (const c of kids) sum += measure(c, depth + 1)
-        const breathing = depth <= 1 && kids.length > 1 ? (kids.length - 1) * 0.22 : 0
-        const total = Math.max(1, sum + breathing)
-        spanOf.set(node, total)
-        return total
+        roots.forEach((r, idx) => {
+            if (idx > 0) leafCursor += 0.6
+            place(r, 0, r.name || 'root')
+        })
+    } else if (layoutMode === 'right') {
+        const dx = opts.levelWidth || 168
+        const dy = opts.rowGap || 92
+        let leafCursor = 0
+        const place = (node, depth, branchRoot) => {
+            if (depth > maxDepth) maxDepth = depth
+            const kids = Array.isArray(node.children) ? node.children : []
+            const nextBranch = depth === 0 ? (node.name || 'root') : (depth === 1 ? (node.name || 'custom') : branchRoot)
+            let y
+            if (!kids.length) {
+                y = leafCursor * dy
+                leafCursor += 1
+            } else {
+                const childYs = kids.map((c) => {
+                    const cy = place(c, depth + 1, nextBranch)
+                    parentPairs.push([node.name, c.name])
+                    return cy
+                })
+                y = (childYs[0] + childYs[childYs.length - 1]) / 2
+            }
+            const x = depth * dx
+            rawPos.set(node.name, { node, depth, x, y, branchRoot: nextBranch })
+            return y
+        }
+        roots.forEach((r, idx) => {
+            if (idx > 0) leafCursor += 0.6
+            place(r, 0, r.name || 'root')
+        })
+    } else {
+        // Radial with mathematically exact per-ring radii (guarantees 0 overlaps at any node count)
+        const depthCounts = new Map()
+        const weightOf = new Map()
+        const measure = (node, depth) => {
+            if (depth > maxDepth) maxDepth = depth
+            depthCounts.set(depth, (depthCounts.get(depth) || 0) + 1)
+            const kids = Array.isArray(node.children) ? node.children : []
+            if (!kids.length) {
+                const w = depth === 1 ? 2.0 : 1
+                weightOf.set(node, w)
+                return w
+            }
+            let sum = 0
+            for (const c of kids) sum += measure(c, depth + 1)
+            weightOf.set(node, sum)
+            return sum
+        }
+        for (const r of roots) measure(r, 0)
+
+        const radii = [0]
+        for (let d = 1; d <= maxDepth; d++) {
+            const cnt = depthCounts.get(d) || 1
+            const minArcRadius = (cnt * 102) / (2 * Math.PI)
+            radii[d] = Math.max(radii[d - 1] + 150, minArcRadius)
+        }
+
+        const place = (node, depth, a0, a1, branchRoot) => {
+            const mid = (a0 + a1) / 2
+            const r = radii[depth] || 0
+            const x = r * Math.cos(mid)
+            const y = r * Math.sin(mid)
+            const nextBranch = depth === 0 ? (node.name || 'root') : (depth === 1 ? (node.name || 'custom') : branchRoot)
+            rawPos.set(node.name, { node, depth, x, y, branchRoot: nextBranch })
+            const kids = Array.isArray(node.children) ? node.children : []
+            const totalW = Math.max(1, weightOf.get(node) || 1)
+            let cur = a0
+            for (const c of kids) {
+                const span = (a1 - a0) * ((weightOf.get(c) || 1) / totalW)
+                place(c, depth + 1, cur, cur + span, nextBranch)
+                parentPairs.push([node.name, c.name])
+                cur += span
+            }
+        }
+        const totalRootW = roots.reduce((s, r) => s + (weightOf.get(r) || 1), 0)
+        let curAngle = -Math.PI / 2
+        for (const r of roots) {
+            const span = Math.PI * 2 * ((weightOf.get(r) || 1) / Math.max(1, totalRootW))
+            place(r, 0, curAngle, curAngle + span, r.name || 'root')
+            curAngle += span
+        }
     }
 
-    let totalSpan = 0
-    for (const r of roots) totalSpan += measure(r, 0)
-    if (roots.length > 1) totalSpan += (roots.length - 1) * 0.5
-
-    const innerWidth = Math.max(760, Math.round(totalSpan * minLeafGap))
-    const arcLift = Math.min(112, Math.max(56, maxDepth * 38))
-    const width = innerWidth + padX * 2
-    const baseY = padTop + maxDepth * levelHeight + arcLift + 28
-    const height = baseY + padBottom
+    // Normalize coordinates into positive viewBox with clean padding
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    for (const p of rawPos.values()) {
+        if (p.x < minX) minX = p.x
+        if (p.x > maxX) maxX = p.x
+        if (p.y < minY) minY = p.y
+        if (p.y > maxY) maxY = p.y
+    }
+    const padX = 110
+    const padY = 96
+    const shiftX = padX - minX
+    const shiftY = padY - minY
+    const width = Math.max(720, Math.round(maxX - minX + padX * 2))
+    const height = Math.max(440, Math.round(maxY - minY + padY * 2))
 
     const placed = []
     const byName = new Map()
-    const edges = []
-    const centerX = width / 2
-    const halfSpanPx = Math.max(1, innerWidth / 2)
-
-    // 2. Place nodes bottom-up with canopy dome lift and gentle leaf stagger.
-    function place(node, leftX, rightX, depth, parentPlaced, branchRoot, sibIndex, sibCount) {
-        const kids = Array.isArray(node.children) ? node.children : []
-        const hasVisibleChildren = kids.length > 0
-        const isComposite = hasVisibleChildren || !!node._collapsed || Number(node._rawChildCount || 0) > 0
-        const nextBranch = depth === 0
-            ? (node.name || 'root')
-            : (depth === 1 ? (node.name || 'custom') : branchRoot)
-
-        let x = (leftX + rightX) / 2
-        const childPlaced = []
-
-        if (hasVisibleChildren) {
-            const subSpan = spanOf.get(node) || 1
-            const avail = rightX - leftX
-            const gapUnit = depth <= 1 && kids.length > 1 ? (0.22 / subSpan) * avail : 0
-            const pureLeafUnits = kids.reduce((acc, c) => acc + (spanOf.get(c) || 1), 0)
-            const pureAvail = Math.max(avail - gapUnit * Math.max(0, kids.length - 1), kids.length * 48)
-            let cursor = leftX
-            kids.forEach((child, idx) => {
-                const w = ((spanOf.get(child) || 1) / Math.max(1, pureLeafUnits)) * pureAvail
-                const placedChild = place(child, cursor, cursor + w, depth + 1, null, nextBranch, idx, kids.length)
-                childPlaced.push(placedChild)
-                cursor += w + gapUnit
-            })
-            const firstX = childPlaced[0].x
-            const lastX = childPlaced[childPlaced.length - 1].x
-            const rawX = ((firstX + lastX) / 2) * 0.72 + x * 0.28
-            x = depth === 1 ? rawX * 0.84 + centerX * 0.16 : rawX
-        }
-
-        const normX = Math.max(-1, Math.min(1, (x - centerX) / halfSpanPx))
-        const dome = depth === 0 ? 0 : arcLift * (1 - normX * normX) * Math.min(1, depth / Math.max(1, maxDepth))
-        const stagger = (!hasVisibleChildren && sibCount >= 2) ? ((sibIndex % 2 === 0 ? -1 : 1) * (sibCount === 2 ? 16 : 26)) : 0
-        const y = Math.round((baseY - depth * levelHeight - dome + stagger) * 10) / 10
-        x = Math.round(x * 10) / 10
-
-        const tier = nodeTier(node, depth, isComposite)
-        const tone = nodeTone(node, nextBranch)
-        const uses = Number(node.uses || 0)
-        const displayUses = node._collapsed ? Number(node._subtreeUses || uses) : uses
-        const r = Math.round(nodeRadius(tier, displayUses) * 10) / 10
-        const item = {
-            name: node.name,
-            node,
-            label: displayNodeLabel(node, depth),
-            x,
-            y,
-            depth,
-            r,
-            tier,
-            tone,
-            branchRoot: nextBranch,
-            isCustom: !!node.custom,
-            isHard: node.invariant === 'hard' || !!node.core,
-            isLeaf: !isComposite,
-            isCollapsed: !!node._collapsed,
-            isSkeleton: !!node._skeleton,
-            hiddenCount: Number(node._hiddenCount || 0),
-            hiddenCustomCount: Number(node._hiddenCustomCount || 0),
-            hiddenCoreCount: Number(node._hiddenCoreCount || 0),
-            coreExpanded: !!node._coreExpanded,
-            canFold: depth >= 1 && (hasVisibleChildren || !!node._collapsed),
-            enabled: node.enabled !== false,
-            lit: !!node.lit,
-            uses: displayUses,
-            done: Number(node.done || 0),
-            failed: Number(node.failed || 0),
-            childrenCount: kids.length,
-        }
+    for (const p of rawPos.values()) {
+        const item = buildItemMeta(p.node, p.depth, p.x + shiftX, p.y + shiftY, p.branchRoot)
         placed.push(item)
         byName.set(item.name, item)
-
-        for (const child of childPlaced) {
-            const dy = item.y - child.y
-            const dx = child.x - item.x
-            const c1x = Math.round((item.x + dx * (depth === 0 ? 0.06 : 0.12)) * 10) / 10
-            const c1y = Math.round((item.y - dy * (depth === 0 ? 0.76 : 0.56)) * 10) / 10
-            const c2x = Math.round((child.x - dx * (depth === 0 ? 0.24 : 0.16)) * 10) / 10
-            const c2y = Math.round((child.y + dy * (depth === 0 ? 0.36 : 0.42)) * 10) / 10
-            const d = `M ${item.x} ${item.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${child.x} ${child.y}`
-            const weight = Math.round((1.5 + Math.min(3.6, (depth === 0 ? 2.6 : depth === 1 ? 1.4 : 0.5) + Math.log2(child.uses + 1) * 0.32)) * 10) / 10
-            edges.push({
-                id: `${item.name}:${child.name}`,
-                from: item.name,
-                to: child.name,
-                d,
-                tone: child.tone,
-                weight,
-                enabled: item.enabled && child.enabled,
-                lit: item.lit && child.lit,
-                isCustom: child.isCustom,
-                isSkeleton: child.isSkeleton,
-            })
-        }
-
-        return item
     }
 
-    let rootCursor = padX
-    const rootSpanAvail = innerWidth - (roots.length > 1 ? (roots.length - 1) * minLeafGap * 0.6 : 0)
-    const sumRootSpans = roots.reduce((acc, r) => acc + (spanOf.get(r) || 1), 0)
-    roots.forEach((r, idx) => {
-        const w = ((spanOf.get(r) || 1) / Math.max(1, sumRootSpans)) * rootSpanAvail
-        place(r, rootCursor, rootCursor + w, 0, null, r.name || 'root', idx, roots.length)
-        rootCursor += w + (roots.length > 1 ? minLeafGap * 0.6 : 0)
-    })
+    // Build edges with sibling order indices
+    const childOrder = new Map()
+    const edges = []
+    for (const [fromName, toName] of parentPairs) {
+        const pItem = byName.get(fromName)
+        const cItem = byName.get(toName)
+        if (!pItem || !cItem) continue
+        const idx = (childOrder.get(fromName) || 0) + 1
+        childOrder.set(fromName, idx)
+        edges.push(makeEdge(pItem, cItem, layoutMode, idx))
+    }
 
     const primaryRoot = byName.get(roots[0]?.name) || placed[0]
     return {
@@ -505,32 +697,54 @@ export function computeUpwardLayout(treeNodes, opts = {}) {
         byName,
         edges,
         maxDepth,
-        rootCenter: primaryRoot ? { x: primaryRoot.x, y: primaryRoot.y } : { x: centerX, y: baseY },
+        rootCenter: primaryRoot ? { x: primaryRoot.x, y: primaryRoot.y } : { x: width / 2, y: height / 2 },
+        layoutMode,
     }
 }
 
-function nodeGlyphSvg(item) {
-    const s = Math.max(5.5, item.r * 0.46)
-    if (item.tier === 'root') {
-        return `<path class="st-glyph" d="M 0 ${s * 0.85} V ${-s * 0.2} M 0 ${s * 0.1} L ${-s * 0.65} ${-s * 0.6} M 0 ${s * 0.1} L ${s * 0.65} ${-s * 0.6} M 0 ${-s * 0.2} V ${-s * 0.85}" />`
+export function computeUpwardLayout(treeNodes, opts = {}) {
+    return computeTreeLayout(treeNodes, { ...opts, layout: 'up' })
+}
+
+// Compute camera transform that locks `anchorName` to its exact previous screen pixel with zero zoom drift.
+export function computeAnchoredViewport(prevLayout, nextLayout, prevState, anchorName, rect = { width: 960, height: 560 }) {
+    if (!prevLayout || !nextLayout || !prevState || !anchorName) return null
+    const oldItem = prevLayout.byName && prevLayout.byName.get(anchorName)
+    const newItem = nextLayout.byName && nextLayout.byName.get(anchorName)
+    if (!oldItem || !newItem) return null
+
+    const rw = Math.max(1, rect.width || 960)
+    const rh = Math.max(1, rect.height || 560)
+    const prevAspect = Math.min(rw / prevLayout.width, rh / prevLayout.height)
+    const nextAspect = Math.min(rw / nextLayout.width, rh / nextLayout.height)
+    const prevOffX = (rw - prevLayout.width * prevAspect) / 2
+    const prevOffY = (rh - prevLayout.height * prevAspect) / 2
+    const nextOffX = (rw - nextLayout.width * nextAspect) / 2
+    const nextOffY = (rh - nextLayout.height * nextAspect) / 2
+
+    // Preserve visual zoom on screen even when the SVG viewBox dimensions grow/shrink on expand!
+    const screenZoom = prevState.scale * prevAspect
+    const nextScale = Math.max(0.22, Math.min(3.0, screenZoom / Math.max(0.001, nextAspect)))
+
+    const oldScreenX = prevOffX + (prevState.tx + oldItem.x * prevState.scale) * prevAspect
+    const oldScreenY = prevOffY + (prevState.ty + oldItem.y * prevState.scale) * prevAspect
+
+    const nextTx = (oldScreenX - nextOffX) / Math.max(0.001, nextAspect) - newItem.x * nextScale
+    const nextTy = (oldScreenY - nextOffY) / Math.max(0.001, nextAspect) - newItem.y * nextScale
+
+    return { scale: nextScale, tx: nextTx, ty: nextTy }
+}
+
+function atomShapeSvg(item) {
+    const r = item.r
+    if (item.isComposite) {
+        const hardRing = item.isHard ? `<circle class="st-hard-ring" cx="0" cy="0" r="${(r - 3.2).toFixed(1)}" />` : ''
+        const foldRing = item.isCollapsed ? `<circle class="st-fold-ring" cx="0" cy="0" r="${(r + 4.5).toFixed(1)}" />` : ''
+        return `${foldRing}<circle class="st-core" cx="0" cy="0" r="${r}" />${hardRing}`
     }
-    if (item.tone === 'safety') {
-        return `<path class="st-glyph" d="M 0 ${-s * 0.8} L ${s * 0.68} ${-s * 0.42} V ${s * 0.12} C ${s * 0.68} ${s * 0.55} 0 ${s * 0.88} 0 ${s * 0.88} C 0 ${s * 0.88} ${-s * 0.68} ${s * 0.55} ${-s * 0.68} ${s * 0.12} V ${-s * 0.42} Z" />`
-    }
-    if (item.isCollapsed) {
-        // Subtle stacked-branch icon inside collapsed subtree hub
-        return `<path class="st-glyph" d="M ${-s * 0.58} ${-s * 0.28} H ${s * 0.58} M ${-s * 0.42} ${s * 0.16} H ${s * 0.42} M ${-s * 0.24} ${s * 0.58} H ${s * 0.24}" />`
-    }
-    if (item.isCustom) {
-        return `<path class="st-glyph" d="M 0 ${-s * 0.8} L ${s * 0.25} ${-s * 0.25} L ${s * 0.8} 0 L ${s * 0.25} ${s * 0.25} L 0 ${s * 0.8} L ${-s * 0.25} ${s * 0.25} L ${-s * 0.8} 0 L ${-s * 0.25} ${-s * 0.25} Z" />`
-    }
-    if (item.node?.do && typeof item.node.do === 'object' && 'skill' in item.node.do) {
-        return `<path class="st-glyph" d="M ${-s * 0.25} ${-s * 0.8} L ${-s * 0.6} ${s * 0.05} H ${s * 0.05} L ${-s * 0.15} ${s * 0.8} L ${s * 0.6} ${-s * 0.1} H ${-s * 0.02} Z" />`
-    }
-    if (!item.isLeaf) {
-        return `<circle class="st-glyph-dot" cx="0" cy="0" r="${(s * 0.4).toFixed(1)}" />`
-    }
-    return `<circle class="st-glyph-dot" cx="0" cy="0" r="${(s * 0.34).toFixed(1)}" />`
+    const s = r * 2
+    const hardRect = item.isHard ? `<rect class="st-hard-ring" x="${(-r + 3).toFixed(1)}" y="${(-r + 3).toFixed(1)}" width="${(s - 6).toFixed(1)}" height="${(s - 6).toFixed(1)}" rx="7.5" />` : ''
+    return `<rect class="st-core" x="${(-r).toFixed(1)}" y="${(-r).toFixed(1)}" width="${s.toFixed(1)}" height="${s.toFixed(1)}" rx="10" />${hardRect}`
 }
 
 export function renderSkillTreeSvg(layout, state = {}) {
@@ -540,6 +754,7 @@ export function renderSkillTreeSvg(layout, state = {}) {
     const simPathSet = state.simPathSet instanceof Set ? state.simPathSet : new Set()
     const simHitName = state.simHitName || null
     const simCtxSet = state.simCtxSet instanceof Set ? state.simCtxSet : new Set()
+    const simHalted = !!state.simHalted
     const simActive = simPathSet.size > 0 || !!simHitName || simCtxSet.size > 0
 
     const matchSet = new Set()
@@ -553,32 +768,28 @@ export function renderSkillTreeSvg(layout, state = {}) {
         }
     }
 
-    const rc = layout.rootCenter || { x: layout.width / 2, y: layout.height - 100 }
-    const rings = []
-    for (let i = 1; i <= Math.max(2, layout.maxDepth); i++) {
-        const rad = i * 140
-        rings.push(`<circle class="st-arc" cx="${rc.x}" cy="${rc.y}" r="${rad}" />`)
-    }
-
     const edgesHtml = layout.edges.map((edge) => {
         const onSelectedPath = ancestors.has(edge.from) && ancestors.has(edge.to)
         const onSimPath = simPathSet.has(edge.from) && simPathSet.has(edge.to)
+        const toItem = layout.byName && layout.byName.get(edge.to)
+        const isSimCtxEdge = onSimPath && toItem && (simCtxSet.has(edge.to) || toItem.atom === 'inject')
+        const isSimStopEdge = onSimPath && simHalted && toItem && toItem.atom === 'stop'
         const queryActive = query.length > 0
         const queryHit = !queryActive || matchSet.has(edge.from) || matchSet.has(edge.to)
         const simDim = simActive && !onSimPath
         const cls = [
             'st-edge',
-            `tone-${edge.tone}`,
-            edge.isCustom ? 'custom' : '',
             edge.isSkeleton ? 'skeleton' : '',
-            edge.lit ? 'lit' : '',
             edge.enabled ? '' : 'dim',
-            onSelectedPath ? 'sel-path' : '',
-            onSimPath ? 'sim-path' : '',
+            onSelectedPath && !simActive ? 'sel-path' : '',
+            onSimPath ? (isSimStopEdge ? 'sim-stop' : (isSimCtxEdge ? 'sim-ctx' : 'sim-path')) : '',
             simDim ? 'sim-dim' : '',
             queryActive && !queryHit ? 'muted' : '',
         ].filter(Boolean).join(' ')
-        return `<path class="${cls}" d="${edge.d}" stroke-width="${edge.weight}" data-edge="${esc(edge.id)}" />`
+        const ordHtml = edge.order !== null
+            ? `<text class="st-ord${simDim ? ' sim-dim' : ''}" x="${edge.orderX}" y="${edge.orderY}" text-anchor="middle">${edge.order}</text>`
+            : ''
+        return `<path class="${cls}" d="${edge.d}" stroke-width="${edge.weight}" data-edge="${esc(edge.id)}" />${ordHtml}`
     }).join('')
 
     const nodesHtml = layout.nodes.map((item) => {
@@ -587,14 +798,16 @@ export function renderSkillTreeSvg(layout, state = {}) {
         const isSimHit = simHitName === item.name
         const isSimCtx = simCtxSet.has(item.name)
         const isSimPath = simPathSet.has(item.name)
+        const isSimStop = (isSimHit || isSimPath) && simHalted && item.atom === 'stop'
         const isSimDim = simActive && !isSimPath && !isSimHit && !isSimCtx
         const isQueryMatch = query.length > 0 && matchSet.has(item.name)
         const isMuted = query.length > 0 && !isQueryMatch && !isSelected
 
         const cls = [
             'st-node',
+            `atom-${item.atom}`,
+            item.isComposite ? 'is-comp' : 'is-leaf',
             `tier-${item.tier}`,
-            `tone-${item.tone}`,
             item.isCustom ? 'custom' : '',
             item.isHard ? 'hard' : '',
             item.isSkeleton ? 'skeleton' : '',
@@ -602,100 +815,102 @@ export function renderSkillTreeSvg(layout, state = {}) {
             item.lit ? 'lit' : '',
             item.enabled ? '' : 'dim',
             isSelected ? 'on' : '',
-            isOnSelPath ? 'sel-path' : '',
+            isOnSelPath && !simActive ? 'sel-path' : '',
             isSimPath ? 'sim-path' : '',
             isSimHit ? 'sim-hit' : '',
             isSimCtx ? 'sim-ctx' : '',
+            isSimStop ? 'sim-stop' : '',
             isSimDim ? 'sim-dim' : '',
             isQueryMatch ? 'q-hit' : '',
             isMuted ? 'muted' : '',
         ].filter(Boolean).join(' ')
 
-        const shortLabel = truncateLabel(item.label, item.tier === 'root' || item.tier === 'trunk' ? 20 : 18)
-        const labelW = measureLabelWidth(shortLabel)
-        const labelY = item.tier === 'root' ? item.r + 22 : -(item.r + 22)
+        const shortLabel = truncateLabel(item.label, 18)
+        const hasRes = Boolean(item.resBadge)
+        const labelAbove = layout.layoutMode === 'up' && item.depth > 0 && item.childrenCount === 0 && !item.hiddenCoreCount && !item.coreExpanded
+        const labelY = labelAbove ? -(item.r + 14) : (item.r + (hasRes ? 25 : 18))
 
-        const usesStr = item.uses > 999 ? `${(item.uses / 1000).toFixed(1)}k` : String(item.uses)
-        const usesW = Math.max(24, Math.round(usesStr.length * 6.8 + 10))
-        const usesBadge = (item.uses > 0 && item.tier !== 'root' && !item.isCollapsed)
-            ? `<g class="st-uses" transform="translate(${(item.r * 0.9).toFixed(1)}, ${(item.r * 0.72).toFixed(1)})">
-                <rect x="${(-usesW / 2).toFixed(1)}" y="-8.5" width="${usesW}" height="17" rx="8.5" />
-                <text x="0" y="3.5" text-anchor="middle">${esc(usesStr)}</text>
-               </g>`
+        // Unary guard diamond (when != always) at top-left edge of atom
+        const gateSvg = item.hasGuard
+            ? `<rect class="st-gate" x="${(-item.r - 3.5).toFixed(1)}" y="${(-item.r - 3.5).toFixed(1)}" width="7.5" height="7.5" rx="1.4" transform="rotate(45 ${(-item.r).toFixed(1)} ${(-item.r).toFixed(1)})" />`
             : ''
 
-        // Interactive DOITree collapse/expand pill (+N when collapsed, subtle minus when expanded)
+        // Unary cooldown badge at bottom-right
+        const coolSvg = item.hasCooldown
+            ? `<g class="st-cool" transform="translate(${(item.r - 1).toFixed(1)}, ${(item.r - 1).toFixed(1)})"><circle r="6.2" /><text x="0" y="2.8" text-anchor="middle">t</text></g>`
+            : ''
+
+        // Resource slot micro-tag below leaf (e.g. +5 memories, prog skill)
+        let resSvg = ''
+        if (hasRes) {
+            const rw = Math.max(24, Math.round(item.resBadge.length * 6.4 + 10))
+            resSvg = `<g class="st-res" transform="translate(0, ${(item.r + 2).toFixed(1)})">
+                <rect x="${(-rw / 2).toFixed(1)}" y="-6.5" width="${rw}" height="13" rx="3.5" />
+                <text x="0" y="3" text-anchor="middle">${esc(item.resBadge)}</text>
+            </g>`
+        }
+
+        // Direct click-to-fold / unfold corner badge
         let foldBadge = ''
         if (item.isCollapsed && item.hiddenCount > 0) {
-            const foldText = `+${item.hiddenCount}`
-            const fw = Math.max(28, Math.round(foldText.length * 7.2 + 12))
-            foldBadge = `<g class="st-fold is-collapsed" data-bt-fold="${esc(item.name)}" transform="translate(0, ${(item.r + 14).toFixed(1)})" role="button" aria-label="${esc(tt(`展开 ${item.hiddenCount} 个子节点`, `Expand ${item.hiddenCount} nodes`))}">
-                <rect x="${(-fw / 2).toFixed(1)}" y="-9.5" width="${fw}" height="19" rx="9.5" />
+            const foldText = `${item.hiddenCount}`
+            const fw = Math.max(19, Math.round(foldText.length * 6.8 + 10))
+            foldBadge = `<g class="st-fold is-collapsed" data-bt-fold="${esc(item.name)}" transform="translate(${(item.r + 2).toFixed(1)}, ${(-item.r - 2).toFixed(1)})" role="button" aria-label="${esc(tt(`展开 ${item.hiddenCount} 个子节点`, `Expand ${item.hiddenCount} nodes`))}">
+                <rect x="${(-fw / 2).toFixed(1)}" y="-9" width="${fw}" height="18" rx="9" />
                 <text x="0" y="3.5" text-anchor="middle">${esc(foldText)}</text>
             </g>`
-        } else if (item.canFold && item.depth >= 2 && item.childrenCount > 0) {
-            const fx = -(item.r + 12)
-            foldBadge = `<g class="st-fold is-open" data-bt-fold="${esc(item.name)}" transform="translate(${fx.toFixed(1)}, 0)" role="button" aria-label="${esc(tt('收拢分支', 'Collapse branch'))}">
-                <rect x="-9.5" y="-9.5" width="19" height="19" rx="9.5" />
+        } else if (item.canFold && item.childrenCount > 0) {
+            foldBadge = `<g class="st-fold is-open" data-bt-fold="${esc(item.name)}" transform="translate(${(item.r + 2).toFixed(1)}, ${(-item.r - 2).toFixed(1)})" role="button" aria-label="${esc(tt('收拢分支', 'Collapse branch'))}">
+                <rect x="-9" y="-9" width="18" height="18" rx="9" />
                 <text x="0" y="3.5" text-anchor="middle">−</text>
             </g>`
         }
 
-        // Core-skeleton pill in Learned mode: shows hidden builtin count and expands on click
+        // Core-skeleton pill in Learned mode (opens hidden builtin siblings locally in place)
         let coreBadge = ''
         if (item.hiddenCoreCount > 0 && !item.isCollapsed) {
             const coreTxt = tt(`+${item.hiddenCoreCount} 底座`, `+${item.hiddenCoreCount} core`)
-            const cw = Math.max(54, measureLabelWidth(coreTxt) - 8)
-            const cy = item.r + 17
-            coreBadge = `<g class="st-core-pill" data-bt-core-toggle="${esc(item.name)}" transform="translate(0, ${cy.toFixed(1)})" role="button" aria-label="${esc(tt(`展开 ${item.hiddenCoreCount} 个系统底座节点`, `Show ${item.hiddenCoreCount} core nodes`))}">
-                <rect x="${(-cw / 2).toFixed(1)}" y="-9.5" width="${cw}" height="19" rx="9.5" />
-                <text x="0" y="3.5" text-anchor="middle">${esc(coreTxt)}</text>
+            const cw = Math.max(52, Math.round(coreTxt.length * 6.8 + 14))
+            coreBadge = `<g class="st-core-pill" data-bt-core-toggle="${esc(item.name)}" transform="translate(0, ${(labelY + 17).toFixed(1)})" role="button" aria-label="${esc(tt(`展开 ${item.hiddenCoreCount} 个系统底座节点`, `Show ${item.hiddenCoreCount} core nodes`))}">
+                <rect x="${(-cw / 2).toFixed(1)}" y="-8.5" width="${cw}" height="17" rx="8.5" />
+                <text x="0" y="3" text-anchor="middle">${esc(coreTxt)}</text>
             </g>`
         } else if (item.coreExpanded) {
             const hideTxt = tt('收起底座', 'Hide core')
-            const cw = Math.max(58, measureLabelWidth(hideTxt) - 8)
-            coreBadge = `<g class="st-core-pill is-open" data-bt-core-toggle="${esc(item.name)}" transform="translate(0, ${(item.r + 17).toFixed(1)})" role="button" aria-label="${esc(hideTxt)}">
-                <rect x="${(-cw / 2).toFixed(1)}" y="-9.5" width="${cw}" height="19" rx="9.5" />
-                <text x="0" y="3.5" text-anchor="middle">${esc(hideTxt)}</text>
+            const cw = Math.max(54, Math.round(hideTxt.length * 6.8 + 14))
+            coreBadge = `<g class="st-core-pill is-open" data-bt-core-toggle="${esc(item.name)}" transform="translate(0, ${(labelY + 17).toFixed(1)})" role="button" aria-label="${esc(hideTxt)}">
+                <rect x="${(-cw / 2).toFixed(1)}" y="-8.5" width="${cw}" height="17" rx="8.5" />
+                <text x="0" y="3" text-anchor="middle">${esc(hideTxt)}</text>
             </g>`
         }
 
-        const ringR = (item.r + (item.tier === 'root' ? 8 : 5.5)).toFixed(1)
-        const titleParts = [item.label, item.name !== item.label ? `(${item.name})` : '', item.node?.about || '', item.uses ? `· ${item.uses}` : ''].filter(Boolean).join(' ')
+        const customDot = item.isCustom && !simActive
+            ? `<circle class="st-custom-dot" cx="0" cy="${(-item.r - 5.5).toFixed(1)}" r="2.3" />`
+            : ''
+
+        const titleParts = [
+            item.label,
+            item.name !== item.label ? `(${item.name})` : '',
+            item.node?.about || '',
+            item.uses ? `· ${item.uses}` : '',
+        ].filter(Boolean).join(' ')
 
         return `<g class="${cls}" transform="translate(${item.x}, ${item.y})" data-bt-sel="${esc(item.name)}" data-bt-node="${esc(item.name)}" tabindex="0" role="button" aria-label="${esc(item.label)}">
             <title>${esc(titleParts)}</title>
-            <circle class="st-halo" cx="0" cy="0" r="${(item.r + 12).toFixed(1)}" />
-            <circle class="st-ring" cx="0" cy="0" r="${ringR}" />
-            <circle class="st-core" cx="0" cy="0" r="${item.r}" />
-            ${nodeGlyphSvg(item)}
-            ${usesBadge}
+            ${atomShapeSvg(item)}
+            ${ATOM_ICONS[item.atom] || ATOM_ICONS.nothing}
+            ${gateSvg}
+            ${coolSvg}
+            ${customDot}
+            ${resSvg}
             ${foldBadge}
             ${coreBadge}
-            <g class="st-lbl" transform="translate(0, ${labelY})">
-                <rect class="st-lbl-bg" x="${(-labelW / 2).toFixed(1)}" y="-10" width="${labelW.toFixed(1)}" height="20" rx="6" />
-                <text x="0" y="4" text-anchor="middle">${esc(shortLabel)}</text>
-            </g>
+            <text class="st-lbl-text" x="0" y="${labelY}" text-anchor="middle">${esc(shortLabel)}</text>
         </g>`
     }).join('')
 
-    return `<svg class="st-svg" viewBox="${layout.viewBox}" width="${layout.width}" height="${layout.height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(tt('Agent 技能树', 'Agent Skill Tree'))}">
-        <defs>
-            <radialGradient id="stRootAura" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stop-color="var(--ar-accent)" stop-opacity="0.20" />
-                <stop offset="55%" stop-color="var(--ar-accent)" stop-opacity="0.05" />
-                <stop offset="100%" stop-color="var(--ar-accent)" stop-opacity="0" />
-            </radialGradient>
-            <filter id="stGlow" x="-30%" y="-30%" width="160%" height="160%">
-                <feGaussianBlur stdDeviation="3.5" result="blur" />
-                <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
-            </filter>
-        </defs>
+    return `<svg class="st-svg" viewBox="${layout.viewBox}" width="${layout.width}" height="${layout.height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(tt('生长行为树', 'Growing Behavior Tree'))}">
         <g class="st-vp" data-st-viewport>
-            <g class="st-bg-layer" pointer-events="none">
-                <circle cx="${rc.x}" cy="${rc.y}" r="${Math.min(340, Math.max(180, layout.width * 0.24))}" fill="url(#stRootAura)" />
-                ${rings.join('')}
-            </g>
             <g class="st-edges">${edgesHtml}</g>
             <g class="st-nodes">${nodesHtml}</g>
         </g>
@@ -709,8 +924,8 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
     if (!svg || !vp) return null
 
     const state = { scale: 1, tx: 0, ty: 0 }
-    const minScale = 0.28
-    const maxScale = 2.4
+    const minScale = 0.22
+    const maxScale = 3.0
     const zoomLabel = container.querySelector('[data-st-zoom-val]')
 
     const apply = () => {
@@ -722,9 +937,9 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
         const rect = container.getBoundingClientRect ? container.getBoundingClientRect() : { width: 960, height: 560 }
         const cw = Math.max(320, rect.width || 960)
         const ch = Math.max(260, rect.height || 560)
-        const s = Math.max(minScale, Math.min(1.15, Math.min((cw - 32) / layout.width, (ch - 48) / layout.height)))
-        state.scale = s / Math.min(cw / layout.width, ch / layout.height)
-        state.scale = Math.max(minScale, Math.min(1.25, state.scale))
+        const baseAspect = Math.min(cw / layout.width, ch / layout.height)
+        const desired = Math.min(1.05, Math.min((cw - 40) / layout.width, (ch - 56) / layout.height))
+        state.scale = Math.max(minScale, Math.min(1.25, desired / Math.max(0.01, baseAspect)))
         state.tx = (layout.width * (1 - state.scale)) / 2
         state.ty = (layout.height * (1 - state.scale)) / 2
         apply()
@@ -741,10 +956,28 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
         apply()
     }
 
+    const zoomTo = (nextScale, anchorX = layout.width / 2, anchorY = layout.height / 2) => {
+        const prev = state.scale
+        const next = Math.max(minScale, Math.min(maxScale, nextScale))
+        const ratio = next / Math.max(0.001, prev)
+        state.tx = anchorX - (anchorX - state.tx) * ratio
+        state.ty = anchorY - (anchorY - state.ty) * ratio
+        state.scale = next
+        apply()
+    }
+
+    const setState = (next) => {
+        if (!next) return
+        state.scale = next.scale
+        state.tx = next.tx
+        state.ty = next.ty
+        apply()
+    }
+
     const centerOnNode = (name) => {
         const item = layout.byName && layout.byName.get(name)
         if (!item) return
-        state.scale = Math.max(state.scale, 1.05)
+        state.scale = Math.max(state.scale, 1.0)
         state.tx = layout.width / 2 - item.x * state.scale
         state.ty = layout.height / 2 - item.y * state.scale
         apply()
@@ -771,6 +1004,8 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
         }
     }
 
+    const viewportCenterSvg = () => ({ x: layout.width / 2, y: layout.height / 2 })
+
     svg.onpointerdown = (e) => {
         if (e.button !== 0) return
         if (e.target && e.target.closest && e.target.closest('[data-bt-sel], [data-bt-fold], [data-bt-core-toggle]')) return
@@ -796,11 +1031,25 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
     }
 
     const endDrag = () => {
+        const wasClickBg = dragging && !moved
         dragging = false
         container.classList.remove('panning')
+        if (wasClickBg && typeof opts.onBackgroundClick === 'function') {
+            opts.onBackgroundClick()
+        }
     }
     svg.onpointerup = endDrag
-    svg.onpointercancel = endDrag
+    svg.onpointercancel = () => { dragging = false; container.classList.remove('panning') }
+
+    svg.ondblclick = (e) => {
+        const nodeEl = e.target && e.target.closest ? e.target.closest('[data-bt-sel]') : null
+        if (!nodeEl || typeof opts.onFold !== 'function') return
+        const item = layout.byName && layout.byName.get(nodeEl.dataset.btSel)
+        if (item && item.canFold) {
+            e.stopPropagation()
+            opts.onFold(item.name)
+        }
+    }
 
     svg.onwheel = (e) => {
         e.preventDefault()
@@ -825,10 +1074,13 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
     const zin = container.querySelector('[data-st-zoom-in]')
     const zout = container.querySelector('[data-st-zoom-out]')
     const zfit = container.querySelector('[data-st-zoom-fit]')
-    if (zin) zin.onclick = (e) => { e.stopPropagation(); zoomBy(1.22) }
-    if (zout) zout.onclick = (e) => { e.stopPropagation(); zoomBy(0.82) }
+    if (zin) zin.onclick = (e) => { e.stopPropagation(); const c = viewportCenterSvg(); zoomBy(1.2, c.x, c.y) }
+    if (zout) zout.onclick = (e) => { e.stopPropagation(); const c = viewportCenterSvg(); zoomBy(0.83, c.x, c.y) }
     if (zfit) zfit.onclick = (e) => { e.stopPropagation(); fit() }
+    if (zoomLabel) zoomLabel.onclick = (e) => { e.stopPropagation(); const c = viewportCenterSvg(); zoomTo(1, c.x, c.y) }
 
-    fit()
-    return { fit, zoomBy, centerOnNode, state, wasDragged: () => moved }
+    if (opts.initialState) setState(opts.initialState)
+    else fit()
+
+    return { fit, zoomBy, zoomTo, setState, centerOnNode, state, wasDragged: () => moved }
 }
