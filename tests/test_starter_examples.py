@@ -1,4 +1,4 @@
-"""Contract tests verifying examples/minimal-package and examples/minimal-channel stay valid and green."""
+"""Contract tests verifying starter examples under examples/ stay valid and green."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import check as package_check  # noqa: E402
 EXAMPLES = (
     ROOT / "examples/minimal-package",
     ROOT / "examples/minimal-channel",
+    ROOT / "examples/digest-skill",
 )
 
 

@@ -1,0 +1,6 @@
+[package]
+name = "digest-skill"
+version = "0.1.0"
+summary = "Stdlib-only daily digest skill summarizing Markdown logs, JSON/JSONL logs, and RSS feeds"
+harness = ">=0.89.0,<2"
+license = "MIT"

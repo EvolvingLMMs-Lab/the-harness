@@ -1,0 +1,6 @@
+name = "digest"
+summary = "Summarize local Markdown logs, JSON/JSONL records, and RSS/Atom feeds into a daily digest."
+layer = "extra"
+mixin = "skills.digest:DigestSkill"
+exports = ["summarize_digest"]
+embodiments = ["*"]
