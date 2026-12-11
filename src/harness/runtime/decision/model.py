@@ -7,8 +7,10 @@ harness content parts (`input_text`, `input_image`).
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from http.client import HTTPException
 import json
 import os
+import random
 import re
 import time
 from urllib.error import HTTPError
@@ -72,7 +74,7 @@ MODEL_KEYS = {
     "temperature": "sampling temperature (default: the provider's)",
     "stream": "stream the reply: a dead connection shows within the read timeout while a model thinks",
     "timeout_seconds": "read timeout of one request (default 300)",
-    "retries": "retries of a failed request (default 2)",
+    "retries": "retries of a failed request (default 4)",
     "retry_seconds": "keep retrying transient failures until this long after the request started",
     "extra_body": "extra request fields for OpenAI-compatible servers (e.g. max_image_side)",
     "images": "false for a model that reads no images: none is sent to it (default: it reads them)",
@@ -380,7 +382,7 @@ class ChatModel:
             )
         self.max_tokens_key = str(config.get("max_tokens_key") or "max_tokens")
         self.temperature = config.get("temperature")
-        self.retries = int(config.get("retries", 2))
+        self.retries = int(config.get("retries", 4))
         # Keep retrying transient failures until this many seconds have passed since the
         # request started (at least `retries` times). The environment does not advance while
         # the model is being called, so waiting out an outage costs wall time only.
@@ -542,7 +544,7 @@ class ChatModel:
                 waited = time.perf_counter() - started
                 if attempt > self.retries and (self.retry_seconds is None or waited >= self.retry_seconds):
                     raise last_error
-                delay = min(2 ** (attempt - 1) * 5, 30 if self.retry_seconds is None else 60)
+                delay = min(2 ** (attempt - 1) * 5, 30 if self.retry_seconds is None else 60) * random.uniform(0.8, 1.2)
                 if cancellation is None:
                     time.sleep(delay)
                 else:
@@ -591,7 +593,8 @@ class ChatModel:
                 continue
             choices = body.get("choices") or []
             if len(choices) != 1:
-                raise ValueError(f"Expected one completion choice, got {len(choices)}")
+                last_error = ValueError(f"Expected one completion choice, got {len(choices)}")
+                continue
             message = choices[0].get("message") or {}
             usage = body.get("usage") or {}
             raw_tool_calls = message.get("tool_calls") or []
@@ -756,7 +759,7 @@ def _provider_errors():
             429: "Wait before retrying, or check the provider's rate limit and remaining quota.",
         }.get(error.code, "The provider is temporarily unavailable; retry later." if error.code >= 500 else "")
         raise RuntimeError(f"Provider HTTP {error.code}: {detail}" + (f"\n{hint}" if hint else "")) from error
-    except OSError as error:
+    except (OSError, HTTPException) as error:
         raise RuntimeError(f"Provider request failed: {getattr(error, 'reason', error)}\n"
                            "Check the model endpoint and network connection, then retry.") from error
 
@@ -805,7 +808,10 @@ def _read_sse(lines, on_text=None):
             continue
         if data == "[DONE]":
             break
-        chunk = json.loads(data)
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError as err:
+            raise OSError(f"stream returned truncated JSON chunk: {err}") from err
         if chunk.get("error"):
             return {"error": chunk["error"]}
         response_id = response_id or chunk.get("id")
