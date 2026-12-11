@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-11T08:26:22Z",
+ "updated": "2026-12-11T17:07:26Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -1607,6 +1607,32 @@
     }
    },
    "latest": "0.2.1"
+  },
+  "telegram": {
+   "summary": "A Telegram Bot channel with HTTPS long-polling, owner binding, pairing and group policies",
+   "versions": {
+    "0.1.0": {
+     "file": "telegram/0.1.0/telegram-0.1.0.tar.gz",
+     "sha256": "fa9de5a1cf9d1c91e8af810a6b068be4adc0740848773141026919069e7b9985",
+     "size": 20048,
+     "harness": ">=0.89.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "telegram"
+      ]
+     },
+     "published": "2026-12-11T17:07:26Z",
+     "yanked": false,
+     "readme": "telegram/0.1.0/README.md"
+    }
+   },
+   "latest": "0.1.0"
   },
   "watch": {
    "summary": "Overleaf commits, Hugging Face notifications and Weights & Biases runs as spaces, read with the logins their own tools keep",
