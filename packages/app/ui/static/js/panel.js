@@ -525,7 +525,7 @@ async function loadFileTab(app, chat, tab, key = panelKey(app, chat)) {
     }
     if (data.ambiguous) {
         tab.data.matches = data
-        if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
+        if (panelKey(app) === key && tabStore.activeTab(key) === tab) render(app, { force: false })
         return
     }
     tab.data.viewing = data
@@ -1687,6 +1687,7 @@ function buildArtifactHtml(tab) {
                     chat: aq.chat || '',
                     name: clean,
                     raw: '1',
+                    project_fallback: '1',
                 })
                 if (tok) q.set('token', tok)
                 return `/api/app/artifact?${q.toString()}`

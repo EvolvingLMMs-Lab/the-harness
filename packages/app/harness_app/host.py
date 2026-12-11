@@ -1435,7 +1435,8 @@ def artifacts(server, body):
 
 def artifact(server, body):
     """GET {identity, chat, name, raw?}: read one local Markdown/HTML/image/video artifact as JSON,
-    or serve its raw bytes with strict CSP and nosniff when `raw=1`."""
+    or serve its raw bytes with strict CSP and nosniff when `raw=1`. Markdown media may
+    opt into an exact project-root lookup with `project_fallback=1`."""
     import hashlib
     from urllib.parse import urlencode
 
@@ -1449,14 +1450,22 @@ def artifact(server, body):
     if raw_target.is_symlink():
         raise ValueError(f"artifact not found: {name}")
     target = raw_target.resolve()
+    raw_requested = str(_one(body, "raw") or "").lower() in ("1", "true")
+    mime = sdk.artifacts.chat_artifact_mime(name)
+    is_img = sdk.artifacts.is_image_artifact_mime(mime)
+    is_vid = sdk.artifacts.is_video_artifact_mime(mime)
+    # Markdown embeds prefer siblings. Only try an exact local root match, never a suffix search.
+    fallback = raw_requested and (is_img or is_vid) and _one(body, "project_fallback") == "1"
+    if fallback and not raw_target.exists():
+        root = _place_folder(server, identity, chat)
+        if root is not None and not (root / name).is_symlink():
+            hit = _try_file_in_root(root, name)
+            if hit is not None:
+                return file_response(hit[0].read_bytes(), mime, name, download=mime not in _INLINE_MEDIA_MIMES)
     if directory.resolve() not in target.parents or not target.is_file():
         raise ValueError(f"artifact not found: {name}")
     st = target.stat()
     raw_bytes = target.read_bytes()
-    mime = sdk.artifacts.chat_artifact_mime(target.name)
-    is_img = sdk.artifacts.is_image_artifact_mime(mime)
-    is_vid = sdk.artifacts.is_video_artifact_mime(mime)
-    raw_requested = str(_one(body, "raw") or "").lower() in ("1", "true")
     if raw_requested:
         headers = [
             ("X-Content-Type-Options", "nosniff"),

@@ -13,6 +13,44 @@ from harness_app import host as app_host
 
 
 class AppHostPathAndSymlinkSafetyTests(unittest.TestCase):
+    def test_markdown_media_prefers_artifacts_then_exact_project_root(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            project = root / "project"
+            project.mkdir()
+            artifacts = root / "artifacts"
+            artifacts.mkdir()
+            with (
+                patch.object(app_host, "_artifacts_dir", return_value=artifacts),
+                patch.object(app_host, "_place_folder", return_value=project),
+            ):
+                for name in ("root.png", "clip.mp4"):
+                    query = {"identity": "default", "chat": "main", "name": name, "raw": "1"}
+                    media = {**query, "project_fallback": "1"}
+                    (project / name).write_bytes(b"project")
+                    with self.assertRaises(ValueError):
+                        app_host.artifact(None, query)
+                    with self.assertRaises(ValueError):
+                        app_host.artifact(None, {**media, "raw": "0"})
+                    self.assertEqual(app_host.artifact(None, media)[0], b"project")
+                    (artifacts / name).write_bytes(b"artifact")
+                    self.assertEqual(app_host.artifact(None, media)[0], b"artifact")
+
+                if os.name != "nt":
+                    (project / "link.png").symlink_to(artifacts / "root.png")
+                    (project / "blocked.png").write_bytes(b"project")
+                    (artifacts / "blocked.png").symlink_to(project / "root.png")
+                    for name in ("link.png", "blocked.png"):
+                        with self.assertRaises(ValueError):
+                            app_host.artifact(None, {**media, "name": name})
+
+                (project / "docs").mkdir()
+                (project / "docs" / "nested.png").write_bytes(b"nested")
+                (project / "report.md").write_text("report", encoding="utf-8")
+                for name in ("missing.png", "nested.png", "report.md", "../root.png"):
+                    with self.assertRaises(ValueError):
+                        app_host.artifact(None, {**media, "name": name})
+
     def test_artifacts_dir_rejects_drive_relative_and_traversal_chat_ids(self):
         with tempfile.TemporaryDirectory() as td:
             row = {"folder": td}

@@ -753,9 +753,9 @@ test('panel opens doc-relative links with base_dir, previews video artifacts, an
 
     // Markdown artifact resolves sibling artifact images/videos via /api/app/artifact and workspace paths via /api/app/place_file
     await panel.openArtifact(app, 'research.md')
-    assert.match(paneEl.innerHTML, /<img class="md-img" src="\/api\/app\/artifact\?[^"]*identity=gemini[^"]*chat=chat-links-media[^"]*name=skill-tree\.png[^"]*raw=1/)
+    assert.match(paneEl.innerHTML, /<img class="md-img" src="\/api\/app\/artifact\?[^"]*identity=gemini[^"]*chat=chat-links-media[^"]*name=skill-tree\.png[^"]*raw=1[^"]*project_fallback=1/)
     assert.match(paneEl.innerHTML, /<img class="md-img" src="\/api\/app\/place_file\?[^"]*identity=gemini[^"]*chat=chat-links-media[^"]*path=docs%2Farch\.png[^"]*raw=1/)
-    assert.match(paneEl.innerHTML, /<video class="md-vid" src="\/api\/app\/artifact\?[^"]*name=demo\.mp4[^"]*raw=1/)
+    assert.match(paneEl.innerHTML, /<video class="md-vid" src="\/api\/app\/artifact\?[^"]*name=demo\.mp4[^"]*raw=1[^"]*project_fallback=1/)
 
     // Absolute file outside connected project delegates cleanly to /api/app/open_path
     await panel.openFile(app, 'C:/external/report.txt')
