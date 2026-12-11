@@ -122,6 +122,15 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_tree_git_option_injection",
     "test_windows_isolation_and_codex_mcp_approval",
     "test_auto_title_fixes",
+    "test_bt_action_before_reply",
+    "test_bt_dry_run_simulator",
+    "test_bt_dynamic_context_behaviors",
+    "test_bt_natural_voice",
+    "test_bt_node_labels_ssot",
+    "test_bt_preview_and_observability",
+    "test_first_principles_bt_control",
+    "test_round12_tree_self_mechanics",
+    "test_skill_tree_api",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
