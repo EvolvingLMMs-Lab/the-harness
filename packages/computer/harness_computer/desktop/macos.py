@@ -60,7 +60,7 @@ from urllib.request import urlopen
 
 from . import ACTIONS, Backend, Delivery, NeedsPhysical
 from .cdp import DevTools, devtools_url, dispatch, page_session
-from harness.sdk import free_port
+from harness.sdk import free_port, responsible_process_path
 
 # Windows of the system every agent shares, by owner (the menu bar, the Dock, ...).
 SHARED_OWNERS = {"Window Server", "Dock", "SystemUIServer", "Control Center", "Notification Center", "Spotlight",
@@ -157,27 +157,11 @@ def _library(name):
 def responsible() -> str:
     """What the user allows in System Settings for this process: the app macOS holds
     responsible for it (the terminal or app that started it), else this Python."""
-    path = _responsible_path()
+    path = responsible_process_path(os.getpid())
     if path is None:
         return TERMINALS.get(os.environ.get("TERM_PROGRAM", "")) or os.path.realpath(sys.executable)
     app, bundle, _ = path.rpartition(".app/Contents/MacOS/")
     return os.path.basename(app) if bundle else path
-
-
-def _responsible_path():
-    """The program macOS holds responsible for this process's permissions, else None."""
-    if sys.platform != "darwin":
-        return None
-    system = ctypes.CDLL(None)
-    try:
-        responsible_for = system.responsibility_get_pid_responsible_for_pid
-    except AttributeError:
-        return None
-    responsible_for.argtypes, responsible_for.restype = [ctypes.c_int], ctypes.c_int
-    path = ctypes.create_string_buffer(4096)
-    if system.proc_pidpath(responsible_for(os.getpid()), path, len(path)) <= 0:
-        return None
-    return os.fsdecode(path.value)
 
 
 def permissions() -> dict:

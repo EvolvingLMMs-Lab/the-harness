@@ -1,12 +1,14 @@
 """An old running host cannot bypass a new client's execution contract."""
 from contextlib import nullcontext
+import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 import helpers
-from harness.host import Host, _same_code, identity, installed_packages
+from harness.host import Host, RemoteError, _same_code, identity, installed_packages, login
 from harness.host.server import HostServer
 from harness.packages import Packages
 
@@ -54,6 +56,82 @@ class UpgradeTests(unittest.TestCase):
         host = mock.Mock(state={**identity(), 'running': True})
         self.assertIs(_same_code(host, mock.Mock()), host)
         host.stop.assert_not_called()
+
+
+class AppOwnerTests(unittest.TestCase):
+    app = os.path.realpath("/Applications/The Harness.app/Contents/MacOS/the-harness")
+    terminal = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
+
+    def setUp(self):
+        self.host = Host("http://old", "old")
+        self.host.state = {**identity(), "running": False, "pid": 123}
+        self.fresh = Host("http://new", "new")
+        self.enterContext(mock.patch.dict(os.environ, {login.COMMAND_ENV: json.dumps([self.app, "--host"])}))
+        self.system = self.enterContext(mock.patch.object(login, "system", return_value="macos"))
+        self.caller = self.enterContext(mock.patch.object(login, "responsible_process_path",
+                                                          return_value=self.app))
+        self.owner = self.enterContext(mock.patch("harness.host.responsible_process_path",
+                                                  return_value=self.terminal))
+        self.enterContext(mock.patch("harness.host.check_data"))
+        self.enterContext(mock.patch("harness.host.read_address"))
+        self.enterContext(mock.patch("harness.host._reachable", return_value=self.host))
+        self.enterContext(mock.patch("harness.host._start_lock", return_value=nullcontext()))
+        self.stop = self.enterContext(mock.patch.object(self.host, "stop"))
+        self.spawn = self.enterContext(mock.patch("harness.host._spawn", return_value=self.fresh))
+        self.wait = self.enterContext(mock.patch("harness.host.wait_until", return_value=True))
+
+    def test_app_replaces_idle_host_owned_by_another_executable(self):
+        self.assertEqual(login.page()["page"], self.fresh.page())
+        self.owner.assert_called_once_with(123)
+        self.stop.assert_called_once_with()
+        self.spawn.assert_called_once()
+
+    def test_same_or_unknown_owner_keeps_the_host(self):
+        for owner in (self.app, None):
+            with self.subTest(owner=owner):
+                self.owner.return_value = owner
+                self.assertEqual(login.page()["page"], self.host.page())
+        self.stop.assert_not_called()
+        self.spawn.assert_not_called()
+
+    def test_busy_host_keeps_its_sessions(self):
+        self.host.state["running"] = True
+        self.assertEqual(login.page()["page"], self.host.page())
+        self.stop.assert_not_called()
+
+    def test_host_that_becomes_busy_before_stop_is_reused(self):
+        def became_busy():
+            self.host.state["running"] = True
+            raise RemoteError("sessions are open")
+
+        self.stop.side_effect = became_busy
+        self.assertEqual(login.page()["page"], self.host.page())
+        self.stop.assert_called_once_with()
+        self.wait.assert_not_called()
+        self.spawn.assert_not_called()
+
+    def test_cli_and_other_platforms_do_not_check_the_host_owner(self):
+        self.assertIs(Host.connect(), self.host)
+        for platform in ("linux", "windows"):
+            self.system.return_value = platform
+            self.assertEqual(login.page()["page"], self.host.page())
+        self.caller.assert_not_called()
+        self.owner.assert_not_called()
+        self.stop.assert_not_called()
+
+    def test_page_helper_itself_must_run_under_the_app(self):
+        for caller in (self.terminal, None):
+            self.caller.return_value = caller
+            self.assertEqual(login.page()["page"], self.host.page())
+        self.owner.assert_not_called()
+        self.stop.assert_not_called()
+
+    def test_missing_or_invalid_shell_launcher_keeps_the_host(self):
+        for launcher in ("", "invalid JSON", "[]"):
+            with self.subTest(launcher=launcher), mock.patch.dict(os.environ, {login.COMMAND_ENV: launcher}):
+                self.assertEqual(login.page()["page"], self.host.page())
+        self.caller.assert_not_called()
+        self.stop.assert_not_called()
 
 
 class PackageChangeTests(unittest.TestCase):

@@ -85,6 +85,29 @@ def service_environment(environment=None, log=None) -> dict:
     return result
 
 
+def responsible_process_path(pid: int) -> str | None:
+    """The executable macOS holds responsible for process `pid`, when it can be identified."""
+    if sys.platform != "darwin" or type(pid) is not int or not 0 < pid < 2**31:
+        return None
+    try:
+        import ctypes
+
+        system = ctypes.CDLL(None)
+        responsible_for = system.responsibility_get_pid_responsible_for_pid
+        responsible_for.argtypes, responsible_for.restype = [ctypes.c_int], ctypes.c_int
+        owner = responsible_for(pid)
+        if owner <= 0:
+            return None
+        proc_pidpath = system.proc_pidpath
+        proc_pidpath.argtypes, proc_pidpath.restype = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32], ctypes.c_int
+        path = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+        if proc_pidpath(owner, path, len(path)) > 0:
+            return os.fsdecode(path.value)
+    except (AttributeError, ImportError, OSError):
+        pass  # The responsibility API is private and may be unavailable.
+    return None
+
+
 def pid_alive(pid, *, reap: bool = False) -> bool:
     """Whether process `pid` runs on this computer. A process we may not query runs (access
     denied means it exists); this process runs; a zombie (exited, not yet reaped) does not,

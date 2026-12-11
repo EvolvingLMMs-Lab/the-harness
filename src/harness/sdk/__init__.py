@@ -17,7 +17,8 @@ version. Its names, by what they are for:
                    Admission (the host side of a managed kernel: its proposals admitted as units)
     Workers        WORKER_METHODS, create_server, BenchWorker (what a benchmark's worker
                    shares), Action, Observation, Transition, EpisodeCursor, OutcomeToken,
-                   pid_alive, file_lock, hidden_window_kwargs, start_detached, data_url, image_data_url, decode_data_url, encode_png, fit_into,
+                   pid_alive, responsible_process_path, file_lock, hidden_window_kwargs, start_detached,
+                   data_url, image_data_url, decode_data_url, encode_png, fit_into,
                    finite_bounds, validate_vector, validate_position,
                    ShieldResult, PASS, REJECTED, finite, in_screen, bounded, reject,
                    Lanes, free_port, free_ports, OwnPort, git_revision, now, stamp
@@ -143,6 +144,7 @@ _NAMES = {
     "EpisodeCursor": "harness.core.codec:EpisodeCursor",
     "OutcomeToken": "harness.core.codec:OutcomeToken",
     "pid_alive": "harness.core.procs:pid_alive",
+    "responsible_process_path": "harness.core.procs:responsible_process_path",
     "file_lock": "harness.core.procs:file_lock",
     "SHARED_LOCK_DIR": "harness.core.procs:SHARED_LOCK_DIR",
     "hidden_window_kwargs": "harness.core.procs:hidden_window_kwargs",
