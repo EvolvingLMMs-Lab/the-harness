@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-11T17:07:49Z",
+ "updated": "2026-12-11T19:27:48Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -760,9 +760,67 @@
      "yanked": false,
      "readme": "computer/0.10.1/README.md",
      "changelog": "computer/0.10.1/CHANGELOG.md"
+    },
+    "0.10.2": {
+     "file": "computer/0.10.2/computer-0.10.2.tar.gz",
+     "sha256": "ab49b2eaa9ba22a172fce972b45e7bcae693d5cffcf9077f1ab783d3381c2485",
+     "size": 205727,
+     "harness": ">=0.91.2,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "desktop"
+      ],
+      "embodiments": [
+       "computer",
+       "ubuntu"
+      ],
+      "skills": [
+       "desktop",
+       "physical",
+       "screens",
+       "windowtools"
+      ],
+      "benches": [
+       "computer"
+      ],
+      "spaces": [
+       "computer"
+      ],
+      "prompts": [
+       "computer",
+       "desktop"
+      ],
+      "experiments": [
+       "computer"
+      ],
+      "settings": [
+       "computer",
+       "physical",
+       "privacy"
+      ],
+      "host": [
+       "harness_computer.host"
+      ],
+      "workspaces": [
+       "apps",
+       "browser",
+       "desktop",
+       "display"
+      ]
+     },
+     "published": "2026-12-11T19:27:37Z",
+     "yanked": false,
+     "readme": "computer/0.10.2/README.md",
+     "changelog": "computer/0.10.2/CHANGELOG.md"
     }
    },
-   "latest": "0.10.1"
+   "latest": "0.10.2"
   },
   "discord": {
    "summary": "A Discord Bot channel with Gateway WebSocket events, owner binding, pairing and guild channel/thread policies",
@@ -786,9 +844,30 @@
      "published": "2026-12-11T17:07:49Z",
      "yanked": false,
      "readme": "discord/0.1.0/README.md"
+    },
+    "0.2.0": {
+     "file": "discord/0.2.0/discord-0.2.0.tar.gz",
+     "sha256": "0a8f56fa8346feb47298e5f8c96d6d2a22d55ac127074558488a21f30aee740a",
+     "size": 18311,
+     "harness": ">=0.91.2,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "discord"
+      ]
+     },
+     "published": "2026-12-11T19:27:41Z",
+     "yanked": false,
+     "readme": "discord/0.2.0/README.md",
+     "changelog": "discord/0.2.0/CHANGELOG.md"
     }
    },
-   "latest": "0.1.0"
+   "latest": "0.2.0"
   },
   "eval": {
    "summary": "Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement",
@@ -1656,9 +1735,30 @@
      "published": "2026-12-11T17:07:26Z",
      "yanked": false,
      "readme": "telegram/0.1.0/README.md"
+    },
+    "0.2.0": {
+     "file": "telegram/0.2.0/telegram-0.2.0.tar.gz",
+     "sha256": "96ab04cd75d5fadc148aaccdd3430125c44c63c5759d27081a4c17d6107a196f",
+     "size": 20173,
+     "harness": ">=0.91.2,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "telegram"
+      ]
+     },
+     "published": "2026-12-11T19:27:48Z",
+     "yanked": false,
+     "readme": "telegram/0.2.0/README.md",
+     "changelog": "telegram/0.2.0/CHANGELOG.md"
     }
    },
-   "latest": "0.1.0"
+   "latest": "0.2.0"
   },
   "watch": {
    "summary": "Overleaf commits, Hugging Face notifications and Weights & Biases runs as spaces, read with the logins their own tools keep",
