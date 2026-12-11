@@ -126,6 +126,51 @@ _END_TURN_SILENT_TOOL: dict[str, Any] = {
 }
 
 
+def validate_tool_arguments(
+    name: str,
+    args: dict[str, Any],
+    schema: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Validate ``args`` against a tool's JSON Schema before invoking the Python callable.
+
+    Returns ``None`` when valid, or a structured error payload (always containing ``"error"``
+    and ``"valid_fields"``) when ``additionalProperties`` is ``False`` and unexpected keys
+    are passed, or when declared ``required`` fields are missing.
+    """
+    if not isinstance(schema, dict):
+        return None
+    properties = schema.get("properties")
+    valid_fields = sorted(properties.keys()) if isinstance(properties, dict) else []
+    if schema.get("additionalProperties") is False and isinstance(properties, dict):
+        unexpected = sorted(k for k in args if k not in properties)
+        if unexpected:
+            valid_list = ", ".join(valid_fields) if valid_fields else "(none)"
+            bad_list = ", ".join(repr(k) for k in unexpected)
+            return {
+                "error": (
+                    f"invalid arguments for {name}: unexpected field(s) {bad_list}; "
+                    f"valid fields are: {valid_list}"
+                ),
+                "unexpected_fields": unexpected,
+                "valid_fields": valid_fields,
+            }
+    required = schema.get("required")
+    if isinstance(required, (list, tuple)):
+        missing = [k for k in required if k not in args]
+        if missing:
+            valid_list = ", ".join(valid_fields) if valid_fields else "(none)"
+            miss_list = ", ".join(repr(k) for k in missing)
+            return {
+                "error": (
+                    f"invalid arguments for {name}: missing required field(s) {miss_list}; "
+                    f"valid fields are: {valid_list}"
+                ),
+                "missing_fields": missing,
+                "valid_fields": valid_fields,
+            }
+    return None
+
+
 def _fallback_schema(fn) -> tuple[str, dict[str, Any]]:
     """Derive a minimal JSON Schema from a Python callable when no `_mcp_schema` is attached."""
     doc = (inspect.getdoc(fn) or "").splitlines()

@@ -76,7 +76,7 @@ from harness.runtime.decision.messages import (chunk_messages_by_tokens, clear_r
 from harness.runtime.decision.model import is_context_overflow, parse_context_overflow_limit
 from harness.runtime.decision.protocol import (DIRECT_KINDS, KINDS, ProtocolError, looks_like_action,
                                                parse_reply, wait_check, wait_seconds)
-from harness.runtime.decision.tools import build_native_tools
+from harness.runtime.decision.tools import build_native_tools, validate_tool_arguments
 
 import harness.runtime.learning.views as library_view
 
@@ -1251,21 +1251,32 @@ class TaskRun:
             self.trace.emit("host_tool", namespace=namespace, name=name, ok=False, error=reply["error"],
                             refused=False, error_kind="failed")
         else:
-            try:
-                value = fn(*args, **kwargs)
-                if (namespace == "life" and name == "end_turn_silent"
-                        and isinstance(value, dict) and value.get("silent")):
-                    with self._condition:
-                        self._silent_done_note = str(value.get("note") or "no reply needed")
-                reply = {"value": value}
-                self.trace.emit("host_tool", namespace=namespace, name=name, args=args, kwargs=kwargs, ok=True,
-                                result=value)
-            except Exception as error:
-                is_refused = self._is_host_tool_refusal(error)
-                reply = {"error": str(error) or type(error).__name__}
+            schema = getattr(fn, "_mcp_schema", None)
+            validation = (
+                validate_tool_arguments(f"{namespace}__{name}", kwargs, schema)
+                if (not args and isinstance(kwargs, dict))
+                else None
+            )
+            if validation is not None:
+                reply = validation
                 self.trace.emit("host_tool", namespace=namespace, name=name, args=args, kwargs=kwargs, ok=False,
-                                error=reply["error"], refused=is_refused,
-                                error_kind="refused" if is_refused else "failed")
+                                error=validation["error"], refused=False, error_kind="invalid_arguments")
+            else:
+                try:
+                    value = fn(*args, **kwargs)
+                    if (namespace == "life" and name == "end_turn_silent"
+                            and isinstance(value, dict) and value.get("silent")):
+                        with self._condition:
+                            self._silent_done_note = str(value.get("note") or "no reply needed")
+                    reply = {"value": value}
+                    self.trace.emit("host_tool", namespace=namespace, name=name, args=args, kwargs=kwargs, ok=True,
+                                    result=value)
+                except Exception as error:
+                    is_refused = self._is_host_tool_refusal(error)
+                    reply = {"error": str(error) or type(error).__name__}
+                    self.trace.emit("host_tool", namespace=namespace, name=name, args=args, kwargs=kwargs, ok=False,
+                                    error=reply["error"], refused=is_refused,
+                                    error_kind="refused" if is_refused else "failed")
         kernel = self.kernel
         if kernel is not None and identifier is not None:
             kernel.answer(identifier, reply)
@@ -4085,7 +4096,26 @@ class TaskRun:
                 interrupted_now = self._interrupt
             if interrupted_now:
                 interrupted_in_batch = True
-                _append_tool_result(call_id, name or "tool", json.dumps({"interrupted": True}))
+                dropped_name = name or "tool"
+                summary.setdefault("dropped_tools", []).append(dropped_name)
+                if name in self._native_host_map:
+                    ns, sub = self._native_host_map[name]
+                    trace.emit(
+                        "host_tool",
+                        namespace=ns,
+                        name=sub,
+                        args=[],
+                        kwargs={},
+                        ok=False,
+                        dropped=True,
+                        error="tool call dropped because turn was interrupted",
+                        error_kind="dropped",
+                    )
+                _append_tool_result(
+                    call_id,
+                    dropped_name,
+                    json.dumps({"interrupted": True, "dropped": True}),
+                )
                 continue
             raw_args = fn.get("arguments") or "{}"
             try:
@@ -4114,6 +4144,16 @@ class TaskRun:
                 if not callable(host_fn):
                     _append_tool_result(call_id, name, json.dumps({"error": f"unknown host tool {name}"}))
                     batch_errors.append(f"{name}: unknown host tool")
+                    self.reason = "error"
+                    continue
+                schema = getattr(host_fn, "_mcp_schema", None)
+                validation = validate_tool_arguments(name, args, schema)
+                if validation is not None:
+                    err_text = validation["error"]
+                    trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs=args, ok=False, error=err_text,
+                               refused=False, error_kind="invalid_arguments")
+                    _append_tool_result(call_id, name, json.dumps(validation, ensure_ascii=False))
+                    batch_errors.append(f"{name}: {err_text[:120]}")
                     self.reason = "error"
                     continue
                 try:
