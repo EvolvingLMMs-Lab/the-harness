@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-11T17:07:26Z",
+ "updated": "2026-12-11T17:07:49Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -763,6 +763,32 @@
     }
    },
    "latest": "0.10.1"
+  },
+  "discord": {
+   "summary": "A Discord Bot channel with Gateway WebSocket events, owner binding, pairing and guild channel/thread policies",
+   "versions": {
+    "0.1.0": {
+     "file": "discord/0.1.0/discord-0.1.0.tar.gz",
+     "sha256": "5c5fc88c334d014bd2ff5c97d3c21b8660169ca784f1a690941bc8507b9bf2ac",
+     "size": 18202,
+     "harness": ">=0.89.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "discord"
+      ]
+     },
+     "published": "2026-12-11T17:07:49Z",
+     "yanked": false,
+     "readme": "discord/0.1.0/README.md"
+    }
+   },
+   "latest": "0.1.0"
   },
   "eval": {
    "summary": "Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement",
