@@ -259,6 +259,39 @@ class TuiThinkingDisplayTests(unittest.TestCase):
         self.assertEqual(len(rendered), 1)
         self.assertIn("Step A", rendered[0].plain)
 
+    def test_classic_task_show_wires_thinking_mode_through_transcript_items(self):
+        from types import SimpleNamespace
+        from harness.core.lanes import Lanes
+
+        record = {"event": "thought_segment", "text": "Step A\nStep B"}
+
+        def _run_show(mode: str) -> list:
+            printed = []
+            chat = object.__new__(TuiChat)
+            chat.generation = 0
+            chat.program = None
+            chat.host = None
+            chat.seen = []
+            chat.answers = []
+            chat.names = {}
+            chat.lanes = Lanes()
+            chat.thinking_mode = mode
+            chat.app = SimpleNamespace(invalidate=lambda: None)
+            chat._print = lambda *lines: printed.extend(lines)
+            chat.show(record)
+            return printed
+
+        collapsed = _run_show("collapsed")
+        self.assertEqual(len(collapsed), 1)
+        self.assertEqual(collapsed[0].plain, "  · Thought")
+
+        expanded = _run_show("expanded")
+        self.assertEqual(len(expanded), 1)
+        self.assertIn("Step A", expanded[0].plain)
+        self.assertIn("Step B", expanded[0].plain)
+
+        self.assertEqual(_run_show("hidden"), [])
+
     def test_live_thinking_pane_streams_only_in_expanded_mode_before_text(self):
         chat = object.__new__(TuiChat)
         chat.live = {"text": "", "reasoning": "Analyzing step 1\nAnalyzing step 2"}
