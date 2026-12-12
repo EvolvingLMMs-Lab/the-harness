@@ -1173,17 +1173,40 @@ def settings(server, body):
                         live_place.row["proactive"] = value
         else:
             prev_model = identity.model_entry() if (section, key) == ("agent", "model") else None
+            move_ws = (section, key) == ("agent", "workspace_path") and (body.get("move") is True or _flag(body.get("move")))
             try:
-                identity.set_setting(key, value, section)
-                if (section, key) == ("agent", "workspace_path"):
-                    identity.workspace_dir(create=True)
+                if move_ws:
+                    if "main" in getattr(found, "busy", ()):
+                        raise Problem(
+                            "main conversation is running",
+                            "wait for the current turn to finish or stop it before moving the personal space folder",
+                            code="workspace_busy",
+                        )
                     old_main = found.sessions.pop("main", None)
                     if old_main is not None:
                         try:
                             old_main.close()
                         except Exception:
                             pass
-                elif (section, key) == ("agent", "model"):
+                    try:
+                        identity.move_workspace(value)
+                    except (ValueError, OSError) as error:
+                        raise Problem(
+                            str(error),
+                            "choose an empty or unused target folder",
+                            code="workspace_move_failed",
+                        ) from None
+                else:
+                    identity.set_setting(key, value, section)
+                    if (section, key) == ("agent", "workspace_path"):
+                        identity.workspace_dir(create=True)
+                        old_main = found.sessions.pop("main", None)
+                        if old_main is not None:
+                            try:
+                                old_main.close()
+                            except Exception:
+                                pass
+                if (section, key) == ("agent", "model"):
                     new_model = identity.model_entry()
                     if new_model != prev_model:
                         found.notify_model_changed(

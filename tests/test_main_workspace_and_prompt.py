@@ -302,6 +302,67 @@ class TestMainWorkspaceAndPrompt(unittest.TestCase):
         finally:
             life.close()
 
+    def test_move_workspace_physically_moves_and_reverses_files_safely(self):
+        from harness.sdk import Problem
+
+        ident = Identity("default")
+        orig_ws = ident.workspace_dir(create=True)
+        (orig_ws / "note.txt").write_text("hello ghost", encoding="utf-8")
+        (orig_ws / "sub").mkdir()
+        (orig_ws / "sub" / "a.md").write_text("nested", encoding="utf-8")
+
+        target_ws = (ident.root.parent / "workspaces" / "Nova").resolve()
+        moved = ident.move_workspace(str(target_ws))
+        self.assertEqual(moved["path"], str(target_ws))
+        self.assertEqual(ident.workspace_dir(create=False), target_ws)
+        self.assertEqual((target_ws / "note.txt").read_text(encoding="utf-8"), "hello ghost")
+        self.assertEqual((target_ws / "sub" / "a.md").read_text(encoding="utf-8"), "nested")
+        self.assertFalse(orig_ws.exists(), "old workspace directory must be moved rather than copied")
+
+        # Undo move back to default (None) even when an empty agents/<id>/workspace exists
+        orig_ws.mkdir(parents=True, exist_ok=True)
+        reverted = ident.move_workspace(None)
+        self.assertEqual(reverted["path"], str(orig_ws))
+        self.assertEqual(ident.workspace_dir(create=False), orig_ws)
+        self.assertNotIn("agent.workspace_path", ident.own())
+        self.assertEqual((orig_ws / "note.txt").read_text(encoding="utf-8"), "hello ghost")
+        self.assertFalse(target_ws.exists(), "moved-back directory must no longer remain at target")
+
+        # Non-empty target folder must be refused without losing files in either folder
+        non_empty = (ident.root.parent / "workspaces" / "Occupied").resolve()
+        non_empty.mkdir(parents=True, exist_ok=True)
+        (non_empty / "keep.txt").write_text("existing", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            ident.move_workspace(str(non_empty))
+        self.assertEqual((orig_ws / "note.txt").read_text(encoding="utf-8"), "hello ghost")
+        self.assertEqual((non_empty / "keep.txt").read_text(encoding="utf-8"), "existing")
+
+        # Cross-bot workspace path collision must be refused
+        other = Identity("other")
+        other_ws = (ident.root.parent / "workspaces" / "OtherBot").resolve()
+        other.move_workspace(str(other_ws))
+        with self.assertRaises(ValueError):
+            ident.move_workspace(str(other_ws))
+
+        # Host API move=True refuses while main chat is busy and succeeds when idle
+        life = Life(ident, model=lambda *a, **k: _DummyChat(), orient_on_start=False)
+        life.start()
+        try:
+            srv = _DummyServer(life)
+            life.busy.add("main")
+            with self.assertRaises(Problem) as ctx:
+                agent_host.settings(srv, {"identity": "default", "key": "agent.workspace_path", "value": str(target_ws), "move": True})
+            self.assertEqual(ctx.exception.code, "workspace_busy")
+            self.assertEqual((orig_ws / "note.txt").read_text(encoding="utf-8"), "hello ghost")
+
+            life.busy.discard("main")
+            res = agent_host.settings(srv, {"identity": "default", "key": "agent.workspace_path", "value": str(target_ws), "move": True})
+            self.assertEqual(res["values"]["agent.workspace_path"], str(target_ws))
+            self.assertEqual((target_ws / "note.txt").read_text(encoding="utf-8"), "hello ghost")
+            self.assertFalse(orig_ws.exists())
+        finally:
+            life.close()
+
 
 if __name__ == "__main__":
     unittest.main()
