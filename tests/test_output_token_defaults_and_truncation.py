@@ -144,6 +144,50 @@ class OutputTokenDefaultsAndTruncationTests(unittest.TestCase):
                 payload = cm.payload("sys", [{"role": "user", "content": "hi"}])
                 self.assertEqual(payload["max_tokens"], explicit)
 
+    def test_deepseek_direct_effort_levels_and_fields_preserve_max(self):
+        from harness.runtime.decision.model import (
+            ChatModel,
+            default_max_output_tokens,
+            effort_fields,
+            effort_levels,
+        )
+
+        for base_url in ("https://api.deepseek.com/v1", "https://api.deepseek.com"):
+            self.assertEqual(
+                effort_levels("openai_chat", base_url, "deepseek-flash"),
+                ["none", "low", "high", "max"],
+            )
+
+        expected = {
+            "none": {"thinking": {"type": "disabled"}},
+            "low": {"thinking": {"type": "enabled"}, "reasoning_effort": "low"},
+            "medium": {"thinking": {"type": "enabled"}, "reasoning_effort": "high"},
+            "high": {"thinking": {"type": "enabled"}, "reasoning_effort": "high"},
+            "max": {"thinking": {"type": "enabled"}, "reasoning_effort": "max"},
+        }
+        for effort, want in expected.items():
+            got = effort_fields(
+                "openai_chat",
+                "https://api.deepseek.com/v1",
+                "deepseek-flash",
+                effort,
+                default_max_output_tokens(effort),
+            )
+            self.assertEqual(got, want, f"DeepSeek effort_fields mismatch for effort={effort!r}")
+
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-key"}):
+            cm = ChatModel({
+                "backend": "openai_chat",
+                "base_url": "https://api.deepseek.com/v1",
+                "model": "deepseek-flash",
+                "api_key_env": "DEEPSEEK_API_KEY",
+                "reasoning_effort": "max",
+            })
+            payload = cm.payload("sys", [{"role": "user", "content": "hi"}])
+            self.assertEqual(payload["thinking"], {"type": "enabled"})
+            self.assertEqual(payload["reasoning_effort"], "max")
+            self.assertEqual(payload["max_tokens"], 65536)
+
     def _run_truncation_turn(self, *, uses_native_tools: bool) -> str:
         from harness.config.agent import TaskConfig
         from harness.runtime.execution.noenv import NoEnvironment

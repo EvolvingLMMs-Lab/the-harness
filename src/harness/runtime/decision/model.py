@@ -137,7 +137,7 @@ def effort_fields(backend: str, base_url, model: str, effort, max_tokens: int) -
     if "deepseek.com" in host:
         # Levels low, high and max; thinking is a switch of its own.
         return {"thinking": {"type": "disabled"}} if effort == "none" else {
-            "thinking": {"type": "enabled"}, "reasoning_effort": "low" if effort == "low" else "high"}
+            "thinking": {"type": "enabled"}, "reasoning_effort": "high" if effort == "medium" else effort}
     if "moonshot" in host:
         if "k3" in model:
             return {} if effort == "none" else {"reasoning_effort": "low" if effort == "low" else "high"}
@@ -161,7 +161,7 @@ def effort_levels(backend: str, base_url, model: str) -> list:
     if "bigmodel.cn" in host or "z.ai" in host:
         return ["none", "high"]                          # thinking is a switch
     if "deepseek.com" in host:
-        return ["none", "low", "high"]
+        return ["none", "low", "high", "max"]
     if "moonshot" in host:
         return ["low", "high"] if "k3" in model else ["none", "high"]
     if "x.ai" in host:
