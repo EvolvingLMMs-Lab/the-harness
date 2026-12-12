@@ -67,6 +67,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_model_transient_retry",
     "test_taskrun_out_program_guard_and_verify_cancel",
     "test_kernel_crash_recovery",
+    "test_kernel_process_cleanup",
     "test_host_tool_validation",
     "test_registry_sync",
 )
@@ -143,6 +144,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_model_transient_retry",
     "test_taskrun_out_program_guard_and_verify_cancel",
     "test_kernel_crash_recovery",
+    "test_kernel_process_cleanup",
     "test_folder_watcher_windows_parity",
     "test_windows_hidden_subprocesses",
     "test_windows_isolation_and_codex_mcp_approval",
