@@ -33,6 +33,12 @@
 
 ## Quickstart
 
+**[Recommended] Install with an AI agent** — paste into your agent:
+
+```text
+Read https://raw.githubusercontent.com/EvolvingLMMs-Lab/the-harness/main/llms-install.md and follow it step by step to install and verify The Harness on this machine.
+```
+
 **Desktop App (macOS · Windows · Linux):** Download the installer from [GitHub Releases](https://github.com/EvolvingLMMs-Lab/the-harness/releases/latest) (bundles Python and `the-harness` CLI out of the box, no terminal setup required), or install on macOS (Apple Silicon) via Homebrew (`brew tap EvolvingLMMs-Lab/tap && brew install --cask EvolvingLMMs-Lab/tap/the-harness`).
 
 **CLI & Terminal** *(Python 3.11+)*:
