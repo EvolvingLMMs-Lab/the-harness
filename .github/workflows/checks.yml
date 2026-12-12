@@ -136,3 +136,53 @@ jobs:
           "$RUNNER_TEMP/harness-wheel/bin/python" -m pip install dist/*.whl prompt-toolkit==3.0.52 rich==15.0.0 wcwidth==0.2.14 markdown-it-py==4.2.0 mdurl==0.1.2 pygments==2.21.0
           cd "$RUNNER_TEMP"
           HARNESS_DATA="$RUNNER_TEMP/harness-data" HARNESS_HOME="$RUNNER_TEMP/harness-cache" "$RUNNER_TEMP/harness-wheel/bin/python" -c 'from harness.paths import CHECKOUT; assert not CHECKOUT; from harness.tui import load; load(); from harness.cli import main; main(["--version"])'
+
+  detect-rust-changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      rust-change-detected: ${{ steps.changed.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check whether Rust shell sources changed
+        id: changed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          files=$(git diff --name-only "origin/$BASE_REF...HEAD" -- packages/app/shell/src-tauri/ "packages/app/shell/Cargo.*")
+          if [ -n "$files" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  rust-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: detect-rust-changes
+    defaults:
+      run:
+        working-directory: packages/app/shell/src-tauri
+    if: needs.detect-rust-changes.outputs.rust-change-detected == 'true'
+    steps:
+      - uses: actions/checkout@v7
+        name: Checkout repository
+      - uses: dtolnay/rust-toolchain@stable
+        name: Install Rust toolchain
+        with:
+          components: clippy
+      - name: Install Linux shell libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: Swatinem/rust-cache@v2
+        name: Cache Rust build artifacts
+        with:
+          workspaces: "packages/app/shell/src-tauri"
+      - name: Run Cargo check
+        run: cargo check --locked
+      - name: Run Clippy check
+        run: cargo clippy --locked -- -D warnings
