@@ -113,7 +113,7 @@ test('links, images, selection, code blocks, and messages compose without duplic
     assert.deepEqual(ids(lbImg), ['copy-image', 'download-image'])
 })
 
-test('file tree, file viewer, SSH, diff card, artifact, and blank chrome resolve accurately', () => {
+test('file tree, inline files, file viewer, SSH, and diff cards expose the appropriate local actions', () => {
     const localDir = buildContextMenuSpec({
         fileRef: { path: 'src', fullPath: 'C:\\repo\\src', isDir: true, ssh: false, source: 'tree' },
     })
@@ -124,6 +124,24 @@ test('file tree, file viewer, SSH, diff card, artifact, and blank chrome resolve
     })
     assert.deepEqual(ids(sshFile), ['open-file', 'mention-file', 'copy-path'])
 
+    for (const source of ['inline', 'tree', 'viewer', 'diff']) {
+        const localFile = buildContextMenuSpec({
+            fileRef: { path: 'app.js', fullPath: '/repo/app.js', ssh: false, source },
+        })
+        assert.ok(ids(localFile).includes('open-folder'), source)
+    }
+
+    const scopedFile = buildContextMenuSpec({
+        fileRef: { path: './app.js', revealPath: './app.js', ssh: false, source: 'inline' },
+    })
+    assert.ok(ids(scopedFile).includes('open-folder'))
+    assert.ok(!ids(scopedFile).includes('open-vscode'))
+
+    const unresolvedFile = buildContextMenuSpec({
+        fileRef: { path: 'app.js', ssh: false, source: 'inline' },
+    })
+    assert.ok(!ids(unresolvedFile).includes('open-folder'))
+
     const diffFile = buildContextMenuSpec({
         fileRef: { path: 'app.js', fullPath: 'C:\\repo\\app.js', isDir: false, ssh: false, source: 'diff' },
         diffPath: 'app.js',
@@ -133,14 +151,37 @@ test('file tree, file viewer, SSH, diff card, artifact, and blank chrome resolve
     assert.equal(byId(diffFile, 'revert-diff').danger, true)
     assert.ok(ids(diffFile).includes('select-all-scope'))
 
-    const artifact = buildContextMenuSpec({
-        artifact: { viewing: true, path: 'C:\\art.md' },
-        inSelectableArea: true,
-    })
-    assert.deepEqual(ids(artifact), ['artifact-copy', 'artifact-open-external', '-', 'select-all-scope'])
-
     // Blank UI chrome returns empty spec so WebView native menu is suppressed silently
     assert.deepEqual(buildContextMenuSpec({}), [])
+})
+
+test('artifact menus reveal local files and offer Copy Markdown only in the Markdown viewer', () => {
+    const markdown = buildContextMenuSpec({
+        artifact: { viewing: true, kind: 'markdown', path: '/local/art.md' },
+        inSelectableArea: true,
+    })
+    assert.deepEqual(ids(markdown), ['artifact-copy', 'artifact-open-external', 'open-folder', '-', 'select-all-scope'])
+
+    for (const kind of ['image', 'video']) {
+        const media = buildContextMenuSpec({
+            artifact: { viewing: true, kind, path: '/local/art' },
+        })
+        assert.deepEqual(ids(media), ['artifact-open-external', 'open-folder'], kind)
+    }
+
+    const html = buildContextMenuSpec({ artifact: { viewing: true, kind: 'html', path: '/local/art.html' } })
+    assert.deepEqual(ids(html), ['artifact-copy', 'artifact-open-external', 'open-folder'])
+    assert.equal(byId(html, 'artifact-copy').label, 'Copy HTML')
+
+    const inline = buildContextMenuSpec({ artifact: { path: '/local/art.mp4' } })
+    assert.deepEqual(ids(inline), ['open-folder'])
+    assert.deepEqual(ids(buildContextMenuSpec({ artifact: { viewing: true, kind: 'video' } })), [])
+
+    const fileInArtifact = buildContextMenuSpec({
+        fileRef: { path: 'app.js', fullPath: '/repo/app.js', source: 'inline' },
+        artifact: { viewing: true, kind: 'markdown', path: '/local/art.md' },
+    })
+    assert.equal(ids(fileInArtifact).filter((it) => it === 'open-folder').length, 1)
 })
 
 test('URL, mailto, and quote helpers handle edge cases safely', () => {
@@ -248,7 +289,7 @@ test('every context menu item specifies a registered icon with a non-empty SVG p
         { selectionText: 'hello', codeBlock: true, message: { seq: 1, role: 'assistant', hasText: true }, inSelectableArea: true },
         { message: { seq: 2, role: 'user', hasText: true }, inSelectableArea: true },
         { fileRef: { path: 'src/a.js', fullPath: '/repo/src/a.js', isDir: true, ssh: false, source: 'tree' }, diffPath: 'src/a.js' },
-        { artifact: { viewing: true, path: '/tmp/plan.md' }, inSelectableArea: true },
+        { artifact: { viewing: true, kind: 'markdown', path: '/tmp/plan.md' }, inSelectableArea: true },
     ]
     for (const ctx of scenarios) {
         const items = buildContextMenuSpec(ctx).filter((x) => x !== '-')

@@ -1142,8 +1142,30 @@ def terminal(server, body):
     raise ValueError("terminal action is open, input, resize, close, list, read or stream")
 
 
+def _reveal_path(target: Path) -> None:
+    options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   **hidden_window_kwargs())
+    if os.name == "nt":
+        explorer = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "explorer.exe")
+        select = "" if target.is_dir() else "/select,"
+        # Explorer uses commas as separators and requires the path itself to be quoted.
+        subprocess.Popen(f'"{explorer}" {select}"{target}"', executable=explorer, **options)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(target)], **options)
+    else:
+        try:
+            subprocess.run([
+                "gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1",
+                "--object-path", "/org/freedesktop/FileManager1", "--method",
+                "org.freedesktop.FileManager1.ShowItems", f"['{target.as_uri()}']", "''",
+            ], check=True, timeout=3, **options)
+        except (OSError, subprocess.SubprocessError):
+            folder = target if target.is_dir() else target.parent
+            subprocess.Popen(["xdg-open", str(folder)], **options)
+
+
 def open_path(server, body):
-    """POST {path, editor?, identity?, chat?, place?, base_dir?}: open a local file or folder in OS file manager or editor (VS Code)."""
+    """POST {path, reveal?, editor?, identity?, chat?, place?, base_dir?}: open or reveal a local path."""
     raw = str(_one(body, "path") or "").strip()
     if not raw or "\x00" in raw:
         raise ValueError("path is required")
@@ -1159,27 +1181,34 @@ def open_path(server, body):
     else:
         if path.replace("\\", "/").startswith("//") or ("%" in path and unquote(path).replace("\\", "/").startswith("//")):
             raise ValueError("UNC network paths are not supported")
-    target = Path(path).expanduser().resolve()
-    if not target.exists():
-        stripped = _strip_line_suffix(path)
-        if stripped != path:
-            alt = Path(stripped).expanduser().resolve()
-            if alt.exists():
-                target = alt
-    if not target.exists() and not Path(path).is_absolute():
-        identity = _one(body, "identity")
-        if identity:
-            try:
-                id_val = _identity_row(server, identity)["id"]
-                _r, resolved, _rel = _resolve_place_file(
-                    server, id_val, _one(body, "chat") or None, _one(body, "place") or None,
-                    raw, base_dir=_one(body, "base_dir") or None,
-                )
-                target = resolved
-            except Exception:
-                pass
+    reveal = bool(_one(body, "reveal"))
+    identity = _one(body, "identity")
+    chat = _one(body, "chat") or None
+    place = _one(body, "place") or None
+    base_dir = _one(body, "base_dir") or None
+    target = Path(path).expanduser()
+    # A relative link in a chat or preview belongs to that context, even if a name matches in cwd.
+    scoped = reveal and identity and (chat or place or base_dir) and not target.is_absolute()
+    if not scoped:
+        target = target.resolve()
+        if not target.exists():
+            stripped = _strip_line_suffix(path)
+            if stripped != path:
+                alt = Path(stripped).expanduser().resolve()
+                if alt.exists():
+                    target = alt
+    if identity and (scoped or (not target.exists() and not Path(path).is_absolute())):
+        try:
+            id_val = _identity_row(server, identity)["id"]
+            _, target, _ = _resolve_place_file(server, id_val, chat, place, raw, base_dir=base_dir)
+        except Exception:
+            if scoped:
+                raise
     if not target.exists():
         raise ValueError(f"not found: {raw}")
+    if reveal:
+        _reveal_path(target)
+        return {"ok": True, "opened_with": "file_manager"}
     editor = str(_one(body, "editor") or "").strip().lower()
     flags = hidden_window_kwargs()
     if editor == "code":

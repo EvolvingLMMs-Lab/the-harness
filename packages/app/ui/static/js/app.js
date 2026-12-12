@@ -45,6 +45,7 @@ import * as contextmenu from './contextmenu.js'
 import { mountAttachments, openLightboxFromButton } from './attachments.js'
 import { exportChatMarkdown } from './export.js'
 import { syncWidgetThemes } from './widget.js'
+import { localFileContext, revealInFileManager } from './file-reveal.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
 // list, the life and the approvals; of usage and the models.
@@ -1386,18 +1387,11 @@ function actions() {
     on('open-preview', (n) => panel.openUrl(app, n.dataset.arg))
     on('artifact-copy', () => panel.copyViewingArtifact(app))
     on('artifact-open-external', (n) => panel.openViewingArtifactExternal(n.dataset.full))
+    on('reveal-local-path', (n) => revealInFileManager(n.dataset.arg))
     on('open-local-path', async (n) => {
         const baseHost = n && typeof n.closest === 'function' ? n.closest('[data-base-path]') : null
         const basePath = baseHost ? (baseHost.dataset.basePath || '') : ''
-        const cleanBase = basePath.replaceAll('\\', '/')
-        const baseDir = cleanBase.includes('/') ? cleanBase.slice(0, cleanBase.lastIndexOf('/')) : ''
-        const scope = app.chatScope ? app.chatScope(app.chat) : (app.chat ? { chat: app.chat } : {})
-        const r = await post('/api/app/open_path', {
-            path: n.dataset.arg,
-            ...(app.identity && app.identity.id ? { identity: app.identity.id } : {}),
-            ...scope,
-            ...(baseDir ? { base_dir: baseDir } : {}),
-        })
+        const r = await post('/api/app/open_path', { path: n.dataset.arg, ...localFileContext(app, basePath) })
         if (!r.ok) said(r)
     })
     on('artifact-approve', async (n) => {
