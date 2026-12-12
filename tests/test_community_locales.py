@@ -58,6 +58,11 @@ class TerminalFallbackTests(unittest.TestCase):
 
 
 class ShippedCatalogTests(unittest.TestCase):
+    def test_every_shipped_catalog_is_offered_by_the_language_setting(self):
+        choices = settings.described()["general"]["language"]["choices"]
+        for file in sorted(LOCALES.glob("*.json")):
+            self.assertIn(file.stem, choices, f"{file.name} is not in the Language dropdown")
+
     def test_every_catalog_is_keyed_by_an_english_string(self):
         files = sorted(LOCALES.glob("*.json"))
         self.assertTrue(files, "at least one community catalog ships with the page")
