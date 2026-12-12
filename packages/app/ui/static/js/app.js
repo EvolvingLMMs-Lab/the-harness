@@ -16,7 +16,7 @@
 // otherwise. The list, the life and the approvals are asked every 1.5 s; usage and the models
 // every 10 s. With the page closed the life goes on.
 import { get, post, failed, onReach, unreachable, agent, sessionKey } from './api.js'
-import { esc, tt, language, setLanguage, SECTIONS, sectionName } from './i18n.js'
+import { esc, tt, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import * as models from './models.js'
@@ -1122,6 +1122,8 @@ async function slow({ skipIdentities = false } = {}) {
     else if (app.view === 'commons') { commons.refresh(app) }
 }
 app.refresh = async () => { await Promise.all([refreshList(), slow()]); if (app.view === 'chat') await app.kick() }
+// A community language's catalog arrives after the page is drawn: its fixed text is drawn again.
+onLanguageChange(() => redraw())
 app.refreshList = refreshList
 app.redrawChat = () => drawChat()
 
