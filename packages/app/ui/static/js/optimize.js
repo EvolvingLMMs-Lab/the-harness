@@ -1,7 +1,7 @@
 // Ghost Bot Settings › Optimize modal: deterministic, evidence-backed option recommendations
-// with in-place Accept / Dismiss / Undo and cross-open persistence.
+// with minimalist icon-first Accept / Dismiss / Undo actions and cross-open persistence.
 import { esc, tt, language } from './i18n.js'
-import { $, $$, dialog, closeDialog, said, lock, refocus, empty } from './ui.js'
+import { $, $$, ic, dialog, closeDialog, said, lock, refocus } from './ui.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
 import * as models from './models.js'
@@ -10,6 +10,7 @@ import {
     isIdentityOptimizable,
     buildOptimizeRecommendations,
     mergeOptimizeModalItems,
+    reconcileOptimizeSessionItems,
 } from './settings_logic.js'
 
 const PLACE_KINDS = new Set(['folder', 'browser', 'desktop'])
@@ -143,13 +144,15 @@ export async function syncOptimizeSlot(ctx) {
 
 function renderRowHtml(item) {
     const accepted = item.state === 'accepted'
+    const appliedLabel = tt('已应用', 'Applied')
     const actionsHtml = accepted
-        ? `<span class="ev ev-eff">${tt('已应用', 'Applied')}</span>`
-            + `<button type="button" class="lb" data-opt-undo="${esc(item.key)}">${tt('撤销', 'Undo')}</button>`
-        : `<button type="button" class="lb" data-opt-dismiss="${esc(item.key)}">${tt('拒绝', 'Dismiss')}</button>`
-            + `<button type="button" class="lb opt-accept-btn" data-opt-accept="${esc(item.key)}">${tt('接受', 'Accept')}</button>`
+        ? `<span class="opt-applied" role="img" aria-label="${esc(appliedLabel)}" data-tip="${esc(appliedLabel)}">${icon('check', 13)}</span>`
+            + ic('rewind', tt('撤销', 'Undo'), { cls: 'opt-undo', attrs: `data-opt-undo="${esc(item.key)}"` })
+        : ic('close', tt('拒绝', 'Dismiss'), { cls: 'opt-no', attrs: `data-opt-dismiss="${esc(item.key)}"` })
+            + ic('check', tt('接受', 'Accept'), { cls: 'opt-yes', attrs: `data-opt-accept="${esc(item.key)}"` })
 
     return `<div class="opt-row${accepted ? ' is-applied' : ''}" data-opt-key="${esc(item.key)}">`
+        + `<span class="opt-glyph" aria-hidden="true">${icon(item.icon || 'sliders', 14)}</span>`
         + `<div class="opt-main">`
         + `<b>${esc(item.title)}</b>`
         + `<div class="opt-diff">`
@@ -186,18 +189,23 @@ export async function openOptimizeModal(ctx) {
     const renderModal = (focusSelector = null) => {
         const bodyHtml = sessionItems.length
             ? `<div class="opt-list">${sessionItems.map(renderRowHtml).join('')}</div>`
-            : empty(tt('暂无优化建议', 'No recommendations'))
+            : `<div class="opt-empty">${icon('check', 15)}<span>${esc(tt('暂无优化建议', 'No recommendations'))}</span></div>`
 
+        const restoreTip = tt(`恢复已忽略 (${dismissedCount})`, `Restore dismissed (${dismissedCount})`)
         const restoreHtml = dismissedCount > 0
-            ? `<button type="button" class="btn quiet" data-opt-restore>${tt(`恢复已忽略（${dismissedCount}）`, `Restore dismissed (${dismissedCount})`)}</button>`
+            ? `<button type="button" class="pg-ic opt-restore" data-opt-restore aria-label="${esc(restoreTip)}" data-tip="${esc(restoreTip)}">${icon('retry', 14)}<span class="opt-mini-cnt">${dismissedCount}</span></button>`
             : ''
 
         d.innerHTML = `<div class="opt-head">`
-            + `<h5>${esc(tt('智能优化', 'Optimize'))}</h5>`
-            + `<span class="opt-who"><span class="id-av">${renderAvatarHtml(who, { size: 18 })}</span><span>${esc(who.name || who.id)}</span></span>`
+            + `<span class="opt-head-ic" aria-hidden="true">${icon('model', 15)}</span>`
+            + `<h5 id="dlg-title">${esc(tt('智能优化', 'Optimize'))}</h5>`
+            + `<span class="opt-who"><span class="id-av">${renderAvatarHtml(who, { size: 16 })}</span><span>${esc(who.name || who.id)}</span></span>`
+            + `<div class="opt-head-acts">`
+            + restoreHtml
+            + ic('close', tt('关闭', 'Close'), { cls: 'opt-close', attrs: 'data-opt-close' })
+            + `</div>`
             + `</div>`
             + bodyHtml
-            + `<div class="row">${restoreHtml}<button type="button" class="btn" data-opt-close data-default>${tt('关闭', 'Close')}</button></div>`
 
         wireModal()
         updateHeaderCount()
@@ -206,7 +214,9 @@ export async function openOptimizeModal(ctx) {
             if (next) next.focus()
             else refocus(d)
         } else {
-            refocus(d)
+            const firstAction = d.querySelector('[data-opt-accept], [data-opt-undo], [data-opt-restore], [data-opt-close]')
+            if (firstAction) firstAction.focus()
+            else refocus(d)
         }
     }
 
@@ -250,6 +260,9 @@ export async function openOptimizeModal(ctx) {
                     item.state = 'accepted'
                     item.hadOwn = hadOwn
                     item.prevOwn = prevOwn
+                    const nextSnap = await evaluateOptimize(ctx)
+                    sessionItems = reconcileOptimizeSessionItems(sessionItems, nextSnap.items)
+                    dismissedCount = nextSnap.dismissedCount
                     renderModal(`[data-opt-undo="${key}"]`)
                     if (ctx.refreshBackgroundPane) await ctx.refreshBackgroundPane()
                 }))
@@ -268,6 +281,9 @@ export async function openOptimizeModal(ctx) {
                     delete applied[key]
                     writeMap(appliedStore, ctx.id, applied)
                     item.state = 'pending'
+                    const nextSnap = await evaluateOptimize(ctx)
+                    sessionItems = reconcileOptimizeSessionItems(sessionItems, nextSnap.items)
+                    dismissedCount = nextSnap.dismissedCount
                     renderModal(`[data-opt-accept="${key}"]`)
                     if (ctx.refreshBackgroundPane) await ctx.refreshBackgroundPane()
                 }))
@@ -286,7 +302,7 @@ export async function openOptimizeModal(ctx) {
                 sessionItems.splice(idx, 1)
                 dismissedCount += 1
                 const nextKey = sessionItems[idx] ? sessionItems[idx].key : (sessionItems[idx - 1] ? sessionItems[idx - 1].key : '')
-                renderModal(nextKey ? `[data-opt-accept="${nextKey}"], [data-opt-undo="${nextKey}"]` : null)
+                renderModal(nextKey ? `[data-opt-accept="${nextKey}"], [data-opt-undo="${nextKey}"]` : '[data-opt-restore], [data-opt-close]')
             }
         })
     }

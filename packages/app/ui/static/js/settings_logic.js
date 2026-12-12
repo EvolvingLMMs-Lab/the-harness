@@ -464,3 +464,27 @@ export function mergeOptimizeModalItems({
 
     return { items, pendingCount, dismissedCount, cleanedApplied }
 }
+
+export function reconcileOptimizeSessionItems(sessionItems, freshItems) {
+    const freshByKey = new Map((Array.isArray(freshItems) ? freshItems : []).filter((it) => it && it.key).map((it) => [it.key, it]))
+    const out = []
+    for (const item of (Array.isArray(sessionItems) ? sessionItems : [])) {
+        if (!item || !item.key) continue
+        const fresh = freshByKey.get(item.key)
+        if (item.state === 'accepted') {
+            out.push(fresh && fresh.state === 'accepted'
+                ? { ...item, hadOwn: !!fresh.hadOwn, prevOwn: fresh.prevOwn ?? null, fromLabel: fresh.fromLabel || item.fromLabel, toLabel: fresh.toLabel || item.toLabel }
+                : item)
+            continue
+        }
+        if (fresh && fresh.state === 'pending') {
+            out.push({
+                ...item,
+                recommendedValue: fresh.recommendedValue,
+                fromLabel: fresh.fromLabel,
+                toLabel: fresh.toLabel,
+            })
+        }
+    }
+    return out
+}
