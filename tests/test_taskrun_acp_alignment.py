@@ -214,6 +214,36 @@ class Part1PromptSkillsDedupTests(unittest.TestCase):
         self.assertIn("19:03", tctx4)
         self.assertEqual(captured[1][1][1], "fourth message")
 
+    def test_taskrun_turn_context_history_keeps_one_current_snapshot(self):
+        run_dir = self.root / "run-snapshot"
+        run = TaskRun(_minimal_config(run_dir), 0, run_dir,
+                      environment=NoEnvironment(), interactive=True, confirmation="never")
+        run.messages = [
+            {"role": "user", "content": "original request"},
+            {"role": "system", "content": "static system note"},
+            {"role": "system", "content": "Current time: old\n[Turn context]\nlegacy state"},
+            {"role": "assistant", "content": "working"},
+        ]
+
+        run._tell_system("Current time: 2026-12-03 19:01\n[Turn context]\nstate A",
+                         replace_turn_context=True)
+        run._tell_system("Current time: 2026-12-03 19:02")
+        run._tell_system("Current time: 2026-12-03 19:03\n[Turn context]\nstate B",
+                         replace_turn_context=True)
+
+        self.assertEqual(
+            [message["content"] for message in run.messages
+             if "[Turn context]" in str(message.get("content") or "")],
+            ["Current time: 2026-12-03 19:03\n[Turn context]\nstate B"],
+        )
+        self.assertEqual(run.messages[0]["content"], "original request")
+        self.assertEqual(run.messages[1]["content"], "static system note")
+        self.assertEqual(run.messages[2]["role"], "assistant")
+        self.assertEqual(
+            [message["content"] for message in run.messages if message["role"] == "system"],
+            ["static system note", "Current time: 2026-12-03 19:03\n[Turn context]\nstate B"],
+        )
+
     def test_reflex_miss_uses_native_guide_for_http_native_tools_models(self):
         ident = Identity("reflex-native")
         life = Life(ident, orient_on_start=False)

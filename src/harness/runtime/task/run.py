@@ -2484,10 +2484,24 @@ class TaskRun:
         """Add a user message to the history."""
         self.messages.append({"role": "user", "content": content})
 
-    def _tell_system(self, content: str) -> None:
-        """Add a chronological mid-conversation system context message (never mutating message #0)."""
+    def _tell_system(self, content: str, *, replace_turn_context: bool = False) -> None:
+        """Add a chronological mid-conversation system message.
+
+        Dynamic turn context is a current-state snapshot. Keep one snapshot in the
+        history so repeated wakes do not accumulate copies of the same state.
+        """
         text = str(content or "").strip()
         if text:
+            if replace_turn_context:
+                self.messages[:] = [message for message in self.messages
+                                    if not (
+                                        message.get("role") == "system"
+                                        and "[Turn context]" in str(message.get("content") or "")
+                                    ) and not (
+                                        message.get("role") == "system"
+                                        and str(message.get("content") or "").startswith("Current time:")
+                                        and "\n" not in str(message.get("content") or "")
+                                    )]
             self.messages.append({"role": "system", "content": text})
 
     @property
@@ -4808,7 +4822,10 @@ class TaskRun:
         content.append(self._ambient(loop))
         with self._condition:
             if turn_ctx_blocks:
-                self._tell_system("\n\n".join(turn_ctx_blocks))
+                context = "\n\n".join(turn_ctx_blocks)
+                _, context_body = strip_clock_header(context)
+                full_snapshot = bool(context_body)
+                self._tell_system(context, replace_turn_context=full_snapshot)
             self._say(content)
             if (state or {}).get("ended"):
                 self._run_end = "episode_ended"
