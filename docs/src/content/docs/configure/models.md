@@ -17,7 +17,7 @@ The effort's choices are those of the model in use, so they change with the mode
 that has none shows none. An agent declares its models' levels; a gateway's catalog
 (OpenRouter) names each model's; a provider's own endpoint has the levels its API tells
 apart (OpenAI and Gemini: low, medium, high; Anthropic and Qwen: none, low, medium, high;
-DeepSeek: none, low, high; xAI: low, high).
+DeepSeek: none, low, high, max; xAI: low, high).
 
 ## Saved models
 
