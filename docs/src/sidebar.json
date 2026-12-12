@@ -91,6 +91,7 @@
   {
     "label": "Contribute",
     "items": [
+      "contribute/start-here",
       "contribute/getting-started",
       "contribute/architecture"
     ],
