@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+
+- Behavior Tree program skills can now opt into waiting-queue context (`waiting`, `now`, `chat_busy`), defer re-evaluation via `defer` / `recheck_in`, and consume or scope an ordered subset of pending events via `consume_seqs`.
+- Add per-identity and global default reasoning effort and model options (`agent.reasoning_effort`, `agent.model_options`, `model.model_options`) with a unified 3-tier resolution SSOT across backend, CLI, Desktop GUI, and TUI.
+
 ## 0.5.1
 
 - Fix an `UnboundLocalError` in `Service.start()` when an identity fails to boot and deterministic self-healing finds nothing to repair, restoring per-identity fault isolation and surfacing the real startup error instead of aborting the entire agent background service.

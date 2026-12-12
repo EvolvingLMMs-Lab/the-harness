@@ -4,6 +4,13 @@ title: Changelog
 
 Changes in each public release are recorded below.
 
+## 0.92.0
+
+- - Prefer a newer locally installed `codex` CLI via `CODEX_PATH` when launching `codex-acp` so newly released Codex models appear without waiting on `codex-acp`'s bundled `@openai/codex` dependency (while keeping explicit `CODEX_PATH`, standalone installs, and newer bundled copies untouched). - Add ACP Registry adapter updates across CLI (`the-harness agents update <id>`), API (`POST /api/app/acp` `action="update"`), Desktop Connectors UI, and TUI, exposing `installed_version` and `update_available`. - Auto-invalidate cached ACP model catalogs and warm probe sessions when an adapter or local Codex binary changes, and add a `Refresh` button in the model catalog dialog.
+- Stop silently downgrading `reasoning_effort="max"` to `"high"` on direct DeepSeek (`api.deepseek.com`) endpoints, and expose `"max"` in DeepSeek's `effort_levels()`.
+- Clean up descendant and orphaned child processes whenever a Python kernel is killed, closed, or recovers from a crash.
+- Add per-identity and global default reasoning effort and model options (`agent.reasoning_effort`, `agent.model_options`, `model.model_options`) with a unified 3-tier resolution SSOT across backend, CLI, Desktop GUI, and TUI.
+
 ## 0.91.2
 
 - Auto-recover from unexpected Python `KernelDied` crashes (such as container OOM SIGKILL `-9`, native crashes, or cell timeouts) in both native-tool and XML `<python>` execution paths instead of aborting the entire `TaskRun` session. A crashed kernel is closed, cleared alongside stale running program/unit state, and its active library entries are re-enqueued so a fresh kernel starts automatically on the next `python` call, bounded by `MAX_CONSECUTIVE_KERNEL_CRASHES = 3` while preserving interrupt, wall-time, and SIGTERM episode-shutdown handling.

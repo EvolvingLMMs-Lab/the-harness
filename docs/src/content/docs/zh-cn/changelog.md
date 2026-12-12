@@ -4,6 +4,13 @@ title: 变更记录
 
 以下记录各个公开版本的变更。
 
+## 0.92.0
+
+- - Prefer a newer locally installed `codex` CLI via `CODEX_PATH` when launching `codex-acp` so newly released Codex models appear without waiting on `codex-acp`'s bundled `@openai/codex` dependency (while keeping explicit `CODEX_PATH`, standalone installs, and newer bundled copies untouched). - Add ACP Registry adapter updates across CLI (`the-harness agents update <id>`), API (`POST /api/app/acp` `action="update"`), Desktop Connectors UI, and TUI, exposing `installed_version` and `update_available`. - Auto-invalidate cached ACP model catalogs and warm probe sessions when an adapter or local Codex binary changes, and add a `Refresh` button in the model catalog dialog. <!-- untranslated -->
+- Stop silently downgrading `reasoning_effort="max"` to `"high"` on direct DeepSeek (`api.deepseek.com`) endpoints, and expose `"max"` in DeepSeek's `effort_levels()`. <!-- untranslated -->
+- Clean up descendant and orphaned child processes whenever a Python kernel is killed, closed, or recovers from a crash. <!-- untranslated -->
+- Add per-identity and global default reasoning effort and model options (`agent.reasoning_effort`, `agent.model_options`, `model.model_options`) with a unified 3-tier resolution SSOT across backend, CLI, Desktop GUI, and TUI. <!-- untranslated -->
+
 ## 0.91.2
 
 - 在原生工具与 XML `<python>` 两条执行路径中自动从意外 Python `KernelDied` 崩溃（如容器 OOM SIGKILL `-9`、原生崩溃或单次执行超时）中恢复，而不再直接中止整局 `TaskRun` 会话。崩溃的内核会被安全关闭，并同步清理残留的运行中程序/单元状态、重新排队已激活的技能库条目，使下一次 `python` 调用自动拉起全新内核；连续崩溃上限为 `MAX_CONSECUTIVE_KERNEL_CRASHES = 3`，同时保留手动中断、超时墙钟与 SIGTERM 回合终止处理。
