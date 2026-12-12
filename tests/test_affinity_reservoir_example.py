@@ -26,6 +26,7 @@ for _p in (
 
 from harness.runtime.decision.model import USAGE, ChatReply
 from harness.runtime.learning.learner import candidate
+from harness_agent.identity import take
 from harness_agent.memory import sources
 from harness_agent.memory.learning import check_loader_gate, check_read_only_python_source
 from harness_agent.memory.state import Identity
@@ -256,10 +257,26 @@ class AffinityReservoirExampleTests(unittest.TestCase):
         self.assertTrue((skill_dir / "program.proposed.py").is_file())
         self.assertFalse((skill_dir / "program.py").exists())
 
-        sources.remove(life, added["id"])
-        res = self._install_affinity_reservoir(life)
-        self.assertEqual(res.get("evidence"), "provisional")
+        # Documented `the-harness agent adopt --test` step promotes program.proposed.py -> program.py.
+        adopted = take.test_adopted(life.identity, names=["affinity_reservoir"])
+        self.assertEqual(len(adopted), 1, adopted)
+        self.assertTrue(adopted[0]["ok"], adopted)
+        self.assertEqual(adopted[0]["evidence"], "own_test")
         self.assertTrue((skill_dir / "program.py").is_file())
+        out = life.run_skill(
+            _chat,
+            "affinity_reservoir",
+            {"initial_s": 60.0},
+            _pr_event(1, 101, "feat(app): test", clock.now),
+            None,
+        )
+        self.assertEqual(out.get("end"), "done", out)
+        self.assertIs(out.get("defer"), True, out)
+
+        life_learn, _chat_learn = self._make_life(Identity("ex-learn"), _StubModel(), _Clock(), proactive="learn")
+        res = self._install_affinity_reservoir(life_learn)
+        self.assertEqual(res.get("evidence"), "provisional")
+        self.assertTrue((life_learn.learning.skills_root / "affinity_reservoir" / "program.py").is_file())
 
     def test_02_multi_cluster_sihan_9pr_stream_and_causal_ordering(self):
         ns = runpy.run_path(str(PROGRAM_PATH))
@@ -547,6 +564,110 @@ class AffinityReservoirExampleTests(unittest.TestCase):
         self.assertEqual([row["nums"] for row in lines], [[631], [628, 629]])
         self.assertFalse(life2.waiting.get(chat2))
         self.assertEqual(len(model2.calls), 0)
+
+    def test_05_real_github_watched_notification_payload_without_files(self):
+        """Real `packages/github` watched-repo notifications carry title/author/draft/labels/body
+        without `files` or `additions`/`deletions`. Verify correlated PRs coalesce via body paths,
+        domain terms, and `#ref` links while unrelated same-author PRs sharing PR-template
+        boilerplate stay isolated."""
+        ns = runpy.run_path(str(PROGRAM_PATH))
+        evaluate_reservoir = ns["evaluate_reservoir"]
+
+        template = (
+            "## What problem this solves\n"
+            "{problem}\n\n"
+            "## Related issue\n"
+            "{related}\n\n"
+            "## Verification evidence\n"
+            "- [x] Ran affected checks locally and pasted observed output above\n"
+            "- [x] Confirmed no secrets, personal paths, or private logs are included in the diff\n\n"
+            "## AI assistance\n"
+            "- [x] AI-assisted; I reviewed, tested, and understand every changed line\n"
+        )
+
+        def _watched_pr(seq: int, number: int, title: str, ts: float, *, body: str, labels: list[str] | None = None):
+            return {
+                "seq": seq,
+                "time": float(ts),
+                "kind": "github.notification",
+                "scope": "world",
+                "place": "github",
+                "addressed": True,
+                "data": {
+                    "chat": "repo:org-the-harness",
+                    "repo": "org/the-harness",
+                    "kind": "PullRequest",
+                    "number": number,
+                    "reason": "watched",
+                    "title": title,
+                    "url": f"https://github.com/org/the-harness/pull/{number}",
+                    "failed": False,
+                    "state": "open",
+                    "draft": False,
+                    "author": "SihanXU",
+                    "labels": labels or [],
+                    "body": body,
+                    "text": f"PullRequest #{number} in org/the-harness (watched): {title}",
+                    "message": f"msg:gh-repo-org-the-harness-{number}-{seq}",
+                    "group_name": "org/the-harness",
+                    "addressed": True,
+                    "named": False,
+                    "owner": False,
+                },
+            }
+
+        t0 = 30_000.0
+        pr_a = _watched_pr(
+            1,
+            625,
+            "fix(agent): normalize reasoning auto-title generation",
+            t0,
+            body=template.format(
+                problem="Sanitizes title extraction in `packages/agent/harness_agent/identity/titles.py`.",
+                related="Fixes #610",
+            ),
+        )
+        pr_b = _watched_pr(
+            2,
+            659,
+            "fix(agent): strip wrapper tags from session title cleaner",
+            t0 + 20.0,
+            body=template.format(
+                problem="Follow-up to #625 extending cleaner regexes in `packages/agent/harness_agent/identity/titles.py`.",
+                related="Builds on #625",
+            ),
+        )
+        pr_unrelated = _watched_pr(
+            3,
+            632,
+            "feat(qq): add offline simulator disconnect recovery",
+            t0 + 25.0,
+            body=template.format(
+                problem="Hardens socket teardown in `packages/qq/harness_qq/simulator.py`.",
+                related="Fixes #620",
+            ),
+        )
+        pr_ci = _watched_pr(
+            4,
+            631,
+            "chore(ci): cache dependency registry checks",
+            t0 + 30.0,
+            body=template.format(
+                problem="Updates `.github/workflows/checks.yml` cache key hashing.",
+                related="Fixes #615",
+            ),
+        )
+
+        snap = evaluate_reservoir(
+            [pr_a, pr_b, pr_unrelated, pr_ci],
+            now=t0 + 30.0,
+            policy={"initial_s": 600.0, "bonus_s": 450.0, "max_s": 1800.0, "max_load": 10.0},
+        )
+        groups = [[ev["data"]["number"] for ev in c["ordered_events"]] for c in snap["clusters"]]
+        self.assertEqual(len(groups), 3, f"expected 3 clusters from fileless watched payloads, got {groups}")
+        self.assertIn([625, 659], groups)
+        self.assertIn([632], groups)
+        self.assertIn([631], groups)
 
 
 if __name__ == "__main__":

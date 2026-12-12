@@ -50,6 +50,15 @@ ELEVATED_REASONS = {
     "assign",
 }
 
+BODY_BOILERPLATE_STOPWORDS = {
+    "summary", "problem", "solves", "related", "discussion", "verification", "evidence",
+    "assistance", "authored", "assisted", "reviewed", "verified", "human", "contributor",
+    "environment", "locally", "passed", "check", "checks", "regression", "contract",
+    "note", "notes", "secrets", "personal", "paths", "private", "logs", "diff",
+    "tested", "understand", "changed", "line", "lines", "optional", "starring",
+    "repository", "ghost", "harness",
+}
+
 
 def _finite_float(value, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -103,7 +112,7 @@ def _norm_path(raw: str) -> str:
     return slash[:MAX_TOKEN_CHARS]
 
 
-def _extract_terms(text: str, bucket: set[str]) -> None:
+def _extract_terms(text: str, bucket: set[str], *, extra_stopwords: set[str] | None = None) -> None:
     if not text or len(bucket) >= MAX_TOKENS_PER_FIELD:
         return
     chunk_re = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{1,40}")
@@ -114,11 +123,50 @@ def _extract_terms(text: str, bucket: set[str]) -> None:
         for piece in expanded.split():
             for sub in split_re.split(piece):
                 tok = sub.lower().strip()
-                if len(tok) < 3 or tok.isdigit() or tok in STOPWORDS:
+                if len(tok) < 3 or tok.isdigit() or tok in STOPWORDS or (extra_stopwords and tok in extra_stopwords):
                     continue
                 _add_bounded(bucket, tok)
                 if len(bucket) >= MAX_TOKENS_PER_FIELD:
                     return
+
+
+def _body_summary_text(body: str) -> str:
+    """Return non-boilerplate summary lines from a PR/issue body (up to 600 chars)."""
+    skip_headings = ("verification", "testing", "test plan", "checklist", "ai assistance")
+    heading_re = re.compile(r"^\s*#{1,6}\s+(.*)$")
+    check_re = re.compile(r"^\s*[-*]\s*\[[ xX]\]")
+    path_re = re.compile(
+        r"(?<![A-Za-z0-9_.-])(?:src|packages|tools|tests|docs|examples|\.github)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,10}\b"
+    )
+    kept: list[str] = []
+    skipping = False
+    for raw_line in body[:1000].splitlines():
+        hm = heading_re.match(raw_line)
+        if hm:
+            htitle = hm.group(1).strip().lower()
+            skipping = any(htitle.startswith(prefix) for prefix in skip_headings)
+            continue
+        if skipping or check_re.match(raw_line):
+            continue
+        cleaned = path_re.sub(" ", raw_line).strip()
+        if cleaned:
+            kept.append(cleaned)
+    return "\n".join(kept)[:600]
+
+
+def _add_path_scopes(raw_p: str, scopes: set[str], coarse_scopes: set[str]) -> None:
+    norm_p = _norm_path(raw_p).lower()
+    if not norm_p:
+        return
+    _add_bounded(scopes, f"path:{norm_p}")
+    parts = [p for p in norm_p.split("/") if p]
+    if len(parts) >= 3:
+        parent = "/".join(parts[:-1])
+        _add_bounded(scopes, f"dir:{parent}")
+    if len(parts) >= 2 and parts[0] == "packages":
+        _add_bounded(coarse_scopes, f"pkg:{parts[0]}/{parts[1]}")
+    elif parts:
+        _add_bounded(coarse_scopes, f"top:{parts[0]}")
 
 
 def parse_policy(args: dict | None = None) -> dict:
@@ -206,25 +254,26 @@ def extract_event_facets(event: dict) -> dict:
     _add_many_bounded(coarse_scopes, explicit.get("coarse_scopes"), lower=True)
 
     files = data.get("files")
-    if isinstance(files, list):
+    if isinstance(files, list) and files:
         for entry in files:
             raw_p = entry.get("filename") or entry.get("path") if isinstance(entry, dict) else entry
             if not isinstance(raw_p, str) or not raw_p.strip():
                 continue
-            norm_p = _norm_path(raw_p).lower()
-            if not norm_p:
-                continue
-            _add_bounded(scopes, f"path:{norm_p}")
-            parts = [p for p in norm_p.split("/") if p]
-            if len(parts) >= 3:
-                parent = "/".join(parts[:-1])
-                _add_bounded(scopes, f"dir:{parent}")
-            if len(parts) >= 2 and parts[0] == "packages":
-                _add_bounded(coarse_scopes, f"pkg:{parts[0]}/{parts[1]}")
-            elif parts:
-                _add_bounded(coarse_scopes, f"top:{parts[0]}")
+            _add_path_scopes(raw_p, scopes, coarse_scopes)
 
     title = str(data.get("title") or "")
+    body = data.get("body") if isinstance(data.get("body"), str) else ""
+    if not (isinstance(files, list) and files):
+        path_re = re.compile(
+            r"(?<![A-Za-z0-9_.-])(?:src|packages|tools|tests|docs|examples|\.github)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,10}\b"
+        )
+        for raw_txt in (title, body[:1000]):
+            if not raw_txt:
+                continue
+            for m in path_re.finditer(raw_txt):
+                _add_path_scopes(m.group(0), scopes, coarse_scopes)
+                if len(scopes) >= MAX_TOKENS_PER_FIELD:
+                    break
     cc_re = re.compile(r"^\s*[A-Za-z]+(?:\(([^)]{1,40})\))?!?\s*:")
     cc_match = cc_re.match(title)
     if cc_match and cc_match.group(1):
@@ -286,6 +335,10 @@ def extract_event_facets(event: dict) -> dict:
         raw_text = data.get("text")
         if isinstance(raw_text, str) and raw_text:
             _extract_terms(raw_text[:300], terms)
+    if body:
+        body_summary = _body_summary_text(body)
+        if body_summary:
+            _extract_terms(body_summary, terms, extra_stopwords=BODY_BOILERPLATE_STOPWORDS)
     labels = data.get("labels")
     if isinstance(labels, list):
         for lbl in labels:

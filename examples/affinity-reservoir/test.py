@@ -94,3 +94,12 @@ assert snap_age["ready_cluster"]["fire_reason"] == "max_age"
 busy_res = main(event=heavy, waiting=[heavy], now=t0, chat_busy=True, initial_s=600.0, max_load=4.0)
 assert busy_res.get("holding") is True and busy_res.get("deferred_busy") is True
 assert "escalate" not in busy_res and "consume_seqs" not in busy_res
+
+# 6. Fileless watched GitHub notification payloads cluster via body paths/refs while isolating template-only peers.
+tpl = "## What problem this solves\n{desc}\n## Verification evidence\n- [x] Ran checks locally\n## AI assistance\n- [x] AI-assisted\n"
+fl_1 = _pr(50, 710, "fix(app): normalize panel scroll height", t0, body=tpl.format(desc="Updates `packages/app/ui/static/js/panel.js`."))
+fl_2 = _pr(51, 711, "fix(app): follow-up panel resize observer", t0 + 15, body=tpl.format(desc="Builds on #710 in `packages/app/ui/static/js/panel.js`."))
+fl_3 = _pr(52, 712, "chore(ci): tune release matrix cache", t0 + 20, body=tpl.format(desc="Adjusts `.github/workflows/release.yml` caching."))
+snap_fl = evaluate_reservoir([fl_1, fl_2, fl_3], now=t0 + 20, policy={"initial_s": 60.0, "bonus_s": 45.0})
+fl_groups = [[e["data"]["number"] for e in c["ordered_events"]] for c in snap_fl["clusters"]]
+assert fl_groups == [[710, 711], [712]], f"unexpected fileless groups: {fl_groups}"
