@@ -21,6 +21,7 @@ import {
     pickLightweightReviewModel,
     buildOptimizeRecommendations,
     mergeOptimizeModalItems,
+    reconcileOptimizeSessionItems,
 } from './settings_logic.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -348,4 +349,20 @@ test('mergeOptimizeModalItems handles dismiss fingerprints, undo retention, and 
     assert.equal(merged.items[1].prevOwn, null)
     assert.ok('agent.stale_hours' in merged.cleanedApplied)
     assert.ok(!('agent.reserve' in merged.cleanedApplied), 'stale applied entry after manual edit must be pruned')
+})
+
+test('reconcileOptimizeSessionItems prunes invalidated dependent pending rows without inserting mid-click surprises', () => {
+    const session = [
+        { key: 'learning.review_model', state: 'pending', recommendedValue: 'm-haiku', fromLabel: 'Opus', toLabel: 'Haiku' },
+        { key: 'agent.reserve', state: 'pending', recommendedValue: 0.5, fromLabel: '$0.00', toLabel: '$0.50' },
+        { key: 'agent.daily_budget', state: 'pending', recommendedValue: 2, fromLabel: 'Unlimited', toLabel: '$2.00' },
+    ]
+    // After undoing daily_budget back to 0, agent.reserve is no longer in fresh items; a new key shouldn't jump in either.
+    const fresh = [
+        { key: 'learning.review_model', state: 'pending', recommendedValue: 'm-haiku', fromLabel: 'Opus', toLabel: 'Haiku' },
+        { key: 'agent.daily_budget', state: 'pending', recommendedValue: 2, fromLabel: 'Unlimited', toLabel: '$2.00' },
+        { key: 'agent.stale_hours', state: 'pending', recommendedValue: 6, fromLabel: '0h', toLabel: '6h' },
+    ]
+    const next = reconcileOptimizeSessionItems(session, fresh)
+    assert.deepEqual(next.map((x) => x.key), ['learning.review_model', 'agent.daily_budget'])
 })

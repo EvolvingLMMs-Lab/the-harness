@@ -312,3 +312,18 @@ test('every js/pages/*.js module is reachable from settings.js or customizations
     assert.doesNotMatch(appCss, /\.dlg\s+\.opt\s+select\b/, 'app.css must not retain dead .dlg .opt select rules')
     assert.doesNotMatch(appCss, /\.pc-pop\s+select\b/, 'app.css must not retain dead .pc-pop select rules')
 })
+
+test('Ghost Bot Optimize modal uses accessible icon-first controls and semantic CSS tokens', () => {
+    const optJs = read('js/optimize.js')
+    assert.match(optJs, /ic\('check',/, 'optimize.js accept button must use ic(check) with aria-label and tooltip')
+    assert.match(optJs, /ic\('close',/, 'optimize.js dismiss/close buttons must use ic(close) with aria-label and tooltip')
+    assert.match(optJs, /ic\('rewind',/, 'optimize.js undo button must use ic(rewind) with aria-label and tooltip')
+    assert.match(optJs, /data-opt-restore[\s\S]{0,120}aria-label=/, 'optimize.js restore button must include aria-label')
+    assert.doesNotMatch(optJs, /<div class="row">/, 'optimize.js must omit redundant bottom footer button bar')
+
+    const appCss = read('app.css')
+    const optStart = appCss.indexOf('/* Ghost Bot Optimize modal')
+    assert.ok(optStart > 0, 'app.css must define Ghost Bot Optimize modal styles')
+    const optCss = appCss.slice(optStart)
+    assert.doesNotMatch(optCss, /#[0-9a-fA-F]{3,8}\b/, 'Optimize modal CSS must use semantic tokens with zero hardcoded hex colors')
+})
