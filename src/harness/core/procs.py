@@ -8,9 +8,11 @@ import contextlib
 import functools
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 # Linux kernels have private temporary directories and share this directory for file locks.
@@ -23,6 +25,8 @@ _STILL_ACTIVE = 259
 _ERROR_ACCESS_DENIED = 5
 _WIN32_CREATE_NO_WINDOW = 0x08000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _LIBRARY_INJECTION = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES")
 
 # Non-interactive fail-fast defaults for headless agent and tool subprocesses so Git,
@@ -309,3 +313,205 @@ def start_detached(command, *, log: Path | None = None, popen=None, **options) -
         return (popen or subprocess.Popen)(command, **{"stdin": subprocess.DEVNULL, "close_fds": True, "stdout": out,
                                                        "stderr": subprocess.DEVNULL if log is None else subprocess.STDOUT,
                                                        **detached, **options})
+
+
+@functools.cache
+def _win32_kernel32():
+    """Private kernel32 WinDLL binding with explicit 64-bit-safe HANDLE prototypes."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, wintypes.INT, wintypes.LPVOID, wintypes.DWORD]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    return kernel32
+
+
+def _attach_windows_job(process: subprocess.Popen) -> int | None:
+    """Assign `process` to a new Win32 Job Object configured with KILL_ON_JOB_CLOSE.
+
+    Returns the job HANDLE as an int, or None if job creation/assignment fails so the caller
+    can fall back to `taskkill /F /T`.
+    """
+    handle = getattr(process, "_handle", None)
+    if not handle:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _BasicLimitInfo(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _ExtendedLimitInfo(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimitInfo),
+                ("IoInfo", ctypes.c_uint64 * 6),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32 = _win32_kernel32()
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        try:
+            limits = _ExtendedLimitInfo()
+            limits.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not kernel32.SetInformationJobObject(
+                wintypes.HANDLE(job),
+                _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                ctypes.byref(limits),
+                ctypes.sizeof(limits),
+            ):
+                kernel32.CloseHandle(wintypes.HANDLE(job))
+                return None
+            if not kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(handle))):
+                kernel32.CloseHandle(wintypes.HANDLE(job))
+                return None
+            return int(job)
+        except Exception:
+            kernel32.CloseHandle(wintypes.HANDLE(job))
+            return None
+    except Exception:
+        return None
+
+
+def _terminate_windows_job(job: int, *, terminate: bool = True) -> None:
+    """Terminate (optional) and close a Win32 Job Object handle safely."""
+    try:
+        from ctypes import wintypes
+
+        kernel32 = _win32_kernel32()
+        handle = wintypes.HANDLE(job)
+        try:
+            if terminate:
+                kernel32.TerminateJobObject(handle, 1)
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
+class ProcessTree:
+    """Track a child process and all of its descendants for reliable cleanup on kill or close.
+
+    - POSIX: assumes the child was spawned with `start_new_session=True` (`pgid == process.pid`)
+      and reaps the whole process group via `os.killpg` even after the leader exits or crashes.
+    - Windows: assigns the child to a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)
+      so `terminate()` kills the child and every surviving descendant (including orphans after
+      a clean or crashed exit), falling back to `taskkill /F /T` if job assignment failed.
+    """
+
+    def __init__(self, process: subprocess.Popen, *, own_process_group: bool = True):
+        self._process = process
+        self._pid = int(process.pid)
+        self._own_process_group = bool(own_process_group)
+        self._lock = threading.Lock()
+        self._job = _attach_windows_job(process) if os.name == "nt" else None
+
+    def terminate(self, *, force: bool = True, grace: float = 0.5) -> None:
+        """Terminate the tracked process tree.
+
+        When `force=True` (kill), terminates immediately (`SIGKILL` on POSIX, `TerminateJobObject`
+        or `taskkill /F /T` on Windows). When `force=False` (post-close orphan sweep), sends
+        `SIGTERM` then escalates to `SIGKILL` after `grace` on POSIX (instant no-op when no
+        survivors exist), and terminates/closes the Win32 Job Object on Windows.
+        """
+        if os.name == "nt":
+            with self._lock:
+                job = self._job
+                self._job = None
+            if job is not None:
+                _terminate_windows_job(job, terminate=True)
+                if self._process.poll() is None:
+                    try:
+                        self._process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        with contextlib.suppress(OSError):
+                            self._process.kill()
+                        with contextlib.suppress(OSError):
+                            self._process.wait()
+                return
+            if self._process.poll() is None:
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(self._pid)],
+                        capture_output=True,
+                        timeout=5,
+                        check=False,
+                        **hidden_window_kwargs(),
+                    )
+                if self._process.poll() is None:
+                    with contextlib.suppress(OSError):
+                        self._process.kill()
+                    with contextlib.suppress(OSError):
+                        self._process.wait()
+            return
+
+        with self._lock:
+            can_killpg = (
+                self._own_process_group
+                and self._pid > 0
+                and hasattr(os, "killpg")
+                and (not hasattr(os, "getpgrp") or self._pid != os.getpgrp())
+            )
+            if force:
+                if can_killpg:
+                    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                        os.killpg(self._pid, signal.SIGKILL)
+                if self._process.poll() is None:
+                    with contextlib.suppress(OSError):
+                        self._process.kill()
+                    with contextlib.suppress(OSError):
+                        self._process.wait()
+                return
+
+            if can_killpg:
+                try:
+                    os.killpg(self._pid, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError, OSError):
+                    return
+                deadline = time.monotonic() + max(0.0, float(grace))
+                while time.monotonic() < deadline:
+                    try:
+                        os.killpg(self._pid, 0)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        return
+                    time.sleep(min(0.025, max(0.0, deadline - time.monotonic())))
+                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                    os.killpg(self._pid, signal.SIGKILL)
+
+    def close(self) -> None:
+        """Release any held OS handle (closing the Win32 Job Object also kills any survivors)."""
+        with self._lock:
+            job = self._job
+            self._job = None
+        if job is not None:
+            _terminate_windows_job(job, terminate=False)
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
