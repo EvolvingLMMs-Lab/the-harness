@@ -140,7 +140,10 @@ export async function openBotWizard(app, {
     const cancelWizard = async () => {
         if (settled) return
         settled = true
-        if (isOnboarding) await post('/api/app/onboarded', {})
+        if (isOnboarding) {
+            await post('/api/app/onboarded', {})
+            if (app) app.onboarded = true
+        }
         closeDialog()
         if (app.modelHint) app.modelHint()
     }
@@ -148,6 +151,7 @@ export async function openBotWizard(app, {
         if (!settled && isOnboarding) {
             settled = true
             post('/api/app/onboarded', {})
+            if (app) app.onboarded = true
             if (app.modelHint) app.modelHint()
         }
     })
@@ -429,7 +433,10 @@ export async function openBotWizard(app, {
                 }
                 const made = (r.data && (r.data.identity || r.data.id)) || ''
                 settled = true
-                if (isOnboarding) await post('/api/app/onboarded', {})
+                if (isOnboarding) {
+                    await post('/api/app/onboarded', {})
+                    if (app) app.onboarded = true
+                }
                 closeDialog()
                 if (made && app.switchIdentity) await app.switchIdentity(made)
                 else if (app.refresh) await app.refresh()
@@ -684,6 +691,7 @@ export async function openBotWizard(app, {
         settled = true
         if (isOnboarding) {
             await post('/api/app/onboarded', {})
+            if (app) app.onboarded = true
             closeDialog()
             if (app.modelHint) app.modelHint()
             if (targetId && targetId !== curId && app.switchIdentity) await app.switchIdentity(targetId)

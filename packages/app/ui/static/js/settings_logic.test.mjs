@@ -17,6 +17,10 @@ import {
     modelVariantTags,
     searchSettings,
     filterUsageRows,
+    isIdentityOptimizable,
+    pickLightweightReviewModel,
+    buildOptimizeRecommendations,
+    mergeOptimizeModalItems,
 } from './settings_logic.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -171,4 +175,177 @@ test('SSOT: both app.js and settings.js Ghost Bot menus use identitySubtitle', (
     assert.ok(settingsJs.includes('identitySubtitle('), 'settings.js must use identitySubtitle')
     assert.ok(!appJs.includes('[i.id, i.model'), 'app.js must not render raw i.model in Ghost Bot menu')
     assert.ok(!settingsJs.includes('[i.id, i.model'), 'settings.js must not render raw i.model in Settings Ghost Bot picker')
+})
+
+test('isIdentityOptimizable requires active non-retired bot and completed onboarding for default', () => {
+    assert.equal(isIdentityOptimizable(null), false)
+    assert.equal(isIdentityOptimizable({ id: 'default', moved: true }, { onboarded: true }), false)
+    assert.equal(isIdentityOptimizable({ id: 'default' }, { onboarded: false }), false)
+    assert.equal(isIdentityOptimizable({ id: 'default' }, { onboarded: true }), true)
+    assert.equal(isIdentityOptimizable({ id: 'coder' }, { onboarded: false }), true)
+    assert.equal(isIdentityOptimizable({ id: 'coder', moved: true }, { onboarded: true }), false)
+})
+
+test('pickLightweightReviewModel chooses a lighter same-provider model and ignores others', () => {
+    const modelsList = [
+        { id: 'm-opus', provider: 'anthropic', model: 'claude-opus-4-6', model_name: 'Claude Opus 4.6', enabled: true },
+        { id: 'm-haiku-off', provider: 'anthropic', model: 'claude-haiku-4-5', model_name: 'Claude Haiku 4.5', enabled: false },
+        { id: 'm-haiku', provider: 'anthropic', model: 'claude-haiku-4-5', model_name: 'Claude Haiku 4.5', enabled: true },
+        { id: 'm-flash', provider: 'gemini', model: 'gemini-2.5-flash', model_name: 'Gemini 2.5 Flash', enabled: true },
+    ]
+    const picked = pickLightweightReviewModel(modelsList, modelsList[0])
+    assert.equal(picked && picked.id, 'm-haiku')
+
+    // Already on a lightweight model -> no recommendation
+    assert.equal(pickLightweightReviewModel(modelsList, modelsList[2]), null)
+
+    // Cross-provider lightweight model must not be picked
+    assert.equal(pickLightweightReviewModel([modelsList[0], modelsList[3]], modelsList[0]), null)
+
+    // Price-based detection when names have no tier keywords
+    const priced = [
+        { id: 'p-big', provider: 'custom', model: 'model-alpha', prices: { input: 10 } },
+        { id: 'p-cheap', provider: 'custom', model: 'model-beta', prices: { input: 2 } },
+    ]
+    assert.equal(pickLightweightReviewModel(priced, priced[0])?.id, 'p-cheap')
+})
+
+test('buildOptimizeRecommendations covers all 6 deterministic rules and respects ACP budget suppression', () => {
+    const schema = {
+        'learning.review_model': { title: { en: 'Model for review and dreaming', zh: '回看和 dreaming 用的模型' } },
+        'agent.daily_budget': { title: { en: 'Daily limit (US$)', zh: '每日额度（美元）' } },
+        'agent.reserve': { title: { en: 'Reserved for you (US$)', zh: '用户预留额度（美元）' } },
+        'agent.proactive': {
+            title: { en: 'Autonomous mode', zh: '自主运行模式' },
+            options: [
+                { value: 'on', en: 'On', zh: '打开' },
+                { value: 'learn_only', en: 'Only to learn', zh: '只为学习' },
+                { value: 'off', en: 'Off', zh: '关闭' },
+            ],
+        },
+        'agent.stale_hours': { title: { en: 'Hours after which events are summarized', zh: '多少小时前的事件合成摘要' } },
+        'learning.admission': {
+            title: { en: 'Self-authored skill admission', zh: '自生成技能准入策略' },
+            options: [
+                { value: 'fixture', en: 'Verified by a fixture here', zh: '由这里的夹具验证' },
+                { value: 'own_test', en: 'By its own test where nothing is physical', zh: '非物理环境里自测通过' },
+            ],
+        },
+    }
+    const modelsList = [
+        { id: 'm-opus', provider: 'anthropic', model: 'claude-opus-4-6', model_name: 'Claude Opus 4.6' },
+        { id: 'm-haiku', provider: 'anthropic', model: 'claude-haiku-4-5', model_name: 'Claude Haiku 4.5' },
+    ]
+
+    // Fresh post-wizard Ghost Bot (API model, no places/channels, unlimited budget)
+    const fresh = buildOptimizeRecommendations({
+        values: {
+            'agent.model': 'm-opus',
+            'agent.proactive': 'on',
+            'agent.daily_budget': 0,
+            'agent.reserve': 0,
+            'agent.stale_hours': 0,
+            'learning.mode': 'on',
+            'learning.review_model': '',
+            'learning.admission': 'fixture',
+        },
+        schema,
+        modelsList,
+        budgetAvailable: true,
+        placesCount: 0,
+        channelsCount: 0,
+        waitingSkillsCount: 0,
+        hasDesktopPlace: false,
+        lang: 'zh',
+    })
+    assert.deepEqual(fresh.map((r) => r.key), ['learning.review_model', 'agent.daily_budget', 'agent.proactive'])
+    assert.equal(fresh[0].recommendedValue, 'm-haiku')
+    assert.equal(fresh[1].recommendedValue, 2)
+    assert.equal(fresh[2].recommendedValue, 'learn_only')
+    assert.equal(fresh[2].fromLabel, '打开')
+    assert.equal(fresh[2].toLabel, '只为学习')
+
+    // Active Ghost Bot with workspace connected, $4 budget without reserve, stale_hours=0, waiting skill, no desktop
+    const active = buildOptimizeRecommendations({
+        values: {
+            'agent.model': 'm-opus',
+            'agent.proactive': 'on',
+            'agent.daily_budget': 4,
+            'agent.reserve': 0,
+            'agent.stale_hours': 0,
+            'learning.mode': 'on',
+            'learning.review_model': 'm-haiku',
+            'learning.admission': 'fixture',
+        },
+        schema,
+        modelsList,
+        budgetAvailable: true,
+        placesCount: 1,
+        channelsCount: 0,
+        waitingSkillsCount: 2,
+        hasDesktopPlace: false,
+        lang: 'en',
+    })
+    assert.deepEqual(active.map((r) => r.key), ['agent.reserve', 'agent.stale_hours', 'learning.admission'])
+    assert.equal(active[0].recommendedValue, 1)
+    assert.equal(active[0].toLabel, '$1.00')
+    assert.equal(active[1].recommendedValue, 6)
+    assert.equal(active[2].recommendedValue, 'own_test')
+
+    // ACP bot (budgetAvailable: false) suppresses daily_budget and reserve recommendations
+    const acp = buildOptimizeRecommendations({
+        values: { 'agent.proactive': 'on', 'agent.daily_budget': 0, 'agent.reserve': 0, 'learning.mode': 'off' },
+        schema,
+        budgetAvailable: false,
+        placesCount: 1,
+        channelsCount: 0,
+        lang: 'en',
+    })
+    assert.deepEqual(acp.map((r) => r.key), ['agent.stale_hours'])
+
+    // Physical desktop connected suppresses learning.admission own_test recommendation
+    const withDesktop = buildOptimizeRecommendations({
+        values: { 'agent.proactive': 'off', 'learning.mode': 'on', 'learning.admission': 'fixture' },
+        schema,
+        budgetAvailable: false,
+        placesCount: 1,
+        waitingSkillsCount: 3,
+        hasDesktopPlace: true,
+        lang: 'en',
+    })
+    assert.deepEqual(withDesktop, [])
+})
+
+test('mergeOptimizeModalItems handles dismiss fingerprints, undo retention, and manual-edit pruning', () => {
+    const schema = {
+        'agent.daily_budget': { title: { en: 'Daily limit (US$)', zh: '每日额度（美元）' } },
+        'agent.proactive': { title: { en: 'Autonomous mode', zh: '自主运行模式' } },
+    }
+    const recommendations = [
+        { key: 'agent.daily_budget', icon: 'shield', title: 'Daily limit (US$)', currentValue: 0, recommendedValue: 2, fromLabel: 'Unlimited', toLabel: '$2.00' },
+        { key: 'agent.proactive', icon: 'bolt', title: 'Autonomous mode', currentValue: 'on', recommendedValue: 'learn_only', fromLabel: 'On', toLabel: 'Only to learn' },
+    ]
+    const dismissed = { 'agent.daily_budget': 2 }
+    const applied = {
+        'agent.stale_hours': { hadOwn: false, prevOwn: null, appliedValue: 6, fromLabel: '0h', toLabel: '6h', icon: 'clock', title: 'Stale hours' },
+        'agent.reserve': { hadOwn: true, prevOwn: 0, appliedValue: 0.5, fromLabel: '$0.00', toLabel: '$0.50', icon: 'sliders', title: 'Reserve' },
+    }
+    // User manually changed agent.reserve from 0.5 -> 1.5 outside the modal, while agent.stale_hours stayed at 6
+    const values = {
+        'agent.daily_budget': 0,
+        'agent.proactive': 'on',
+        'agent.stale_hours': 6,
+        'agent.reserve': 1.5,
+    }
+    const merged = mergeOptimizeModalItems({ recommendations, dismissed, applied, values, schema, lang: 'en' })
+    assert.equal(merged.pendingCount, 1)
+    assert.equal(merged.dismissedCount, 1)
+    assert.deepEqual(merged.items.map((x) => [x.key, x.state]), [
+        ['agent.proactive', 'pending'],
+        ['agent.stale_hours', 'accepted'],
+    ])
+    assert.equal(merged.items[1].hadOwn, false)
+    assert.equal(merged.items[1].prevOwn, null)
+    assert.ok('agent.stale_hours' in merged.cleanedApplied)
+    assert.ok(!('agent.reserve' in merged.cleanedApplied), 'stale applied entry after manual edit must be pruned')
 })
