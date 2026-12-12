@@ -20,7 +20,7 @@ the-harness channels                            # online once gh answered
 | What | How |
 | --- | --- |
 | Notifications | polled at the interval GitHub asks for (60 s); only threads that change after the first connection, never replayed (`since` in the config) |
-| Repositories | optional `--repos owner/repo,...`: watches new and updated issues and pull requests directly without GitHub Watch (`repo_since` in the config) |
+| Repositories | optional `--repos owner/repo,...`: watches new and updated issues and pull requests directly without GitHub Watch (`repo_since` in the config), carrying `author`, `state`, `draft`, `labels`, and a bounded `body` preview on `github.notification` without extra API calls |
 | Which | `scope = participating` (default): threads you take part in or are named in; `all` adds watched repositories |
 | Wakes the model | `wake = involved` (default): review requests, mentions, assignments, activity on what you opened, failed CI runs, security alerts, and watched repositories; `pulls_and_issues`; `pulls`; `issues`; `all`; `off` records only |
 | Read | `github.read(notification)`: the issue or pull request with labels, recent comments, and (for pull requests) changed files and patches |

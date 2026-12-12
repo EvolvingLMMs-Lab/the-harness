@@ -331,6 +331,61 @@ class Arriving(unittest.TestCase):
                 self.assertEqual(saved["repo_since"]["acme/app"], "2026-12-01T10:12:00Z")
         run(go())
 
+    def test_watched_repositories_include_bounded_body_and_enrich_matching_notifications(self):
+        async def go():
+            async with World(wake="involved", repos="acme/app") as w:
+                long_body = "Fixes #40. " + ("x" * 2500)
+                w.gh.open_item(
+                    "acme/app", 81, kind="PullRequest", title="Long PR body",
+                    updated="2026-12-01T10:00:00Z", author="alice", body=long_body, labels=("agent",),
+                )
+                w.gh.open_item(
+                    "acme/app", 82, kind="Issue", title="Empty body issue",
+                    updated="2026-12-01T10:01:00Z", author="bob", body="   \n  ",
+                )
+                ev1, ev2 = await w.arrived(1), await w.arrived(2)
+                by_num = {e["data"]["number"]: e["data"] for e in (ev1, ev2)}
+                self.assertEqual(set(by_num), {81, 82})
+
+                pr_data = by_num[81]
+                self.assertTrue(pr_data["body"].startswith("Fixes #40. "))
+                self.assertEqual(len(pr_data["body"]), github.BODY_PREVIEW_CHARS)
+                self.assertNotIn("Fixes #40.", pr_data["text"])
+                self.assertNotIn("body", by_num[82])
+
+                # github.read still returns up to full TEXT_CHARS (4000).
+                read_out = await w.agent.act("github.read", pr_data["message"])
+                self.assertIs(read_out.end, End.DONE)
+                self.assertEqual(len(read_out.result["body"]), len(long_body))
+
+                # Simultaneous /notifications + repos/{repo}/issues update in one poll emits once,
+                # preserves notification reason/thread, and merges watched metadata at zero extra API calls.
+                calls_before = len(w.gh.calls)
+                w.gh.notify(
+                    88, reason="review_requested", kind="PullRequest", title="Stacked follow-up",
+                    updated="2026-12-01T10:05:00Z", repo="acme/app",
+                )
+                w.gh.open_item(
+                    "acme/app", 88, kind="PullRequest", title="Stacked follow-up",
+                    updated="2026-12-01T10:05:00Z", author="carol", draft=True,
+                    labels=("ui",), body="Stacked on #87.",
+                )
+                ev3 = await w.arrived(3)
+                await asyncio.sleep(0.2)
+                self.assertEqual(len(w.notifications()), 3)
+                d3 = ev3["data"]
+                self.assertEqual(
+                    (d3["number"], d3["reason"], d3["author"], d3["draft"], d3["labels"], d3["body"]),
+                    (88, "review_requested", "carol", True, ["ui"], "Stacked on #87."),
+                )
+                new_calls = [c[0][0] for c in w.gh.calls[calls_before:]]
+                self.assertFalse(any("/pulls/88" in q or "/issues/88" in q for q in new_calls), new_calls)
+
+                mr = await w.agent.act("github.mark_read", d3["message"])
+                self.assertIs(mr.end, End.DONE)
+                self.assertEqual(w.gh.read, ["notifications/threads/88"])
+        run(go())
+
     def test_repos_read_from_config_json_when_omitted(self):
         with tempfile.TemporaryDirectory() as folder:
             cfg = Path(folder) / "github.json"
