@@ -196,3 +196,21 @@ def install(identifier):
         shutil.rmtree(directory)
         raise
     return values["version"]
+
+
+def upgrade(identifier, *, force: bool = False) -> dict:
+    """Upgrade an ACP Registry agent to the catalog's current version when newer (or `force=True`).
+
+    Installs atomically into a fresh cache directory so running sessions using the prior
+    directory continue undisturbed while new launches use the updated adapter.
+    """
+    row = catalog().get(identifier)
+    if row is None:
+        raise ValueError("refresh the ACP Registry and give a known agent ID")
+    current = installed(identifier)
+    prev = current.get("version") if isinstance(current, dict) else None
+    target = row.get("version")
+    if current is not None and not force and prev and target and prev == target:
+        return {"updated": False, "previous_version": prev, "version": target}
+    version = install(identifier)
+    return {"updated": True, "previous_version": prev, "version": version}

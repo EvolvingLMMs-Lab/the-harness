@@ -1758,12 +1758,14 @@ class TaskHandler(Handler):
             result = connectors.agent_test(name, self.server.app.directory)
         elif action == "refresh":
             result = connectors.registry_refresh()
+        elif action == "update":
+            result = connectors.agent_update(name, force=bool(body.get("force")))
         elif action == "sign_in":
             result = connectors.agent_sign_in(name, body.get("method") or None)
         else:
-            raise Problem(f"no action {action!r} for agents", "the actions are add, remove, test, refresh and "
+            raise Problem(f"no action {action!r} for agents", "the actions are add, remove, test, refresh, update and "
                           "sign_in", code="no_action")
-        self._json({"agents": connectors.agents(registry=bool(body.get("registry") or action == "refresh"),
+        self._json({"agents": connectors.agents(registry=bool(body.get("registry") or action in ("refresh", "update")),
                                                 wait=False), "result": result})
 
     def get_app_agent_models(self, query):
@@ -1774,7 +1776,9 @@ class TaskHandler(Handler):
         identifier = (query.get("agent") or [""])[0]
         if not providers.is_agent(identifier):
             raise ValueError("choose an installed ACP adapter")
-        self._json(onboarding.offered(self.server.app.directory, identifier, (query.get("model") or [""])[0] or None))
+        refresh = (query.get("refresh") or [""])[0] in ("1", "true", "yes")
+        self._json(onboarding.offered(self.server.app.directory, identifier,
+                                      (query.get("model") or [""])[0] or None, refresh=refresh))
 
     def get_app_models(self, query):
         app = self.server.app
@@ -1897,7 +1901,9 @@ class TaskHandler(Handler):
 
         app = self.server.app
         app.credentials.load()
-        self._json(onboarding.offered(app.directory, identifier, (query.get("model") or [""])[0] or None))
+        refresh = (query.get("refresh") or [""])[0] in ("1", "true", "yes")
+        self._json(onboarding.offered(app.directory, identifier,
+                                      (query.get("model") or [""])[0] or None, refresh=refresh))
 
     def post_app_models_catalog(self, body):
         """List models offered by `provider`, optionally using transient `base_url` / `key`

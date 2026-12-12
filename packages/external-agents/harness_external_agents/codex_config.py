@@ -8,14 +8,193 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
 
 
+_SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
+_LOCAL_CODEX_VERSION_CACHE: dict[tuple[str, int, int], tuple[str | None, tuple | None]] = {}
+
+
 def is_codex_agent(agent: str | None) -> bool:
     """True when the ACP adapter identifier targets Codex."""
     return "codex" in str(agent or "").lower()
+
+
+def _parse_semver(text: str | None) -> tuple[int, int, int, int, str] | None:
+    """Parse a semantic version string into a comparable tuple where releases sort above
+    prereleases of the same major.minor.patch (e.g. `0.177.1 > 0.177.1-alpha.1 > 0.177.0`)."""
+    match = _SEMVER_RE.search(str(text or ""))
+    if not match:
+        return None
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    pre = match.group(4) or ""
+    return (major, minor, patch, 0 if pre else 1, pre)
+
+
+def _read_codex_pkg_version(pkg_json: Path) -> tuple[str | None, tuple | None]:
+    try:
+        if not pkg_json.is_file():
+            return None, None
+        data = json.loads(pkg_json.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("name") != "@openai/codex":
+            return None, None
+        ver = str(data.get("version") or "").strip()
+        parsed = _parse_semver(ver)
+        return (ver, parsed) if parsed is not None else (None, None)
+    except (OSError, ValueError):
+        return None, None
+
+
+def _is_codex_acp_launch(argv: list[str] | tuple[str, ...] | None) -> bool:
+    return any("codex-acp" in str(part or "").lower() for part in (argv or ()))
+
+
+def _bundled_codex_version(argv: list[str] | tuple[str, ...] | None) -> tuple[str | None, tuple | None]:
+    """Read the version of `@openai/codex` bundled beside a `codex-acp` Node entrypoint."""
+    for part in argv or ():
+        text = str(part or "")
+        if "codex-acp" not in text.lower():
+            continue
+        cur = Path(text).parent
+        for _ in range(6):
+            cand = cur / "node_modules" / "@openai" / "codex" / "package.json"
+            ver, parsed = _read_codex_pkg_version(cand)
+            if parsed is not None:
+                return ver, parsed
+            if cur.name == "node_modules":
+                ver, parsed = _read_codex_pkg_version(cur / "@openai" / "codex" / "package.json")
+                if parsed is not None:
+                    return ver, parsed
+                break
+            parent = cur.parent
+            if parent == cur:
+                break
+            cur = parent
+    return None, None
+
+
+def _local_codex_version(codex_exe: str) -> tuple[str | None, tuple | None]:
+    """Read the version of a locally installed `codex` CLI, preferring O(1) npm metadata
+    before falling back to a cached `codex --version` call."""
+    exe_path = Path(codex_exe)
+    # Fast path 1: npm shim beside node_modules/@openai/codex (Windows .cmd/.ps1 or POSIX)
+    for cand in (
+        exe_path.parent / "node_modules" / "@openai" / "codex" / "package.json",
+        exe_path.parent.parent / "lib" / "node_modules" / "@openai" / "codex" / "package.json",
+    ):
+        ver, parsed = _read_codex_pkg_version(cand)
+        if parsed is not None:
+            return ver, parsed
+    # Fast path 2: POSIX symlink pointing into @openai/codex/bin/codex.js
+    try:
+        resolved = exe_path.resolve()
+        ver, parsed = _read_codex_pkg_version(resolved.parent.parent / "package.json")
+        if parsed is not None:
+            return ver, parsed
+    except OSError:
+        pass
+    # Fallback: native binary (`codex --version`), stat-cached by (path, mtime_ns, size)
+    try:
+        st = exe_path.stat()
+        cache_key = (str(exe_path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        cache_key = (str(exe_path), 0, 0)
+    cached = _LOCAL_CODEX_VERSION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        from harness.sdk import hidden_window_kwargs
+
+        ran = subprocess.run(
+            [str(exe_path), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            stdin=subprocess.DEVNULL,
+            **hidden_window_kwargs(),
+        )
+        out = (ran.stdout or "") + "\n" + (ran.stderr or "")
+        match = _SEMVER_RE.search(out)
+        if ran.returncode == 0 and match:
+            ver = match.group(0)
+            result = (ver, _parse_semver(ver))
+            _LOCAL_CODEX_VERSION_CACHE[cache_key] = result
+            return result
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None, None
+
+
+def resolve_codex_binary_path(
+    agent: str | None,
+    argv: list[str] | tuple[str, ...] | None,
+    env: dict[str, str] | None = None,
+) -> str | None:
+    """Resolve `CODEX_PATH` for `codex-acp` launches so a newer locally installed `codex`
+    CLI is used instead of an outdated `@openai/codex` bundled inside `codex-acp`.
+
+    Precedence:
+    1. Explicit `env["CODEX_PATH"]` (kept untouched).
+    2. Explicit user `os.environ["CODEX_PATH"]`.
+    3. Local `codex` CLI on PATH when strictly newer than `codex-acp`'s bundled `@openai/codex`
+       (or when no bundled version metadata is present).
+    """
+    if not is_codex_agent(agent):
+        return None
+    explicit_env = str((env or {}).get("CODEX_PATH") or "").strip()
+    if explicit_env:
+        return explicit_env
+    explicit_os = str(os.environ.get("CODEX_PATH") or "").strip()
+    if explicit_os:
+        return explicit_os
+    if not _is_codex_acp_launch(argv):
+        return None
+    from harness.sdk import providers
+
+    local_exe = providers.which_agent("codex")
+    if not local_exe:
+        return None
+    _, local_parsed = _local_codex_version(local_exe)
+    if local_parsed is None:
+        return None
+    _, bundled_parsed = _bundled_codex_version(argv)
+    if bundled_parsed is None or local_parsed > bundled_parsed:
+        return local_exe
+    return None
+
+
+def apply_codex_binary_path(
+    agent: str | None,
+    argv: list[str] | tuple[str, ...] | None,
+    env: dict[str, str] | None,
+) -> dict[str, str] | None:
+    """Inject resolved `CODEX_PATH` into `env` for `codex-acp` launches when applicable."""
+    out_env = dict(env) if env is not None else None
+    resolved = resolve_codex_binary_path(agent, argv, out_env)
+    if not resolved:
+        return out_env
+    if out_env is None:
+        out_env = dict(os.environ)
+    out_env["CODEX_PATH"] = resolved
+    return out_env
+
+
+def codex_binary_fingerprint(
+    agent: str | None,
+    argv: list[str] | tuple[str, ...] | None,
+    env: dict[str, str] | None = None,
+) -> tuple | None:
+    """Lightweight fingerprint of the active Codex CLI binary/version for cache invalidation."""
+    if not is_codex_agent(agent):
+        return None
+    resolved = resolve_codex_binary_path(agent, argv, env)
+    bundled_ver, _ = _bundled_codex_version(argv)
+    local_ver = _local_codex_version(resolved)[0] if resolved else None
+    return (resolved or "", local_ver or "", bundled_ver or "")
 
 
 def _parse_int(value: Any) -> int | None:

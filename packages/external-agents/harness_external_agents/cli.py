@@ -76,7 +76,9 @@ def main(arguments=None):
     login.add_argument("id")
     login.add_argument("method", nargs="?", help="the way to sign in (without it: the ways the agent offers)")
     login.add_argument("--json", action="store_true")
-    commands.add_parser("update", help="read the ACP Registry again")
+    update = commands.add_parser("update", help="refresh the ACP Registry, or upgrade an installed registry adapter")
+    update.add_argument("id", nargs="?", help="optional agent ID to upgrade to the latest registry version")
+    update.add_argument("--force", action="store_true", help="reinstall even when the installed version matches")
     install = commands.add_parser("install", help="the same as add NAME, for an agent of the ACP Registry")
     install.add_argument("id")
     editor = commands.add_parser("import-editor", help="preview or explicitly trust commands from a selected editor file")
@@ -108,7 +110,16 @@ def main(arguments=None):
                             + ([f"  version {row['version']}"] if row.get("version") else [])
                             + ([f"  runs under {row['plan']}"] if row.get("plan") else [])))
         elif action == "update":
-            print(f"Saved {connectors.registry_refresh()['entries']} ACP Registry entries.")
+            if getattr(args, "id", None):
+                res = connectors.agent_update(args.id, force=bool(getattr(args, "force", False)))
+                if res.get("updated"):
+                    prev = res.get("previous_version")
+                    label = f"{prev} -> {res.get('version')}" if prev else str(res.get("version") or "")
+                    print(f"Updated {res['id']} ({label}).")
+                else:
+                    print(f"{res['id']} is already up to date ({res.get('version')}).")
+            else:
+                print(f"Saved {connectors.registry_refresh()['entries']} ACP Registry entries.")
         elif action in ("add", "install"):
             argv = [word for word in getattr(args, "argv", []) if word != "--"] if action == "add" else []
             if action == "add" and args.terminal:
