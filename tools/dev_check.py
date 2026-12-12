@@ -151,6 +151,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_maintenance_scoped_eviction_readback_and_preview",
     "test_host_tool_validation",
     "test_registry_sync",
+    "test_bt_skill_waiting_protocol",
 )
 
 AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (

@@ -2786,63 +2786,92 @@ class Life(
             chat = MAIN
         if whose != "owner" and self._is_context_overflow_halted(chat):
             return
-        with self._lock:
+        with self._ready:
             incoming_wait = data.get("wait_for_chat")
             incoming_cseq_set = set(self._valid_seqs(data.get("consume_seqs"))) or None
-            for jid, row in self._queued.items():
+            matched_jid: str | None = None
+            matched_row: dict | None = None
+            absorbed_jids: list[str] = []
+            for jid, row in list(self._queued.items()):
                 if row["chat"] == chat and row["kind"] == "wake" and not row.get("started"):
                     row_cseq_set = set(self._valid_seqs(row.get("consume_seqs"))) or None
                     if row_cseq_set is not None and incoming_cseq_set is not None and row_cseq_set != incoming_cseq_set:
                         continue
-                    if row_cseq_set is not None and incoming_cseq_set is None:
-                        row.pop("consume_seqs", None)
-                    if why not in row["why"]:
-                        row["why"].append(why)
-                    if whose == "owner":
-                        row["whose"] = "owner"
-                    if extra_triggers:
-                        row.setdefault("trigger_events", []).extend(extra_triggers)
-                    if data.get("matched_path") and not row.get("matched_path"):
-                        row["matched_path"] = list(data["matched_path"])
-                    if data.get("node") and not row.get("node"):
-                        row["node"] = data["node"]
-                        if data.get("node_about"):
+                    if matched_row is None:
+                        matched_jid = jid
+                        matched_row = row
+                        if row_cseq_set is not None and incoming_cseq_set is None:
+                            row.pop("consume_seqs", None)
+                        if why not in row["why"]:
+                            row["why"].append(why)
+                        if whose == "owner":
+                            row["whose"] = "owner"
+                        if extra_triggers:
+                            row.setdefault("trigger_events", []).extend(extra_triggers)
+                        if data.get("matched_path") and not row.get("matched_path"):
+                            row["matched_path"] = list(data["matched_path"])
+                        if data.get("node") and not row.get("node"):
+                            row["node"] = data["node"]
+                            if data.get("node_about"):
+                                row["node_about"] = data["node_about"]
+                        elif data.get("node_about") and not row.get("node_about") and data.get("node") == row.get("node"):
                             row["node_about"] = data["node_about"]
-                    elif data.get("node_about") and not row.get("node_about") and data.get("node") == row.get("node"):
-                        row["node_about"] = data["node_about"]
-                    if incoming_wait:
-                        merged_wait = self._merge_wait_for_chat(row.get("wait_for_chat"), incoming_wait)
-                        if merged_wait:
-                            row["wait_for_chat"] = merged_wait
-                    for qjob in self.queues.get(chat) or ():
-                        if qjob.id == jid:
-                            if row_cseq_set is not None and incoming_cseq_set is None:
+                        if incoming_wait:
+                            merged_wait = self._merge_wait_for_chat(row.get("wait_for_chat"), incoming_wait)
+                            if merged_wait:
+                                row["wait_for_chat"] = merged_wait
+                    elif incoming_cseq_set is None:
+                        for r_why in row.get("why") or ():
+                            if r_why not in matched_row["why"]:
+                                matched_row["why"].append(r_why)
+                        if row.get("whose") == "owner":
+                            matched_row["whose"] = "owner"
+                        if row.get("trigger_events"):
+                            matched_row.setdefault("trigger_events", []).extend(row["trigger_events"])
+                        if row.get("wait_for_chat"):
+                            merged_wait = self._merge_wait_for_chat(matched_row.get("wait_for_chat"), row["wait_for_chat"])
+                            if merged_wait:
+                                matched_row["wait_for_chat"] = merged_wait
+                        self._queued.pop(jid, None)
+                        absorbed_jids.append(jid)
+            if matched_jid is not None and matched_row is not None:
+                absorbed_set = set(absorbed_jids)
+                qlist = self.queues.get(chat)
+                if qlist:
+                    kept_qjobs = []
+                    for qjob in qlist:
+                        if qjob.id == matched_jid:
+                            if incoming_cseq_set is None:
                                 qjob.data.pop("consume_seqs", None)
-                            if why not in (qjob.data.get("why") or ()):
-                                qjob.data.setdefault("why", []).append(why)
-                            if whose == "owner":
-                                qjob.data["whose"] = "owner"
-                            if extra_triggers:
-                                qjob.data.setdefault("trigger_events", []).extend(extra_triggers)
-                            if data.get("matched_path") and not qjob.data.get("matched_path"):
-                                qjob.data["matched_path"] = list(data["matched_path"])
-                            if data.get("node") and not qjob.data.get("node"):
-                                qjob.data["node"] = data["node"]
-                                if data.get("node_about"):
-                                    qjob.data["node_about"] = data["node_about"]
+                            qjob.data["why"] = list(matched_row["why"])
+                            qjob.data["whose"] = matched_row["whose"]
+                            if matched_row.get("trigger_events"):
+                                qjob.data["trigger_events"] = list(matched_row["trigger_events"])
+                            if matched_row.get("matched_path") and not qjob.data.get("matched_path"):
+                                qjob.data["matched_path"] = list(matched_row["matched_path"])
+                            if matched_row.get("node") and not qjob.data.get("node"):
+                                qjob.data["node"] = matched_row["node"]
+                                if matched_row.get("node_about"):
+                                    qjob.data["node_about"] = matched_row["node_about"]
                             elif (
-                                data.get("node_about")
+                                matched_row.get("node_about")
                                 and not qjob.data.get("node_about")
-                                and data.get("node") == qjob.data.get("node")
+                                and matched_row.get("node") == qjob.data.get("node")
                             ):
-                                qjob.data["node_about"] = data["node_about"]
-                            if incoming_wait:
-                                merged_wait = self._merge_wait_for_chat(qjob.data.get("wait_for_chat"), incoming_wait)
-                                if merged_wait:
-                                    qjob.data["wait_for_chat"] = merged_wait
-                            break
-                    self._persist()
-                    return
+                                qjob.data["node_about"] = matched_row["node_about"]
+                            if matched_row.get("wait_for_chat"):
+                                qjob.data["wait_for_chat"] = matched_row["wait_for_chat"]
+                            kept_qjobs.append(qjob)
+                        elif qjob.id in absorbed_set:
+                            if hasattr(qjob, "done"):
+                                qjob.done.set()
+                        else:
+                            kept_qjobs.append(qjob)
+                    self.queues[chat] = kept_qjobs
+                if absorbed_set:
+                    self._ready.notify_all()
+                self._persist()
+                return
         self._submit(Job("wake", chat, why=[why], whose=whose, queued=self.clock(), **data))
 
     def _tick(self) -> None:
@@ -4455,6 +4484,15 @@ class Life(
                 self._cooldown_recheck_at.pop(chat, None)
                 self._bt_cooldown_at.pop(chat, None)
             self._persist()
+            if (
+                self._valid_seqs(job.data.get("consume_seqs"))
+                and not events
+                and not job.data.get("resume_events")
+                and not job.data.get("trigger_events")
+                and not job.data.get("entry")
+                and not job.data.get("intention")
+            ):
+                return {"answer": None, "chat": chat, "skipped": "already_seen"}
             commons_room = self._commons_room_of(chat)
             room_position = None
             if commons_room and self.commons_space is not None:

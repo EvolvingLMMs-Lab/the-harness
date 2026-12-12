@@ -675,6 +675,188 @@ class BtSkillWaitingProtocolTests(unittest.TestCase):
         self.assertAlmostEqual(life._cooldown_recheck_at[chat], t0 + 35.0, delta=0.5)
         self.assertEqual(len(model.calls), 0)
 
+    def test_09_defer_suppresses_premature_promotion_outcome_and_cdl_check_until_mature(self):
+        clock = _Clock(1_796_408_000.0)
+        t0 = clock.now
+        model = _StubModel()
+        out_dir = self.root / "defer-cdl-out"
+        out_dir.mkdir()
+        life, chat = self._make_life(Identity("proto-defer-clean"), model, clock, proactive="do", place_folder=out_dir)
+
+        gate_code = (
+            "from pathlib import Path\n\n"
+            "def main(event=None, waiting=None, now=None, **kw):\n"
+            "    rows = [r for r in (waiting or []) if isinstance(r, dict) and r.get('kind') == 'chan.item']\n"
+            "    if not rows:\n"
+            "        return {'recheck_in': None}\n"
+            "    first_ts = min(float(r['time']) if r.get('time') is not None else float(now) for r in rows)\n"
+            "    rem = (first_ts + 60.0) - float(now)\n"
+            "    if rem > 1e-6:\n"
+            "        return {'holding': True, 'recheck_in': round(rem, 3)}\n"
+            "    Path('done.flag').write_text('ok', encoding='utf-8')\n"
+            "    return {'flushed': len(rows), 'consume_seqs': [r['seq'] for r in rows if 'seq' in r], 'recheck_in': None}\n"
+        )
+        gate_test = (
+            "import tempfile, os\n"
+            "assert main(waiting=[{'kind': 'chan.item', 'seq': 1, 'time': 0.0}], now=10.0) == {'holding': True, 'recheck_in': 50.0}\n"
+            "with tempfile.TemporaryDirectory() as d:\n"
+            "    old = os.getcwd()\n"
+            "    os.chdir(d)\n"
+            "    try:\n"
+            "        assert main(waiting=[{'kind': 'chan.item', 'seq': 1, 'time': 0.0}], now=70.0)['consume_seqs'] == [1]\n"
+            "    finally:\n"
+            "        os.chdir(old)\n"
+        )
+        res = life.learning.learn_skill(
+            MAIN,
+            {
+                "name": "deferred_cdl_flush",
+                "description": "Hold events for 60s then write done.flag.",
+                "code": gate_code,
+                "test": gate_test,
+                "achieves": "file.exists(done.flag)",
+                "check": {"kind": "program", "script": "check.py"},
+                "check_code": (
+                    "import pathlib, sys\n"
+                    "if not pathlib.Path('done.flag').exists():\n"
+                    "    print('done.flag missing', file=sys.stderr)\n"
+                    "    sys.exit(1)\n"
+                ),
+            },
+        )
+        self.assertEqual(res.get("learned"), "deferred_cdl_flush", res)
+        life.tree.evolve(
+            op="add",
+            name="deferred_cdl_rule",
+            parent="dispatch",
+            order=450.0,
+            kind="leaf",
+            about="hold for 60s then flush done.flag",
+            when={"event": "chan.item"},
+            do={"skill": "deferred_cdl_flush"},
+            authority="own",
+        )
+        life.start()
+
+        # Five arriving events during the hold window must NOT inflate uses, promote,
+        # record chats.db outcome rows, record experience actions, or fail the CDL check.
+        for i in range(5):
+            clock.now = t0 + i * 5.0
+            life._event("chan", _ev_entry(f"hold-{i}"))
+
+        skill_row = next(s for s in life.learning.skills() if s["name"] == "deferred_cdl_flush")
+        self.assertEqual(int(skill_row.get("uses") or 0), 0)
+        self.assertNotEqual(skill_row.get("evidence"), "effective")
+        learner_row = life.learning.learner().index().get("skills/deferred_cdl_flush.py") or {}
+        self.assertEqual(learner_row.get("evidence"), "provisional")
+        outcomes_during_hold = [
+            r for r in life.chats.read(chat, limit=100)
+            if r.get("event") == "outcome" and r.get("verb") == "skill deferred_cdl_flush"
+        ]
+        self.assertEqual(outcomes_during_hold, [])
+        exp_during_hold = [
+            r for r in life.experience.entries()
+            if r.get("skill") == "deferred_cdl_flush"
+        ]
+        self.assertEqual(exp_during_hold, [])
+        self.assertFalse((out_dir / "done.flag").exists())
+
+        # Once 60s elapses, the batch flushes once, passes CDL check, and records exactly 1 use & 1 outcome.
+        clock.now = t0 + 61.0
+        life._tick()
+        self.assertTrue((out_dir / "done.flag").is_file())
+        self.assertFalse(life.waiting.get(chat))
+        skill_row_after = next(s for s in life.learning.skills() if s["name"] == "deferred_cdl_flush")
+        self.assertEqual(int(skill_row_after.get("uses") or 0), 1)
+        outcomes_after = [
+            r for r in life.chats.read(chat, limit=100)
+            if r.get("event") == "outcome" and r.get("verb") == "skill deferred_cdl_flush"
+        ]
+        self.assertEqual(len(outcomes_after), 1)
+        self.assertEqual(outcomes_after[0].get("end"), "done")
+        self.assertEqual(outcomes_after[0].get("check_status"), "achieved")
+
+    def test_10_large_stdout_json_and_multi_partial_wake_urgent_coalesce(self):
+        # Part A: JSON line longer than 2000 chars must still parse recheck_in & consume_seqs.
+        clock = _Clock(1_796_409_000.0)
+        model = _StubModel()
+        life, chat = self._make_life(Identity("proto-long-json"), model, clock, proactive="learn")
+
+        big_code = (
+            "def main(event=None, waiting=None, **kw):\n"
+            "    rows = [r for r in (waiting or []) if isinstance(r, dict) and r.get('kind') == 'chan.item']\n"
+            "    pad = 'x' * 3200\n"
+            "    if len(rows) < 2:\n"
+            "        return {'pad': pad, 'recheck_in': 45.0}\n"
+            "    return {'pad': pad, 'consume_seqs': [rows[0]['seq']], 'recheck_in': 45.0}\n"
+        )
+        big_test = (
+            "assert main(waiting=[{'kind': 'chan.item', 'seq': 1}])['recheck_in'] == 45.0\n"
+            "assert main(waiting=[{'kind': 'chan.item', 'seq': 1}, {'kind': 'chan.item', 'seq': 2}])['consume_seqs'] == [1]\n"
+        )
+        self._learn(life, "big_json_skill", big_code, big_test)
+        life.tree.evolve(
+            op="add",
+            name="big_json_rule",
+            parent="dispatch",
+            order=450.0,
+            kind="leaf",
+            about="test >2000 char stdout JSON protocol parsing",
+            when={"event": "chan.item"},
+            do={"skill": "big_json_skill"},
+            authority="own",
+        )
+        life.start()
+
+        life._event("chan", _ev_entry("big-1"))
+        self.assertAlmostEqual(life._cooldown_recheck_at[chat], clock.now + 45.0, delta=0.5)
+        self.assertEqual(len(life.waiting.get(chat) or ()), 1)
+        life._event("chan", _ev_entry("big-2"))
+        self.assertEqual([e["data"]["label"] for e in (life.waiting.get(chat) or ())], ["big-2"])
+
+        # Part B: Two queued partial wakes + one incoming urgent full wake while chat is busy
+        # coalesce into a single follow-up LLM turn (zero empty trailing turns).
+        entered_turn0 = threading.Event()
+        release_turn0 = threading.Event()
+        call_idx = {"n": 0}
+
+        def _on_complete(_sys, _msgs):
+            call_idx["n"] += 1
+            if call_idx["n"] == 1:
+                entered_turn0.set()
+                release_turn0.wait(timeout=5.0)
+
+        model2 = _StubModel(on_complete=_on_complete)
+        life2, chat2 = self._make_life(Identity("proto-multi-coalesce"), model2, _Clock(1_796_410_000.0), proactive="learn")
+        life2.start()
+
+        life2.wake(chat2, "turn0-blocker")
+        self.assertTrue(entered_turn0.wait(timeout=5.0))
+
+        # Populate three waiting events and queue two separate partial wakes + one urgent full wake.
+        with life2._lock:
+            life2.waiting[chat2] = [
+                {"seq": 101, "time": life2.clock(), "kind": "chan.item", "scope": "world", "place": "chan", "data": {"label": "batch-a"}},
+                {"seq": 102, "time": life2.clock(), "kind": "chan.item", "scope": "world", "place": "chan", "data": {"label": "batch-b"}},
+                {"seq": 103, "time": life2.clock(), "kind": "chan.item", "scope": "world", "place": "chan", "data": {"label": "urgent-c"}},
+            ]
+        life2.wake(chat2, "batch-1", consume_seqs=[101])
+        life2.wake(chat2, "batch-2", consume_seqs=[102])
+        self.assertEqual(len(life2.queues.get(chat2) or ()), 2)
+
+        life2.wake(chat2, "urgent-mention")
+        self.assertEqual(len(life2.queues.get(chat2) or ()), 1)
+
+        release_turn0.set()
+        self.assertTrue(_wait_for(lambda: len(model2.calls) >= 2 and chat2 not in life2.busy))
+        time.sleep(0.15)
+        self.assertEqual(len(model2.calls), 2)
+        turn2_text = _call_text(model2.calls[1])
+        self.assertIn("batch-a", turn2_text)
+        self.assertIn("batch-b", turn2_text)
+        self.assertIn("urgent-c", turn2_text)
+        self.assertFalse(life2.waiting.get(chat2))
+
 
 if __name__ == "__main__":
     unittest.main()

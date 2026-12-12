@@ -2083,36 +2083,39 @@ class _LifeSkillsMixin:
                     **hidden_window_kwargs(),
                 )
                 elapsed = round(max(0.0, time.monotonic() - started), 3)
-                stdout = done.stdout[-2000:]
+                raw_stdout = done.stdout or ""
+                stdout = raw_stdout[-2000:]
                 outcome = {"end": "done" if done.returncode == 0 else "failed",
                            "result": stdout[-1000:], **({"reason": done.stderr[-500:]} if done.returncode else {})}
-                if done.returncode == 0 and stdout.strip():
-                    try:
-                        parsed_result = json.loads(stdout.strip().splitlines()[-1])
-                        if isinstance(parsed_result, dict):
-                            if parsed_result.get("escalate"):
-                                escalate_reason = str(parsed_result["escalate"])[:300]
-                            raw_rin = parsed_result.get("recheck_in")
-                            recheck_in = (
-                                max(0.0, min(86400.0, float(raw_rin)))
-                                if (not isinstance(raw_rin, bool) and isinstance(raw_rin, (int, float)) and math.isfinite(float(raw_rin)))
-                                else None
-                            )
-                            allowed_seqs = {r.get("seq") for r in waiting_snapshot if isinstance(r.get("seq"), int) and not isinstance(r.get("seq"), bool)}
-                            valid_cseqs = [s for s in self._valid_seqs(parsed_result.get("consume_seqs")) if s in allowed_seqs]
-                            if bool(parsed_result.get("defer")) or (recheck_in is not None and not escalate_reason and not valid_cseqs):
-                                outcome["defer"] = True
-                                if recheck_in is not None:
-                                    outcome["recheck_in"] = recheck_in
-                            else:
-                                if "recheck_in" in parsed_result:
-                                    outcome["recheck_in"] = recheck_in
-                                if valid_cseqs:
-                                    outcome["consume_seqs"] = valid_cseqs
-                                    if escalate_reason:
-                                        outcome["keep_waiting"] = True
-                    except ValueError:
-                        pass
+                if done.returncode == 0 and raw_stdout.strip():
+                    last_line = raw_stdout.rstrip().rsplit("\n", 1)[-1]
+                    if len(last_line) <= 262144:
+                        try:
+                            parsed_result = json.loads(last_line)
+                            if isinstance(parsed_result, dict):
+                                if parsed_result.get("escalate"):
+                                    escalate_reason = str(parsed_result["escalate"])[:300]
+                                raw_rin = parsed_result.get("recheck_in")
+                                recheck_in = (
+                                    max(0.0, min(86400.0, float(raw_rin)))
+                                    if (not isinstance(raw_rin, bool) and isinstance(raw_rin, (int, float)) and math.isfinite(float(raw_rin)))
+                                    else None
+                                )
+                                allowed_seqs = {r.get("seq") for r in waiting_snapshot if isinstance(r.get("seq"), int) and not isinstance(r.get("seq"), bool)}
+                                valid_cseqs = [s for s in self._valid_seqs(parsed_result.get("consume_seqs")) if s in allowed_seqs]
+                                if bool(parsed_result.get("defer")) or (recheck_in is not None and not escalate_reason and not valid_cseqs):
+                                    outcome["defer"] = True
+                                    if recheck_in is not None:
+                                        outcome["recheck_in"] = recheck_in
+                                else:
+                                    if "recheck_in" in parsed_result:
+                                        outcome["recheck_in"] = recheck_in
+                                    if valid_cseqs:
+                                        outcome["consume_seqs"] = valid_cseqs
+                                        if escalate_reason:
+                                            outcome["keep_waiting"] = True
+                        except ValueError:
+                            pass
             except subprocess.TimeoutExpired:
                 elapsed = round(max(0.0, time.monotonic() - started), 3)
                 outcome = {"end": "unknown", "reason": "the skill ran out of time"}
@@ -2132,9 +2135,10 @@ class _LifeSkillsMixin:
                         target_map[place.id] = (merged_wrote, merged_deleted, time.monotonic())
 
         # Host real-state post-check for skills declaring CDL `check`.
+        is_deferred = bool(isinstance(outcome, dict) and outcome.get("defer"))
         exec_ok = bool(executed and outcome.get("end") == "done")
         pending_entry = None
-        if exec_ok and cdl_check is not None:
+        if exec_ok and not is_deferred and cdl_check is not None:
             chk_res = self._evaluate_cdl_check(
                 chat,
                 name,
@@ -2179,10 +2183,10 @@ class _LifeSkillsMixin:
                     outcome["deadline_at"] = pending_entry["deadline_at"]
             elif check_status == "unachieved":
                 outcome["end"] = "unachieved"
-        elif executed and cdl_achieves:
+        elif executed and not is_deferred and cdl_achieves:
             outcome["achieves"] = cdl_achieves
 
-        if executed:
+        if executed and not is_deferred:
             try:
                 self.learning.record_skill_use(
                     name,
@@ -2308,7 +2312,8 @@ class _LifeSkillsMixin:
                 except Exception:
                     pass
 
-        self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), **outcome)
+        if not is_deferred:
+            self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), **outcome)
         if escalate_reason:
             node_name = str((taken or {}).get("node") or name)
             esc_ev = {
