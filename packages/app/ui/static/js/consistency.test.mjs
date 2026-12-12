@@ -14,10 +14,16 @@ const read = (rel) => fs.readFileSync(path.join(uiRoot, rel), 'utf8')
 
 // Minimal browser global stubs so api.js / i18n.js / models.js import cleanly in Node.
 if (!globalThis.location) globalThis.location = { search: '', origin: 'http://localhost' }
+if (!globalThis.document) globalThis.document = { documentElement: { lang: 'en' } }
 if (!globalThis.navigator) Object.defineProperty(globalThis, 'navigator', { value: { language: 'en' }, configurable: true })
 
-const { providerDisplay, bySource, sourceLabel, filterCatalogModels, resolveDefaultEntry, resolveChatModel } = await import('./models.js')
-const { usd, formatDuration } = await import('./i18n.js')
+const {
+    providerDisplay, bySource, sourceLabel, filterCatalogModels, resolveDefaultEntry, resolveChatModel,
+    resolveEffectiveEffort, resolveEffectiveModelOptions, modelSummaryHtml,
+} = await import('./models.js')
+const { settingRow } = await import('./fields.js')
+const { usd, formatDuration, setLanguage } = await import('./i18n.js')
+setLanguage('en')
 
 test('providerDisplay never duplicates identical vendor and via (e.g. Cursor · Cursor)', () => {
     const cursor = providerDisplay('acp:cursor')
@@ -54,7 +60,7 @@ test('bySource hides redundant unresolved default entries when provider has name
     assert.deepEqual(keepActive.find((g) => g.provider === 'acp:cursor').models.map((m) => m.id), ['cur-grok', 'cur-def'])
 })
 
-test('all GUI model pickers use unified openModelPicker/modelTriggerHtml with zero raw <select> pickers', () => {
+test('all GUI model pickers use unified openModelPicker/openModelConfigPopover with zero raw <select> pickers', () => {
     const modelFiles = [
         'js/bot_wizard.js',
         'js/pages/model.js',
@@ -63,7 +69,7 @@ test('all GUI model pickers use unified openModelPicker/modelTriggerHtml with ze
     ]
     for (const rel of modelFiles) {
         const src = read(rel)
-        assert.match(src, /models\.openModelPicker\(/, `${rel} must call models.openModelPicker()`)
+        assert.match(src, /models\.(?:openModelPicker|openModelConfigPopover)\(/, `${rel} must call unified models picker/popover`)
         assert.match(src, /models\.modelTriggerHtml\(/, `${rel} must render trigger via models.modelTriggerHtml()`)
         assert.doesNotMatch(src, /<select[^>]*data-(?:default-model|own-model|model)\b/, `${rel} must not use raw <select> for model selection`)
     }
@@ -149,10 +155,12 @@ test('all GUI JS modules use zero raw <select> or <datalist>', () => {
     assert.match(modelPageJs, /modelDialog\(/, 'pages/model.js must delegate Add provider to unified onboarding.modelDialog()')
 })
 
-test('composer model picker retains Browse more models and catalog search for API providers', () => {
+test('unified model popover retains Browse more models and catalog search for API providers', () => {
+    const modelsJs = read('js/models.js')
+    assert.match(modelsJs, /filterCatalogModels\(/, 'models.js must search API provider catalogs on keyword filter')
+    assert.match(modelsJs, /!isAgent\(g\.provider\)/, 'models.js must always expose Browse more models for API providers')
     const composerJs = read('js/composer.js')
-    assert.match(composerJs, /models\.filterCatalogModels\(/, 'composer.js must search API provider catalogs on keyword filter')
-    assert.match(composerJs, /!models\.isAgent\(g\.provider\)/, 'composer.js must always expose Browse more models for API providers')
+    assert.match(composerJs, /models\.openModelConfigPopover\(/, 'composer.js must delegate model menu to unified models.openModelConfigPopover')
 })
 
 test('filterCatalogModels supports multi-keyword search, relevance ranking, exact detection, and limit', () => {
@@ -311,4 +319,117 @@ test('every js/pages/*.js module is reachable from settings.js or customizations
     assert.doesNotMatch(appCss, /\.sr\s+select\b/, 'app.css must not retain dead .sr select rules')
     assert.doesNotMatch(appCss, /\.dlg\s+\.opt\s+select\b/, 'app.css must not retain dead .dlg .opt select rules')
     assert.doesNotMatch(appCss, /\.pc-pop\s+select\b/, 'app.css must not retain dead .pc-pop select rules')
+})
+
+test('3-tier SSOT effort and model_options resolution matches backend precedence and isolation rules', () => {
+    const grok = {
+        id: 'm-grok',
+        provider: 'acp:cursor',
+        model: 'grok-4.7',
+        name: 'Grok 4.7',
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+        effort_default: 'high',
+        options: [
+            { id: 'context', name: 'Context', default: '256k', options: [{ value: '256k', name: '256K' }, { value: '500k', name: '500K' }] },
+            { id: 'fast', name: 'Fast', default: 'false', options: [{ value: 'false', name: 'Off' }, { value: 'true', name: 'Fast' }] },
+        ],
+    }
+    const claude = {
+        id: 'm-claude',
+        provider: 'acp:cursor',
+        model: 'claude-opus-5',
+        name: 'Claude Opus 5',
+        efforts: ['medium', 'high'],
+        options: [
+            { id: 'thinking', name: 'Thinking', default: 'false', options: [{ value: 'false', name: 'Off' }, { value: 'true', name: 'On' }] },
+            { id: 'context', name: 'Context', default: '300k', options: [{ value: '300k', name: '300K' }, { value: '1m', name: '1M' }] },
+        ],
+    }
+    const plain = { id: 'm-plain', provider: 'custom', model: 'plain', efforts: [] }
+
+    // 1. Effort 3-tier: chat -> identity -> global -> model default
+    assert.equal(resolveEffectiveEffort({ modelEntry: grok, defaultEntryId: 'm-grok', globalEffort: 'xhigh' }), 'xhigh')
+    assert.equal(resolveEffectiveEffort({ modelEntry: grok, defaultEntryId: 'm-grok', identityEffort: 'medium', globalEffort: 'xhigh' }), 'medium')
+    assert.equal(resolveEffectiveEffort({ modelEntry: grok, defaultEntryId: 'm-grok', identityEffort: 'default', globalEffort: 'xhigh' }), 'high')
+    assert.equal(resolveEffectiveEffort({ modelEntry: grok, defaultEntryId: 'm-grok', chatEffort: 'low', identityEffort: 'medium', globalEffort: 'xhigh' }), 'low')
+    assert.equal(resolveEffectiveEffort({ modelEntry: grok, defaultEntryId: 'm-grok', chatEffort: 'default', identityEffort: 'xhigh', globalEffort: 'xhigh' }), 'high')
+    // Chat switched to a different model does NOT inherit identity or global effort
+    assert.equal(resolveEffectiveEffort({ modelEntry: claude, chatModel: 'm-claude', defaultEntryId: 'm-grok', identityEffort: 'high', globalEffort: 'high' }), 'default')
+    // Model with no efforts returns empty string
+    assert.equal(resolveEffectiveEffort({ modelEntry: plain, globalEffort: 'high' }), '')
+
+    // 2. Model options 3-tier: chat overlay -> identity -> global (only if identityModel == '') -> model defaults
+    assert.deepEqual(
+        resolveEffectiveModelOptions({
+            modelEntry: grok,
+            defaultEntryId: 'm-grok',
+            identityModel: '',
+            globalOptions: { context: '500k', fast: 'true' },
+            identityOptions: { fast: 'false' },
+        }),
+        { context: '500k', fast: 'false' },
+    )
+    // Identity with its own agent.model does NOT inherit global model_options
+    assert.deepEqual(
+        resolveEffectiveModelOptions({
+            modelEntry: grok,
+            defaultEntryId: 'm-grok',
+            identityModel: 'm-grok',
+            globalOptions: { context: '500k', fast: 'true' },
+            identityOptions: {},
+        }),
+        { context: '256k', fast: 'false' },
+    )
+    // Chat switching to a different model does NOT inherit global or identity model_options
+    assert.deepEqual(
+        resolveEffectiveModelOptions({
+            modelEntry: claude,
+            chatModel: 'm-claude',
+            defaultEntryId: 'm-grok',
+            identityModel: '',
+            globalOptions: { context: '1m' },
+            identityOptions: { thinking: 'true' },
+            chatOptions: { context: '1m' },
+        }),
+        { thinking: 'false', context: '1m' },
+    )
+
+    // 3. Shared modelSummaryHtml renders bolt icon for fast mode + active effort/context meta
+    const summaryHtml = modelSummaryHtml(grok, { effort: 'xhigh', modelOptions: { context: '500k', fast: 'true' } })
+    assert.match(summaryHtml, /mo-fast-ic/)
+    assert.match(summaryHtml, /Grok 4\.7/)
+    assert.match(summaryHtml, /Extra high · 500K/)
+    const followHtml = modelSummaryHtml(grok, { effort: 'high', modelOptions: { context: '256k', fast: 'false' }, followDefault: true })
+    assert.match(followHtml, /Follow global default \(Grok 4\.7\)/)
+    assert.doesNotMatch(followHtml, /mo-fast-ic/)
+
+    // 4. fields.js renders type=map cleanly (never [object Object])
+    const mapRow = settingRow({ name: 'model.model_options', spec: { type: 'map', title: { en: 'Model options', zh: '模型选项' } }, value: { context: '500k', fast: 'true' } })
+    assert.match(mapRow, /context=500k, fast=true/)
+    assert.doesNotMatch(mapRow, /\[object Object\]/)
+
+    // 5. SSOT wiring contracts: Composer, Settings › Profile, and Settings › Models ALL share ONE unified
+    //    `models.openModelConfigPopover()` + `models.modelSummaryHtml()` without exploded separate rows
+    const profileJs = read('js/pages/profile.js')
+    assert.match(profileJs, /models\.openModelConfigPopover\(/)
+    assert.match(profileJs, /models\.modelSummaryHtml\(/)
+    assert.doesNotMatch(profileJs, /data-own-effort/, 'profile.js must host effort inside the unified model menu, not a separate row')
+    assert.doesNotMatch(profileJs, /data-own-options/, 'profile.js must host model options inside the unified model menu, not separate rows')
+    const modelJs = read('js/pages/model.js')
+    assert.match(modelJs, /models\.openModelConfigPopover\(/)
+    assert.match(modelJs, /models\.modelSummaryHtml\(/)
+    assert.doesNotMatch(modelJs, /data-default-effort/, 'model.js must host effort inside the unified model menu, not a separate row')
+    assert.doesNotMatch(modelJs, /data-default-options/, 'model.js must host model options inside the unified model menu, not separate rows')
+    const composerJs = read('js/composer.js')
+    assert.match(composerJs, /models\.openModelConfigPopover\(/)
+    assert.match(composerJs, /models\.modelSummaryHtml\(/)
+    assert.match(composerJs, /models\.resolveEffectiveEffort\(/)
+    assert.match(composerJs, /models\.resolveEffectiveModelOptions\(/)
+    assert.doesNotMatch(composerJs, /className = 'menu model-opts-menu'/, 'composer.js must not duplicate the model-opts-menu popover')
+    const settingsJs = read('js/settings.js')
+    assert.match(settingsJs, /agent\.reasoning_effort/)
+    assert.match(settingsJs, /agent\.model_options/)
+    const appJs = read('js/app.js')
+    assert.match(appJs, /effort:\s*current\.effort \|\| ''/)
+    assert.match(appJs, /model_options:\s*current\.model_options \|\| null/)
 })

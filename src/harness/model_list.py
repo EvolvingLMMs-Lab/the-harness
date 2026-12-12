@@ -209,6 +209,37 @@ def validate_model_options(model_entry: dict | None, given) -> dict[str, str]:
     return clean
 
 
+def filter_model_options(model_entry: dict | None, given) -> dict[str, str]:
+    """Filter ``given`` ({config_id: value}) against ``model_entry['options']``.
+    Unlike ``validate_model_options``, unknown or unsupported option keys/values are
+    silently dropped so inherited defaults never break when switching models."""
+    if not given or not isinstance(given, dict):
+        return {}
+    declared = {
+        opt["id"]: opt
+        for opt in ((model_entry or {}).get("options") or ())
+        if isinstance(opt, dict) and opt.get("id")
+    }
+    if not declared:
+        return {}
+    clean: dict[str, str] = {}
+    for raw_k, raw_v in given.items():
+        if raw_v is None or raw_v == "" or raw_v == "default":
+            continue
+        k = str(raw_k).strip()
+        v = str(raw_v).strip()
+        if not k or not v:
+            continue
+        opt = declared.get(k)
+        if opt is None:
+            continue
+        allowed = [ch["value"] for ch in opt.get("options") or () if isinstance(ch, dict) and ch.get("value")]
+        if allowed and v not in allowed:
+            continue
+        clean[k] = v
+    return clean
+
+
 class SelectionError(ValueError):
     """The selected route is unavailable; management can open without starting a new task."""
 

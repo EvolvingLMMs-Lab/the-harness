@@ -869,8 +869,10 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 .menu.mo-sub .mo-choice { justify-content: space-between; }
 .menu.mo-sub .mo-choice .mk { order: 2; margin-left: auto; }
 .pick.model { display: inline-flex; align-items: center; gap: 5px; }
-.pick.model .mo-fast-ic { display: inline-flex; align-items: center; color: var(--ar-accent); }
-.pick.model .mo-pill-meta { color: var(--ar-dim); font-weight: 400; }
+.pick.model .mo-fast-ic, .model-pick-btn .mo-fast-ic { display: inline-flex; align-items: center; color: var(--ar-accent); flex: none; }
+.pick.model .mo-pill-meta, .model-pick-btn .mo-pill-meta { color: var(--ar-dim); font-weight: 400; margin-left: 4px; }
+.model-pick-btn .mp-label { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.model-pick-btn .mp-label > span:not(.mo-fast-ic):not(.mo-pill-meta) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu .ms { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; scrollbar-width: thin; }
 .menu .ms::-webkit-scrollbar { width: 5px; }
 .menu .ms::-webkit-scrollbar-track { background: transparent; }

@@ -4616,6 +4616,23 @@ class Identity:
         one, else what an earlier version kept), or None for the default model."""
         return self.effective().get("agent.model") or self.config.get("model") or None
 
+    def model_effort(self) -> str | None:
+        """This identity's own reasoning effort override (agent.reasoning_effort), or None
+        when empty/unset (meaning follow global default)."""
+        raw = str(self.effective().get("agent.reasoning_effort") or "").strip()
+        return raw or None
+
+    def model_options(self) -> dict[str, str]:
+        """This identity's own default model options (agent.model_options)."""
+        raw = self.effective().get("agent.model_options")
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(k).strip(): str(v).strip()
+            for k, v in raw.items()
+            if str(k).strip() and v is not None and str(v).strip() not in ("", "default")
+        }
+
     _RESERVED_IDENTITY_DIRS = frozenset({"memory", "sessions", "tree", "library", "usage", "calendar"})
 
     def _validate_workspace_path(self, raw: str) -> Path:
@@ -4853,11 +4870,15 @@ class Identity:
         try:
             own = self.settings()
             row["model"] = self.model_entry() or ""
+            row["effort"] = self.model_effort() or ""
+            row["model_options"] = self.model_options() or None
             row["daily_budget"] = float(own.get("daily_budget") or 0.0)
             row["daily_calls"] = int(own.get("daily_calls") or 0)
             row["proactive"] = str(own.get("proactive") or "off")
         except Exception:
             row.setdefault("model", self.config.get("model") or "")
+            row.setdefault("effort", "")
+            row.setdefault("model_options", None)
             row.setdefault("daily_budget", 0.0)
             row.setdefault("daily_calls", 0)
             row.setdefault("proactive", "off")

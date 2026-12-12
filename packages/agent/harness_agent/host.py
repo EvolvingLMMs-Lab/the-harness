@@ -231,13 +231,16 @@ def presets(server, body):
 
 def _extract_init_settings(body: dict) -> dict:
     init_settings = dict(body.get("settings") or {}) if isinstance(body.get("settings"), dict) else {}
-    for short, full in (("model", "agent.model"), ("daily_budget", "agent.daily_budget"),
+    for short, full in (("model", "agent.model"),
+                        ("reasoning_effort", "agent.reasoning_effort"),
+                        ("model_options", "agent.model_options"),
+                        ("daily_budget", "agent.daily_budget"),
                         ("daily_calls", "agent.daily_calls"), ("reserve", "agent.reserve"),
                         ("proactive", "agent.proactive"), ("learning_mode", "learning.mode"),
                         ("workspace_path", "agent.workspace_path"),
                         ("workspace_quota_mb", "agent.workspace_quota_mb"),
                         ("improvement_program", "agent.improvement_program")):
-        if body.get(short) not in (None, ""):
+        if body.get(short) not in (None, "", {}):
             init_settings[full] = body[short]
     return init_settings
 
@@ -1200,8 +1203,37 @@ def settings(server, body):
                     else:
                         live_place.row["proactive"] = value
         else:
-            prev_model = identity.model_entry() if (section, key) == ("agent", "model") else None
+            from harness.sdk import check_setting, data as harness_data, model_list
+
+            prev_model = identity.model_entry() if (section, key) in (
+                ("agent", "model"), ("agent", "reasoning_effort"), ("agent", "model_options"),
+            ) else None
+            prev_effort = identity.model_effort() if (section, key) in (
+                ("agent", "model"), ("agent", "reasoning_effort"), ("agent", "model_options"),
+            ) else None
+            prev_options = identity.model_options() if (section, key) == ("agent", "model_options") else None
             try:
+                if (section, key) == ("agent", "reasoning_effort") and value not in (None, "", "default"):
+                    checked_eff = check_setting("agent", "reasoning_effort", value)
+                    eff_entry = model_list.resolve_entry(harness_data(), prev_model)
+                    if eff_entry is not None:
+                        efforts = list(eff_entry.get("efforts") or ())
+                        if not efforts:
+                            raise ValueError(
+                                f"{eff_entry.get('name') or eff_entry.get('model') or 'this model'} "
+                                "does not support reasoning effort levels"
+                            )
+                        if checked_eff not in efforts:
+                            raise ValueError(
+                                f"{eff_entry.get('name') or eff_entry.get('model') or 'this model'} "
+                                f"has no effort {checked_eff!r}; its efforts are {', '.join(efforts)}"
+                            )
+                elif (section, key) == ("agent", "model_options") and value is not None:
+                    checked_opts = check_setting("agent", "model_options", value)
+                    if checked_opts:
+                        eff_entry = model_list.resolve_entry(harness_data(), prev_model)
+                        if eff_entry is not None:
+                            value = model_list.validate_model_options(eff_entry, checked_opts)
                 identity.set_setting(key, value, section)
                 if (section, key) == ("agent", "workspace_path"):
                     identity.workspace_dir(create=True)
@@ -1213,11 +1245,49 @@ def settings(server, body):
                             pass
                 elif (section, key) == ("agent", "model"):
                     new_model = identity.model_entry()
-                    if new_model != prev_model:
+                    new_entry = model_list.resolve_entry(harness_data(), new_model)
+                    if new_entry is not None:
+                        own_map = identity.own()
+                        if "agent.reasoning_effort" in own_map:
+                            cur_eff = identity.model_effort()
+                            new_efforts = list(new_entry.get("efforts") or ())
+                            if cur_eff and (not new_efforts or (cur_eff != "default" and cur_eff not in new_efforts)):
+                                identity.set_setting("reasoning_effort", None, "agent")
+                        if "agent.model_options" in own_map:
+                            cur_opts = identity.model_options()
+                            pruned_opts = model_list.filter_model_options(new_entry, cur_opts)
+                            if pruned_opts != cur_opts:
+                                identity.set_setting("model_options", pruned_opts or None, "agent")
+                    new_effort = identity.model_effort()
+                    if new_model != prev_model or new_effort != prev_effort:
                         found.notify_model_changed(
                             "main",
                             old_model=prev_model,
                             new_model=new_model,
+                            old_effort=prev_effort,
+                            new_effort=new_effort,
+                            change_scope="identity",
+                        )
+                elif (section, key) == ("agent", "reasoning_effort"):
+                    new_effort = identity.model_effort()
+                    if new_effort != prev_effort:
+                        found.notify_model_changed(
+                            "main",
+                            old_model=prev_model,
+                            new_model=prev_model,
+                            old_effort=prev_effort,
+                            new_effort=new_effort,
+                            change_scope="identity",
+                        )
+                elif (section, key) == ("agent", "model_options"):
+                    new_options = identity.model_options()
+                    if new_options != prev_options:
+                        found.notify_model_changed(
+                            "main",
+                            old_model=prev_model,
+                            new_model=prev_model,
+                            old_effort=prev_effort,
+                            new_effort=prev_effort,
                             change_scope="identity",
                         )
             except ValueError as error:

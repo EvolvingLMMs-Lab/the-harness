@@ -390,7 +390,7 @@ class _LifeChatsMixin:
                 raise Problem(str(error), "the model list has the entries (the-harness model, Settings > Model)",
                               code="no_model") from None
             efforts = list((entry or {}).get("efforts") or ())
-            if effort and efforts and effort not in efforts:
+            if effort and effort != "default" and efforts and effort not in efforts:
                 raise Problem(f"{(entry or {}).get('name') or model} has no effort {effort!r}",
                               f"its efforts are {', '.join(efforts)}", code="no_effort")
             try:
@@ -2772,13 +2772,13 @@ class _LifeChatsMixin:
         if found is None:
             raise ValueError(f"no place {place!r}; the places are {', '.join(self.places) or 'none'}")
         tasks = self.tasks_factory(found.row)
-        meta = self.chats.meta(chat)
-        if hasattr(tasks, "model") and hasattr(self.identity, "model_entry"):
-            tasks.model = meta.get("model") or self.identity.model_entry()
+        eff_model, eff_effort, eff_options = self._resolve_chat_model_settings(chat)
+        if hasattr(tasks, "model"):
+            tasks.model = eff_model
         if hasattr(tasks, "effort"):
-            tasks.effort = meta.get("effort")
+            tasks.effort = eff_effort
         if hasattr(tasks, "model_options"):
-            tasks.model_options = meta.get("model_options")
+            tasks.model_options = eff_options or None
         if hasattr(tasks, "full_access"):
             tasks.full_access = (self._chat_mode(chat) == "full" and self.levels.get(chat, "owner") == "owner")
         if hasattr(tasks, "approval"):

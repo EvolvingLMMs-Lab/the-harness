@@ -46,27 +46,37 @@ TAKE = ("share", "adopt", "backup", "restore", "retire", "unretire", "import")
 COMMANDS += TAKE
 
 
-def _role_from_chosen(directory, chosen: dict) -> dict:
+def _role_from_chosen(directory, chosen: dict, *, effort=None, model_options=None) -> dict:
     # A provider's model, or an agent signed in here that runs its own turns (acp:<id>).
     if chosen.get("provider") not in providers.PROVIDERS and not providers.is_agent(chosen.get("provider")):
         raise ValueError("the persistent agent requires an enabled language model")
     advanced = dict(Settings(directory).get()["model"])
+    if effort is not None:
+        advanced["reasoning_effort"] = "default" if effort in ("", "default") else effort
     # The default effort is a level of the default model: a model that does not have it (an
     # agent's model with other levels or none; a provider's whose levels are known) reasons
     # at its own default instead of being asked for a level it would refuse.
-    effort, levels = advanced.get("reasoning_effort"), list(chosen.get("efforts") or ())
-    if effort and effort != "default" and effort not in levels and (levels or providers.is_agent(chosen.get("provider"))):
+    resolved_effort, levels = advanced.get("reasoning_effort"), list(chosen.get("efforts") or ())
+    if resolved_effort and resolved_effort != "default" and resolved_effort not in levels and (
+        levels or providers.is_agent(chosen.get("provider"))
+    ):
         advanced["reasoning_effort"] = "default"
+    raw_opts = model_options if model_options is not None else advanced.get("model_options")
+    filtered_opts = model_list.filter_model_options(chosen, raw_opts) if raw_opts else {}
+    if filtered_opts:
+        advanced["model_options"] = filtered_opts
+    else:
+        advanced.pop("model_options", None)
     return providers.model_role(chosen, advanced)
 
 
-def model_config(identifier=None) -> dict:
+def model_config(identifier=None, *, effort=None, model_options=None) -> dict:
     """The model role (chat_model's configuration) of the model list's entry `identifier`
     (None: the default model), as the settings stand now."""
     directory = data()
     Credentials(directory).load()
     chosen = model_list.select(directory, identifier, native=True) or providers.load(directory)
-    return _role_from_chosen(directory, chosen)
+    return _role_from_chosen(directory, chosen, effort=effort, model_options=model_options)
 
 
 def model_ready(identifier=None) -> bool:

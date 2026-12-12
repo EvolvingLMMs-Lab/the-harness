@@ -150,14 +150,22 @@ def page_title(page_id: str, lang: str = "en") -> str:
 
 
 def shown(description: dict, value, lang: str = "en") -> str:
-    """A value in words: localized choice name, on/off, rule count, or clipped value."""
+    """A value in words: localized choice name, on/off, rule count, map summary, or clipped value."""
     kind = description.get("type") or description.get("kind")
     if kind == "rules":
         n = len(value or ())
         return t(f"{n} 条规则", f"{n} rule{'' if n == 1 else 's'}", lang)
+    if kind == "map":
+        if isinstance(value, dict):
+            pairs = [f"{k}={v}" for k, v in value.items() if v not in (None, "", "default")]
+            if pairs:
+                return formats.clip(", ".join(pairs), 50)
+        return t("默认", "Default", lang)
     if kind == "bool":
         return t("开", "on", lang) if value else t("关", "off", lang)
     if kind == "choice":
+        if value is None and description.get("widget") == "effort":
+            value = "" if description.get("scope") == "identity" else "default"
         return tr((description.get("labels") or {}).get(value), lang, str(value))
     if description.get("widget") == "model" and value in ("", None):
         return t("跟随全局默认", "Follow default", lang)
@@ -311,6 +319,145 @@ async def _pick_model(host, title: str, current_value: str, lang: str, *, allow_
             except Exception as error:  # noqa: BLE001
                 await views.failed(t("保存模型失败", "Failed to save model", lang), error)
                 continue
+
+
+async def _resolve_model_entry(host, directory, *, is_identity: bool, own: dict | None) -> dict | None:
+    """Resolve the active model entry (with `efforts` and `options`) for either global or identity scope."""
+    target_id = str((own or {}).get("agent.model") or "").strip() if is_identity else ""
+    if host is not None:
+        try:
+            got_models = await asyncio.to_thread(host.get, "/api/app/models")
+            rows = [m for m in ((got_models or {}).get("models") or ()) if isinstance(m, dict)]
+        except Exception:
+            rows = []
+        if target_id:
+            hit = next((m for m in rows if target_id in (m.get("id"), m.get("model"), f"{m.get('provider')}/{m.get('model')}")), None)
+            if hit is not None:
+                return hit
+        try:
+            app_info = await asyncio.to_thread(host.get, "/api/app")
+            llm = (app_info or {}).get("llm") or {}
+        except Exception:
+            llm = {}
+        if llm.get("id"):
+            hit = next((m for m in rows if m.get("id") == llm.get("id")), None)
+            if hit is not None:
+                return hit
+        if llm.get("model"):
+            return llm
+        if rows:
+            return next((m for m in rows if m.get("enabled") is not False), rows[0])
+    try:
+        return model_list.resolve_entry(directory, target_id or None)
+    except Exception:
+        return None
+
+
+async def _pick_effort(host, directory, row: dict, *, own: dict | None, values: dict, lang: str) -> str | None:
+    """Model-aware reasoning effort picker for both `model.reasoning_effort` and `agent.reasoning_effort`."""
+    is_identity = row.get("scope") == "identity"
+    description = row.get("description") or {}
+    labels_map = description.get("labels") or {}
+    entry = await _resolve_model_entry(host, directory, is_identity=is_identity, own=own)
+    efforts = list((entry or {}).get("efforts") or ())
+    if entry is not None and not efforts:
+        await views.failed(
+            row["title"],
+            t("当前模型不支持调整思考强度", "The selected model does not support adjustable reasoning effort", lang),
+        )
+        return None
+    if entry is not None:
+        choices = (["", "default", *efforts] if is_identity else ["default", *efforts])
+    else:
+        choices = list(description.get("choices") or description.get("bounds") or (["", "default"] if is_identity else ["default"]))
+    global_eff = str(((values or {}).get("model") or {}).get("reasoning_effort") or "default").strip() or "default"
+    effort_labels = (entry or {}).get("effort_labels") or {}
+
+    def label_for(choice: str) -> str:
+        if choice == "" and is_identity:
+            eff_g = global_eff if (not efforts or global_eff in efforts) else "default"
+            g_label = tr(labels_map.get(eff_g), lang, effort_labels.get(eff_g, eff_g))
+            if not str((own or {}).get("agent.model") or "").strip():
+                return t(f"跟随全局默认（{g_label}）", f"Follow global default ({g_label})", lang)
+            return tr(labels_map.get(""), lang, t("跟随全局默认", "Follow global default", lang))
+        if choice in labels_map:
+            return tr(labels_map.get(choice), lang, choice)
+        return str(effort_labels.get(choice) or choice)
+
+    cur = "" if (row.get("value") is None and is_identity) else str(row.get("value") or ("default" if not is_identity else ""))
+    cur_idx = choices.index(cur) if cur in choices else 0
+    picked_idx = await views.choose(
+        row["title"],
+        [label_for(ch) for ch in choices],
+        text=row.get("about") or "",
+        current=cur_idx,
+        hint=t("↑↓ 选择 · Enter 确认 · Esc 取消", "↑↓ move · Enter choose · Esc cancel", lang),
+    )
+    return None if picked_idx is None else choices[picked_idx]
+
+
+async def _edit_model_options(host, directory, row: dict, *, own: dict | None, lang: str) -> dict | None:
+    """Interactive editor for `model.model_options` and `agent.model_options` scoped to the active model."""
+    is_identity = row.get("scope") == "identity"
+    entry = await _resolve_model_entry(host, directory, is_identity=is_identity, own=own)
+    declared = [o for o in ((entry or {}).get("options") or ()) if isinstance(o, dict) and o.get("id")]
+    if not declared:
+        await views.failed(
+            row["title"],
+            t("当前模型没有可配置的扩展选项", "The selected model has no configurable model options", lang),
+        )
+        return None
+    working = dict(row.get("value") or {}) if isinstance(row.get("value"), dict) else {}
+    initial = dict(working)
+    at = 0
+    while True:
+        lines = []
+        for opt in declared:
+            oid = str(opt["id"])
+            oname = str(opt.get("name") or oid)
+            cur = working.get(oid)
+            choices = [c for c in (opt.get("options") or ()) if isinstance(c, dict) and c.get("value")]
+            if cur:
+                hit = next((c for c in choices if c.get("value") == cur), None)
+                shown_val = str((hit or {}).get("name") or cur)
+            else:
+                def_val = opt.get("default")
+                hit = next((c for c in choices if c.get("value") == def_val), None) if def_val else None
+                shown_val = (
+                    t(f"默认（{hit.get('name') or def_val}）", f"Default ({hit.get('name') or def_val})", lang)
+                    if hit else t("默认", "Default", lang)
+                )
+            lines.append(f"{formats.clip(oname, 36):<38} {shown_val}")
+        lines.append(t("✓ 完成并保存", "✓ Done & save", lang))
+        idx = await views.choose(
+            row["title"],
+            lines,
+            current=min(at, len(lines) - 1),
+            hint=t("↑↓ 移动 · Enter 修改 · Esc 完成", "↑↓ move · Enter edit · Esc done", lang),
+        )
+        if idx is None or idx == len(declared):
+            return working if working != initial else None
+        at = idx
+        opt = declared[idx]
+        oid = str(opt["id"])
+        choices = [c for c in (opt.get("options") or ()) if isinstance(c, dict) and c.get("value")]
+        val_keys = [""] + [str(c["value"]) for c in choices]
+        val_labels = [t("默认（跟随继承）", "Default (inherit)", lang)] + [str(c.get("name") or c["value"]) for c in choices]
+        cur_val = str(working.get(oid) or "")
+        cur_v_idx = val_keys.index(cur_val) if cur_val in val_keys else 0
+        picked = await views.choose(
+            str(opt.get("name") or oid),
+            val_labels,
+            current=cur_v_idx,
+            hint=t("↑↓ 选择 · Enter 确认 · Esc 返回", "↑↓ move · Enter select · Esc back", lang),
+        )
+        if picked is None:
+            continue
+        chosen_val = val_keys[picked]
+        if not chosen_val:
+            working.pop(oid, None)
+        else:
+            working[oid] = chosen_val
 
 
 def _rules_spec(section: str, key: str, description: dict):
@@ -481,6 +628,10 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 value = not row["value"]
             elif widget == "model":
                 value = await _pick_model(resolved_host, row["title"], str(row["value"] or ""), lang, allow_default=True)
+            elif widget == "effort":
+                value = await _pick_effort(resolved_host, directory, row, own=own, values=values, lang=lang)
+            elif widget == "model_options":
+                value = await _edit_model_options(resolved_host, directory, row, own=own, lang=lang)
             elif kind == "choice":
                 choices = list(description.get("choices") or description.get("bounds") or ())
                 picked_idx = await views.choose(

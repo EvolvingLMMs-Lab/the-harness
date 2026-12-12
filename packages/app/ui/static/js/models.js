@@ -9,7 +9,7 @@
 // lists its catalog), and keeps a model of a source when it is picked (action "use").
 import { esc, tt, language, modelName } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $$, el, overlayHost, dialog, closeDialog, radios, empty, problem, loading, menu, toast } from './ui.js'
+import { $$, el, overlayHost, dialog, closeDialog, radios, empty, problem, loading, menu, closeMenu, toast } from './ui.js'
 import { icon } from './icons.js'
 import { modelVariantTags } from './settings_logic.js'
 
@@ -147,9 +147,36 @@ export function bySource(models, { activeId = '', defaultId = '', keepAllDefault
 }
 
 // Unified trigger button HTML for every model picker across settings, dialogs, and pages.
-export function modelTriggerHtml({ label = '', attrs = '', cls = '', placeholder = '' } = {}) {
-    const shown = label || placeholder || tt('选择模型…', 'Select model…')
-    return `<button type="button" class="model-pick-btn${cls ? ' ' + cls : ''}" aria-haspopup="menu" aria-expanded="false" ${attrs}><span class="mp-label">${esc(shown)}</span>${icon('down', 12)}</button>`
+export function modelTriggerHtml({ label = '', html = '', attrs = '', cls = '', placeholder = '' } = {}) {
+    const inner = html || esc(label || placeholder || tt('选择模型…', 'Select model…'))
+    return `<button type="button" class="model-pick-btn${cls ? ' ' + cls : ''}" aria-haspopup="menu" aria-expanded="false" ${attrs}><span class="mp-label">${inner}</span>${icon('down', 12)}</button>`
+}
+
+// Compact model + active effort/context/fast trigger summary HTML shared by Composer,
+// Settings › Models & Providers, and Settings › Profile & Persona (SSOT).
+export function modelSummaryHtml(modelEntry, {
+    effort = '',
+    modelOptions = null,
+    followDefault = false,
+    emptyLabel = '',
+} = {}) {
+    if (!modelEntry) return esc(emptyLabel || tt('选择模型…', 'Select model…'))
+    const opts = Array.isArray(modelEntry.options) ? modelEntry.options : []
+    const resolved = modelOptions && typeof modelOptions === 'object' ? modelOptions : {}
+    const fastOpt = opts.find((o) => String(o.id || '').toLowerCase() === 'fast' && toggleSpec(o))
+    const fastOn = !!(fastOpt && resolved[fastOpt.id] === toggleSpec(fastOpt).on.value)
+    const ctxOpt = opts.find((o) => String(o.id || '').toLowerCase() === 'context')
+    const ctxVal = ctxOpt ? (resolved[ctxOpt.id] || '') : ''
+    const suffix = []
+    if (effort && effort !== 'default') suffix.push(effortLabel(effort, modelEntry))
+    if (ctxOpt && ctxVal && ctxVal !== ctxOpt.default) suffix.push(optionValueLabel(ctxOpt, ctxVal))
+    const baseName = modelLabel(modelEntry)
+    const displayName = followDefault
+        ? tt(`跟随全局默认（${baseName}）`, `Follow global default (${baseName})`)
+        : baseName
+    return `${fastOn ? `<span class="mo-fast-ic">${icon('bolt', 12)}</span>` : ''}`
+        + `<span>${esc(displayName)}</span>`
+        + `${suffix.length ? `<span class="mo-pill-meta">${esc(suffix.join(' · '))}</span>` : ''}`
 }
 
 // Unified searchable model picker (SSOT shared by Settings › Models, New Identity, Profile,
@@ -722,4 +749,556 @@ export function resolveChatModel(modelsList, status, { chatModel = '', identityM
         if (hit) return hit
     }
     return resolveDefaultEntry(list, status, identityModel)
+}
+
+// Single source of truth for resolving effective reasoning effort across 3 tiers:
+// Chat override -> Identity default -> Global default -> Model default.
+// Matches backend `resolve_chat_model_settings` in `harness_agent/runtime/life.py`.
+export function resolveEffectiveEffort({
+    modelEntry = null,
+    chatModel = '',
+    chatEffort = '',
+    defaultEntryId = '',
+    identityEffort = '',
+    globalEffort = '',
+} = {}) {
+    const m = modelEntry || {}
+    const efforts = Array.isArray(m.efforts) ? m.efforts : []
+    if (!efforts.length) return ''
+    const modelDefault = (m.effort_default && efforts.includes(m.effort_default)) ? m.effort_default : 'default'
+    const cMod = String(chatModel || '').trim()
+    const defId = String(defaultEntryId || '').trim()
+    const chatSwitched = !!(cMod && defId && cMod !== defId)
+    const cEff = String(chatEffort || '').trim()
+    if (cEff) {
+        if (cEff === 'default') return modelDefault
+        if (efforts.includes(cEff)) return cEff
+    }
+    if (chatSwitched) return modelDefault
+    const iEff = String(identityEffort || '').trim()
+    if (iEff) {
+        if (iEff === 'default') return modelDefault
+        if (efforts.includes(iEff)) return iEff
+    }
+    const gEff = String(globalEffort || '').trim()
+    if (gEff && gEff !== 'default' && efforts.includes(gEff)) return gEff
+    return modelDefault
+}
+
+// Single source of truth for resolving effective model_options across 3 tiers:
+// Chat override -> Identity default -> Global default (only when identity follows global model) -> Model option defaults.
+// Matches backend `resolve_chat_model_settings` in `harness_agent/runtime/life.py`.
+export function resolveEffectiveModelOptions({
+    modelEntry = null,
+    chatModel = '',
+    defaultEntryId = '',
+    chatOptions = null,
+    identityModel = '',
+    identityOptions = null,
+    globalOptions = null,
+} = {}) {
+    const m = modelEntry || {}
+    const declared = Array.isArray(m.options) ? m.options : []
+    if (!declared.length) return {}
+    const cMod = String(chatModel || '').trim()
+    const defId = String(defaultEntryId || '').trim()
+    const chatSwitched = !!(cMod && defId && cMod !== defId)
+    const cOpts = (chatOptions && typeof chatOptions === 'object' && !Array.isArray(chatOptions)) ? chatOptions : {}
+    const iOpts = (identityOptions && typeof identityOptions === 'object' && !Array.isArray(identityOptions)) ? identityOptions : {}
+    const gOpts = (globalOptions && typeof globalOptions === 'object' && !Array.isArray(globalOptions)) ? globalOptions : {}
+    const hasOwnModel = !!String(identityModel || '').trim()
+    const merged = chatSwitched
+        ? { ...cOpts }
+        : { ...(hasOwnModel ? iOpts : { ...gOpts, ...iOpts }), ...cOpts }
+    const out = {}
+    for (const opt of declared) {
+        const choices = Array.isArray(opt.options) ? opt.options : []
+        const raw = merged[opt.id]
+        if (raw && raw !== 'default' && choices.some((ch) => ch.value === raw)) {
+            out[opt.id] = raw
+        } else if (opt.default && choices.some((ch) => ch.value === opt.default)) {
+            out[opt.id] = opt.default
+        } else if (choices[0] && choices[0].value) {
+            out[opt.id] = choices[0].value
+        }
+    }
+    return out
+}
+
+// Unified Cursor-style model & parameter popover (SSOT shared by Chat Composer,
+// Settings › Models & Providers, and Settings › Profile & Persona).
+//   - When the active model exposes config options (Fast, Context, Thinking, etc.) or reasoning
+//     effort levels, opens ONE compact `.model-opts-menu` popover with inline toggle switches,
+//     side enum submenus, Effort submenu, divider, and searchable Model submenu.
+//   - When the active model has no configurable parameters, opens the searchable model picker directly.
+let openConfigPop = null
+
+export function closeModelConfigPopover(refocus = false) {
+    if (!openConfigPop) return false
+    const { root, sub, anchor, off } = openConfigPop
+    openConfigPop = null
+    off()
+    if (sub) sub.remove()
+    root.remove()
+    if (anchor) anchor.setAttribute('aria-expanded', 'false')
+    if (refocus && anchor && document.contains(anchor)) anchor.focus()
+    return true
+}
+
+export function refreshModelConfigPopover() {
+    if (openConfigPop && openConfigPop.refresh) openConfigPop.refresh()
+}
+
+function positionConfigPopover(elNode, anchorRect, { side = 'top', align = 'start', gap = 6 } = {}) {
+    const w = elNode.offsetWidth || 240, h = elNode.offsetHeight || 200
+    let left = align === 'end' ? anchorRect.right - w : anchorRect.left
+    left = Math.max(6, Math.min(innerWidth - w - 6, left))
+    const below = side === 'bottom'
+        ? anchorRect.bottom + gap + h <= innerHeight || anchorRect.top < innerHeight / 2
+        : anchorRect.top - gap - h < 0
+    elNode.style.left = `${left}px`
+    if (below) {
+        elNode.style.top = `${anchorRect.bottom + gap}px`
+        elNode.style.bottom = ''
+        elNode.style.maxHeight = `${Math.max(140, innerHeight - anchorRect.bottom - 12)}px`
+    } else {
+        elNode.style.bottom = `${innerHeight - anchorRect.top + gap}px`
+        elNode.style.top = ''
+        elNode.style.maxHeight = `${Math.max(140, anchorRect.top - 12)}px`
+    }
+}
+
+function positionConfigSideSub(subEl, rowRect, rootRect, { anchorBottom = false } = {}) {
+    const pad = 12
+    const maxCap = anchorBottom ? 390 : 300
+    const availH = Math.max(160, Math.min(maxCap, innerHeight - pad * 2))
+    subEl.style.maxHeight = `${availH}px`
+    const w = subEl.offsetWidth || (anchorBottom ? 300 : 172)
+    const h = Math.min(subEl.offsetHeight || 160, availH)
+    const rightSpace = innerWidth - rootRect.right - pad
+    const leftSpace = rootRect.left - pad
+    let left
+    if (rightSpace >= w + 4) left = rootRect.right + 4
+    else if (leftSpace >= w + 4) left = rootRect.left - w - 4
+    else left = Math.max(pad, Math.min(innerWidth - w - pad, rootRect.left))
+    subEl.style.left = `${left}px`
+    if (anchorBottom && rootRect.bottom > innerHeight / 2) {
+        const bottom = Math.max(pad, Math.min(innerHeight - h - pad, innerHeight - rootRect.bottom))
+        subEl.style.top = ''
+        subEl.style.bottom = `${bottom}px`
+        return
+    }
+    let top = rowRect.top - 4
+    if (top + h > innerHeight - pad) top = innerHeight - h - pad
+    top = Math.max(pad, top)
+    subEl.style.bottom = ''
+    subEl.style.top = `${top}px`
+}
+
+export function openModelConfigPopover(anchor, {
+    getState,
+    allowDefault = false,
+    defaultOptionLabel = '',
+    side = 'bottom',
+    align = 'end',
+    onSelectModel,
+    onSelectEffort,
+    onSelectOption,
+    onAddProvider = null,
+    onManage = null,
+    onCatalogModels = null,
+    onBrowseMore = null,
+} = {}) {
+    if (openConfigPop && openConfigPop.anchor === anchor) { closeModelConfigPopover(true); return null }
+    closeModelConfigPopover()
+    closeMenu()
+
+    const initial = getState()
+    const initModel = initial && initial.modelEntry
+    const hasParams = !!(initModel && ((initModel.options || []).length > 0 || (initModel.efforts || []).length > 0))
+    if (!hasParams) {
+        return openModelPicker(anchor, {
+            modelsList: (initial && initial.modelsList) || [],
+            selectedId: (initial && initial.selectedId) || '',
+            defaultId: (initial && initial.defaultId) || '',
+            defaultLabel: (initial && initial.defaultLabel) || '',
+            allowDefault,
+            defaultOptionLabel,
+            side,
+            align,
+            onSelect: onSelectModel,
+            onAddProvider,
+            onManage,
+            onCatalogModels,
+            onBrowseMore,
+        })
+    }
+
+    const root = document.createElement('div')
+    root.className = 'menu model-opts-menu'
+    root.setAttribute('role', 'menu')
+    root.setAttribute('aria-label', tt('模型与选项', 'Model and options'))
+    ;(overlayHost() || document.body).append(root)
+
+    const extraCatalog = new Map()
+    const apiLoaded = new Set()
+    let subEl = null
+    let activeSubKey = null
+    let hoverTimer = null
+    let pickingCatalog = false
+
+    const cancelHover = () => { if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null } }
+    const clearSub = () => {
+        cancelHover()
+        if (subEl) { subEl.remove(); subEl = null }
+        if (openConfigPop) openConfigPop.sub = null
+        activeSubKey = null
+        root.querySelectorAll('.mo-row.is-open').forEach((n) => n.classList.remove('is-open'))
+    }
+
+    const buildCatalogData = () => {
+        const st = getState() || {}
+        const listed = (st.modelsList || []).filter((m) => m.enabled !== false)
+        const activeId = st.selectedId || ''
+        const defaultId = st.defaultId || ''
+        const defaultLabel = st.defaultLabel || ''
+
+        const pickFromCatalog = async (provider, modelId, label = '') => {
+            if (pickingCatalog) return
+            const existing = listed.find((m) => m.provider === provider && m.model === modelId)
+            if (existing) {
+                closeModelConfigPopover(true)
+                if (onSelectModel) await onSelectModel(existing, st.modelsList || listed)
+                return
+            }
+            pickingCatalog = true
+            closeModelConfigPopover(true)
+            try {
+                const kept = await use(provider, modelId, { name: label, fast: isAgent(provider) })
+                if (!kept || !kept.entry) {
+                    toast((kept && kept.error) || tt('未能切换模型', 'Could not switch model'), { error: true, fix: (kept && kept.fix) || '' })
+                    return
+                }
+                if (Array.isArray(kept.models) && onCatalogModels) onCatalogModels(kept.models)
+                if (onSelectModel) await onSelectModel(kept.entry, kept.models || listed)
+            } finally {
+                pickingCatalog = false
+            }
+        }
+
+        const buildItems = (query = '') => {
+            const items = []
+            if (allowDefault) {
+                items.push({
+                    label: defaultOptionLabel || tt('跟随全局默认', 'Follow global default'),
+                    sub: defaultLabel || '',
+                    checked: !activeId,
+                    run: async () => { closeModelConfigPopover(true); if (onSelectModel) await onSelectModel(null, st.modelsList || listed) },
+                })
+            }
+            const groups = bySource(listed, { activeId: activeId || (st.modelEntry && st.modelEntry.id) || '', defaultId })
+            if (!groups.length) {
+                items.push({ note: tt('还没有已配置的模型', 'No configured models yet') })
+                return items
+            }
+            const q = String(query || '').trim()
+            for (const g of groups) {
+                const cat = extraCatalog.get(g.provider) || []
+                const savedIds = new Set(g.models.map((m) => m.model))
+                const unsaved = cat.filter((x) => !savedIds.has(x.id))
+                const inlineCat = isAgent(g.provider)
+                    ? unsaved
+                    : (q ? filterCatalogModels(unsaved, q, { limit: 15 }).items : [])
+                items.push({ head: g.source, badge: g.badge })
+                for (const m of g.models) {
+                    const lbl = modelLabel(m, { inGroup: true })
+                    const isBase = !!(defaultId && m.id === defaultId)
+                    const isChecked = allowDefault ? !!(activeId && m.id === activeId) : !!(st.modelEntry && m.id === st.modelEntry.id)
+                    items.push({
+                        label: lbl,
+                        right: isBase && lbl !== tt('默认模型', 'Default model') ? tt('默认', 'Default') : '',
+                        checked: isChecked,
+                        run: async () => { closeModelConfigPopover(true); if (onSelectModel) await onSelectModel(m, st.modelsList || listed) },
+                    })
+                }
+                for (const x of inlineCat) {
+                    const lbl = x.name || modelName(x.id)
+                    items.push({
+                        label: lbl,
+                        sub: lbl !== x.id ? x.id : '',
+                        checked: false,
+                        run: () => pickFromCatalog(g.provider, x.id, lbl),
+                    })
+                }
+                const hasConcrete = g.models.some((m) => m.model && m.model !== 'default') || inlineCat.length > 0
+                const needMore = !isAgent(g.provider) || (!hasConcrete && !extraCatalog.has(g.provider))
+                if (needMore) {
+                    items.push({
+                        label: tt('浏览更多模型…', 'Browse more models…'),
+                        icon: 'plus',
+                        run: () => {
+                            closeModelConfigPopover()
+                            const curMod = (st.modelEntry && st.modelEntry.provider === g.provider) ? st.modelEntry.model : ''
+                            if (onBrowseMore) return onBrowseMore(g.provider, g.label, curMod)
+                            return more(g.provider, g.label, {
+                                current: curMod,
+                                then: async (kept, allModels) => {
+                                    if (Array.isArray(allModels) && onCatalogModels) onCatalogModels(allModels)
+                                    if (onSelectModel && kept) await onSelectModel(kept, allModels || listed)
+                                },
+                            })
+                        },
+                    })
+                }
+            }
+            return items
+        }
+
+        const footer = [
+            onAddProvider ? { label: tt('添加提供方…', 'Add provider…'), icon: 'plus', run: () => { closeModelConfigPopover(); onAddProvider() } } : null,
+            onManage ? { label: tt('管理模型…', 'Manage models…'), icon: 'settings', run: () => { closeModelConfigPopover(); onManage() } } : null,
+        ].filter(Boolean)
+        const agentProviders = [...new Set(listed.filter((m) => isAgent(m)).map((m) => m.provider))]
+        const apiProviders = [...new Set(listed.filter((m) => !isAgent(m)).map((m) => m.provider))]
+        return { buildItems, footer, agentProviders, apiProviders }
+    }
+
+    const renderRoot = () => {
+        const st = getState() || {}
+        const m = st.modelEntry
+        if (!m) { closeModelConfigPopover(); return }
+        const opts = Array.isArray(m.options) ? m.options : []
+        const resolvedOpts = (st.modelOptions && typeof st.modelOptions === 'object') ? st.modelOptions : {}
+        const toggles = opts.filter((o) => !!toggleSpec(o))
+        const selects = opts.filter((o) => !toggleSpec(o))
+        const efforts = Array.isArray(m.efforts) ? m.efforts : []
+        const parts = []
+        for (const opt of toggles) {
+            const spec = toggleSpec(opt)
+            const cur = resolvedOpts[opt.id] || ''
+            const isOn = cur === spec.on.value
+            parts.push(`<button type="button" class="mo-row mo-tog-row" role="menuitemcheckbox" aria-checked="${isOn}" data-mo-tog="${esc(opt.id)}">`
+                + `<span class="mo-label">${esc(optionName(opt))}</span>`
+                + `<span class="mo-switch${isOn ? ' on' : ''}" aria-hidden="true"></span></button>`)
+        }
+        for (const opt of selects) {
+            const cur = resolvedOpts[opt.id] || ''
+            const valLabel = optionValueLabel(opt, cur)
+            parts.push(`<button type="button" class="mo-row mo-sub-row${activeSubKey === `opt:${opt.id}` ? ' is-open' : ''}" role="menuitem" aria-haspopup="menu" data-mo-sub="opt:${esc(opt.id)}">`
+                + `<span class="mo-label">${esc(optionName(opt))}</span>`
+                + `<span class="mo-val">${esc(valLabel)}</span><span class="mo-chev">${icon('right', 12)}</span></button>`)
+        }
+        if (efforts.length) {
+            const effDisplay = st.effortDisplay || effortLabel(st.effort || 'default', m)
+            parts.push(`<button type="button" class="mo-row mo-sub-row${activeSubKey === 'effort' ? ' is-open' : ''}" role="menuitem" aria-haspopup="menu" data-mo-sub="effort">`
+                + `<span class="mo-label">${esc(tt('思考强度', 'Effort'))}</span>`
+                + `<span class="mo-val">${esc(effDisplay)}</span><span class="mo-chev">${icon('right', 12)}</span></button>`)
+        }
+        if (parts.length) parts.push('<hr>')
+        const modelValLabel = (allowDefault && !st.selectedId)
+            ? tt('全局默认', 'Global default')
+            : modelLabel(m)
+        parts.push(`<button type="button" class="mo-row mo-sub-row${activeSubKey === 'model' ? ' is-open' : ''}" role="menuitem" aria-haspopup="menu" data-mo-sub="model">`
+            + `<span class="mo-label">${esc(tt('模型', 'Model'))}</span>`
+            + `<span class="mo-val">${esc(modelValLabel)}</span><span class="mo-chev">${icon('right', 12)}</span></button>`)
+        root.innerHTML = parts.join('')
+        positionConfigPopover(root, anchor.getBoundingClientRect(), { side, align, gap: 6 })
+    }
+
+    const openSubmenu = (subKey, triggerBtn, { force = false } = {}) => {
+        if (!force && activeSubKey === subKey && subEl && subEl.isConnected) return
+        clearSub()
+        const st = getState() || {}
+        const m = st.modelEntry
+        if (!m) return
+        activeSubKey = subKey
+        triggerBtn.classList.add('is-open')
+        const sub = document.createElement('div')
+        sub.className = 'menu mo-sub' + (subKey === 'model' ? ' model-menu' : '')
+        sub.setAttribute('role', 'menu')
+
+        if (subKey === 'model') {
+            const { buildItems, footer, agentProviders, apiProviders } = buildCatalogData()
+            const renderList = (items, q = '') => {
+                const ql = q.trim().toLowerCase()
+                let curGrp = ''
+                const visible = []
+                for (let i = 0; i < items.length; i++) {
+                    const it = items[i]
+                    if (!it) continue
+                    if (it.head !== undefined) { curGrp = `${it.head} ${it.badge || ''}`.trim(); visible.push({ it, i, grp: curGrp }); continue }
+                    if (it.note !== undefined) { visible.push({ it, i, grp: '' }); continue }
+                    const hay = `${it.label || ''} ${it.sub || ''} ${curGrp}`.toLowerCase()
+                    if (!ql || hay.includes(ql)) visible.push({ it, i, grp: curGrp })
+                }
+                const out = []
+                for (let idx = 0; idx < visible.length; idx++) {
+                    const { it, i } = visible[idx]
+                    if (it.head !== undefined) {
+                        const next = visible[idx + 1]
+                        if (!next || next.it.head !== undefined) continue
+                        out.push(`<div class="mh"><span>${esc(it.head)}</span>${it.badge ? `<em>${esc(it.badge)}</em>` : ''}</div>`)
+                    } else if (it.note !== undefined) {
+                        out.push(`<div class="mn">${esc(it.note)}</div>`)
+                    } else {
+                        out.push(`<button type="button" role="menuitemradio" aria-checked="${it.checked ? 'true' : 'false'}" class="mi${it.checked ? ' on' : ''}" data-cat-i="${i}">`
+                            + `<span class="mk">${it.checked ? icon('check', 14) : it.icon ? icon(it.icon, 14) : ''}</span>`
+                            + `<span class="ml"><b>${esc(it.label)}</b>${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</span>`
+                            + `${it.right ? `<span class="mr">${esc(it.right)}</span>` : ''}</button>`)
+                    }
+                }
+                return out.join('') || `<div class="mempty">${esc(tt('没有匹配项', 'No matches'))}</div>`
+            }
+            let currentItems = buildItems()
+            sub.innerHTML = `<div class="mf-wrap">${icon('search', 13)}<input class="mf" type="text" placeholder="${esc(tt('搜索模型或提供方…', 'Search models or providers…'))}"></div>`
+                + `<div class="ms">${renderList(currentItems)}</div>`
+                + (footer.length ? `<div class="mfoot">${footer.map((it, i) => `<button type="button" role="menuitem" class="mi" data-foot-i="${i}"><span class="mk">${it.icon ? icon(it.icon, 14) : ''}</span><span class="ml"><b>${esc(it.label)}</b></span></button>`).join('')}</div>` : '')
+            const body = sub.querySelector('.ms'), input = sub.querySelector('.mf')
+            const reposition = () => {
+                if (sub.isConnected && root.isConnected) {
+                    positionConfigSideSub(sub, triggerBtn.getBoundingClientRect(), root.getBoundingClientRect(), { anchorBottom: true })
+                }
+            }
+            const refreshList = () => { currentItems = buildItems(input.value); body.innerHTML = renderList(currentItems, input.value); reposition() }
+            const ensureApiCatalogs = () => {
+                for (const provider of apiProviders) {
+                    if (apiLoaded.has(provider)) continue
+                    apiLoaded.add(provider)
+                    offered(provider).then((got) => {
+                        if (!sub.isConnected) return
+                        extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
+                        if (input.value.trim()) refreshList()
+                    })
+                }
+            }
+            input.oninput = () => {
+                if (input.value.trim()) ensureApiCatalogs()
+                refreshList()
+            }
+            sub.onclick = (e) => {
+                const f = e.target.closest('[data-foot-i]')
+                if (f) { const it = footer[+f.dataset.footI]; if (it && it.run) it.run(); return }
+                const b = e.target.closest('[data-cat-i]')
+                if (b) { const it = currentItems[+b.dataset.catI]; if (it && it.run) it.run() }
+            }
+            for (const provider of agentProviders) {
+                offered(provider).then((got) => {
+                    if (!sub.isConnected) return
+                    extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
+                    refreshList()
+                })
+            }
+        } else if (subKey === 'effort') {
+            const efforts = Array.isArray(m.efforts) ? m.efforts : []
+            const choiceRows = Array.isArray(st.effortChoices) && st.effortChoices.length
+                ? st.effortChoices
+                : (m.effort_default ? efforts : ['default', ...efforts]).map((lvl) => ({ value: lvl, label: effortLabel(lvl, m) }))
+            const cur = st.effortSelected !== undefined ? String(st.effortSelected) : String(st.effort || 'default')
+            sub.innerHTML = `<div class="ms">${choiceRows.map((ch) => `<button type="button" role="menuitemradio" aria-checked="${cur === ch.value}" class="mi mo-choice${cur === ch.value ? ' on' : ''}" data-eff="${esc(ch.value)}">`
+                + `<span class="ml"><b>${esc(ch.label)}</b></span>`
+                + `<span class="mk">${cur === ch.value ? icon('check', 14) : ''}</span></button>`).join('')}</div>`
+            sub.onclick = async (e) => {
+                const b = e.target.closest('[data-eff]')
+                if (!b) return
+                const lvl = b.dataset.eff
+                if (onSelectEffort) await onSelectEffort(lvl)
+                if (root.isConnected) {
+                    renderRoot()
+                    const t = root.querySelector('[data-mo-sub="effort"]')
+                    if (t) openSubmenu('effort', t, { force: true })
+                }
+            }
+        } else if (subKey.startsWith('opt:')) {
+            const optId = subKey.slice(4)
+            const opt = (m.options || []).find((o) => o.id === optId)
+            if (!opt) return
+            const resolvedOpts = (st.modelOptions && typeof st.modelOptions === 'object') ? st.modelOptions : {}
+            const cur = resolvedOpts[optId] || ''
+            sub.innerHTML = `<div class="ms">${(opt.options || []).map((ch) => `<button type="button" role="menuitemradio" aria-checked="${cur === ch.value}" class="mi mo-choice${cur === ch.value ? ' on' : ''}" data-opt-val="${esc(ch.value)}">`
+                + `<span class="ml"><b>${esc(optionValueLabel(opt, ch.value))}</b></span>`
+                + `<span class="mk">${cur === ch.value ? icon('check', 14) : ''}</span></button>`).join('')}</div>`
+            sub.onclick = async (e) => {
+                const b = e.target.closest('[data-opt-val]')
+                if (!b) return
+                if (onSelectOption) await onSelectOption(optId, b.dataset.optVal)
+                if (root.isConnected) {
+                    renderRoot()
+                    const t = root.querySelector(`[data-mo-sub="opt:${optId}"]`)
+                    if (t) openSubmenu(subKey, t, { force: true })
+                }
+            }
+        }
+
+        ;(overlayHost() || document.body).append(sub)
+        sub.addEventListener('mouseenter', cancelHover)
+        if (force) sub.style.animation = 'none'
+        subEl = sub
+        if (openConfigPop) openConfigPop.sub = sub
+        positionConfigSideSub(sub, triggerBtn.getBoundingClientRect(), root.getBoundingClientRect(), { anchorBottom: subKey === 'model' })
+        if (subKey === 'model') {
+            const inp = sub.querySelector('.mf')
+            if (inp) inp.focus()
+        }
+    }
+
+    root.onclick = async (e) => {
+        cancelHover()
+        const tog = e.target.closest('[data-mo-tog]')
+        if (tog) {
+            const st = getState() || {}
+            const m = st.modelEntry
+            const opt = ((m && m.options) || []).find((o) => o.id === tog.dataset.moTog)
+            const spec = opt && toggleSpec(opt)
+            if (!spec) return
+            const resolvedOpts = (st.modelOptions && typeof st.modelOptions === 'object') ? st.modelOptions : {}
+            const cur = resolvedOpts[opt.id] || ''
+            const nextVal = cur === spec.on.value ? spec.off.value : spec.on.value
+            if (onSelectOption) await onSelectOption(opt.id, nextVal)
+            if (root.isConnected) renderRoot()
+            return
+        }
+        const subBtn = e.target.closest('[data-mo-sub]')
+        if (subBtn) openSubmenu(subBtn.dataset.moSub, subBtn)
+    }
+    root.onmousemove = (e) => {
+        const subBtn = e.target.closest('[data-mo-sub]')
+        if (subBtn) {
+            const nextKey = subBtn.dataset.moSub
+            if (nextKey === activeSubKey) { cancelHover(); return }
+            cancelHover()
+            const delay = activeSubKey ? 130 : 0
+            if (!delay) { openSubmenu(nextKey, subBtn); return }
+            hoverTimer = setTimeout(() => {
+                hoverTimer = null
+                if (root.isConnected && subBtn.isConnected) openSubmenu(nextKey, subBtn)
+            }, delay)
+            return
+        }
+        if (e.target.closest('[data-mo-tog]') && activeSubKey) {
+            cancelHover()
+            hoverTimer = setTimeout(() => { hoverTimer = null; if (root.isConnected) clearSub() }, 130)
+        }
+    }
+
+    const onOutside = (e) => {
+        if (!root.contains(e.target) && !(subEl && subEl.contains(e.target)) && !(anchor && anchor.contains(e.target))) closeModelConfigPopover()
+    }
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); closeModelConfigPopover(true) } }
+    const onGone = () => closeModelConfigPopover()
+    document.addEventListener('mousedown', onOutside, true)
+    document.addEventListener('keydown', onKey, true)
+    addEventListener('resize', onGone)
+    addEventListener('blur', onGone)
+    if (anchor) { anchor.setAttribute('aria-haspopup', 'menu'); anchor.setAttribute('aria-expanded', 'true') }
+    openConfigPop = {
+        root, sub: null, anchor, refresh: renderRoot,
+        off: () => {
+            document.removeEventListener('mousedown', onOutside, true)
+            document.removeEventListener('keydown', onKey, true)
+            removeEventListener('resize', onGone)
+            removeEventListener('blur', onGone)
+        },
+    }
+    renderRoot()
+    return openConfigPop
 }
