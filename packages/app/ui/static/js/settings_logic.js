@@ -199,6 +199,81 @@ export function isIdentityOptimizable(identity, { onboarded = true } = {}) {
     return true
 }
 
+export const AVATAR_DEFAULT_NAMES = {
+    'ghost-cyan': 'Nova',
+    'ghost-lavender': 'Iris',
+    'ghost-peach': 'Amber',
+    'ghost-mint': 'Sage',
+    'ghost-sky': 'Aero',
+    'ghost-coral': 'Coral',
+    'ghost-amber': 'Sol',
+    'ghost-moon': 'Echo',
+}
+const DEFAULT_NAME_PALETTE = Object.values(AVATAR_DEFAULT_NAMES)
+
+const SOUL_META_NAME_RE = /^\s*[-*]?\s*(?:\*\*)?(?:Name|名字|名称)(?:\*\*)?\s*[:：]\s*([^\n#]{1,24})$/im
+const SOUL_ZH_NAME_RE = /(?:^|\n)\s*(?:你是|你叫|你的名字(?:是|叫))\s*([^\s，。！？,.;:：()（）"'“”‘’`[\]]{1,24})(?:\s|[。，！？!.,]|$)/u
+const SOUL_EN_NAME_RE = /(?:^|\n)\s*You are\s+([A-Z][\w-]{0,23}(?:\s+[A-Z][\w-]{0,23})?)\s*(?:[.,!;:\n]|$)/
+const ZH_GENERIC_SELF = /^(?:一个|一名|一位|我的|专属|某位|某种)|^(?:智能助手|助手|机器人|AI|Agent|Ghost)$/i
+const EN_GENERIC_SELF = /^(?:A|An|The|My|Here|Always|Never|Not|Very|Quietly|Proactive|Calm|Direct|Friendly|Professional|Candid|Efficient|Cynical|Reserved|Curious|Thorough|Rigorous|Witty|Gentle|Observant|Passive|Keep|Use|Be|Stay|Speak|Check|Ask|Optimize|Do|Avoid)\b/
+
+export function deriveRecommendedBotName({ soulText = '', avatarPreset = '', identityId = '' } = {}) {
+    const cleaned = String(soulText || '')
+        .replace(/^\s*#\s*(?:Soul|SOUL|Persona)\b[^\n]*\n?/gim, '')
+        .trim()
+    if (cleaned) {
+        const meta = cleaned.match(SOUL_META_NAME_RE)
+        if (meta && meta[1]) {
+            const candidate = meta[1].trim().replace(/[。，.,!！?？]+$/, '').trim()
+            if (candidate && !ZH_GENERIC_SELF.test(candidate)) return candidate
+        }
+        const zhHit = cleaned.match(SOUL_ZH_NAME_RE)
+        if (zhHit && zhHit[1]) {
+            const candidate = zhHit[1].trim()
+            if (candidate && !ZH_GENERIC_SELF.test(candidate)) return candidate
+        }
+        const enHit = cleaned.match(SOUL_EN_NAME_RE)
+        if (enHit && enHit[1]) {
+            const candidate = enHit[1].trim()
+            if (candidate && !EN_GENERIC_SELF.test(candidate)) return candidate
+        }
+    }
+    const preset = String(avatarPreset || '').trim()
+    if (preset && AVATAR_DEFAULT_NAMES[preset]) return AVATAR_DEFAULT_NAMES[preset]
+    const seed = preset || String(identityId || 'default')
+    let h = 0
+    for (let i = 0; i < seed.length; i += 1) h = ((h * 31) + seed.charCodeAt(i)) >>> 0
+    return DEFAULT_NAME_PALETTE[h % DEFAULT_NAME_PALETTE.length]
+}
+
+export function sanitizeWorkspaceBotName(name, fallbackId = 'default') {
+    const clean = (raw) => String(raw || '')
+        .trim()
+        .replace(/[\s/\\:*?"<>|\x00-\x1f]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^[.-]+|[.-]+$/g, '')
+        .slice(0, 64)
+    return clean(name) || clean(fallbackId) || 'default'
+}
+
+export function shortenHomePath(fullPath, homeDir = '') {
+    const raw = String(fullPath || '').trim()
+    const home = String(homeDir || '').trim().replace(/[\\/]+$/, '')
+    if (!raw || !home) return raw
+    if (raw === home) return '~'
+    if (raw.startsWith(`${home}/`) || raw.startsWith(`${home}\\`)) {
+        return `~${raw.slice(home.length)}`
+    }
+    return raw
+}
+
+function normalizePath(p) {
+    const raw = String(p || '').trim()
+    if (!raw) return ''
+    if (raw === '/' || /^[A-Za-z]:[\\/]?$/.test(raw)) return raw
+    return raw.replace(/[\\/]+$/, '')
+}
+
 export function pickLightweightReviewModel(modelsList, mainEntry) {
     if (!mainEntry || !mainEntry.provider || !mainEntry.model) return null
     const list = Array.isArray(modelsList) ? modelsList : []
@@ -295,12 +370,75 @@ export function buildOptimizeRecommendations({
     channelsCount = 0,
     waitingSkillsCount = 0,
     hasDesktopPlace = false,
+    identityId = '',
+    identityName = '',
+    soulText = '',
+    avatarPreset = '',
+    workspacesRoot = '',
+    currentWorkspacePath = '',
+    usedWorkspacePaths = [],
+    homeDir = '',
+    folderPlacesCount = null,
     lang = 'en',
     formatModelLabel = null,
 } = {}) {
     const out = []
     const zh = lang === 'zh'
     const labelOfModel = (m) => (formatModelLabel ? formatModelLabel(m) : fallbackModelLabel(m)) || fallbackModelLabel(m)
+
+    const currentName = String(identityName || '').trim()
+    if (currentName) {
+        const recName = deriveRecommendedBotName({ soulText, avatarPreset, identityId })
+        if (recName && currentName !== recName) {
+            out.push({
+                key: 'identity.name',
+                actionKind: 'rename',
+                icon: 'edit',
+                title: zh ? '显示名' : 'Display name',
+                currentValue: currentName,
+                recommendedValue: recName,
+                fromLabel: currentName,
+                toLabel: recName,
+            })
+        }
+    }
+
+    const wsRoot = normalizePath(workspacesRoot)
+    if (wsRoot) {
+        const safeName = sanitizeWorkspaceBotName(currentName || identityId, identityId || 'default')
+        const sep = wsRoot.includes('\\') ? '\\' : '/'
+        const usedSet = new Set((Array.isArray(usedWorkspacePaths) ? usedWorkspacePaths : []).map(normalizePath).filter(Boolean))
+        let targetPath = `${wsRoot}${sep}${safeName}`
+        if (usedSet.has(normalizePath(targetPath)) && identityId && safeName !== identityId) {
+            targetPath = `${wsRoot}${sep}${safeName}-${sanitizeWorkspaceBotName(identityId, 'bot')}`
+        }
+        const curWs = normalizePath(currentWorkspacePath || values['agent.workspace_path'])
+        if (curWs !== normalizePath(targetPath)) {
+            out.push({
+                key: 'agent.workspace_path',
+                actionKind: 'move',
+                icon: 'folder',
+                title: settingTitle(schema, 'agent.workspace_path', lang, zh ? '个人空间目录' : 'Personal space folder'),
+                currentValue: curWs,
+                recommendedValue: targetPath,
+                fromLabel: curWs ? shortenHomePath(curWs, homeDir) : (zh ? '默认' : 'Default'),
+                toLabel: shortenHomePath(targetPath, homeDir),
+            })
+        }
+    }
+
+    if (folderPlacesCount !== null && Number(folderPlacesCount) === 0) {
+        out.push({
+            key: 'places.folder',
+            actionKind: 'pick_project',
+            icon: 'folderPlus',
+            title: zh ? '项目文件夹' : 'Project folder',
+            currentValue: '',
+            recommendedValue: '__pick_folder__',
+            fromLabel: zh ? '未连接' : 'Not connected',
+            toLabel: '',
+        })
+    }
 
     const learningMode = String(values['learning.mode'] || 'on')
     const reviewModel = String(values['learning.review_model'] || '').trim()
@@ -310,6 +448,7 @@ export function buildOptimizeRecommendations({
         if (light) {
             out.push({
                 key: 'learning.review_model',
+                actionKind: 'accept',
                 icon: 'model',
                 title: settingTitle(schema, 'learning.review_model', lang, zh ? '回看和 dreaming 用的模型' : 'Model for review and dreaming'),
                 currentValue: '',
@@ -332,6 +471,7 @@ export function buildOptimizeRecommendations({
     if (budgetAvailable !== false && proactive !== 'off' && dailyBudget === 0) {
         out.push({
             key: 'agent.daily_budget',
+            actionKind: 'accept',
             icon: 'shield',
             title: settingTitle(schema, 'agent.daily_budget', lang, zh ? '每日额度（美元）' : 'Daily limit (US$)'),
             currentValue: 0,
@@ -346,6 +486,7 @@ export function buildOptimizeRecommendations({
         if (recReserve > 0) {
             out.push({
                 key: 'agent.reserve',
+                actionKind: 'accept',
                 icon: 'sliders',
                 title: settingTitle(schema, 'agent.reserve', lang, zh ? '用户预留额度（美元）' : 'Reserved for you (US$)'),
                 currentValue: 0,
@@ -359,6 +500,7 @@ export function buildOptimizeRecommendations({
     if (proactive === 'on' && places === 0 && channels === 0) {
         out.push({
             key: 'agent.proactive',
+            actionKind: 'accept',
             icon: 'bolt',
             title: settingTitle(schema, 'agent.proactive', lang, zh ? '自主运行模式' : 'Autonomous mode'),
             currentValue: 'on',
@@ -371,6 +513,7 @@ export function buildOptimizeRecommendations({
     if (proactive === 'on' && (places + channels) > 0 && staleHours === 0) {
         out.push({
             key: 'agent.stale_hours',
+            actionKind: 'accept',
             icon: 'clock',
             title: settingTitle(schema, 'agent.stale_hours', lang, zh ? '多少小时前的事件合成摘要' : 'Hours after which events are summarized'),
             currentValue: 0,
@@ -383,6 +526,7 @@ export function buildOptimizeRecommendations({
     if (learningMode === 'on' && admission === 'fixture' && waitingSkills > 0 && !hasDesktopPlace) {
         out.push({
             key: 'learning.admission',
+            actionKind: 'accept',
             icon: 'plan',
             title: settingTitle(schema, 'learning.admission', lang, zh ? '自生成技能准入策略' : 'Self-authored skill admission'),
             currentValue: 'fixture',
@@ -422,27 +566,31 @@ export function mergeOptimizeModalItems({
         if (!rec || !rec.key) continue
         if (Object.prototype.hasOwnProperty.call(cleanedApplied, rec.key)) {
             const entry = cleanedApplied[rec.key]
-            seen.add(rec.key)
-            items.push({
-                ...rec,
-                title: settingTitle(schema, rec.key, lang, rec.title || entry.title || rec.key),
-                fromLabel: entry.fromLabel || rec.fromLabel,
-                toLabel: entry.toLabel || rec.toLabel,
-                recommendedValue: entry.appliedValue,
-                hadOwn: !!entry.hadOwn,
-                prevOwn: entry.prevOwn ?? null,
-                state: 'accepted',
-            })
-            continue
+            if (rec.actionKind === 'pick_project' || valuesEqual(rec.recommendedValue, entry.appliedValue)) {
+                seen.add(rec.key)
+                items.push({
+                    ...rec,
+                    actionKind: rec.actionKind || entry.actionKind || 'accept',
+                    title: settingTitle(schema, rec.key, lang, rec.title || entry.title || rec.key),
+                    fromLabel: entry.fromLabel || rec.fromLabel,
+                    toLabel: entry.toLabel || rec.toLabel,
+                    recommendedValue: entry.appliedValue,
+                    hadOwn: !!entry.hadOwn,
+                    prevOwn: entry.prevOwn ?? null,
+                    state: 'accepted',
+                })
+                continue
+            }
         }
         if (Object.prototype.hasOwnProperty.call(dismissedMap, rec.key)
             && valuesEqual(dismissedMap[rec.key], rec.recommendedValue)) {
             dismissedCount += 1
+            seen.add(rec.key)
             continue
         }
         seen.add(rec.key)
         pendingCount += 1
-        items.push({ ...rec, state: 'pending' })
+        items.push({ actionKind: 'accept', ...rec, state: 'pending' })
     }
 
     for (const [key, entry] of Object.entries(cleanedApplied)) {
@@ -450,6 +598,7 @@ export function mergeOptimizeModalItems({
         seen.add(key)
         items.push({
             key,
+            actionKind: entry.actionKind || 'accept',
             icon: entry.icon || 'sliders',
             title: settingTitle(schema, key, lang, entry.title || key),
             currentValue: entry.prevOwn ?? null,
@@ -473,13 +622,21 @@ export function reconcileOptimizeSessionItems(sessionItems, freshItems) {
         const fresh = freshByKey.get(item.key)
         if (item.state === 'accepted') {
             out.push(fresh && fresh.state === 'accepted'
-                ? { ...item, hadOwn: !!fresh.hadOwn, prevOwn: fresh.prevOwn ?? null, fromLabel: fresh.fromLabel || item.fromLabel, toLabel: fresh.toLabel || item.toLabel }
+                ? {
+                    ...item,
+                    actionKind: fresh.actionKind || item.actionKind || 'accept',
+                    hadOwn: !!fresh.hadOwn,
+                    prevOwn: fresh.prevOwn ?? null,
+                    fromLabel: fresh.fromLabel || item.fromLabel,
+                    toLabel: fresh.toLabel || item.toLabel,
+                }
                 : item)
             continue
         }
         if (fresh && fresh.state === 'pending') {
             out.push({
                 ...item,
+                actionKind: fresh.actionKind || item.actionKind || 'accept',
                 recommendedValue: fresh.recommendedValue,
                 fromLabel: fresh.fromLabel,
                 toLabel: fresh.toLabel,

@@ -22,6 +22,9 @@ import {
     buildOptimizeRecommendations,
     mergeOptimizeModalItems,
     reconcileOptimizeSessionItems,
+    deriveRecommendedBotName,
+    sanitizeWorkspaceBotName,
+    shortenHomePath,
 } from './settings_logic.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -365,4 +368,89 @@ test('reconcileOptimizeSessionItems prunes invalidated dependent pending rows wi
     ]
     const next = reconcileOptimizeSessionItems(session, fresh)
     assert.deepEqual(next.map((x) => x.key), ['learning.review_model', 'agent.daily_budget'])
+})
+
+test('deriveRecommendedBotName extracts SOUL.md self-name, skips generic phrases, and falls back to avatar preset', () => {
+    assert.equal(deriveRecommendedBotName({ soulText: '# Soul\n你是 小林。\n- 冷静', avatarPreset: 'ghost-cyan' }), '小林')
+    assert.equal(deriveRecommendedBotName({ soulText: '# Soul\nYou are Atlas.\n- Calm', avatarPreset: 'ghost-cyan' }), 'Atlas')
+    assert.equal(deriveRecommendedBotName({ soulText: '- **Name**: Jarvis\n- Direct', avatarPreset: 'ghost-cyan' }), 'Jarvis')
+    // Generic phrases must fall back cleanly to deterministic avatar preset name
+    assert.equal(deriveRecommendedBotName({ soulText: '你是一个有耐心的助手。', avatarPreset: 'ghost-lavender' }), 'Iris')
+    assert.equal(deriveRecommendedBotName({ soulText: 'You are a helpful assistant.', avatarPreset: 'ghost-mint' }), 'Sage')
+    assert.equal(deriveRecommendedBotName({ soulText: '', avatarPreset: 'ghost-cyan' }), 'Nova')
+})
+
+test('sanitizeWorkspaceBotName and shortenHomePath format clean ~/.harness/workspaces/<BotName> paths', () => {
+    assert.equal(sanitizeWorkspaceBotName('小林 / Code Bot'), '小林-Code-Bot')
+    assert.equal(sanitizeWorkspaceBotName('  ..Nova..  '), 'Nova')
+    assert.equal(sanitizeWorkspaceBotName('///', 'fallback-id'), 'fallback-id')
+    assert.equal(shortenHomePath('/Users/alex/.harness/workspaces/Nova', '/Users/alex'), '~/.harness/workspaces/Nova')
+    assert.equal(shortenHomePath('/tmp/custom/workspaces/Nova', '/Users/alex'), '/tmp/custom/workspaces/Nova')
+})
+
+test('buildOptimizeRecommendations emits 0-token name, personal workspace move, and project folder recommendations', () => {
+    const schema = {
+        'agent.workspace_path': { title: { en: 'Personal space folder', zh: '个人空间目录' } },
+        'agent.proactive': { title: { en: 'Autonomous mode', zh: '自主运行模式' } },
+    }
+    const recs = buildOptimizeRecommendations({
+        values: { 'agent.proactive': 'on', 'agent.daily_budget': 2, 'agent.reserve': 0.5, 'learning.mode': 'off' },
+        schema,
+        budgetAvailable: true,
+        placesCount: 0,
+        channelsCount: 0,
+        identityId: 'default',
+        identityName: 'default',
+        soulText: '# Soul\n- 主动、外向、好奇',
+        avatarPreset: 'ghost-cyan',
+        workspacesRoot: '/Users/alex/.harness/workspaces',
+        currentWorkspacePath: '/Users/alex/.harness/agents/default/workspace',
+        homeDir: '/Users/alex',
+        folderPlacesCount: 0,
+        lang: 'zh',
+    })
+    assert.deepEqual(recs.map((r) => [r.key, r.actionKind]), [
+        ['identity.name', 'rename'],
+        ['agent.workspace_path', 'move'],
+        ['places.folder', 'pick_project'],
+        ['agent.proactive', 'accept'],
+    ])
+    assert.equal(recs[0].fromLabel, 'default')
+    assert.equal(recs[0].toLabel, 'Nova')
+    assert.equal(recs[1].fromLabel, '~/.harness/agents/default/workspace')
+    assert.equal(recs[1].toLabel, '~/.harness/workspaces/Nova'.replace('Nova', 'default'))
+    assert.equal(recs[2].fromLabel, '未连接')
+    assert.equal(recs[2].toLabel, '')
+
+    // Name triggers whenever current name mismatches recommendation (even non-default custom name)
+    const soulDrift = buildOptimizeRecommendations({
+        values: { 'agent.proactive': 'off', 'learning.mode': 'off' },
+        schema,
+        identityId: 'work',
+        identityName: 'OldName',
+        soulText: '你是 贾维斯。',
+        workspacesRoot: '/Users/alex/.harness/workspaces',
+        currentWorkspacePath: '/Users/alex/.harness/workspaces/OldName',
+        homeDir: '/Users/alex',
+        folderPlacesCount: 1,
+        lang: 'zh',
+    })
+    assert.deepEqual(soulDrift.map((r) => [r.key, r.toLabel]), [['identity.name', '贾维斯']])
+
+    // Reconcile updates pending workspace_path target after rename and prunes proactive after project connect
+    const updatedSession = reconcileOptimizeSessionItems(
+        [
+            { key: 'identity.name', actionKind: 'rename', state: 'accepted', fromLabel: 'default', toLabel: 'Nova', recommendedValue: 'Nova', hadOwn: true, prevOwn: 'default' },
+            { key: 'agent.workspace_path', actionKind: 'move', state: 'pending', fromLabel: '~/.harness/agents/default/workspace', toLabel: '~/.harness/workspaces/default', recommendedValue: '/Users/alex/.harness/workspaces/default' },
+            { key: 'places.folder', actionKind: 'pick_project', state: 'accepted', fromLabel: '未连接', toLabel: '~/code/app', recommendedValue: 'folder-1', hadOwn: true, prevOwn: null },
+            { key: 'agent.proactive', actionKind: 'accept', state: 'pending', fromLabel: '打开', toLabel: '只为学习', recommendedValue: 'learn_only' },
+        ],
+        [
+            { key: 'identity.name', actionKind: 'rename', state: 'accepted', fromLabel: 'default', toLabel: 'Nova', recommendedValue: 'Nova', hadOwn: true, prevOwn: 'default' },
+            { key: 'agent.workspace_path', actionKind: 'move', state: 'pending', fromLabel: '~/.harness/agents/default/workspace', toLabel: '~/.harness/workspaces/Nova', recommendedValue: '/Users/alex/.harness/workspaces/Nova' },
+            { key: 'places.folder', actionKind: 'pick_project', state: 'accepted', fromLabel: '未连接', toLabel: '~/code/app', recommendedValue: 'folder-1', hadOwn: true, prevOwn: null },
+        ],
+    )
+    assert.deepEqual(updatedSession.map((x) => x.key), ['identity.name', 'agent.workspace_path', 'places.folder'])
+    assert.equal(updatedSession[1].toLabel, '~/.harness/workspaces/Nova')
 })
