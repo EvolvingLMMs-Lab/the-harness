@@ -1,6 +1,7 @@
 """A community language is a code the settings accept and the page reads as a catalog."""
 
 import json
+import os
 from pathlib import Path
 import unittest
 
@@ -29,10 +30,31 @@ class LanguageSettingTests(unittest.TestCase):
     def test_surrounding_spaces_are_trimmed_not_a_second_value(self):
         self.assertEqual(settings.check("general", "language", " ja "), "ja")
 
-    def test_the_setting_is_a_text_a_person_can_type_a_code_into(self):
+    def test_the_setting_stays_a_dropdown_that_lists_shipped_community_languages(self):
         row = settings.described()["general"]["language"]
-        self.assertEqual(row["type"], "text")
-        self.assertIn("locales", row["about"]["en"])
+        self.assertEqual(row["type"], "choice")
+        self.assertEqual(row["choices"], ["system", "zh", "en", "ja"])
+        self.assertEqual(row["labels"]["ja"], {"en": "日本語", "zh": "日本語"})
+        # The validator is still what keeps a code typed into config.toml sane.
+        self.assertEqual(settings.check("general", "language", "ko"), "ko")
+
+
+class TerminalFallbackTests(unittest.TestCase):
+    def test_the_terminal_reads_english_for_a_community_language_instead_of_the_os_locale(self):
+        from harness.tui import settings as tui
+
+        previous = (os.environ.get("LC_ALL"), os.environ.get("LANG"))
+        os.environ["LC_ALL"] = "zh_CN.UTF-8"
+        try:
+            self.assertEqual(tui.lang_of({"general": {"language": "ja"}}), "en")
+            self.assertEqual(tui.lang_of({"general": {"language": "system"}}), "zh")
+            self.assertEqual(tui.lang_of({"general": {"language": "zh"}}), "zh")
+        finally:
+            for name, value in zip(("LC_ALL", "LANG"), previous):
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
 
 class ShippedCatalogTests(unittest.TestCase):

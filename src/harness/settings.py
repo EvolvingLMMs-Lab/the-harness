@@ -52,8 +52,8 @@ Setting = namedtuple("Setting", "default kind bounds about applies fields exampl
 # float, text, rules (a list of the section's rules, at most max of them, checked by the row's check).
 _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for section, rows in {
     "general": {
-        "language": ("system", "text", None, "the page's language: system (the browser's), zh, en, or a community "
-                                               "language code whose catalog is ui/static/locales/<code>.json", "now"),
+        "language": ("system", "choice", ("system", "zh", "en", "ja"),
+                     "the page's language (system: the browser's); a shipped community language is listed too", "now"),
         "theme": ("system", "choice", ("system", "light", "dark"), "light or dark (system: the computer's)", "now"),
         "thinking": ("collapsed", "choice", ("collapsed", "expanded", "hidden"),
                      "how model thinking is shown in chats: collapsed (single-line header, click or Ctrl+O to inspect), "
@@ -209,8 +209,9 @@ _LEVELS = _labels(("never", "Never", "从不"), ("ask_each", "Ask every time", "
 # What a person reads of each core setting: its title, its description in Chinese (the English
 # one is the row's own text) and what each choice is called.
 _WORDS = {
-    "general.language": (_t("Language", "语言"), "界面的语言：system 跟随浏览器；zh、en 是页面自带的两种；其他语言代码读 "
-                                                  "ui/static/locales/<代码>.json 里的字典，缺的词回落到英文。", None),
+    "general.language": (_t("Language", "语言"), "界面的语言（system：跟随浏览器）。",
+                         _labels(("system", "Same as the system", "跟随系统"), ("zh", "中文", "中文"),
+                                 ("en", "English", "English"), ("ja", "日本語", "日本語"))),
     "general.theme": (_t("Appearance", "外观"), "界面的亮暗（system：跟随电脑）。",
                       _labels(("system", "Same as the system", "跟随系统"), ("light", "Light", "亮色"), ("dark", "Dark", "暗色"))),
     "general.thinking": (_t("Thinking display", "思考过程"), "对话中思考过程的显示方式：默认折叠（单行状态，点击或 Ctrl+O 查看）、展开（思考时实时展开）或隐藏。",
@@ -502,8 +503,9 @@ def _program_rules(value):
 
 
 def _language(value):
-    """general.language: the two the page writes itself, or a community locale's code
-    (its catalog is ui/static/locales/<code>.json; a code without one reads English)."""
+    """general.language: the choices the dropdown offers, or any other BCP 47 code set by the
+    command line or config.toml (its catalog is ui/static/locales/<code>.json; a code without
+    one reads English)."""
     import re
 
     text = str(value if value is not None else "").strip()

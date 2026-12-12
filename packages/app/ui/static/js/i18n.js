@@ -63,8 +63,6 @@ export function setLanguage(choice) {
 export const language = () => lang
 // The English string is the key of a community catalog; what it lacks is read in English.
 export const tt = (zh, en) => (lang === 'zh' ? zh : lang === 'en' ? en : (catalog[en] ?? en))
-// A new string, by the same key: `t('Save')` reads the catalog, else `fallback` (its English).
-export const t = (key, fallback = key) => (lang === 'en' ? fallback : lang === 'zh' ? fallback : (catalog[key] ?? fallback))
 
 export const GLOBAL_SECTIONS = [
     ['general', '通用', 'General'],
