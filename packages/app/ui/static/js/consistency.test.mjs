@@ -318,6 +318,9 @@ test('Ghost Bot Optimize modal uses accessible icon-first controls and semantic 
     assert.match(optJs, /ic\('check',/, 'optimize.js accept button must use ic(check) with aria-label and tooltip')
     assert.match(optJs, /ic\('close',/, 'optimize.js dismiss/close buttons must use ic(close) with aria-label and tooltip')
     assert.match(optJs, /ic\('rewind',/, 'optimize.js undo button must use ic(rewind) with aria-label and tooltip')
+    assert.match(optJs, /ic\('folderPlus',/, 'optimize.js project folder connect button must use ic(folderPlus)')
+    assert.match(optJs, /class="opt-move"/, 'optimize.js workspace migration must use an explicit Move button rather than a checkmark')
+    assert.match(optJs, /\{\s*move:\s*true\s*\}/, 'optimize.js workspace migration and undo must pass move: true for physical folder moves')
     assert.match(optJs, /data-opt-restore[\s\S]{0,120}aria-label=/, 'optimize.js restore button must include aria-label')
     assert.doesNotMatch(optJs, /<div class="row">/, 'optimize.js must omit redundant bottom footer button bar')
 
