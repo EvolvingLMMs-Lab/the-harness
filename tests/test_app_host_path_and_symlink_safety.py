@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import chdir
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from harness_app import host as app_host
 
@@ -175,6 +177,133 @@ class AppHostPathAndSymlinkSafetyTests(unittest.TestCase):
                     self.assertEqual(len(changes["files"]), 2)
                     for row in changes["files"]:
                         self.assertEqual(row["diff"], "")
+
+
+class AppHostRevealTests(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.folder = Path(workspace.name).resolve()
+        self.document = self.folder / "论文, notes #1.txt"
+        self.document.touch()
+        self.popen = self.enterContext(patch.object(app_host.subprocess, "Popen"))
+        self.run = self.enterContext(patch.object(app_host.subprocess, "run"))
+
+    def test_reveal_on_macos_uses_validated_path(self):
+        with (
+            patch.object(app_host, "os", SimpleNamespace(name="posix")),
+            patch.object(app_host.sys, "platform", "darwin"),
+        ):
+            result = app_host.open_path(None, {"path": str(self.document), "reveal": True})
+
+        self.assertEqual(result, {"ok": True, "opened_with": "file_manager"})
+        self.assertEqual(self.popen.call_args.args[0], ["open", "-R", str(self.document)])
+        self.run.assert_not_called()
+
+    def test_reveal_on_windows_selects_files_and_opens_folders(self):
+        windows_root = self.folder / "Windows"
+        explorer = windows_root / "explorer.exe"
+        windows = SimpleNamespace(name="nt", environ={"SystemRoot": str(windows_root)}, startfile=Mock())
+        for path, switch in ((self.document, "/select,"), (self.folder, "")):
+            with self.subTest(path=path), patch.object(app_host, "os", windows):
+                result = app_host.open_path(None, {"path": str(path), "reveal": True})
+
+                self.assertEqual(result, {"ok": True, "opened_with": "file_manager"})
+                self.assertEqual(self.popen.call_args.args[0], f'"{explorer}" {switch}"{path}"')
+                self.assertEqual(self.popen.call_args.kwargs["executable"], str(explorer))
+        windows.startfile.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_reveal_on_linux_uses_file_manager_show_items(self):
+        with (
+            patch.object(app_host, "os", SimpleNamespace(name="posix")),
+            patch.object(app_host.sys, "platform", "linux"),
+        ):
+            result = app_host.open_path(None, {"path": str(self.document), "reveal": True})
+
+        self.assertEqual(result, {"ok": True, "opened_with": "file_manager"})
+        command = self.run.call_args.args[0]
+        self.assertEqual(command, [
+            "gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1",
+            "--object-path", "/org/freedesktop/FileManager1", "--method",
+            "org.freedesktop.FileManager1.ShowItems", f"['{self.document.as_uri()}']", "''",
+        ])
+        self.assertTrue(self.run.call_args.kwargs["check"])
+        self.popen.assert_not_called()
+
+    def test_reveal_on_linux_falls_back_to_folder(self):
+        errors = (
+            FileNotFoundError("gdbus"),
+            subprocess.CalledProcessError(1, "gdbus"),
+            subprocess.TimeoutExpired("gdbus", 3),
+        )
+        with (
+            patch.object(app_host, "os", SimpleNamespace(name="posix")),
+            patch.object(app_host.sys, "platform", "linux"),
+        ):
+            for error in errors:
+                for path in (self.document, self.folder):
+                    with self.subTest(error=error, path=path):
+                        self.run.side_effect = error
+                        result = app_host.open_path(None, {"path": str(path), "reveal": True})
+
+                        self.assertEqual(result, {"ok": True, "opened_with": "file_manager"})
+                        self.assertEqual(self.popen.call_args.args[0], ["xdg-open", str(self.folder)])
+
+    def test_open_still_uses_default_application_or_editor(self):
+        with (
+            patch.object(app_host, "os", SimpleNamespace(name="posix")),
+            patch.object(app_host.sys, "platform", "darwin"),
+            patch.object(app_host.shutil, "which", return_value="/editor/code"),
+        ):
+            for reveal in ({}, {"reveal": False}):
+                with self.subTest(reveal=reveal):
+                    body = {"path": str(self.document), **reveal}
+                    self.assertEqual(app_host.open_path(None, body)["opened_with"], "system")
+                    self.assertEqual(self.popen.call_args.args[0], ["open", str(self.document)])
+                    body["editor"] = "code"
+                    self.assertEqual(app_host.open_path(None, body)["opened_with"], "code")
+                    self.assertEqual(self.popen.call_args.args[0], ["/editor/code", str(self.document)])
+                    body["reveal"] = True
+                    self.assertEqual(app_host.open_path(None, body)["opened_with"], "file_manager")
+                    self.assertEqual(self.popen.call_args.args[0], ["open", "-R", str(self.document)])
+        self.run.assert_not_called()
+
+    def test_reveal_resolves_contextual_relative_paths_within_the_project(self):
+        project = self.folder / "project"
+        docs = project / "docs"
+        docs.mkdir(parents=True)
+        for name in ("report.txt", "missing-here.txt"):
+            (self.folder / name).touch()
+        document = docs / "report.txt"
+        document.touch()
+        context = {"identity": "default", "chat": "main", "base_dir": "docs"}
+
+        with (
+            chdir(self.folder),
+            patch.object(app_host, "_identity_row", return_value={"id": "default"}),
+            patch.object(app_host, "_authorized_local_roots", return_value=(project, [])),
+            patch.object(app_host, "os", SimpleNamespace(name="posix")),
+            patch.object(app_host.sys, "platform", "darwin"),
+        ):
+            app_host.open_path(None, {**context, "path": "report.txt", "reveal": True})
+            self.assertEqual(self.popen.call_args.args[0], ["open", "-R", str(document)])
+            app_host.open_path(None, {**context, "path": "report.txt"})
+            self.assertEqual(self.popen.call_args.args[0], ["open", str(self.folder / "report.txt")])
+            self.popen.reset_mock()
+            with self.assertRaises(ValueError):
+                app_host.open_path(None, {**context, "path": "missing-here.txt", "reveal": True})
+            self.popen.assert_not_called()
+
+    def test_reveal_rejects_invalid_paths_before_launch(self):
+        for path in (
+            "bad\x00name", "//other-host/share", "%2f%2fother-host/share", "file://other-host/name",
+            "file://localhost//other-host/name", "file:///bad%00name", str(self.folder / "missing"),
+        ):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                app_host.open_path(None, {"path": path, "reveal": True})
+        self.run.assert_not_called()
+        self.popen.assert_not_called()
 
 
 if __name__ == "__main__":

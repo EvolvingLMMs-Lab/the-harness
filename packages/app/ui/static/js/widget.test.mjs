@@ -254,3 +254,17 @@ test('buildSrcdoc ignores decoy <head>/<html> inside comments, raw-text tags, an
     const calendarSrc = fs.readFileSync(path.join(dir, 'calendar.js'), 'utf8')
     assert.doesNotMatch(calendarSrc, /for "\$\{query\}"/)
 })
+
+test('inline media cards offer reveal only when the artifact has a local path', async () => {
+    const { artifactCard } = await import('./chat.js')
+    for (const name of ['preview.mp4', 'preview.png']) {
+        const path = `/project/Example & "test"/${name}`
+        const escaped = `/project/Example &amp; &quot;test&quot;/${name}`
+        const withPath = artifactCard({ name, path }, false)
+        assert.ok(withPath.includes(`data-artifact-path="${escaped}"`))
+        assert.ok(withPath.includes(`data-act="reveal-local-path" aria-label="Reveal in file manager" data-tip="Reveal in file manager" data-arg="${escaped}"`))
+        assert.doesNotMatch(artifactCard({ name }, false), /data-artifact-path|reveal-local-path/)
+    }
+    assert.match(artifactCard({ name: 'preview.html', path: '/project/preview.html' }, false), /data-artifact-path="\/project\/preview\.html"/)
+    assert.match(artifactCard({ name: 'notes.md', path: '/project/notes.md' }, false), /data-artifact-path="\/project\/notes\.md"/)
+})

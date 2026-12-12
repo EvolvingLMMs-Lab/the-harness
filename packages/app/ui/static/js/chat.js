@@ -12,6 +12,7 @@ import { icon } from './icons.js'
 import { markdown } from './markdown.js'
 import { renderAttachments } from './attachments.js'
 import { diffHtml } from './panel.js'
+import { revealButton } from './file-reveal.js'
 import {
     baseNameOf,
     cleanRunPreview,
@@ -1900,6 +1901,7 @@ export function artifactCard(r, awaiting) {
     const title = String(r.title || name)
     const summary = String(r.summary || '').trim()
     const path = String(r.path || '')
+    const pathAttr = path ? ` data-artifact-path="${esc(path)}"` : ''
     const mime = String(r.mime || '').toLowerCase()
     const isHtml = mime === 'text/html' || /\.html?$/i.test(name)
     const isImage = /^image\/(png|jpeg|webp|svg\+xml)$/.test(mime) || /\.(png|jpe?g|webp|svg)$/i.test(name)
@@ -1910,10 +1912,11 @@ export function artifactCard(r, awaiting) {
     if (isInlineVideo) {
         const rev = String(r.rev || r.time || r.seq || '0')
         const vidKey = `vid:${name}:${rev}`
-        return `<div class="pe art-vid-card" data-artifact="${esc(name)}" data-widget-key="${esc(vidKey)}" data-art-vid-key="${esc(vidKey)}" data-art-vid-name="${esc(name)}" data-art-vid-rev="${esc(rev)}" data-art-vid-title="${esc(title)}">`
+        return `<div class="pe art-vid-card" data-artifact="${esc(name)}"${pathAttr} data-widget-key="${esc(vidKey)}" data-art-vid-key="${esc(vidKey)}" data-art-vid-name="${esc(name)}" data-art-vid-rev="${esc(rev)}" data-art-vid-title="${esc(title)}">`
             + `<div class="art-img-head">`
             + `<b class="art-img-title">${esc(title)}</b><span class="code">${esc(name)}</span>`
             + `<span class="grow"></span>`
+            + revealButton(path, 'wg-btn')
             + `<button type="button" class="wg-btn" data-act="artifact-open" data-arg="${esc(name)}" data-tip="${esc(tt('展开到右侧面板', 'Expand in side panel'))}" aria-label="${esc(tt('展开到右侧面板', 'Expand in side panel'))}">${icon('maximize', 13)}</button>`
             + `</div>`
             + `<div class="art-vid-stage"><div class="wg-loading"><span class="spin"></span></div></div>`
@@ -1924,10 +1927,11 @@ export function artifactCard(r, awaiting) {
     if (isInlineImage) {
         const rev = String(r.rev || r.time || r.seq || '0')
         const imgKey = `img:${name}:${rev}`
-        return `<div class="pe art-img-card" data-artifact="${esc(name)}" data-widget-key="${esc(imgKey)}" data-art-img-key="${esc(imgKey)}" data-art-img-name="${esc(name)}" data-art-img-rev="${esc(rev)}" data-art-img-title="${esc(title)}">`
+        return `<div class="pe art-img-card" data-artifact="${esc(name)}"${pathAttr} data-widget-key="${esc(imgKey)}" data-art-img-key="${esc(imgKey)}" data-art-img-name="${esc(name)}" data-art-img-rev="${esc(rev)}" data-art-img-title="${esc(title)}">`
             + `<div class="art-img-head">`
             + `<b class="art-img-title">${esc(title)}</b><span class="code">${esc(name)}</span>`
             + `<span class="grow"></span>`
+            + revealButton(path, 'wg-btn')
             + `<button type="button" class="wg-btn" data-act="artifact-open" data-arg="${esc(name)}" data-tip="${esc(tt('展开到右侧面板', 'Expand in side panel'))}" aria-label="${esc(tt('展开到右侧面板', 'Expand in side panel'))}">${icon('maximize', 13)}</button>`
             + `</div>`
             + `<div class="art-img-stage"><div class="wg-loading"><span class="spin"></span></div></div>`
@@ -1938,7 +1942,7 @@ export function artifactCard(r, awaiting) {
     if (isInlineHtml) {
         const rev = String(r.rev || r.time || r.seq || '0')
         const widgetKey = `${name}:${rev}`
-        return `<div class="pe widget" data-artifact="${esc(name)}" data-widget-key="${esc(widgetKey)}" data-widget-name="${esc(name)}" data-widget-rev="${esc(rev)}" data-widget-title="${esc(title)}">`
+        return `<div class="pe widget" data-artifact="${esc(name)}"${pathAttr} data-widget-key="${esc(widgetKey)}" data-widget-name="${esc(name)}" data-widget-rev="${esc(rev)}" data-widget-title="${esc(title)}">`
             + `<div class="wg-stage">`
             + `<div class="wg-tools">`
             + `<button type="button" class="wg-btn" data-act="artifact-open" data-arg="${esc(name)}" data-tip="${esc(tt('展开到右侧面板', 'Expand in side panel'))}" aria-label="${esc(tt('展开到右侧面板', 'Expand in side panel'))}">${icon('maximize', 13)}</button>`
@@ -1950,7 +1954,7 @@ export function artifactCard(r, awaiting) {
     }
     const openLabel = isVideo ? tt('查看视频', 'View video') : (isImage ? tt('查看图片', 'View image') : (isHtml ? tt('打开预览', 'Open preview') : tt('查看方案', 'View plan')))
     const extLabel = tt('打开本地文件', 'Open local file')
-    return `<div class="pe card artifact" data-artifact="${esc(name)}">`
+    return `<div class="pe card artifact" data-artifact="${esc(name)}"${pathAttr}>`
         + `<div class="ah"><b>${icon('file', 14)}<span>${esc(title)}</span></b><span class="code">${esc(name)}</span></div>`
         + (summary ? `<p>${esc(summary)}</p>` : '')
         + `<div class="na">`
