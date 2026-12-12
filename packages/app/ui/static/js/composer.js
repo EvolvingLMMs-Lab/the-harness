@@ -21,6 +21,7 @@ import { recordPromptSent } from './star_prompt.js'
 import { label } from './keys.js'
 import * as models from './models.js'
 import * as onboarding from './onboarding.js'
+import * as plugins from './plugins.js'
 
 const drafts = perChat('draft')
 const state = new Map() // "identity/chat" -> {files: [attachment], editing: queued id | null}
@@ -166,6 +167,10 @@ function memorySnippet(text) {
 
 let slashCache = { key: null, items: null, loading: false }
 
+export function invalidateSlashCommands() {
+    slashCache = { key: null, items: null, loading: false }
+}
+
 async function loadSlashCommands(app, { force = false } = {}) {
     if (!app.identity || !app.chat) return
     const k = `${app.identity.id}/${app.chat}`
@@ -227,6 +232,7 @@ function fallbackSlashCatalog(app) {
         { name: 'settings', aliases: ['config', 'permissions'], kind: 'action', group: 'action', icon: 'settings', description_zh: '打开设置与权限', description_en: 'Open settings', keywords: 'settings config 设置' },
         { name: 'customizations', kind: 'action', group: 'action', icon: 'sliders', description_zh: '打开自定义中心', description_en: 'Open Customizations', keywords: 'customizations 自定义' },
         { name: 'help', kind: 'action', group: 'action', icon: 'keyboard', description_zh: '快捷键与命令帮助', description_en: 'Shortcuts and help', keywords: 'help 帮助' },
+        ...plugins.slashCatalog(app),
     ]
     for (const s of (app.skills || []).filter((x) => !x.archived)) {
         items.push({ name: s.name, kind: 'skill', group: 'custom', icon: 'plugins', description_zh: s.description || '技能', description_en: s.description || 'Skill', keywords: `${s.name} ${s.description || ''}` })
@@ -327,6 +333,7 @@ async function runSlashAction(app, name, arg = '') {
     if (cmd === 'permissions') { app.openSettings && app.openSettings('permissions'); return true }
     if (cmd === 'customizations') { app.openCustomizations && app.openCustomizations(); return true }
     if (cmd === 'help') { app.openHelp && app.openHelp(); return true }
+    if (await plugins.runSlash(cmd, rest)) return true
     return false
 }
 
