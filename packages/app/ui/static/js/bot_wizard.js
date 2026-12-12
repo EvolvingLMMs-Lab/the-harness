@@ -393,7 +393,10 @@ export async function openBotWizard(app, {
         }
 
         d.querySelector('[data-cancel]').onclick = async () => {
-            if (isOnboarding) await post('/api/app/onboarded', {})
+            if (isOnboarding) {
+                await post('/api/app/onboarded', {})
+                if (app) app.onboarded = true
+            }
             closeDialog()
             if (app.modelHint) app.modelHint()
         }
@@ -413,7 +416,10 @@ export async function openBotWizard(app, {
                     return
                 }
                 const made = (r.data && (r.data.identity || r.data.id)) || ''
-                if (isOnboarding) await post('/api/app/onboarded', {})
+                if (isOnboarding) {
+                    await post('/api/app/onboarded', {})
+                    if (app) app.onboarded = true
+                }
                 closeDialog()
                 if (made && app.switchIdentity) await app.switchIdentity(made)
                 else if (app.refresh) await app.refresh()
@@ -663,6 +669,7 @@ export async function openBotWizard(app, {
         }
         if (isOnboarding) {
             await post('/api/app/onboarded', {})
+            if (app) app.onboarded = true
             closeDialog()
             if (app.modelHint) app.modelHint()
             if (targetId && targetId !== curId && app.switchIdentity) await app.switchIdentity(targetId)
