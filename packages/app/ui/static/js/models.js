@@ -738,6 +738,7 @@ export function resolveDefaultEntry(modelsList, status, identityModel = '') {
         if (hit) return hit
     }
     const llm = (status || {}).llm || {}
+    if (llm.ready === false) return null
     return find(llm.id) || (llm.model ? llm : null)
 }
 
