@@ -392,8 +392,27 @@ def compact_commons_reactions(events, *, limit: int | None = None):
     return rows
 
 
+def _reaction_extras(rows):
+    """Resolve each uninterrupted run of reactions from oldest to newest."""
+    segment = None
+    winners = {}
+    for row in rows:
+        rec = _slim_row(*row, slim=False) if row[1] == "event" else None
+        current = commons_reaction_segment(rec)
+        if current != segment:
+            yield from (saved for _, saved in winners.values())
+            winners.clear()
+            segment = current
+        if current is not None:
+            key = _reaction_key(rec)
+            previous = winners.get(key)
+            if previous is None or _prefer_event(previous[0], rec):
+                winners[key] = (rec, row)
+    yield from (saved for _, saved in winners.values())
+
+
 def _commons_window(conn, chat, after, before, limit):
-    """Read toward the next text page, retaining bounded reaction extras and raw WAL cursors."""
+    """Page by non-reaction rows, advancing cursors over every consumed record."""
     forward = before is None and after > 0
     query = "SELECT seq, event, time, payload FROM records WHERE chat = ? "
     if forward:
@@ -402,45 +421,32 @@ def _commons_window(conn, chat, after, before, limit):
         rows = conn.execute(query + "AND seq < ? ORDER BY seq DESC", (chat, before))
     else:
         rows = conn.execute(query + "ORDER BY seq DESC", (chat,))
-    required, extras = [], []
-    segment = None
-    winners = {}
 
-    def finish_segment():
-        # Limit only resolved states. Trimming raw taps first could drop a cancellation.
-        for _, row in winners.values():
-            if len(extras) < limit:
-                heapq.heappush(extras, row)
-            else:
-                heapq.heappushpop(extras, row)
-        winners.clear()
-
+    # A full page has no room for reactions. Find its boundaries before
+    # allocating any per-voter state.
+    required = []
     first = last = None
-    has_more = False
+    has_more = has_taps = False
     for row in rows:
-        seq, event, ts, payload = row
-        rec = _slim_row(seq, event, ts, payload, slim=False) if event == "event" else None
-        current = commons_reaction_segment(rec)
-        if current != segment:
-            finish_segment()
-            segment = current
-        if current is None:
+        rec = _slim_row(*row, slim=False) if row[1] == "event" else None
+        if commons_reaction_segment(rec) is None:
             if len(required) == limit:
                 has_more = True
                 break
             required.append(row)
-        elif len(required) < limit:
-            key = _reaction_key(rec)
-            saved = winners.get(key)
-            # The comparator takes events in chronological order even on backwards reads.
-            if saved is None or (_prefer_event(saved[0], rec) if forward else not _prefer_event(rec, saved[0])):
-                winners[key] = (rec, row)
+        else:
+            has_taps = True
         if first is None:
-            first = seq
-        last = seq
-    finish_segment()
-    selected = sorted(required + heapq.nlargest(limit - len(required), extras))
-    return selected, has_more, (first, last) if forward else (last, first)
+            first = row[0]
+        last = row[0]
+
+    bounds = (first, last) if forward else (last, first)
+    if has_taps and len(required) < limit:
+        # Only a partial page needs extras. Resolve the entire consumed range
+        # chronologically in the same snapshot before trimming any removals.
+        window = conn.execute(query + "AND seq BETWEEN ? AND ? ORDER BY seq", (chat, *bounds))
+        required.extend(heapq.nlargest(limit - len(required), _reaction_extras(window)))
+    return sorted(required), has_more, bounds
 
 
 def _is_human_message_event(rec: dict) -> bool:

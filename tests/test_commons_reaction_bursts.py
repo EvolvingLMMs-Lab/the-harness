@@ -193,6 +193,26 @@ class ReactionBurstTests(unittest.TestCase):
         self.assertEqual(only_taps["newest_seq"], end)
         self.assertFalse(only_taps["records"][0]["data"]["active"])
 
+    def test_full_page_never_builds_state_for_discarded_reactions(self):
+        anchor = self._record(_tap())
+        first = self._record(_message("first"))
+        self._record(_tap(active=False, reaction_rev=2))
+        self._record(_tap(active=True, reaction_rev=1))
+        second = self._record(_message("second"))
+        end = self._record(_tap())
+        with mock.patch.object(chat_store, "_reaction_key", wraps=chat_store._reaction_key) as key:
+            for options in ({}, {"before": end + 1}, {"after": anchor}):
+                page = self._page(limit=2, **options)
+                self.assertEqual([r["seq"] for r in page["records"]], [first, second])
+                self.assertEqual(page["newest_seq"], end)
+                self.assertFalse(page["has_more"])
+            key.assert_not_called()
+
+        # With one spare slot, keep the newest resolved vote, including a removal.
+        partial = self._page(before=end, limit=3)
+        self.assertEqual([r["seq"] for r in partial["records"]], [first, first + 1, second])
+        self.assertFalse(partial["records"][1]["data"]["active"])
+
     def test_history_merge_does_not_displace_a_persisted_text_below_the_cursor(self):
         space = CommonsSpace(self.root / "space")
         self.addCleanup(space.close)
