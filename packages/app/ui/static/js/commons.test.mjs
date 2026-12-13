@@ -35,6 +35,38 @@ describe('Commons reaction state', () => {
         await first
         assert.deepEqual(calls.map(c => [c.active, c.expected_reaction_rev]), [[true, 0], [false, 1]])
     })
+    it('lets independent tokens proceed before the first reply', async () => {
+        const calls = []
+        let release
+        const slow = new Promise(resolve => { release = resolve })
+        const send = async (op, body) => {
+            calls.push([body.reaction, body.expected_reaction_rev])
+            if (body.reaction === 'ok') await slow
+            return { ok: true, data: { reaction: { active: true, reaction_rev: body.reaction === 'ok' ? 1 : 2 } } }
+        }
+        const first = toggleReaction('room', msg, 'ok', send, async () => {})
+        const second = toggleReaction('room', msg, 'yes', send, async () => {})
+        const beforeRelease = calls.slice()
+        release()
+        await Promise.all([first, second])
+        assert.deepEqual(beforeRelease, [['ok', 0], ['yes', 0]])
+    })
+    it('localizes stale conflicts and reloads once without another write', async () => {
+        const { setLanguage, language } = await import('./i18n.js')
+        const saved = globalThis.document, lang = language()
+        globalThis.document = { documentElement: {} }
+        try {
+            setLanguage('zh')
+            let writes = 0, reads = 0
+            const send = async () => { writes++; return { ok: false, code: 'stale_reaction', error: 'stale' } }
+            const result = await toggleReaction('room', msg, 'ok', send, async () => { reads++ })
+            assert.match(result, /表情/)
+            assert.deepEqual([writes, reads], [1, 1])
+        } finally {
+            setLanguage(lang)
+            globalThis.document = saved
+        }
+    })
     it('reads once on stale and never replays the old intent', async () => {
         let writes = 0, reads = 0
         const stale = async () => { writes++; return { ok: false, error: 'stale' } }

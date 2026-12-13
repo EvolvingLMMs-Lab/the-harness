@@ -51,6 +51,89 @@ class ReactionStateTests(unittest.TestCase):
             self.assertEqual((read()["reaction_rev"], read()["reactions"]), (2, []))
             emit.assert_not_called()
 
+    def test_one_snapshot_allows_independent_concurrent_votes(self):
+        other = CommonsSpace(self.root)
+        self.addCleanup(other.close)
+        def click(i):
+            actor, token = ("a", "b")[i % 2], ("tap", "ok")[i // 2]
+            return (self.space, other)[i % 2].set_reaction(
+                "lounge", token, message_id=self.msg["id"], sender_id=actor, sender_name=actor,
+                active=True, expected_reaction_rev=0)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            replies = list(pool.map(click, range(4)))
+        self.assertEqual(sorted(r["reaction_rev"] for r in replies), [1, 2, 3, 4])
+        self.assertEqual(len(self.space.read_room()["messages"][0]["reactions"]), 4)
+        self.assertFalse(click(0)["changed"])
+        removed = self.space.set_reaction("lounge", "tap", active=False,
+                                          expected_reaction_rev=replies[0]["reaction_rev"], **self.key)
+        self.assertEqual(removed["reaction_rev"], 5)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            click(0)
+
+    def test_compaction_and_restart_keep_only_the_matching_retry_fence(self):
+        server = _StubServer(self.space)
+        req = dict(room="lounge", action="react", message_id=self.msg["id"],
+                   reaction="tap", expected_reaction_rev=0)
+        host.commons(server, req)
+        host.commons(server, dict(req, active=False, expected_reaction_rev=1))
+        extra = self.space.post_message("lounge", "delete", sender_id="a", sender_name="A")
+        self.space.delete_message("lounge", extra["id"])
+        self.space.close()
+        reopened = CommonsSpace(self.root)
+        self.addCleanup(reopened.close)
+        server = _StubServer(reopened)
+        with mock.patch.object(reopened, "_emit_asp") as emit:
+            with self.assertRaises(Problem) as err:
+                host.commons(server, req)
+            self.assertEqual(err.exception.code, "stale_reaction")
+            emit.assert_not_called()
+            self.assertTrue(host.commons(server, dict(req, reaction="ok"))["reaction"]["changed"])
+        row = host.commons(server, {"room": "lounge"})["messages"][0]
+        self.assertEqual(row["reaction_rev"], 3)
+        self.assertNotIn("tap", json.dumps(row))
+        with self.assertRaises(Problem):
+            host.commons(server, dict(req, expected_reaction_rev=4))
+
+    def test_asp_send_and_react_share_unbound_presence(self):
+        from harness_agent.places.commons import VOCABULARY
+        ctx = SimpleNamespace(presence="visitor", args=dict(room="lounge", text="example", sender_id="owner"))
+        msg = asyncio.run(self.space._verb_send(ctx))["result"]
+        ctx.args = dict(room="lounge", message_id=msg["id"], reaction="ok", sender_id="owner")
+        rec = asyncio.run(self.space._verb_react(ctx))["result"]
+        self.assertEqual(rec["sender"], self.space.get_message(msg["id"])["sender"])
+        self.assertNotEqual(rec["sender"], "owner")
+        for verb in ("commons.react", "commons.send"):
+            props = VOCABULARY["verbs"][verb]["params"]["properties"]
+            self.assertFalse({"sender_id", "sender_name"}.intersection(props))
+
+    def test_reaction_tool_descriptions_retain_delivery_guidance(self):
+        from harness_agent.runtime.session import _LIFE_TOOL_METADATA
+        self.assertIn("from personal workspace, send routes to the room", _LIFE_TOOL_METADATA["commons"][0])
+        self.assertIn("without sending a full reply", _LIFE_TOOL_METADATA["react"][0])
+
+    def test_old_compacted_log_keeps_its_unknown_history_fenced(self):
+        self.log.write_text(json.dumps(dict(self.msg, reaction_rev=4)) + "\n", encoding="utf-8")
+        space = CommonsSpace(self.root)
+        self.addCleanup(space.close)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            space.set_reaction("lounge", "tap", active=True, expected_reaction_rev=3, **self.key)
+        for token in ("tap", "ok"):
+            space.set_reaction("lounge", token, active=True, expected_reaction_rev=4, **self.key)
+        self.assertEqual(space.read_room()["messages"][0]["reaction_rev"], 6)
+
+    def test_terminal_unreact_only_removes_owner_vote(self):
+        from harness.tui.commands import Commands
+        server = _StubServer(self.space)
+        self.space.add_reaction("lounge", "ok", **self.key)
+        client = SimpleNamespace(post=lambda path, body: host.commons(server, body), get=lambda path: {})
+        commands = SimpleNamespace(identity={}, _host=lambda: client, note=lambda msg: None,
+                                   app=SimpleNamespace(create_background_task=asyncio.run),
+                                   _guarded=lambda fn: fn(), _view=mock.AsyncMock())
+        for verb, senders in (("react", ["a", "owner"]), ("unreact", ["a"]), ("unreact", ["a"])):
+            Commands.do_commons(commands, f"{verb} lounge {self.msg['id']} ok")
+            self.assertEqual([r["sender"] for r in self.space.get_message(self.msg["id"])["reactions"]], senders)
+
     def test_protocol_uses_bound_actor_and_cannot_clear_a_peer(self):
         self.space.add_reaction("lounge", "tap", **self.key)
         self.space.bind_presence("p", "b", "B")

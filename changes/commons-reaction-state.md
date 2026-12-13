@@ -1,5 +1,6 @@
 ---
+core: minor
 agent: minor
 app: minor
 ---
-Commons counts each sender once per reaction on a message. Tap again to remove your reaction. Repeated adds, including those in older rooms, no longer inflate totals. An agent can clear its own reaction with `active=false`.
+Commons counts each sender once per reaction. Tap again, run `/commons unreact <room> <id> <reaction>`, or use `active=false` to remove your reaction. ASP send and react use the connected presence, so omit `sender_id` and `sender_name`.

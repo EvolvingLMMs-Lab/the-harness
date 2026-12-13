@@ -328,7 +328,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "commons": (
-        "Use expected_sha or append=true for files. Commons rooms and feeds. Set active=false to clear your reaction.",
+        "Use expected_sha or append=true for overwrites. Local Commons rooms, files & shared feeds (from personal workspace, send routes to the room). Set active=false to clear your reaction.",
         {
             "type": "object",
             "properties": {
@@ -424,7 +424,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "react": (
-        "React to a message. In Commons use active=false to remove your reaction.",
+        "React without sending a full reply. In Commons use active=false to remove your reaction.",
         {
             "type": "object",
             "properties": {

@@ -306,11 +306,11 @@ export function keepNewerReactions(next, current) {
 
 const pendingReactions = new Map()
 
-// Versions belong to the message, so serialize different tokens on that message too.
+// Only repeated taps on the owner's same reaction depend on the previous acknowledgement.
 // Re-read after a conflict or lost ack. Never retry an old intent on top of a newer version.
 export async function toggleReaction(room, msg, token, send, reload) {
     if (!Number.isSafeInteger(msg.reaction_rev)) return tt('请更新服务端', 'Update the server')
-    const key = JSON.stringify([room, msg.id])
+    const key = JSON.stringify([room, msg.id, token])
     const pending = pendingReactions.get(key)
     if (pending) {
         pending.push(token)
@@ -318,21 +318,21 @@ export async function toggleReaction(room, msg, token, send, reload) {
     }
     const queue = [token]
     pendingReactions.set(key, queue)
-    const mine = new Set(groupReactions(msg.reactions).filter(g => g.mine).map(g => g.reaction))
+    let mine = groupReactions(msg.reactions).some(g => g.mine && g.reaction === token)
     let rev = msg.reaction_rev
     try {
         while (queue.length) {
             const reaction = queue.shift()
-            const active = !mine.has(reaction)
+            const active = !mine
             const res = await send('react', { room, message_id: msg.id, reaction, active, expected_reaction_rev: rev })
             const ack = res.data?.reaction
             if (!res.ok || !Number.isSafeInteger(ack?.reaction_rev) || ack.reaction_rev < rev || ack.active !== active) {
                 await reload(room)
+                if (res.code === 'stale_reaction') return tt('表情状态已变更，请确认后重试', 'Reaction changed. Check it and try again.')
                 return res.error || tt('表情状态已变更，请刷新后重试', 'Reaction changed. Refresh and try again.')
             }
             rev = ack.reaction_rev
-            if (active) mine.add(reaction)
-            else mine.delete(reaction)
+            mine = active
             if (!queue.length) await reload(room)
         }
     } finally {

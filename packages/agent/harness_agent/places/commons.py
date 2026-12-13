@@ -97,8 +97,6 @@ VOCABULARY: dict[str, Any] = {
                     "reply_to": {"type": "string"},
                     "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 128},
                     "expected_seq": {"type": "integer", "minimum": 0},
-                    "sender_id": {"type": "string"},
-                    "sender_name": {"type": "string"},
                 },
                 "required": ["text"],
                 "additionalProperties": False,
@@ -117,8 +115,6 @@ VOCABULARY: dict[str, Any] = {
                     "reaction": {"type": "string", "minLength": 1, "maxLength": REACTION_MAX_LEN},
                     "active": {"type": "boolean"},
                     "expected_reaction_rev": {"type": "integer", "minimum": 0},
-                    "sender_id": {"type": "string"},
-                    "sender_name": {"type": "string"},
                 },
                 "required": ["reaction"],
                 "additionalProperties": False,
@@ -400,6 +396,52 @@ def normalize_idempotency_key(raw: Any) -> str | None:
     return clean
 
 
+class StaleReaction(ValueError):
+    """This sender's reaction changed after the caller's snapshot."""
+
+
+class _ReactionRevisions:
+    """Last write per (sender, token), in the message's snapshot sequence.
+
+    Keep removals here too. The index is private to storage so reads don't expose
+    removed reactions. Old compacted messages only have a sequence, not an index.
+    """
+
+    def __init__(self):
+        self.floor = 0
+        self.last: dict[tuple[str, str], int] = {}
+
+    @classmethod
+    def restore(cls, message: dict):
+        clock = cls()
+        current = message.get("reaction_rev", 0)
+        floor = message.pop("reaction_floor", current)
+        entries = message.pop("reaction_versions", [])
+        # An older compacted log has no per-vote history. Require a snapshot
+        # at least as recent as that compaction, then track writes separately.
+        if type(current) is not int or current < 0:
+            return clock
+        clock.floor = current
+        if type(floor) is not int or not 0 <= floor <= current or not isinstance(entries, list):
+            return clock
+        latest = {}
+        for item in entries:
+            if not isinstance(item, list) or len(item) != 3:
+                return clock
+            sender, token, rev = item
+            if not (isinstance(sender, str) and isinstance(token, str) and type(rev) is int and floor < rev <= current):
+                return clock
+            latest[sender, token] = rev
+        if max(latest.values(), default=floor) == current:
+            clock.last = latest
+            clock.floor = floor
+        return clock
+
+    def save(self, row: dict) -> None:
+        row["reaction_floor"] = self.floor
+        row["reaction_versions"] = [[sender, token, rev] for (sender, token), rev in self.last.items()]
+
+
 def _replay_reaction(state: dict, row: dict) -> None:
     """Old reaction records are adds, even if a client sent the same add repeatedly."""
     sender, token = str(row.get("sender") or ""), str(row.get("reaction") or "")
@@ -442,6 +484,7 @@ class CommonsSpace:
         self._feeds_polling = False
         self._rooms: dict[str, dict[str, Any]] = {}
         self._messages: dict[str, list[dict[str, Any]]] = {}
+        self._reaction_revs: dict[str, dict[str, _ReactionRevisions]] = {}
         self._idempotency_index: dict[str, dict[str, dict[str, Any]]] = {}
         self._room_file_sizes: dict[str, int] = {}
         self._files_meta: dict[str, dict[str, Any]] = {}
@@ -552,7 +595,7 @@ class CommonsSpace:
             return
         msgs: list[dict[str, Any]] = []
         reactions: dict[str, dict] = {}
-        revisions: dict[str, int] = {}
+        revisions: dict[str, _ReactionRevisions] = {}
         by_idem: dict[str, dict[str, Any]] = {}
         try:
             raw_text = path.read_text(encoding="utf-8", errors="replace")
@@ -570,6 +613,8 @@ class CommonsSpace:
             rec_type = row.get("record") or "message"
             if rec_type == "message" and row.get("id"):
                 state = reactions[str(row["id"])] = {}
+                if "reaction_rev" in row or "reaction_versions" in row or "reaction_floor" in row:
+                    revisions[str(row["id"])] = _ReactionRevisions.restore(row)
                 for tap in row.get("reactions") or ():
                     if isinstance(tap, dict):
                         _replay_reaction(state, tap)
@@ -580,13 +625,18 @@ class CommonsSpace:
             elif rec_type in ("reaction", "reaction_removed") and row.get("message_id") in reactions:
                 mid = row["message_id"]
                 _replay_reaction(reactions[mid], row)
-                if isinstance(row.get("reaction_rev"), int):
-                    revisions[mid] = row["reaction_rev"]
+                if type(row.get("reaction_rev")) is int and row["reaction_rev"] > 0:
+                    if mid not in revisions:
+                        revisions[mid] = _ReactionRevisions()
+                    versions = revisions[mid]
+                    versions.last[str(row.get("sender") or ""), str(row.get("reaction") or "")] = row["reaction_rev"]
         for msg in msgs:
             mid = str(msg["id"])
             msg["reactions"] = list(reactions[mid].values())
             if mid in revisions:
-                msg["reaction_rev"] = revisions[mid]
+                versions = revisions[mid]
+                msg["reaction_rev"] = max(versions.last.values(), default=versions.floor)
+        self._reaction_revs[slug] = revisions
         self._messages[slug] = msgs
         self._idempotency_index[slug] = by_idem
         self._room_file_sizes[slug] = disk_size
@@ -868,6 +918,9 @@ class CommonsSpace:
         for msg in msgs:
             reactions = list(msg.get("reactions") or ())
             base_row = {**msg, "reactions": []}
+            versions = self._reaction_revs.get(slug, {}).get(str(msg["id"]))
+            if versions is not None:
+                versions.save(base_row)
             lines.append(json.dumps(base_row, ensure_ascii=False))
             for r in reactions:
                 lines.append(
@@ -921,6 +974,7 @@ class CommonsSpace:
             with self._room_lock(slug):
                 self._rooms.pop(slug, None)
                 self._messages.pop(slug, None)
+                self._reaction_revs.pop(slug, None)
                 self._idempotency_index.pop(slug, None)
                 self._room_file_sizes.pop(slug, None)
                 self._room_presence.pop(slug, None)
@@ -964,6 +1018,7 @@ class CommonsSpace:
                     self._rooms[slug]["high_seq"] = deleted_seq
                     self._save_meta()
                 self._rewrite_room_log_unlocked(slug, remaining)
+                self._reaction_revs.get(slug, {}).pop(target_id, None)
         self._emit_asp(
             "commons.message_deleted",
             {"room": slug, "message_id": target_id, "chat": f"room:{slug}"},
@@ -1335,7 +1390,7 @@ class CommonsSpace:
         message_id: str | None = None, target_seq: int | None = None,
         expected_reaction_rev: int | None = None, from_owner: bool = False, source: str | None = None,
     ) -> dict[str, Any]:
-        """Set membership, never toggle on receipt. A message revision fences late retries."""
+        """Set membership. Only a write to this vote can invalidate a snapshot."""
         if not isinstance(active, bool):
             raise ValueError("active must be a boolean")
         if not active and not message_id and target_seq is None:
@@ -1369,9 +1424,12 @@ class CommonsSpace:
                 target = msgs[-1]
             state = {(r["sender"], r["reaction"]): r for r in target["reactions"]}
             rev = target.get("reaction_rev", 0)
-            changed = ((str(sender_id), token) in state) != active
-            if changed and expected_reaction_rev is not None and expected_reaction_rev != rev:
-                raise ValueError("stale reaction revision, read the message again")
+            key = (str(sender_id), token)
+            changed = (key in state) != active
+            versions = self._reaction_revs.get(slug, {}).get(str(target["id"]))
+            last = versions.last.get(key, versions.floor) if versions else 0
+            if changed and expected_reaction_rev is not None and not last <= expected_reaction_rev <= rev:
+                raise StaleReaction("stale reaction revision")
             rec = {
                 "record": "reaction" if active else "reaction_removed",
                 "active": active,
@@ -1388,6 +1446,10 @@ class CommonsSpace:
             if not changed:
                 return {**rec, "changed": False}
             self._append_room_row(slug, rec)
+            if versions is None:
+                versions = _ReactionRevisions()
+                self._reaction_revs.setdefault(slug, {})[rec["message_id"]] = versions
+            versions.last[key] = rec["reaction_rev"]
             _replay_reaction(state, rec)
             target["reactions"] = list(state.values())
             target["reaction_rev"] = rec["reaction_rev"]
@@ -1737,6 +1799,16 @@ class CommonsSpace:
         src = f"presence/{pid}" if pid else None
         return sid, sname, src
 
+    def _message_actor(self, ctx) -> tuple[str, str, str]:
+        """Messages and reactions share an actor, never an id supplied in verb arguments."""
+        presence = getattr(ctx, "presence", None)
+        pid = str(getattr(presence, "id", None) or presence or "").strip()
+        if not pid:
+            raise Refused("commons.missing_presence", "missing presence")
+        src = f"presence/{pid}"
+        sid, name = self._presence_map.get(pid, (src, pid))
+        return sid, name, src
+
     async def _verb_send(self, ctx):
         args = getattr(ctx, "args", None) or {}
         obj = getattr(ctx, "object", None)
@@ -1746,7 +1818,7 @@ class CommonsSpace:
         text = str(args.get("text") or "").strip()
         if not text:
             raise Refused("commons.empty", "message text is required")
-        sid, sname, src = self._caller_identity(ctx, args)
+        sid, sname, src = self._message_actor(ctx)
         try:
             msg = self.post_message(
                 room,
@@ -1781,13 +1853,7 @@ class CommonsSpace:
         room = str(args.get("room") or obj or DEFAULT_ROOM)
         if room.startswith("room:"):
             room = room.split(":", 1)[1]
-        # A verb's display name or sender id never authorizes changing someone else's vote.
-        presence = getattr(ctx, "presence", None)
-        pid = str(getattr(presence, "id", None) or presence or "").strip()
-        if not pid:
-            raise Refused("commons.bad_reaction", "missing presence")
-        sid, sname = self._presence_map.get(pid, (f"presence/{pid}", pid))
-        src = f"presence/{pid}"
+        sid, sname, src = self._message_actor(ctx)
         try:
             rec = self.set_reaction(
                 room,
@@ -1799,6 +1865,8 @@ class CommonsSpace:
                 sender_name=sname,
                 source=src,
             )
+        except StaleReaction as exc:
+            raise Refused("commons.stale_reaction", str(exc)) from None
         except ValueError as exc:
             raise Refused("commons.bad_reaction", str(exc)) from None
         return {"result": {"ok": True, **rec}}

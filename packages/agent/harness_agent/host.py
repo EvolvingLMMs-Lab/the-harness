@@ -1612,6 +1612,8 @@ def commons(server, body):
             "message": msg,
         }
     if action == "react":
+        from harness_agent.places.commons import StaleReaction
+
         owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
         try:
             rec = space.set_reaction(
@@ -1625,6 +1627,8 @@ def commons(server, body):
                 sender_name=owner_name,
                 from_owner=True,
             )
+        except StaleReaction as err:
+            raise Problem(str(err), "refresh the message and check your reaction", code="stale_reaction") from None
         except ValueError as err:
             raise Problem(str(err), "provide a short reaction and valid message", code="bad_reaction") from None
         return {"ok": True, "reaction": rec}
