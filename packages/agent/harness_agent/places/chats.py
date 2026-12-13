@@ -442,43 +442,6 @@ def _commons_window(conn, chat, after, before, limit):
     return selected, has_more, (first, last) if forward else (last, first)
 
 
-def _commons_dialogue_delta(conn, chat, after, limit, last_seq):
-    """Match clean history's dialogue budget, leaving activity attached to its next output."""
-    if after >= last_seq:
-        return [], False, (None, None)
-    # Only a visible dialogue anchor spends a slot. Read the next anchor as lookahead,
-    # but never advance the raw cursor into a wake whose reply belongs to the next page.
-    anchors = conn.execute(
-        "SELECT seq, event, time, payload FROM records WHERE chat = ? AND seq > ? AND seq <= ? "
-        f"AND (event IN ({_ANCHOR_SQL}) OR event = 'event') ORDER BY seq ASC",
-        (chat, after, last_seq),
-    )
-    count = 0
-    last_anchor = after
-    end = last_seq
-    has_more = False
-    for seq, event, ts, payload in anchors:
-        if event == "event":
-            rec = _slim_row(seq, event, ts, payload, slim=False)
-            if not rec or not _is_human_message_event(rec):
-                continue
-        if count == limit:
-            has_more = True
-            end = last_anchor
-            break
-        last_anchor = seq
-        count += 1
-    first = conn.execute(
-        "SELECT MIN(seq) FROM records WHERE chat = ? AND seq > ? AND seq <= ?", (chat, after, end)
-    ).fetchone()[0]
-    rows = conn.execute(
-        "SELECT seq, event, time, payload FROM records WHERE chat = ? AND seq > ? AND seq <= ? "
-        f"AND event NOT IN ({_BOOKKEEPING_SQL}) ORDER BY seq ASC",
-        (chat, after, end),
-    )
-    return rows, has_more, (first, end)
-
-
 def _is_human_message_event(rec: dict) -> bool:
     if rec.get("event") != "event":
         return False
@@ -2112,9 +2075,10 @@ class Chats:
                   include_background=True, commons_timeline=False) -> dict:
         """Standard cursor-paginated read from SQLite WAL:
         - `before=<seq>`: fetch up to `limit` records strictly older than `before` (ascending)
-        - `after=<seq>`: fetch records strictly newer than `after` (ascending; tail-capped if `limit > 0`)
-        - `commons_timeline=True`: bounded Commons pages prefer text over taps and catch up
-          starting at the first unseen record. Cursors include consumed reaction rows.
+        - `after=<seq>`: return newer records in ascending order. A positive limit normally
+          keeps the last N records. With `commons_timeline=True` and background included,
+          catch-up starts at the first unseen row and takes the first N non-reaction rows.
+          Reactions fill unused slots. Cursors include every consumed row, even omitted taps.
         - `after=0, before=None`: fetch latest `limit` records (or all when `limit is None or limit <= 0`)
         - `include_background=False`: paginate by visible dialogue anchors so silent background wakes
           never push earlier conversation messages off the initial page, and strip silent background runs.
@@ -2130,9 +2094,7 @@ class Chats:
             db_last_seq = self._last(chat)
             window_oldest_seq: int | None = None
             room_bounds = None
-            if commons_timeline and lim and not include_background and after_seq > 0 and before_seq is None:
-                raw_rows, has_more, room_bounds = _commons_dialogue_delta(conn, chat, after_seq, lim, db_last_seq)
-            elif commons_timeline and lim and include_background:
+            if commons_timeline and lim and include_background:
                 raw_rows, has_more, room_bounds = _commons_window(conn, chat, after_seq, before_seq, lim)
             elif not include_background and after_seq == 0:
                 anchor = f"event IN ({_ANCHOR_SQL})"

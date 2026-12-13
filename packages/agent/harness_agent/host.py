@@ -586,7 +586,8 @@ def chat(server, body):
     """GET {chat, after?, before?, all?, limit?, slim?}: cursor-paginated chat transcript and
     live reply state.
     - `before=<seq>`: fetch up to `limit` records strictly older than `before` (scroll-up history).
-    - `after=<seq>`: fetch records strictly newer than `after` (incremental catch-up).
+    - `after=<seq>`: fetch records strictly newer than `after`. Bounded Commons reads with
+      background included take the first page after the cursor. Other reads keep the tail.
     - `all=1` (or `limit=0`): unbounded read (e.g. full export).
     Returns `has_more` and `oldest_seq` for standard cursor pagination; `complete` is true when
     no older records remain."""
