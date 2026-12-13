@@ -214,7 +214,12 @@ def ui_plugins() -> list[dict]:
             raw = getattr(module, "ui_plugin", None)
         if not raw:
             continue
-        entries = (raw,) if isinstance(raw, str) else tuple(raw)
+        if isinstance(raw, str):
+            entries = (raw,)
+        elif isinstance(raw, (list, tuple, set)):
+            entries = tuple(raw)
+        else:
+            continue
         static_root = (Path(package.path) / "ui" / "static").resolve()
         if not static_root.is_dir():
             continue
@@ -223,7 +228,7 @@ def ui_plugins() -> list[dict]:
             if not rel or rel.startswith("/") or ":" in rel.split("/")[0]:
                 continue
             target = (static_root / rel).resolve()
-            if static_root not in target.parents or not target.is_file():
+            if static_root not in target.parents or not target.is_file() or target.suffix not in (".js", ".mjs"):
                 continue
             url = f"/static/{package.name}/{target.relative_to(static_root).as_posix()}"
             if url in seen:
@@ -279,8 +284,10 @@ def chat_commands(*, surface: str | None = None) -> list[dict]:
             else:
                 surfaces = ("app", "tui") if tui_fn is not None else ("app",)
             aliases = tuple(
-                a for a in (str(x or "").strip().lstrip("/").lower() for x in (row.get("aliases") or ()))
-                if a and a != name and a not in reserved and a not in seen
+                dict.fromkeys(
+                    a for a in (str(x or "").strip().lstrip("/").lower() for x in (row.get("aliases") or ()))
+                    if a and a != name and a not in reserved and a not in seen
+                )
             )
             seen.add(name)
             seen.update(aliases)

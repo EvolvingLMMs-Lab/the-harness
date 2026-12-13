@@ -131,6 +131,10 @@ function context(app, id) {
             let html
             try {
                 html = await page.draw(nextCtx)
+                if (!/^\s*<div\b[^>]*\bst-problem\b/.test(html || '')) {
+                    html += plugins.renderSettings(id, nextCtx)
+                    html += renderUnclaimedPackageSettings(id, nextCtx)
+                }
                 if (nextCtx.advanced.length) {
                     html += `<details class="adv"${prefs.get(`settings.advanced.${id}`, false) ? ' open' : ''}><summary>${tt('高级', 'Advanced')}<small>${tt(`${nextCtx.advanced.length} 项`, `${nextCtx.advanced.length} setting${nextCtx.advanced.length === 1 ? '' : 's'}`)}</small></summary>${nextCtx.advanced.join('')}</details>`
                 }
@@ -357,8 +361,10 @@ export async function open(app, rawId, again = false) {
     } else {
         try {
             html = await page.draw(ctx)
-            html += plugins.renderSettings(id, ctx)
-            html += renderUnclaimedPackageSettings(id, ctx)
+            if (!/^\s*<div\b[^>]*\bst-problem\b/.test(html || '')) {
+                html += plugins.renderSettings(id, ctx)
+                html += renderUnclaimedPackageSettings(id, ctx)
+            }
             if (ctx.advanced.length) {
                 html += `<details class="adv"${prefs.get(`settings.advanced.${id}`, false) ? ' open' : ''}><summary>${tt('高级', 'Advanced')}<small>${tt(`${ctx.advanced.length} 项`, `${ctx.advanced.length} setting${ctx.advanced.length === 1 ? '' : 's'}`)}</small></summary>${ctx.advanced.join('')}</details>`
             }

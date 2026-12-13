@@ -74,7 +74,7 @@ def _make_demo_ui_plugin_package(root: Path, pkg_name: str = "demo-ui-ext", *, b
         "chat_commands = (\n"
         "    {\n"
         "        'name': 'demoext',\n"
-        "        'aliases': ('de', 'clear'),\n"
+        "        'aliases': ('de', 'de', 'clear'),\n"
         "        'words': '[item]',\n"
         "        'note': 'Demo package command',\n"
         "        'title_en': 'Demo Ext',\n"
@@ -235,9 +235,16 @@ class GenericUiPluginHooksTest(unittest.TestCase):
     def test_ui_plugins_path_traversal_rejected_and_http_endpoint_serves_plugins(self):
         good_pkg = _make_demo_ui_plugin_package(self.tmp / "pkgs", "demo-ui-good")
         bad_pkg = _make_demo_ui_plugin_package(self.tmp / "pkgs", "demo-ui-bad", bad_entry="../../package.toml")
+        non_js_pkg = _make_demo_ui_plugin_package(self.tmp / "pkgs", "demo-ui-nonjs", bad_entry="cover.webp")
+        malformed_pkg = _make_demo_ui_plugin_package(self.tmp / "pkgs", "demo-ui-int", bad_entry=123)
 
         mgr = Packages(self.tmp / "data", cwd=self.tmp)
-        mgr.install([str(good_pkg), str(bad_pkg)], consent=lambda _: True, link=True, log=lambda *_: None)
+        mgr.install(
+            [str(good_pkg), str(bad_pkg), str(non_js_pkg), str(malformed_pkg)],
+            consent=lambda _: True,
+            link=True,
+            log=lambda *_: None,
+        )
         activate(mgr)
 
         plugins = extensions.ui_plugins()
@@ -319,6 +326,23 @@ class GenericUiPluginHooksTest(unittest.TestCase):
             self.assertEqual(vals["demo_ext"]["theme"], "nord")
             stub_chat.settings_values = lambda: vals
             self.assertEqual(Chat.language(stub_chat), "zh")
+
+            # Synchronous exceptions inside a package TUI command are reported via chat.problem() cleanly
+            reported = []
+            cmd_chat = SimpleNamespace(
+                skills=(),
+                conversation=None,
+                available=lambda _name: None,
+                problem=lambda err: reported.append(str(err)),
+                note=lambda msg, *_: None,
+            )
+            with mock.patch.object(
+                extensions,
+                "chat_commands",
+                return_value=[{"name": "demoext", "aliases": (), "words": "", "note": "boom", "tui": lambda _c, _r: (_ for _ in ()).throw(RuntimeError("plugin boom"))}],
+            ):
+                self.assertTrue(Chat.run_command(cmd_chat, "demoext", "arg"))
+            self.assertEqual(reported, ["plugin boom"])
 
     def test_settings_ssot_validation_aliases_unfit_guard_and_option_label_fallback(self):
         # 1. Alias resolution ("packages" -> "integrations") + plain-string dynamic options preserving static labels & default

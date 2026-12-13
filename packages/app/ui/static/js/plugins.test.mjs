@@ -47,8 +47,16 @@ test('core desktop UI files stay completely generic and wire SSOT cache invalida
     assert.match(appJs, /settings\.invalidateCache\(\)/)
     assert.match(appJs, /composer\.invalidateSlashCommands\(\)/)
     assert.match(appJs, /app\.chatCommands = /)
+    assert.ok(
+        appJs.indexOf("if (section === 'general' && key === 'language') setLanguage(value)") < appJs.indexOf('plugins.notifySettingApplied(section, key, value)'),
+        'setLanguage must apply before notifying plugins',
+    )
     assert.match(read('js/customizations.js'), /s\.surfaces\.includes\('app'\)/)
-    assert.doesNotMatch(read('js/settings.js'), /declared_page/, 'settings.js must route solely on canonical spec.page SSOT')
+    const settingsJs = read('js/settings.js')
+    assert.doesNotMatch(settingsJs, /declared_page/, 'settings.js must route solely on canonical spec.page SSOT')
+    assert.match(settingsJs, /st-problem/, 'settings.js must not append unclaimed settings under a full-page problem state')
+    const composerJs = read('js/composer.js')
+    assert.match(composerJs, /for \(const spec of plugins\.slashCatalog\(app\)\)/, 'composer.js must merge client-only plugin slash commands into slashCommands')
 })
 
 test('plugins.js supports initEarly from cache, SSOT registerSlashHandler + chatCommands alias resolution, overlayHost, scope-aware saveSetting, and clean disposal', async () => {
@@ -246,4 +254,77 @@ test('searchSettings hides TUI-only settings while keeping app-visible settings 
     }
     const hits = searchSettings(schema, null, 'demo.', 'en').map((h) => h.name)
     assert.deepEqual(hits, ['demo.desktop_only', 'demo.everywhere'])
+})
+
+test('plugins.js serializes concurrent sync(), ignores post-dispose registrations, seeds initial identity, and rejects non-static entries', async () => {
+    const env = withStorage()
+    try {
+        const order = []
+        let releaseActivate = null
+        let capturedHost = null
+        const loadedUrls = []
+        plugins.setModuleLoader(async (url) => {
+            loadedUrls.push(url)
+            return {
+                async activate(host) {
+                    capturedHost = host
+                    order.push('activate:start')
+                    host.onIdentityChanged((id) => order.push(`identity:${id && id.id}`))
+                    await new Promise((resolve) => { releaseActivate = resolve })
+                    order.push('activate:end')
+                },
+                async sync() {
+                    order.push('sync')
+                },
+                dispose() {
+                    order.push('dispose')
+                },
+            }
+        })
+
+        // Untrusted localStorage entries outside /static/ or with .. must never be imported
+        globalThis.localStorage.setItem('harness.ui.plugins.v1', JSON.stringify([
+            { package: 'evil', entry: 'https://example.invalid/evil.mjs' },
+            { package: 'trav', entry: '/static/demo/../evil.mjs' },
+        ]))
+        await plugins.initEarly({ uiPlugins: [] })
+        assert.deepEqual(loadedUrls, [])
+
+        const app = {
+            identity: { id: 'g1', name: 'Ghost' },
+            uiPlugins: [
+                { package: 'bad', entry: 'https://example.invalid/bad.mjs' },
+                { package: 'demo', entry: '/static/demo/plugin.mjs' },
+            ],
+        }
+        // Kick two overlapping sync() calls: second sync must wait until activate() completes
+        const p1 = plugins.sync(app)
+        const p2 = plugins.sync(app)
+        await new Promise((r) => setTimeout(r, 10))
+        assert.deepEqual(order, ['activate:start'])
+        releaseActivate()
+        await Promise.all([p1, p2])
+        assert.deepEqual(order, ['activate:start', 'activate:end', 'sync'])
+        assert.deepEqual(loadedUrls, ['/static/demo/plugin.mjs'])
+
+        // Notifying the already-active initial identity is deduplicated; switching fires once
+        plugins.notifyIdentityChanged({ id: 'g1', name: 'Ghost' })
+        assert.equal(order.filter((x) => x.startsWith('identity:')).length, 0)
+        plugins.notifyIdentityChanged({ id: 'g2', name: 'Nova' })
+        assert.deepEqual(order.filter((x) => x.startsWith('identity:')), ['identity:g2'])
+
+        // Dispose, then ensure late registrations on the stale host are ignored
+        app.uiPlugins = []
+        await plugins.sync(app)
+        capturedHost.registerPaletteCommands(() => [{ title: 'Leaked', run: () => {} }])
+        capturedHost.registerSlashCommand({ name: 'leaked', run: () => true })
+        capturedHost.registerEscape(() => true)
+        capturedHost.registerKeyBlocker(() => true)
+        assert.deepEqual(plugins.paletteCommands(), [])
+        assert.deepEqual(plugins.slashCatalog(app), [])
+        assert.equal(plugins.handleEscape(), false)
+        assert.equal(plugins.isBlockingKeys(), false)
+    } finally {
+        env.restore()
+    }
 })

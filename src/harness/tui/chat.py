@@ -1825,9 +1825,13 @@ class Chat(Commands):
                 entry = next((row for row in extensions.chat_commands(surface="tui") if row["name"] == name), None)
                 handler = entry.get("tui") if entry else None
                 if callable(handler):
-                    res = handler(self, rest)
-                    if asyncio.iscoroutine(res):
-                        self.app.create_background_task(self._guarded(lambda coro=res: coro))
+                    try:
+                        res = handler(self, rest)
+                    except Exception as error:  # noqa: BLE001
+                        self.problem(error)
+                    else:
+                        if asyncio.iscoroutine(res):
+                            self.app.create_background_task(self._guarded(lambda coro=res: coro))
         return True
 
     def available(self, name: str):

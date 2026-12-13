@@ -1138,8 +1138,9 @@ app.redrawChat = () => drawChat()
 app.applied = (section, key, value) => {
     app.values[section] = { ...(app.values[section] || {}), [key]: value }
     if (section === 'general' && key === 'theme') theme(value)
+    if (section === 'general' && key === 'language') setLanguage(value)
     plugins.notifySettingApplied(section, key, value)
-    if (section === 'general' && key === 'language') { setLanguage(value); redraw() }
+    if (section === 'general' && key === 'language') redraw()
     if (section === 'general' && key === 'thinking') {
         const feed = $('.pg-feed')
         if (feed) feed._rows = ['']

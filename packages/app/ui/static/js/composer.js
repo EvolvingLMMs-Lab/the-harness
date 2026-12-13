@@ -232,7 +232,6 @@ function fallbackSlashCatalog(app) {
         { name: 'settings', aliases: ['config', 'permissions'], kind: 'action', group: 'action', icon: 'settings', description_zh: '打开设置与权限', description_en: 'Open settings', keywords: 'settings config 设置' },
         { name: 'customizations', kind: 'action', group: 'action', icon: 'sliders', description_zh: '打开自定义中心', description_en: 'Open Customizations', keywords: 'customizations 自定义' },
         { name: 'help', kind: 'action', group: 'action', icon: 'keyboard', description_zh: '快捷键与命令帮助', description_en: 'Shortcuts and help', keywords: 'help 帮助' },
-        ...plugins.slashCatalog(app),
     ]
     for (const s of (app.skills || []).filter((x) => !x.archived)) {
         items.push({ name: s.name, kind: 'skill', group: 'custom', icon: 'plugins', description_zh: s.description || '技能', description_en: s.description || 'Skill', keywords: `${s.name} ${s.description || ''}` })
@@ -346,7 +345,21 @@ async function tryRunTypedSlash(app, rawText) {
 
 function slashCommands(app) {
     const k = app.identity && app.chat ? `${app.identity.id}/${app.chat}` : null
-    const raw = (slashCache.key === k && Array.isArray(slashCache.items)) ? slashCache.items : fallbackSlashCatalog(app)
+    const base = (slashCache.key === k && Array.isArray(slashCache.items)) ? slashCache.items : fallbackSlashCatalog(app)
+    const raw = [...base]
+    const known = new Set()
+    for (const c of base) {
+        if (c && c.name) known.add(String(c.name).toLowerCase())
+        for (const a of (Array.isArray(c && c.aliases) ? c.aliases : [])) known.add(String(a).toLowerCase())
+    }
+    for (const spec of plugins.slashCatalog(app)) {
+        const key = String((spec && spec.name) || '').toLowerCase()
+        if (!key || known.has(key)) continue
+        const aliases = (Array.isArray(spec.aliases) ? spec.aliases : []).filter((a) => !known.has(String(a).toLowerCase()))
+        raw.push({ ...spec, aliases })
+        known.add(key)
+        for (const a of aliases) known.add(String(a).toLowerCase())
+    }
     return raw.map((c) => {
         const sub = tt(c.description_zh || c.description_en || '', c.description_en || c.description_zh || '')
         const argHint = tt(c.arg_hint_zh || c.arg_hint_en || '', c.arg_hint_en || c.arg_hint_zh || '')

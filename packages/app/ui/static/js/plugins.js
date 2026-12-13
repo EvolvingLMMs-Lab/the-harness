@@ -16,7 +16,14 @@ let moduleLoader = (url) => import(url)
 let currentApp = null
 let activeEntries = new Set()
 let lastIdentitySig = null
+let syncQueue = Promise.resolve()
 const loaded = new Map() // entry -> { package, entry, mod, host, regs, activated, disposed, promise }
+
+function isSafeEntry(entry) {
+    if (typeof entry !== 'string' || !entry.startsWith('/static/')) return false
+    const parts = entry.split('/')
+    return !parts.includes('..')
+}
 
 export function setModuleLoader(fn) {
     moduleLoader = typeof fn === 'function' ? fn : ((url) => import(url))
@@ -28,7 +35,7 @@ function readCache() {
         const raw = localStorage.getItem(STORAGE_KEY)
         const parsed = raw ? JSON.parse(raw) : []
         return Array.isArray(parsed)
-            ? parsed.filter((r) => r && typeof r.package === 'string' && typeof r.entry === 'string')
+            ? parsed.filter((r) => r && typeof r.package === 'string' && isSafeEntry(r.entry))
             : []
     } catch {
         return []
@@ -39,7 +46,7 @@ function writeCache(list) {
     if (typeof localStorage === 'undefined') return
     try {
         const clean = (Array.isArray(list) ? list : [])
-            .filter((r) => r && typeof r.package === 'string' && typeof r.entry === 'string')
+            .filter((r) => r && typeof r.package === 'string' && isSafeEntry(r.entry))
             .map((r) => ({ package: r.package, entry: r.entry }))
         localStorage.setItem(STORAGE_KEY, JSON.stringify(clean))
     } catch { /* ignore */ }
@@ -113,18 +120,20 @@ function makeHost(record) {
             }
         },
         registerAction(name, fn) {
-            if (!name || typeof fn !== 'function') return
+            if (record.disposed || !name || typeof fn !== 'function') return
             on(name, fn)
             regs.actions.push([name, fn])
         },
         registerPaletteCommands(fn) {
-            if (typeof fn === 'function') regs.palette.push(fn)
+            if (!record.disposed && typeof fn === 'function') regs.palette.push(fn)
         },
         registerSlashHandler(name, fn) {
+            if (record.disposed) return
             const clean = String(name || '').trim().replace(/^\/+/, '').toLowerCase()
             if (clean && typeof fn === 'function') regs.slash.push({ name: clean, run: fn, handlerOnly: true })
         },
         registerSlashCommand(specOrName, maybeFn) {
+            if (record.disposed) return
             if (typeof specOrName === 'string' && typeof maybeFn === 'function') {
                 host.registerSlashHandler(specOrName, maybeFn)
                 return
@@ -132,19 +141,19 @@ function makeHost(record) {
             if (specOrName && specOrName.name) regs.slash.push(specOrName)
         },
         registerSettingsRenderer(fn) {
-            if (typeof fn === 'function') regs.settings.push(fn)
+            if (!record.disposed && typeof fn === 'function') regs.settings.push(fn)
         },
         registerEscape(fn) {
-            if (typeof fn === 'function') regs.escape.push(fn)
+            if (!record.disposed && typeof fn === 'function') regs.escape.push(fn)
         },
         registerKeyBlocker(fn) {
-            if (typeof fn === 'function') regs.keyBlocker.push(fn)
+            if (!record.disposed && typeof fn === 'function') regs.keyBlocker.push(fn)
         },
         onSettingsApplied(fn) {
-            if (typeof fn === 'function') regs.settingApplied.push(fn)
+            if (!record.disposed && typeof fn === 'function') regs.settingApplied.push(fn)
         },
         onIdentityChanged(fn) {
-            if (typeof fn === 'function') regs.identityChanged.push(fn)
+            if (!record.disposed && typeof fn === 'function') regs.identityChanged.push(fn)
         },
     }
     return host
@@ -208,34 +217,45 @@ export function initEarly(app) {
     return Promise.all(tasks)
 }
 
-export async function sync(app) {
+async function syncNow(app) {
     currentApp = app
-    const list = Array.isArray(app && app.uiPlugins) ? app.uiPlugins : []
+    if (lastIdentitySig === null && app && app.identity && app.identity.id) {
+        lastIdentitySig = `${app.identity.id || ''}\0${app.identity.name || ''}`
+    }
+    const list = (Array.isArray(app && app.uiPlugins) ? app.uiPlugins : [])
+        .filter((item) => item && typeof item.package === 'string' && isSafeEntry(item.entry))
     writeCache(list)
 
-    const nextEntries = new Set(list.map((item) => item && item.entry).filter(Boolean))
+    const nextEntries = new Set(list.map((item) => item.entry))
     activeEntries = nextEntries
 
     for (const [entry, record] of [...loaded.entries()]) {
         if (!nextEntries.has(entry)) disposeRecord(record)
     }
 
-    const tasks = list
-        .filter((item) => item && item.package && item.entry)
-        .map(async (item) => {
-            const record = ensureRecord(item)
-            const rec = await record.promise
-            if (!rec || rec.disposed || !activeEntries.has(rec.entry) || !rec.mod) return
-            if (!rec.activated) {
-                rec.activated = true
-                if (typeof rec.mod.activate === 'function') {
-                    try { await rec.mod.activate(rec.host) } catch { /* ignore */ }
-                }
-            } else if (typeof rec.mod.sync === 'function') {
-                try { await rec.mod.sync(rec.host) } catch { /* ignore */ }
+    const tasks = list.map(async (item) => {
+        const record = ensureRecord(item)
+        const rec = await record.promise
+        if (!rec || rec.disposed || !activeEntries.has(rec.entry) || !rec.mod) return
+        if (!rec.activated) {
+            rec.activated = true
+            if (typeof rec.mod.activate === 'function') {
+                try { await rec.mod.activate(rec.host) } catch { /* ignore */ }
             }
-        })
+            if (rec.disposed) clearRegs(rec.regs)
+        } else if (typeof rec.mod.sync === 'function') {
+            try { await rec.mod.sync(rec.host) } catch { /* ignore */ }
+            if (rec.disposed) clearRegs(rec.regs)
+        }
+    })
     await Promise.all(tasks)
+}
+
+export function sync(app) {
+    const run = () => syncNow(app)
+    const next = syncQueue.then(run, run)
+    syncQueue = next.catch(() => {})
+    return next
 }
 
 export function paletteCommands() {
@@ -381,6 +401,7 @@ export function resetForTests() {
     for (const record of [...loaded.values()]) disposeRecord(record)
     activeEntries = new Set()
     lastIdentitySig = null
+    syncQueue = Promise.resolve()
     currentApp = null
     moduleLoader = (url) => import(url)
 }
