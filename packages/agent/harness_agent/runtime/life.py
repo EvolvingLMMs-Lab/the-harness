@@ -101,7 +101,7 @@ from harness_agent.runtime.life_skills import (
 from harness_agent.runtime.life_tree import _LifeTreeMixin
 from harness_agent.runtime.maintenance import MaintenanceEngine, arbitrate_tick
 from harness_agent.runtime.scope import Scope, resolve_action_targets, scope_of
-from harness_agent.runtime.session import Interrupted, Session
+from harness_agent.runtime.session import Interrupted, Session, compact_commons_reactions
 from harness_agent.runtime.worker import WorkerRegistry
 from harness_agent.safety.approvals import Approvals, parse as parse_code
 from harness_agent.tree.policy_compiler import (
@@ -5172,19 +5172,25 @@ class Life(
         if hours <= 0:
             return list(events), None
         edge = self.clock() - hours * 3600
-        old = [event for event in events if event["time"] < edge]
-        recent = [event for event in events if event["time"] >= edge]
+        old, recent = [], []
+        for event in events:
+            stamp = event.get("time")
+            (old if isinstance(stamp, (int, float)) and stamp < edge else recent).append(event)
         if not old:
             return recent, None
         lines = []
-        for event in old:
+        for event in compact_commons_reactions(old, limit=200):
             data = event.get("data") or {}
             what = data.get("text") or event.get("end") or event["kind"]
+            if event.get("kind") == "commons.reaction" and event.get("place") == "commons" and not data.get("text"):
+                token = json.dumps(data.get("reaction"), ensure_ascii=False)
+                action = "removed" if data.get("active") is False else "added"
+                what = f"commons.reaction {action} {token} on {data.get('message_id', '?')}"
             who = data.get("name") or data.get("from") or event.get("place")
             lines.append(f"- {time.strftime('%m-%d %H:%M', time.localtime(event['time']))} {who}: {str(what)[:200]}"
                          + (" (named it)" if event.get("addressed") else ""))
         summary = (f"{len(old)} earlier events older than {hours:g} hours while I was away — judge which still "
-                   "matter instead of answering old messages one by one:\n" + "\n".join(lines[-200:]))
+                   "matter instead of answering old messages one by one:\n" + "\n".join(lines))
         return recent, summary
 
     def act(self, chat, verb, obj, args):
