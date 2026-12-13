@@ -2653,6 +2653,10 @@ details.act[open] + .task-live { display: none; }
 .cm-room-name, .cm-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-count { font: 400 11px var(--ar-mono); color: var(--ar-dim); flex: none; }
 .cm-members { display: flex; flex-direction: column; gap: 2px; padding: 2px 2px; }
+.cm-invite-list { max-height: min(36vh, 260px); overflow-y: auto; padding: 0 8px; border: 1px solid var(--ar-line); }
+.cm-invite-list span { min-width: 0; overflow-wrap: anywhere; }
+.cm-invite-list small { color: var(--ar-muted); }
+.cm-room-bar b { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cm-member {
 	display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; border: 0;
 	background: transparent; text-align: left; cursor: pointer;
