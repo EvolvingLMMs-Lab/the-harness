@@ -3002,26 +3002,37 @@ class TaskRun:
                 f"{number}. {said}" for number, said in enumerate(self._said, 1))
         before = len(messages)
         with self._condition:
-            first = dict(messages[0])
-            content = first.get("content")
-            first_parts = (
-                [{"type": "input_text", "text": content}]
-                if isinstance(content, str)
-                else (
-                    [part for part in content if not (isinstance(part, dict) and part.get("summary"))]
-                    if isinstance(content, list)
-                    else []
-                )
-            )
-            first["content"] = [
-                *first_parts,
+            summary_parts = [
                 {"type": "input_text", "text": decisions.COMPACTED.format(
                     summary=text, record=self.directory / RECORD_FILE), "summary": True},
                 *([{"type": "input_text", "text": decisions.GUIDES_READ.format(
                     names=", ".join(f'"{name}"' for name in self._guides_read)), "summary": True}]
-                  if self._guides_read else [])]
+                  if self._guides_read else []),
+            ]
+            if messages and isinstance(messages[0], dict) and messages[0].get("role") == "user":
+                first = dict(messages[0])
+                content = first.get("content")
+                first_parts = (
+                    [{"type": "input_text", "text": content}]
+                    if isinstance(content, str)
+                    else (
+                        [part for part in content if not (isinstance(part, dict) and part.get("summary"))]
+                        if isinstance(content, list)
+                        else []
+                    )
+                )
+                first["content"] = [*first_parts, *summary_parts]
+            else:
+                first = {"role": "user", "content": summary_parts}
             self._record()
-            messages[:] = [first, *messages[max(kept, 1):]]
+            tail_start = max(kept, 1)
+            while (
+                tail_start < len(messages)
+                and isinstance(messages[tail_start], dict)
+                and messages[tail_start].get("role") == "tool"
+            ):
+                tail_start += 1
+            messages[:] = [first, *messages[tail_start:]]
             # (Everything that is left has been written: the summary itself is not a message.)
             self._recorded, self._recorded_last = len(messages), None
             # The next request's record replaces every message the trace has (rebuild_messages).

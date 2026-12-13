@@ -1323,6 +1323,10 @@ def _read_sse(lines, on_text=None):
                 if existing and (
                     (piece_id and existing["id"] and existing["id"] != piece_id)
                     or (piece_name and existing["function"]["arguments"])
+                    or (
+                        raw_idx not in explicit_idx_to_slot
+                        and (piece_id or (piece_name and existing["function"]["name"]))
+                    )
                 ):
                     slot = _next_tool_slot()
             explicit_idx_to_slot[raw_idx] = slot

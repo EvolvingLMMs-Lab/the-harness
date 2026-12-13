@@ -21,6 +21,7 @@ for _rel in ("src", "packages/agent", "tests"):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+from harness.core.trace import _text_of, context_summary
 from harness.runtime.decision import loop as decisions
 from harness.runtime.decision.messages import (
     clear_results,
@@ -506,6 +507,194 @@ class NoneContentCompactionAndStreamingTests(unittest.TestCase):
         ]
         resp = _read_responses_sse(resp_lines)
         self.assertEqual(resp["output"][0]["content"][0]["text"], "hi")
+
+    def test_put_summary_synthesizes_clean_user_anchor_when_first_message_is_assistant_tool_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = _make_minimal_run(Path(tmp))
+            # State left behind after Session.compact(): messages[0] is assistant(tool_calls)
+            # followed by its paired role="tool" result.
+            run.messages = [
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "tc1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "tc1", "name": "read", "content": "file body"},
+                {"role": "assistant", "content": "after tool"},
+                {"role": "user", "content": "latest question"},
+            ]
+            run._put_summary(SimpleNamespace(), "summary text", kept=1, tokens=100, how="waited")
+
+            self.assertEqual(run.messages[0].get("role"), "user")
+            self.assertNotIn("tool_calls", run.messages[0])
+            self.assertNotIn("tool_call_id", run.messages[0])
+            self.assertTrue(any(p.get("summary") for p in run.messages[0]["content"]))
+            # Orphaned leading role="tool" message must be skipped so valid alternation holds.
+            self.assertEqual(
+                [(m.get("role"), m.get("content")) for m in run.messages[1:]],
+                [("assistant", "after tool"), ("user", "latest question")],
+            )
+
+            # Edge case: only assistant(tool_calls) + tool pair present -> collapses to clean user summary alone.
+            run.messages = [
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "tc2", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "tc2", "name": "read", "content": "only result"},
+            ]
+            run._put_summary(SimpleNamespace(), "summary only", kept=1, tokens=50, how="waited")
+            self.assertEqual(len(run.messages), 1)
+            self.assertEqual(run.messages[0].get("role"), "user")
+            self.assertNotIn("tool_calls", run.messages[0])
+
+            # When messages[0] is already role="user" and kept points at an orphaned role="tool",
+            # keep messages[0]'s user content and still skip the orphaned leading tool message.
+            run.messages = [
+                {"role": "user", "content": "initial prompt"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "tc3", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "tc3", "name": "read", "content": "orphan"},
+                {"role": "assistant", "content": "next reply"},
+            ]
+            run._put_summary(SimpleNamespace(), "summary with user", kept=2, tokens=80, how="waited")
+            self.assertEqual(run.messages[0].get("role"), "user")
+            self.assertEqual(run.messages[0]["content"][0], {"type": "input_text", "text": "initial prompt"})
+            self.assertEqual(run.messages[1], {"role": "assistant", "content": "next reply"})
+
+    def test_sse_null_then_zero_with_empty_initial_arguments_does_not_collide(self):
+        # Call 1: index=null, id="call_a", arguments="" ; Call 2: index=0, id=null, name="b", arguments="{}"
+        null_id_then_zero_noid = [
+            b'data: {"id": "e1", "choices": [{"delta": {"tool_calls": [{"index": null, "id": "call_a", "function": {"name": "a", "arguments": ""}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "e1", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": null, "function": {"name": "b", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        calls_1 = _read_sse(null_id_then_zero_noid)["choices"][0]["message"]["tool_calls"]
+        self.assertEqual(
+            [(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in calls_1],
+            [("call_a", "a", ""), ("", "b", "{}")],
+        )
+
+        # Call 1: index=null, id=null, name="a", arguments="" ; Call 2: index=0, id="call_b", name="b", arguments="{}"
+        null_noid_then_zero_id = [
+            b'data: {"id": "e2", "choices": [{"delta": {"tool_calls": [{"index": null, "id": null, "function": {"name": "a", "arguments": ""}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "e2", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_b", "function": {"name": "b", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        calls_2 = _read_sse(null_noid_then_zero_id)["choices"][0]["message"]["tool_calls"]
+        self.assertEqual(
+            [(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in calls_2],
+            [("", "a", ""), ("call_b", "b", "{}")],
+        )
+
+        # Subsequent id-less continuation with index=0 attaches to Call 2 (slot 1), not Call 1 (slot 0).
+        null_then_zero_with_cont = [
+            b'data: {"id": "e3", "choices": [{"delta": {"tool_calls": [{"index": null, "id": "call_a", "function": {"name": "a", "arguments": ""}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "e3", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": null, "function": {"name": "b", "arguments": "{\\"x\\":"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "e3", "choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        calls_3 = _read_sse(null_then_zero_with_cont)["choices"][0]["message"]["tool_calls"]
+        self.assertEqual(
+            [(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in calls_3],
+            [("call_a", "a", ""), ("", "b", '{"x":1}')],
+        )
+
+        # Explicit index=0 split-name streaming (without prior null-index slot) still merges normally.
+        explicit_split_name = [
+            b'data: {"id": "e4", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "get_", "arguments": ""}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "e4", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": null, "function": {"name": "time", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        calls_4 = _read_sse(explicit_split_name)["choices"][0]["message"]["tool_calls"]
+        self.assertEqual(
+            [(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in calls_4],
+            [("call_a", "get_time", "{}")],
+        )
+
+    def test_trace_context_summary_and_text_of_handle_none_and_malformed_parts(self):
+        self.assertEqual(_text_of(None), [])
+        self.assertEqual(_text_of(123), [])
+        self.assertEqual(_text_of({"type": "text", "text": "not-a-list"}), [])
+        self.assertEqual(
+            _text_of([
+                "raw string part",
+                None,
+                42,
+                {"type": "text", "text": None},
+                {"type": "input_text", "text": "hello"},
+                {"type": "input_image", "image_url": "data:image/png;base64,AAA"},
+            ]),
+            ["raw string part", "hello"],
+        )
+
+        rows = context_summary([
+            {"role": "user", "content": None, "tool_calls": None},
+            {"role": "user", "content": 123, "tool_calls": "not-a-list"},
+            {
+                "role": "user",
+                "content": [
+                    "str part",
+                    None,
+                    {"type": "text", "text": None},
+                    {"type": "input_text", "text": "image omitted"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AAA"},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    None,
+                    "bad-call",
+                    {"function": None},
+                    {"function": "bad-fn"},
+                    {"function": {"name": "read", "arguments": "{}"}},
+                ],
+            },
+        ], system="sys prompt")
+
+        self.assertEqual(rows[0]["role"], "system")
+        self.assertEqual(rows[1], {"role": "user", "text": "", "chars": 0, "images": 0, "omitted": 0})
+        self.assertEqual(rows[2], {"role": "user", "text": "", "chars": 0, "images": 0, "omitted": 0})
+        self.assertEqual(
+            rows[3],
+            {
+                "role": "user",
+                "text": "str part image omitted",
+                "chars": len("str part") + len("image omitted"),
+                "images": 1,
+                "omitted": 1,
+            },
+        )
+        self.assertEqual(rows[4]["role"], "assistant")
+        self.assertEqual(rows[4]["text"], "read(...)")
+        self.assertEqual(rows[4]["chars"], 0)
+        self.assertEqual(rows[4]["images"], 0)
+        self.assertEqual(rows[4]["omitted"], 0)
 
 
 if __name__ == "__main__":
