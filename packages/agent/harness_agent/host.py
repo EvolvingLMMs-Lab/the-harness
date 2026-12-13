@@ -1503,7 +1503,9 @@ def react(server, body):
     name = _one(body.get("chat")) or "main"
     res = found.react_message(
         name,
-        {"reaction": body.get("reaction"), "target_seq": body.get("target_seq")},
+        {"reaction": body.get("reaction"), "target_seq": body.get("target_seq"),
+         "message_id": body.get("message_id"), "active": body.get("active", True),
+         "expected_reaction_rev": body.get("expected_reaction_rev")},
         from_owner=True,
     )
     if res.get("error"):
@@ -1548,7 +1550,7 @@ def commons(server, body):
         return {
             "rooms": rooms,
             "room": detail["room"],
-            "messages": detail["messages"],
+            "messages": [{"reaction_rev": 0, **msg} for msg in detail["messages"]],
             "members": detail["members"],
             "files": space.list_files(),
             "files_dir": str(space.files_dir),
@@ -1612,10 +1614,13 @@ def commons(server, body):
     if action == "react":
         owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
         try:
-            rec = space.add_reaction(
+            rec = space.set_reaction(
                 room,
                 str(body.get("reaction") or ""),
                 message_id=body.get("message_id"),
+                target_seq=body.get("target_seq"),
+                active=body.get("active", True),
+                expected_reaction_rev=body.get("expected_reaction_rev"),
                 sender_id="owner",
                 sender_name=owner_name,
                 from_owner=True,

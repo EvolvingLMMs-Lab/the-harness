@@ -115,6 +115,8 @@ VOCABULARY: dict[str, Any] = {
                     "room": {"type": "string", "minLength": 1, "maxLength": 64},
                     "message_id": {"type": "string"},
                     "reaction": {"type": "string", "minLength": 1, "maxLength": REACTION_MAX_LEN},
+                    "active": {"type": "boolean"},
+                    "expected_reaction_rev": {"type": "integer", "minimum": 0},
                     "sender_id": {"type": "string"},
                     "sender_name": {"type": "string"},
                 },
@@ -1778,12 +1780,20 @@ class CommonsSpace:
         room = str(args.get("room") or obj or DEFAULT_ROOM)
         if room.startswith("room:"):
             room = room.split(":", 1)[1]
-        sid, sname, src = self._caller_identity(ctx, args)
+        # A verb's display name or sender id never authorizes changing someone else's vote.
+        presence = getattr(ctx, "presence", None)
+        pid = str(getattr(presence, "id", None) or presence or "").strip()
+        if not pid:
+            raise Refused("commons.bad_reaction", "missing presence")
+        sid, sname = self._presence_map.get(pid, (f"presence/{pid}", pid))
+        src = f"presence/{pid}"
         try:
-            rec = self.add_reaction(
+            rec = self.set_reaction(
                 room,
                 str(args.get("reaction") or ""),
                 message_id=args.get("message_id"),
+                active=args.get("active", True),
+                expected_reaction_rev=args.get("expected_reaction_rev"),
                 sender_id=sid,
                 sender_name=sname,
                 source=src,

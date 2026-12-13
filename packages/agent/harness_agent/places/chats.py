@@ -1469,7 +1469,7 @@ class Chats:
         msg_id_to_idx: dict[str, int] = {}
         my_msg_ids: set[str] = set()
         agent_reaction_targets: list[int] = []
-        agent_reaction_msg_ids: list[str] = []
+        agent_reaction_msg_ids: set[tuple[str, str]] = set()
         for rec_seq, payload in reversed(raw_rows):
             try:
                 row = json.loads(payload)
@@ -1497,7 +1497,11 @@ class Chats:
                     if is_own_react:
                         target_msg_id = str(data.get("message_id") or "").strip()
                         if target_msg_id:
-                            agent_reaction_msg_ids.append(target_msg_id)
+                            key = (target_msg_id, str(data.get("reaction") or ""))
+                            if data.get("active") is False:
+                                agent_reaction_msg_ids.discard(key)
+                            else:
+                                agent_reaction_msg_ids.add(key)
                         elif data.get("target_seq") is not None:
                             try:
                                 tseq = int(data.get("target_seq"))
@@ -1566,7 +1570,7 @@ class Chats:
                         break
             if target_idx is not None:
                 last_me_idx = max(last_me_idx, target_idx)
-        for target_msg_id in agent_reaction_msg_ids:
+        for target_msg_id, _token in agent_reaction_msg_ids:
             target_idx = msg_id_to_idx.get(target_msg_id)
             if target_idx is not None:
                 last_me_idx = max(last_me_idx, target_idx)
