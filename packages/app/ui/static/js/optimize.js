@@ -1,29 +1,15 @@
-// Ghost Bot Settings › Optimize modal: deterministic, evidence-backed option recommendations
-// with minimalist icon-first Accept / Dismiss / Undo actions and cross-open persistence.
+// Ghost Bot Settings › Optimize modal: thin renderer over the shared Python SSOT
+// (`GET /api/agent/optimize`) with minimalist icon-first Accept / Dismiss / Undo actions.
 import { esc, tt, language } from './i18n.js'
+import { get } from './api.js'
 import { $, $$, ic, dialog, closeDialog, said, lock, refocus } from './ui.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
-import * as models from './models.js'
 import { perIdentity } from './prefs.js'
 import {
-    isIdentityOptimizable,
-    buildOptimizeRecommendations,
     mergeOptimizeModalItems,
     reconcileOptimizeSessionItems,
 } from './settings_logic.js'
-
-const PLACE_KINDS = new Set(['folder', 'browser', 'desktop'])
-const OPT_KEYS = [
-    'agent.model',
-    'agent.proactive',
-    'agent.daily_budget',
-    'agent.reserve',
-    'agent.stale_hours',
-    'learning.mode',
-    'learning.review_model',
-    'learning.admission',
-]
 
 const dismissedStore = perIdentity('optimize.dismissed')
 const appliedStore = perIdentity('optimize.applied')
@@ -51,59 +37,18 @@ function sameJson(a, b) {
 
 export async function evaluateOptimize(ctx) {
     const who = identityRow(ctx)
-    if (ctx.app && ctx.app.onboarded === undefined && who.id === 'default') {
-        const found = await ctx.get('/api/app/found')
-        if (found && typeof found.needed === 'boolean') {
-            ctx.app.onboarded = !found.needed
-        }
-    }
-    const onboarded = ctx.app ? ctx.app.onboarded !== false : true
-    if (!isIdentityOptimizable(who, { onboarded })) {
-        return { eligible: false, who, items: [], pendingCount: 0, dismissedCount: 0 }
-    }
-
-    const [appStatus, gotModels, placesRes, channelsRes, learnedRes, lifeRes] = await Promise.all([
-        ctx.get('/api/app'),
-        ctx.get('/api/app/models'),
-        ctx.get('/api/agent/places', { identity: ctx.id }),
-        ctx.get('/api/agent/channels', { identity: ctx.id }),
-        ctx.get('/api/agent/learned', { identity: ctx.id }),
-        ctx.get('/api/agent/life', { identity: ctx.id }),
-    ])
-
-    const values = {}
-    const schema = {}
-    for (const key of OPT_KEYS) {
-        values[key] = ctx.value(key)
-        schema[key] = ctx.spec(key)
-    }
-
-    const rawPlaces = (placesRes && Array.isArray(placesRes.places)) ? placesRes.places : []
-    const workspaces = rawPlaces.filter((p) => p && PLACE_KINDS.has(p.kind))
-    const placesCount = placesRes ? workspaces.length : (Number(who.places_count) || 0)
-    const hasDesktopPlace = workspaces.some((p) => p.kind === 'desktop')
-    const channelsCount = (channelsRes && Array.isArray(channelsRes.channels)) ? channelsRes.channels.length : 0
-    const waitingSkillsCount = (learnedRes && Array.isArray(learnedRes.skills))
-        ? learnedRes.skills.filter((s) => s && s.waiting).length
-        : 0
-    const budgetAvailable = lifeRes && typeof lifeRes.budget_available === 'boolean'
-        ? lifeRes.budget_available
-        : who.budget_available !== false
-
     const lang = language()
-    const recommendations = buildOptimizeRecommendations({
-        values,
-        schema,
-        modelsList: (gotModels && gotModels.models) || [],
-        globalLlm: (appStatus && appStatus.llm) || {},
-        budgetAvailable,
-        placesCount,
-        channelsCount,
-        waitingSkillsCount,
-        hasDesktopPlace,
-        lang,
-        formatModelLabel: (m) => models.modelLabel(m),
-    })
+    const payload = await get('/api/agent/optimize', { identity: ctx.id, lang })
+    if (!payload || !payload.eligible) {
+        return { eligible: false, who, own: {}, items: [], pendingCount: 0, dismissedCount: 0 }
+    }
+
+    const values = (payload.values && typeof payload.values === 'object') ? payload.values : {}
+    const own = (payload.own && typeof payload.own === 'object')
+        ? payload.own
+        : ((ctx.own && ctx.own() && ctx.own().own) || {})
+    const schema = (ctx.own && ctx.own() && ctx.own().schema) || {}
+    const recommendations = Array.isArray(payload.recommendations) ? payload.recommendations : []
 
     const dismissed = readMap(dismissedStore, ctx.id)
     const applied = readMap(appliedStore, ctx.id)
@@ -114,7 +59,8 @@ export async function evaluateOptimize(ctx) {
 
     return {
         eligible: true,
-        who,
+        who: { ...who, name: payload.name || who.name },
+        own,
         items: merged.items,
         pendingCount: merged.pendingCount,
         dismissedCount: merged.dismissedCount,
@@ -172,7 +118,8 @@ export async function openOptimizeModal(ctx) {
 
     let sessionItems = snap.items.map((item) => ({ ...item }))
     let dismissedCount = snap.dismissedCount
-    const who = snap.who
+    let ownMap = { ...(snap.own || {}) }
+    let who = snap.who
 
     const d = dialog('', {
         label: tt('智能优化', 'Optimize'),
@@ -229,6 +176,8 @@ export async function openOptimizeModal(ctx) {
             restoreBtn.onclick = () => lock(restoreBtn, (async () => {
                 writeMap(dismissedStore, ctx.id, {})
                 const nextSnap = await evaluateOptimize(ctx)
+                who = nextSnap.who || who
+                ownMap = { ...(nextSnap.own || {}) }
                 sessionItems = nextSnap.items.map((item) => ({ ...item }))
                 dismissedCount = nextSnap.dismissedCount
                 renderModal()
@@ -240,9 +189,9 @@ export async function openOptimizeModal(ctx) {
                 const key = btn.dataset.optAccept
                 const item = sessionItems.find((it) => it.key === key)
                 if (!item || item.state === 'accepted') return
-                const ownMap = (ctx.own() && ctx.own().own) || {}
-                const hadOwn = Object.prototype.hasOwnProperty.call(ownMap, key)
-                const prevOwn = hadOwn ? ownMap[key] : null
+                const currentOwn = (ctx.own && ctx.own() && ctx.own().own) || ownMap
+                const hadOwn = Object.prototype.hasOwnProperty.call(currentOwn, key)
+                const prevOwn = hadOwn ? currentOwn[key] : null
                 return lock(btn, ctx.save(key, item.recommendedValue).then(async (r) => {
                     if (!r.ok) return said(r, tt('应用失败', 'Failed to apply'))
                     const applied = readMap(appliedStore, ctx.id)
@@ -261,6 +210,8 @@ export async function openOptimizeModal(ctx) {
                     item.hadOwn = hadOwn
                     item.prevOwn = prevOwn
                     const nextSnap = await evaluateOptimize(ctx)
+                    who = nextSnap.who || who
+                    ownMap = { ...(nextSnap.own || {}) }
                     sessionItems = reconcileOptimizeSessionItems(sessionItems, nextSnap.items)
                     dismissedCount = nextSnap.dismissedCount
                     renderModal(`[data-opt-undo="${key}"]`)
@@ -282,6 +233,8 @@ export async function openOptimizeModal(ctx) {
                     writeMap(appliedStore, ctx.id, applied)
                     item.state = 'pending'
                     const nextSnap = await evaluateOptimize(ctx)
+                    who = nextSnap.who || who
+                    ownMap = { ...(nextSnap.own || {}) }
                     sessionItems = reconcileOptimizeSessionItems(sessionItems, nextSnap.items)
                     dismissedCount = nextSnap.dismissedCount
                     renderModal(`[data-opt-accept="${key}"]`)

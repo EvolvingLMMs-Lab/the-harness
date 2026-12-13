@@ -513,8 +513,6 @@ ${here.map((f) => `<button type="button" class="opt" data-kind="${esc(f.kind)}">
 }
 
 export async function start(app) {
-    const need = await needed()
-    if (app) app.onboarded = !need
-    if (need) await modelDialog(app, { first: true })
+    if (await needed()) await modelDialog(app, { first: true })
     else if (app.modelHint) app.modelHint()
 }

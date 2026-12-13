@@ -1,6 +1,8 @@
 ---
+core: minor
+agent: minor
 app: minor
 ---
-Add an Optimize modal to Ghost Bot settings pages for onboarded Ghost Bots, surfacing deterministic setting recommendations with in-place Accept, Dismiss, and Undo actions.
+Add a shared Python SSOT Ghost Bot optimization engine (`GET /api/agent/optimize`) consumed by both the Desktop GUI Settings Optimize modal and Terminal TUI (`/settings` and `/agent`), surfacing deterministic setting recommendations with in-place Accept, Dismiss, and Undo actions.
 <!-- zh -->
-为已完成设置向导的 Ghost Bot 在设置页顶栏新增「智能优化」弹窗，针对有改进空间的设置项给出确定性建议，并支持原地接受、拒绝与撤销。
+新增共享的 Python SSOT Ghost Bot 智能优化引擎（`GET /api/agent/optimize`），同时供桌面端设置页「智能优化」弹窗与终端 TUI（`/settings` 与 `/agent`）消费，给出确定性配置建议并支持原地接受、忽略与撤销。

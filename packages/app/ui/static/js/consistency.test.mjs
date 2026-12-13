@@ -434,13 +434,15 @@ test('3-tier SSOT effort and model_options resolution matches backend precedence
     assert.match(appJs, /model_options:\s*current\.model_options \|\| null/)
 })
 
-test('Ghost Bot Optimize modal uses accessible icon-first controls and semantic CSS tokens', () => {
+test('Ghost Bot Optimize modal uses shared SSOT endpoint, accessible icon-first controls, and semantic CSS tokens', () => {
     const optJs = read('js/optimize.js')
+    assert.match(optJs, /\/api\/agent\/optimize/, 'optimize.js must consume shared /api/agent/optimize SSOT endpoint')
     assert.match(optJs, /ic\('check',/, 'optimize.js accept button must use ic(check) with aria-label and tooltip')
     assert.match(optJs, /ic\('close',/, 'optimize.js dismiss/close buttons must use ic(close) with aria-label and tooltip')
     assert.match(optJs, /ic\('rewind',/, 'optimize.js undo button must use ic(rewind) with aria-label and tooltip')
     assert.match(optJs, /data-opt-restore[\s\S]{0,120}aria-label=/, 'optimize.js restore button must include aria-label')
     assert.doesNotMatch(optJs, /<div class="row">/, 'optimize.js must omit redundant bottom footer button bar')
+    assert.doesNotMatch(optJs, /buildOptimizeRecommendations/, 'optimize.js must stay a thin renderer over Python SSOT')
 
     const appCss = read('app.css')
     const optStart = appCss.indexOf('/* Ghost Bot Optimize modal')
