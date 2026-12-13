@@ -2486,11 +2486,7 @@ class TaskRun:
         self.messages.append({"role": "user", "content": content})
 
     def _tell_system(self, content: str, *, replace_turn_context: bool = False) -> None:
-        """Add a chronological mid-conversation system message.
-
-        Dynamic turn context is a current-state snapshot. Keep one snapshot in the
-        history so repeated wakes do not accumulate copies of the same state.
-        """
+        """Add a chronological system message, replacing the current context snapshot when requested."""
         text = str(content or "").strip()
         if text:
             if replace_turn_context:
@@ -4870,8 +4866,7 @@ class TaskRun:
             if turn_ctx_blocks:
                 context = "\n\n".join(turn_ctx_blocks)
                 _, context_body = strip_clock_header(context)
-                full_snapshot = bool(context_body)
-                self._tell_system(context, replace_turn_context=full_snapshot)
+                self._tell_system(context, replace_turn_context=bool(context_body))
             self._say(content)
             if (state or {}).get("ended"):
                 self._run_end = "episode_ended"

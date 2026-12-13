@@ -1,5 +1,5 @@
 ---
-packages/agent: patch
+core: patch
 ---
 
 Keep the latest dynamic turn context as a replaceable state snapshot so autonomous wakes do not grow conversation history with repeated context blocks.
