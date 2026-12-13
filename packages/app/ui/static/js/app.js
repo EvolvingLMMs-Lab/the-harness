@@ -230,7 +230,7 @@ ${sash.sashHtml('side')}
 </div>
 <section class="pc"></section>
 <section class="pg-commons" aria-label="${tt('公共空间', 'Commons')}"></section>
-<section class="pg-custom" aria-label="${tt('自定义', 'Customizations')}"></section>
+<section class="pg-custom" aria-label="${tt('行为树', 'Behavior Tree')}"></section>
 <section class="pg-settings" aria-label="${tt('设置', 'Settings')}"><nav></nav>${sash.sashHtml('side')}<div class="pane"></div></section>
 <div class="pg-layer"></div>
 </div>
@@ -654,8 +654,8 @@ app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
 app.newChat = () => newChat()
 app.say = (text) => composer.send(app, text)
 app.focusComposer = () => composer.focus()
-app.openSettings = (section) => { settings.open(app, section); panel.syncNativeBrowser(app) }
-app.openSettingsFor = (section, identityId) => { settings.openFor(app, section, identityId); panel.syncNativeBrowser(app) }
+app.openSettings = (section, opts = null) => { settings.open(app, section, false, opts); panel.syncNativeBrowser(app) }
+app.openSettingsFor = (section, identityId, opts = null) => { settings.openFor(app, section, identityId, opts); panel.syncNativeBrowser(app) }
 
 // Whether a model is usable changed (the first run ended, a model was chosen): the composer says it.
 app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
@@ -683,13 +683,17 @@ function openCommons(tab = null) {
 }
 function openCustomizations(tab = null, opts = {}) {
     userNavigated = true
+    const mapped = customizations.settingsTargetForTab(tab)
+    if (mapped) {
+        return app.openSettings(mapped, opts)
+    }
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
     app.view = 'customizations'; root.dataset.view = 'customizations'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
     settings.closeSettings(app); sidebar.draw(app)
-    return customizations.open(app, tab, opts)
+    return customizations.open(app, 'tree', opts)
 }
 app.openCustomizations = openCustomizations
 app.openCommons = openCommons
@@ -1354,9 +1358,9 @@ function commands() {
             tt,
             go,
             commonsTabs: commons.TABS,
-            customizationsTabs: customizations.TABS,
             openCalendar,
             openCommons,
+            openTree: () => openCustomizations('tree'),
             openCustomizations,
             openSettings: () => settings.open(app, app.section || 'general'),
             settingsKeys: keys.keysOf('settings'),
@@ -1389,6 +1393,7 @@ function actions() {
     on('project-open-ssh', () => composer.openSshProject(app, { then: (place) => app.newProjectChat(place) }))
     on('calendar', openCalendar)
     on('commons', (n) => openCommons((n && n.dataset && n.dataset.arg) || null))
+    on('tree', () => openCustomizations('tree'))
     on('customizations', (n) => openCustomizations((n && n.dataset && n.dataset.arg) || null))
     settings.actions(app)
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })
@@ -1524,9 +1529,9 @@ function actions() {
         if (scope === 'file') panel.openFile(app, ref)
         else if (scope === 'artifact') panel.openArtifact(app, ref)
         else if (scope === 'chat') openChat(ref)
-        else if (scope === 'rule') openCustomizations('rules')
-        else if (scope === 'memory') openCustomizations('memory')
-        else if (scope === 'skill') openCustomizations('skills')
+        else if (scope === 'rule') app.openSettings('rules')
+        else if (scope === 'memory') app.openSettings('learned')
+        else if (scope === 'skill') app.openSettings('skills')
     })
     on('update-go', () => update.restart(app))
     on('update-interrupt', () => update.restart(app, true))
@@ -1624,7 +1629,7 @@ async function main() {
         await openChat(initialChat)
         if (view === 'calendar') openCalendar()
         else if (view && view.startsWith('commons')) openCommons(view.split(':')[1] || null)
-        else if (view && view.startsWith('customizations')) openCustomizations(view.split(':')[1] || null)
+        else if (view === 'tree' || (view && view.startsWith('customizations'))) openCustomizations(view === 'tree' ? 'tree' : (view.split(':')[1] || null))
         else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
     }
     const slowInit = slow()
