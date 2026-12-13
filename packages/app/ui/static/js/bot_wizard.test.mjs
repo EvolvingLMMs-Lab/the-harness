@@ -426,8 +426,8 @@ test('new bot wizard labels an unavailable global fallback Not set', async () =>
         await openBotWizard(makeApp(), { mode: 'new', existingDialog: dlg })
         const picker = dlg.querySelector('[data-model]')
         assert.ok(picker)
-        assert.match(picker.innerHTML, /Follow global default \(Not set\)/)
-        assert.doesNotMatch(picker.innerHTML, /DeepSeek/)
+        assert.match(dlg.innerHTML, /Follow global default \(Not set\)/)
+        assert.doesNotMatch(dlg.innerHTML, /DeepSeek/)
     } finally {
         globalModel = before
         dlg.remove()
