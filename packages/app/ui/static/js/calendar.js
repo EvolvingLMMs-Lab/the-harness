@@ -32,8 +32,9 @@ const KINDS = [['task', '任务', 'Task'], ['reminder', '提醒', 'Reminder'], [
 
 let app = null
 let anchor = startOfDay(new Date()), view = prefs.get('calendar.view', 'week')
-let entries = [], loaded = false, broken = null, pausedOwn = null
-let savingOwn = false, loadVersion = 0
+let entries = [], loaded = false, broken = null, pausedOwn = null, loadVersion = 0
+// identities whose change of autonomous mode is on its way; kept when the calendar opens again
+const savingOwn = new Set()
 let pop = null // the small box that is open: quick create, or an entry's card
 let chosen = null // the entry the keyboard acts on
 let undo = null // how to take the last change back
@@ -97,7 +98,7 @@ const stretch = () => { const [from, to] = range(); return { from: from.toISOStr
 // ── the frame ──
 export async function open(given) {
     app = given
-    ++loadVersion; savingOwn = false; pausedOwn = null
+    ++loadVersion; pausedOwn = null
     loaded = false; broken = null; chosen = null; query = ''; found = null
     const host = $('.pc')
     host.innerHTML = `
@@ -129,24 +130,22 @@ export async function open(given) {
         })
     }
     const own = host.querySelector('[data-own]')
-    own.indeterminate = true
+    showOwn()
     own.onchange = async () => {
-        if (savingOwn || pausedOwn === null) return
         const identity = app.identity.id
+        if (savingOwn.has(identity) || pausedOwn === null) return showOwn()
         const on = own.checked
-        savingOwn = true
+        savingOwn.add(identity)
         ++loadVersion
-        own.disabled = true
-        own.checked = !pausedOwn
+        showOwn()
         const r = await post('/api/agent/own', { identity, on })
-        if (!own.isConnected || app.identity.id !== identity) return
-        savingOwn = false
+        savingOwn.delete(identity)
+        if (app.identity.id !== identity) return
         if (r.ok) pausedOwn = r.data.paused_own
-        own.checked = !pausedOwn
-        own.disabled = false
+        showOwn()
         if (!r.ok) said(r)
         else toast(pausedOwn ? tt('已暂停自主运行；你的消息与 @ 提及仍正常响应。', 'Autonomous mode paused; direct messages and mentions continue.') : tt('已恢复自主运行。', 'Autonomous mode resumed.'))
-        await load()
+        if (app.view === 'calendar') await load()
     }
     const find = host.querySelector('.pc-find')
     let asking = null
@@ -174,10 +173,19 @@ export async function load(quiet = false) {
     if (!got) { if (!loaded || !quiet) { broken = failed.get('/api/agent/calendar'); draw() } return }
     broken = null; loaded = true
     entries = got.entries || []
-    if (!savingOwn) pausedOwn = typeof got.paused_own === 'boolean' ? got.paused_own : null
+    if (!savingOwn.has(identity)) pausedOwn = typeof got.paused_own === 'boolean' ? got.paused_own : null
     if (!quiet || (!dragging && !pop && !document.activeElement?.closest('.pc-group'))) draw()
 }
 export const refresh = () => load()
+
+// The switch of the calendar on screen, whichever opening drew it: off and waiting until the
+// mode is read, and while a change of it is on its way.
+function showOwn() {
+    const own = $('.pc [data-own]'); if (!own) return
+    own.indeterminate = pausedOwn === null
+    own.disabled = pausedOwn === null || savingOwn.has(app.identity.id)
+    own.checked = pausedOwn === false
+}
 
 // One change of the calendar: the host answers with the stretch after it and what it made of
 // the entry. `back`: how to take it back (said with "Undo", and done by z).
@@ -226,10 +234,7 @@ function draw() {
     $$('.pc-views button', host).forEach((b) => b.setAttribute('aria-checked', b.dataset.arg === view))
     const viewSel = host.querySelector('.pc-views-sel')
     if (viewSel) viewSel.value = view
-    const own = host.querySelector('[data-own]')
-    own.indeterminate = pausedOwn === null
-    own.disabled = savingOwn || pausedOwn === null
-    own.checked = pausedOwn === false
+    showOwn()
     const body = host.querySelector('.pc-body')
     body.className = `pc-body v-${query ? 'find' : view}`
     if (broken) { body.innerHTML = problem(broken, { title: tt('日历加载失败', 'Calendar could not be loaded'), retry: 'cal-refresh' }); return }
