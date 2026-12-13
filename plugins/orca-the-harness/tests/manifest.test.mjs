@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -29,15 +30,39 @@ test("orca-plugin.json v2 passes manifest and CSP validation", async () => {
   assert.deepEqual(result.manifest.contributes.mcpServers, [
     { name: "harness", command: "harness", args: ["mcp"] },
   ]);
-  assert.deepEqual(result.manifest.contributes.skills, [
-    { path: "skills", providers: ["codex", "claude", "agent-skills"] },
-  ]);
+  assert.equal(result.manifest.contributes.skills, undefined);
+});
+
+test("validatePlugin rejects non-empty contributes.skills reserved by Orca v2", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "orca-harness-manifest-"));
+  try {
+    const manifest = JSON.parse(
+      await readFile(path.join(ROOT, "orca-plugin.json"), "utf8"),
+    );
+    manifest.contributes.skills = [{ path: "skills", providers: ["codex"] }];
+    await writeFile(
+      path.join(tmpDir, "orca-plugin.json"),
+      JSON.stringify(manifest, null, 2),
+      "utf8",
+    );
+    const result = await validatePlugin(tmpDir);
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.errors.some((err) => err.includes("contributes.skills")),
+      `Expected contributes.skills error, got: ${result.errors.join("; ")}`,
+    );
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("panel.html matches scripts/build-panel.mjs generated output", async () => {
   const expected = await generatePanelHtml();
   const actual = await readFile(path.join(ROOT, "panel.html"), "utf8");
   assert.equal(actual, expected);
+  assert.match(actual, /--orca-background/);
+  assert.match(actual, /on\?\.\("theme"/);
+  assert.doesNotMatch(actual, /appearance\.read/);
 });
 
 test("bundled SKILL.md files reference MCP tools and preserve L4 approval boundary", async () => {

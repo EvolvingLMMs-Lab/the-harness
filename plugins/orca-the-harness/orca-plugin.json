@@ -58,12 +58,6 @@
         "command": "harness",
         "args": ["mcp"]
       }
-    ],
-    "skills": [
-      {
-        "path": "skills",
-        "providers": ["codex", "claude", "agent-skills"]
-      }
     ]
   }
 }

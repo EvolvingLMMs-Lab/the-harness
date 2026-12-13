@@ -18,7 +18,17 @@ export function shellQuote(value) {
   return `'${str.replace(/'/g, `'\\''`)}'`;
 }
 
-export function normalizeWorkspaceContext(raw) {
+export function isLocalWorkspacePath(listed) {
+  const p = listed?.path;
+  if (typeof p !== "string" || !p.trim()) return false;
+  if (listed.hostId && listed.hostId !== "local") return false;
+  if (/^(?:\\\\wsl(?:\.localhost|\$)\\|\/\/wsl\.localhost\/)/i.test(p)) {
+    return false;
+  }
+  return true;
+}
+
+export function normalizeWorkspaceContext(raw, listedWorkspace = null) {
   if (!raw || typeof raw !== "object") return null;
   const terminalIds = Array.isArray(raw.terminalIds)
     ? raw.terminalIds.map(String).filter(Boolean)
@@ -28,18 +38,26 @@ export function normalizeWorkspaceContext(raw) {
           .filter(Boolean)
           .map(String)
       : [];
-  const worktreePath =
+  const inlinePath =
     raw.path ||
     raw.worktreePath ||
     raw.directory ||
     raw.rootPath ||
     raw.cwd ||
     null;
+  const worktreePath = inlinePath
+    ? String(inlinePath)
+    : isLocalWorkspacePath(listedWorkspace)
+      ? String(listedWorkspace.path)
+      : null;
+  const id = raw.workspaceId || raw.id || listedWorkspace?.id || null;
+  const name = raw.displayName || raw.name || listedWorkspace?.name || null;
+  const branch = raw.branch || listedWorkspace?.branch || null;
   return {
-    id: raw.id ? String(raw.id) : null,
-    name: raw.name ? String(raw.name) : null,
-    branch: raw.branch ? String(raw.branch) : null,
-    path: worktreePath ? String(worktreePath) : null,
+    id: id ? String(id) : null,
+    name: name ? String(name) : null,
+    branch: branch ? String(branch) : null,
+    path: worktreePath,
     terminalIds,
   };
 }
@@ -67,24 +85,13 @@ async function safeHostCall(orca, method, params = {}) {
 }
 
 async function sendTerminalCommand(orca, terminalId, command) {
-  try {
-    await orca.host.call("terminal.sendText", {
-      terminalId,
-      text: command,
-      enter: true,
-    });
-    return;
-  } catch (firstErr) {
-    const message = String(firstErr?.message || "");
-    const looksLikeParamMismatch =
-      /terminalId|unknown|unrecogni|invalid param|schema/i.test(message);
-    if (!looksLikeParamMismatch) {
-      throw firstErr;
-    }
-    await orca.host.call("terminal.sendText", {
-      id: terminalId,
-      text: `${command}\n`,
-    });
+  const res = await orca.host.call("terminal.sendText", {
+    terminalId,
+    text: command,
+    enter: true,
+  });
+  if (res && res.accepted === false) {
+    throw new Error(`Orca refused terminal input for ${terminalId}.`);
   }
 }
 
@@ -94,7 +101,11 @@ export default async function activate(orca, options = {}) {
   }
 
   const stored = await safeHostCall(orca, "storage.get", { key: "preferences" });
-  let preferences = sanitizePreferences(stored);
+  const rawPrefs =
+    stored && typeof stored === "object" && "value" in stored
+      ? stored.value
+      : stored;
+  let preferences = sanitizePreferences(rawPrefs);
 
   const client =
     options.client ||
@@ -111,7 +122,42 @@ export default async function activate(orca, options = {}) {
 
   async function readWorkspaceContext() {
     const raw = await safeHostCall(orca, "workspace.readContext", {});
-    return normalizeWorkspaceContext(raw);
+    if (!raw || typeof raw !== "object") return null;
+    const hasInlinePath = Boolean(
+      raw.path || raw.worktreePath || raw.directory || raw.rootPath || raw.cwd,
+    );
+    let matchedWorkspace = null;
+    if (
+      !hasInlinePath &&
+      (typeof orca?.host?.has !== "function" || orca.host.has("workspace.list"))
+    ) {
+      const listed = await safeHostCall(orca, "workspace.list", {});
+      const workspaces = Array.isArray(listed?.workspaces)
+        ? listed.workspaces
+        : [];
+      const targetId = raw.workspaceId || raw.id || null;
+      if (targetId) {
+        matchedWorkspace =
+          workspaces.find((ws) => ws && String(ws.id) === String(targetId)) ||
+          null;
+      }
+      if (!matchedWorkspace) {
+        const targetName = raw.displayName || raw.name || "";
+        const targetBranch = raw.branch || "";
+        if (targetName && targetBranch) {
+          const candidates = workspaces.filter(
+            (ws) =>
+              ws &&
+              String(ws.name || "") === String(targetName) &&
+              String(ws.branch || "") === String(targetBranch),
+          );
+          if (candidates.length === 1) {
+            matchedWorkspace = candidates[0];
+          }
+        }
+      }
+    }
+    return normalizeWorkspaceContext(raw, matchedWorkspace);
   }
 
   async function pollNotificationsOnce() {
@@ -146,18 +192,21 @@ export default async function activate(orca, options = {}) {
       }
       const dedupeKey =
         item?.id !== undefined && item?.id !== null
-          ? String(item.id)
-          : `${item?.kind || ""}:${item?.time || ""}:${item?.summary || item?.message || ""}`;
+          ? `${item?.name || ""}:${item.id}`
+          : `${item?.name || ""}:${item?.kind || ""}:${item?.time || ""}:${item?.summary || item?.message || ""}`;
       if (seenNotificationIds.has(dedupeKey)) continue;
       seenNotificationIds.add(dedupeKey);
+      if (seenNotificationIds.size > 500) {
+        seenNotificationIds.delete(seenNotificationIds.values().next().value);
+      }
 
       const who = item?.name ? ` (${item.name})` : "";
       const kind = item?.kind ? String(item.kind) : "notice";
       const title = `The Harness${who}: ${kind}`;
-      const message = String(
+      const body = String(
         item?.summary || item?.message || item?.title || "Action needs attention.",
       );
-      await safeHostCall(orca, "notifications.show", { title, message });
+      await safeHostCall(orca, "notifications.show", { title, body });
       forwarded += 1;
     }
 
@@ -363,7 +412,7 @@ export default async function activate(orca, options = {}) {
       const pidText = started.pid ? ` (pid ${started.pid})` : "";
       await safeHostCall(orca, "notifications.show", {
         title: "The Harness",
-        message: `Session host running${pidText}.`,
+        body: `Session host running${pidText}.`,
       });
       return started;
     },

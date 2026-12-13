@@ -8,6 +8,7 @@ import test from "node:test";
 import { HarnessHostClient } from "../src/host-client.mjs";
 import activate, {
   deactivate,
+  isLocalWorkspacePath,
   normalizeWorkspaceContext,
   shellQuote,
 } from "../src/worker.mjs";
@@ -122,11 +123,11 @@ async function startMockSessionHost() {
   };
 }
 
-function createMockOrca({ workspace = null } = {}) {
+function createMockOrca({ workspace = null, workspaces = [], initialStorage = {} } = {}) {
   const panelHandlers = new Map();
   const commandHandlers = new Map();
   const hostCalls = [];
-  const storage = new Map();
+  const storage = new Map(Object.entries(initialStorage));
 
   const orca = {
     panels: {
@@ -140,16 +141,43 @@ function createMockOrca({ workspace = null } = {}) {
       },
     },
     host: {
+      has(method) {
+        return [
+          "workspace.readContext",
+          "workspace.list",
+          "storage.get",
+          "storage.set",
+          "terminal.sendText",
+          "notifications.show",
+        ].includes(method);
+      },
       async call(method, params) {
         hostCalls.push({ method, params });
         if (method === "workspace.readContext") return workspace;
-        if (method === "storage.get") return storage.get(params.key) ?? null;
+        if (method === "workspace.list") return { workspaces, truncated: false };
+        if (method === "storage.get") return { value: storage.get(params.key) ?? null };
         if (method === "storage.set") {
           storage.set(params.key, params.value);
-          return true;
+          return { ok: true };
         }
-        if (method === "terminal.sendText") return { ok: true };
-        if (method === "notifications.show") return { ok: true };
+        if (method === "terminal.sendText") {
+          const allowed = new Set(["terminalId", "text", "enter"]);
+          for (const key of Object.keys(params || {})) {
+            if (!allowed.has(key)) throw new Error(`invalid_params: ${key}`);
+          }
+          if (!params?.terminalId || typeof params.text !== "string") {
+            throw new Error("invalid_params");
+          }
+          return { accepted: true };
+        }
+        if (method === "notifications.show") {
+          const allowed = new Set(["title", "body"]);
+          for (const key of Object.keys(params || {})) {
+            if (!allowed.has(key)) throw new Error(`invalid_params: ${key}`);
+          }
+          if (!params?.title) throw new Error("invalid_params");
+          return { delivered: true };
+        }
         return null;
       },
     },
@@ -163,7 +191,7 @@ test("shellQuote safely quotes paths with spaces and apostrophes", () => {
   assert.equal(shellQuote("/my work/it's here"), "'/my work/it'\\''s here'");
 });
 
-test("normalizeWorkspaceContext extracts common worktree fields", () => {
+test("normalizeWorkspaceContext extracts common worktree fields and filters non-local paths", () => {
   const ctx = normalizeWorkspaceContext({
     id: "wt-1",
     name: "feat-orca",
@@ -178,6 +206,31 @@ test("normalizeWorkspaceContext extracts common worktree fields", () => {
     path: "/Users/dev/wt",
     terminalIds: ["term-1"],
   });
+
+  const realLocal = normalizeWorkspaceContext(
+    {
+      workspaceId: "ws-local",
+      branch: "main",
+      displayName: "goldfish",
+      terminals: [{ id: "t-1", title: "zsh" }],
+    },
+    { id: "ws-local", path: "/Users/dev/goldfish", hostId: "local" },
+  );
+  assert.deepEqual(realLocal, {
+    id: "ws-local",
+    name: "goldfish",
+    branch: "main",
+    path: "/Users/dev/goldfish",
+    terminalIds: ["t-1"],
+  });
+
+  assert.equal(isLocalWorkspacePath({ path: "/repo", hostId: "local" }), true);
+  assert.equal(isLocalWorkspacePath({ path: "/repo", hostId: null }), true);
+  assert.equal(isLocalWorkspacePath({ path: "/srv/repo", hostId: "ssh:box" }), false);
+  assert.equal(
+    isLocalWorkspacePath({ path: "\\\\wsl.localhost\\Ubuntu\\repo", hostId: "local" }),
+    false,
+  );
 });
 
 test("worker registers panel & command handlers, serves offline snapshot passively, and executes actions", async () => {
@@ -280,11 +333,104 @@ test("worker registers panel & command handlers, serves offline snapshot passive
     );
     assert.equal(notifCalls.length, 1);
     assert.match(notifCalls[0].params.title, /The Harness \(Ghost\): approval/);
+    assert.equal(notifCalls[0].params.body, "Confirm publishing release note");
+    assert.equal("message" in notifCalls[0].params, false);
 
     await deactivate();
   } finally {
     await deactivate();
     await mockHost.close();
     await rm(offlineDir, { recursive: true, force: true });
+  }
+});
+
+test("worker resolves workspace.list path for local vs remote/WSL workspaces, persists {value} prefs, and avoids cross-identity notification id collisions", async () => {
+  const mockHost = await startMockSessionHost();
+  mockHost.state.notifications = [
+    { id: 1, kind: "approval", name: "Ghost", summary: "Ghost prompt", time: 100 },
+    { id: 1, kind: "approval", name: "Helper", summary: "Helper prompt", time: 101 },
+  ];
+  try {
+    // 1. Local workspace via workspace.readContext + workspace.list resolves local path
+    const localOrca = createMockOrca({
+      workspace: {
+        workspaceId: "ws-1",
+        branch: "feat/orca",
+        displayName: "goldfish",
+        terminals: [{ id: "term-local", title: "zsh" }],
+      },
+      workspaces: [
+        { id: "ws-1", name: "goldfish", branch: "feat/orca", path: "/Users/dev/goldfish", hostId: "local" },
+      ],
+    });
+    const client1 = new HarnessHostClient({ dataDir: mockHost.dataDir, cliCommand: "harness" });
+    await activate(localOrca.orca, { client: client1, pollIntervalMs: 0 });
+    const localTui = await localOrca.commandHandlers.get("the-harness.open-tui")();
+    assert.equal(localTui.command, "harness --folder /Users/dev/goldfish");
+
+    // Persist preferences via storage.set and verify wrapped { value } storage.get across reactivation
+    await localOrca.panelHandlers.get("setPreferences")({ scopeToWorktree: true, channel: "dev" });
+    await deactivate();
+
+    const reloadedOrca = createMockOrca({
+      initialStorage: Object.fromEntries(localOrca.storage),
+      workspace: {
+        workspaceId: "ws-remote",
+        branch: "main",
+        displayName: "remote-wt",
+        terminals: [{ id: "term-ssh", title: "zsh" }],
+      },
+      workspaces: [
+        { id: "ws-remote", name: "remote-wt", branch: "main", path: "/srv/remote-wt", hostId: "ssh:box" },
+        { id: "ws-wsl", name: "wsl-wt", branch: "main", path: "\\\\wsl.localhost\\Ubuntu\\repo", hostId: "local" },
+      ],
+    });
+    const clientOptions = {
+      dataDir: mockHost.dataDir,
+      fsSync: {
+        accessSync() {
+          throw new Error("no host binary probe in unit test");
+        },
+      },
+    };
+    await activate(reloadedOrca.orca, { clientOptions, pollIntervalMs: 0 });
+    const snap = await reloadedOrca.panelHandlers.get("snapshot")({});
+    assert.equal(snap.preferences.scopeToWorktree, true);
+    assert.equal(snap.preferences.channel, "dev");
+    assert.equal(snap.workspace.path, null);
+
+    // Remote SSH workspace does not pass --folder with remote path
+    const sshTui = await reloadedOrca.commandHandlers.get("the-harness.open-tui")();
+    assert.equal(sshTui.command, "harness-dev");
+
+    // Both Ghost and Helper notifications with id=1 are delivered without colliding
+    const refreshRes = await reloadedOrca.commandHandlers.get("the-harness.refresh")();
+    assert.equal(refreshRes.forwardedNotifications, 2);
+    const notifBodies = reloadedOrca.hostCalls
+      .filter((c) => c.method === "notifications.show")
+      .map((c) => c.params.body);
+    assert.deepEqual(notifBodies, ["Ghost prompt", "Helper prompt"]);
+    await deactivate();
+
+    // 2. WSL UNC workspace path is also treated as non-local
+    const wslOrca = createMockOrca({
+      workspace: {
+        workspaceId: "ws-wsl",
+        branch: "main",
+        displayName: "wsl-wt",
+        terminals: [{ id: "term-wsl", title: "bash" }],
+      },
+      workspaces: [
+        { id: "ws-wsl", name: "wsl-wt", branch: "main", path: "\\\\wsl.localhost\\Ubuntu\\repo", hostId: "local" },
+      ],
+    });
+    const client3 = new HarnessHostClient({ dataDir: mockHost.dataDir, cliCommand: "harness" });
+    await activate(wslOrca.orca, { client: client3, pollIntervalMs: 0 });
+    const wslTui = await wslOrca.commandHandlers.get("the-harness.open-tui")();
+    assert.equal(wslTui.command, "harness");
+    await deactivate();
+  } finally {
+    await deactivate();
+    await mockHost.close();
   }
 });

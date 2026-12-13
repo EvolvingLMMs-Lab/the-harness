@@ -7,23 +7,23 @@
 <style>
 :root {
   color-scheme: dark light;
-  --bg: #0e1621;
-  --surface: #142030;
-  --raise: #1b2c40;
-  --border: #25384f;
-  --fg: #e7eef6;
-  --muted: #93a7ba;
-  --accent: #38bdf8;
-  --accent-fg: #07131d;
+  --bg: var(--orca-background, #0e1621);
+  --surface: var(--orca-card, #142030);
+  --raise: var(--orca-muted, #1b2c40);
+  --border: var(--orca-border, #25384f);
+  --fg: var(--orca-foreground, #e7eef6);
+  --muted: var(--orca-muted-foreground, #93a7ba);
+  --accent: var(--orca-primary, #38bdf8);
+  --accent-fg: var(--orca-primary-foreground, #07131d);
   --outcome-done: #3ddc97;
   --outcome-refused: #f5b14c;
   --outcome-failed: #ff5c7a;
   --outcome-cancelled: #9aabb8;
   --outcome-unknown: #b79cff;
   --outcome-running: #38bdf8;
-  --radius: 6px;
-  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
+  --radius: var(--orca-radius, 6px);
+  --font-sans: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif);
+  --font-mono: var(--orca-font-mono, ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, monospace);
 }
 
 :root[data-theme="dark"] {
@@ -32,14 +32,14 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f6f8fa;
-  --surface: #ffffff;
-  --raise: #eef2f6;
-  --border: #d0d7de;
-  --fg: #1f2328;
-  --muted: #59636e;
-  --accent: #0969da;
-  --accent-fg: #ffffff;
+  --bg: var(--orca-background, #f6f8fa);
+  --surface: var(--orca-card, #ffffff);
+  --raise: var(--orca-muted, #eef2f6);
+  --border: var(--orca-border, #d0d7de);
+  --fg: var(--orca-foreground, #1f2328);
+  --muted: var(--orca-muted-foreground, #59636e);
+  --accent: var(--orca-primary, #0969da);
+  --accent-fg: var(--orca-primary-foreground, #ffffff);
   --outcome-done: #1a7f37;
   --outcome-refused: #9a6700;
   --outcome-failed: #cf222e;
@@ -50,14 +50,14 @@
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #f6f8fa;
-    --surface: #ffffff;
-    --raise: #eef2f6;
-    --border: #d0d7de;
-    --fg: #1f2328;
-    --muted: #59636e;
-    --accent: #0969da;
-    --accent-fg: #ffffff;
+    --bg: var(--orca-background, #f6f8fa);
+    --surface: var(--orca-card, #ffffff);
+    --raise: var(--orca-muted, #eef2f6);
+    --border: var(--orca-border, #d0d7de);
+    --fg: var(--orca-foreground, #1f2328);
+    --muted: var(--orca-muted-foreground, #59636e);
+    --accent: var(--orca-primary, #0969da);
+    --accent-fg: var(--orca-primary-foreground, #ffffff);
     --outcome-done: #1a7f37;
     --outcome-refused: #9a6700;
     --outcome-failed: #cf222e;
@@ -738,6 +738,13 @@ function callWorker(method, params = {}) {
   if (orca?.plugin?.request) {
     return orca.plugin.request(method, params);
   }
+  if (orca?.host?.call) {
+    return orca.host
+      .call("plugin.request", { name: method, input: params })
+      .then((res) =>
+        res && typeof res === "object" && "output" in res ? res.output : res,
+      );
+  }
   if (orca?.panels?.request) {
     return orca.panels.request(method, params);
   }
@@ -749,27 +756,29 @@ function callWorker(method, params = {}) {
   );
 }
 
-async function applyTheme() {
-  try {
-    const appearance = await window.orca?.host?.call?.("appearance.read", {});
-    const mode = String(
-      appearance?.theme || appearance?.mode || appearance?.colorScheme || "",
-    ).toLowerCase();
-    if (mode.includes("light")) {
-      document.documentElement.dataset.theme = "light";
-      return;
-    }
-    if (mode.includes("dark")) {
-      document.documentElement.dataset.theme = "dark";
-      return;
-    }
-  } catch {
-    // Fall back to system color-scheme media query.
-  }
-  if (window.matchMedia?.("(prefers-color-scheme: light)").matches) {
+function applyColorScheme(scheme) {
+  const mode = String(scheme || "").toLowerCase();
+  if (mode.includes("light")) {
     document.documentElement.dataset.theme = "light";
-  } else {
+  } else if (mode.includes("dark")) {
     document.documentElement.dataset.theme = "dark";
+  }
+}
+
+function initTheme() {
+  const media = window.matchMedia?.("(prefers-color-scheme: light)");
+  applyColorScheme(media?.matches ? "light" : "dark");
+  if (media?.addEventListener) {
+    media.addEventListener("change", (evt) => {
+      applyColorScheme(evt.matches ? "light" : "dark");
+    });
+  }
+  try {
+    window.orca?.on?.("theme", (evt) => {
+      applyColorScheme(evt?.colorScheme || evt?.theme || evt?.mode);
+    });
+  } catch {
+    // Ignore when running outside Orca frame bridge.
   }
 }
 
@@ -1345,7 +1354,7 @@ function render() {
 }
 
 async function boot() {
-  await applyTheme();
+  initTheme();
   render();
   await runAction(() => refresh());
 }

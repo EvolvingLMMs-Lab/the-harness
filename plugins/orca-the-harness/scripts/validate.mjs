@@ -6,8 +6,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(__dirname, "..");
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const VALID_SKILL_PROVIDERS = new Set(["codex", "claude", "agent-skills"]);
+const PLUGIN_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ENGINES_ORCA_RE = /^>=\d+\.\d+\.\d+$/;
 const SECRET_PATTERNS = [
   /sk-[A-Za-z0-9]{16,}/,
   /ghp_[A-Za-z0-9]{20,}/,
@@ -89,8 +89,12 @@ export async function validatePlugin(rootDir = DEFAULT_ROOT) {
   if (typeof manifest.license !== "string" || !manifest.license.trim()) {
     errors.push("Manifest license is required.");
   }
-  if (!manifest.engines || typeof manifest.engines.orca !== "string") {
-    errors.push("Manifest engines.orca is required.");
+  if (
+    !manifest.engines ||
+    typeof manifest.engines.orca !== "string" ||
+    !ENGINES_ORCA_RE.test(manifest.engines.orca)
+  ) {
+    errors.push("Manifest engines.orca must match >=x.y.z.");
   }
 
   if (typeof manifest.main !== "string" || !manifest.main.trim()) {
@@ -145,40 +149,30 @@ export async function validatePlugin(rootDir = DEFAULT_ROOT) {
     }
   }
 
-  if (Array.isArray(contributes.skills)) {
-    for (const entry of contributes.skills) {
-      if (!entry?.path) {
-        errors.push(`Skills contribution missing path: ${JSON.stringify(entry)}`);
+  if (
+    contributes.skills !== undefined &&
+    (!Array.isArray(contributes.skills) || contributes.skills.length > 0)
+  ) {
+    errors.push("contributes.skills is reserved in Orca v2 and must be omitted or empty.");
+  }
+
+  const skillsDir = path.join(rootDir, "skills");
+  if (await pathExists(skillsDir)) {
+    const subdirs = await readdir(skillsDir, { withFileTypes: true });
+    const skillDirs = subdirs.filter((d) => d.isDirectory());
+    if (skillDirs.length === 0) {
+      errors.push("Skills directory skills contains no skill folders.");
+    }
+    for (const dir of skillDirs) {
+      const skillFile = path.join(skillsDir, dir.name, "SKILL.md");
+      if (!(await pathExists(skillFile))) {
+        errors.push(`Missing SKILL.md in ${path.join("skills", dir.name)}`);
         continue;
       }
-      if (Array.isArray(entry.providers)) {
-        for (const provider of entry.providers) {
-          if (!VALID_SKILL_PROVIDERS.has(provider)) {
-            errors.push(`Invalid skills provider "${provider}" in orca-plugin.json.`);
-          }
-        }
-      }
-      const skillsDir = path.join(rootDir, entry.path);
-      if (!(await pathExists(skillsDir))) {
-        errors.push(`Skills directory does not exist: ${entry.path}`);
-        continue;
-      }
-      const subdirs = await readdir(skillsDir, { withFileTypes: true });
-      const skillDirs = subdirs.filter((d) => d.isDirectory());
-      if (skillDirs.length === 0) {
-        errors.push(`Skills directory ${entry.path} contains no skill folders.`);
-      }
-      for (const dir of skillDirs) {
-        const skillFile = path.join(skillsDir, dir.name, "SKILL.md");
-        if (!(await pathExists(skillFile))) {
-          errors.push(`Missing SKILL.md in ${path.join(entry.path, dir.name)}`);
-          continue;
-        }
-        const content = await readFile(skillFile, "utf8");
-        const fm = parseFrontmatter(content);
-        if (!fm?.name || !fm?.description) {
-          errors.push(`SKILL.md missing name or description frontmatter: ${skillFile}`);
-        }
+      const content = await readFile(skillFile, "utf8");
+      const fm = parseFrontmatter(content);
+      if (!fm?.name || !fm?.description) {
+        errors.push(`SKILL.md missing name or description frontmatter: ${skillFile}`);
       }
     }
   }

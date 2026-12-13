@@ -199,6 +199,11 @@ test("HarnessHostClient exercises Session Host routes, auth, L4 approvals, 404 a
         res.end();
         return;
       }
+      if (url.searchParams.get("run") === "bad-mime") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<html>not an image</html>");
+        return;
+      }
       res.writeHead(200, { "Content-Type": "image/jpeg" });
       res.end(jpegBytes);
       return;
@@ -297,11 +302,28 @@ test("HarnessHostClient exercises Session Host routes, auth, L4 approvals, 404 a
 
     await client.stopSession({ id: "s-1" });
 
-    // Screen preview JPEG -> base64 data URL and 404 -> null
+    // Screen preview JPEG -> base64 data URL, 404 -> null, non-image MIME rejected
     const screen = await client.observeScreen("s-1");
     assert.equal(screen.mimeType, "image/jpeg");
     assert.equal(screen.dataUrl, `data:image/jpeg;base64,${jpegBytes.toString("base64")}`);
     assert.equal(await client.observeScreen("no-screen"), null);
+    await assert.rejects(() => client.observeScreen("bad-mime"), /Unexpected content-type/);
+
+    // observeScreen clears cached connection on HTTP 401
+    const unauthClient = new HarnessHostClient({
+      dataDir,
+      fetchImpl: async () => new Response("unauthorized", { status: 401 }),
+    });
+    unauthClient._connection = { url: `http://127.0.0.1:${port}`, token, pid: 7777, host: {} };
+    await assert.rejects(() => unauthClient.observeScreen("s-1"), /HTTP 401/);
+    assert.equal(unauthClient._connection, null);
+
+    // Non-JSON 200 on /api/host (e.g., recycled loopback port) returns null cleanly
+    const nonJsonClient = new HarnessHostClient({
+      dataDir,
+      fetchImpl: async () => new Response("<html>other service</html>", { status: 200 }),
+    });
+    assert.equal(await nonJsonClient.connect({ start: false }), null);
 
     // Optional Ghost Bot endpoints (available)
     const approvals = await client.getAgentApprovals();

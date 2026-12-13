@@ -107,10 +107,14 @@ export function resolveCliCommand({
     return expandHome(trimmedCustom, homedir);
   }
 
-  const names =
+  const baseNames =
     channel === "dev"
       ? ["harness-dev", "the-harness-dev"]
       : ["harness", "the-harness"];
+  const names =
+    process.platform === "win32"
+      ? baseNames.flatMap((n) => [`${n}.cmd`, `${n}.exe`, n])
+      : baseNames;
 
   const pathDirs = String(env?.PATH || "")
     .split(path.delimiter)
@@ -124,6 +128,7 @@ export function resolveCliCommand({
     path.join(homedir, ".npm-global", "bin"),
     path.join(homedir, ".volta", "bin"),
     path.join(homedir, ".asdf", "shims"),
+    ...(env?.APPDATA ? [path.join(String(env.APPDATA), "npm")] : []),
   ];
 
   const searchDirs = [...new Set([...pathDirs, ...extraDirs])];
@@ -297,7 +302,15 @@ export class HarnessHostClient {
     if (!response.ok) {
       return null;
     }
-    const host = await response.json();
+    let host;
+    try {
+      host = await response.json();
+    } catch {
+      return null;
+    }
+    if (!host || typeof host !== "object") {
+      return null;
+    }
     return {
       url: origin,
       token: address.token,
@@ -544,16 +557,32 @@ export class HarnessHostClient {
     const target = String(runOrSession || "").trim();
     if (!target) throw new Error("Run or session id is required.");
     const conn = await this._ensureConnection();
-    const response = await this._fetchWithTimeout(
-      `${conn.url}/api/app/screen?run=${encodeURIComponent(target)}`,
-      {
-        method: "GET",
-        headers: {
-          "X-Session-API-Key": conn.token,
+    let response;
+    try {
+      response = await this._fetchWithTimeout(
+        `${conn.url}/api/app/screen?run=${encodeURIComponent(target)}`,
+        {
+          method: "GET",
+          headers: {
+            "X-Session-API-Key": conn.token,
+          },
         },
-      },
-      this.timeoutMs,
-    );
+        this.timeoutMs,
+      );
+    } catch (err) {
+      this._connection = null;
+      throw new HostHttpError(
+        `Session host unreachable on /api/app/screen: ${err?.message || String(err)}`,
+        { status: 0, code: "host_unreachable" },
+      );
+    }
+    if (response.status === 401 || response.status === 403) {
+      this._connection = null;
+      throw new HostHttpError(`HTTP ${response.status} on /api/app/screen`, {
+        status: response.status,
+        code: "unauthorized",
+      });
+    }
     if (response.status === 404 || response.status === 204) {
       return null;
     }
@@ -566,6 +595,12 @@ export class HarnessHostClient {
     if (!buffer.length) return null;
     const rawType = response.headers.get("content-type") || "image/jpeg";
     const mimeType = rawType.split(";")[0].trim() || "image/jpeg";
+    if (!/^image\/[a-z0-9.+-]+$/i.test(mimeType)) {
+      throw new HostHttpError(
+        `Unexpected content-type on /api/app/screen: ${mimeType}`,
+        { status: response.status, code: "invalid_content_type" },
+      );
+    }
     return {
       mimeType,
       dataUrl: `data:${mimeType};base64,${buffer.toString("base64")}`,
