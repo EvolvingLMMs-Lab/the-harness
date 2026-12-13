@@ -92,8 +92,8 @@ button[aria-busy="true"]::after { content: ''; position: absolute; right: 3px; t
 	border-radius: var(--stage-radius, var(--r-lg, 12px)); border: 1px solid var(--ar-line); background: var(--ar-bg);
 	margin: 0 var(--stage-gap, 8px) var(--stage-gap, 8px) 0;
 }
-.pg-settings .pane, .pc-main { margin-top: var(--stage-gap, 8px); }
-.app.side-hidden .pg-canvas, .app.side-hidden .cu-body, .app.side-hidden .cm-body,
+.pg-settings .pane { margin-top: var(--stage-gap, 8px); }
+.app.side-hidden .pg-canvas, .app.side-hidden .pc-main, .app.side-hidden .cu-body, .app.side-hidden .cm-body,
 .app.side-hidden .pg-main.panel-expanded .pg-panel-stage { margin-left: var(--stage-gap, 8px); }
 
 /* ── the left column ── */
@@ -233,8 +233,6 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .pg-bar .state.presence { font: 400 11.5px var(--ar-body); color: var(--ar-dim); max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 .pg-bar .grow { flex: 1; min-width: 4px; }
 .pg-bar .pg-ic.on { color: var(--ar-fg); background: var(--ar-raise); }
-.pg-bar .show-side, .pc-head .show-side { display: none; }
-.app.side-hidden .pg-bar .show-side, .app.side-hidden .pc-head .show-side { display: grid; }
 /* Bottom full-width resizable terminal drawer */
 .pg-term-drawer { flex: none; height: var(--h-terminal, var(--term-height, 240px)); min-height: 140px; max-height: 75%; border-top: 1px solid var(--ar-line); background: var(--ar-bg); display: flex; flex-direction: column; overflow: hidden; }
 .pg-term-drawer.maximized { height: 68% !important; }
@@ -1330,7 +1328,7 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .c-done { color: var(--ar-outcome-done); } .c-failed { color: var(--ar-outcome-failed); } .c-refused { color: var(--ar-outcome-refused); }
 
 /* ── the calendar: a Google Calendar week view; the chat list stays on the left ── */
-.pc { flex: 1; min-width: 0; display: none; gap: 0; padding: 0; border-left: 0; background: var(--ar-surface); --gut: 48px; }
+.pc { flex: 1; min-width: 0; min-height: 0; display: none; flex-direction: column; background: var(--ar-surface); --gut: 48px; }
 .pc-left { width: var(--w-calendar, 204px); flex: none; display: flex; flex-direction: column; gap: 14px; padding: 12px 14px; border-right: 0; background: var(--ar-surface); font-size: 13px; overflow-y: auto; }
 .pc-create { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px 9px 12px; border: 1px solid var(--ar-line); background: var(--ar-surface); font: 500 14px var(--ar-display); }
 .pc-create:hover { border-color: var(--ar-accent); }
@@ -1358,7 +1356,8 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .pc-own label { display: flex; align-items: center; gap: 8px; cursor: pointer; } .pc-own input { width: 15px; height: 15px; margin: 0; accent-color: var(--ar-accent); }
 .pc-budget .ubar { height: 8px; background: var(--ar-raise); margin: 4px 0 6px; } .pc-budget .ubar i { display: block; height: 100%; width: 0; max-width: 100%; background: var(--ar-accent); }
 .pc-budget small { color: var(--ar-muted); font: 400 11.5px/1.5 var(--ar-mono); display: block; }
-.pc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pc-main { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.pc-content { flex: 1; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; overflow: hidden; }
 .pc-head { display: flex; align-items: center; gap: 6px; padding: 0 14px; border-bottom: 1px solid var(--ar-line); overflow: hidden; background: var(--ar-bg); min-width: 0; }
 .pc-head h2 { margin: 0 0 0 4px; font: 500 15px var(--ar-display); white-space: nowrap; flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pc-today { padding: 5px 12px; border: 1px solid var(--ar-line); font-size: 13px; flex: none; } .pc-today:hover { border-color: var(--ar-accent); }
@@ -1775,7 +1774,6 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 /* Calendar: unified outer chrome + elevated stage primitive (5 views, responsive view selector < 720px) */
 .pc-create { height: var(--nav-item-h, 32px); padding: 0 14px 0 10px; border-radius: var(--r-sm, 6px); font-size: 13px; background: var(--ar-fg); color: var(--ar-bg); border: 0; }
 .pc-create:hover { opacity: .9; }
-.pc-main { padding: 0; container-type: inline-size; overflow: hidden; }
 .pc-today { height: 28px; padding: 0 10px; border: 1px solid var(--ar-line); border-radius: var(--r-sm, 6px); font-size: 12.5px; }
 .pc-find { margin-left: auto; flex: 0 1 170px; min-width: 84px; width: auto; height: 28px; padding: 0 9px; border-radius: var(--r-sm, 6px); font-size: 12.5px; }
 .pc-views { flex: none; }
@@ -2424,7 +2422,6 @@ details.act[open] + .task-live { display: none; }
 		box-shadow: -10px 0 30px rgba(0, 0, 0, 0.28);
 	}
 	.pc-left { display: none; }
-	.pc-main { margin-left: var(--stage-gap, 8px); }
 }
 
 @media (max-width: 699px) {
