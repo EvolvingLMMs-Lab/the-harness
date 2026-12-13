@@ -9,6 +9,45 @@ const { renderAvatarHtml, resolveGhostColors } = await import('./avatars.js')
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
+const { groupReactions, keepNewerReactions, toggleReaction } = await import('./commons.js')
+describe('Commons reaction state', () => {
+    const row = { sender: 'owner', reaction: 'ok', name: 'Name', time: 1 }
+    const msg = { id: 'm1', reaction_rev: 0, reactions: [] }
+    it('counts identities, preserves ties and keeps the owner selected', () => {
+        const taps = Array(566).fill(row)
+        taps.push({ ...row, name: 'New' }, { ...row, time: null }, { ...row, sender: 'b', name: 'New' })
+        assert.deepEqual(groupReactions(taps), [{ reaction: 'ok', count: 2, mine: true, senders: ['New', 'New'] }])
+    })
+    it('serializes a rapid second click into a versioned removal even while refreshing', async () => {
+        const calls = []
+        let release
+        const loading = new Promise(resolve => { release = resolve })
+        const send = async (op, body) => {
+            assert.equal(op, 'react')
+            calls.push(body)
+            return { ok: true, data: { reaction: { active: body.active, reaction_rev: calls.length } } }
+        }
+        const first = toggleReaction('room', msg, 'ok', send, () => loading)
+        await Promise.resolve()
+        await toggleReaction('room', msg, 'ok', send, () => loading)
+        assert.equal(calls.length, 1)
+        release()
+        await first
+        assert.deepEqual(calls.map(c => [c.active, c.expected_reaction_rev]), [[true, 0], [false, 1]])
+    })
+    it('reads once on stale and never replays the old intent', async () => {
+        let writes = 0, reads = 0
+        const stale = async () => { writes++; return { ok: false, error: 'stale' } }
+        assert.equal(await toggleReaction('room', msg, 'ok', stale, async () => { reads++ }), 'stale')
+        assert.deepEqual([writes, reads], [1, 1])
+        const room = { id: 'r' }
+        const next = { room, messages: [{ ...msg, reaction_rev: 1, reactions: [row] }] }
+        const newer = { room, messages: [{ ...msg, reaction_rev: 2 }] }
+        assert.deepEqual(keepNewerReactions(next, newer), newer)
+        assert.deepEqual(keepNewerReactions({ room: { id: 'other' }, messages: [msg] }, newer).messages, [msg])
+    })
+})
+
 describe('Commons avatar identity resolution', () => {
     it('commons.js resolves sender identity from app.identities and passes { size: 24 }', () => {
         const src = readFileSync(join(__dirname, 'commons.js'), 'utf8')
