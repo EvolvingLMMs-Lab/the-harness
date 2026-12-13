@@ -18,6 +18,9 @@ describe('Commons room membership picker', () => {
         assert.match(html, /加入后|after joining/)
         assert.match(html, /共享文件|Shared files/)
         assert.match(roomPickerHtml([], null), /data-choices hidden/)
+        const full = roomPickerHtml([{ id: 'one' }, { id: 'owner' }], current)
+        assert.match(full, /所有成员都已加入|Everyone is already/)
+        assert.match(full, /data-yes data-default disabled/)
     })
     function picker(room, submit) {
         const fields = { '[data-name]': { value: ' New ' }, '.res': {}, '[data-select]': room ? null : {} }

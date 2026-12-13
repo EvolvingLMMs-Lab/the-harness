@@ -121,6 +121,33 @@ class RoomMembersTests(unittest.TestCase):
             self.space.post_message(room, "bad", sender_id="other", sender_name="Other")
         self.assertEqual(self.space.room_relay_state(room, identity_id="late")["new_after_me"], 1)
 
+    def test_callbacks_run_unlocked_and_deletion_cannot_fall_back_to_a_public_event(self):
+        def check_unlocked(event):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                lock = self.space._lock
+                acquired = pool.submit(lock.acquire, True, 0.5).result()
+                self.assertTrue(acquired, event["type"])
+                pool.submit(lock.release).result()
+            seen.append(event["type"])
+
+        seen = []
+        self.space.listen_member("first", check_unlocked)
+        loop = mock.Mock()
+        loop.is_closed.return_value = False
+        loop.call_soon_threadsafe.side_effect = lambda cb: cb()
+        with mock.patch.object(self.space, "_loop", loop), mock.patch.object(self.space.space, "emit") as emit:
+            room = self.create()
+            msg = self.post(room, "one")
+            self.space.add_reaction(room, "x", message_id=msg["id"], sender_id="first", sender_name="First")
+            self.space.delete_room(room)
+            self.assertEqual(seen, ["commons.message", "commons.reaction", "commons.room_deleted"])
+            self.space._emit_asp("commons.message", msg)
+            room = self.create()
+            self.space._member_path(room).unlink()
+            self.space.delete_room(room)
+            self.assertEqual(len(seen), 3)
+            emit.assert_not_called()
+
     def test_selected_delivery_never_broadcasts_or_replays_old_references(self):
         inbox = {uid: [] for uid in ("first", "late", "other")}
         for uid in inbox:
@@ -229,6 +256,13 @@ class RoomMembersTests(unittest.TestCase):
         self.assertNotIn(room, str(other.waiting))
         late.chats.ensure("public", kind="place", title="Public", place="commons", thing="room:lounge")
         self.assertIn("error", late.commons_action("public", req))
+        status = dict(op="set_presence", room=room, text="room-status-789")
+        self.assertIn("error", late.commons_action("public", status))
+        self.assertIn("error", other.commons_action("main", status))
+        self.assertTrue(late.commons_action(chat, status)["ok"])
+        self.assertIn("room-status-789", str(self.space.read_room(room, viewer="first")["members"]))
+        self.assertNotIn("room-status-789", str(self.space.members()))
+        self.assertNotIn("room-status-789", str(late.identity.presence()))
         self.assertIn("error", late.commons_action("main", {**req, "op": "invite_members", "member_ids": ["other"]}))
         self.assertIn("error", late.commons_action("main", {"op": "create_room", "room": "bad", "member_ids": []}))
         records = [json.loads(line) for line in first.experience.path.read_text().splitlines()]

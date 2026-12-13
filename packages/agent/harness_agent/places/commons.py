@@ -422,6 +422,7 @@ class CommonsSpace:
         )
         self._feed_listeners: dict[str, Any] = {}
         self._room_listeners: dict[str, Any] = {}
+        self._retired_member_rooms: set[str] = set()
         self._feeds_poll_lock = threading.Lock()
         self._feeds_polling = False
         self._rooms: dict[str, dict[str, Any]] = {}
@@ -699,36 +700,45 @@ class CommonsSpace:
             else:
                 self._room_listeners[uid] = listener
 
-    def _deliver_member_event(self, kind: str, data: dict, source: str | None) -> bool:
+    def _member_deliveries_unlocked(self, kind: str, data: dict, source: str | None):
+        """Snapshot recipients under the space lock. None is the public broadcast path."""
         slug = data.get("room")
         if not slug:
-            return False
-        with self._lock:
-            audience = self._audience(slug)
-            if audience is None:
-                return False
-            for uid, cutoff in audience.items():
-                send = self._room_listeners.get(uid)
-                if send is None:
+            return None
+        audience = self._audience(slug)
+        if audience is None:
+            return None
+        deliveries = []
+        for uid, cutoff in audience.items():
+            send = self._room_listeners.get(uid)
+            if send is None:
+                continue
+            payload = dict(data)
+            if kind == "commons.message":
+                if int(data["seq"]) <= cutoff:
                     continue
-                payload = dict(data)
-                if kind == "commons.message":
-                    if int(data["seq"]) <= cutoff:
-                        continue
-                    if data.get("reply_to") and not self.get_message(data["reply_to"], room=slug, viewer=uid):
-                        payload.pop("reply_preview", None)
-                        payload.pop("reply_to", None)
-                elif kind == "commons.reaction":
-                    if not self.get_message(data["message_id"], room=slug, viewer=uid):
-                        continue
-                elif kind == "commons.message_deleted" and int(data.get("target_seq") or 0) <= cutoff:
+                if data.get("reply_to") and not self.get_message(data["reply_to"], room=slug, viewer=uid):
+                    payload.pop("reply_preview", None)
+                    payload.pop("reply_to", None)
+            elif kind == "commons.reaction":
+                if not self.get_message(data["message_id"], room=slug, viewer=uid):
                     continue
-                send({"type": kind, "data": payload, "source": source or "outside"})
-            return True
+            elif kind == "commons.message_deleted" and int(data.get("target_seq") or 0) <= cutoff:
+                continue
+            deliveries.append((send, {"type": kind, "data": payload, "source": source or "outside"}))
+        return deliveries
+
+    @staticmethod
+    def _notify_members(deliveries) -> None:
+        for send, event in deliveries:
+            send(event)
 
     def _emit_asp(self, event_type: str, data: dict[str, Any], *, source: str | None = None) -> None:
         """Keep member-only payloads out of the public ASP event log, including replay."""
-        if self._deliver_member_event(event_type, data, source):
+        with self._lock:
+            deliveries = self._member_deliveries_unlocked(event_type, data, source)
+        if deliveries is not None:
+            self._notify_members(deliveries)
             return
         loop = self._loop
         if loop is None or loop.is_closed():
@@ -856,6 +866,8 @@ class CommonsSpace:
 
     def _audience(self, slug: str) -> dict[str, int] | None:
         """None denotes a public room. A broken membership file never grants access."""
+        if slug in self._retired_member_rooms:
+            return {}
         if not self._rooms.get(slug, {}).get("restricted") and not slug.startswith("room-"):
             return None
         path = self._member_path(slug)
@@ -1055,28 +1067,31 @@ class CommonsSpace:
             slug = self._require_existing_room_unlocked(room)
             if slug == DEFAULT_ROOM:
                 raise ValueError(f"cannot delete default room {DEFAULT_ROOM!r}")
+            event = {"room": slug, "chat": f"room:{slug}"}
             with self._room_lock(slug):
+                deliveries = self._member_deliveries_unlocked("commons.room_deleted", event, source)
+                # Never detach an unreadable log from its restriction marker.
+                log_path = self.rooms_dir / f"{slug}.jsonl"
+                if deliveries is not None:
+                    log_path.unlink(missing_ok=True)
+                    self._member_path(slug).unlink(missing_ok=True)
+                    self._retired_member_rooms.add(slug)
+                else:
+                    try:
+                        log_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 self._rooms.pop(slug, None)
                 self._messages.pop(slug, None)
                 self._idempotency_index.pop(slug, None)
                 self._room_file_sizes.pop(slug, None)
                 self._room_presence.pop(slug, None)
-                log_path = self.rooms_dir / f"{slug}.jsonl"
-                try:
-                    log_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
                 self._save_meta()
             remaining = self.list_rooms(viewer="owner")
-            if self._audience(slug) is not None:
-                self._emit_asp("commons.room_deleted", {"room": slug, "chat": f"room:{slug}"}, source=source)
-                self._member_path(slug).unlink(missing_ok=True)
-                return {"deleted": slug, "rooms": remaining}
-        self._emit_asp(
-            "commons.room_deleted",
-            {"room": slug, "chat": f"room:{slug}"},
-            source=source,
-        )
+        if deliveries is not None:
+            self._notify_members(deliveries)
+        else:
+            self._emit_asp("commons.room_deleted", event, source=source)
         return {"deleted": slug, "rooms": remaining}
 
     def delete_message(self, room: str, message_id: str, *, source: str | None = None) -> dict[str, Any]:

@@ -1408,6 +1408,12 @@ class _LifeCommonsMixin:
             )
             if denied_gate:
                 return {"error": denied_gate}
+        if is_local_commons and self.commons_space.is_restricted(commons_room):
+            try:
+                pres = self.commons_space.set_room_presence(commons_room, self.identity.id, self.identity.name, text)
+            except ValueError:
+                return {"error": "unknown room"}
+            return {"ok": True, "presence": pres}
         pres = self.identity.set_presence(text, now=self.clock())
         if self.commons_space is not None:
             place_obj = self.places.get("commons")
@@ -1796,8 +1802,6 @@ class _LifeCommonsMixin:
         current_room_guard = self._commons_room_of(chat)
         if current_room_guard is None and self._is_shared_chat(chat):
             return {"error": "external shared rooms cannot access local Commons"}
-        if op == "set_presence":
-            return self.set_presence(chat, req)
         room = str(req.get("room") or current_room_guard or COMMONS_DEFAULT_ROOM).strip()
         place_obj = self.places.get("commons")
         presence = getattr(place_obj, "presence", None)
@@ -1806,7 +1810,8 @@ class _LifeCommonsMixin:
         # Membership management is an owner UI action. Never accept a viewer from a tool payload.
         if op == "invite_members" or (op == "create_room" and "member_ids" in req):
             return {"error": "room invitations require the owner"}
-        if op in ("read", "send", "react") and self.commons_space.is_restricted(room):
+        restricted = op in ("read", "send", "react", "set_presence") and self.commons_space.is_restricted(room)
+        if restricted:
             slug = self.commons_space._resolve_room_slug(room)
             if current_room_guard and current_room_guard != slug:
                 return {"error": "unknown room"}
@@ -1814,6 +1819,10 @@ class _LifeCommonsMixin:
                 self.commons_space.read_room(slug, limit=1, viewer=self.identity.id)
             except ValueError:
                 return {"error": "unknown room"}
+        if op == "set_presence":
+            if restricted and current_room_guard != slug:
+                return {"error": "unknown room"}
+            return self.set_presence(chat, req)
         if op == "rooms":
             return {
                 "rooms": self.commons_space.list_rooms(viewer=None if current_room_guard else self.identity.id),

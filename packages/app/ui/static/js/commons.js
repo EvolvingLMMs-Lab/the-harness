@@ -702,7 +702,9 @@ function renderMembersHtml(members) {
 
 export function roomPickerHtml(available, current) {
     const known = new Set(current?.member_ids || [])
-    const options = available.filter(m => m.id && m.id !== 'owner').map(m =>
+    const candidates = available.filter(m => m.id && m.id !== 'owner')
+    const full = current && candidates.every(m => known.has(m.id))
+    const options = candidates.map(m =>
         `<label class="check"><input type="checkbox" data-uid value="${esc(m.id)}"${known.has(m.id) ? ' checked disabled' : ''}>
           <span>${esc(m.name || m.id)} <small>${esc(m.id)}</small></span></label>`).join('')
     return `<h5>${esc(current ? tt('邀请成员', 'Invite members') + ' · #' + current.title : tt('新建房间', 'New room'))}</h5>
@@ -714,9 +716,9 @@ export function roomPickerHtml(available, current) {
           <p class="note">${esc(tt('新成员只能看到加入后的消息，旧消息的引用预览会隐藏。共享文件仍对 Commons 全员可见。',
           'New members see messages posted after joining. Earlier quotes are hidden. Shared files stay visible to everyone in Commons.'))}</p>
         </div>
-        <div class="row"><span class="res" role="alert"></span>
+        <div class="row"><span class="res" role="alert">${full ? esc(tt('所有成员都已加入', 'Everyone is already in this room')) : ''}</span>
           <button type="button" class="btn quiet" data-no>${esc(tt('取消', 'Cancel'))}</button>
-          <button type="button" class="btn" data-yes data-default>${esc(current ? tt('邀请', 'Invite') : tt('创建', 'Create'))}</button></div>`
+          <button type="button" class="btn" data-yes data-default${full ? ' disabled' : ''}>${esc(current ? tt('邀请', 'Invite') : tt('创建', 'Create'))}</button></div>`
 }
 
 export function bindRoomPicker(d, current, submit, done) {
