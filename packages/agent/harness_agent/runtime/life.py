@@ -1284,7 +1284,7 @@ class Life(
             "tasks": total,
         }
 
-    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None, interrupt_job=None):
+    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None):
         """The owner said `text` in `chat` (any frontend, or their private chat in a channel),
         with `files`: ids of attachments of that chat (chats.attach)."""
         from harness_agent.identity import commands as slash_commands
@@ -1329,16 +1329,7 @@ class Life(
                   **({"expanded_text": expanded.prompt, "command": expanded.name} if expanded is not None else {}),
                   **({"files": attached} if attached else {}),
                   **({"client_id": cid} if cid else {}))
-        if isinstance(interrupt_job, str):
-            # Match the turn the owner saw. An empty ID means the UI saw an idle, held queue.
-            with self._ready:
-                current = self.current.get(chat)
-                promote = interrupt_job == (current.id if current else "")
-                self._submit(job, first=promote)
-            if promote and current is not None:
-                self._stop(chat, current, "the owner sent another message now")
-        else:
-            self._submit(job)
+        self._submit(job)
         self.chats.notify(chat)
         if text.strip():
             self._maybe_auto_title(chat, text)
@@ -1367,20 +1358,14 @@ class Life(
         """What a place pushed (a space's record entry, a folder's change, an outcome)."""
         self.inbox.put(("event", place, entry))
 
-    def _submit(self, job, persist=True, *, first=False) -> None:
+    def _submit(self, job, persist=True) -> None:
         if persist:
             with self._lock:
                 self._queued[job.id] = {**job.to_dict(), "queued": job.data.get("queued", self.clock())}
-                if first:
-                    self._prioritize_owner(job)
             self._persist()
         self.chats.record(job.chat, "queued" if job.kind == "owner" else "wake_queued", job=job.id)
         with self._ready:
-            waiting = self.queues.setdefault(job.chat, [])
-            if first:
-                waiting.insert(0, job)
-            else:
-                waiting.append(job)
+            self.queues.setdefault(job.chat, []).append(job)
             worker = self.workers.get(job.chat)
             if worker is None or not worker.is_alive():
                 worker = threading.Thread(target=self._work, args=(job.chat,), name=f"chat-{job.chat}", daemon=True)

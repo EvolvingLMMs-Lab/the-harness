@@ -63,7 +63,7 @@ Every layout and interaction upgrade in the app follows an established desktop p
 - **Enter** sends and **Shift+Enter** starts a new line. While you compose with an input
   method, Enter belongs to it.
 - **Stop** (the square button, or Esc) stops the turn. What was already done stays.
-- **The queue.** While a turn is running, Enter interrupts it and sends your correction in the same chat. A pending approval for the interrupted action is cancelled. Ctrl+Enter (Command+Enter on macOS) queues a follow-up instead.
+- **The queue.** What you send while it works waits in a queue shown above the composer.
   Each waiting message can be edited, deleted or sent now. Stop with messages waiting holds
   the queue and opens it; **Resume** lets it go on. The queue is kept by the host: it
   survives a restart and is the same in every window and in the terminal.

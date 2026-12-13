@@ -157,7 +157,25 @@ class ControlTests(Base):
         self.assertEqual(agent.queue(), {"chat": "main", "held": False, "running": None, "queued": []})
         self.assertEqual(agent.stop(), {"stopped": False, "queued": 0, "held": False})
 
-    def test_interrupt_with_correction_while_waiting_for_approval(self):
+    def test_stopping_a_turn_while_waiting_for_approval_cancels_the_approval(self):
+        model = Streaming(["<python>\nprint(life.publish())\n</python>"])
+        life = self.life(model)
+        answers = []
+
+        def publish(chat, req):
+            result = life._session_approval(chat, None)({"kind": "sending", "description": "publish a report"})
+            answers.append(result[0])
+            return {"published": result[0]}
+        life.hooks["action:publish"] = publish
+        life.say("main", "publish the report")
+        wait_for(lambda: life.approvals.pending())
+        self.assertTrue(life.stop("main")["stopped"])
+        wait_for(lambda: answers, seconds=8)
+        self.assertEqual(answers, [False])
+        self.assertEqual(life.approvals.pending(), [])
+        self.assertTrue(any(row.get("state") == "cancelled" for row in self.events(life, "approval")))
+
+    def test_send_now_while_waiting_for_approval_cancels_previous_turn_approval(self):
         model = Streaming(["<python>\nprint(life.publish())\n</python>", "Revised."])
         life = self.life(model)
         answers = []
@@ -167,29 +185,16 @@ class ControlTests(Base):
             answers.append(result[0])
             return {"published": result[0]}
         life.hooks["action:publish"] = publish
-        first = life.say("main", "publish the report")
+        life.say("main", "publish the report")
         wait_for(lambda: life.approvals.pending())
-        life.say("main", "later message")
-        self.host.post("/api/agent/say", {"chat": "main", "text": "revise only",
-                                           "interrupt_job": first["queued"], "client_id": "revision-1"})
+        second = life.say("main", "revise only", client_id="revision-1")
+        life.queue_change("main", "send_now", id=second["queued"])
         wait_for(lambda: any(row.get("client_id") == "revision-1" for row in self.events(life, "user")), seconds=8)
-        self.assertEqual([row["text"] for row in self.events(life, "user")][:2], ["publish the report", "revise only"])
-        wait_for(lambda: answers)
+        wait_for(lambda: self.events(life, "reply"), seconds=8)
+        wait_for(lambda: answers, seconds=8)
         self.assertEqual(answers, [False])
         self.assertEqual(life.approvals.pending(), [])
         self.assertTrue(any(row.get("state") == "cancelled" for row in self.events(life, "approval")))
-
-    def test_stale_interrupt_target_leaves_successor_running(self):
-        gate = threading.Event()
-        life = self.life(Streaming(["a long running answer"], gate))
-        first = life.say("main", "current instruction")["queued"]
-        try:
-            wait_for(lambda: life.live.get("main"))
-            self.host.post("/api/agent/say", {"chat": "main", "text": "next", "interrupt_job": "finished"})
-            self.assertEqual(life.queue("main")["running"]["id"], first)
-            self.assertFalse(life.stopping("main"))
-        finally:
-            gate.set()
 
     def test_stopping_cancels_the_running_program_and_the_next_message_starts(self):
         from pathlib import Path
