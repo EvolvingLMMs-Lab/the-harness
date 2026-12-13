@@ -139,6 +139,19 @@ class SkillTreeApiTests(TestCase):
             top = log_res["log"][0]
             self.assertIn("host_git_leaf", top["nodes"])
 
+            first = agent_host.tree(None, {"action": "git_log", "limit": 1})
+            second = agent_host.tree(None, {"action": "git_log", "limit": 1, "offset": 1})
+            self.assertEqual(first["log"], log_res["log"][:1])
+            self.assertEqual(second["log"], log_res["log"][1:2])
+            self.assertEqual(second["history_head"], top["sha"])
+            self.assertEqual(first["head"], top["sha"][:10])
+            empty = agent_host.tree(None, {"action": "git_log", "limit": 1, "offset": first["total_commits"]})
+            self.assertEqual(empty["log"], [])
+            for offset in (-1, True, 1.5, "1", 2 ** 31):
+                with self.subTest(offset=offset), self.assertRaises(Problem) as ctx:
+                    agent_host.tree(None, {"action": "git_log", "offset": offset})
+                self.assertEqual(ctx.exception.code, "bad_request")
+
             diff_res = agent_host.tree(None, {"action": "git_diff", "ref": top["sha"]})
             self.assertEqual(diff_res["ref"], top["sha"])
             self.assertIn("host_git_leaf", diff_res["diff"])

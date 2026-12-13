@@ -1171,6 +1171,7 @@ async function renderTree(app, body) {
             <div class="bt-history-log">
                 <div class="bt-history-status" role="status" data-bt-history-status></div>
                 <ol class="bt-history-list" data-bt-history-list></ol>
+                <button type="button" class="b" data-bt-history-more hidden>${tt('加载更早提交', 'Load older commits')}</button>
             </div>
             <div class="bt-history-detail">
                 <div class="bt-history-status" role="status" data-bt-history-detail></div>
@@ -1237,7 +1238,7 @@ async function renderTree(app, body) {
         foldAllBtn.textContent = hasFolded ? tt('展开', 'Expand') : tt('收拢', 'Fold')
     }
 
-    const drawCanvas = ({ refit = false, anchorName = null } = {}) => {
+    const drawCanvas = ({ refit = false, anchorName = null, preserveViewport = false } = {}) => {
         if (!canvasHost) return
         if (!treeNodes.length) {
             canvasHost.innerHTML = empty(tt('行为树为空', 'No nodes'))
@@ -1275,7 +1276,8 @@ async function renderTree(app, body) {
                 : { width: 960, height: 560 }
             if (anchorName) {
                 initialState = computeAnchoredViewport(prevLayout, layout, prevState, anchorName, rect)
-            } else if (prevLayout.layoutMode === layout.layoutMode && Math.abs(layout.width - prevLayout.width) < 40 && Math.abs(layout.height - prevLayout.height) < 40) {
+            } else if (prevLayout.layoutMode === layout.layoutMode && (preserveViewport
+                    || (Math.abs(layout.width - prevLayout.width) < 40 && Math.abs(layout.height - prevLayout.height) < 40))) {
                 initialState = prevState
             }
         }
@@ -1507,6 +1509,7 @@ async function renderTree(app, body) {
     const historyToggle = body.querySelector('[data-bt-history-toggle]')
     if (history && historyToggle) {
         const list = history.querySelector('[data-bt-history-list]')
+        const more = history.querySelector('[data-bt-history-more]')
         const status = history.querySelector('[data-bt-history-status]')
         const detailStatus = history.querySelector('[data-bt-history-detail]')
         const diff = history.querySelector('[data-bt-history-diff]')
@@ -1516,35 +1519,70 @@ async function renderTree(app, body) {
         let active = null
         const isCurrent = (id) => request === id && body.contains(history) && !history.hidden
 
-        historyToggle.onclick = async () => {
+        let historyHead = ''
+        let historyBranch = ''
+        let nextOffset = 0
+        let loadingPage = false
+        const loadHistoryPage = async (id, first = false) => {
+            if (loadingPage || !isCurrent(id)) return
+            loadingPage = true
+            more.disabled = true
+            status.textContent = tt('加载中…', 'Loading…')
+            const result = await post('/api/agent/tree', {
+                identity: app.identity.id, action: 'git_log', limit: 50, offset: nextOffset,
+            })
+            if (!isCurrent(id)) return
+            loadingPage = false
+            more.disabled = false
+            if (!result.ok) {
+                status.textContent = tt('历史加载失败', 'Could not load history')
+                return
+            }
+            const { log, history_head: head, branch, total_commits: total } = result.data || {}
+            if (!first && (head !== historyHead || branch !== historyBranch)) {
+                status.textContent = tt('历史已变化，重新打开以刷新', 'History changed. Reopen to refresh.')
+                more.hidden = true
+                return
+            }
+            historyHead = head
+            historyBranch = branch
+            const page = historyCommits(log)
+            const known = new Set(commits.map((commit) => commit.sha))
+            const added = page.filter((commit) => !known.has(commit.sha))
+            const start = commits.length
+            commits.push(...added)
+            nextOffset += Array.isArray(log) ? log.length : 0
+            status.textContent = !commits.length ? tt('无提交', 'No commits')
+                : tt(`${commits.length} / ${total || commits.length} 次提交`, `${commits.length} / ${total || commits.length} commits`)
+            more.hidden = !added.length || nextOffset >= Number(total || 0)
+            list.insertAdjacentHTML('beforeend', added.map((commit, index) => `<li><button type="button" data-bt-commit="${start + index}" aria-pressed="false">
+                <span class="bt-history-message">${esc(commit.message || commit.sha.slice(0, 10))}</span>
+                <span class="bt-history-meta mono">${esc(commit.sha.slice(0, 10))} · ${esc(commit.date)} · ${tt(`${commit.nodes.length} 个节点`, `${commit.nodes.length} ${commit.nodes.length === 1 ? 'node' : 'nodes'}`)}</span>
+            </button></li>`).join(''))
+        }
+        more.onclick = () => loadHistoryPage(request)
+
+        historyToggle.onclick = () => {
             const open = history.hidden
             const id = ++request
             history.hidden = !open
             historyToggle.setAttribute('aria-expanded', String(open))
             active = null
-            changedNodes = new Set()
-            drawCanvas({ refit: true })
+            if (changedNodes.size) {
+                changedNodes = new Set()
+                drawCanvas({ preserveViewport: true })
+            }
             if (!open) return
 
+            commits = []
+            nextOffset = 0
+            loadingPage = false
+            more.hidden = true
             list.replaceChildren()
             diff.hidden = true
             diff.textContent = ''
             detailStatus.textContent = tt('选择提交', 'Select a commit')
-            status.textContent = tt('加载中…', 'Loading…')
-            const result = await post('/api/agent/tree', { identity: app.identity.id, action: 'git_log', limit: 50 })
-            if (!isCurrent(id)) return
-            if (!result.ok) {
-                status.textContent = tt('历史加载失败', 'Could not load history')
-                return
-            }
-            commits = historyCommits(result.data?.log)
-            const total = Number(result.data?.total_commits) || commits.length
-            status.textContent = !commits.length ? tt('无提交', 'No commits')
-                : tt(`${commits.length} / ${total} 次提交`, `${commits.length} / ${total} commits`)
-            list.innerHTML = commits.map((commit, index) => `<li><button type="button" data-bt-commit="${index}" aria-pressed="false">
-                <span class="bt-history-message">${esc(commit.message || commit.sha.slice(0, 10))}</span>
-                <span class="bt-history-meta mono">${esc(commit.sha.slice(0, 10))} · ${esc(commit.date)} · ${tt(`${commit.nodes.length} 个节点`, `${commit.nodes.length} ${commit.nodes.length === 1 ? 'node' : 'nodes'}`)}</span>
-            </button></li>`).join('')
+            return loadHistoryPage(id, true)
         }
 
         list.onclick = async (event) => {
@@ -1568,7 +1606,7 @@ async function renderTree(app, body) {
                 active?.setAttribute('aria-pressed', 'false')
                 active = null
                 changedNodes = new Set()
-                drawCanvas({ refit: true })
+                drawCanvas({ preserveViewport: true })
                 return
             }
             // Keep historic or deleted node names visible even if no live node remains to highlight.
