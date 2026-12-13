@@ -208,6 +208,11 @@ class _LifeChatsMixin:
                                               for row in job.data["files"]]} if job.data.get("files") else {})}
                                for job in self._waiting_owner(chat)]}
 
+    def _prioritize_owner(self, job):
+        """Mirror a front-of-queue owner message in restart state. Caller holds _ready."""
+        self._queued = {job.id: self._queued[job.id], **{k: v for k, v in self._queued.items() if k != job.id}}
+        self.holding.discard(job.chat)
+
     def queue_change(self, chat, action, *, id=None, text=None) -> dict:
         """Change what waits in `chat`: edit (the text of `id`), remove (`id`), clear (all
         of them), send_now (stop the turn in progress and do `id` next), resume (a held
@@ -244,10 +249,7 @@ class _LifeChatsMixin:
             elif action == "send_now":
                 waiting.remove(job)
                 waiting.insert(0, job)
-                # The order is kept across a restart too.
-                self._queued = {job.id: self._queued[job.id],
-                                **{key: row for key, row in self._queued.items() if key != job.id}}
-                self.holding.discard(chat)
+                self._prioritize_owner(job)
                 stop = self.current.get(chat)   # the turn that runs now, not the one that starts next
             else:
                 self.holding.discard(chat)

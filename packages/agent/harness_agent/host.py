@@ -770,13 +770,15 @@ def background_stop(server, body):
 def say(server, body):
     """POST {chat, text, files}: the owner's words join the identity's one queue; answered in
     the record. `files`: ids of attachments of that chat (attach), given to the model with
-    the message."""
+    the message. With interrupt_job, prioritize this message and interrupt only the named turn.
+    An empty ID prioritizes a correction in a held queue if the chat is idle."""
     found = _life(server, body)
     text = body["text"]
     if body.get("place"):
         # The composer's choice of where the work is done (the main conversation's picker).
         text = f"{text}\n\n(Work in the place {body['place']}.)"
-    return found.say(body.get("chat") or "main", text, wait=bool(body.get("wait")), files=body.get("files") or (), client_id=body.get("client_id"))
+    return found.say(body.get("chat") or "main", text, wait=bool(body.get("wait")), files=body.get("files") or (),
+                     client_id=body.get("client_id"), interrupt_job=body.get("interrupt_job"))
 
 
 def steer(server, body):

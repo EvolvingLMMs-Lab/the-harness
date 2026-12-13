@@ -1,6 +1,6 @@
 // The composer, after Hermes Desktop's "Chat" and "Choosing a model":
 //   - Enter sends, Shift+Enter is a new line, and an input method that is composing keeps its
-//     Enter; while it works, what is sent joins the queue;
+//     Enter; while it works, Enter interrupts and Ctrl/Command+Enter queues a follow-up;
 //   - the queue sits above the composer: each waiting message can be edited, deleted or sent
 //     now. It is the host's (GET/POST /api/agent/queue), so it survives a restart and every
 //     window on the chat shows the same list. Stop (or Esc) with messages waiting holds the
@@ -717,6 +717,10 @@ export function mount(app) {
             }
             if (e.key === 'Escape') { e.preventDefault(); closeAc(); return }
         }
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (app.busy(app.chat) || queueOf(app).held)) {
+            e.preventDefault()
+            send(app, undefined, { queue: true }); return
+        }
         if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
             e.preventDefault()
             send(app); return
@@ -833,6 +837,7 @@ export async function send(app, given, opts = null) {
     sending.add(originKey)
     const sentFiles = files.slice()
     const q = app.queue && app.queue[chat]
+    const interruptJob = typed && !opts?.queue ? (q?.running?.id ?? (q?.held ? '' : null)) : null
     const isIdle = !(app.busy && app.busy(chat)) && !(q && (q.held || (Array.isArray(q.queued) && q.queued.length > 0)))
     // the main conversation says where with each message; a chat opened on a place works there by itself
     const at = whereOf(app)
@@ -937,6 +942,7 @@ export async function send(app, given, opts = null) {
             }
         }
         r = await agent.say(identity, targetChat, text, {
+            ...(interruptJob !== null ? { interrupt_job: interruptJob } : {}),
             ...(place ? { place } : {}),
             ...(fileIds.length ? { files: fileIds } : {}),
             ...(pendingAdded ? { client_id: clientId } : {}),
@@ -2069,7 +2075,10 @@ export function draw(app) {
     if (stopSt.phase === 'stopping' && !stopSt.forced) scheduleStopEscalate(app)
     else if (stopSt.phase === 'hidden' || stopSt.phase === 'ready') { clearTimeout(stopEscalateTimer); stopEscalateTimer = null }
     const sendButton = $('.pg-compose .send')
-    sendButton.dataset.tip = busy ? tt('排队发送', 'Queue message') : tt('发送', 'Send')
+    const queue = queueOf(app)
+    sendButton.dataset.tip = queue.running ? tt('中断并发送', 'Interrupt and send')
+        : queue.held ? tt('立即处理', 'Send now') : tt('发送', 'Send')
+    if (busy || queue.held) sendButton.dataset.tip += tt(`（${label('mod+enter')} 排队）`, ` (${label('mod+enter')} to queue)`)
     sendButton.setAttribute('aria-label', sendButton.dataset.tip)
     // until the models were read once, nothing is said about them (a host that does not answer is not "no model")
     const model = $('.pick.model'), m = current(app), usable = !sources.read || (ready(app) && !!m)

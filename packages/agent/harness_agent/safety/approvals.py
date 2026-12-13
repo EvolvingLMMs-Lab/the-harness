@@ -180,8 +180,12 @@ class Approvals:
         structured_detail = detail if isinstance(detail, dict) and detail else presented.get("detail")
         clean_what = presented["what"] if (not what or approval_ssot.is_host_bridge_tool(str(what)) or "— {" in str(what)) else str(what)
 
+        # Keep the requesting turn: the worker may already be on its successor by the next poll.
+        job = getattr(self.life, "current", {}).get(chat)
         scope_key = (str(chat), str(canonical_verb or eff or ""))
         with self._lock:
+            if job is not None and job.stopped:
+                return "cancelled", job.stopped
             if scope_key[1] and eff not in ("login", "credentials") and scope_key in self._session_allowed:
                 return "approved", "allowed for this session"
             req_id = self._new_id()
@@ -247,7 +251,9 @@ class Approvals:
                               "data": {"id": req_id, "what": clean_what, "chat": chat, "notified": True},
                               "source": "agent"})
         while not waited.wait(1.0):
-            stopped = self.life.stopping(chat)
+            stopped = job.stopped if job is not None else None
+            if not stopped and (job is None or self.life.current.get(chat) is job):
+                stopped = self.life.stopping(chat)
             expired = row["expires"] is not None and self.life.clock() >= row["expires"]
             if stopped or expired or self.life.closing.is_set():
                 self._end(req_id, "cancelled", stopped or ("nobody answered in time" if not self.life.closing.is_set()
