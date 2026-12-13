@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-13T07:12:49Z",
+ "updated": "2026-12-13T20:16:53Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -818,9 +818,67 @@
      "yanked": false,
      "readme": "computer/0.10.2/README.md",
      "changelog": "computer/0.10.2/CHANGELOG.md"
+    },
+    "0.10.3": {
+     "file": "computer/0.10.3/computer-0.10.3.tar.gz",
+     "sha256": "a617ca0c1835e36389cbc4daac1397d9486a717c367c548e5a45df1900efeb62",
+     "size": 206424,
+     "harness": ">=0.92.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "desktop"
+      ],
+      "embodiments": [
+       "computer",
+       "ubuntu"
+      ],
+      "skills": [
+       "desktop",
+       "physical",
+       "screens",
+       "windowtools"
+      ],
+      "benches": [
+       "computer"
+      ],
+      "spaces": [
+       "computer"
+      ],
+      "prompts": [
+       "computer",
+       "desktop"
+      ],
+      "experiments": [
+       "computer"
+      ],
+      "settings": [
+       "computer",
+       "physical",
+       "privacy"
+      ],
+      "host": [
+       "harness_computer.host"
+      ],
+      "workspaces": [
+       "apps",
+       "browser",
+       "desktop",
+       "display"
+      ]
+     },
+     "published": "2026-12-13T20:16:43Z",
+     "yanked": false,
+     "readme": "computer/0.10.3/README.md",
+     "changelog": "computer/0.10.3/CHANGELOG.md"
     }
    },
-   "latest": "0.10.2"
+   "latest": "0.10.3"
   },
   "discord": {
    "summary": "A Discord Bot channel with Gateway WebSocket events, owner binding, pairing and guild channel/thread policies",
@@ -891,9 +949,30 @@
      "published": "2026-12-13T07:12:49Z",
      "yanked": false,
      "readme": "email/0.1.0/README.md"
+    },
+    "0.2.0": {
+     "file": "email/0.2.0/email-0.2.0.tar.gz",
+     "sha256": "0fe48221a14b81ea3502a30c2771d344a8ed04e9bc8c6871082891c89b147e73",
+     "size": 14320,
+     "harness": ">=0.92.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "email"
+      ]
+     },
+     "published": "2026-12-13T20:16:45Z",
+     "yanked": false,
+     "readme": "email/0.2.0/README.md",
+     "changelog": "email/0.2.0/CHANGELOG.md"
     }
    },
-   "latest": "0.1.0"
+   "latest": "0.2.0"
   },
   "eval": {
    "summary": "Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement",
@@ -1225,9 +1304,37 @@
      "yanked": false,
      "readme": "external-agents/0.5.2/README.md",
      "changelog": "external-agents/0.5.2/CHANGELOG.md"
+    },
+    "0.6.0": {
+     "file": "external-agents/0.6.0/external-agents-0.6.0.tar.gz",
+     "sha256": "5c5a3f8447c01bb70dde0e5821ee2d423db481e1ecc940d315a98121df13bdc8",
+     "size": 124438,
+     "harness": ">=0.92.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "agents"
+      ],
+      "agents": [
+       "claude-code",
+       "codex"
+      ],
+      "host": [
+       "harness_external_agents.host"
+      ]
+     },
+     "published": "2026-12-13T20:16:46Z",
+     "yanked": false,
+     "readme": "external-agents/0.6.0/README.md",
+     "changelog": "external-agents/0.6.0/CHANGELOG.md"
     }
    },
-   "latest": "0.5.2"
+   "latest": "0.6.0"
   },
   "feishu": {
    "summary": "A Feishu / Lark bot channel with WebSocket events, owner binding, pairing and group policies",
@@ -1320,9 +1427,30 @@
      "yanked": false,
      "readme": "github/0.3.0/README.md",
      "changelog": "github/0.3.0/CHANGELOG.md"
+    },
+    "0.4.0": {
+     "file": "github/0.4.0/github-0.4.0.tar.gz",
+     "sha256": "36bd4d1b0eee179b8ab4ee092756711050a1ec3d831139d438592b7f6ae6e5eb",
+     "size": 27673,
+     "harness": ">=0.92.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "github"
+      ]
+     },
+     "published": "2026-12-13T20:16:50Z",
+     "yanked": false,
+     "readme": "github/0.4.0/README.md",
+     "changelog": "github/0.4.0/CHANGELOG.md"
     }
    },
-   "latest": "0.3.0"
+   "latest": "0.4.0"
   },
   "local-models": {
    "summary": "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL",
@@ -1502,9 +1630,30 @@
      "published": "2026-12-13T06:01:54Z",
      "yanked": false,
      "readme": "matrix/0.1.0/README.md"
+    },
+    "0.2.0": {
+     "file": "matrix/0.2.0/matrix-0.2.0.tar.gz",
+     "sha256": "7ca3e4306fd58a2cbd6d5b2b99f8fd7b7d5201512cea570eaf54d434027a8fc1",
+     "size": 8023,
+     "harness": ">=0.92.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "matrix"
+      ]
+     },
+     "published": "2026-12-13T20:16:52Z",
+     "yanked": false,
+     "readme": "matrix/0.2.0/README.md",
+     "changelog": "matrix/0.2.0/CHANGELOG.md"
     }
    },
-   "latest": "0.1.0"
+   "latest": "0.2.0"
   },
   "mcp-example": {
    "summary": "An example MCP server: unit conversion",
@@ -1787,9 +1936,30 @@
      "published": "2026-12-13T07:12:29Z",
      "yanked": false,
      "readme": "slack/0.1.0/README.md"
+    },
+    "0.2.0": {
+     "file": "slack/0.2.0/slack-0.2.0.tar.gz",
+     "sha256": "903744353a78d57d50a14edba29e41704829265fa5bc263f77575cfb60ab190e",
+     "size": 12782,
+     "harness": ">=0.92.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "slack"
+      ]
+     },
+     "published": "2026-12-13T20:16:53Z",
+     "yanked": false,
+     "readme": "slack/0.2.0/README.md",
+     "changelog": "slack/0.2.0/CHANGELOG.md"
     }
    },
-   "latest": "0.1.0"
+   "latest": "0.2.0"
   },
   "telegram": {
    "summary": "A Telegram Bot channel with HTTPS long-polling, owner binding, pairing and group policies",
