@@ -258,7 +258,7 @@ VOCABULARY: dict[str, Any] = {
     },
     "events": {
         "commons.message": {"line": "A message was posted in a Commons room.", "perceived": "all"},
-        "commons.reaction": {"line": "A reaction was added to a message in a Commons room.", "perceived": "all"},
+        "commons.reaction": {"line": "A reaction was added to or removed from a Commons message.", "perceived": "all"},
         "commons.room_created": {"line": "A new room was created in Commons.", "perceived": "all"},
         "commons.room_renamed": {"line": "A Commons room title was updated.", "perceived": "all"},
         "commons.room_deleted": {"line": "A Commons room was deleted.", "perceived": "all"},
@@ -402,6 +402,9 @@ def _replay_reaction(state: dict, row: dict) -> None:
     """Old reaction records are adds, even if a client sent the same add repeatedly."""
     sender, token = str(row.get("sender") or ""), str(row.get("reaction") or "")
     key = (sender, token)
+    if row.get("record") == "reaction_removed":
+        state.pop(key, None)
+        return
     previous = state.get(key)
     ts = row.get("time")
     if previous and isinstance(previous["time"], (int, float)):
@@ -547,6 +550,7 @@ class CommonsSpace:
             return
         msgs: list[dict[str, Any]] = []
         reactions: dict[str, dict] = {}
+        revisions: dict[str, int] = {}
         by_idem: dict[str, dict[str, Any]] = {}
         try:
             raw_text = path.read_text(encoding="utf-8", errors="replace")
@@ -571,10 +575,16 @@ class CommonsSpace:
                 ik = str(row.get("idempotency_key") or "").strip()
                 if ik and ik not in by_idem:
                     by_idem[ik] = row
-            elif rec_type == "reaction" and row.get("message_id") in reactions:
-                _replay_reaction(reactions[row["message_id"]], row)
+            elif rec_type in ("reaction", "reaction_removed") and row.get("message_id") in reactions:
+                mid = row["message_id"]
+                _replay_reaction(reactions[mid], row)
+                if isinstance(row.get("reaction_rev"), int):
+                    revisions[mid] = row["reaction_rev"]
         for msg in msgs:
-            msg["reactions"] = list(reactions[str(msg["id"])].values())
+            mid = str(msg["id"])
+            msg["reactions"] = list(reactions[mid].values())
+            if mid in revisions:
+                msg["reaction_rev"] = revisions[mid]
         self._messages[slug] = msgs
         self._idempotency_index[slug] = by_idem
         self._room_file_sizes[slug] = disk_size
@@ -1313,11 +1323,31 @@ class CommonsSpace:
         from_owner: bool = False,
         source: str | None = None,
     ) -> dict[str, Any]:
+        return self.set_reaction(
+            room, reaction, active=True, message_id=message_id, target_seq=target_seq,
+            sender_id=sender_id, sender_name=sender_name, from_owner=from_owner, source=source,
+        )
+
+    def set_reaction(
+        self, room: str, reaction: str, *, active: bool, sender_id: str, sender_name: str,
+        message_id: str | None = None, target_seq: int | None = None,
+        expected_reaction_rev: int | None = None, from_owner: bool = False, source: str | None = None,
+    ) -> dict[str, Any]:
+        """Set membership, never toggle on receipt. A message revision fences late retries."""
+        if not isinstance(active, bool):
+            raise ValueError("active must be a boolean")
+        if not active and not message_id and target_seq is None:
+            raise ValueError("removing a reaction requires message_id or target_seq")
+        if expected_reaction_rev is not None and (
+            type(expected_reaction_rev) is not int or expected_reaction_rev < 0
+        ):
+            raise ValueError("expected_reaction_rev must be a nonnegative integer")
         slug = self._resolve_room_slug(room)
         token = " ".join(str(reaction or "").split()).strip()
         if not token or len(token) > REACTION_MAX_LEN:
             raise ValueError(f"reaction must be 1..{REACTION_MAX_LEN} characters")
-        with self._lock:
+        with self._lock, self._room_lock(slug):
+            self._sync_room_from_disk_unlocked(slug)
             msgs = self._messages.get(slug) or []
             if not msgs:
                 raise ValueError(f"no messages in room {slug!r}")
@@ -1335,8 +1365,15 @@ class CommonsSpace:
                     raise ValueError(f"no message seq {wanted_seq} in room {slug!r}")
             else:
                 target = msgs[-1]
+            state = {(r["sender"], r["reaction"]): r for r in target["reactions"]}
+            rev = target.get("reaction_rev", 0)
+            changed = ((str(sender_id), token) in state) != active
+            if changed and expected_reaction_rev is not None and expected_reaction_rev != rev:
+                raise ValueError("stale reaction revision, read the message again")
             rec = {
-                "record": "reaction",
+                "record": "reaction" if active else "reaction_removed",
+                "active": active,
+                "reaction_rev": rev + int(changed),
                 "room": slug,
                 "message_id": str(target["id"]),
                 "target_seq": int(target.get("seq") or 0),
@@ -1346,29 +1383,34 @@ class CommonsSpace:
                 "from_owner": bool(from_owner),
                 "time": self.clock(),
             }
-            target.setdefault("reactions", []).append({
-                "reaction": token,
-                "sender": str(sender_id),
-                "name": str(sender_name or sender_id),
-                "time": rec["time"],
-            })
+            if not changed:
+                return {**rec, "changed": False}
             self._append_room_row(slug, rec)
-        self._emit_asp(
-            "commons.reaction",
-            {
-                "chat": f"room:{slug}",
-                "group_name": f"#{self._rooms[slug]['title']}",
-                "room": slug,
-                "message_id": rec["message_id"],
-                "reaction": token,
-                "sender": str(sender_id),
-                "name": str(sender_name or sender_id),
-                "others": True,
-                "time": rec["time"],
-            },
-            source=source,
-        )
-        return dict(rec)
+            _replay_reaction(state, rec)
+            target["reactions"] = list(state.values())
+            target["reaction_rev"] = rec["reaction_rev"]
+            try:
+                self._room_file_sizes[slug] = (self.rooms_dir / f"{slug}.jsonl").stat().st_size
+            except OSError:
+                self._room_file_sizes.pop(slug, None)
+            self._emit_asp(
+                "commons.reaction",
+                {
+                    "chat": f"room:{slug}",
+                    "group_name": f"#{self._rooms[slug]['title']}",
+                    "room": slug,
+                    "message_id": rec["message_id"],
+                    "reaction": token,
+                    "active": active,
+                    "reaction_rev": rec["reaction_rev"],
+                    "sender": rec["sender"],
+                    "name": rec["name"],
+                    "others": True,
+                    "time": rec["time"],
+                },
+                source=source,
+            )
+        return {**rec, "changed": True}
 
     def set_presence(
         self,
