@@ -1503,7 +1503,11 @@ class TreeGitRepo:
         if include_nodes:
             marker = "@@HARNESS_COMMIT@@"
             fmt = f"{marker}%H%x1f%h%x1f%an%x1f%ai%x1f%s"
-            res = _run_git(self.dir, "log", f"-n{eff_limit}", "--name-only", f"--format={fmt}", check=False)
+            # Match commit_diff: a merge changes the paths relative to its first parent.
+            res = _run_git(
+                self.dir, "log", f"-n{eff_limit}", "--name-only", "--diff-merges=first-parent",
+                f"--format={fmt}", check=False,
+            )
             cur: dict[str, Any] | None = None
             for raw in res.stdout.split("\n"):
                 line = raw.rstrip("\r")
