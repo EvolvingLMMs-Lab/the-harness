@@ -485,6 +485,84 @@ class GitHubBtRepoResponderTests(TestCase):
         self.assertEqual(len(life.approvals.rows), 0)
         self.assertEqual(fixture.gh.comments, [])
 
+    def test_04_deny_send_norm_blocks_github_reply_even_in_auto_mode(self):
+        from harness_agent.places.chats import MAIN
+
+        clock = _Clock(1_796_115_600.0)
+        fixture = _GitHubSpaceFixture(repos="acme/app", wake="pulls_and_issues", reply_policy="auto", clock=clock)
+        self.closables.append(fixture)
+
+        observed: list[dict] = []
+
+        class _AutoNormInspectChat(ScriptedChat):
+            def __init__(self):
+                super().__init__(["<done>checked</done>", "<done>replied</done>"])
+
+            def complete(self, system, messages, **options):
+                cid = life.chats.find("github", "repo:acme-app")
+                evs = [r for r in life.chats.read(cid) if r.get("kind") == "github.notification"]
+                mid = evs[-1]["data"]["message"]
+                num = evs[-1]["data"].get("number")
+                verdict, reason = life.check(cid, "github.reply", obj=mid)
+                reply_out = life.act(cid, "github.reply", mid, {"text": f"Reply for #{num}"})
+                observed.append({
+                    "number": num,
+                    "level": life.levels.get(cid),
+                    "verdict": verdict,
+                    "reason": reason,
+                    "reply": reply_out,
+                })
+                return super().complete(system, messages, **options)
+
+        life = self._make_life("gh-bt-auto-deny-norm", _AutoNormInspectChat(), clock)
+        self._connect_github(
+            life,
+            fixture,
+            values={"repos": "acme/app", "wake": "pulls_and_issues", "reply_policy": "auto"},
+        )
+        self.assertEqual(life.places["github"].vocabulary()["verbs"]["github.reply"]["effect"], "send")
+
+        life.levels[MAIN] = "owner"
+        life.grant_owner_place_norm("github", "send")
+        res = life.norm(
+            MAIN,
+            {
+                "op": "set",
+                "place": "github",
+                "mode": "custom",
+                "action": "deny",
+                "effects": ["send"],
+                "rule": "pause public replies",
+            },
+        )
+        self.assertTrue(res.get("ok"), res)
+
+        fixture.gh.open_item(
+            "acme/app", 88, kind="Issue", title="Blocked by norm",
+            updated="2026-12-01T10:00:00Z", author="alice",
+        )
+        _wait_for(lambda: len(observed) == 1)
+        blocked = observed[0]
+        self.assertEqual(blocked["level"], "other")
+        self.assertEqual(blocked["verdict"], "refuse")
+        self.assertEqual(blocked["reply"]["end"], "refused")
+        self.assertEqual(fixture.gh.comments, [])
+
+        lifted = life.norm(MAIN, {"op": "lift", "place": "github"})
+        self.assertTrue(lifted.get("ok"), lifted)
+
+        fixture.gh.comment_timestamp = "2026-12-01T10:06:00Z"
+        fixture.gh.open_item(
+            "acme/app", 89, kind="Issue", title="Allowed after norm lift",
+            updated="2026-12-01T10:05:00Z", author="bob",
+        )
+        _wait_for(lambda: len(observed) == 2)
+        allowed = observed[1]
+        self.assertEqual(allowed["level"], "other")
+        self.assertEqual(allowed["verdict"], "allow")
+        self.assertEqual(allowed["reply"]["end"], "done")
+        self.assertEqual(len(fixture.gh.comments), 1)
+
 
 if __name__ == "__main__":
     import unittest

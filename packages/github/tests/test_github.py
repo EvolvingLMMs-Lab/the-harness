@@ -712,9 +712,10 @@ class RepliesAndContext(unittest.TestCase):
                 out = await w.agent.act("github.reply", msg, {"text": "Fixed"})
                 self.assertEqual((out.end, out.reason.code), (End.REFUSED, "github.replies_disabled"))
 
-            # 2. auto mode declares effect="change", scopes to watched repos, blocks duplicate & burst loops.
+            # 2. approve and auto modes both keep effect="send"; auto scopes to watched repos and caps bursts.
+            self.assertEqual(github.build_vocabulary("approve")["verbs"]["github.reply"]["effect"], "send")
             async with World(wake="pulls_and_issues", repos="acme/app", reply_policy="auto") as w:
-                self.assertEqual(w.space.space.vocabulary["verbs"]["github.reply"]["effect"], "change")
+                self.assertEqual(w.space.space.vocabulary["verbs"]["github.reply"]["effect"], "send")
 
                 # Unwatched repo notification -> refused.
                 w.gh.notify(99, reason="mention", kind="Issue", title="Other repo",

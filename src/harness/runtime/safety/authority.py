@@ -146,14 +146,16 @@ def evaluate_policy(
     norms=(),
     place_id: str | None = None,
     reply_approval: bool = False,
+    reply_policy: str | None = None,
 ) -> tuple[str, str]:
     """Single canonical policy evaluation combining scoped norms, fixed L4 safety rules,
     and (for owner turns only) chat execution mode."""
     eff = (effect or "change").lower()
+    effective_reply_policy = str(reply_policy or ("approve" if reply_approval else "")).strip().lower()
     owner_norm_allows = False
     owner_norm_denies = False
     if (
-        (level in ("own", "owner") or (level == "other" and reply_approval))
+        (level in ("own", "owner") or (level == "other" and effective_reply_policy in ("approve", "auto")))
         and place_id is not None
         and eff != "read"
     ):
@@ -188,23 +190,27 @@ def evaluate_policy(
         in_chat=in_chat,
         place_id=place_id,
     )
-    if (
-        level == "other"
-        and reply_approval
+    is_scoped_reply_send = (
+        effective_reply_policy in ("approve", "auto")
         and place_kind == "space"
         and own_place
         and in_chat
         and proactive == "do"
         and eff == "send"
         and verb != "task"
-    ):
-        if owner_norm_allows and not owner_norm_denies:
+    )
+    if level == "other" and is_scoped_reply_send:
+        if effective_reply_policy == "auto" and not owner_norm_denies:
             return "allow", ""
-        return "approve", f"{verb or 'this action'} is {eff}: it runs only with the owner's approval"
+        if effective_reply_policy == "approve":
+            if owner_norm_allows and not owner_norm_denies:
+                return "allow", ""
+            return "approve", f"{verb or 'this action'} is {eff}: it runs only with the owner's approval"
     if (
         level == "own"
         and verdict == "approve"
-        and owner_norm_allows
+        and (owner_norm_allows or (is_scoped_reply_send and effective_reply_policy == "auto"))
+        and not owner_norm_denies
         and proactive == "do"
         and own_place
         and eff in APPROVE
@@ -215,7 +221,7 @@ def evaluate_policy(
     if (
         mode == "auto"
         and verdict == "approve"
-        and owner_norm_allows
+        and (owner_norm_allows or (is_scoped_reply_send and effective_reply_policy == "auto"))
         and not owner_norm_denies
         and eff in APPROVE
     ):

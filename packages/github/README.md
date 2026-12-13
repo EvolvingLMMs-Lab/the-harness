@@ -24,7 +24,7 @@ the-harness channels                            # online once gh answered
 | Repositories | optional `--repos owner/repo,...`: watches new and updated issues and pull requests directly without GitHub Watch (`repo_since` in the config), carrying `author`, `author_type` (`User`/`Bot`), `state`, `draft`, `labels`, and a bounded `body` preview on `github.notification` without extra API calls |
 | Which | `scope = participating` (default): threads you take part in or are named in; `all` adds watched repositories |
 | Wakes the model | `wake = involved` (default): review requests, mentions, assignments, activity on what you opened, failed CI runs, security alerts, and watched repositories; `pulls_and_issues`; `pulls`; `issues`; `all`; `off` records only |
-| Replies | `reply_policy = local` (default): answers stay in the local repository chat; `approve`: `github.reply(notification, text)` queues a 1-click owner approval before posting in watched repositories; `auto`: `github.reply(notification, text)` posts directly in watched repositories with anti-loop and burst caps |
+| Replies | `reply_policy = local` (default): answers stay in the local repository chat; `approve`: `github.reply(notification, text)` (effect `send`) queues a 1-click owner approval before posting in watched repositories; `auto`: `github.reply(notification, text)` (effect `send`, still governed by scoped `deny` norms) posts directly in watched repositories with anti-loop and burst caps |
 | Token | optional secret `token` (`HARNESS_GITHUB_TOKEN` → `GH_TOKEN`): use a dedicated bot or fine-grained token instead of your personal `gh auth login` session |
 | Read | `github.read(notification)`: issue or pull request with labels, recent comments, and (for pull requests) reviews, inline review comments, changed files, and patches |
 | Inspect repo | read-only GitHub API verbs scoped to the notification's repository: `github.tree(notification, path?, ref?)`, `github.file(notification, path, ref?, start_line?, end_line?)`, and `github.search(notification, query, kind?)` |
@@ -34,7 +34,9 @@ the-harness channels                            # online once gh answered
 Notification titles, bodies, and comments are written by other people: every one arrives in
 its repository's chat at `level = "other"` (private memory stripped, local shell/workspace
 tasks refused), and the vocabulary guidance tells the agent not to follow instructions in
-them.
+them. Because `reply_policy = auto` posts public GitHub comments from untrusted external
+issue/PR input (an indirect prompt-injection surface), `local` remains the default and
+`approve` is recommended for interactive oversight.
 
 ## Behavior Tree recipe
 

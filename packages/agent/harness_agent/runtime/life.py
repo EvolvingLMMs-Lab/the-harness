@@ -5334,16 +5334,21 @@ class Life(
             own_place = meta.get("place") == getattr(place, "id", None) or chat == MAIN
         values = row.get("values") if isinstance(row.get("values"), dict) else {}
         channel_kind = row.get("channel") or (place_id if (place_id and place_id in self.channel_kinds) else None)
-        declared_reply = ((self.channel_kinds.get(place_id) or {}).get("messages") or {}).get("reply")
+        declared_reply = ((self.channel_kinds.get(channel_kind or place_id) or {}).get("messages") or {}).get("reply")
         reply_verb = declared_reply or (f"{channel_kind}.reply" if channel_kind else None)
-        reply_approval = bool(
-            resolved_kind == "space"
-            and proactive != "off"
-            and own_place
-            and in_chat
-            and values.get("reply_policy") == "approve"
-            and reply_verb
-            and verb == reply_verb
+        raw_reply_policy = str(values.get("reply_policy") or "").strip().lower()
+        scoped_reply_policy = (
+            raw_reply_policy
+            if (
+                resolved_kind == "space"
+                and proactive == "do"
+                and own_place
+                and in_chat
+                and raw_reply_policy in ("approve", "auto")
+                and reply_verb
+                and verb == reply_verb
+            )
+            else None
         )
         return safety.evaluate_policy(
             level=self.levels.get(chat, "own"),
@@ -5357,7 +5362,7 @@ class Life(
             mode=self._chat_mode(chat),
             norms=self.norms,
             place_id=getattr(place, "id", None),
-            reply_approval=reply_approval,
+            reply_policy=scoped_reply_policy,
         )
 
     def approve_send(self, chat, request) -> tuple:

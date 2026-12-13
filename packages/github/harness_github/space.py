@@ -34,7 +34,7 @@ Acting on them:
   github.search     Search code or issues strictly within the thread's repository (read).
   github.mark_read  Mark the thread read on GitHub (change).
   github.reply      Reply to a watched repository's issue or pull request under `reply_policy`
-                    (`local`, `approve`, or `auto`).
+                    (`local`, `approve`, or `auto`; effect `send`).
   github.comment    Comment on any thread's issue or pull request (send: the agent's approvals
                     ask first).
 
@@ -126,7 +126,6 @@ SEARCH_PARAMS = {
 
 def build_vocabulary(reply_policy: str = "local", repos: tuple[str, ...] = ()) -> dict[str, Any]:
     """Build the GitHub space vocabulary for the configured `reply_policy` and watched repos."""
-    reply_effect = "change" if reply_policy == "auto" else "send"
     watched_note = f" Watched repositories: {', '.join(repos)}." if repos else " No watched repositories configured."
     if reply_policy == "auto":
         policy_guidance = (
@@ -187,7 +186,7 @@ def build_vocabulary(reply_policy: str = "local", repos: tuple[str, ...] = ()) -
                                  "stale": "allow", "outcomes": ["done", "refused", "failed"],
                                  "reasons": ["github.unknown_thread", "gh.failed", "gh.missing"]},
             "github.reply": {"line": "Reply to a watched repository's issue or pull request.",
-                             "object": "github.notification", "params": TEXT, "effect": reply_effect,
+                             "object": "github.notification", "params": TEXT, "effect": "send",
                              "default": {"end": "refused", "reason": {"code": "github.unknown_thread"}},
                              "stale": "allow", "outcomes": ["done", "refused", "failed", "unknown"],
                              "reasons": ["github.unknown_thread", "github.replies_disabled", "github.unwatched_repo",
