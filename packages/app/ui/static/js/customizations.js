@@ -1567,6 +1567,8 @@ async function renderTree(app, body) {
                 detailStatus.textContent = tt('差异加载失败，重新选择提交重试', 'Could not load diff. Select the commit to retry.')
                 active?.setAttribute('aria-pressed', 'false')
                 active = null
+                changedNodes = new Set()
+                drawCanvas({ refit: true })
                 return
             }
             // Keep historic or deleted node names visible even if no live node remains to highlight.
