@@ -99,6 +99,14 @@ class Commands:
                     self.problem(error)
                     continue
                 self.note(f"set {name} = {value}")
+            elif section == "access" and client is not None:
+                try:
+                    parsed = value if key == "mode" else value.lower() in ("true", "on", "yes", "1")
+                    client.post("settings", {"key": name, "value": parsed})
+                except Exception as error:  # noqa: BLE001
+                    self.problem(error)
+                    continue
+                self.note(f"set {name} = {value}")
             elif section in SCHEMA and key in SCHEMA[section]:
                 spec = SCHEMA[section][key]
                 kind = spec.kind
@@ -133,6 +141,23 @@ class Commands:
     def do_permissions(self, _):
         """/permissions: what waits for your approval and what is allowed (Safety & Defaults)."""
         self._settings(pages=("safety",), title="Permissions")
+
+    def do_access(self, _):
+        """/access: per-identity Tools & Access (default policy, MCP, global skills, capabilities)."""
+        self._settings(pages=("access",), title="Tools & Access")
+
+    def do_tree(self, _):
+        """/tree: browse and manage the active identity's Behavior Tree."""
+        if not self._agent_mode():
+            self.note("/tree is for an identity's chat: the-harness --identity ID", "yellow")
+            return
+
+        async def show():
+            client = await self._request(self._client)
+            if client is not None:
+                await self._view(library.tree_view(client))
+
+        self.app.create_background_task(self._guarded(show))
 
     def do_mode(self, words):
         """/mode [plan | ask | auto | full]: show or switch the 4-level execution mode for this chat."""
@@ -2104,9 +2129,10 @@ class Commands:
         self.app.create_background_task(self._guarded(show))
 
     def do_customizations(self, _):
-        """/customizations: menu for library/behavior tree, skills, memory, rules, and MCP."""
+        """/customizations: menu for Behavior Tree, Tools & Access, skills, memory, rules, and MCP."""
         items = (
-            ("Library / Behavior tree", lambda: self.do_library("")),
+            ("Behavior tree", lambda: self.do_tree("")),
+            ("Tools & Access", lambda: self.do_access("")),
             ("Skills", lambda: self.do_skills("")),
             ("Memory", lambda: self.do_memory("")),
             ("Rules", lambda: self.do_rules("")),

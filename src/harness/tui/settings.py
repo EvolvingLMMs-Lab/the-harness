@@ -13,7 +13,7 @@ import os
 from types import SimpleNamespace
 from urllib.parse import quote
 
-from .. import model_list
+from .. import access as access_mod, model_list
 from ..core import format as formats
 from ..settings import CATALOG_PAGES, page_of as _catalog_page_of, resolve_page as _catalog_resolve_page
 from . import views
@@ -27,20 +27,28 @@ LEGACY_PAGE_ALIASES = {
     "model": "model",
     "models": "model",
     "models & providers": "model",
+    "models & agents": "model",
     "permissions and limits": "safety",
     "permissions": "safety",
     "safety": "safety",
     "safety & defaults": "safety",
     "computer": "safety",
-    "packages": "integrations",
-    "connectors": "integrations",
-    "integrations": "integrations",
+    "rules": "rules",
+    "instructions": "rules",
+    "skills": "skills",
+    "mcp": "mcp",
+    "mcp & connectors": "mcp",
+    "connectors": "mcp",
+    "packages": "packages",
+    "integrations": "packages",
     "about": "about",
     "data & about": "about",
     "personalization": "profile",
     "profile": "profile",
     "profile & persona": "profile",
     "data": "profile",
+    "access": "access",
+    "tools & access": "access",
     "budget": "budget",
     "budget & autonomy": "budget",
     "usage": "usage",
@@ -48,6 +56,8 @@ LEGACY_PAGE_ALIASES = {
     "channels & sources": "channels",
     "what it learned": "learned",
     "learned": "learned",
+    "memory": "learned",
+    "memory & learning": "learned",
     "learning & memory": "learned",
 }
 PROACTIVE_CHOICES = ("off", "learn", "do")
@@ -853,6 +863,85 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                         "page": "budget",
                         "shown": True,
                     }
+                try:
+                    access_snap = await asyncio.to_thread(
+                        resolved_host.get,
+                        f"/api/agent/access?identity={quote(str(active_identity), safe='')}",
+                    )
+                except Exception:  # noqa: BLE001
+                    access_snap = None
+                if isinstance(access_snap, dict) and isinstance(access_snap.get("access"), dict):
+                    pol = access_mod.normalize_access(access_snap.get("access"))
+                    own["access.mode"] = pol["mode"]
+                    schema.setdefault("access", {})["mode"] = {
+                        "name": "access.mode",
+                        "title": {"en": "New global tools & skills", "zh": "新增全局工具与技能"},
+                        "about": {"en": "", "zh": ""},
+                        "type": "choice",
+                        "choices": ["all", "selected"],
+                        "labels": {
+                            "all": {"en": "Inherit global", "zh": "默认继承全局"},
+                            "selected": {"en": "Selected only", "zh": "仅允许勾选"},
+                        },
+                        "default": "all",
+                        "scope": "identity",
+                        "page": "access",
+                        "shown": True,
+                    }
+                    for cap_id, cap_zh, cap_en in (
+                        ("web_search", "联网搜索", "Web search"),
+                        ("browser", "后台浏览器", "Background browser"),
+                        ("desktop", "桌面控制", "Computer control"),
+                        ("subagents", "子代理", "Sub-agents"),
+                    ):
+                        cap_key = f"capability.{cap_id}"
+                        cap_full = f"access.{cap_key}"
+                        own[cap_full] = access_mod.allows_capability(pol, cap_id)
+                        schema.setdefault("access", {})[cap_key] = {
+                            "name": cap_full,
+                            "title": {"en": cap_en, "zh": cap_zh},
+                            "about": {"en": "", "zh": ""},
+                            "type": "bool",
+                            "default": True,
+                            "scope": "identity",
+                            "page": "access",
+                            "shown": True,
+                        }
+                    for srv in access_snap.get("mcp_servers") or ():
+                        sname = str(srv.get("name") or "").strip()
+                        if not sname:
+                            continue
+                        label = str(srv.get("title") or sname)
+                        mkey = f"mcp.{sname}"
+                        mfull = f"access.{mkey}"
+                        own[mfull] = bool(srv.get("enabled", True)) and access_mod.allows_item(pol, "mcp", sname)
+                        schema.setdefault("access", {})[mkey] = {
+                            "name": mfull,
+                            "title": {"en": f"MCP · {label}", "zh": f"MCP · {label}"},
+                            "about": {"en": "", "zh": ""},
+                            "type": "bool",
+                            "default": True,
+                            "scope": "identity",
+                            "page": "access",
+                            "shown": True,
+                        }
+                    for sk in access_snap.get("global_skills") or ():
+                        sname = str(sk.get("name") or "").strip()
+                        if not sname or sk.get("locked"):
+                            continue
+                        skey = f"skill.{sname}"
+                        sfull = f"access.{skey}"
+                        own[sfull] = bool(sk.get("on", True)) and access_mod.allows_item(pol, "skills", sname)
+                        schema.setdefault("access", {})[skey] = {
+                            "name": sfull,
+                            "title": {"en": f"Skill · {sname}", "zh": f"技能 · {sname}"},
+                            "about": {"en": "", "zh": ""},
+                            "type": "bool",
+                            "default": True,
+                            "scope": "identity",
+                            "page": "access",
+                            "shown": True,
+                        }
             except Exception:
                 own = None
         elif client is not None:
