@@ -19,6 +19,7 @@ import check as package_check  # noqa: E402
 EXAMPLES = (
     ROOT / "examples/minimal-package",
     ROOT / "examples/minimal-channel",
+    ROOT / "examples/boot-splash",
 )
 FOLDER_TRIAGE = ROOT / "examples/folder-triage-skill"
 

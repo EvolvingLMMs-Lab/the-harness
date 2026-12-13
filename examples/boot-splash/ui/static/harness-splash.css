@@ -1,0 +1,103 @@
+/* Minimal built-in desktop boot splash styles for `examples/boot-splash`.
+   Every CSS custom property is explicitly declared on `#hb-harness-splash`. */
+
+#hb-harness-splash {
+  --hs-bg: #0c0d10;
+  --hs-fg: #f0efe9;
+  --hs-muted: rgba(240, 239, 233, 0.56);
+  --hs-accent: #f0893e;
+  --hs-track: rgba(240, 239, 233, 0.14);
+  --hs-border: rgba(240, 239, 233, 0.12);
+  --hs-sans: 'PingFang SC', 'Noto Sans SC', 'Helvetica Neue', system-ui, -apple-system, sans-serif;
+  --hs-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, monospace;
+
+  position: fixed;
+  inset: 0;
+  z-index: 2147482500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--hs-bg);
+  color: var(--hs-fg);
+  font-family: var(--hs-sans);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 1;
+  transition: opacity 260ms ease;
+}
+
+#hb-harness-splash[data-theme="light"] {
+  --hs-bg: #f5f4f0;
+  --hs-fg: #141519;
+  --hs-muted: rgba(20, 21, 25, 0.54);
+  --hs-accent: #d96b1f;
+  --hs-track: rgba(20, 21, 25, 0.12);
+  --hs-border: rgba(20, 21, 25, 0.12);
+}
+
+#hb-harness-splash.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#hb-harness-splash .hs-card {
+  width: min(420px, calc(100vw - 48px));
+  padding: 28px 30px;
+  border: 1px solid var(--hs-border);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  text-align: center;
+}
+
+#hb-harness-splash .hs-tag {
+  font-family: var(--hs-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--hs-muted);
+}
+
+#hb-harness-splash .hs-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--hs-fg);
+}
+
+#hb-harness-splash .hs-track {
+  position: relative;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--hs-track);
+  overflow: hidden;
+}
+
+#hb-harness-splash .hs-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  background: var(--hs-accent);
+  border-radius: 999px;
+  animation: hb-hs-fill 2.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+#hb-harness-splash .hs-identity {
+  font-family: var(--hs-mono);
+  font-size: 12px;
+  color: var(--hs-muted);
+}
+
+#hb-harness-splash .hs-hint {
+  font-size: 11px;
+  color: var(--hs-muted);
+  margin-top: 6px;
+}
+
+@keyframes hb-hs-fill {
+  from { width: 0%; }
+  to { width: 100%; }
+}

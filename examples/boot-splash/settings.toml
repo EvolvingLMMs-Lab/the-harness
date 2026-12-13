@@ -1,0 +1,22 @@
+[boot]
+applies = "now"
+page = "general"
+title = { en = "Boot animation", zh = "开机动画" }
+
+[boot.animation]
+default = "off"
+kind = "choice"
+choices = ["off"]
+options = "harness_boot_splash.splashes:animation_options"
+about = "Startup splash animation provided by an installed splash package"
+about_zh = "应用与终端启动时的开机动画。"
+title = { en = "Boot animation", zh = "开机动画" }
+labels = { off = { en = "Off", zh = "关闭" } }
+
+[boot.sound]
+default = true
+kind = "bool"
+surfaces = ["app"]
+about = "Sound effects and voice during the desktop boot animation"
+about_zh = "桌面端开机动画的音效与配音。"
+title = { en = "Boot sound", zh = "开机音效" }

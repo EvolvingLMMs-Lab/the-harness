@@ -197,6 +197,7 @@ def build_pythonpath(root: Path = ROOT, existing: str | None = None, sep: str = 
 def js_test_files(root: Path = ROOT) -> list[str]:
     """Return sorted relative JS test file paths for `node --test`."""
     found = sorted(glob.glob(str(root / "packages/app/ui/static/js/*.test.mjs")))
+    found.extend(sorted(glob.glob(str(root / "examples/*/tests/*.test.mjs"))))
     md_test = root / "tests/markdown.test.mjs"
     if md_test.is_file():
         found.append(str(md_test))
@@ -215,7 +216,7 @@ def run_group(group: str, *, base: str = "origin/main", root: Path = ROOT, verbo
     base_env.pop("OPENROUTER_API_KEY", None)
 
     if group == "lint":
-        return _run([py, "-m", "ruff", "check", "--isolated", "--select", "E9,F63,F7", "src", "tests", "tools"],
+        return _run([py, "-m", "ruff", "check", "--isolated", "--select", "E9,F63,F7", "src", "tests", "tools", "examples"],
                     env=base_env, cwd=root)
 
     if group == "core":

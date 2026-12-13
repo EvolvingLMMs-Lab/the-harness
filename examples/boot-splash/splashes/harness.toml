@@ -1,0 +1,9 @@
+id = "harness"
+title = { en = "The Harness", zh = "极简终端" }
+aliases = ["minimal", "default", "极简"]
+entry = "harness-splash.mjs"
+styles = ["harness-splash.css"]
+backdrop = { dark = "#0c0d10", light = "#f5f4f0" }
+supports_theme = true
+tui = "harness_boot_splash.default_splash:render_frame"
+duration = 2.6

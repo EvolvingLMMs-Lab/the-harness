@@ -1,0 +1,116 @@
+/* Styles for the boot-splash plugin curtain, overlay guard, and preview switcher bar.
+   Loaded dynamically from /static/boot-splash/boot.css by plugin.mjs.
+   Every CSS custom property used below is explicitly declared on its scoped root. */
+
+.hb-boot-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147482000;
+  pointer-events: none;
+}
+
+.hb-boot-curtain {
+  --hb-curtain-bg: #0b0b0c;
+  position: fixed;
+  inset: 0;
+  z-index: 2147482900;
+  background: var(--hb-curtain-bg);
+  pointer-events: none;
+}
+
+#hb-switcher {
+  --sw-font: 'PingFang SC', 'Noto Sans SC', 'Helvetica Neue', system-ui, -apple-system, sans-serif;
+  --sw-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, monospace;
+  --sw-bg: rgba(16, 16, 20, 0.84);
+  --sw-bd: rgba(255, 255, 255, 0.16);
+  --sw-fg: #f0efe9;
+  --sw-muted: rgba(240, 239, 233, 0.72);
+  --sw-accent: #f0893e;
+  --sw-accent-fg: #111113;
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: var(--sw-bg);
+  border: 1px solid var(--sw-bd);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+  color: var(--sw-fg);
+  font-family: var(--sw-font);
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+#hb-switcher.is-collapsed {
+  left: auto;
+  right: 12px;
+  transform: none;
+  padding: 4px 8px;
+}
+
+#hb-switcher .sw-sep {
+  width: 1px;
+  height: 15px;
+  background: var(--sw-bd);
+  margin: 0 2px;
+  flex: none;
+}
+
+#hb-switcher .sw-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--sw-muted);
+  font-family: var(--sw-font);
+  font-size: 12px;
+  line-height: 1;
+  padding: 5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+#hb-switcher .sw-btn:hover {
+  color: var(--sw-fg);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+#hb-switcher .sw-btn.on {
+  color: var(--sw-accent-fg);
+  background: var(--sw-accent);
+  border-color: var(--sw-accent);
+  font-weight: 600;
+}
+
+#hb-switcher .sw-btn.sw-sub {
+  font-family: var(--sw-mono);
+  font-size: 11px;
+  padding: 5px 8px;
+}
+
+#hb-switcher .sw-btn.sw-sub.on {
+  color: var(--sw-fg);
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+@media (max-width: 1120px) {
+  #hb-switcher:not(.is-collapsed) {
+    width: auto;
+    flex-wrap: wrap;
+    border-radius: 16px;
+  }
+}

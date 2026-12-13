@@ -1,0 +1,10 @@
+[package]
+name = "boot-splash"
+version = "0.1.0"
+summary = "Pluggable startup boot animation engine and minimal reference splash for the desktop app and terminal chat"
+harness = ">=0.91.2,<2"
+license = "MIT"
+
+[provides]
+host = "harness_boot_splash.host"
+settings = ["boot"]
