@@ -1395,23 +1395,24 @@ class CommonsSpace:
                 self._room_file_sizes[slug] = (self.rooms_dir / f"{slug}.jsonl").stat().st_size
             except OSError:
                 self._room_file_sizes.pop(slug, None)
-            self._emit_asp(
-                "commons.reaction",
-                {
-                    "chat": f"room:{slug}",
-                    "group_name": f"#{self._rooms[slug]['title']}",
-                    "room": slug,
-                    "message_id": rec["message_id"],
-                    "reaction": token,
-                    "active": active,
-                    "reaction_rev": rec["reaction_rev"],
-                    "sender": rec["sender"],
-                    "name": rec["name"],
-                    "others": True,
-                    "time": rec["time"],
-                },
-                source=source,
-            )
+            group_name = f"#{self._rooms[slug]['title']}"
+        self._emit_asp(
+            "commons.reaction",
+            {
+                "chat": f"room:{slug}",
+                "group_name": group_name,
+                "room": slug,
+                "message_id": rec["message_id"],
+                "reaction": token,
+                "active": active,
+                "reaction_rev": rec["reaction_rev"],
+                "sender": rec["sender"],
+                "name": rec["name"],
+                "others": True,
+                "time": rec["time"],
+            },
+            source=source,
+        )
         return {**rec, "changed": True}
 
     def set_presence(
