@@ -379,6 +379,119 @@ class NoneContentCompactionAndStreamingTests(unittest.TestCase):
         self.assertEqual(calls[0]["id"], "call_0")
         self.assertEqual(calls[1]["id"], "call_1")
 
+        # [0, null]: explicit index 0 followed by null index with distinct ID must NOT merge into slot 0
+        zero_then_null = [
+            b'data: {"id": "c2", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "a", "arguments": "{}"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c2", "choices": [{"delta": {"tool_calls": [{"index": null, "id": "call_b", "function": {"name": "b", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        assembled_0_null = _read_sse(zero_then_null)
+        calls_0_null = assembled_0_null["choices"][0]["message"]["tool_calls"]
+        self.assertEqual(len(calls_0_null), 2)
+        self.assertEqual(calls_0_null[0]["id"], "call_a")
+        self.assertEqual(calls_0_null[0]["function"], {"name": "a", "arguments": "{}"})
+        self.assertEqual(calls_0_null[1]["id"], "call_b")
+        self.assertEqual(calls_0_null[1]["function"], {"name": "b", "arguments": "{}"})
+
+        # [null, null] with distinct IDs and id-less argument continuations attach to their own calls
+        null_then_null = [
+            b'data: {"id": "c3", "choices": [{"delta": {"tool_calls": [{"index": null, "id": "call_a", "function": {"name": "a", "arguments": "{\\"x\\":"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c3", "choices": [{"delta": {"tool_calls": [{"index": null, "function": {"arguments": "1}"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c3", "choices": [{"delta": {"tool_calls": [{"index": null, "id": "call_b", "function": {"name": "b", "arguments": "{\\"y\\":"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c3", "choices": [{"delta": {"tool_calls": [{"index": null, "function": {"arguments": "2}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        assembled_null_null = _read_sse(null_then_null)
+        calls_null_null = assembled_null_null["choices"][0]["message"]["tool_calls"]
+        self.assertEqual(len(calls_null_null), 2)
+        self.assertEqual(calls_null_null[0]["id"], "call_a")
+        self.assertEqual(calls_null_null[0]["function"], {"name": "a", "arguments": '{"x":1}'})
+        self.assertEqual(calls_null_null[1]["id"], "call_b")
+        self.assertEqual(calls_null_null[1]["function"], {"name": "b", "arguments": '{"y":2}'})
+
+        # [null, 0] and repeated explicit [0, 0] with distinct IDs must also stay separate
+        null_then_zero = [
+            b'data: {"id": "c4", "choices": [{"delta": {"tool_calls": [{"index": null, "id": "call_a", "function": {"name": "a", "arguments": "{}"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c4", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_b", "function": {"name": "b", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        calls_null_0 = _read_sse(null_then_zero)["choices"][0]["message"]["tool_calls"]
+        self.assertEqual([(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in calls_null_0], [
+            ("call_a", "a", "{}"),
+            ("call_b", "b", "{}"),
+        ])
+
+        duplicate_explicit_idx = [
+            b'data: {"id": "c5", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "a", "arguments": "{\\"k\\":"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c5", "choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c5", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_b", "function": {"name": "b", "arguments": "{\\"k\\":"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c5", "choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "2}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        calls_dup_idx = _read_sse(duplicate_explicit_idx)["choices"][0]["message"]["tool_calls"]
+        self.assertEqual([(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in calls_dup_idx], [
+            ("call_a", "a", '{"k":1}'),
+            ("call_b", "b", '{"k":2}'),
+        ])
+
+        # [null, null] with repeated same ID merges into the same slot (no duplicate call)
+        null_same_id = [
+            b'data: {"id": "c6", "choices": [{"delta": {"tool_calls": [{"index": null, "id": "call_a", "function": {"name": "a", "arguments": "{\\"k\\":"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c6", "choices": [{"delta": {"tool_calls": [{"index": null, "id": "call_a", "function": {"arguments": "1}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        calls_same_id = _read_sse(null_same_id)["choices"][0]["message"]["tool_calls"]
+        self.assertEqual([(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in calls_same_id], [
+            ("call_a", "a", '{"k":1}'),
+        ])
+
+        # [null, null] without IDs: distinct complete calls stay separate while split-name stream merges
+        null_no_id_two_calls = [
+            b'data: {"id": "c7", "choices": [{"delta": {"tool_calls": [{"index": null, "function": {"name": "a", "arguments": "{}"}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c7", "choices": [{"delta": {"tool_calls": [{"index": null, "function": {"name": "b", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        calls_no_id_two = _read_sse(null_no_id_two_calls)["choices"][0]["message"]["tool_calls"]
+        self.assertEqual([(c["function"]["name"], c["function"]["arguments"]) for c in calls_no_id_two], [
+            ("a", "{}"),
+            ("b", "{}"),
+        ])
+
+        null_no_id_split_name = [
+            b'data: {"id": "c8", "choices": [{"delta": {"tool_calls": [{"index": null, "function": {"name": "get_", "arguments": ""}}]}, "finish_reason": null}]}\n',
+            b"\n",
+            b'data: {"id": "c8", "choices": [{"delta": {"tool_calls": [{"index": null, "function": {"name": "time", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}\n',
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+        calls_split_name = _read_sse(null_no_id_split_name)["choices"][0]["message"]["tool_calls"]
+        self.assertEqual([(c["function"]["name"], c["function"]["arguments"]) for c in calls_split_name], [
+            ("get_time", "{}"),
+        ])
+
         # Responses SSE with null content/summary on output_item.added
         resp_lines = [
             b"event: response.output_item.added\n",

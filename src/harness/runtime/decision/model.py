@@ -1303,8 +1303,40 @@ def _read_sse(lines, on_text=None):
     reasoning_details: list[dict] = []
     annotations: list = []
     finish = None
-    # Native tool calls, by index: id, type, name and streamed argument fragments.
-    tools = {}
+    # Native tool calls, by slot index: id, type, name and streamed argument fragments.
+    tools: dict[int, dict] = {}
+    tool_id_to_slot: dict[str, int] = {}
+    explicit_idx_to_slot: dict[int, int] = {}
+    last_tool_slot: int | None = None
+
+    def _next_tool_slot() -> int:
+        return max(tools, default=-1) + 1
+
+    def _resolve_tool_slot(piece: dict, piece_id: str, piece_name: str) -> int:
+        raw_idx = piece.get("index")
+        if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
+            if piece_id and piece_id in tool_id_to_slot:
+                slot = tool_id_to_slot[piece_id]
+            else:
+                slot = explicit_idx_to_slot.get(raw_idx, raw_idx)
+                existing = tools.get(slot)
+                if existing and (
+                    (piece_id and existing["id"] and existing["id"] != piece_id)
+                    or (piece_name and existing["function"]["arguments"])
+                ):
+                    slot = _next_tool_slot()
+            explicit_idx_to_slot[raw_idx] = slot
+            return slot
+        if piece_id:
+            if piece_id in tool_id_to_slot:
+                return tool_id_to_slot[piece_id]
+            return _next_tool_slot()
+        if last_tool_slot is not None:
+            last_tool = tools.get(last_tool_slot)
+            if piece_name and last_tool and last_tool["function"]["arguments"]:
+                return _next_tool_slot()
+            return last_tool_slot
+        return _next_tool_slot()
     for event, data in read_sse(lines):
         if event is None:
             # ": keep-alive" comments, which a provider sends while the model has not
@@ -1349,23 +1381,30 @@ def _read_sse(lines, on_text=None):
             for piece in delta.get("tool_calls") or []:
                 if not isinstance(piece, dict):
                     continue
-                raw_idx = piece.get("index")
-                tc_idx = 0 if raw_idx is None else raw_idx
+                raw_id = piece.get("id")
+                piece_id = str(raw_id) if raw_id not in (None, "") else ""
+                function = piece.get("function") or {}
+                if not isinstance(function, dict):
+                    function = {}
+                raw_name = function.get("name")
+                piece_name = raw_name if isinstance(raw_name, str) else ""
+                tc_idx = _resolve_tool_slot(piece, piece_id, piece_name)
                 tool = tools.setdefault(
                     tc_idx,
                     {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
                 )
-                if piece.get("id"):
-                    tool["id"] = str(piece["id"])
+                if piece_id:
+                    tool["id"] = piece_id
+                    tool_id_to_slot[piece_id] = tc_idx
                 if piece.get("type"):
                     tool["type"] = str(piece["type"])
-                function = piece.get("function") or {}
-                tool["function"]["name"] += function.get("name") or ""
+                tool["function"]["name"] += piece_name
                 arguments = function.get("arguments")
                 if arguments is not None:
                     tool["function"]["arguments"] += (
                         arguments if isinstance(arguments, str) else json.dumps(arguments)
                     )
+                last_tool_slot = tc_idx
             if on_text is not None:
                 for kind, piece in (("reasoning", reason_piece), ("text", text_piece)):
                     if piece:
