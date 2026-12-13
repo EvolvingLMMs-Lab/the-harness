@@ -1,13 +1,16 @@
 """Room membership, join boundaries and per-recipient Commons delivery."""
+import asyncio
 import json
 import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from harness_agent.places.commons import CommonsSpace
+from agent_space.space import Refused
 
 
 class RoomMembersTests(unittest.TestCase):
@@ -81,3 +84,69 @@ class RoomMembersTests(unittest.TestCase):
         for uid in ("late", "other"):
             self.assertEqual(space.read_room(room, viewer=uid)["messages"], [])
         self.assertEqual(len(space.read_room(room, viewer="first")["messages"]), 1)
+
+    def test_old_targets_are_indistinguishable_from_missing_and_have_no_side_effects(self):
+        room = self.create()
+        old = self.post(room, "old draft", idempotency_key="hidden")
+        self.space.invite_members(room, ["late"])
+        self.post(room, "hello")
+        sender = dict(sender_id="late", sender_name="Late")
+        log = self.space.rooms_dir / f"{room}.jsonl"
+        before = log.read_bytes()
+        for operation in (
+            lambda mid: self.space.post_message(room, "bad", reply_to=mid, **sender),
+            lambda mid: self.space.add_reaction(room, "x", message_id=mid, **sender),
+        ):
+            errors = []
+            for mid in (old["id"], "missing"):
+                with self.assertRaises(ValueError) as err:
+                    operation(mid)
+                errors.append(str(err.exception))
+            self.assertEqual(*errors)
+        with self.assertRaises(ValueError):
+            self.space.add_reaction(room, "x", target_seq=old["seq"], **sender)
+        with self.assertRaises(ValueError):
+            self.space.post_message(room, "bad", idempotency_key="hidden", **sender)
+        self.assertIsNone(self.space.get_message(old["id"], viewer="late"))
+        self.assertIsNone(self.space.find_by_idempotency_key(room, "hidden", viewer="late"))
+        self.assertEqual(log.read_bytes(), before)
+        with self.assertRaises(ValueError):
+            self.space.post_message(room, "bad", sender_id="other", sender_name="Other")
+        self.assertEqual(self.space.room_relay_state(room, identity_id="late")["new_after_me"], 1)
+
+    def test_selected_delivery_never_broadcasts_or_replays_old_references(self):
+        inbox = {uid: [] for uid in ("first", "late", "other")}
+        for uid in inbox:
+            self.space.listen_member(uid, inbox[uid].append)
+        loop = mock.Mock()
+        loop.is_closed.return_value = False
+        loop.call_soon_threadsafe.side_effect = lambda cb: cb()
+        with mock.patch.object(self.space, "_loop", loop), mock.patch.object(self.space.space, "emit") as emit:
+            room = self.create()
+            old = self.post(room, "old draft")
+            self.space.invite_members(room, ["late"])
+            self.space.invite_members(room, ["first", "late"])
+            self.space.add_reaction(room, "ok", message_id=old["id"], sender_id="first", sender_name="First")
+            self.post(room, "new", reply_to=old["id"])
+            self.space.delete_message(room, old["id"])
+            self.assertEqual([e["type"] for e in inbox["late"]], ["commons.message"])
+            self.assertNotIn(old["id"], json.dumps(inbox["late"]))
+            self.assertNotIn("old draft", json.dumps(inbox["late"]))
+            self.assertIn("old draft", json.dumps(inbox["first"]))
+            self.assertEqual(inbox["other"], [])
+            emit.assert_not_called()
+            self.post("lounge", "public")
+            emit.assert_called_once()
+
+    def test_shared_protocol_cannot_use_caller_provided_identity_for_restricted_rooms(self):
+        room = self.create()
+        old = self.post(room, "old draft")
+        ctx = SimpleNamespace(presence="unbound", args={
+            "room": room, "sender_id": "first", "message_id": old["id"], "reaction": "ok", "text": "bad",
+        })
+        for method in (self.space._verb_read, self.space._verb_send, self.space._verb_react):
+            with self.assertRaises(Refused):
+                asyncio.run(method(ctx))
+        self.assertNotIn(room, str(self.space._observe(ctx)))
+        self.assertNotIn(room, str(asyncio.run(self.space._verb_list_rooms(ctx))))
+        self.assertEqual(self.space.read_room(room, viewer="first")["messages"], [old])
