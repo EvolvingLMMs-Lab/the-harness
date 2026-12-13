@@ -2572,18 +2572,31 @@ class _LifeSkillsMixin:
         if not str(raw_name or "").strip():
             return {"error": "read_skill requires the skill name"}
         name = _slug(raw_name)
-        doc = self.learning.read_skill(name)
+        is_global = False
+        try:
+            doc = self.learning.read_skill(name)
+        except ValueError:
+            from harness_agent.memory.sources import authorized_global_skill_dirs
+
+            global_dirs = authorized_global_skill_dirs(self.identity)
+            raw_key = str(raw_name or "").strip().lower()
+            gdir = global_dirs.get(name) or global_dirs.get(raw_key)
+            if gdir is None or not (gdir / "SKILL.md").is_file():
+                raise
+            doc = (gdir / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+            is_global = True
         meta = self.chats.meta(chat)
         act_desc = {"name": name, "verb": name, "place": meta.get("place"), "args": {}}
         blocked, assembled = self._assemble_action_reflex(chat, act_desc)
         if blocked is not None:
             return blocked
-        skill_dir = self.learning.skills_root / name
-        if (skill_dir / "SKILL.md").exists() and not (skill_dir / "program.py").exists():
-            try:
-                self.learning.record_skill_use(name, True)
-            except Exception:
-                pass
+        if not is_global:
+            skill_dir = self.learning.skills_root / name
+            if (skill_dir / "SKILL.md").exists() and not (skill_dir / "program.py").exists():
+                try:
+                    self.learning.record_skill_use(name, True)
+                except Exception:
+                    pass
         return {
             "skill": doc,
             **({"situated_context": assembled["rendered"]} if assembled.get("rendered") else {}),

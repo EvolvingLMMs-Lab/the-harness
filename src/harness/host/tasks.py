@@ -21,7 +21,7 @@ import threading
 import time
 import tomllib
 
-from .. import providers
+from .. import access as access_mod, providers
 from ..core import episodes as runs
 from ..space.environment import SpaceEnvironment
 from ..packages import MissingPackage, Packages, RegistryError, activate, addons, describe
@@ -329,7 +329,8 @@ class TaskHost:
         return {"ok": True, "detail": f"answered in {tried['seconds']} s", "seconds": tried["seconds"], **self._named(entry)}
 
     def config(self, model=None, kind=None, profile=None, *, choice=None, effort=None, model_options=None,
-               agents=None, environments: bool = True, resident: bool = False, include_mcp: bool = True):
+               agents=None, environments: bool = True, resident: bool = False, include_mcp: bool = True,
+               access_policy: dict | None = None):
         """The configuration (TaskConfig) of an assistant conversation with the user's model (or
         `model`, another id of the same provider) and settings, in a workspace of `kind`
         (default: the kind a package preselects), of a package's `profile` (profiles()); its endpoint is
@@ -387,7 +388,8 @@ class TaskHost:
             pass
         path = providers.model_file(choice, self.directory, advanced)
         tree = self.conversation_tree(values, kind)
-        skills = self.skills_on(values, kind, profile, agents=agents, environments=environments)
+        skills = self.skills_on(values, kind, profile, agents=agents, environments=environments,
+                                access_policy=access_policy)
         embodiment = bench_specs()[tree["bench"]].kind
         embodiment_config = tree.setdefault("overrides", {}).setdefault("agent", {}).setdefault(embodiment, {})
         embodiment_config["skills"] = {**embodiment_config.get("skills", {}), "enable": skills["enable"]}
@@ -403,7 +405,8 @@ class TaskHost:
         # A conversation a user starts is not isolated: its programs run on the machine as the
         # user, under the user's approvals (runtime/safety/permissions.py).
         search_provider = str((values.get("search") or {}).get("provider") or "auto").strip().lower()
-        search_runtime = ({"search": None} if search_provider == "off"
+        search_allowed = access_policy is None or access_mod.allows_capability(access_policy, "web_search")
+        search_runtime = ({"search": None} if (search_provider == "off" or not search_allowed)
                           else {} if "search" in embodiment_config.get("runtime", {})
                           else {"search": {"provider": search_provider}})
         embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}), **search_runtime, "isolation": False,
@@ -413,7 +416,8 @@ class TaskHost:
             embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}), "installed_skills": skills["installed"]}
         if skills["agent"]:
             embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}),
-                                  "agent_skills": addons.agent_skill_options(self.packages, skills["agent"])}
+                                  "agent_skills": addons.agent_skill_options(self.packages, skills["agent"],
+                                                                             data_dir=self.directory)}
         # No implicit cross-task knowledge. A caller can explicitly bind a learning library.
         embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}), "library": None}
         # The user's and the project's instruction files (instructions.py): a conversation a user
@@ -421,6 +425,9 @@ class TaskHost:
         embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}),
                                         "instructions": dict(values["instructions"])}
         servers = self.mcp_servers() if include_mcp else {}
+        if servers and access_policy is not None:
+            servers = {name: cfg for name, cfg in servers.items()
+                       if access_mod.allows_item(access_policy, "mcp", name)}
         if servers:
             # The MCP servers a package connects (the app's connectors, through its gateway).
             embodiment_config["skills"]["enable"] = [*embodiment_config["skills"]["enable"], "mcp"]
@@ -471,7 +478,8 @@ class TaskHost:
                 **conversation._learning_progress()}
 
     def skills_on(self, values: dict | None = None, kind: str | None = None, profile: str | None = None, *,
-                  agents: bool | None = None, environments: bool = True) -> dict:
+                  agents: bool | None = None, environments: bool = True,
+                  access_policy: dict | None = None) -> dict:
         """The skills a new conversation enables: checklist unless the user turned it off, chat
         (stay_on_screen), screens (several monitors), the installed ones that are on;
         instructions when an Agent Skill is on; those the workspace's package names for its
@@ -490,14 +498,26 @@ class TaskHost:
             raise ValueError(f"no profile {profile}" + (f"; profiles: {', '.join(sorted(given))}" if given else ""))
         mine = set(given[profile]["skills"]) if profile else set()
         off |= {name for found in given.values() for name in found["skills"]} - mine
-        rows = [row for row in addons.skills(self.packages) if "problem" not in row and row["name"] not in off]
+        pkg_rows = addons.skills(self.packages)
+        seen_names = {row["name"] for row in pkg_rows}
+        all_rows = [*pkg_rows, *(row for row in addons.user_skills(self.directory) if row["name"] not in seen_names)]
+        rows = [
+            row for row in all_rows
+            if "problem" not in row
+            and row["name"] not in off
+            and (access_policy is None or access_mod.allows_item(access_policy, "skills", row["name"]))
+        ]
         # The app's agent works on this computer: the packages' skills for it.
         from ..bench import bench_spec
         embodiment = bench_spec(self.workspaces.bench(kind)).kind
         installed = [row["name"] for row in rows if row["format"] == "harness" and row["name"] in loaded
                      and embodiment in row.get("embodiments", ())]
         agent = [row["name"] for row in rows if row["format"] == "agent"]
-        enable = [*(["checklist"] if not {"checklist", "plan"} & off else []), "entries", *installed,
+        checklist_on = (
+            not {"checklist", "plan"} & off
+            and (access_policy is None or access_mod.allows_item(access_policy, "skills", "checklist"))
+        )
+        enable = [*(["checklist"] if checklist_on else []), "entries", *installed,
                   *sorted(mine - set(installed)), *(["instructions"] if agent else [])]
         enable += list(self.workspaces.provider(kind).extra_skills(kind))
         if environments:
@@ -505,6 +525,8 @@ class TaskHost:
         enable.append("web")
         if agents is None:
             agents = values["session"]["agents"] == "on"
+        if access_policy is not None and not access_mod.allows_capability(access_policy, "subagents"):
+            agents = False
         if agents and values["limits"]["agent_depth"] > 0:
             enable.append("agents")
         return {"enable": enable, "installed": installed, "agent": agent}
@@ -522,22 +544,24 @@ class TaskHost:
         return kind, bench_spec(self.workspaces.bench(kind)).kind
 
     def skills(self) -> dict:
-        """The skills as Settings lists them: the built-in ones of this computer and the
-        installed ones, each on or off; why an installed one cannot load."""
+        """The skills as Settings lists them: the built-in ones of this computer, package skills,
+        and global user skills (`~/.harness/skills`), each on or off; why an installed one cannot load."""
         from harness.runtime.execution.skills import USER_PROBLEMS, load_skills
 
         off = set((self.settings.get().get("skills") or {}).get("off", []))
         loaded = load_skills()
         kind, embodiment = self._package_context()
-        rows = ([{"name": embodiment, "format": "built-in", "summary": loaded[embodiment].summary,
-                  "locked": True, "on": True}] if embodiment in loaded else [])
-        rows.append({"name": "checklist", "format": "built-in", "summary": loaded["checklist"].summary,
-                     "on": not {"checklist", "plan"} & off})
+        rows = ([{"name": embodiment, "format": "built-in", "source": "built-in",
+                  "summary": loaded[embodiment].summary, "locked": True, "on": True}]
+                if embodiment in loaded else [])
+        rows.append({"name": "checklist", "format": "built-in", "source": "built-in",
+                     "summary": loaded["checklist"].summary, "on": not {"checklist", "plan"} & off})
         builtin = self.workspaces.provider(kind).builtin_skills(kind) if kind is not None else ()
         for name in builtin:
             if name != embodiment and name in loaded:
-                rows.append({"name": name, "format": "built-in", "summary": loaded[name].summary,
-                             "locked": True, "on": True})
+                rows.append({"name": name, "format": "built-in", "source": "built-in",
+                             "summary": loaded[name].summary, "locked": True, "on": True})
+        seen_names = {row["name"] for row in rows}
         for row in addons.skills(self.packages):
             if (embodiment is not None and row["format"] == "harness" and "embodiments" in row
                     and embodiment not in row["embodiments"]):
@@ -546,8 +570,26 @@ class TaskHost:
                 row.get("problem")
             if row["format"] == "harness" and not problem and row["name"] not in loaded:
                 problem = "did not load"
-            rows.append({**row, "on": row["name"] not in off and not problem, **({"problem": problem} if problem else {})})
-        return {"skills": rows}
+            seen_names.add(row["name"])
+            rows.append({**row, "source": "package", "on": row["name"] not in off and not problem,
+                         **({"problem": problem} if problem else {})})
+        for row in addons.user_skills(self.directory):
+            if row["name"] in seen_names:
+                continue
+            seen_names.add(row["name"])
+            problem = row.get("problem")
+            rows.append({**row, "on": row["name"] not in off and not problem})
+        shared = []
+        try:
+            from harness.runtime.learning.learner import libraries as learning_libraries
+
+            shared = [
+                {"name": item.get("name"), "path": str(item.get("directory")), "read_only": True}
+                for item in learning_libraries()
+            ]
+        except Exception:
+            shared = []
+        return {"skills": rows, "shared_libraries": shared}
 
     def switch_skill(self, name: str, on: bool) -> dict:
         known = {row["name"]: row for row in self.skills()["skills"]}
@@ -1012,6 +1054,16 @@ class TaskHost:
             self.packages.ensure("benches", self.workspaces.bench(kind), log=lambda message: None)
         resident = bool((runtime or {}).get("identity"))
         extra_rt = dict(runtime or {})
+        raw_access = extra_rt.get("access")
+        access_policy = access_mod.normalize_access(raw_access) if isinstance(raw_access, dict) else None
+        if access_policy is not None:
+            extra_rt["access"] = access_policy
+            if kind in ("desktop", "computer") and not access_mod.allows_capability(access_policy, "desktop"):
+                kind, resolved_folder, request = "none", None, {}
+            elif kind == "browser" and not access_mod.allows_capability(access_policy, "browser"):
+                kind, resolved_folder, request = "none", None, {}
+            if not access_mod.allows_capability(access_policy, "subagents"):
+                allow_agents = False
         is_shared_room = bool(extra_rt.get("shared_room"))
         restricted = bool(authority == "other" or is_shared_room)
         config = self.config(None, kind, None, choice=choice, effort=reasoning_effort,
@@ -1019,7 +1071,8 @@ class TaskHost:
                              agents=(None if allow_agents else False),
                              environments=allow_environments,
                              resident=resident,
-                             include_mcp=not restricted)
+                             include_mcp=not restricted,
+                             access_policy=access_policy)
         extra_rt.setdefault("purpose", "optional")
         extra_rt.setdefault("lazy_kernel", True)
         extra_rt["chat_mode"] = str(mode or "auto")
@@ -1059,7 +1112,9 @@ class TaskHost:
             run.mcp_authorize = self.authorize_mcp
             run.mcp_prepare = next((lambda *args, module=module: module.prepare_mcp(self, *args)
                                     for _, module in hosts() if hasattr(module, "prepare_mcp")), None)
-            if self._has_browser_provider():
+            if self._has_browser_provider() and (
+                access_policy is None or access_mod.allows_capability(access_policy, "browser")
+            ):
                 browser_dir = Path(directory) / "environments" / "browser"
                 run.browser_acquirer = lambda: self.acquire_environment(server, lease_key, "browser", browser_dir)
             tools, run.workspace_note = self.agent_tools(
@@ -1090,7 +1145,9 @@ class TaskHost:
             place.kind = kind
             conversation.environments = Environments(conversation, place)
         conversation.session_metadata = {"workspace": metadata} if metadata else {}
-        if authority != "other" and not is_shared_room and kind != "browser" and self._has_browser_provider():
+        if (authority != "other" and not is_shared_room and kind != "browser"
+                and self._has_browser_provider()
+                and (access_policy is None or access_mod.allows_capability(access_policy, "browser"))):
             browser_dir = Path(directory) / "environments" / "browser"
             conversation.browser_acquirer = (
                 lambda srv=server, lk=lease_key, bdir=browser_dir:
@@ -1492,6 +1549,12 @@ class AttachPlace(Attaching):
                 if workspaces.environment(row["value"]) is None}
 
     def level(self, kind, runtime):
+        access_pol = runtime.get("access") if isinstance(runtime, dict) else None
+        if isinstance(access_pol, dict):
+            if kind == "browser" and not access_mod.allows_capability(access_pol, "browser"):
+                return "never", False
+            if kind in ("desktop", "computer") and not access_mod.allows_capability(access_pol, "desktop"):
+                return "never", False
         settings = self.app.settings
         values = settings.get()["environments"]
         rule = next((row for row in values["rules"] if row.get("kind") == kind), None)

@@ -53,7 +53,9 @@ version. Its names, by what they are for:
                    SETTINGS_FILE (the user's configuration file),
                    read, change (a config.toml as a mapping),
                    Credentials (the API keys: the environment or [keys]),
-                   toml_dumps (the one TOML writer)
+                   toml_dumps (the one TOML writer),
+                   access (per-identity capability access SSOT: normalize_access, allows_item,
+                   allows_capability, set_item_access, set_mode, set_capability)
     Version        version (the harness's), channel (the product name and its command tags),
                    bundled, cached, newer, latest (the pip install's release check)
     Spending       spending (Account: a spending account; cost, line, report), SpendingLimit
@@ -354,6 +356,7 @@ _NAMES = {
     "Trace": "harness.core.trace:Trace",
     "read_records": "harness.core.episodes:read_records",
     "resolve_acp_model_choice": "harness.model_list:resolve_acp_model_choice",
+    "access": "harness.access",
 }
 
 __all__ = sorted((*_NAMES, "validate_position", "Ghost", "Agent"))

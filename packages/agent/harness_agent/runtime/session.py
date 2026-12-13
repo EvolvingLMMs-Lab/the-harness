@@ -1534,8 +1534,15 @@ class Session:
     def _has_identity_skills(self) -> bool:
         root = self.identity.directory / "skills"
         try:
-            return root.is_dir() and any((folder / "SKILL.md").is_file() for folder in root.iterdir() if folder.is_dir())
+            if root.is_dir() and any((folder / "SKILL.md").is_file() for folder in root.iterdir() if folder.is_dir()):
+                return True
         except OSError:
+            pass
+        try:
+            from harness_agent.memory.sources import authorized_global_skill_dirs
+
+            return bool(authorized_global_skill_dirs(self.identity))
+        except Exception:
             return False
 
     def _uses_native_tools(self) -> bool:
@@ -3271,11 +3278,19 @@ class Session:
         out: dict = {"life": self._life_tools()}
         target_run = run if run is not None else self._task_run
         acquirer = getattr(target_run, "browser_acquirer", None) if target_run is not None else None
+        browser_allowed = True
+        try:
+            from harness.sdk import access as access_mod
+
+            browser_allowed = access_mod.allows_capability(self.identity.access_policy(), "browser")
+        except Exception:
+            browser_allowed = True
         if (
             not self._is_worker()
             and not self._is_maintenance()
             and self.authority != "other"
             and not self._is_shared_room()
+            and browser_allowed
             and callable(acquirer)
         ):
             from harness.sdk import environment_tools

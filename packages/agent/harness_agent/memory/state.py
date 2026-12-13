@@ -4848,6 +4848,20 @@ class Identity:
         own[name] = values
         atomic_write(self.directory / "settings.toml", toml_dumps(own))
 
+    def access_policy(self) -> dict:
+        """Per-identity capability access policy SSOT (mcp, skills, capabilities)."""
+        from harness.sdk import access as access_mod
+
+        return access_mod.normalize_access(self.settings_section("access"))
+
+    def set_access_policy(self, policy: dict) -> dict:
+        """Normalize and persist this identity's capability access policy."""
+        from harness.sdk import access as access_mod
+
+        normalized = access_mod.normalize_access(policy)
+        self.set_section("access", normalized)
+        return normalized
+
     def account(self):
         """Its spending account, with today's limits from its settings."""
         from harness.sdk import spending
@@ -5021,7 +5035,7 @@ def write_persona_md(directory: Path, filename: str, text: str) -> None:
 
 
 def create(name, *, display=None, source=None, card=None, root=None, clone=None, settings=None,
-           soul=None, user=None, avatar_preset=None, avatar_bytes=None) -> Identity:
+           soul=None, user=None, avatar_preset=None, avatar_bytes=None, access_mode=None) -> Identity:
     """A new identity `name`: display name `display`, optionally cloned from `source`
     (`clone` toggles {persona, skills, memory}; default copies persona + skills, not memory),
     or from a character `card`, with optional initial identity-scoped `settings`, `soul`,
@@ -5089,9 +5103,19 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
                 if isinstance(index, dict):
                     save(identity.library / "index.json", {key: value for key, value in index.items()
                                                             if str(key).startswith(("skills/", "reactive/"))})
+                try:
+                    origin_access = Identity(source, root=root, create=False).settings_section("access")
+                    if origin_access:
+                        identity.set_access_policy(origin_access)
+                except Exception:
+                    pass
             if clone_opts["memory"] and (origin / "memory").is_dir():
                 shutil.copytree(origin / "memory", identity.directory / "memory", dirs_exist_ok=True)
                 identity._index(identity._entries())
+        if access_mode is not None and str(access_mode).strip():
+            cur_access = identity.access_policy()
+            cur_access["mode"] = "selected" if str(access_mode).strip().lower() == "selected" else "all"
+            identity.set_access_policy(cur_access)
         if card is not None:
             identity.apply_card(card)
         if soul is not None and str(soul).strip():

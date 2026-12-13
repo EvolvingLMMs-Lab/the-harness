@@ -2830,6 +2830,19 @@ class Life(
                 pass
         return self._route(chat, event)
 
+    def invalidate_sessions_for_access(self) -> None:
+        """Close idle warm sessions so the next turn rebuilds runners with updated access policy."""
+        busy = set(getattr(self, "busy", ()) or ())
+        for cid in list(self.sessions.keys()):
+            if cid in busy:
+                continue
+            sess = self.sessions.pop(cid, None)
+            if sess is not None:
+                try:
+                    sess.close()
+                except Exception:
+                    pass
+
     def notify_model_changed(
         self,
         chat: str,
@@ -5553,6 +5566,10 @@ class Service:
                     extra_rt["granted"] = ["*"]
                 allow_envs = (mode != "plan")
                 allow_agents = (mode != "plan")
+            from harness.sdk import access as access_mod
+
+            access_pol = identity.access_policy()
+            allow_agents = bool(allow_agents and access_mod.allows_capability(access_pol, "subagents"))
             lmode = str((identity.effective() or {}).get("learning.mode")
                         or (identity.settings_section("learning") or {}).get("mode", "on"))
             library = None if lmode == "off" else {
@@ -5567,7 +5584,7 @@ class Service:
                 model_entry=eff_model,
                 reasoning_effort=eff_effort,
                 model_options=eff_options or None,
-                runtime={"identity": identity.id, "lazy_kernel": True, **extra_rt},
+                runtime={"identity": identity.id, "lazy_kernel": True, "access": access_pol, **extra_rt},
                 library=library, restore=restore, chat=chat, account=account,
                 allow_environments=allow_envs, allow_agents=allow_agents,
                 authority=authority, mode=mode,

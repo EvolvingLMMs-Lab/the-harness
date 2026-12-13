@@ -193,6 +193,20 @@ class _LifeContextMixin:
                     except OSError:
                         pass
                 skill_items.append({"name": sname, "tokens": tok})
+            from harness_agent.memory.sources import authorized_global_skill_dirs
+
+            seen_skills = {item["name"] for item in skill_items}
+            for gname, gdir in authorized_global_skill_dirs(self.identity).items():
+                if gname in seen_skills:
+                    continue
+                gdoc = gdir / "SKILL.md"
+                tok = _est_tokens(gname)
+                if gdoc.is_file():
+                    try:
+                        tok = max(tok, _est_tokens(gdoc.read_text(encoding="utf-8", errors="replace")[:4000]))
+                    except OSError:
+                        pass
+                skill_items.append({"name": gname, "tokens": tok})
         except (OSError, ValueError, AttributeError):
             pass
         skills_tokens = sum(i["tokens"] for i in skill_items)
@@ -219,12 +233,36 @@ class _LifeContextMixin:
         sys_tools_tokens = 1800
         mcp_items: list[dict] = []
         try:
-            from harness.sdk import Settings as _Settings
-            mcp_cfg = (_Settings().read().get("mcp") or {}).get("servers") or {}
+            from harness.sdk import Settings as _Settings, access as _access, data as _data
+
+            policy = self.identity.access_policy() if hasattr(self.identity, "access_policy") else None
+            cfg_dir = (
+                Path(self.identity.root).parent
+                if getattr(self.identity, "root", None) is not None and Path(self.identity.root).name == "agents"
+                else _data()
+            )
+            saved = _Settings(cfg_dir).get()
+            seen_mcp: set[str] = set()
+            for rec in saved.get("connectors") or ():
+                if not isinstance(rec, dict) or not rec.get("enabled", True):
+                    continue
+                sname = str(rec.get("id") or "").strip()
+                if not sname or sname in seen_mcp:
+                    continue
+                if policy is not None and not _access.allows_item(policy, "mcp", sname):
+                    continue
+                seen_mcp.add(sname)
+                mcp_items.append({"name": sname, "tokens": 450})
+            mcp_cfg = (saved.get("mcp") or {}).get("servers") or {}
             if isinstance(mcp_cfg, dict):
                 for sname, scfg in mcp_cfg.items():
-                    if isinstance(scfg, dict) and scfg.get("enabled", True):
-                        mcp_items.append({"name": str(sname), "tokens": 450})
+                    key = str(sname)
+                    if key in seen_mcp or not (isinstance(scfg, dict) and scfg.get("enabled", True)):
+                        continue
+                    if policy is not None and not _access.allows_item(policy, "mcp", key):
+                        continue
+                    seen_mcp.add(key)
+                    mcp_items.append({"name": key, "tokens": 450})
         except Exception:
             pass
         mcp_tokens = sum(i["tokens"] for i in mcp_items)

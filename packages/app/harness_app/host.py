@@ -121,10 +121,11 @@ def avatar(server, body):
 
 
 def skill(server, body):
-    """GET {identity, name}: the files of one of the identity's skills, as What it learned shows
-    them when the item is opened."""
-    row = _identity_row(server, _one(body, "identity"))
+    """GET {identity?, scope?, name}: the files of a skill — identity-learned (`scope='identity'`
+    or default lookup in `<identity>/skills/<name>`) or global/package (`scope='global'`, or
+    fallback to `<data_dir>/skills/<name>` and enabled package skill folders)."""
     raw_name = str(_one(body, "name") or "").strip()
+    scope = str(_one(body, "scope") or "").strip().lower()
     if (
         not raw_name
         or raw_name in (".", "..")
@@ -134,22 +135,45 @@ def skill(server, body):
         or "\x00" in raw_name
     ):
         raise ValueError(f"no skill {raw_name!r}")
-    skills_root = (Path(row["folder"]) / "skills").resolve()
-    raw_folder = skills_root / raw_name
-    if raw_folder.is_symlink():
+
+    def _read_folder(folder: Path, allowed_root: Path | None = None):
+        if folder.is_symlink():
+            return None
+        resolved = folder.resolve()
+        if allowed_root is not None and allowed_root.resolve() not in resolved.parents:
+            return None
+        if not resolved.is_dir():
+            return None
+        out = []
+        for path in sorted(resolved.iterdir()):
+            if path.is_symlink():
+                continue
+            try:
+                if path.is_file() and path.suffix in (".md", ".py", ".toml") and path.stat().st_size < 64_000:
+                    out.append({"name": path.name, "text": path.read_text(encoding="utf-8", errors="replace")})
+            except OSError:
+                continue
+        return out
+
+    files = None
+    if scope != "global" and _one(body, "identity"):
+        row = _identity_row(server, _one(body, "identity"))
+        skills_root = Path(row["folder"]) / "skills"
+        files = _read_folder(skills_root / raw_name, skills_root)
+    if files is None:
+        data_dir = Path(getattr(getattr(server, "app", None), "directory", None) or sdk.data())
+        global_root = data_dir / "skills"
+        files = _read_folder(global_root / raw_name, global_root)
+    if files is None:
+        app_obj = getattr(server, "app", None)
+        if app_obj is not None and hasattr(app_obj, "skills"):
+            for item in (app_obj.skills() or {}).get("skills") or ():
+                if item.get("name") == raw_name and item.get("path"):
+                    cand = Path(item["path"])
+                    files = _read_folder(cand)
+                    break
+    if files is None:
         raise ValueError(f"no skill {raw_name!r}")
-    folder = raw_folder.resolve()
-    if skills_root not in folder.parents or not folder.is_dir():
-        raise ValueError(f"no skill {raw_name!r}")
-    files = []
-    for path in sorted(folder.iterdir()):
-        if path.is_symlink():
-            continue
-        try:
-            if path.is_file() and path.suffix in (".md", ".py") and path.stat().st_size < 64_000:
-                files.append({"name": path.name, "text": path.read_text(encoding="utf-8", errors="replace")})
-        except OSError:
-            continue
     return {"name": raw_name, "files": files}
 
 
@@ -1284,6 +1308,42 @@ def rules(server, body):
         except Exception:
             identity_obj = None
 
+    all_projects = []
+    seen_proj_dirs = set()
+    if project_dir is not None and project_dir.is_dir():
+        seen_proj_dirs.add(str(project_dir.resolve()))
+        all_projects.append({
+            "place": place_id or "",
+            "title": place_title or project_dir.name,
+            "folder": project_dir,
+            "active": True,
+        })
+    for pid, pobj in places_map.items():
+        if getattr(pobj, "kind", None) != "folder":
+            continue
+        prow = getattr(pobj, "row", None) or {}
+        raw_f = prow.get("folder")
+        if not raw_f:
+            continue
+        pdir = Path(raw_f)
+        if not pdir.is_dir():
+            continue
+        resolved = str(pdir.resolve())
+        if resolved in seen_proj_dirs:
+            continue
+        seen_proj_dirs.add(resolved)
+        all_projects.append({
+            "place": pid,
+            "title": place_titles.get(pid) or pdir.name,
+            "folder": pdir,
+            "active": False,
+        })
+    write_project_dir = project_dir
+    if raw_place and raw_place in places_map:
+        explicit_dir = _place_folder(server, row["id"], None, place_id=raw_place)
+        if explicit_dir is not None and explicit_dir.is_dir():
+            write_project_dir = explicit_dir
+
     action = str(body.get("action") or "").strip().lower()
     if body.get("file") is not None and (body.get("text") is not None or action in ("delete", "archive", "restore")):
         scope = str(body.get("scope") or "")
@@ -1313,9 +1373,9 @@ def rules(server, body):
                     name, str(body["text"]), scope=mem_scope, place=mem_place, visibility=mem_vis,
                 )
         elif scope == "project" and name in ("AGENTS.md", "CLAUDE.md"):
-            if project_dir is None:
+            if write_project_dir is None:
                 raise ValueError("this chat has no project folder")
-            (project_dir / name).write_text(str(body["text"]), encoding="utf-8")
+            (write_project_dir / name).write_text(str(body["text"]), encoding="utf-8")
         else:
             raise ValueError(f"cannot write rule {name!r} in scope {scope!r}")
 
@@ -1331,7 +1391,26 @@ def rules(server, body):
     items = [_entry("global", global_dir, "AGENTS.md")]
     if project_dir is not None:
         for name in ("AGENTS.md", "CLAUDE.md"):
-            items.append(_entry("project", project_dir, name))
+            items.append(_entry("project", project_dir, name, extra={
+                **({"place": place_id} if place_id else {}),
+                **({"place_title": place_title} if place_title else {}),
+            }))
+    projects_payload = [
+        {
+            "place": proj["place"],
+            "title": proj["title"],
+            "folder": str(proj["folder"]),
+            "active": proj["active"],
+            "files": [
+                _entry("project", proj["folder"], name, extra={
+                    "place": proj["place"],
+                    "place_title": proj["title"],
+                })
+                for name in ("AGENTS.md", "CLAUDE.md")
+            ],
+        }
+        for proj in all_projects
+    ]
     for name in PERSONA:
         items.append(_entry("persona", identity_dir, name, readonly=(name == "MEMORY.md")))
 
@@ -1403,6 +1482,7 @@ def rules(server, body):
         "project": project_dir.name if project_dir else None,
         "place": place_id,
         "place_title": place_title,
+        "projects": projects_payload,
         "memory_stats": mem_stats,
         "files": items,
     }
