@@ -402,7 +402,7 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 
 /* shared centered reading column for chrome around the composer */
 .pg-composer-dock { flex: none; width: 100%; padding-inline: var(--chat-pad-x); box-sizing: border-box; display: flex; flex-direction: column; }
-.pg-composer-dock > .tl, .pg-composer-dock > .pg-queue, .pg-composer-dock > .pg-approval-bar, .pg-composer-dock > .pg-notice, .pg-composer-dock > .pg-diffbar, .pg-composer-dock > .pg-compose, .pg-composer-dock > .pg-status { width: 100%; max-width: var(--chat-max-width); margin-inline: auto; box-sizing: border-box; }
+.pg-composer-dock > .tl, .pg-composer-dock > .pg-queue, .pg-composer-dock > .pg-approval-bar, .pg-composer-dock > .pg-diffbar, .pg-composer-dock > .pg-compose, .pg-composer-dock > .pg-status { width: 100%; max-width: var(--chat-max-width); margin-inline: auto; box-sizing: border-box; }
 /* When floating Overview overlay is visible, keep .pg-feed 100% full width (scrollbar stays at far right edge!)
    while asymmetrically reserving right padding so chat text & composer stay aligned and never hide under the card */
 .pg-chatarea:has(> .pg-ov-float:not([hidden])) .pg-feed,
@@ -428,10 +428,8 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .pe.acts.sumup > summary .sum-st.is-refused { color: var(--ar-outcome-refused); font-weight: 500; }
 .pe.acts.sumup > summary .sum-st.is-unknown { color: var(--ar-outcome-unknown); font-weight: 500; }
 .pe.acts.sumup > summary .sum-st.is-cancelled { color: var(--ar-outcome-cancelled); font-weight: 500; }
-/* the queue and what is missing, above the composer */
-.pg-queue, .pg-notice { margin-top: 4px; margin-bottom: 0; border: 1px solid var(--ar-line); border-bottom: 0; background: var(--ar-bg); font-size: 13px; flex: none; }
-.pg-queue { max-height: 34vh; overflow-y: auto; }
-.pg-queue + .pg-notice:not([hidden]) { margin-top: 0; }
+/* the queue above the composer */
+.pg-queue { margin-top: 4px; margin-bottom: 0; border: 1px solid var(--ar-line); border-bottom: 0; background: var(--ar-bg); font-size: 13px; flex: none; max-height: 34vh; overflow-y: auto; }
 .qh { display: flex; align-items: center; gap: 8px; padding: 4px 6px; position: sticky; top: 0; background: var(--ar-bg); }
 .qt { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 3px 4px; color: var(--ar-muted); }
 .qt b { font-weight: 500; color: var(--ar-fg); white-space: nowrap; }
@@ -446,9 +444,6 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .ql .qa .pg-ic { width: 24px; height: 24px; }
 .ql textarea { flex: 1; min-width: 0; resize: vertical; padding: 6px 8px; border: 1px solid var(--ar-accent); background: var(--ar-surface); font-size: 13px; outline: 0; }
 .ql .editing .qa { flex-direction: column; gap: 4px; }
-.pg-notice { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-color: var(--ar-outcome-failed); color: var(--ar-fg); }
-.pg-notice span { flex: 1; min-width: 0; } .pg-notice .i { color: var(--ar-outcome-failed); }
-.pg-notice .b { padding: 3px 9px; font-size: 12px; }
 .pg-approval-bar {
 	display: flex; align-items: center; gap: 8px; padding: 6px 10px; margin: 4px 0 6px;
 	border: 1px solid color-mix(in srgb, var(--ar-outcome-refused) 55%, var(--ar-line));
@@ -464,7 +459,7 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 
 /* the composer */
 .pg-compose { margin-top: 0; margin-bottom: 6px; border: 1px solid var(--ar-line); border-radius: 12px; background: var(--ar-surface); padding: 10px 12px 8px; flex: none; position: relative; min-width: 0; overflow: visible; }
-.pg-queue[hidden] + .pg-approval-bar[hidden] + .pg-notice[hidden] + .pg-compose { margin-top: 4px; }
+.pg-queue[hidden] + .pg-approval-bar[hidden] + .pg-compose { margin-top: 4px; }
 .pg-compose:focus-within { border-color: var(--ar-accent); }
 .pg-compose textarea { display: block; width: 100%; resize: none; border: 0; outline: 0; background: transparent; font-size: 15px; min-height: 22px; max-height: 180px; padding: 0; }
 .pg-compose textarea::placeholder { color: var(--ar-dim); }
@@ -571,6 +566,7 @@ dialog.att-lightbox.is-image::backdrop { background: transparent; backdrop-filte
 .pg-tools .pick { padding: 3px 8px; border: 1px solid var(--ar-line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; min-width: 0; }
 .pg-tools .pick:hover, .pg-tools .pick[aria-expanded="true"] { border-color: var(--ar-accent); color: var(--ar-fg); }
 .pg-tools .pick.own { border-color: var(--ar-accent); color: var(--ar-fg); }
+.app:has(.pg-layer.open .model-setup) .pg-tools .pick.model.warn { visibility: hidden; }
 .pg-tools .pick.warn { border-color: var(--ar-outcome-failed); color: var(--ar-outcome-failed); }
 .pg-tools button.pick::after { content: ' ▾'; color: var(--ar-dim); }
 .pg-tools .send, .pg-tools .stop { width: 28px; height: 28px; display: grid; place-items: center; flex: none; }
@@ -2369,9 +2365,8 @@ details.act[open] + .task-live { display: none; }
 .dlg .preset, .dlg .kept, .dlg .pv, .dlg pre.cmd, .dlg .logtail, .dlg .picks.folders, .pg-settings .file, .pg-settings .file .fn button,
 .apply, .ld pre, .pg-latest, .pg-findbar, .ft-row, .art-item, .br-url, .br-agent-tog, .msg-acts .ma, .pg-empty .starter,
 .mg button, .pc-dayh b, .pc-month .num, .pc-ev, .pc-found .hit, .pc-pop .b, .menu .mf, .menu .mh em { border-radius: var(--r-sm, 6px); }
-.pe.card, .pg-notice, .pg-queue { border-radius: var(--r-md, 10px); }
+.pe.card, .pg-queue { border-radius: var(--r-md, 10px); }
 .df-card { border-radius: var(--r-md, 10px); overflow: hidden; }
-.pg-notice { border-bottom: 1px solid var(--ar-outcome-failed); margin-bottom: 6px; }
 .ck::before, .pc-cals i { border-radius: 4px; }
 .meter, .meter i, .pc-budget .ubar, .pc-budget .ubar i, .ctx-meter .ubar, .ctx-meter .ubar i { border-radius: var(--r-pill, 999px); overflow: hidden; }
 .chart .stack i { border-radius: 3px 3px 0 0; }
