@@ -28,6 +28,24 @@ def _message(text="stop"):
 
 
 class ReactionBudgetTests(unittest.TestCase):
+    def test_mixed_formats_prefer_version_then_explicit_state_before_clock(self):
+        removed = _tap(active=False, reaction_rev=2, time=1)
+        legacy = _tap(time=99)
+        explicit = _tap(active=False, time=2)
+        restored = _tap(active=True, reaction_rev=3, time=0)
+        for winner, other in (
+            (removed, legacy), (removed, _tap(active=True, time=99)),
+            (removed, _tap(active=True, reaction_rev=1)), (explicit, legacy),
+            (restored, removed), (restored, legacy),
+        ):
+            for pair in ([winner, other], [other, winner]):
+                with self.subTest(pair=pair):
+                    self.assertEqual(compact_commons_reactions(pair, limit=1), [winner])
+        unversioned_add = _tap(active=True, time=1)
+        self.assertEqual(compact_commons_reactions([explicit, unversioned_add]), [unversioned_add])
+        self.assertEqual(compact_commons_reactions([unversioned_add, explicit]), [explicit])
+        self.assertEqual(compact_commons_reactions([removed, _message(), legacy]), [removed, _message(), legacy])
+
     def test_text_survives_every_position_and_small_budget(self):
         taps = [_tap() for _ in range(566)]
         message = _message()
@@ -80,13 +98,100 @@ class ReactionBurstTests(unittest.TestCase):
         lines = _last_prompt(self.stub).splitlines()
         return json.loads(next(s for s in reversed(lines) if s.startswith("[{") and '"kind": "commons.' in s))
 
-    def test_transcript_pages_follow_raw_positions_with_interleaved_reactions(self):
+    def _page(self, **kwargs):
         server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda _id=None: self.life)})
-        def record(event):
-            return self.life.chats.record(ROOM_CHAT, "event", kind=event["kind"], place="commons",
-                                          data={"name": "Peer", **event["data"]})["seq"]
-        def page(**kwargs):
-            return host.chat(server, dict(chat=ROOM_CHAT, limit=1, **kwargs))
+        return host.chat(server, {"chat": ROOM_CHAT, "limit": 1, **kwargs})
+
+    def _record(self, event):
+        return self.life.chats.record(ROOM_CHAT, "event", kind=event["kind"], place="commons",
+                                      data={"name": "Peer", **event["data"]})["seq"]
+
+    def _quiet(self):
+        chats = self.life.chats
+        chats.record(ROOM_CHAT, "wake_queued", job="quiet")
+        chats.record(ROOM_CHAT, "woken", why=["open quiet time"])
+        chats.record(ROOM_CHAT, "task_step", kind="skill", skill="read", ok=True)
+        chats.record(ROOM_CHAT, "done", note="quiet")
+        return self._record(_tap())
+
+    def test_page_resolves_mixed_taps_before_limiting_in_both_directions(self):
+        anchor = self._record(_tap(time=0))
+        removed = self._record(_tap(active=False, reaction_rev=2, time=1))
+        self._record(_tap(active=True, reaction_rev=1, time=12))
+        end = self._record(_tap(time=99))
+        for opts in ({}, {"after": anchor}, {"before": end + 1}):
+            with self.subTest(opts=opts):
+                page = self._page(**opts)
+                self.assertEqual([r["seq"] for r in page["records"]], [removed])
+                self.assertFalse(page["records"][0]["data"]["active"])
+                oldest = removed if "after" in opts else anchor
+                self.assertEqual((page["oldest_seq"], page["newest_seq"]), (oldest, end))
+        restored = self._record(_tap(active=True, reaction_rev=3, time=0))
+        for opts in ({}, {"after": anchor}):
+            self.assertEqual(self._page(**opts)["records"][0]["seq"], restored)
+        self.assertEqual(len(self._page(all=True)["records"]), 5)
+
+    def test_clean_catchup_limits_visible_messages_not_silent_wakes(self):
+        start = self._record(_message("start"))
+        self.life.chats.record(ROOM_CHAT, "woken", why=["open quiet time"])
+        self.life.chats.record(ROOM_CHAT, "done", note="quiet")
+        for _ in range(3):
+            self._quiet()
+        first = self._record(_message("first"))
+        self._quiet()
+        second = self._record(_message("second"))
+        tail = self._quiet()
+
+        def page(after):
+            return self._page(after=after, background="0")
+
+        a = page(start)
+        self.assertEqual([r["seq"] for r in a["records"]], [first])
+        self.assertTrue(a["has_more"])
+        self.assertEqual(a["oldest_seq"], start + 1)
+        self.assertEqual(a["newest_seq"], first)
+        self.assertEqual(page(start)["records"], a["records"])
+        b = page(a["newest_seq"])
+        self.assertEqual([r["seq"] for r in b["records"]], [second])
+        self.assertFalse(b["has_more"])
+        self.assertEqual(b["oldest_seq"], first + 1)
+        self.assertEqual(b["newest_seq"], tail)
+        self.assertEqual(page(tail)["records"], [])
+        self.assertEqual(self._page(background="0")["records"][0]["seq"], second)
+        self.assertEqual(self._page(before=second, background="0")["records"][0]["seq"], first)
+        self.assertEqual(len(self._page(all=True)["records"]), 30)
+
+    def test_clean_catchup_consumes_a_pure_background_tail_once(self):
+        anchor = self._record(_message("anchor"))
+        self._quiet()
+        end = self._quiet()
+        quiet = self._page(after=anchor, background="0")
+        self.assertEqual(quiet["records"], [])
+        self.assertFalse(quiet["has_more"])
+        self.assertEqual(quiet["oldest_seq"], anchor + 1)
+        self.assertEqual(quiet["newest_seq"], end)
+        new = self._record(_message("new"))
+        catchup = self._page(after=quiet["newest_seq"], background="0")
+        self.assertEqual([r["seq"] for r in catchup["records"]], [new])
+
+    def test_clean_catchup_preserves_activity_of_a_substantive_wake(self):
+        anchor = self._record(_message("anchor"))
+        self._quiet()
+        chats = self.life.chats
+        chats.record(ROOM_CHAT, "woken", why=["calendar.due"])
+        step = chats.record(ROOM_CHAT, "task_step", kind="skill", skill="read", ok=True)["seq"]
+        reply = chats.record(ROOM_CHAT, "reply", text="result")["seq"]
+        error = chats.record(ROOM_CHAT, "error", error="offline")["seq"]
+        page = self._page(after=anchor, background="0")
+        self.assertEqual([r["seq"] for r in page["records"]], [step, reply])
+        self.assertTrue(page["has_more"])
+        follow = self._page(after=page["newest_seq"], background="0")
+        self.assertEqual([r["seq"] for r in follow["records"]], [error])
+        self.assertFalse(follow["has_more"])
+
+    def test_transcript_pages_follow_raw_positions_with_interleaved_reactions(self):
+        record, page = self._record, self._page
+
         def texts(res):
             return [e["data"]["text"] for e in res["records"] if e.get("kind") == "commons.message"]
 

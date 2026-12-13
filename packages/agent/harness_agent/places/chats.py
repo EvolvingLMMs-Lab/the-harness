@@ -24,6 +24,7 @@ Legacy per-chat events.jsonl files from earlier versions are imported automatica
 sessions/chats.db on first access (streaming line-by-line, stripping oversized prompt
 dumps from model_request rows) without mutating the original files."""
 import atexit
+import heapq
 import itertools
 import json
 import mimetypes
@@ -35,7 +36,6 @@ import threading
 import time
 import uuid
 import weakref
-from collections import deque
 from pathlib import Path
 from urllib.parse import quote
 
@@ -341,14 +341,24 @@ def commons_reaction_segment(event):
     return (data["room"], event.get("provenance"), event.get("scope"), event.get("own"), data.get("from_owner"))
 
 
+def _reaction_key(event):
+    data = event["data"]
+    return data["sender"], data["message_id"], data["reaction"]
+
+
 def _prefer_event(previous, event):
-    """Revision and stream order determine state. Timestamps only break ties for legacy adds."""
+    """Prefer a revision, then explicit state, then a timestamp for legacy adds only."""
     old, new = previous["data"], event["data"]
-    if "reaction_rev" in old and "reaction_rev" in new:
-        a, b = old["reaction_rev"], new["reaction_rev"]
-        if type(a) is int and type(b) is int:
-            return b >= a
-    if "active" in old or "active" in new:
+    a, b = old.get("reaction_rev"), new.get("reaction_rev")
+    a = a if type(a) is int and a >= 0 else -1
+    b = b if type(b) is int and b >= 0 else -1
+    if a != b:
+        return b > a
+    explicit_old = isinstance(old.get("active"), bool)
+    explicit_new = isinstance(new.get("active"), bool)
+    if explicit_old or explicit_new:
+        return explicit_new
+    if a >= 0:
         return True
     a, b = old.get("time", previous.get("time")), new.get("time", event.get("time"))
     return not isinstance(a, (int, float)) or (isinstance(b, (int, float)) and b >= a)
@@ -366,8 +376,7 @@ def compact_commons_reactions(events, *, limit: int | None = None):
             continue
         latest = {}
         for event in run:
-            data = event["data"]
-            key = (data["sender"], data["message_id"], data["reaction"])
+            key = _reaction_key(event)
             if key in latest and not _prefer_event(latest[key], event):
                 continue
             # Keep the original position of the selected event relative to other senders.
@@ -392,27 +401,82 @@ def _commons_window(conn, chat, after, before, limit):
         rows = conn.execute(query + "AND seq < ? ORDER BY seq DESC", (chat, before))
     else:
         rows = conn.execute(query + "ORDER BY seq DESC", (chat,))
-    required, taps = [], deque(maxlen=limit)
+    required, extras = [], []
+    segment = None
+    winners = {}
+
+    def finish_segment():
+        # Limit only resolved states. Trimming raw taps first could drop a cancellation.
+        for _, row in winners.values():
+            if len(extras) < limit:
+                heapq.heappush(extras, row)
+            else:
+                heapq.heappushpop(extras, row)
+        winners.clear()
+
     first = last = None
     has_more = False
     for row in rows:
         seq, event, ts, payload = row
         rec = _slim_row(seq, event, ts, payload, slim=False) if event == "event" else None
-        if rec and commons_reaction_segment(rec) is not None:
-            if forward or len(taps) < limit:
-                taps.append(row)
-        else:
+        current = commons_reaction_segment(rec)
+        if current != segment:
+            finish_segment()
+            segment = current
+        if current is None:
             if len(required) == limit:
                 has_more = True
                 break
             required.append(row)
+        elif len(required) < limit:
+            key = _reaction_key(rec)
+            saved = winners.get(key)
+            # The comparator takes events in chronological order even on backwards reads.
+            if saved is None or (_prefer_event(saved[0], rec) if forward else not _prefer_event(rec, saved[0])):
+                winners[key] = (rec, row)
         if first is None:
             first = seq
         last = seq
-    spare = limit - len(required)
-    extras = list(reversed(taps)) if forward else list(taps)
-    selected = sorted(required + extras[:spare], key=lambda row: row[0])
+    finish_segment()
+    selected = sorted(required + heapq.nlargest(limit - len(required), extras))
     return selected, has_more, (first, last) if forward else (last, first)
+
+
+def _commons_dialogue_delta(conn, chat, after, limit, last_seq):
+    """Match clean history's dialogue budget, leaving activity attached to its next output."""
+    if after >= last_seq:
+        return [], False, (None, None)
+    # Only a visible dialogue anchor spends a slot. Read the next anchor as lookahead,
+    # but never advance the raw cursor into a wake whose reply belongs to the next page.
+    anchors = conn.execute(
+        "SELECT seq, event, time, payload FROM records WHERE chat = ? AND seq > ? AND seq <= ? "
+        f"AND (event IN ({_ANCHOR_SQL}) OR event = 'event') ORDER BY seq ASC",
+        (chat, after, last_seq),
+    )
+    count = 0
+    last_anchor = after
+    end = last_seq
+    has_more = False
+    for seq, event, ts, payload in anchors:
+        if event == "event":
+            rec = _slim_row(seq, event, ts, payload, slim=False)
+            if not rec or not _is_human_message_event(rec):
+                continue
+        if count == limit:
+            has_more = True
+            end = last_anchor
+            break
+        last_anchor = seq
+        count += 1
+    first = conn.execute(
+        "SELECT MIN(seq) FROM records WHERE chat = ? AND seq > ? AND seq <= ?", (chat, after, end)
+    ).fetchone()[0]
+    rows = conn.execute(
+        "SELECT seq, event, time, payload FROM records WHERE chat = ? AND seq > ? AND seq <= ? "
+        f"AND event NOT IN ({_BOOKKEEPING_SQL}) ORDER BY seq ASC",
+        (chat, after, end),
+    )
+    return rows, has_more, (first, end)
 
 
 def _is_human_message_event(rec: dict) -> bool:
@@ -2066,7 +2130,9 @@ class Chats:
             db_last_seq = self._last(chat)
             window_oldest_seq: int | None = None
             room_bounds = None
-            if commons_timeline and lim and (include_background or after_seq > 0):
+            if commons_timeline and lim and not include_background and after_seq > 0 and before_seq is None:
+                raw_rows, has_more, room_bounds = _commons_dialogue_delta(conn, chat, after_seq, lim, db_last_seq)
+            elif commons_timeline and lim and include_background:
                 raw_rows, has_more, room_bounds = _commons_window(conn, chat, after_seq, before_seq, lim)
             elif not include_background and after_seq == 0:
                 anchor = f"event IN ({_ANCHOR_SQL})"

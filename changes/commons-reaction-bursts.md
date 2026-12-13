@@ -1,4 +1,4 @@
 ---
 agent: patch
 ---
-Commons wake prompts and older-event summaries fold repeated reactions by sender, message and token. When the summary reaches its line limit, it keeps room messages ahead of reactions. This leaves stored events and read positions untouched.
+Commons room history and wake summaries keep messages visible during bursts of reactions. Versioned cancellations survive late legacy adds. With background activity hidden, silent wakes no longer consume the next page of dialogue.
