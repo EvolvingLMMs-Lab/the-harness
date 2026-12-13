@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-13T06:01:54Z",
+ "updated": "2026-12-13T07:12:29Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -1738,6 +1738,32 @@
     }
    },
    "latest": "0.2.1"
+  },
+  "slack": {
+   "summary": "Slack DMs, mentions and thread replies over Socket Mode in selected conversations",
+   "versions": {
+    "0.1.0": {
+     "file": "slack/0.1.0/slack-0.1.0.tar.gz",
+     "sha256": "34e677fd477f2ec03e46d06ded0d3571740c59219312106d5bd72885212dd13d",
+     "size": 12703,
+     "harness": ">=0.91.2,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "slack"
+      ]
+     },
+     "published": "2026-12-13T07:12:29Z",
+     "yanked": false,
+     "readme": "slack/0.1.0/README.md"
+    }
+   },
+   "latest": "0.1.0"
   },
   "telegram": {
    "summary": "A Telegram Bot channel with HTTPS long-polling, owner binding, pairing and group policies",
