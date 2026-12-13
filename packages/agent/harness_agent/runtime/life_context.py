@@ -552,6 +552,8 @@ class _LifeContextMixin:
                     tag = "shared" if s.get("shared") else (s.get("kind") or "chat")
                     relay = None
                     c_room = self._commons_room_of(s["chat"])
+                    if c_room and self._is_shared_chat(chat) and self._room_is_restricted(s["chat"]):
+                        continue
                     if c_room and self.commons_space is not None:
                         try:
                             relay = self.commons_space.room_relay_state(
@@ -580,7 +582,7 @@ class _LifeContextMixin:
                 sections.append("\n".join(lines))
             if self.commons_space is not None:
                 try:
-                    c_rooms = self.commons_space.list_rooms()
+                    c_rooms = self.commons_space.list_rooms(viewer=None if self._is_shared_chat(chat) else self.identity.id)
                     c_members = self.commons_space.members()
                     c_files = self.commons_space.list_files()
                 except Exception:
@@ -2568,7 +2570,7 @@ class _LifeContextMixin:
                 src_room = str(data.get("source_room") or "").strip().lstrip("#") or None
                 if src_msg_id and self.commons_space is not None:
                     try:
-                        persisted = self.commons_space.get_message(src_msg_id, room=src_room)
+                        persisted = self.commons_space.get_message(src_msg_id, room=src_room, viewer=self.identity.id)
                     except Exception:
                         persisted = None
                     if isinstance(persisted, dict):

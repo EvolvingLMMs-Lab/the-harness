@@ -189,6 +189,8 @@ def _allowed_by_exposure_gate(row: dict[str, Any], target_trust: str) -> bool:
     trust = str(target_trust or "external_shared").strip()
     if trust == "private_owner":
         return True
+    if row.get("trust") == "local_commons" and row.get("visibility") == "private":
+        return False
     if trust == "local_commons":
         kind = str(row.get("kind") or "")
         if kind == "maintenance":
@@ -488,6 +490,7 @@ class ExperienceStream:
         clock=time.time,
         max_entries: int = MAX_EXPERIENCE_ENTRIES,
         dedupe_window_seconds: float = DEFAULT_DEDUPE_WINDOW_SECONDS,
+        restricted_chat=None,
     ):
         self.directory = Path(directory)
         self.path = self.directory / "experience.jsonl"
@@ -495,6 +498,7 @@ class ExperienceStream:
         self.meta_path = self.directory / "experience-meta.json"
         self.curated_path = self.directory / "curated-experience.jsonl"
         self._lock_path = self.directory / ".experience.lock"
+        self._restricted_chat = restricted_chat
         self._cache_lock = threading.Lock()
         self._entries_cache: tuple[tuple[int, int, int], tuple[dict[str, Any], ...]] | None = None
         self.clock = clock
@@ -865,6 +869,8 @@ class ExperienceStream:
         clean_commitment_id = _normalize_text(commitment_id, 64) if commitment_id else ""
         clean_ffp = _sanitize_compact_dict(first_fire_provenance, max_keys=6, max_val_chars=160) if first_fire_provenance else None
         clean_chat = str(chat or "main").strip() or "main"
+        if self._restricted_chat and self._restricted_chat(clean_chat):
+            clean_vis = "private"
         clean_place = str(place or clean_chat).strip() or clean_chat
         clean_trigger = _normalize_text(trigger, 200) if trigger else ""
         clean_trigger_event = _sanitize_compact_dict(trigger_event, max_keys=8, max_val_chars=160)
@@ -1130,6 +1136,8 @@ class ExperienceStream:
         if clean_role not in _VALID_ROLES:
             clean_role = "self"
         clean_chat = str(chat or "main").strip() or "main"
+        if self._restricted_chat and self._restricted_chat(clean_chat):
+            clean_vis = "private"
         clean_place = str(place or clean_chat).strip() or clean_chat
         clean_speaker = str(speaker or clean_role).strip() or clean_role
         clean_action = _normalize_text(action_summary, MAX_ACTION_SUMMARY_CHARS) if action_summary else ""

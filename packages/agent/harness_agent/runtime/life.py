@@ -405,7 +405,7 @@ class Life(
         self.hooks["action:forget_skill"] = self._forget_skill_action
         self.hooks["skill"] = self.run_skill
         self.commons_space: CommonsSpace | None = commons_space
-        self.experience = ExperienceStream(identity.directory, clock=clock)
+        self.experience = ExperienceStream(identity.directory, clock=clock, restricted_chat=self._room_is_restricted)
         self.task_board = TaskBoard(identity, clock=clock)
         self._approval_blocked_tasks: dict[str, list[str]] = {}
         self.worker_registry = WorkerRegistry(identity, task_board=self.task_board, clock=clock)
@@ -433,6 +433,7 @@ class Life(
         self.hooks["action:showcase"] = self.showcase_action
         if self.commons_space is not None:
             self.commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
+            self.commons_space.listen_member(self.identity.id, self._receive_member_event)
 
     def start(self) -> None:
         self.identity.live()
@@ -1006,6 +1007,7 @@ class Life(
                     pass
             if self.commons_space is not None:
                 try:
+                    self.commons_space.listen_member(self.identity.id, None)
                     self.commons_space.unregister_feed_listener(self.identity.id)
                 except Exception:
                     pass
@@ -1240,7 +1242,7 @@ class Life(
                 "feeds_count": len(self.feeds.list()) + (
                     len(self.commons_space.feeds.list()) if self.commons_space is not None else 0
                 ),
-                "commons_rooms": len(self.commons_space.list_rooms()) if self.commons_space is not None else 0}
+                "commons_rooms": len(self.commons_space.list_rooms(viewer=self.identity.id)) if self.commons_space is not None else 0}
 
     def _purge_queued_reviews_for(self, source_chat: str, why: str = "foreground owner message") -> int:
         """Foreground yield: atomically drop unstarted queued `review_only` jobs in `MAINTENANCE`
@@ -4661,7 +4663,7 @@ class Life(
                                 self._pending_handoff_meta[hid] = meta_entry
                 session._pending_handoff_action_ids = h_ids
                 try:
-                    room_msgs = (self.commons_space.read_room(commons_room, limit=15) or {}).get("messages") or []
+                    room_msgs = (self.commons_space.read_room(commons_room, limit=15, viewer=self.identity.id) or {}).get("messages") or []
                 except Exception:
                     room_msgs = []
                 if room_msgs:

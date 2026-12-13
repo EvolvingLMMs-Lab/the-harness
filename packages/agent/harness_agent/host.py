@@ -490,7 +490,7 @@ def _merge_commons_room_history(found, name: str, records: list[dict], *, limit:
     if not room:
         return records
     try:
-        room_data = space.read_room(room, limit=0)
+        room_data = space.read_room(room, limit=0, viewer=found.identity.id)
     except Exception:
         return records
     messages = room_data.get("messages") or []
@@ -1522,7 +1522,7 @@ def _commons_space(server):
 def commons(server, body):
     """GET {room?, limit?, after?, identity?, path?}: list rooms, members/presence, shared files,
     active identity Commons policy, and selected room messages (or read one shared file when `path` is set).
-    POST {action: send | react | create_room | rename_room | delete_room | delete_message | read_file | write_file | delete_file | set_policy, ...}:
+    POST {action: send | react | create_room | invite_members | rename_room | delete_room | delete_message | read_file | write_file | delete_file | set_policy, ...}:
     owner actions in the shared local multi-agent Commons."""
     space = _commons_space(server)
     action = str(_one(body.get("action")) or "").strip().lower()
@@ -1542,21 +1542,32 @@ def commons(server, body):
                 return {"file": space.read_file(file_path), "files_dir": str(space.files_dir)}
             except ValueError as err:
                 raise Problem(str(err), "pick an existing file in the Commons shared directory", code="no_file") from None
-        rooms = space.list_rooms()
+        rooms = space.list_rooms(viewer="owner")
         target = room if any(r["id"] == room for r in rooms) else (rooms[0]["id"] if rooms else "lounge")
-        detail = space.read_room(target, limit=int(_one(body.get("limit")) or 60), after_seq=int(_one(body.get("after")) or 0))
+        detail = space.read_room(target, viewer="owner", limit=int(_one(body.get("limit")) or 60), after_seq=int(_one(body.get("after")) or 0))
         return {
             "rooms": rooms,
             "room": detail["room"],
             "messages": detail["messages"],
             "members": detail["members"],
+            "available_members": space.members(),
             "files": space.list_files(),
             "files_dir": str(space.files_dir),
             "policy": policy,
         }
-    if action == "create_room":
-        info = space.ensure_room(raw_room or str(body.get("title") or "room"), str(body.get("title") or ""))
-        return {"ok": True, "room": info, "rooms": space.list_rooms()}
+    if action in ("create_room", "invite_members"):
+        try:
+            if action == "invite_members":
+                if not raw_room:
+                    raise ValueError("room is required")
+                return {"ok": True, **space.invite_members(raw_room, body.get("member_ids"))}
+            if "member_ids" in body:
+                info = space.create_member_room(body.get("title") or raw_room, body["member_ids"])
+            else:
+                info = space.ensure_room(raw_room or str(body.get("title") or "room"), str(body.get("title") or ""))
+        except ValueError as err:
+            raise Problem(str(err), "check the room and member selection", code="bad_room") from None
+        return {"ok": True, "room": info, "rooms": space.list_rooms(viewer="owner")}
     if action == "rename_room":
         if not raw_room:
             raise Problem("room is required", "specify the room id to rename", code="bad_room")
@@ -1564,7 +1575,7 @@ def commons(server, body):
             info = space.rename_room(raw_room, str(body.get("title") or ""))
         except ValueError as err:
             raise Problem(str(err), "provide an existing room and a non-empty title", code="bad_room") from None
-        return {"ok": True, "room": info, "rooms": space.list_rooms()}
+        return {"ok": True, "room": info, "rooms": space.list_rooms(viewer="owner")}
     if action == "delete_room":
         if not raw_room:
             raise Problem("room is required", "specify a non-default room id to delete", code="bad_room")

@@ -856,6 +856,8 @@ class CommonsSpace:
 
     def _audience(self, slug: str) -> dict[str, int] | None:
         """None denotes a public room. A broken membership file never grants access."""
+        if not self._rooms.get(slug, {}).get("restricted") and not slug.startswith("room-"):
+            return None
         path = self._member_path(slug)
         try:
             members = json.loads(path.read_text(encoding="utf-8"))
@@ -1213,12 +1215,17 @@ class CommonsSpace:
             "summary": summary,
         }
 
-    def members(self, *, room: str | None = None) -> list[dict[str, Any]]:
+    def members(self, *, room: str | None = None, viewer: str | None = None) -> list[dict[str, Any]]:
         slug = self._resolve_room_slug(room) if room else None
         with self._lock:
+            audience = self._audience(slug) if slug else None
+            if audience is not None and viewer != "owner" and viewer not in audience:
+                raise ValueError("unknown room")
             overrides = dict(self._room_presence.get(slug) or {}) if slug else {}
             rows = []
             for m in self._members.values():
+                if audience is not None and m["id"] != "owner" and m["id"] not in audience:
+                    continue
                 row = dict(m)
                 if overrides and row["id"] in overrides:
                     row["presence"] = overrides[row["id"]]
@@ -1237,12 +1244,11 @@ class CommonsSpace:
             if limit and limit > 0:
                 msgs = msgs[-int(limit) :]
             info = dict(info)
-            members = self.members(room=slug)
+            members = self.members(room=slug, viewer=viewer)
             audience = self._audience(slug)
             if audience is not None:
                 info.pop("high_seq", None)
                 info["member_ids"] = list(audience)
-                members = [m for m in members if m["id"] == "owner" or m["id"] in audience]
             return {
                 "room": info,
                 "messages": [dict(m) for m in msgs],
@@ -1586,6 +1592,7 @@ class CommonsSpace:
         clean = " ".join(str(text or "").split()).strip()[:160]
         sid = str(sender_id)
         with self._lock:
+            self._visible_messages(slug, sid)
             member = self.register_member(sid, sender_name, online=True)
             if clean:
                 self._room_presence.setdefault(slug, {})[sid] = clean

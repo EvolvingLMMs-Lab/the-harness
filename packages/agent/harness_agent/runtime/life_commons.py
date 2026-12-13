@@ -391,7 +391,7 @@ class _LifeCommonsMixin:
         if not room or self.commons_space is None:
             return None
         try:
-            return self.commons_space.verify_owner_message(room, str(message_id or "").strip())
+            return self.commons_space.verify_owner_message(room, str(message_id or "").strip(), viewer=self.identity.id)
         except Exception:
             return None
 
@@ -484,7 +484,7 @@ class _LifeCommonsMixin:
             return position
         try:
             newer = (
-                self.commons_space.read_room(room, limit=0, after_seq=position["read_seq"]) or {}
+                self.commons_space.read_room(room, viewer=self.identity.id, limit=0, after_seq=position["read_seq"]) or {}
             ).get("messages") or []
         except Exception:
             return position
@@ -516,7 +516,7 @@ class _LifeCommonsMixin:
         if baseline is None:
             return None
         try:
-            msgs = (self.commons_space.read_room(room, limit=20) or {}).get("messages") or []
+            msgs = (self.commons_space.read_room(room, viewer=self.identity.id, limit=20) or {}).get("messages") or []
         except Exception:
             return None
         newer = [
@@ -711,15 +711,27 @@ class _LifeCommonsMixin:
             return None
         return f"Owner {decision} this Commons action" + (f": {reason}" if reason else ".")
 
+    def _room_is_restricted(self, chat: str) -> bool:
+        if self.commons_space is None or chat == MAIN:
+            return False
+        room = self._commons_room_of(chat)
+        return bool(room and self.commons_space.is_restricted(room))
+
+    def _receive_member_event(self, entry):
+        if not self.closing.is_set():
+            self.tell("commons", entry)
+
     def attach_commons(self, commons_space: CommonsSpace, *, connect_place: bool = True) -> None:
         """Attach this identity to the local multi-agent Commons space (zero-config ASP v0)."""
         if self.commons_space is not None and self.commons_space is not commons_space:
             try:
+                self.commons_space.listen_member(self.identity.id, None)
                 self.commons_space.unregister_feed_listener(self.identity.id)
             except Exception:
                 pass
         self.commons_space = commons_space
         commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
+        commons_space.listen_member(self.identity.id, self._receive_member_event)
         pres = self.identity.presence() or {}
         commons_space.register_member(
             self.identity.id,
@@ -1212,7 +1224,7 @@ class _LifeCommonsMixin:
             already_committed = None
             if idem_key:
                 try:
-                    already_committed = self.commons_space.find_by_idempotency_key(commons_room, idem_key)
+                    already_committed = self.commons_space.find_by_idempotency_key(commons_room, idem_key, viewer=self.identity.id)
                 except ValueError as err:
                     return {"error": str(err)}
             if already_committed is None:
@@ -1791,16 +1803,27 @@ class _LifeCommonsMixin:
         presence = getattr(place_obj, "presence", None)
         src = f"presence/{presence}" if presence else None
 
+        # Membership management is an owner UI action. Never accept a viewer from a tool payload.
+        if op == "invite_members" or (op == "create_room" and "member_ids" in req):
+            return {"error": "room invitations require the owner"}
+        if op in ("read", "send", "react") and self.commons_space.is_restricted(room):
+            slug = self.commons_space._resolve_room_slug(room)
+            if current_room_guard and current_room_guard != slug:
+                return {"error": "unknown room"}
+            try:
+                self.commons_space.read_room(slug, limit=1, viewer=self.identity.id)
+            except ValueError:
+                return {"error": "unknown room"}
         if op == "rooms":
             return {
-                "rooms": self.commons_space.list_rooms(),
+                "rooms": self.commons_space.list_rooms(viewer=None if current_room_guard else self.identity.id),
                 "members": self.commons_space.members(),
                 "files": self.commons_space.list_files(),
                 "policy": self.commons_policy(),
             }
         if op == "read":
             try:
-                res = self.commons_space.read_room(room, limit=int(req.get("limit") or 30))
+                res = self.commons_space.read_room(room, viewer=self.identity.id, limit=int(req.get("limit") or 30))
             except ValueError as err:
                 return {"error": str(err)}
             msgs = res.get("messages") or []
@@ -1957,7 +1980,10 @@ class _LifeCommonsMixin:
             )
             if denied:
                 return {"error": denied}
-            info = self.commons_space.ensure_room(room, str(req.get("title") or ""))
+            try:
+                info = self.commons_space.ensure_room(room, str(req.get("title") or ""))
+            except ValueError:
+                return {"error": "unknown room"}
             return {"ok": True, "room": info}
         if op == "send":
             if session is not None and getattr(session, "_silent_only", False):
@@ -2006,7 +2032,7 @@ class _LifeCommonsMixin:
                 already_committed = None
                 if idem_key:
                     try:
-                        already_committed = self.commons_space.find_by_idempotency_key(slug, idem_key)
+                        already_committed = self.commons_space.find_by_idempotency_key(slug, idem_key, viewer=self.identity.id)
                     except ValueError as err:
                         return {"error": str(err)}
                 if already_committed is None:
@@ -2068,7 +2094,7 @@ class _LifeCommonsMixin:
                 }
             # Single-Voice Shared Room: workspace updates transition into the room so the agent
             # reads the latest room messages first and speaks in one continuous first-person voice.
-            room_info = self.commons_space.ensure_room(slug)
+            room_info = self.commons_space.ensure_room(slug, viewer=self.identity.id)
             room_title = str(room_info.get("title") or slug.replace("-", " ").title())
             reply_to = str(req.get("reply_to") or "").strip() or None
             action_id = f"#handoff-{secrets.token_hex(3)}"
@@ -2558,7 +2584,7 @@ class _LifeCommonsMixin:
         if away:
             prev_text: str | None = None
             try:
-                cur_members = self.commons_space.members(room=slug)
+                cur_members = self.commons_space.members(room=slug, viewer=self.identity.id)
                 me = next((m for m in cur_members if str(m.get("id") or "") == self.identity.id), None)
                 if me is not None:
                     prev_text = str(me.get("presence") or "")

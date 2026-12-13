@@ -11,6 +11,11 @@ from unittest import mock
 
 from harness_agent.places.commons import CommonsSpace
 from agent_space.space import Refused
+from harness_agent.memory.state import Identity
+from harness_agent.runtime.life import Life
+from harness_agent import host
+from harness.sdk import Problem
+from test_commons_room_and_message_mgmt import _StubServer
 
 
 class RoomMembersTests(unittest.TestCase):
@@ -47,6 +52,8 @@ class RoomMembersTests(unittest.TestCase):
             self.space.invite_members("open", ["late"])
         with self.assertRaises(ValueError):
             self.space.read_room(room, viewer="other")
+        with self.assertRaises(ValueError):
+            self.space.members(room=room, viewer="other")
         with self.assertRaises(ValueError):
             self.space.ensure_room("Notes")
 
@@ -138,6 +145,29 @@ class RoomMembersTests(unittest.TestCase):
             self.post("lounge", "public")
             emit.assert_called_once()
 
+    def test_local_inbox_only_wakes_admitted_identities_even_for_mentions(self):
+        from test_autonomy_phase3_4_commons_feeds_showcase import _StubChat, _wait_for
+
+        self.space.start()
+        bots = {}
+        room = self.create()
+        for uid in ("late", "other"):
+            bot = bots[uid] = _StubChat(["<done>quiet</done>"])
+            life = Life(Identity(uid), model=lambda *a, bot=bot, **kw: bot, orient_on_start=False)
+            self.addCleanup(life.close)
+            life.start()
+            life.attach_commons(self.space)
+            _wait_for(lambda: life.places["commons"].online)
+        old = self.post(room, "prejoin-222 @late @other")
+        self.space.invite_members(room, ["late"])
+        self.post(room, "after-333 @late @other", reply_to=old["id"])
+        _wait_for(lambda: bool(bots["late"].calls))
+        self.assertIn("after-333", str(bots["late"].calls))
+        self.assertNotIn("prejoin-222", str(bots["late"].calls))
+        self.assertFalse(bots["other"].calls)
+        with self.assertRaises(ValueError):
+            self.space.set_room_presence(room, "other", "Other", "bad")
+
     def test_shared_protocol_cannot_use_caller_provided_identity_for_restricted_rooms(self):
         room = self.create()
         old = self.post(room, "old draft")
@@ -150,3 +180,58 @@ class RoomMembersTests(unittest.TestCase):
         self.assertNotIn(room, str(self.space._observe(ctx)))
         self.assertNotIn(room, str(asyncio.run(self.space._verb_list_rooms(ctx))))
         self.assertEqual(self.space.read_room(room, viewer="first")["messages"], [old])
+
+    def test_owner_host_selects_members_and_keeps_invalid_requests_closed(self):
+        server = _StubServer(self.space)
+        create = dict(action="create_room", room="Notes")
+        for bad in (None, [], ["missing"]):
+            with self.assertRaises(Problem):
+                host.commons(server, dict(create, member_ids=bad))
+        room = host.commons(server, dict(create, member_ids=["first"]))["room"]["id"]
+        self.post(room, "before")
+        result = host.commons(server, dict(action="invite_members", room=room, member_ids=["late"]))
+        self.assertEqual(result["added"], ["late"])
+        data = host.commons(server, dict(room=room))
+        self.assertEqual(data["messages"][0]["text"], "before")
+        self.assertIn("other", {m["id"] for m in data["available_members"]})
+        self.assertNotIn("other", {m["id"] for m in data["members"]})
+        self.assertNotIn("restricted", host.commons(server, dict(create, room="Open"))["room"])
+
+    def test_identity_views_history_search_and_shared_context_follow_join_boundary(self):
+        room = self.create()
+        chat = f"place-commons-room-{room}"
+        lives = {}
+        for uid in ("first", "late", "other"):
+            life = Life(Identity(uid), orient_on_start=False)
+            self.addCleanup(life.close)
+            life.attach_commons(self.space, connect_place=False)
+            life.paused = True
+            # Run normal event processing synchronously instead of starting workers.
+            life.tell = life._event
+            lives[uid] = life
+        old = self.space.post_message(room, "hidden-123", from_owner=True, sender_id="owner", sender_name="Owner")
+        self.space.invite_members(room, ["late"])
+        self.post(room, "visible-456", reply_to=old["id"])
+        req = dict(op="read", room=room, viewer="first")
+        first, late, other = lives.values()
+        self.assertIn("error", other.commons_action("main", req))
+        self.assertNotIn(room, str(other.commons_action("main", {"op": "rooms"})))
+        self.assertIn("hidden-123", str(first.commons_action("main", req)))
+        self.assertNotIn("hidden-123", str(late.commons_action("main", req)))
+        self.assertEqual(late.commons_action("main", req)["messages"][0]["text"], "visible-456")
+        self.assertIsNone(late._verify_commons_owner_message(chat, old["id"]))
+        self.assertIsNotNone(first._verify_commons_owner_message(chat, old["id"]))
+        self.assertFalse(other.chats.search_history("visible-456"))
+        self.assertFalse(late.chats.search_history("hidden-123"))
+        self.assertTrue(late.chats.search_history("visible-456"))
+        self.assertNotIn("hidden-123", str(host._merge_commons_room_history(late, chat, [])))
+        self.assertNotIn("hidden-123", str(late.waiting))
+        self.assertNotIn(room, str(other.waiting))
+        late.chats.ensure("public", kind="place", title="Public", place="commons", thing="room:lounge")
+        self.assertIn("error", late.commons_action("public", req))
+        self.assertIn("error", late.commons_action("main", {**req, "op": "invite_members", "member_ids": ["other"]}))
+        self.assertIn("error", late.commons_action("main", {"op": "create_room", "room": "bad", "member_ids": []}))
+        records = [json.loads(line) for line in first.experience.path.read_text().splitlines()]
+        hidden = [e for e in records if "hidden-123" in str(e)]
+        self.assertTrue(hidden)
+        self.assertTrue(all(e["visibility"] == "private" for e in hidden))
