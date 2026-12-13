@@ -1,21 +1,22 @@
 // A setting as every settings page draws it: a row with what the setting is and its control
 // by kind, and what happens when the control changes: the value is saved at once, "Saved"
 // shows beside it, and when the host refuses, its reason and fix show there and the control
-// goes back to the value the host still has. Titles, descriptions and the names of choices
+// goes back to the value the host still has. Titles, hints and the names of choices
 // are the host's (names.js).
 import { esc, tt } from './i18n.js'
 import { $$, toggle, lock, flash, selectTriggerHtml, wireSelect } from './ui.js'
-import { settingTitle, settingAbout, choicesOf } from './names.js'
+import { settingTitle, settingHint, choicesOf } from './names.js'
 import { count } from './rules.js'
 
 // name: "section.key"; spec: the host's description of it; `only`: the values a page offers
 // of a choice; `tag`: a word beside the title (whom the setting is for); `long`: a text of
 // several lines.
 // `choices`: [{value, label}] where the page knows what can be chosen (the models of a list).
-export function settingRow({ name, spec = {}, value, title, about, only, choices, tag = '', long = false }) {
+export function settingRow({ name, spec = {}, value, title, only, choices, tag = '', long = false }) {
     const type = spec.type || spec.kind || (typeof value === 'boolean' ? 'bool' : typeof value === 'number' ? 'float' : value === undefined ? '' : 'text')
     if (!type) return '' // a setting this host does not have
     const label = settingTitle(name, spec, title)
+    const hint = settingHint(spec)
     const id = `sr-${name}`.replace(/[^A-Za-z0-9_-]/g, '-')
     const offered = choices || choicesOf(spec, only)
     const range = (type === 'int' || type === 'float') && Array.isArray(spec.bounds) ? spec.bounds : []
@@ -44,7 +45,7 @@ export function settingRow({ name, spec = {}, value, title, about, only, choices
     else if (long) control = `<textarea rows="3" aria-labelledby="${id}">${esc(value ?? '')}</textarea>`
     else control = `<input type="text" aria-labelledby="${id}" value="${esc(value ?? '')}">`
     return `<div class="sr${long ? ' long' : ''}" data-name="${esc(name)}" data-type="${esc(type)}">`
-        + `<div><b id="${id}">${esc(label)}${tag ? `<span class="tag">${esc(tag)}</span>` : ''}</b><small>${esc(settingAbout(spec, about))}</small></div><div class="ctl">${control}</div></div>`
+        + `<div><b id="${id}">${esc(label)}${tag ? `<span class="tag">${esc(tag)}</span>` : ''}</b>${hint ? `<small>${esc(hint)}</small>` : ''}</div><div class="ctl">${control}</div></div>`
 }
 
 // save(name, value) → the result of the request ({ok} or {ok: false, error, fix});

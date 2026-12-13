@@ -33,6 +33,30 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
                 self.assertIn("zh", item["title"])
                 self.assertTrue(item["widget"])
 
+    def test_setting_hints_are_optional_bilingual_and_separate_from_the_reference(self):
+        desc = core_settings.described()
+        self.assertFalse(desc["general"]["language"].get("hint"))
+        self.assertIn("the-harness usage", desc["agent"]["daily_budget"]["about"]["en"])
+        self.assertIn("TAVILY_API_KEY", desc["search"]["provider"]["about"]["en"])
+        for section, keys in desc.items():
+            for key, spec in keys.items():
+                name = f"{section}.{key}"
+                self.assertEqual(spec["description"], spec["about"], name)
+                if not spec.get("hint"):
+                    continue
+                with self.subTest(setting=name):
+                    hint = spec["hint"]
+                    self.assertNotEqual(hint["en"], hint["zh"])
+                    for lang, line in hint.items():
+                        self.assertTrue(line.strip(), lang)
+                        self.assertLessEqual(len(line), 80)
+                        self.assertNotRegex(line, r"[\r\n]|the-harness\b|--[a-z]|[A-Z]+_[A-Z_]+|[a-z_]\.[a-z_]")
+        for lang in ("en", "zh"):
+            rows = {row["name"]: row for row in tui_settings.settings_rows(desc, {}, lang=lang)}
+            for section, key in (("approvals", "timeout_minutes"), ("agent", "daily_budget")):
+                self.assertEqual(rows[f"{section}.{key}"]["hint"], desc[section][key]["hint"][lang])
+            self.assertFalse(rows["search.provider"]["hint"])
+
     def test_tui_settings_consumes_ssot_catalog_and_bilingual_labels(self):
         self.assertEqual(tui_settings.ORDER, tuple(p["id"] for p in core_settings.CATALOG_PAGES))
         desc = core_settings.described()

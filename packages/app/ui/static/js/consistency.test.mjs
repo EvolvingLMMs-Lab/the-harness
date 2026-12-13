@@ -25,6 +25,26 @@ const { settingRow } = await import('./fields.js')
 const { usd, formatDuration, setLanguage } = await import('./i18n.js')
 setLanguage('en')
 
+test('settings show optional localized hints without falling back to the config reference', async () => {
+    const spec = { type: 'int', about: { en: 'the-harness usage --budget', zh: 'the-harness usage' }, description: 'reference' }
+    const render = () => settingRow({ name: 'agent.daily_budget', spec, value: 5 })
+    assert.doesNotMatch(render(), /the-harness|reference|<small>/)
+    spec.hint = { en: '0 = no limit', zh: '0 表示不限' }
+    try {
+        for (const lang of ['en', 'zh']) {
+            setLanguage(lang)
+            assert.ok(render().includes(`<small>${spec.hint[lang]}</small>`))
+            assert.doesNotMatch(render(), /the-harness|reference/)
+            const { draw } = await import('./pages/learned.js')
+            const html = await draw({ get: async () => ({}), spec: () => spec, group: () => '', value: () => '' })
+            assert.ok(html.includes(`<small>${spec.hint[lang]}</small>`))
+            assert.doesNotMatch(html, /the-harness|reference/)
+        }
+    } finally {
+        setLanguage('en')
+    }
+})
+
 test('providerDisplay never duplicates identical vendor and via (e.g. Cursor · Cursor)', () => {
     const cursor = providerDisplay('acp:cursor')
     assert.equal(cursor.title, 'Cursor')
