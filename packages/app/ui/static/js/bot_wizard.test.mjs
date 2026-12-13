@@ -10,6 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const wizardSrcPath = path.join(__dirname, 'bot_wizard.js')
 
 const requests = []
+let globalModel = { id: 'anthropic/claude', provider: 'anthropic', model: 'claude-sonnet' }
 const store = new Map()
 
 function toCamel(k) {
@@ -230,7 +231,7 @@ globalThis.fetch = async (url, init = {}) => {
     else if (u.startsWith('/api/app/models')) payload = { models: [{ id: 'anthropic/claude', provider: 'anthropic', model: 'claude-sonnet', enabled: true }] }
     else if (u.startsWith('/api/app/elsewhere')) payload = { found: [] }
     else if (u.startsWith('/api/app/github_star')) payload = { available: true, starred: false }
-    else if (u.startsWith('/api/app')) payload = { llm: { id: 'anthropic/claude', provider: 'anthropic', model: 'claude-sonnet' } }
+    else if (u.startsWith('/api/app')) payload = { llm: globalModel }
     else if (u.startsWith('/api/agent/identity')) payload = { ok: true, id: (body && body.id) || 'cloned-bot' }
     return {
         ok: true,
@@ -414,4 +415,21 @@ test('bot_wizard renders [data-cancel] on Pages 1, 2, and 3, resolves via findDi
     assert.equal(requests.some((r) => r.url === '/api/app/onboarded'), false, 'new-bot cancel must not post /api/app/onboarded')
     assert.equal(requests.some((r) => r.url === '/api/agent/identity'), false, 'new-bot cancel must not post /api/agent/identity')
     dlg2.remove()
+})
+
+test('new bot wizard labels an unavailable global fallback Not set', async () => {
+    const before = globalModel
+    const dlg = new MiniEl('div')
+    doc.body.append(dlg)
+    try {
+        globalModel = { provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash', ready: false }
+        await openBotWizard(makeApp(), { mode: 'new', existingDialog: dlg })
+        const picker = dlg.querySelector('[data-model]')
+        assert.ok(picker)
+        assert.match(picker.innerHTML, /Follow global default \(Not set\)/)
+        assert.doesNotMatch(picker.innerHTML, /DeepSeek/)
+    } finally {
+        globalModel = before
+        dlg.remove()
+    }
 })
