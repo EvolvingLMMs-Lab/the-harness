@@ -613,18 +613,17 @@ def chat(server, body):
         limit = 500
     room_of = getattr(found, "_commons_room_of", None)
     room_page = limit is not None and callable(room_of) and bool(room_of(name))
-    with found.chats.together():
-        # Together: a reply is either still being written or in the records, never both or neither.
+    options = dict(after=after, before=before, limit=limit, slim=slim, include_background=include_background)
+    if room_page:
+        # Capture the live reply with the SQLite snapshot, not after a long room scan.
         page = found.chats.read_page(
-            name,
-            after=after,
-            before=before,
-            limit=limit,
-            slim=slim,
-            include_background=include_background,
-            **({"commons_timeline": True} if room_page else {}),
+            name, **options, commons_timeline=True, capture_live=lambda: _live_copy(found.live.get(name)),
         )
-        live = _live_copy(found.live.get(name))
+        live = page["live"]
+    else:
+        with found.chats.together():
+            page = found.chats.read_page(name, **options)
+            live = _live_copy(found.live.get(name))
     records = page["records"]
     if room_page:
         records = compact_commons_reactions(records)

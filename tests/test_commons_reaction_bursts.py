@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -12,6 +14,7 @@ from unittest import mock
 from test_commons_room_read_position import ROOM_CHAT, _StubChat, _last_prompt
 from harness_agent import host
 from harness_agent.memory.state import Identity
+from harness_agent.places import chats as chat_store
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Job, Life
 from harness_agent.places.chats import compact_commons_reactions
@@ -122,6 +125,41 @@ class ReactionBurstTests(unittest.TestCase):
         for opts in ({}, {"after": anchor}):
             self.assertEqual(self._page(**opts)["records"][0]["seq"], restored)
         self.assertEqual(len(self._page(all=True)["records"]), 5)
+
+    def test_writer_can_finish_during_scan_without_tearing_the_live_reply(self):
+        chats = self.life.chats
+        start = self._record(_message("start"))
+        last = self._record(_tap())
+        self.life.live[ROOM_CHAT] = {"text": "typing", "step": {"label": "working"}}
+        scanning, resume = threading.Event(), threading.Event()
+        window = chat_store._commons_window
+
+        def paused_read(*args, **kwargs):
+            scanning.set()
+            self.assertTrue(resume.wait(10))
+            return window(*args, **kwargs)
+
+        def finish():
+            chats.record("main", "user", text="unrelated")
+            with chats.together():
+                chats.record(ROOM_CHAT, "reply", text="finished")
+                self.life.live.pop(ROOM_CHAT)["step"]["label"] = "done"
+
+        with ThreadPoolExecutor(max_workers=2) as workers, mock.patch.object(chat_store, "_commons_window", paused_read):
+            first = workers.submit(self._page, limit=2)
+            try:
+                self.assertTrue(scanning.wait(5))
+                workers.submit(finish).result(timeout=5)
+            finally:
+                resume.set()
+            page = first.result(timeout=5)
+
+        self.assertEqual([r["seq"] for r in page["records"]], [start, last])
+        self.assertEqual(page["newest_seq"], last)
+        self.assertEqual(page["live"], {"text": "typing", "step": {"label": "working"}})
+        delta = self._page(after=last)
+        self.assertEqual([r["text"] for r in delta["records"]], ["finished"])
+        self.assertIsNone(delta["live"])
 
     def test_transcript_pages_follow_raw_positions_with_interleaved_reactions(self):
         record, page = self._record, self._page

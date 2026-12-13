@@ -36,6 +36,7 @@ import threading
 import time
 import uuid
 import weakref
+from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -2071,8 +2072,31 @@ class Chats:
             from_owner=bool(from_owner),
         )
 
+    @contextmanager
+    def _page_reader(self, chat, *, snapshot, capture_live):
+        if not snapshot:
+            with self._lock:
+                yield self._db(), self._last(chat), capture_live() if capture_live else None
+            return
+
+        # Initialize the WAL before opening a separate read-only connection.
+        # BEGIN is deferred: the indexed read pins the snapshot. Capture the
+        # live reply at the same point, then release the identity lock before
+        # walking a potentially long run of reactions or loading annotations.
+        self._db()
+        uri = self.db_path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=self._sqlite_timeout_sec)) as reader:
+            with self._lock:
+                reader.execute("BEGIN")
+                last = reader.execute("SELECT MAX(seq) FROM records WHERE chat = ?", (chat,)).fetchone()[0]
+                # Retention can remove every row without resetting the chat cursor.
+                if last is None:
+                    last = self._last(chat)
+                live = capture_live() if capture_live else None
+            yield reader, last, live
+
     def read_page(self, chat, *, after=0, before=None, limit=500, slim=False,
-                  include_background=True, commons_timeline=False) -> dict:
+                  include_background=True, commons_timeline=False, capture_live=None) -> dict:
         """Standard cursor-paginated read from SQLite WAL:
         - `before=<seq>`: fetch up to `limit` records strictly older than `before` (ascending)
         - `after=<seq>`: return newer records in ascending order. A positive limit normally
@@ -2082,16 +2106,16 @@ class Chats:
         - `after=0, before=None`: fetch latest `limit` records (or all when `limit is None or limit <= 0`)
         - `include_background=False`: paginate by visible dialogue anchors so silent background wakes
           never push earlier conversation messages off the initial page, and strip silent background runs.
-        Returns `{records, has_more, oldest_seq, newest_seq}`."""
+        - `capture_live`: copy the live reply when the bounded room snapshot is pinned.
+        Returns `{records, has_more, oldest_seq, newest_seq}` plus `live` when requested."""
         self._ensure_migrated(chat)
         after_seq = int(after or 0)
         before_seq = int(before) if before is not None else None
         lim = None if (limit is None or int(limit) <= 0) else int(limit)
 
-        with self._lock:
-            conn = self._db()
+        snapshot = commons_timeline and lim is not None
+        with self._page_reader(chat, snapshot=snapshot, capture_live=capture_live) as (conn, db_last_seq, live):
             has_more = False
-            db_last_seq = self._last(chat)
             window_oldest_seq: int | None = None
             room_bounds = None
             if commons_timeline and lim and include_background:
@@ -2163,7 +2187,8 @@ class Chats:
                     raw_rows = list(reversed(raw_rows[:lim]))
             elif after_seq > 0:
                 if after_seq >= db_last_seq:
-                    return {"records": [], "has_more": False, "oldest_seq": None, "newest_seq": None}
+                    return {"records": [], "has_more": False, "oldest_seq": None, "newest_seq": None,
+                            **({"live": live} if capture_live else {})}
                 if lim is None:
                     raw_rows = conn.execute(
                         "SELECT seq, event, time, payload FROM records "
@@ -2235,39 +2260,39 @@ class Chats:
                             "time": ann.get("time"),
                         })
 
-        oldest_seq = result[0]["seq"] if result else window_oldest_seq
-        newest_seq = (
-            db_last_seq
-            if (not include_background and before_seq is None and db_last_seq > 0)
-            else (result[-1]["seq"] if result else None)
-        )
+            oldest_seq = result[0]["seq"] if result else window_oldest_seq
+            newest_seq = (
+                db_last_seq
+                if (not include_background and before_seq is None and db_last_seq > 0)
+                else (result[-1]["seq"] if result else None)
+            )
 
-        if room_bounds is not None:
-            oldest_seq, newest_seq = room_bounds
+            if room_bounds is not None:
+                oldest_seq, newest_seq = room_bounds
 
-        # When loading an older page (`before=seq`), carry along any later-page `handoff_status`
-        # receipts whose `action_id` was initiated on this page without shifting page cursors.
-        if before_seq is not None and result:
-            page_handoff_ids = _extract_page_handoff_ids(result)
-            if page_handoff_ids:
-                present_seqs = {int(r["seq"]) for r in result if r.get("seq") is not None}
-                with self._lock:
-                    later_rows = self._db().execute(
+            # When loading an older page (`before=seq`), carry along any later-page `handoff_status`
+            # receipts whose `action_id` was initiated on this page without shifting page cursors.
+            if before_seq is not None and result:
+                page_handoff_ids = _extract_page_handoff_ids(result)
+                if page_handoff_ids:
+                    present_seqs = {int(r["seq"]) for r in result if r.get("seq") is not None}
+                    later_rows = conn.execute(
                         "SELECT seq, event, time, payload FROM records "
                         "WHERE chat = ? AND event = 'handoff_status' AND seq >= ? "
                         "ORDER BY seq ASC",
                         (chat, before_seq),
                     ).fetchall()
-                for seq, ev, ts, payload in later_rows:
-                    if int(seq) in present_seqs:
-                        continue
-                    rec = _slim_row(int(seq), str(ev), ts, payload, slim=slim)
-                    if rec is not None and str(rec.get("action_id") or "") in page_handoff_ids:
-                        result.append(rec)
-                        present_seqs.add(int(seq))
+                    for seq, ev, ts, payload in later_rows:
+                        if int(seq) in present_seqs:
+                            continue
+                        rec = _slim_row(int(seq), str(ev), ts, payload, slim=slim)
+                        if rec is not None and str(rec.get("action_id") or "") in page_handoff_ids:
+                            result.append(rec)
+                            present_seqs.add(int(seq))
 
         return {
             "records": result,
+            **({"live": live} if capture_live else {}),
             "has_more": has_more,
             "oldest_seq": oldest_seq,
             "newest_seq": newest_seq,
