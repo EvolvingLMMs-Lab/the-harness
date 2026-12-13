@@ -117,6 +117,7 @@ export default async function activate(orca, options = {}) {
 
   const seenNotificationIds = new Set();
   let lastNotificationId = 0;
+  let notificationsPrimed = false;
   let pollTimer = null;
   let lastRefreshAt = null;
 
@@ -160,7 +161,7 @@ export default async function activate(orca, options = {}) {
     return normalizeWorkspaceContext(raw, matchedWorkspace);
   }
 
-  async function pollNotificationsOnce() {
+  async function pollNotificationsOnce({ silent = false } = {}) {
     if (!preferences.pollNotifications) {
       return { forwarded: 0, available: false };
     }
@@ -180,8 +181,14 @@ export default async function activate(orca, options = {}) {
     } catch {
       return { forwarded: 0, available: false };
     }
-    if (!result.available || !result.notifications.length) {
-      return { forwarded: 0, available: result.available };
+    if (!result.available) {
+      return { forwarded: 0, available: false };
+    }
+
+    const effectiveSilent = silent || !notificationsPrimed;
+    notificationsPrimed = true;
+    if (!result.notifications.length) {
+      return { forwarded: 0, available: true, silent: effectiveSilent };
     }
 
     let forwarded = 0;
@@ -190,27 +197,30 @@ export default async function activate(orca, options = {}) {
       if (Number.isFinite(numericId) && numericId > lastNotificationId) {
         lastNotificationId = numericId;
       }
+      const identityKey = item?.identity || item?.name || "";
       const dedupeKey =
         item?.id !== undefined && item?.id !== null
-          ? `${item?.name || ""}:${item.id}`
-          : `${item?.name || ""}:${item?.kind || ""}:${item?.time || ""}:${item?.summary || item?.message || ""}`;
+          ? `${identityKey}:${item.id}`
+          : `${identityKey}:${item?.kind || ""}:${item?.time || ""}:${item?.body || item?.summary || item?.message || ""}`;
       if (seenNotificationIds.has(dedupeKey)) continue;
       seenNotificationIds.add(dedupeKey);
       if (seenNotificationIds.size > 500) {
         seenNotificationIds.delete(seenNotificationIds.values().next().value);
       }
 
+      if (effectiveSilent) continue;
+
       const who = item?.name ? ` (${item.name})` : "";
       const kind = item?.kind ? String(item.kind) : "notice";
-      const title = `The Harness${who}: ${kind}`;
+      const title = String(item?.title || `The Harness${who}: ${kind}`);
       const body = String(
-        item?.summary || item?.message || item?.title || "Action needs attention.",
+        item?.body || item?.summary || item?.message || "Action needs attention.",
       );
       await safeHostCall(orca, "notifications.show", { title, body });
       forwarded += 1;
     }
 
-    return { forwarded, available: true };
+    return { forwarded, available: true, silent: effectiveSilent };
   }
 
   function configurePoller() {
@@ -223,6 +233,7 @@ export default async function activate(orca, options = {}) {
         ? DEFAULT_POLL_INTERVAL_MS
         : Number(options.pollIntervalMs);
     if (preferences.pollNotifications && intervalMs > 0) {
+      void pollNotificationsOnce({ silent: true });
       pollTimer = setInterval(() => {
         void pollNotificationsOnce();
       }, intervalMs);
@@ -307,27 +318,52 @@ export default async function activate(orca, options = {}) {
 
   async function openTuiInTerminal(params = {}) {
     const workspace = await readWorkspaceContext();
-    const terminalId =
-      (params?.terminalId && String(params.terminalId).trim()) ||
-      workspace?.terminalIds?.[0] ||
-      null;
-    if (!terminalId) {
-      throw new Error(
-        "No active terminal in the focused worktree. Open a terminal in Orca first.",
-      );
-    }
     const cli = client.getCliCommand();
     const folder =
       (params?.folder && String(params.folder).trim()) || workspace?.path || "";
     const command = folder
       ? `${shellQuote(cli)} --folder ${shellQuote(folder)}`
       : shellQuote(cli);
-    await sendTerminalCommand(orca, terminalId, command);
-    return { ok: true, terminalId, command };
+
+    const explicitTerminalId =
+      params?.terminalId && String(params.terminalId).trim();
+    if (explicitTerminalId) {
+      await sendTerminalCommand(orca, explicitTerminalId, command);
+      return { ok: true, terminalId: explicitTerminalId, command };
+    }
+
+    const workspaceId =
+      (params?.workspaceId && String(params.workspaceId).trim()) ||
+      workspace?.id ||
+      null;
+    if (!workspaceId) {
+      throw new Error(
+        "No active workspace in Orca. Focus a workspace first.",
+      );
+    }
+    if (
+      typeof orca?.host?.has === "function" &&
+      !orca.host.has("terminal.create")
+    ) {
+      throw new Error(
+        "Orca terminal.create API unavailable. Update Orca to >=1.4.276.",
+      );
+    }
+    const created = await orca.host.call("terminal.create", {
+      workspaceId,
+      title: "The Harness",
+      command,
+    });
+    return {
+      ok: true,
+      terminalId: created?.terminalId || null,
+      command,
+    };
   }
 
   async function handleStartHost() {
     const conn = await client.connect({ start: true });
+    await pollNotificationsOnce({ silent: true });
     return {
       connected: true,
       host: conn.host,

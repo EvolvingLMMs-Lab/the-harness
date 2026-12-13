@@ -101,6 +101,7 @@ export function resolveCliCommand({
   env = process.env,
   homedir = os.homedir(),
   fsSync = nodeFs,
+  platform = process.platform,
 } = {}) {
   const trimmedCustom = String(customCommand || "").trim();
   if (trimmedCustom) {
@@ -112,8 +113,8 @@ export function resolveCliCommand({
       ? ["harness-dev", "the-harness-dev"]
       : ["harness", "the-harness"];
   const names =
-    process.platform === "win32"
-      ? baseNames.flatMap((n) => [`${n}.cmd`, `${n}.exe`, n])
+    platform === "win32"
+      ? baseNames.flatMap((n) => [`${n}.exe`, `${n}.cmd`, n])
       : baseNames;
 
   const pathDirs = String(env?.PATH || "")
@@ -142,6 +143,37 @@ export function resolveCliCommand({
   }
 
   return names[0];
+}
+
+const WIN_CMD_META_RE = /[\r\n&|<>^%!"]/;
+
+function quoteWindowsCmdToken(token) {
+  const value = String(token ?? "");
+  if (WIN_CMD_META_RE.test(value)) {
+    throw new Error(`Unsafe character in Windows command argument: ${value}`);
+  }
+  return /\s/.test(value) ? `"${value}"` : value;
+}
+
+export function buildCliExecSpec(
+  cli,
+  args = [],
+  { platform = process.platform, env = process.env } = {},
+) {
+  const exe = String(cli || "");
+  const argv = Array.isArray(args) ? args.map((item) => String(item)) : [];
+  if (platform === "win32" && /\.(?:cmd|bat)$/i.test(exe)) {
+    const cmdLine = [
+      quoteWindowsCmdToken(exe),
+      ...argv.map(quoteWindowsCmdToken),
+    ].join(" ");
+    return {
+      file: env?.ComSpec || env?.COMSPEC || "cmd.exe",
+      args: ["/d", "/s", "/c", `"${cmdLine}"`],
+      options: { windowsVerbatimArguments: true },
+    };
+  }
+  return { file: exe, args: argv, options: {} };
 }
 
 function shortValue(value, limit = 400) {
@@ -203,6 +235,7 @@ export class HarnessHostClient {
     execFileImpl = execFileAsync,
     fsImpl = nodeFsPromises,
     fsSync = nodeFs,
+    platform = process.platform,
     timeoutMs = 15000,
   } = {}) {
     this.channel = channel === "dev" ? "dev" : "stable";
@@ -214,6 +247,7 @@ export class HarnessHostClient {
     this.execFileImpl = execFileImpl;
     this.fsImpl = fsImpl;
     this.fsSync = fsSync;
+    this.platform = platform;
     this.timeoutMs = timeoutMs;
     this._connection = null;
   }
@@ -255,6 +289,19 @@ export class HarnessHostClient {
       env: this.env,
       homedir: this.homedir,
       fsSync: this.fsSync,
+      platform: this.platform,
+    });
+  }
+
+  async _execCli(cli, args, { timeout }) {
+    const spec = buildCliExecSpec(cli, args, {
+      platform: this.platform,
+      env: this.env,
+    });
+    return this.execFileImpl(spec.file, spec.args, {
+      env: this.env,
+      timeout,
+      ...spec.options,
     });
   }
 
@@ -334,10 +381,7 @@ export class HarnessHostClient {
 
     const cli = this.getCliCommand();
     try {
-      await this.execFileImpl(cli, ["host", "start"], {
-        env: this.env,
-        timeout: 60000,
-      });
+      await this._execCli(cli, ["host", "start"], { timeout: 60000 });
     } catch (err) {
       const stderr = String(err?.stderr || "").trim();
       const detail = stderr || err?.message || String(err);
@@ -697,10 +741,7 @@ export class HarnessHostClient {
   async openDesktopWindow() {
     const cli = this.getCliCommand();
     try {
-      const { stdout } = await this.execFileImpl(cli, ["app"], {
-        env: this.env,
-        timeout: 30000,
-      });
+      const { stdout } = await this._execCli(cli, ["app"], { timeout: 30000 });
       return {
         ok: true,
         address: String(stdout || "").trim(),

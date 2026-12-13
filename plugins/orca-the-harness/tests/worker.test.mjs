@@ -22,7 +22,8 @@ async function startMockSessionHost() {
         id: 10,
         kind: "approval",
         name: "Ghost",
-        summary: "Confirm publishing release note",
+        title: "Ghost needs approval",
+        body: "Historical notification",
         time: 1000,
       },
     ],
@@ -64,7 +65,14 @@ async function startMockSessionHost() {
             waiting: "approval",
             live: true,
             directory: "/work/repo-wt",
-            agents: [{ id: "main", status: "WAITING_FOR_CONFIRMATION", waiting: "approval" }],
+            agents: [
+              {
+                id: "main",
+                status: "WAITING_FOR_CONFIRMATION",
+                waiting: "approval: physical input in Safari (click)",
+                approval_id: "apr-session-1",
+              },
+            ],
           },
         ],
       });
@@ -77,7 +85,15 @@ async function startMockSessionHost() {
         status: "WAITING_FOR_CONFIRMATION",
         waiting: "approval",
         live: true,
-        agents: [{ id: "main", status: "WAITING_FOR_CONFIRMATION", waiting: "approval", lines: ["Opened browser"] }],
+        agents: [
+          {
+            id: "main",
+            status: "WAITING_FOR_CONFIRMATION",
+            waiting: "approval: physical input in Safari (click)",
+            approval_id: "apr-session-1",
+            lines: ["Opened browser"],
+          },
+        ],
       });
     }
     if (url.pathname === "/api/sessions/approve") {
@@ -147,6 +163,7 @@ function createMockOrca({ workspace = null, workspaces = [], initialStorage = {}
           "workspace.list",
           "storage.get",
           "storage.set",
+          "terminal.create",
           "terminal.sendText",
           "notifications.show",
         ].includes(method);
@@ -159,6 +176,16 @@ function createMockOrca({ workspace = null, workspaces = [], initialStorage = {}
         if (method === "storage.set") {
           storage.set(params.key, params.value);
           return { ok: true };
+        }
+        if (method === "terminal.create") {
+          const allowed = new Set(["workspaceId", "title", "command"]);
+          for (const key of Object.keys(params || {})) {
+            if (!allowed.has(key)) throw new Error(`invalid_params: ${key}`);
+          }
+          if (!params?.workspaceId || typeof params.workspaceId !== "string") {
+            throw new Error("invalid_params");
+          }
+          return { terminalId: "term-created-1" };
         }
         if (method === "terminal.sendText") {
           const allowed = new Set(["terminalId", "text", "enter"]);
@@ -262,16 +289,20 @@ test("worker registers panel & command handlers, serves offline snapshot passive
     assert.equal(offlineSnap.connected, false);
     assert.equal(spawned, false);
 
-    // TUI command sends quoted worktree folder via terminal.sendText.
+    // TUI command creates a dedicated terminal via terminal.create (never clobbers terminalIds[0]).
     const tuiRes = await offlineOrca.commandHandlers.get("the-harness.open-tui")();
-    assert.equal(tuiRes.terminalId, "term-42");
+    assert.equal(tuiRes.terminalId, "term-created-1");
     assert.equal(tuiRes.command, "harness --folder '/work/repo wt'");
-    const sendCall = offlineOrca.hostCalls.find((c) => c.method === "terminal.sendText");
-    assert.deepEqual(sendCall.params, {
-      terminalId: "term-42",
-      text: "harness --folder '/work/repo wt'",
-      enter: true,
+    const createCall = offlineOrca.hostCalls.find((c) => c.method === "terminal.create");
+    assert.deepEqual(createCall.params, {
+      workspaceId: "w1",
+      title: "The Harness",
+      command: "harness --folder '/work/repo wt'",
     });
+    assert.equal(
+      offlineOrca.hostCalls.filter((c) => c.method === "terminal.sendText").length,
+      0,
+    );
     await deactivate();
 
     // 2. Online host: snapshot, L4 approvals, notification forwarding (deduped).
@@ -298,18 +329,22 @@ test("worker registers panel & command handlers, serves offline snapshot passive
     assert.equal(snap.approvals.pending.length, 1);
     assert.equal(snap.selected.detail.id, "sess-1");
 
-    // Human-only L4 session approval
+    // Human-only L4 session approval forwards agent + request_id
     await onlineOrca.panelHandlers.get("approveSession")({
       id: "sess-1",
+      agent: "main",
       accept: true,
       remember: "once",
+      requestId: "apr-session-1",
     });
     const sessionApproveReq = mockHost.requests.find(
       (r) => r.path === "/api/sessions/approve",
     );
     assert.equal(sessionApproveReq.body.id, "sess-1");
+    assert.equal(sessionApproveReq.body.agent, "main");
     assert.equal(sessionApproveReq.body.accept, true);
     assert.equal(sessionApproveReq.body.remember, "once");
+    assert.equal(sessionApproveReq.body.request_id, "apr-session-1");
 
     // Human-only L4 Ghost Bot approval
     await onlineOrca.panelHandlers.get("approveAgentRequest")({
@@ -323,16 +358,32 @@ test("worker registers panel & command handlers, serves offline snapshot passive
     assert.equal(agentApproveReq.body.id, "req-7");
     assert.equal(agentApproveReq.body.accept, false);
 
-    // Refresh forwards new Ghost Bot notifications once (no duplicates on second refresh)
+    // First refresh primes historical notifications silently; new ones forward once with row title/body
     const r1 = await onlineOrca.commandHandlers.get("the-harness.refresh")();
+    assert.equal(r1.forwardedNotifications, 0);
+    assert.equal(
+      onlineOrca.hostCalls.filter((c) => c.method === "notifications.show").length,
+      0,
+    );
+
+    mockHost.state.notifications.push({
+      id: 11,
+      kind: "approval",
+      name: "Ghost",
+      title: "Ghost needs approval",
+      body: "Confirm publishing release note",
+      time: 1001,
+    });
+
     const r2 = await onlineOrca.commandHandlers.get("the-harness.refresh")();
-    assert.equal(r1.forwardedNotifications, 1);
-    assert.equal(r2.forwardedNotifications, 0);
+    const r3 = await onlineOrca.commandHandlers.get("the-harness.refresh")();
+    assert.equal(r2.forwardedNotifications, 1);
+    assert.equal(r3.forwardedNotifications, 0);
     const notifCalls = onlineOrca.hostCalls.filter(
       (c) => c.method === "notifications.show",
     );
     assert.equal(notifCalls.length, 1);
-    assert.match(notifCalls[0].params.title, /The Harness \(Ghost\): approval/);
+    assert.equal(notifCalls[0].params.title, "Ghost needs approval");
     assert.equal(notifCalls[0].params.body, "Confirm publishing release note");
     assert.equal("message" in notifCalls[0].params, false);
 
@@ -347,11 +398,10 @@ test("worker registers panel & command handlers, serves offline snapshot passive
 test("worker resolves workspace.list path for local vs remote/WSL workspaces, persists {value} prefs, and avoids cross-identity notification id collisions", async () => {
   const mockHost = await startMockSessionHost();
   mockHost.state.notifications = [
-    { id: 1, kind: "approval", name: "Ghost", summary: "Ghost prompt", time: 100 },
-    { id: 1, kind: "approval", name: "Helper", summary: "Helper prompt", time: 101 },
+    { id: 1, kind: "approval", name: "Ghost", title: "Ghost", body: "Initial history", time: 100 },
   ];
   try {
-    // 1. Local workspace via workspace.readContext + workspace.list resolves local path
+    // 1. Local workspace via workspace.readContext + workspace.list resolves local path via terminal.create
     const localOrca = createMockOrca({
       workspace: {
         workspaceId: "ws-1",
@@ -367,6 +417,8 @@ test("worker resolves workspace.list path for local vs remote/WSL workspaces, pe
     await activate(localOrca.orca, { client: client1, pollIntervalMs: 0 });
     const localTui = await localOrca.commandHandlers.get("the-harness.open-tui")();
     assert.equal(localTui.command, "harness --folder /Users/dev/goldfish");
+    assert.equal(localTui.terminalId, "term-created-1");
+    assert.equal(localOrca.hostCalls.filter((c) => c.method === "terminal.sendText").length, 0);
 
     // Persist preferences via storage.set and verify wrapped { value } storage.get across reactivation
     await localOrca.panelHandlers.get("setPreferences")({ scopeToWorktree: true, channel: "dev" });
@@ -399,11 +451,18 @@ test("worker resolves workspace.list path for local vs remote/WSL workspaces, pe
     assert.equal(snap.preferences.channel, "dev");
     assert.equal(snap.workspace.path, null);
 
-    // Remote SSH workspace does not pass --folder with remote path
+    // Remote SSH workspace uses terminal.create and omits remote path
     const sshTui = await reloadedOrca.commandHandlers.get("the-harness.open-tui")();
     assert.equal(sshTui.command, "harness-dev");
 
-    // Both Ghost and Helper notifications with id=1 are delivered without colliding
+    // Prime historical id=1 silently, then push two new rows sharing id=2 across identities
+    const primeRes = await reloadedOrca.commandHandlers.get("the-harness.refresh")();
+    assert.equal(primeRes.forwardedNotifications, 0);
+    mockHost.state.notifications.push(
+      { id: 2, kind: "approval", name: "Ghost", title: "Ghost needs approval", body: "Ghost prompt", time: 101 },
+      { id: 2, kind: "approval", name: "Helper", title: "Helper needs approval", body: "Helper prompt", time: 102 },
+    );
+
     const refreshRes = await reloadedOrca.commandHandlers.get("the-harness.refresh")();
     assert.equal(refreshRes.forwardedNotifications, 2);
     const notifBodies = reloadedOrca.hostCalls

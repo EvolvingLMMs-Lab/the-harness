@@ -39,8 +39,7 @@ This plugin lives at `plugins/orca-the-harness` inside `EvolvingLMMs-Lab/the-har
 | --- | --- |
 | **Sidebar panel** (`panel.html`) | Host status, human-only L4 approvals queue (`Approve once` / `Reject`), new task launcher (`auto`, `workspace`, `browser`, `desktop`, `display`), worktree-scoped session list, live screen preview, and follow-up messages |
 | **MCP server** (`harness`) | Registers `harness mcp` under **Settings → MCP servers** so worktree coding agents can call `run_task`, `get_session`, `observe_screen`, `read_events`, and `list_library` |
-| **Bundled skills** (`skills/`) | Ships `act-with-the-harness` and `follow-harness-sessions` reference skills alongside the plugin for manual linking/copying (Orca v2 reserves `contributes.skills` as empty) |
-| **Commands** | `The Harness: Start Session Host`, `The Harness: Open Terminal Chat in Worktree`, `The Harness: Open Desktop App`, `The Harness: Refresh Sessions` |
+| **Commands** | `The Harness: Start Session Host`, `The Harness: Open Terminal Chat in Worktree` (opens a new terminal via `terminal.create`), `The Harness: Open Desktop App`, `The Harness: Refresh Sessions` |
 
 ## Safety & L4 Approval Boundary
 

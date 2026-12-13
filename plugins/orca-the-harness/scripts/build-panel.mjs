@@ -887,7 +887,7 @@ function render() {
         },
         "Screen",
       ),
-      sel.waiting === "approval"
+      sel.pendingApproval
         ? el(
             "button",
             {
@@ -896,9 +896,11 @@ function render() {
               onClick: () =>
                 runAction(async () => {
                   await callWorker("approveSession", {
-                    id: sel.id,
+                    id: sel.pendingApproval.id,
+                    agent: sel.pendingApproval.agent,
                     accept: true,
                     remember: "once",
+                    requestId: sel.pendingApproval.requestId,
                   });
                   await refresh();
                 }),
@@ -906,7 +908,7 @@ function render() {
             "Approve once",
           )
         : null,
-      sel.waiting === "approval"
+      sel.pendingApproval
         ? el(
             "button",
             {
@@ -915,9 +917,11 @@ function render() {
               onClick: () =>
                 runAction(async () => {
                   await callWorker("approveSession", {
-                    id: sel.id,
+                    id: sel.pendingApproval.id,
+                    agent: sel.pendingApproval.agent,
                     accept: false,
                     reason: "Rejected in Orca",
+                    requestId: sel.pendingApproval.requestId,
                   });
                   await refresh();
                 }),

@@ -64,36 +64,3 @@ test("panel.html matches scripts/build-panel.mjs generated output", async () => 
   assert.match(actual, /on\?\.\("theme"/);
   assert.doesNotMatch(actual, /appearance\.read/);
 });
-
-test("bundled SKILL.md files reference MCP tools and preserve L4 approval boundary", async () => {
-  const actSkill = await readFile(
-    path.join(ROOT, "skills", "act-with-the-harness", "SKILL.md"),
-    "utf8",
-  );
-  const followSkill = await readFile(
-    path.join(ROOT, "skills", "follow-harness-sessions", "SKILL.md"),
-    "utf8",
-  );
-  const combined = `${actSkill}\n${followSkill}`;
-
-  for (const toolName of [
-    "run_task",
-    "get_session",
-    "list_sessions",
-    "send_message",
-    "stop_session",
-    "observe_screen",
-    "read_events",
-    "list_library",
-  ]) {
-    assert.ok(
-      combined.includes(toolName),
-      `Expected bundled skills to mention MCP tool "${toolName}"`,
-    );
-  }
-
-  assert.match(actSkill, /Never approve\s+it yourself; there is\s+no tool for it/i);
-  assert.match(followSkill, /never through these tools/i);
-  assert.match(actSkill, /The Harness\s+panel in Orca/);
-  assert.match(followSkill, /The Harness\s+panel in Orca/);
-});

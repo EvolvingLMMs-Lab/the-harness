@@ -15,10 +15,97 @@ const ROOT = path.resolve(__dirname, "..");
 import {
   HarnessHostClient,
   assertLoopbackUrl,
+  buildCliExecSpec,
   compactEvent,
   readHostAddress,
+  resolveCliCommand,
   resolveDataDir,
 } from "../src/host-client.mjs";
+import { buildViewModel, collectPendingApprovals } from "../src/panel-model.mjs";
+
+function findHarnessPython() {
+  const repoCandidates = [
+    process.env.THE_HARNESS_REPO,
+    path.resolve(ROOT, "..", ".."),
+    path.resolve(ROOT, "..", "the-harness"),
+  ].filter(Boolean);
+
+  let harnessRepo = null;
+  for (const candidate of repoCandidates) {
+    try {
+      accessSync(
+        path.join(candidate, "src", "harness", "host", "server.py"),
+        constants.R_OK,
+      );
+      harnessRepo = path.resolve(candidate);
+      break;
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  const hasCheckout = Boolean(harnessRepo);
+  const repoSrc = hasCheckout ? path.join(harnessRepo, "src") : null;
+  const venvSubpath =
+    process.platform === "win32"
+      ? ["Scripts", "python.exe"]
+      : ["bin", "python"];
+
+  const pythonCandidates = [];
+  const addPythonCandidate = (candidate) => {
+    if (!candidate) return;
+    const trimmed = String(candidate).trim();
+    if (trimmed && !pythonCandidates.includes(trimmed)) {
+      pythonCandidates.push(trimmed);
+    }
+  };
+
+  addPythonCandidate(process.env.HARNESS_TEST_PYTHON);
+  addPythonCandidate(process.env.PYTHON);
+  if (hasCheckout) {
+    addPythonCandidate(path.join(harnessRepo, ".venv", ...venvSubpath));
+    const gitCommon = spawnSync("git", ["rev-parse", "--git-common-dir"], {
+      cwd: harnessRepo,
+      encoding: "utf8",
+    });
+    if (gitCommon.status === 0 && gitCommon.stdout?.trim()) {
+      const commonGitDir = path.resolve(harnessRepo, gitCommon.stdout.trim());
+      const mainRepo = path.dirname(commonGitDir);
+      addPythonCandidate(path.join(mainRepo, ".venv", ...venvSubpath));
+    }
+  }
+  addPythonCandidate("python3");
+  addPythonCandidate("python");
+
+  const probeEnv = { ...process.env };
+  if (hasCheckout) {
+    probeEnv.PYTHONPATH = [repoSrc, process.env.PYTHONPATH]
+      .filter(Boolean)
+      .join(path.delimiter);
+  }
+
+  for (const candidate of pythonCandidates) {
+    if (candidate.includes("/") || candidate.includes("\\")) {
+      try {
+        accessSync(
+          candidate,
+          process.platform === "win32" ? constants.F_OK : constants.X_OK,
+        );
+      } catch {
+        continue;
+      }
+    }
+    const probe = spawnSync(candidate, ["-c", "import harness.host.server"], {
+      env: probeEnv,
+      stdio: "ignore",
+    });
+    if (probe.status === 0) {
+      return { pythonBin: candidate, hasCheckout, repoSrc, env: probeEnv };
+    }
+  }
+
+  return null;
+}
 
 async function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -351,93 +438,98 @@ test("HarnessHostClient exercises Session Host routes, auth, L4 approvals, 404 a
   }
 });
 
-test("live integration: connects to real isolated python -m harness.host.server", async (t) => {
-  const repoCandidates = [
-    process.env.THE_HARNESS_REPO,
-    path.resolve(ROOT, "..", ".."),
-    path.resolve(ROOT, "..", "the-harness"),
-  ].filter(Boolean);
-
-  let harnessRepo = null;
-  for (const candidate of repoCandidates) {
-    try {
-      accessSync(
-        path.join(candidate, "src", "harness", "host", "server.py"),
-        constants.R_OK,
-      );
-      harnessRepo = path.resolve(candidate);
-      break;
-    } catch {
-      // Try next candidate
-    }
-  }
-
-  const hasCheckout = Boolean(harnessRepo);
-  const repoSrc = hasCheckout ? path.join(harnessRepo, "src") : null;
-  const venvSubpath =
-    process.platform === "win32"
-      ? ["Scripts", "python.exe"]
-      : ["bin", "python"];
-
-  const pythonCandidates = [];
-  const addPythonCandidate = (candidate) => {
-    if (!candidate) return;
-    const trimmed = String(candidate).trim();
-    if (trimmed && !pythonCandidates.includes(trimmed)) {
-      pythonCandidates.push(trimmed);
-    }
-  };
-
-  addPythonCandidate(process.env.HARNESS_TEST_PYTHON);
-  addPythonCandidate(process.env.PYTHON);
-  if (hasCheckout) {
-    addPythonCandidate(path.join(harnessRepo, ".venv", ...venvSubpath));
-    const gitCommon = spawnSync("git", ["rev-parse", "--git-common-dir"], {
-      cwd: harnessRepo,
-      encoding: "utf8",
-    });
-    if (gitCommon.status === 0 && gitCommon.stdout?.trim()) {
-      const commonGitDir = path.resolve(harnessRepo, gitCommon.stdout.trim());
-      const mainRepo = path.dirname(commonGitDir);
-      addPythonCandidate(path.join(mainRepo, ".venv", ...venvSubpath));
-    }
-  }
-  addPythonCandidate("python3");
-  addPythonCandidate("python");
-
-  const probeEnv = { ...process.env };
-  if (hasCheckout) {
-    probeEnv.PYTHONPATH = [repoSrc, process.env.PYTHONPATH]
-      .filter(Boolean)
-      .join(path.delimiter);
-  }
-
-  let pythonBin = null;
-  for (const candidate of pythonCandidates) {
-    if (candidate.includes("/") || candidate.includes("\\")) {
-      try {
-        accessSync(
-          candidate,
-          process.platform === "win32" ? constants.F_OK : constants.X_OK,
-        );
-      } catch {
-        continue;
+test("resolveCliCommand and buildCliExecSpec handle Windows .exe/.cmd wrappers safely", async () => {
+  const fakeBin = path.resolve("/fake-win-bin");
+  const appdataBin = path.join(path.resolve("/fake-appdata"), "npm");
+  const fakeFsBoth = {
+    accessSync(filePath) {
+      if (
+        filePath === path.join(fakeBin, "harness.exe") ||
+        filePath === path.join(fakeBin, "harness.cmd")
+      ) {
+        return;
       }
-    }
-    const probe = spawnSync(candidate, ["-c", "import harness.host.server"], {
-      env: probeEnv,
-      stdio: "ignore",
-    });
-    if (probe.status === 0) {
-      pythonBin = candidate;
-      break;
-    }
-  }
+      throw new Error("ENOENT");
+    },
+    statSync() {
+      return { isFile: () => true };
+    },
+  };
+  assert.equal(
+    resolveCliCommand({
+      platform: "win32",
+      env: { PATH: fakeBin },
+      fsSync: fakeFsBoth,
+    }),
+    path.join(fakeBin, "harness.exe"),
+  );
 
-  if (!pythonBin) {
+  const fakeFsCmdOnly = {
+    accessSync(filePath) {
+      if (filePath === path.join(appdataBin, "harness.cmd")) return;
+      throw new Error("ENOENT");
+    },
+    statSync() {
+      return { isFile: () => true };
+    },
+  };
+  const cmdPath = resolveCliCommand({
+    platform: "win32",
+    env: { PATH: "", APPDATA: path.resolve("/fake-appdata") },
+    fsSync: fakeFsCmdOnly,
+  });
+  assert.equal(cmdPath, path.join(appdataBin, "harness.cmd"));
+
+  const cmdSpec = buildCliExecSpec("C:\\Users\\Dev User\\AppData\\Roaming\\npm\\harness.cmd", ["host", "start"], {
+    platform: "win32",
+    env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+  });
+  assert.equal(cmdSpec.file, "C:\\Windows\\System32\\cmd.exe");
+  assert.deepEqual(cmdSpec.args, [
+    "/d",
+    "/s",
+    "/c",
+    '"\"C:\\Users\\Dev User\\AppData\\Roaming\\npm\\harness.cmd\" host start"',
+  ]);
+  assert.deepEqual(cmdSpec.options, { windowsVerbatimArguments: true });
+
+  const exeSpec = buildCliExecSpec("C:\\bin\\harness.exe", ["host", "start"], {
+    platform: "win32",
+  });
+  assert.deepEqual(exeSpec, {
+    file: "C:\\bin\\harness.exe",
+    args: ["host", "start"],
+    options: {},
+  });
+
+  assert.throws(
+    () => buildCliExecSpec("C:\\bin\\harness.cmd", ["host&calc"], { platform: "win32" }),
+    /Unsafe character/,
+  );
+
+  const calls = [];
+  const winClient = new HarnessHostClient({
+    platform: "win32",
+    cliCommand: "C:\\npm\\harness.cmd",
+    env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    execFileImpl: async (file, args, opts) => {
+      calls.push({ file, args, opts });
+      return { stdout: "http://127.0.0.1:8780", stderr: "" };
+    },
+  });
+  await winClient.openDesktopWindow();
+  assert.equal(calls[0].file, "C:\\Windows\\System32\\cmd.exe");
+  assert.equal(calls[0].opts.windowsVerbatimArguments, true);
+  assert.deepEqual(calls[0].args, ["/d", "/s", "/c", '"C:\\npm\\harness.cmd app"']);
+});
+
+test("live integration: connects to real isolated python -m harness.host.server", async (t) => {
+  const pyInfo = findHarnessPython();
+  if (!pyInfo) {
     t.skip("No Python environment capable of importing harness.host.server is available");
     return;
   }
+  const { pythonBin, hasCheckout, repoSrc } = pyInfo;
 
   const tmpRoot = await mkdtemp(path.join(os.tmpdir(), "orca-harness-live-"));
   const dataDir = path.join(tmpRoot, "data");
@@ -505,4 +597,106 @@ test("live integration: connects to real isolated python -m harness.host.server"
     }
     await rm(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("contract: real Python Sessions.describe() and TaskRun.confirm match plugin approval extraction", async (t) => {
+  const pyInfo = findHarnessPython();
+  if (!pyInfo) {
+    t.skip("No Python environment capable of importing harness.host.server is available");
+    return;
+  }
+  const { pythonBin, env } = pyInfo;
+
+  const describeScript = `
+import json, tempfile, threading
+from pathlib import Path
+from harness.host.sessions import Sessions
+from harness.runtime.task.run import TaskRun
+
+class StubConv:
+    waiting_for = TaskRun.waiting_for
+    approval_id = TaskRun.approval_id
+    confirm = TaskRun.confirm
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.instruction = "Click checkout button"
+        self.status = "WAITING_FOR_CONFIRMATION"
+        self._condition = threading.Condition()
+        self._physical = {"id": "req-sensitive-1", "sensitive": True, "app": "Safari", "actions": ["click"]}
+        self._program_approval_id = None
+        self._host_tool = None
+        self._worker_approvals = {}
+        self._decision = None
+
+with tempfile.TemporaryDirectory() as tmp:
+    conv = StubConv(tmp)
+    registry = Sessions()
+    sid = registry.add("run-1", conv, title="Click checkout button", frontend="orca")
+    print(json.dumps(registry.describe(sid)))
+`;
+
+  const rowProc = spawnSync(pythonBin, ["-c", describeScript], {
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(rowProc.status, 0, rowProc.stderr);
+  const realRow = JSON.parse(rowProc.stdout);
+
+  const approvals = collectPendingApprovals([realRow], null);
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].id, realRow.id);
+  assert.equal(approvals[0].agent, "main");
+  assert.equal(approvals[0].requestId, "req-sensitive-1");
+  assert.equal(approvals[0].detail, "approval: physical input in Safari (click)");
+
+  const vm = buildViewModel(
+    {
+      connected: true,
+      sessions: [realRow],
+      selected: { detail: realRow, screen: null },
+    },
+    { selectedSession: realRow.id },
+  );
+  assert.equal(vm.selected.pendingApproval.requestId, "req-sensitive-1");
+  assert.equal(vm.selected.pendingApproval.agent, "main");
+
+  const confirmScript = `
+import os, tempfile, threading
+from pathlib import Path
+from harness.runtime.task.run import TaskRun
+
+class StubConv:
+    waiting_for = TaskRun.waiting_for
+    approval_id = TaskRun.approval_id
+    confirm = TaskRun.confirm
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.status = "WAITING_FOR_CONFIRMATION"
+        self._condition = threading.Condition()
+        self._physical = {"id": "req-sensitive-1", "sensitive": True, "app": "Safari", "actions": ["click"]}
+        self._program_approval_id = None
+        self._host_tool = None
+        self._worker_approvals = {}
+        self._decision = None
+        self.answered = []
+    def _answer_physical(self, req, accept, remember, reason):
+        self.answered.append((req["id"], accept, remember, reason))
+
+with tempfile.TemporaryDirectory() as tmp:
+    conv = StubConv(tmp)
+    try:
+        conv.confirm(True, "", "once", request_id=None)
+        raise AssertionError("expected sensitive approval without request_id to fail")
+    except RuntimeError as exc:
+        assert "The sensitive approval requires its exact request id" in str(exc), str(exc)
+
+    conv.confirm(True, "", "once", request_id=os.environ["EXTRACTED_REQUEST_ID"])
+    assert conv.answered == [("req-sensitive-1", True, "once", "")], conv.answered
+`;
+
+  const confirmProc = spawnSync(pythonBin, ["-c", confirmScript], {
+    env: { ...env, EXTRACTED_REQUEST_ID: approvals[0].requestId },
+    encoding: "utf8",
+  });
+  assert.equal(confirmProc.status, 0, confirmProc.stderr);
 });

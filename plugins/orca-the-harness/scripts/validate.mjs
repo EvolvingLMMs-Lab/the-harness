@@ -1,4 +1,4 @@
-import { readFile, readdir, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,20 +22,6 @@ async function pathExists(target) {
   } catch {
     return false;
   }
-}
-
-function parseFrontmatter(content) {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
-  if (!match) return null;
-  const fields = {};
-  for (const line of match[1].split(/\r?\n/)) {
-    const idx = line.indexOf(":");
-    if (idx === -1) continue;
-    const key = line.slice(0, idx).trim();
-    const val = line.slice(idx + 1).trim();
-    if (key) fields[key] = val;
-  }
-  return fields;
 }
 
 export async function validatePlugin(rootDir = DEFAULT_ROOT) {
@@ -154,27 +140,6 @@ export async function validatePlugin(rootDir = DEFAULT_ROOT) {
     (!Array.isArray(contributes.skills) || contributes.skills.length > 0)
   ) {
     errors.push("contributes.skills is reserved in Orca v2 and must be omitted or empty.");
-  }
-
-  const skillsDir = path.join(rootDir, "skills");
-  if (await pathExists(skillsDir)) {
-    const subdirs = await readdir(skillsDir, { withFileTypes: true });
-    const skillDirs = subdirs.filter((d) => d.isDirectory());
-    if (skillDirs.length === 0) {
-      errors.push("Skills directory skills contains no skill folders.");
-    }
-    for (const dir of skillDirs) {
-      const skillFile = path.join(skillsDir, dir.name, "SKILL.md");
-      if (!(await pathExists(skillFile))) {
-        errors.push(`Missing SKILL.md in ${path.join("skills", dir.name)}`);
-        continue;
-      }
-      const content = await readFile(skillFile, "utf8");
-      const fm = parseFrontmatter(content);
-      if (!fm?.name || !fm?.description) {
-        errors.push(`SKILL.md missing name or description frontmatter: ${skillFile}`);
-      }
-    }
   }
 
   return { ok: errors.length === 0, errors, manifest };

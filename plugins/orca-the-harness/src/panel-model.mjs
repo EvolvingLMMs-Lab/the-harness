@@ -22,6 +22,9 @@ export const OUTCOMES = Object.freeze({
     token: "refused",
     label: "Approval",
   }),
+  idle: Object.freeze({ symbol: "○", token: "cancelled", label: "Idle" }),
+  paused: Object.freeze({ symbol: "‖", token: "cancelled", label: "Paused" }),
+  input: Object.freeze({ symbol: "◐", token: "refused", label: "Input" }),
 });
 
 export const EMPTY_LABELS = Object.freeze({
@@ -30,17 +33,52 @@ export const EMPTY_LABELS = Object.freeze({
   progress: "No output",
 });
 
+function isApprovalWaiting(status, waiting) {
+  const normStatus = String(status || "").trim().toUpperCase();
+  const normWait = String(waiting || "").trim().toLowerCase();
+  return (
+    normStatus === "WAITING_FOR_CONFIRMATION" ||
+    normWait === "approval" ||
+    normWait.startsWith("approval:")
+  );
+}
+
+function localizedText(value) {
+  if (typeof value === "string") return value.trim();
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    if (typeof value.en === "string" && value.en.trim()) {
+      return value.en.trim();
+    }
+    if (typeof value.zh === "string" && value.zh.trim()) {
+      return value.zh.trim();
+    }
+    for (const entry of Object.values(value)) {
+      if (typeof entry === "string" && entry.trim()) return entry.trim();
+    }
+  }
+  return "";
+}
+
 export function statusOutcome(status, waiting = null) {
   const normWait = String(waiting || "").trim().toLowerCase();
   const normStatus = String(status || "").trim().toUpperCase();
-  if (normWait === "approval" || normStatus === "WAITING_FOR_CONFIRMATION") {
+  if (isApprovalWaiting(normStatus, normWait)) {
     return OUTCOMES.waiting;
   }
+  if (normStatus === "WAITING_FOR_INPUT" || normWait === "agent question") {
+    return OUTCOMES.input;
+  }
+  if (normStatus === "IDLE") {
+    return OUTCOMES.idle;
+  }
+  if (normStatus === "PAUSED") {
+    return OUTCOMES.paused;
+  }
   if (
+    normStatus === "FINISHED" ||
     normStatus === "DONE" ||
     normStatus === "COMPLETED" ||
-    normStatus === "SUCCEEDED" ||
-    normStatus === "IDLE"
+    normStatus === "SUCCEEDED"
   ) {
     return OUTCOMES.done;
   }
@@ -55,6 +93,7 @@ export function statusOutcome(status, waiting = null) {
     return OUTCOMES.failed;
   }
   if (
+    normStatus === "INTERRUPTED" ||
     normStatus === "CANCELLED" ||
     normStatus === "STOPPED" ||
     normStatus === "CLOSED"
@@ -65,8 +104,7 @@ export function statusOutcome(status, waiting = null) {
     normStatus === "RUNNING" ||
     normStatus === "STARTING" ||
     normStatus === "WORKING" ||
-    normStatus === "ACTIVE" ||
-    normStatus === "PAUSED"
+    normStatus === "ACTIVE"
   ) {
     return OUTCOMES.running;
   }
@@ -127,6 +165,25 @@ export function filterSessionsForWorkspace(
   });
 }
 
+function formatSessionApprovalDetail(session, agent) {
+  const waitText = String(
+    agent?.waiting_detail ||
+      agent?.waiting ||
+      session?.waiting_detail ||
+      session?.waiting ||
+      "approval",
+  ).trim();
+  if (agent?.id && agent.id !== "main") {
+    const agentLabel = agent.title
+      ? `${agent.id} (${agent.title})`
+      : String(agent.id);
+    return waitText === "approval"
+      ? `${agentLabel} · approval`
+      : `${agentLabel}: ${waitText}`;
+  }
+  return waitText || "approval";
+}
+
 export function collectPendingApprovals(sessions, agentApprovals) {
   const items = [];
   const seenKeys = new Set();
@@ -134,10 +191,8 @@ export function collectPendingApprovals(sessions, agentApprovals) {
   for (const session of Array.isArray(sessions) ? sessions : []) {
     if (!session || typeof session !== "object") continue;
     const agents = Array.isArray(session.agents) ? session.agents : [];
-    const waitingAgents = agents.filter(
-      (agent) =>
-        agent?.waiting === "approval" ||
-        String(agent?.status || "").toUpperCase() === "WAITING_FOR_CONFIRMATION",
+    const waitingAgents = agents.filter((agent) =>
+      isApprovalWaiting(agent?.status, agent?.waiting),
     );
 
     if (waitingAgents.length > 0) {
@@ -148,20 +203,18 @@ export function collectPendingApprovals(sessions, agentApprovals) {
         items.push({
           kind: "session",
           id: String(session.id),
-          agent: agent.id && agent.id !== "main" ? String(agent.id) : null,
+          agent: agent.id ? String(agent.id) : null,
           title: String(session.title || session.id),
-          detail: String(
-            agent.waiting_detail ||
-              session.waiting_detail ||
-              (agent.id ? `${session.id}/${agent.id}` : session.id),
-          ),
-          requestId: agent.request_id || session.request_id || null,
+          detail: formatSessionApprovalDetail(session, agent),
+          requestId:
+            agent.approval_id ||
+            agent.request_id ||
+            session.approval_id ||
+            session.request_id ||
+            null,
         });
       }
-    } else if (
-      session.waiting === "approval" ||
-      String(session.status || "").toUpperCase() === "WAITING_FOR_CONFIRMATION"
-    ) {
+    } else if (isApprovalWaiting(session.status, session.waiting)) {
       const key = `session:${session.id}:main`;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
@@ -170,8 +223,10 @@ export function collectPendingApprovals(sessions, agentApprovals) {
           id: String(session.id),
           agent: null,
           title: String(session.title || session.id),
-          detail: String(session.waiting_detail || session.id),
-          requestId: session.request_id || null,
+          detail: String(
+            session.waiting_detail || session.waiting || "approval",
+          ),
+          requestId: session.approval_id || session.request_id || null,
         });
       }
     }
@@ -191,10 +246,21 @@ export function collectPendingApprovals(sessions, agentApprovals) {
       kind: "agent",
       id: reqId,
       identity: req.identity ? String(req.identity) : null,
-      title: String(req.title || req.action || req.summary || reqId),
-      detail: String(
-        req.detail || req.reason || req.place || req.command || req.scope || reqId,
-      ),
+      title:
+        localizedText(req.title) ||
+        localizedText(req.what) ||
+        localizedText(req.action) ||
+        localizedText(req.summary) ||
+        String(reqId),
+      detail:
+        localizedText(req.detail) ||
+        localizedText(req.target) ||
+        localizedText(req.what) ||
+        localizedText(req.reason) ||
+        localizedText(req.place) ||
+        localizedText(req.command) ||
+        localizedText(req.scope) ||
+        String(reqId),
     });
   }
 
@@ -267,6 +333,7 @@ export function buildViewModel(snapshot, uiState = {}) {
     const lines = Array.isArray(primaryAgent?.lines)
       ? primaryAgent.lines.map(String)
       : [];
+    const selectedApprovals = collectPendingApprovals([detail], null);
     selected = {
       id: String(detail.id || selectedId || ""),
       run: String(detail.run || detail.id || selectedId || ""),
@@ -275,11 +342,14 @@ export function buildViewModel(snapshot, uiState = {}) {
       waiting: detail.waiting || null,
       live: Boolean(detail.live),
       outcome: statusOutcome(detail.status, detail.waiting),
+      pendingApproval:
+        selectedApprovals.length === 1 ? selectedApprovals[0] : null,
       lines,
       agents: agents.map((a) => ({
         id: String(a.id || "main"),
         status: String(a.status || ""),
         waiting: a.waiting || null,
+        approvalId: a.approval_id || a.request_id || null,
         outcome: statusOutcome(a.status, a.waiting),
       })),
       screen: snap.selected.screen || null,
@@ -294,6 +364,7 @@ export function buildViewModel(snapshot, uiState = {}) {
       waiting: null,
       live: false,
       outcome: OUTCOMES.failed,
+      pendingApproval: null,
       lines: [],
       agents: [],
       screen: null,
