@@ -38,6 +38,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import threading
 import time
+import traceback
 from types import SimpleNamespace
 import uuid
 
@@ -2513,12 +2514,16 @@ class TaskRun:
                                          **({"images": images} if images else {})}, ensure_ascii=False))
 
         if start and self._recorded_last is not None and self._recorded_last[0] == start - 1:
-            parts = content_parts(messages[start - 1]["content"])
+            parts = content_parts(messages[start - 1].get("content"))
             line("user", parts[self._recorded_last[1]:])
         for message in messages[start:]:
             parts = content_parts(message.get("content"))
             if not parts and message.get("tool_calls"):
-                calls = [f"{(c.get('function') or {}).get('name')}(...)" for c in message["tool_calls"]]
+                calls = [
+                    f"{(c.get('function') or {}).get('name')}(...)"
+                    for c in (message.get("tool_calls") or ())
+                    if isinstance(c, dict)
+                ]
                 parts = [{"type": "input_text", "text": " ".join(calls)}]
             line(message["role"], parts)
         self._recorded = len(messages)
@@ -2714,10 +2719,14 @@ class TaskRun:
         request = deepcopy(messages) if self._images else text_only(deepcopy(messages))
         request = strip_prior_turn_reasoning(request, getattr(self, "_turn_msg_start", 0))
         ask = {"type": "input_text", "text": decisions.COMPACT}
-        if request[-1]["role"] == "user":
-            content = request[-1]["content"]
-            request[-1]["content"] = [*([{"type": "input_text", "text": content}] if isinstance(content, str)
-                                        else content), ask]
+        if request and request[-1].get("role") == "user":
+            content = request[-1].get("content")
+            base_parts = (
+                [{"type": "input_text", "text": content}]
+                if isinstance(content, str)
+                else (list(content) if isinstance(content, list) else [])
+            )
+            request[-1]["content"] = [*base_parts, ask]
         else:
             request.append({"role": "user", "content": [ask]})
         return request
@@ -2852,7 +2861,7 @@ class TaskRun:
                 lines.append(f"Earlier summary so far:\n{running}\n")
             lines.append(f"Transcript segment {idx}/{len(chunks)} ({len(chunk)} messages):")
             for msg in chunk:
-                lines.append(f"[{msg.get('role', 'user')}] {msg.get('content', '')}")
+                lines.append(f"[{msg.get('role', 'user')}] {msg.get('content') or ''}")
             lines.append("\n" + decisions.COMPACT)
             req = [{"role": "user", "content": [{"type": "input_text", "text": "\n".join(lines)}]}]
             try:
@@ -2994,10 +3003,18 @@ class TaskRun:
         before = len(messages)
         with self._condition:
             first = dict(messages[0])
-            content = first["content"]
+            content = first.get("content")
+            first_parts = (
+                [{"type": "input_text", "text": content}]
+                if isinstance(content, str)
+                else (
+                    [part for part in content if not (isinstance(part, dict) and part.get("summary"))]
+                    if isinstance(content, list)
+                    else []
+                )
+            )
             first["content"] = [
-                *([{"type": "input_text", "text": content}] if isinstance(content, str)
-                  else [part for part in content if not part.get("summary")]),
+                *first_parts,
                 {"type": "input_text", "text": decisions.COMPACTED.format(
                     summary=text, record=self.directory / RECORD_FILE), "summary": True},
                 *([{"type": "input_text", "text": decisions.GUIDES_READ.format(
@@ -3023,12 +3040,15 @@ class TaskRun:
         # message the next call ends with, is told as it is now, not as it was before the summary.
         with self._condition:
             last = messages[-1]
-            stale = (last["role"] == "user" and not isinstance(last["content"], str)
-                     and any(part.get("ambient") for part in last["content"]))
+            last_content = last.get("content")
+            stale = (last.get("role") == "user" and isinstance(last_content, list)
+                     and any(isinstance(part, dict) and part.get("ambient") for part in last_content))
         if stale:
             fresh = self._ambient(loop)
             with self._condition:
-                last["content"] = [part for part in last["content"] if not part.get("ambient")] + [fresh]
+                last_content = last.get("content")
+                if isinstance(last_content, list):
+                    last["content"] = [part for part in last_content if not (isinstance(part, dict) and part.get("ambient"))] + [fresh]
         self.trace.emit("compaction", action="done", how=how, tokens=tokens, messages_before=before,
                         messages=len(messages), summary=text, **detail)
         self._save()
@@ -3416,9 +3436,12 @@ class TaskRun:
             trace.emit("interrupted")
             raise
         except Exception as error:
+            tb = _format_bounded_traceback()
             summary["status"] = "error"
             summary["error"] = f"{type(error).__name__}: {error}"
-            trace.emit("error", message=summary["error"])
+            if tb:
+                summary["error_traceback"] = tb
+            trace.emit("error", message=summary["error"], **({"traceback": tb} if tb else {}))
         finally:
             self._close_episode(token)
         return summary
@@ -3476,6 +3499,7 @@ class TaskRun:
         until the user says how to go on."""
         summary, trace = self.summary, self.trace
         summary.pop("error", None)
+        summary.pop("error_traceback", None)
         from copy import deepcopy
         with self._condition:
             self._turns += 1
@@ -3488,7 +3512,7 @@ class TaskRun:
             self._turn_compacted = False
             pre_len = len(self.messages)
             pre_last_content = (
-                deepcopy(self.messages[-1]["content"])
+                deepcopy(self.messages[-1].get("content"))
                 if self.messages and self.messages[-1].get("role") == "user"
                 else None
             )
@@ -3513,12 +3537,18 @@ class TaskRun:
                 trace.emit("interrupted")
                 reason = "interrupted"
             else:
+                tb = _format_bounded_traceback()
                 summary["error"] = f"{type(error).__name__}: {error}"
-                trace.emit("error", message=summary["error"])
+                if tb:
+                    summary["error_traceback"] = tb
+                trace.emit("error", message=summary["error"], **({"traceback": tb} if tb else {}))
                 reason = "error"
         except Exception as error:
+            tb = _format_bounded_traceback()
             summary["error"] = f"{type(error).__name__}: {error}"
-            trace.emit("error", message=summary["error"])
+            if tb:
+                summary["error_traceback"] = tb
+            trace.emit("error", message=summary["error"], **({"traceback": tb} if tb else {}))
             reason = "error"
         with self._condition:
             self._interrupt = False
@@ -4804,9 +4834,10 @@ class TaskRun:
             # already says it (a call that was set aside), that part gives way to this one,
             # which tells again what that one told as changed.
             last = self.messages[-1] if self.messages else None
-            if last is not None and last["role"] == "user" and not isinstance(last["content"], str) and any(
-                    part.get("ambient") for part in last["content"]):
-                last["content"] = [part for part in last["content"] if not part.get("ambient")]
+            last_content = last.get("content") if isinstance(last, dict) else None
+            if last is not None and last.get("role") == "user" and isinstance(last_content, list) and any(
+                    isinstance(part, dict) and part.get("ambient") for part in last_content):
+                last["content"] = [part for part in last_content if not (isinstance(part, dict) and part.get("ambient"))]
                 self._reflex_told, self._learning_told = getattr(self, "_ambient_before", ({}, None))
             self._ambient_before = dict(getattr(self, "_reflex_told", {})), self._learning_told
         content.append(self._ambient(loop))
@@ -4984,9 +5015,11 @@ class TaskRun:
 
     def _extend_request(self, parts):
         last = self.messages[-1]
-        content = last["content"]
+        content = last.get("content")
         if isinstance(content, str):
             content = [{"type": "input_text", "text": content}]
+        elif not isinstance(content, list):
+            content = []
         last["content"] = [*content, *parts]
         if self._logged == len(self.messages):
             self._logged -= 1
@@ -5224,6 +5257,7 @@ class TaskRun:
                 if self._shutdown_ends_the_episode(outcome):
                     summary["status"] = "episode_ended"
                     summary.pop("error", None)
+                    summary.pop("error_traceback", None)
                 if outcome.get("unscorable") and summary["status"] != "interrupted":
                     # The environment dropped this episode (e.g. it marked it unstable
                     # mid-way): neither a success nor a failure of the policy.
@@ -5280,6 +5314,21 @@ SEARCHER = "Search the web for what the user names and list what you found, one 
 VIEWER = ("You describe a view for an agent that cannot see it. Say what is shown: the windows or objects, the "
           "text and numbers exactly as written, the controls and where each is (pixel coordinates from the top "
           "left). Facts only, no advice.")
+
+
+_TRACEBACK_MAX_CHARS = 8000
+
+
+def _format_bounded_traceback(limit: int = _TRACEBACK_MAX_CHARS) -> str:
+    """Return the active exception traceback bounded to `limit` characters, preserving the
+    innermost frames and final exception line when truncated."""
+    tb = traceback.format_exc().strip()
+    if not tb or tb == "NoneType: None":
+        return ""
+    if len(tb) <= limit:
+        return tb
+    head = "... (traceback truncated) ...\n"
+    return head + tb[-(limit - len(head)):]
 
 
 def _object(reference: str):

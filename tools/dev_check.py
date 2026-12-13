@@ -78,6 +78,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_registry_sync",
     "test_output_token_defaults_and_truncation",
     "test_ui_plugin_hooks",
+    "test_error_traceback_and_none_content",
 )
 
 AGENT_CONTRACT_TESTS: tuple[str, ...] = (
@@ -176,6 +177,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_output_token_defaults_and_truncation",
     "test_chats_sqlite_lock_resilience",
     "test_ui_plugin_hooks",
+    "test_error_traceback_and_none_content",
 )
 
 AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (
