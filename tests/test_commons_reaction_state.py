@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from itertools import permutations
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -166,6 +167,43 @@ class ReactionStateTests(unittest.TestCase):
         for active, count in ((True, 0), (False, 1)):
             life.chats.record(chat, "event", kind="commons.reaction", data=dict(event, active=active))
             self.assertEqual(pending(), count)
+
+    def test_disconnected_relay_uses_the_last_write_to_each_vote(self):
+        life = Life(Identity("actor"), orient_on_start=False)
+        self.addCleanup(life.close)
+        self.assertIsNone(life.commons_space)
+        chat = "place-commons-room-lounge"
+        life.chats.ensure(chat, kind="place", title="Lounge", place="commons", thing="room:lounge")
+        votes = []
+        for token, active in (("x", True), ("y", True), ("x", False), ("y", False), ("x", True)):
+            vote = self.space.set_reaction("lounge", token, message_id=self.msg["id"],
+                                            sender_id="actor", sender_name="Actor", active=active)
+            votes.append(vote)
+
+        def check(events, pending):
+            # Restrict the local read to this replay, including its addressed message.
+            life.chats.record(chat, "event", kind="commons.message", place="commons",
+                              data=dict(self.msg, text="@actor check"))
+            for event in events:
+                life.chats.record(chat, "event", kind="commons.reaction", place="commons",
+                                  data=dict(event, message_id=self.msg["id"]))
+            state = life.chats.agent_relay_state(chat, identity_id="actor", limit=len(events) + 1)
+            self.assertEqual((state["new_after_me"], state["addressed_after_me"]), (pending, pending))
+
+        for order in permutations(range(4)):
+            with self.subTest(order=order):
+                check([votes[i] for i in order], 1)
+        legacy = dict(sender="actor", reaction="x")
+        for events, pending in (
+            ([votes[4], votes[2]], 0),
+            ([votes[3], votes[0]], 0),
+            ([votes[2], legacy], 1),
+            ([dict(legacy, active=False), legacy], 1),
+            ([legacy, dict(legacy, active=False), dict(legacy, active=True)], 0),
+            ([votes[4], dict(votes[4], sender="peer", active=False, reaction_rev=6)], 0),
+        ):
+            with self.subTest(events=events):
+                check(events, pending)
 
     def legacy(self):
         row = dict(record="reaction", message_id=self.msg["id"], room="lounge", reaction="tap",
