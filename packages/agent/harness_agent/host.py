@@ -19,7 +19,7 @@ from harness_agent.memory import state
 from harness_agent.cli import model
 from harness_agent.sdk import Agent, Ghost  # noqa: F401  (harness.sdk.Ghost / harness.sdk.Agent)
 from harness_agent.memory.state import Identity
-from harness_agent.places.chats import INTERNAL_CHATS, MAIN
+from harness_agent.places.chats import INTERNAL_CHATS, MAIN, compact_commons_reactions, commons_reaction_segment
 from harness_agent.runtime.session import Session
 
 # Transparent HTTP/SSE API prefix alias: /api/ghost/* routes to the exact same handlers as /api/agent/*.
@@ -570,7 +570,15 @@ def _merge_commons_room_history(found, name: str, records: list[dict], *, limit:
     if j < len(records):
         merged.extend(records[j:])
     if limit is not None and len(merged) > limit:
-        merged = merged[-limit:]
+        # Synthetic history must not evict a real message whose cursor was already consumed.
+        merged = compact_commons_reactions(merged)
+        excess = len(merged) - limit
+        if excess > 0:
+            # Discard reaction extras, then the oldest synthetic rows. Real cursor rows stay put.
+            extras = [i for i, row in enumerate(merged) if commons_reaction_segment(row) is not None]
+            extras.extend(i for i, row in enumerate(merged) if row.get("commons_history"))
+            victims = set(extras[:excess])
+            merged = [row for i, row in enumerate(merged) if i not in victims]
     return merged
 
 
@@ -602,6 +610,8 @@ def chat(server, body):
             limit = None
     else:
         limit = 500
+    room_of = getattr(found, "_commons_room_of", None)
+    room_page = limit is not None and callable(room_of) and bool(room_of(name))
     with found.chats.together():
         # Together: a reply is either still being written or in the records, never both or neither.
         page = found.chats.read_page(
@@ -611,9 +621,12 @@ def chat(server, body):
             limit=limit,
             slim=slim,
             include_background=include_background,
+            **({"commons_timeline": True} if room_page else {}),
         )
         live = _live_copy(found.live.get(name))
     records = page["records"]
+    if room_page:
+        records = compact_commons_reactions(records)
     has_more = bool(page["has_more"])
     oldest_seq = page["oldest_seq"]
     newest_seq = page["newest_seq"]

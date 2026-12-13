@@ -6,13 +6,15 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from test_commons_room_read_position import ROOM_CHAT, _StubChat, _last_prompt
+from harness_agent import host
 from harness_agent.memory.state import Identity
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Job, Life
-from harness_agent.runtime.session import compact_commons_reactions
+from harness_agent.places.chats import compact_commons_reactions
 
 
 def _tap(**fields):
@@ -77,6 +79,51 @@ class ReactionBurstTests(unittest.TestCase):
         self.session.wake(["room"], events)
         lines = _last_prompt(self.stub).splitlines()
         return json.loads(next(s for s in reversed(lines) if s.startswith("[{") and '"kind": "commons.' in s))
+
+    def test_transcript_pages_follow_raw_positions_with_interleaved_reactions(self):
+        server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda _id=None: self.life)})
+        def record(event):
+            return self.life.chats.record(ROOM_CHAT, "event", kind=event["kind"], place="commons",
+                                          data={"name": "Peer", **event["data"]})["seq"]
+        def page(**kwargs):
+            return host.chat(server, dict(chat=ROOM_CHAT, limit=1, **kwargs))
+        def texts(res):
+            return [e["data"]["text"] for e in res["records"] if e.get("kind") == "commons.message"]
+
+        first = record(_message("first"))
+        for i in range(400):
+            if i == 200:
+                middle = record(_message("stop"))
+            last = record(_tap(sender="a" if i % 2 else "b", time=None))
+        latest = page()
+        self.assertEqual(texts(latest), ["stop"])
+        self.assertEqual(latest["newest_seq"], last)
+        self.assertTrue(latest["has_more"])
+        self.assertEqual(texts(page(before=latest["oldest_seq"])), ["first"])
+        self.assertEqual(texts(page(before=middle)), ["first"])
+        self.assertEqual(texts(page(background="0")), ["stop"])
+        new = record(_message("next"))
+        delta = page(after=first)
+        self.assertEqual(texts(delta), ["stop"])
+        self.assertEqual(delta["newest_seq"], last)
+        self.assertEqual(page(after=first)["records"], delta["records"])
+        self.assertEqual(texts(page(after=delta["newest_seq"])), ["next"])
+        self.assertEqual(page(after=new)["records"], [])
+        self.assertEqual(len(page(all=True)["records"]), 403)
+        record(_tap(active=True, reaction_rev=1))
+        end = record(_tap(active=False, reaction_rev=2))
+        only_taps = page(after=new)
+        self.assertEqual(only_taps["newest_seq"], end)
+        self.assertFalse(only_taps["records"][0]["data"]["active"])
+
+    def test_history_merge_does_not_displace_a_persisted_text_below_the_cursor(self):
+        space = CommonsSpace(self.root / "space")
+        self.addCleanup(space.close)
+        self.life.attach_commons(space, connect_place=False)
+        space.post_message("lounge", "gap", sender_id="b", sender_name="B")
+        records = [dict(_message(), seq=1, event="event"), dict(_tap(), seq=2, event="event")]
+        rows = host._merge_commons_room_history(self.life, ROOM_CHAT, records, limit=2)
+        self.assertEqual([r["data"]["text"] for r in rows], ["stop", "gap"])
 
     def test_burst_in_wake_prompt_keeps_text_and_unmodified_turn_events(self):
         events = [_tap(time=i) for i in range(566)]

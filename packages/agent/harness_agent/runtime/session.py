@@ -13,7 +13,6 @@ There is no outer JSON dispatcher delegating to an amnesiac inner task engine:
 """
 import functools
 import inspect
-import itertools
 import json
 import logging
 import re
@@ -27,7 +26,7 @@ from harness.sdk import (
     file_lock,
     sha256,
 )
-from harness_agent.places.chats import ATTACHMENT_BYTES, MAINTENANCE, Chats
+from harness_agent.places.chats import ATTACHMENT_BYTES, MAINTENANCE, Chats, compact_commons_reactions
 from harness_agent.memory.state import read, save
 from harness_agent.identity.titles import (
     INLINE_TITLE_PROMPT,
@@ -88,59 +87,6 @@ def _format_clock_with_day(ts: float | None = None) -> str:
     """Compact local wall-clock timestamp with weekday (`YYYY-MM-DD HH:MM (Wed)`)."""
     lt = time.localtime(time.time() if ts is None else float(ts))
     return f"{time.strftime('%Y-%m-%d %H:%M', lt)} ({_WEEKDAYS[lt.tm_wday]})"
-
-
-def _reaction_segment(event):
-    if not isinstance(event, dict) or event.get("kind") != "commons.reaction" or event.get("place") != "commons":
-        return None
-    data = event.get("data")
-    if not isinstance(data, dict) or data.get("text") or event.get("addressed") or data.get("addressed"):
-        return None
-    for key in ("room", "sender", "message_id", "reaction"):
-        if not isinstance(data.get(key), str) or not data[key]:
-            return None
-    return (data["room"], event.get("provenance"), event.get("scope"), event.get("own"), data.get("from_owner"))
-
-
-def _prefer_event(previous, event):
-    """Revision and stream order determine state. Timestamps only break ties for legacy adds."""
-    old, new = previous["data"], event["data"]
-    if "reaction_rev" in old and "reaction_rev" in new:
-        a, b = old["reaction_rev"], new["reaction_rev"]
-        if type(a) is int and type(b) is int:
-            return b >= a
-    if "active" in old or "active" in new:
-        return True
-    a, b = old.get("time", previous.get("time")), new.get("time", event.get("time"))
-    return not isinstance(a, (int, float)) or (isinstance(b, (int, float)) and b >= a)
-
-
-def compact_commons_reactions(events, *, limit: int | None = None):
-    """Project a reaction segment for display only. Never consume events using projected rows."""
-    if limit is not None and limit <= 0:
-        return []
-    rows = []
-    reaction_positions = []
-    for segment, run in itertools.groupby(events, _reaction_segment):
-        if segment is None:
-            rows.extend(run)
-            continue
-        latest = {}
-        for event in run:
-            data = event["data"]
-            key = (data["sender"], data["message_id"], data["reaction"])
-            if key in latest and not _prefer_event(latest[key], event):
-                continue
-            # Keep the original position of the selected event relative to other senders.
-            latest.pop(key, None)
-            latest[key] = event
-        if limit is not None:
-            reaction_positions.extend(range(len(rows), len(rows) + len(latest)))
-        rows.extend(latest.values())
-    if limit is not None and len(rows) > limit:
-        drop = set(reaction_positions[:len(rows) - limit])
-        return [row for i, row in enumerate(rows) if i not in drop][-limit:]
-    return rows
 
 
 _RESTART_OBJECTIVE_FIELDS = (

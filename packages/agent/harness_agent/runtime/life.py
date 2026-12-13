@@ -70,7 +70,7 @@ from harness_agent.memory.task_board import TaskBoard
 from harness_agent.places import channels as channels_module
 from harness_agent.places import places as places_module
 from harness_agent.places.calendar import Calendar
-from harness_agent.places.chats import MAIN, MAINTENANCE, Chats, outcome_fields
+from harness_agent.places.chats import MAIN, MAINTENANCE, Chats, outcome_fields, compact_commons_reactions
 from harness_agent.places.commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from harness_agent.places.feeds import FeedWatch
 from harness_agent.places.showcase import Showcase
@@ -101,7 +101,7 @@ from harness_agent.runtime.life_skills import (
 from harness_agent.runtime.life_tree import _LifeTreeMixin
 from harness_agent.runtime.maintenance import MaintenanceEngine, arbitrate_tick
 from harness_agent.runtime.scope import Scope, resolve_action_targets, scope_of
-from harness_agent.runtime.session import Interrupted, Session, compact_commons_reactions
+from harness_agent.runtime.session import Interrupted, Session
 from harness_agent.runtime.worker import WorkerRegistry
 from harness_agent.safety.approvals import Approvals, parse as parse_code
 from harness_agent.tree.policy_compiler import (
