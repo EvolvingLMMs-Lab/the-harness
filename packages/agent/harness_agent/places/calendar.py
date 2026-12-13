@@ -507,7 +507,11 @@ class Calendar:
             start, end = now - 366 * 86400, (end if end is not None else now + 366 * 86400)
         if start is None:
             day = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
-            start = (day - timedelta(days=day.weekday())).timestamp()
+            monday = day - timedelta(days=day.weekday())
+            start = monday.timestamp()
+            if end is None:
+                # A local week can be shorter or longer than 168 hours.
+                end = (monday + timedelta(days=7)).timestamp()
         start = _time(start)
         end = _time(end) if end is not None else start + 7 * 86400
 
