@@ -13,6 +13,15 @@ const { groupReactions, keepNewerReactions, toggleReaction } = await import('./c
 describe('Commons reaction state', () => {
     const row = { sender: 'owner', reaction: 'ok', name: 'Name', time: 1 }
     const msg = { id: 'm1', reaction_rev: 0, reactions: [] }
+    function timeline() {
+        let current = { room: { id: 'room' }, messages: [msg] }
+        const read = () => current.messages[0]
+        const snapshot = (rev, reactions) => async () => {
+            const next = { room: current.room, messages: [{ ...msg, reaction_rev: rev, reactions }] }
+            current = keepNewerReactions(next, current)
+        }
+        return { read, snapshot }
+    }
     it('counts identities, preserves ties and keeps the owner selected', () => {
         const taps = Array(566).fill(row)
         taps.push({ ...row, name: 'New' }, { ...row, time: null }, { ...row, sender: 'b', name: 'New' })
@@ -35,7 +44,9 @@ describe('Commons reaction state', () => {
         await first
         assert.deepEqual(calls.map(c => [c.active, c.expected_reaction_rev]), [[true, 0], [false, 1]])
     })
-    it('lets independent tokens proceed before the first reply', async () => {
+    it('lets independent tokens proceed and keeps both when the first reply arrives last', async () => {
+        const { read, snapshot } = timeline()
+        const both = [row, { ...row, reaction: 'yes' }]
         const calls = []
         let release
         const slow = new Promise(resolve => { release = resolve })
@@ -44,13 +55,50 @@ describe('Commons reaction state', () => {
             if (body.reaction === 'ok') await slow
             return { ok: true, data: { reaction: { active: true, reaction_rev: body.reaction === 'ok' ? 1 : 2 } } }
         }
-        const first = toggleReaction('room', msg, 'ok', send, async () => {})
-        const second = toggleReaction('room', msg, 'yes', send, async () => {})
-        const beforeRelease = calls.slice()
-        release()
-        await Promise.all([first, second])
-        assert.deepEqual(beforeRelease, [['ok', 0], ['yes', 0]])
+        const first = toggleReaction('room', read(), 'ok', send, snapshot(1, [row]))
+        try {
+            const second = toggleReaction('room', read(), 'yes', send, snapshot(2, both))
+            assert.deepEqual(calls, [['ok', 0], ['yes', 0]])
+            await second
+            assert.deepEqual(read().reactions, both)
+        } finally {
+            release()
+            await first
+        }
+        assert.equal(read().reaction_rev, 2)
+        assert.deepEqual(read().reactions, both)
     })
+    for (const token of ['ok', 'yes']) for (const reverse of [false, true]) {
+        it(`keeps both voters and respects removals (peer=${token}, reverse=${reverse})`, async () => {
+            const { read, snapshot } = timeline()
+            const peer = { sender: 'b', name: 'Peer', reaction: token }
+            const one = snapshot(1, [row])
+            const both = snapshot(2, [row, peer])
+            for (const deliver of reverse ? [both, one] : [one, both]) await deliver()
+            assert.deepEqual(read().reactions, [row, peer])
+            assert.equal(read().reaction_rev, 2)
+            assert.deepEqual(groupReactions(read().reactions).flatMap(g => g.senders), ['Name', 'Peer'])
+
+            const remaining = snapshot(3, [peer])
+            await remaining()
+            await both()
+            assert.deepEqual(read().reactions, [peer])
+            const empty = snapshot(4, [])
+            await empty()
+            await remaining()
+            await both()
+            assert.deepEqual(read().reactions, [])
+            const calls = []
+            const send = async (op, body) => {
+                calls.push([op, body.active, body.expected_reaction_rev])
+                return { ok: true, data: { reaction: { active: true, reaction_rev: 5 } } }
+            }
+            await toggleReaction('room', read(), 'ok', send, snapshot(5, [row]))
+            assert.deepEqual(calls, [['react', true, 4]])
+            await empty()
+            assert.deepEqual(read().reactions, [row])
+        })
+    }
     it('localizes stale conflicts and reloads once without another write', async () => {
         const { setLanguage, language } = await import('./i18n.js')
         const saved = globalThis.document, lang = language()
