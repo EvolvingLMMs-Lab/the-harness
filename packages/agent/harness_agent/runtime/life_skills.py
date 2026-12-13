@@ -10,8 +10,8 @@ from pathlib import Path
 import secrets
 import time
 
-from harness_agent.memory.learning import check_read_only_python_source
-from harness_agent.memory.state import save
+from harness_agent.memory.learning import CDL_FRONTMATTER_KEYS, check_read_only_python_source, parse_skill_md
+from harness_agent.memory.state import read, save
 from harness_agent.places import places as places_module
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.maintenance import MAINTENANCE_SKILLS
@@ -33,6 +33,38 @@ class _LifeSkillsMixin:
     _OBSERVE_FORBIDDEN_EFFECTS = frozenset({"change", "send", "delete", "publish", "pay", "irreversible"})
 
     _OBSERVE_ALLOWED_EFFECTS = frozenset({"read", "observe", "inspect", "none"})
+
+    def _resolve_skill_entry(self, name: str) -> tuple[dict | None, Path, bool]:
+        """Resolve `(row, skill_dir, is_global)` for a bot-owned or authorized global skill."""
+        row = next((r for r in self.learning.skills() if r["name"] == name), None)
+        own_dir = self.learning.skills_root / name
+        if row is not None or (own_dir / "SKILL.md").is_file() or (own_dir / "program.py").is_file():
+            return row, own_dir, False
+        try:
+            from harness_agent.memory.sources import authorized_global_skill_dirs
+
+            gdir = authorized_global_skill_dirs(self.identity).get(name)
+        except Exception:
+            gdir = None
+        if gdir is not None and (gdir / "SKILL.md").is_file():
+            try:
+                parsed = parse_skill_md((gdir / "SKILL.md").read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):
+                parsed = {"description": ""}
+            origin = read(gdir / "origin.json", {}, recover=True)
+            if not isinstance(origin, dict):
+                origin = {}
+            cdl_keys = {k: parsed[k] for k in CDL_FRONTMATTER_KEYS if k in parsed}
+            g_row = {
+                "name": name,
+                "description": parsed.get("description") or "",
+                "evidence": origin.get("evidence", "proposed"),
+                "archived": False,
+                "source": origin or {"source": "global"},
+                **cdl_keys,
+            }
+            return g_row, gdir, True
+        return None, own_dir, False
 
     @staticmethod
     def _substitute_cdl_args(val, call_args: dict):
@@ -1751,11 +1783,14 @@ class _LifeSkillsMixin:
             and not places_module.is_explicit_off(self.identity, {"id": str(place.id or ""), **(place.row or {})})
         ):
             place_policy = "learn"
-        row = next((r for r in self.learning.skills() if r["name"] == name), None)
-        skill_dir = self.learning.skills_root / name
+        row, skill_dir, is_global_skill = self._resolve_skill_entry(name)
         program_path = skill_dir / "program.py"
         skill_md_path = skill_dir / "SKILL.md"
-        cdl = self.learning.skill_cdl(name) if skill_md_path.exists() else {}
+        cdl = (
+            {k: row[k] for k in CDL_FRONTMATTER_KEYS if k in row}
+            if (is_global_skill and isinstance(row, dict))
+            else (self.learning.skill_cdl(name) if skill_md_path.exists() else {})
+        )
         cdl_achieves = cdl.get("achieves")
         cdl_check = cdl.get("check") if isinstance(cdl.get("check"), dict) else None
         cdl_assert_pre = cdl.get("assert_pre") if isinstance(cdl.get("assert_pre"), list) else []
@@ -1835,7 +1870,11 @@ class _LifeSkillsMixin:
         # `achieve_hole` (`step_kind='declarative_behavior'`) rather than returning `end='done'`
         # immediately.
         if is_manual and row is not None and not row.get("archived") and not program_path.exists() and skill_md_path.exists():
-            instructions = self.learning.read_skill(name)
+            instructions = (
+                skill_md_path.read_text(encoding="utf-8", errors="replace")
+                if is_global_skill
+                else self.learning.read_skill(name)
+            )
             if cdl_achieves and cdl_check is not None:
                 from harness_agent.memory.learning import DEFAULT_ACHIEVE_MAX_ATTEMPTS
 
@@ -1906,10 +1945,11 @@ class _LifeSkillsMixin:
                     achieves=cdl_achieves,
                 )
                 return outcome
-            try:
-                self.learning.record_skill_use(name, True)
-            except Exception:
-                pass
+            if not is_global_skill:
+                try:
+                    self.learning.record_skill_use(name, True)
+                except Exception:
+                    pass
             outcome = {
                 "end": "done",
                 "behavior": name,
@@ -2194,18 +2234,19 @@ class _LifeSkillsMixin:
             outcome["achieves"] = cdl_achieves
 
         if executed and not is_deferred:
-            try:
-                self.learning.record_skill_use(
-                    name,
-                    exec_ok,
-                    reason=str(outcome.get("reason") or check_output or ""),
-                    seconds=elapsed,
-                    check_status=check_status if cdl_check is not None else None,
-                    has_check=cdl_check is not None,
-                    commit_policy=cdl_commit_policy,
-                )
-            except Exception:
-                pass
+            if not is_global_skill:
+                try:
+                    self.learning.record_skill_use(
+                        name,
+                        exec_ok,
+                        reason=str(outcome.get("reason") or check_output or ""),
+                        seconds=elapsed,
+                        check_status=check_status if cdl_check is not None else None,
+                        has_check=cdl_check is not None,
+                        commit_policy=cdl_commit_policy,
+                    )
+                except Exception:
+                    pass
             should_record_exp = (not is_manual) or (cdl_check is not None and check_status in ("achieved", "unachieved", "pending", "already_satisfied"))
             if should_record_exp:
                 try:
@@ -2658,7 +2699,8 @@ class _LifeSkillsMixin:
             return {"error": f"unsupported run_skill op {op!r}"}
         meta = self.chats.meta(chat)
         place = self.places.get(meta.get("place"))
-        program_path = self.learning.skills_root / name / "program.py"
+        _, resolved_dir, _ = self._resolve_skill_entry(name)
+        program_path = resolved_dir / "program.py"
         if program_path.exists() and place is not None:
             ro_ok, _ = _is_read_only_skill(program_path)
             if not ro_ok:

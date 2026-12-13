@@ -1,5 +1,5 @@
-"""Global skill sources & promoted skills: set up once on this computer (`$HARNESS_HOME/skills`
-and `$HARNESS_HOME/skill-sources.json`), with per-bot access controlled via `Identity.access_policy()`.
+"""Global skill sources & promoted skills: set up once on this computer (`$HARNESS_DATA/skills`
+and `$HARNESS_DATA/skill-sources.json`), with per-bot access controlled via `Identity.access_policy()`.
 
 A skill is a folder with a SKILL.md (the format Agent Skills, OpenClaw, Hermes and Claude Code
 share), so skills written elsewhere can be brought in once globally. A source is named the way
@@ -39,10 +39,6 @@ SKIPPED = {".git", "node_modules", "__pycache__", ".venv"}
 def _data_dir(life=None, data_dir: Path | None = None) -> Path:
     if data_dir is not None:
         return Path(data_dir)
-    if life is not None and getattr(getattr(life, "identity", None), "root", None) is not None:
-        root = Path(life.identity.root)
-        if root.name == "agents":
-            return root.parent
     from harness.sdk import data as harness_data
 
     return Path(harness_data())
@@ -138,7 +134,7 @@ def migrate_legacy_identity_sources(data_dir: Path | None = None, *, root: Path 
     skills into `<data_dir>/skill-sources.json` and `<data_dir>/skills/`. Self-learned skills
     (`source != 'installed'`) remain untouched inside their identity."""
     base_dir = _data_dir(data_dir=data_dir)
-    ag_root = Path(root) if root is not None else (base_dir / "agents" if data_dir is not None else agents_root())
+    ag_root = Path(root) if root is not None else agents_root()
     if not ag_root.is_dir():
         return {"migrated_sources": 0, "migrated_skills": 0}
     g_root = global_skills_root(base_dir)
@@ -157,6 +153,8 @@ def migrate_legacy_identity_sources(data_dir: Path | None = None, *, root: Path 
         legacy_skills_dir = id_dir / "skills"
         if legacy_file.is_file():
             legacy_rows = read(legacy_file, [], recover=True)
+            if isinstance(legacy_rows, dict) and isinstance(legacy_rows.get("sources"), list):
+                legacy_rows = legacy_rows["sources"]
             if isinstance(legacy_rows, list):
                 for row in legacy_rows:
                     if not isinstance(row, dict) or not row.get("from"):
@@ -213,8 +211,6 @@ def authorized_global_skill_dirs(identity, *, data_dir: Path | None = None) -> d
     from harness.sdk import Settings, access as access_mod
 
     base_dir = _data_dir(data_dir=data_dir)
-    if data_dir is None and getattr(identity, "root", None) is not None and Path(identity.root).name == "agents":
-        base_dir = Path(identity.root).parent
     g_root = global_skills_root(base_dir)
     if not g_root.is_dir():
         return {}
@@ -253,8 +249,6 @@ def promote_learned_skill(identity, name: str, *, data_dir: Path | None = None) 
     if own_root not in src.parents or not (src / "SKILL.md").is_file():
         raise Problem(f"no learned skill {clean!r} on {identity.id}", "choose an existing learned skill", code="no_skill")
     base_dir = _data_dir(data_dir=data_dir)
-    if data_dir is None and getattr(identity, "root", None) is not None and Path(identity.root).name == "agents":
-        base_dir = Path(identity.root).parent
     slug = _slug(clean)
     dest = global_skills_root(base_dir) / slug
     dest.parent.mkdir(parents=True, exist_ok=True)

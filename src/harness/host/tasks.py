@@ -519,7 +519,13 @@ class TaskHost:
         )
         enable = [*(["checklist"] if checklist_on else []), "entries", *installed,
                   *sorted(mine - set(installed)), *(["instructions"] if agent else [])]
-        enable += list(self.workspaces.provider(kind).extra_skills(kind))
+        extra = list(self.workspaces.provider(kind).extra_skills(kind))
+        if access_policy is not None:
+            if not access_mod.allows_capability(access_policy, "browser"):
+                extra = [s for s in extra if s != "browser"]
+            if not access_mod.allows_capability(access_policy, "desktop"):
+                extra = [s for s in extra if s not in ("screens", "windowtools")]
+        enable += extra
         if environments:
             enable.append("environments")
         enable.append("web")

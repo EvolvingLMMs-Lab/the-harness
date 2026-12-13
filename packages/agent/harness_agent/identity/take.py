@@ -495,12 +495,36 @@ def test_adopted(identity, names=None) -> list:
     """Run the own test of each adopted skill whose program waits (or of `names`): passed,
     its program is used and it is "own test passed"; failed or without a test, it stays
     proposed and its program is not used."""
-    from harness.sdk import Learner, candidate
+    from harness.sdk import Learner, Settings, access as access_mod, candidate, data as harness_data
     from harness_agent.memory.learning import parse_skill_md, run_test
+    from harness_agent.memory.sources import global_skills_root
 
     results = []
+    seen: set[str] = set()
+    candidates: list[tuple[Path, bool]] = []
     root = identity.directory / "skills"
-    for folder in sorted(root.iterdir()) if root.is_dir() else ():
+    if root.is_dir():
+        for folder in sorted(root.iterdir()):
+            if folder.is_dir() and not folder.name.startswith("."):
+                seen.add(folder.name)
+                candidates.append((folder, False))
+    g_root = global_skills_root()
+    if g_root.is_dir():
+        try:
+            off = set((Settings(harness_data()).get().get("skills") or {}).get("off") or ())
+        except Exception:
+            off = set()
+        policy = identity.access_policy() if hasattr(identity, "access_policy") else None
+        for folder in sorted(g_root.iterdir()):
+            if not folder.is_dir() or folder.is_symlink() or folder.name.startswith("."):
+                continue
+            if folder.name in seen or folder.name in off:
+                continue
+            if policy is not None and not access_mod.allows_item(policy, "skills", folder.name):
+                continue
+            candidates.append((folder, True))
+
+    for folder, is_global in candidates:
         program = folder / "program.proposed.py"
         if not program.is_file() or (names and folder.name not in names):
             continue
@@ -515,14 +539,15 @@ def test_adopted(identity, names=None) -> list:
             results.append({"skill": folder.name, "ok": False, "evidence": "proposed", "output": ran["output"][-500:]})
             continue
         os.replace(program, folder / "program.py")
-        try:
-            summary = parse_skill_md(_text(folder / "SKILL.md"))["description"]
-            item = candidate("skill", folder.name, code, test, summary=summary[:300], source="passive", origin="hand")
-            Learner(identity.library, {"path": str(identity.library), "learn": "on"}, create=True).admit(
-                item, "provisional", test_run={"ok": True, "method": "own_test", "output": ran["output"][-500:]},
-                why="adopted; its own test passed here")
-        except ValueError:
-            pass  # a program the learning library does not take: used from its folder
+        if not is_global:
+            try:
+                summary = parse_skill_md(_text(folder / "SKILL.md"))["description"]
+                item = candidate("skill", folder.name, code, test, summary=summary[:300], source="passive", origin="hand")
+                Learner(identity.library, {"path": str(identity.library), "learn": "on"}, create=True).admit(
+                    item, "provisional", test_run={"ok": True, "method": "own_test", "output": ran["output"][-500:]},
+                    why="adopted; its own test passed here")
+            except ValueError:
+                pass  # a program the learning library does not take: used from its folder
         save(folder / "origin.json", {**{k: v for k, v in origin.items() if k != "waits"}, "evidence": "own_test",
                                       "tested": time.time(), "test": "passed"})
         results.append({"skill": folder.name, "ok": True, "evidence": "own_test"})

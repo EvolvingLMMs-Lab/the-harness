@@ -190,7 +190,7 @@ class DigestSkillExampleTests(unittest.TestCase):
 
         added = sources.add(life, str(EXAMPLE_DIR))
         self.assertEqual(added["added"], ["digest_skill"])
-        skill_dir = life.learning.skills_root / "digest_skill"
+        skill_dir = sources.global_skills_root() / "digest_skill"
         self.assertTrue((skill_dir / "program.proposed.py").is_file())
         self.assertFalse((skill_dir / "program.py").exists())
 
@@ -377,7 +377,7 @@ class DigestSkillExampleTests(unittest.TestCase):
         ident = Identity("default")
         self.assertEqual(cli_main(["skills", "add", str(EXAMPLE_DIR)]), 0)
         self.assertEqual(cli_main(["agent", "adopt", "--test"]), 0)
-        adopted_program = ident.directory / "skills" / "digest_skill" / "program.py"
+        adopted_program = sources.global_skills_root() / "digest_skill" / "program.py"
         self.assertTrue(adopted_program.is_file(), f"expected promoted program.py at {adopted_program}")
 
 

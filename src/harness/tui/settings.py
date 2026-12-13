@@ -40,7 +40,7 @@ LEGACY_PAGE_ALIASES = {
     "mcp & connectors": "mcp",
     "connectors": "mcp",
     "packages": "packages",
-    "integrations": "packages",
+    "integrations": "mcp",
     "about": "about",
     "data & about": "about",
     "personalization": "profile",

@@ -2129,14 +2129,14 @@ class Commands:
         self.app.create_background_task(self._guarded(show))
 
     def do_customizations(self, _):
-        """/customizations: menu for Behavior Tree, Tools & Access, skills, memory, rules, and MCP."""
+        """/customizations: menu for Behavior Tree, skills, memory, rules, MCP, and Tools & Access."""
         items = (
             ("Behavior tree", lambda: self.do_tree("")),
-            ("Tools & Access", lambda: self.do_access("")),
             ("Skills", lambda: self.do_skills("")),
             ("Memory", lambda: self.do_memory("")),
             ("Rules", lambda: self.do_rules("")),
             ("MCP / Connectors", lambda: self.do_mcp("")),
+            ("Tools & Access", lambda: self.do_access("")),
         )
 
         async def pick():

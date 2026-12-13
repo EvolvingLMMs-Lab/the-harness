@@ -1951,7 +1951,11 @@ def _invalidate_live_access(server, identity_id: str) -> None:
     if service is None:
         return
     try:
-        live = service.lives.get(identity_id) if hasattr(service, "lives") else None
+        live = None
+        if hasattr(service, "lives") and isinstance(service.lives, dict):
+            live = service.lives.get(identity_id)
+        elif hasattr(service, "life"):
+            live = service.life(identity_id)
         if live is not None and hasattr(live, "invalidate_sessions_for_access"):
             live.invalidate_sessions_for_access()
     except Exception:
@@ -1967,7 +1971,7 @@ def access(server, body):
 
     app_dir = getattr(getattr(server, "app", None), "directory", None)
     data_dir = Path(app_dir) if app_dir else Path(harness_data())
-    ag_root = data_dir / "agents" if app_dir else state.agents_root()
+    ag_root = state.agents_root()
     sources_mod.migrate_legacy_identity_sources(data_dir, root=ag_root)
 
     action = str(_one(body.get("action")) or "").strip().lower()
@@ -2062,8 +2066,18 @@ def access(server, body):
     all_learned_skills = []
 
     def _learned_for(ident_obj):
+        from types import SimpleNamespace
+
         service = (getattr(server, "background", None) or {}).get("agent")
-        live = service.lives.get(ident_obj.id) if (service is not None and hasattr(service, "lives")) else None
+        live = None
+        if service is not None:
+            if hasattr(service, "lives") and isinstance(service.lives, dict):
+                live = service.lives.get(ident_obj.id)
+            elif hasattr(service, "life"):
+                try:
+                    live = service.life(ident_obj.id)
+                except Exception:
+                    live = None
         if live is not None and hasattr(live, "learning"):
             rows = live.learning.skills()
             for r in rows:
@@ -2071,7 +2085,7 @@ def access(server, body):
                 if src.get("chat") and src.get("time"):
                     src["expired"] = live.chats.expired(src["chat"], src["time"])
             return rows
-        return Learning(ident_obj).skills()
+        return Learning(SimpleNamespace(identity=ident_obj, clock=time.time)).skills()
 
     for bid in all_ids:
         ident = _load_identity(bid)

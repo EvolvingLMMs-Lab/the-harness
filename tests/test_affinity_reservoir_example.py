@@ -253,7 +253,7 @@ class AffinityReservoirExampleTests(unittest.TestCase):
 
         added = sources.add(life, str(EXAMPLE_DIR))
         self.assertEqual(added["added"], ["affinity_reservoir"])
-        skill_dir = life.learning.skills_root / "affinity_reservoir"
+        skill_dir = sources.global_skills_root() / "affinity_reservoir"
         self.assertTrue((skill_dir / "program.proposed.py").is_file())
         self.assertFalse((skill_dir / "program.py").exists())
 

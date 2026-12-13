@@ -236,11 +236,7 @@ class _LifeContextMixin:
             from harness.sdk import Settings as _Settings, access as _access, data as _data
 
             policy = self.identity.access_policy() if hasattr(self.identity, "access_policy") else None
-            cfg_dir = (
-                Path(self.identity.root).parent
-                if getattr(self.identity, "root", None) is not None and Path(self.identity.root).name == "agents"
-                else _data()
-            )
+            cfg_dir = _data()
             saved = _Settings(cfg_dir).get()
             seen_mcp: set[str] = set()
             for rec in saved.get("connectors") or ():
