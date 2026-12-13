@@ -398,6 +398,18 @@ def normalize_idempotency_key(raw: Any) -> str | None:
     return clean
 
 
+def _replay_reaction(state: dict, row: dict) -> None:
+    """Old reaction records are adds, even if a client sent the same add repeatedly."""
+    sender, token = str(row.get("sender") or ""), str(row.get("reaction") or "")
+    key = (sender, token)
+    previous = state.get(key)
+    ts = row.get("time")
+    if previous and isinstance(previous["time"], (int, float)):
+        if not isinstance(ts, (int, float)) or ts < previous["time"]:
+            return
+    state[key] = {"reaction": token, "sender": sender, "name": row.get("name") or sender, "time": ts}
+
+
 class CommonsSpace:
     """Persistent zero-config local multi-agent Commons server speaking ASP v0."""
 
@@ -497,42 +509,8 @@ class CommonsSpace:
             slug = slugify_room(path.stem)
             if slug not in self._rooms:
                 self._rooms[slug] = {"id": slug, "title": slug.capitalize(), "created": self.clock()}
-            msgs: list[dict[str, Any]] = []
-            by_id: dict[str, dict[str, Any]] = {}
-            by_idem: dict[str, dict[str, Any]] = {}
-            try:
-                for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                    if not line.strip():
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(row, dict):
-                        continue
-                    rec_type = row.get("record") or "message"
-                    if rec_type == "message" and row.get("id"):
-                        row.setdefault("reactions", [])
-                        msgs.append(row)
-                        by_id[str(row["id"])] = row
-                        ik = str(row.get("idempotency_key") or "").strip()
-                        if ik and ik not in by_idem:
-                            by_idem[ik] = row
-                    elif rec_type == "reaction" and row.get("message_id") in by_id:
-                        by_id[str(row["message_id"])].setdefault("reactions", []).append({
-                            "reaction": row.get("reaction") or "",
-                            "sender": row.get("sender") or "",
-                            "name": row.get("name") or row.get("sender") or "",
-                            "time": row.get("time"),
-                        })
-            except OSError:
-                pass
-            self._messages[slug] = msgs
-            self._idempotency_index[slug] = by_idem
-            try:
-                self._room_file_sizes[slug] = path.stat().st_size
-            except OSError:
-                self._room_file_sizes[slug] = 0
+            with self._lock, self._room_lock(slug):
+                self._sync_room_from_disk_unlocked(slug)
         if self.files_meta_path.is_file():
             try:
                 raw_f = json.loads(self.files_meta_path.read_text(encoding="utf-8"))
@@ -568,7 +546,7 @@ class CommonsSpace:
         if disk_size == known_size:
             return
         msgs: list[dict[str, Any]] = []
-        by_id: dict[str, dict[str, Any]] = {}
+        reactions: dict[str, dict] = {}
         by_idem: dict[str, dict[str, Any]] = {}
         try:
             raw_text = path.read_text(encoding="utf-8", errors="replace")
@@ -585,19 +563,18 @@ class CommonsSpace:
                 continue
             rec_type = row.get("record") or "message"
             if rec_type == "message" and row.get("id"):
-                row.setdefault("reactions", [])
+                state = reactions[str(row["id"])] = {}
+                for tap in row.get("reactions") or ():
+                    if isinstance(tap, dict):
+                        _replay_reaction(state, tap)
                 msgs.append(row)
-                by_id[str(row["id"])] = row
                 ik = str(row.get("idempotency_key") or "").strip()
                 if ik and ik not in by_idem:
                     by_idem[ik] = row
-            elif rec_type == "reaction" and row.get("message_id") in by_id:
-                by_id[str(row["message_id"])].setdefault("reactions", []).append({
-                    "reaction": row.get("reaction") or "",
-                    "sender": row.get("sender") or "",
-                    "name": row.get("name") or row.get("sender") or "",
-                    "time": row.get("time"),
-                })
+            elif rec_type == "reaction" and row.get("message_id") in reactions:
+                _replay_reaction(reactions[row["message_id"]], row)
+        for msg in msgs:
+            msg["reactions"] = list(reactions[str(msg["id"])].values())
         self._messages[slug] = msgs
         self._idempotency_index[slug] = by_idem
         self._room_file_sizes[slug] = disk_size
@@ -1096,10 +1073,11 @@ class CommonsSpace:
 
     def read_room(self, room: str = DEFAULT_ROOM, *, limit: int = 50, after_seq: int = 0) -> dict[str, Any]:
         slug = self._resolve_room_slug(room)
-        with self._lock:
+        with self._lock, self._room_lock(slug):
             info = self._rooms.get(slug)
             if info is None:
                 raise ValueError(f"unknown room {slug!r}")
+            self._sync_room_from_disk_unlocked(slug)
             msgs = [m for m in (self._messages.get(slug) or []) if int(m.get("seq") or 0) > int(after_seq or 0)]
             if limit and limit > 0:
                 msgs = msgs[-int(limit) :]
