@@ -71,7 +71,7 @@ export async function draw(ctx) {
         + ctx.setting('agent.improvement_program')
         + (about ? fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)) + fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)) : '')
 
-    const isCurrentActive = ctx.id === (ctx.app && ctx.app.identity && ctx.app.identity.id) && !dataPage.isIdentityRetired(ctx)
+    const retired = dataPage.isIdentityRetired(ctx)
     const personaFiles = ((p && p.files) || []).filter((f) => f.name !== 'MEMORY.md')
     const filesHtml = !p
         ? problem(failed.get('/api/app/persona'), { title: tt('无法加载人设文件', 'Failed to load persona files'), retry: 'settings' })
@@ -81,8 +81,8 @@ export async function draw(ctx) {
                     const raw = (f.text || '').trim()
                     const lines = raw ? raw.split(/\r?\n/).length : 0
                     const firstLine = raw ? (raw.split(/\r?\n/).find((l) => l.trim()) || '').replace(/^#+\s*/, '').slice(0, 72) : ''
-                    const action = isCurrentActive
-                        ? `<button type="button" class="lb" data-act="customizations-jump" data-arg="rules" data-rule="${esc(`persona:${f.name}`)}">${tt('编辑…', 'Edit…')}</button>`
+                    const action = retired
+                        ? ''
                         : `<button type="button" class="lb" data-act="persona-modal-edit" data-arg="${esc(f.name)}">${tt('编辑…', 'Edit…')}</button>`
                     return row({
                         title: esc(f.name),
