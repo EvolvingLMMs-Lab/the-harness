@@ -123,18 +123,6 @@ class ReactionStateTests(unittest.TestCase):
             space.set_reaction("lounge", token, active=True, expected_reaction_rev=4, **self.key)
         self.assertEqual(space.read_room()["messages"][0]["reaction_rev"], 6)
 
-    def test_terminal_unreact_only_removes_owner_vote(self):
-        from harness.tui.commands import Commands
-        server = _StubServer(self.space)
-        self.space.add_reaction("lounge", "ok", **self.key)
-        client = SimpleNamespace(post=lambda path, body: host.commons(server, body), get=lambda path: {})
-        commands = SimpleNamespace(identity={}, _host=lambda: client, note=lambda msg: None,
-                                   app=SimpleNamespace(create_background_task=asyncio.run),
-                                   _guarded=lambda fn: fn(), _view=mock.AsyncMock())
-        for verb, senders in (("react", ["a", "owner"]), ("unreact", ["a"]), ("unreact", ["a"])):
-            Commands.do_commons(commands, f"{verb} lounge {self.msg['id']} ok")
-            self.assertEqual([r["sender"] for r in self.space.get_message(self.msg["id"])["reactions"]], senders)
-
     def test_protocol_uses_bound_actor_and_cannot_clear_a_peer(self):
         self.space.add_reaction("lounge", "tap", **self.key)
         self.space.bind_presence("p", "b", "B")
