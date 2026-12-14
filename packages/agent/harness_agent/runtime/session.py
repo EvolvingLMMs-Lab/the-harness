@@ -1497,7 +1497,7 @@ class Session:
             self._live_suppressed = False
             self._live(visible, self._thought)
 
-    def _flush_thought_step(self) -> None:
+    def _flush_thought_step(self, *, clear_live: bool = True) -> None:
         """Seal in-flight TaskRun thinking into a chronological `task_step(kind='thought')`
         right before tool/cell execution so thinking and tools never invert or dual-spin."""
         if not self._in_turn or getattr(self._task_run, "native_agent", False):
@@ -1519,7 +1519,8 @@ class Session:
             text=seg,
             **({"seconds": elapsed} if elapsed is not None else {}),
         )
-        self._live(None, None)
+        if clear_live:
+            self._live(None, None)
 
     def _has_skill(self, name: str) -> bool:
         run = self._task_run
@@ -3625,6 +3626,7 @@ class Session:
                     seg_text = clean_body.strip() or seg_text
             with self.chats.together():
                 if seg_text:
+                    self._flush_thought_step(clear_live=False)
                     self._event("commentary", text=seg_text, run_seq=row.get("seq"))
                 self._live("", self._thought)
             return

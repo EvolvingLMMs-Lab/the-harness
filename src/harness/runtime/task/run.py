@@ -36,6 +36,7 @@ import json
 import logging
 from contextlib import contextmanager
 from pathlib import Path
+import re
 import threading
 import time
 import traceback
@@ -76,7 +77,7 @@ from harness.runtime.decision.messages import (chunk_messages_by_tokens, clear_r
                                                strip_clock_header, strip_prior_turn_reasoning, tokens as message_tokens)
 from harness.runtime.decision.model import is_context_overflow, parse_context_overflow_limit
 from harness.runtime.decision.protocol import (DIRECT_KINDS, KINDS, ProtocolError, looks_like_action,
-                                               parse_reply, wait_check, wait_seconds)
+                                               parse_reply, parse_silent_done, wait_check, wait_seconds)
 from harness.runtime.decision.tools import build_native_tools, validate_tool_arguments
 
 import harness.runtime.learning.views as library_view
@@ -101,6 +102,21 @@ MAX_CONSECUTIVE_KERNEL_CRASHES = 3
 def _guide_page(file) -> str:
     """A page of instructions the model read on demand (Session.guide), from its file."""
     return Path(file).read_text(encoding="utf-8")
+
+
+_THOUGHT_TAG_RE = re.compile(r"<(?:thought|thinking)\b[^>]*>[\s\S]*?</(?:thought|thinking)>", re.IGNORECASE)
+_STRAY_THOUGHT_TAG_RE = re.compile(r"</?(?:thought|thinking)\b[^>]*>", re.IGNORECASE)
+
+
+def _commentary_text(raw: str) -> str:
+    """Return user-visible commentary accompanying native tool_calls, or empty string."""
+    text = str(raw or "").strip()
+    if not text or parse_silent_done(text) is not None:
+        return ""
+    cleaned = _STRAY_THOUGHT_TAG_RE.sub("", _THOUGHT_TAG_RE.sub("", text)).strip()
+    if not cleaned or parse_silent_done(cleaned) is not None:
+        return ""
+    return cleaned
 
 
 def _models(unit) -> bool:
@@ -3801,6 +3817,18 @@ class TaskRun:
                 self._logged -= dropped
                 trace.emit("malformed_dropped", messages=dropped)
                 loop.malformed_from = None
+            all_silent = all(
+                (str(((tc.get("function") or {}).get("name") or "")).strip() == "end_turn_silent")
+                or (
+                    self._native_host_map.get(str(((tc.get("function") or {}).get("name") or "")).strip())
+                    == ("life", "end_turn_silent")
+                )
+                for tc in tool_calls
+            )
+            if not (all_silent and getattr(self, "allow_silent_turn", True)):
+                commentary = _commentary_text(reply.text)
+                if commentary:
+                    trace.emit("commentary", text=commentary)
             return "tool_calls", tool_calls
         finish_reason = str(reply.usage.get("finish_reason") or "")
         is_incomplete = finish_reason == "length" or finish_reason.startswith("incomplete")
