@@ -93,6 +93,12 @@ class CalendarTests(TestCase):
                     self.assertEqual(week["start"], monday.timestamp())
                     self.assertEqual(week["end"], following.timestamp())
                     self.assertEqual([row["title"] for row in week["entries"]], ["Sunday"])
+                    before = calendar.slot_snapshot((following - timedelta(minutes=45)).timestamp())
+                    self.assertEqual(before["upcoming_blocks_today"], 1)
+                    self.assertEqual(before["free_slot_minutes"], 15)
+                    after = calendar.slot_snapshot((following - timedelta(minutes=15)).timestamp())
+                    self.assertEqual(after["upcoming_blocks_today"], 0)
+                    self.assertEqual(after["free_slot_minutes"], 15)
 
     def test_the_week_shows_who_did_what_and_its_outcome(self):
         chat = Recorder(["hello"])

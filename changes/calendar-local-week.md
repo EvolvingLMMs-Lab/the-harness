@@ -1,4 +1,4 @@
 ---
 agent: patch
 ---
-The default calendar week ends at local midnight on Monday even when the clocks change.
+The default calendar week and today's free time end at local midnight even when the clocks change.

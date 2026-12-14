@@ -256,9 +256,9 @@ class Calendar:
         - `free_slot_minutes`: minutes from `now` until next block (or end of today); 0 while active.
         """
         t = self.life.clock() if now is None else float(now)
-        day_start = datetime.fromtimestamp(t).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        day_end = day_start + 86400.0
-        window_start = day_start - 86400.0
+        midnight = datetime.fromtimestamp(t).replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = (midnight + timedelta(days=1)).timestamp()
+        window_start = midnight.timestamp() - 86400.0
         window_end = day_end + 86400.0
         active_block = None
         upcoming_today = 0
