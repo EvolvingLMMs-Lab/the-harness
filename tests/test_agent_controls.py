@@ -158,7 +158,7 @@ class ControlTests(Base):
         self.assertEqual(agent.stop(), {"stopped": False, "queued": 0, "held": False})
 
     def test_stopping_a_turn_while_waiting_for_approval_cancels_the_approval(self):
-        model = Streaming(["<python>\nprint(life.publish())\n</python>"])
+        model = Streaming(["<python>\nprint(life.publish())\n</python>", "Stopped."])
         life = self.life(model)
         answers = []
 
