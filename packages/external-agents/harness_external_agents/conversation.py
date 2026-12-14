@@ -59,7 +59,12 @@ from .codex_config import (
     resolve_codex_home,
     resolve_harness_instructions_max_bytes,
 )
-from .tool_bridge import ConnectorBridgeServer, HostToolServer, session_meta
+from .tool_bridge import (
+    ConnectorBridgeServer,
+    HostToolServer,
+    access_disallowed_builtin_tools,
+    session_meta,
+)
 
 CONVERSATION_FILE = "conversation.json"
 MAX_INLINE_ATTACHMENT_BYTES = 4 * 1024 * 1024
@@ -1089,6 +1094,20 @@ class AcpConversationRun:
                     self._reply_permission(identifier, reject_id)
                 return
 
+            access_refusal = self._access_policy_refusal(tool)
+            if access_refusal:
+                with self._lock:
+                    self._turn_refusals.append(
+                        {
+                            "id": str(tool.get("toolCallId") or identifier),
+                            "target": self._tool_refusal_target(tool, "ACP tool"),
+                            "effect": "",
+                            "reason": access_refusal,
+                        }
+                    )
+                self._reply_permission(identifier, reject_id)
+                return
+
             raw_input = tool.get("rawInput")
             norm_input = _extract_canonical_input(raw_input) if isinstance(raw_input, dict) else raw_input
             tool_summary = str(norm_input.get("toolSummary") or "").strip() if isinstance(norm_input, dict) else ""
@@ -1239,6 +1258,44 @@ class AcpConversationRun:
             hook_session.close()
         return status
 
+    def _access_policy(self) -> dict | None:
+        rt = getattr(getattr(self, "config", None), "runtime", None)
+        pol = rt.get("access") if isinstance(rt, dict) else None
+        return pol if isinstance(pol, dict) else None
+
+    def _access_disallowed_builtin_tools(self) -> tuple[str, ...]:
+        return access_disallowed_builtin_tools(self._access_policy())
+
+    def _access_policy_refusal(self, tool: dict) -> str | None:
+        disallowed = self._access_disallowed_builtin_tools()
+        if not disallowed:
+            return None
+        raw_input = tool.get("rawInput") if isinstance(tool.get("rawInput"), dict) else {}
+        tokens = " ".join(
+            str(x or "")
+            for x in (
+                tool.get("title"),
+                tool.get("kind"),
+                tool.get("name"),
+                raw_input.get("toolName"),
+                raw_input.get("ToolName"),
+            )
+        ).lower()
+        compact = re.sub(r"[^a-z0-9]+", " ", tokens).strip()
+        words = set(compact.split())
+        if ("WebSearch" in disallowed or "WebFetch" in disallowed) and (
+            words & {"websearch", "webfetch", "web_search", "web_fetch", "search_web", "fetch", "read_url_content", "google_web_search"}
+            or "web search" in compact
+            or "web fetch" in compact
+        ):
+            return "web search is disabled by this identity's access policy"
+        if ("Agent" in disallowed or "Task" in disallowed) and (
+            words & {"task", "agent", "subagent", "subagents", "delegate", "invoke_subagent"}
+            or "sub agent" in compact
+        ):
+            return "sub-agents are disabled by this identity's access policy"
+        return None
+
     def _session_meta(self) -> dict[str, Any]:
         """Vendor-scoped ACP `_meta` options for session creation/resumption.
 
@@ -1262,13 +1319,15 @@ class AcpConversationRun:
             if claude_settings
             else None
         )
+        disallowed = self._access_disallowed_builtin_tools()
         if self._tool_server is None:
             if self._is_restricted_session():
-                return session_meta(self.agent, (), restrict_builtin_tools=True)
-            if claude_settings:
+                return session_meta(self.agent, (), restrict_builtin_tools=True, disallowed_tools=disallowed)
+            if claude_settings or disallowed:
                 return session_meta(
                     self.agent,
                     (),
+                    disallowed_tools=disallowed,
                     claude_settings=claude_settings,
                     claude_env=claude_env,
                 )
@@ -1279,10 +1338,12 @@ class AcpConversationRun:
                 self.agent,
                 sorted(OTHER_AUTHORITY_HOST_TOOLS & registered.keys()),
                 restrict_builtin_tools=True,
+                disallowed_tools=disallowed,
             )
         return session_meta(
             self.agent,
             ("*",),
+            disallowed_tools=disallowed,
             claude_settings=claude_settings,
             claude_env=claude_env,
         )
@@ -1294,6 +1355,7 @@ class AcpConversationRun:
             or self._host_tools
             or self.workspace_tools
             or self.mcp_servers
+            or self._access_disallowed_builtin_tools()
             or self._should_enable_bt_hooks()
             or self._bt_hook_session is not None
         )
@@ -1316,6 +1378,7 @@ class AcpConversationRun:
             self._host_tools
             or self.workspace_tools
             or self.mcp_servers
+            or self._access_disallowed_builtin_tools()
             or self._should_enable_bt_hooks()
             or self._bt_hook_session is not None
         ):

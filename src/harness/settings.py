@@ -31,6 +31,7 @@ import re
 import threading
 import tomllib
 
+from . import access as access_mod
 from .config import dumps
 from .core import atomic_read_bytes, atomic_write
 
@@ -193,10 +194,24 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
         "keep_days": (0, "int", (0, 3650), "conversations older than this are deleted when the app starts (0: "
                                            "kept)", "app_start"),
     },
+    "access": {
+        "mode": ("all", "choice", access_mod.MODES,
+                 "per identity: default access to newly added global MCP servers and skills: all (inherit global) "
+                 "or selected (allowlist only)", "now"),
+        "mcp": ({"allow": [], "deny": []}, "map", (0, 200),
+                "per identity: allow/deny lists for global MCP servers", "now"),
+        "skills": ({"allow": [], "deny": []}, "map", (0, 200),
+                   "per identity: allow/deny lists for global skills", "now"),
+        "capabilities": ({"web_search": True, "browser": True, "desktop": True, "subagents": True}, "map", (0, 16),
+                         "per identity: host capability switches (web_search, browser, desktop, subagents)", "now"),
+    },
 }.items()}
 
 # The core settings an agent identity may have its own value of (the others are one for this computer).
-_IDENTITY = (("learning", "mode"), ("learning", "admission"), ("learning", "review_model"))
+_IDENTITY = (
+    ("learning", "mode"), ("learning", "admission"), ("learning", "review_model"),
+    ("access", "mode"), ("access", "mcp"), ("access", "skills"), ("access", "capabilities"),
+)
 
 
 def _t(en, zh):
@@ -292,11 +307,18 @@ _WORDS = {
                                       ("off", "Stop and say which", "停下并说该装哪个"))),
     "packages.registry": (_t("Package registry", "扩展包来源"), "扩展包从哪里来：一个 https 地址或一个文件夹（空：官方 registry）。", None),
     "data.keep_days": (_t("Days conversations are kept", "对话保留天数"), "比这更早的对话在 app 启动时删除（0：一直保留）。", None),
+    "access.mode": (_t("New global tools & skills", "新增全局工具与技能"),
+                    "每个身份对新增全局 MCP 服务与技能的默认策略：all（默认继承全局）或 selected（仅允许显式勾选）。",
+                    {k: dict(v) for k, v in access_mod.MODE_LABELS.items()}),
+    "access.mcp": (_t("MCP server access", "MCP 服务权限"), "每个身份对全局 MCP 服务的允许/拒绝列表。", None),
+    "access.skills": (_t("Skill access", "技能权限"), "每个身份对全局技能的允许/拒绝列表。", None),
+    "access.capabilities": (_t("System capabilities", "系统能力"), "每个身份对联网搜索、后台浏览器、桌面控制与子代理的权限开关。", None),
 }
 
 
-# Core settings that are read and kept but no longer do anything: not shown to a person.
-_NOT_SHOWN = ("model.think_while_acting", "model.think_interval")
+# Core settings that are read and kept but no longer do anything (or rendered via structured matrices): not shown as raw rows.
+_NOT_SHOWN = ("model.think_while_acting", "model.think_interval",
+              "access.mcp", "access.skills", "access.capabilities")
 # Core settings few people need: a frontend may fold them away.
 _ADVANCED = ("model.max_output_tokens", "model.checker", "model.vision", "model.stream", "instructions.files",
              "instructions.root_markers", "instructions.max_bytes", "instructions.exclude", "packages.registry",
@@ -541,10 +563,9 @@ PRIVATE = ("model", "keys")
 
 
 def defaults() -> dict:
-    return {section: {key: (list(spec[0]) if isinstance(spec[0], list)
-                            else dict(spec[0]) if isinstance(spec[0], dict)
-                            else spec[0])
-                      for key, spec in keys.items()}
+    import copy
+
+    return {section: {key: copy.deepcopy(spec[0]) for key, spec in keys.items()}
             for section, keys in SCHEMA.items()}
 
 
@@ -665,8 +686,14 @@ def _program_rules(value):
     return rules(value)
 
 
-_CORE_CHECKS = {("session", "environment"): _environment, ("environments", "rules"): _attach_rules,
-                ("approvals", "rules"): _program_rules}
+_CORE_CHECKS = {
+    ("session", "environment"): _environment,
+    ("environments", "rules"): _attach_rules,
+    ("approvals", "rules"): _program_rules,
+    ("access", "mcp"): access_mod.check_domain_bucket,
+    ("access", "skills"): access_mod.check_domain_bucket,
+    ("access", "capabilities"): access_mod.check_capabilities,
+}
 
 
 # One change at a time in this process (the page's requests come on threads of their own).
@@ -1000,6 +1027,7 @@ CATALOG_PAGES = (
     {"id": "integrations", "scope": "global", "title": {"en": "Integrations", "zh": "连接与扩展"}, "aliases": ("packages", "connectors")},
     {"id": "about", "scope": "global", "title": {"en": "Data & About", "zh": "数据与关于"}, "aliases": ()},
     {"id": "profile", "scope": "identity", "title": {"en": "Profile & Persona", "zh": "概览与人设"}, "aliases": ("personalization", "data")},
+    {"id": "access", "scope": "identity", "title": {"en": "Tools & Access", "zh": "工具与权限"}, "aliases": ("capabilities", "tools")},
     {"id": "budget", "scope": "identity", "title": {"en": "Budget & Autonomy", "zh": "额度与自主"}, "aliases": ()},
     {"id": "usage", "scope": "identity", "title": {"en": "Usage", "zh": "用量"}, "aliases": ()},
     {"id": "channels", "scope": "identity", "title": {"en": "Channels & Sources", "zh": "渠道与技能源"}, "aliases": ()},
@@ -1046,6 +1074,7 @@ _SECTION_PAGE = {
     "app": "about",
     "learning": "learned",
     "spaces": "budget",
+    "access": "access",
 }
 
 _KEY_PAGE = {
