@@ -62,6 +62,10 @@ def _ident(value):
     return isinstance(value, str) and 0 < len(value) <= 512 and not any(c.isspace() for c in value)
 
 
+def _one_line(value):
+    return " ".join(value.splitlines())
+
+
 def _read_policy(path):
     data = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
     if not isinstance(data, dict):
@@ -120,7 +124,7 @@ class DingTalkSpace:
         }
         value = {"structure": {"things": [account, *chats.values(), *messages]}, "confirmed": confirmed}
         if "text" in ctx.forms:
-            lines = [f"[{m['chat']}] {m['name']}: {m['text']}" for m in messages]
+            lines = [f"[{m['chat']}] {_one_line(m['name'])}: {_one_line(m['text'])}" for m in messages]
             value["forms"] = {"text": {"media": "text/plain", "data": "\n".join(lines)}}
         return value
 
