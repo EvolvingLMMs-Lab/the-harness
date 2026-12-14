@@ -2855,11 +2855,16 @@ class Life(
         are closed and rebuilt as soon as their current turn settles."""
         to_close = []
         with self._ready:
+            stale = getattr(self, "_stale_access_sessions", None)
+            if stale is None:
+                stale = set()
+                self._stale_access_sessions = stale
+            settling = getattr(self, "_settling", ())
             for cid in list(self.sessions.keys()):
-                if cid in self.busy or cid in self._settling:
-                    self._stale_access_sessions.add(cid)
+                if cid in self.busy or cid in settling:
+                    stale.add(cid)
                     continue
-                self._stale_access_sessions.discard(cid)
+                stale.discard(cid)
                 sess = self.sessions.pop(cid, None)
                 if sess is not None:
                     to_close.append(sess)
@@ -3440,8 +3445,9 @@ class Life(
     def _session(self, chat):
         stale_sess = None
         with self._ready:
-            if chat in self._stale_access_sessions and chat not in self.busy:
-                self._stale_access_sessions.discard(chat)
+            stale = getattr(self, "_stale_access_sessions", None)
+            if stale and chat in stale and chat not in self.busy:
+                stale.discard(chat)
                 stale_sess = self.sessions.pop(chat, None)
             session = self.sessions.get(chat)
         if stale_sess is not None:
@@ -3916,8 +3922,9 @@ class Life(
                     stale_sess = None
                     with self._ready:
                         self.busy.discard(chat)
-                        if chat in self._stale_access_sessions:
-                            self._stale_access_sessions.discard(chat)
+                        stale = getattr(self, "_stale_access_sessions", None)
+                        if stale and chat in stale:
+                            stale.discard(chat)
                             stale_sess = self.sessions.pop(chat, None)
                     if stale_sess is not None:
                         try:
