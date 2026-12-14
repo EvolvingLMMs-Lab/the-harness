@@ -73,13 +73,34 @@ class ConsolidationAntiBloatTests(unittest.TestCase):
         self.assertTrue(_when_is_unconditional({"all": [{"always": True}, {}]}))
         self.assertTrue(_when_is_unconditional({"any": [{"always": True}]}))
         self.assertTrue(_when_is_unconditional({"all": [{"any": [{"always": True}]}]}))
+        # Logical OR (`any`) with any unconditional branch is always true in `holds()`
+        self.assertTrue(
+            _when_is_unconditional({"any": [{"always": True}, {"fact": "chat_place", "is": "repo_a"}]})
+        )
+        self.assertTrue(_when_is_unconditional({"not": {"always": False}}))
+        self.assertTrue(_when_is_unconditional({"not": {"not": {"always": True}}}))
+        self.assertTrue(
+            _when_is_unconditional({"not": {"all": [{"always": False}, {"fact": "chat_place", "is": "repo_a"}]}})
+        )
+        self.assertTrue(
+            _when_is_unconditional({"any": [{"not": {"always": False}}, {"fact": "chat_place", "is": "repo_a"}]})
+        )
 
         self.assertFalse(_when_is_unconditional({"always": False}))
         self.assertFalse(_when_is_unconditional({"any": []}))
         self.assertFalse(_when_is_unconditional({"action": "ship_pr"}))
         self.assertFalse(_when_is_unconditional({"fact": "chat_place", "is": "repo_a"}))
         self.assertFalse(_when_is_unconditional({"all": [{"always": True}, {"action": "ship_pr"}]}))
-        self.assertFalse(_when_is_unconditional({"any": [{"always": True}, {"fact": "chat_place", "is": "repo_a"}]}))
+        self.assertFalse(
+            _when_is_unconditional(
+                {"any": [{"fact": "chat_place", "is": "a"}, {"fact": "chat_place", "is": "b"}]}
+            )
+        )
+        self.assertFalse(_when_is_unconditional({"not": {"always": True}}))
+        self.assertFalse(_when_is_unconditional({"not": {"fact": "chat_place", "is": "repo_a"}}))
+        self.assertFalse(
+            _when_is_unconditional({"not": {"any": [{"always": False}, {"fact": "chat_place", "is": "repo_a"}]}})
+        )
 
     def test_topology_audit_unconditional_context_inject_flags_and_exemptions(self):
         self._add_scoped("direct_bloat", "Direct always-on bloat rule")
@@ -265,6 +286,143 @@ class ConsolidationAntiBloatTests(unittest.TestCase):
         clean_audit = self.life.tree.topology_audit()
         self.assertEqual(clean_audit["unconditional_context_inject"], [])
         self.assertFalse(clean_audit["has_findings"])
+
+    def test_topology_audit_unconditional_inject_under_root_and_guarded_branches(self):
+        self._add_scoped("root_bloat", "Direct root unconditional bloat")
+        self._add_scoped("root_nested_bloat", "Nested root unconditional bloat")
+        self._add_scoped("root_any_bloat", "Disjunction bypass bloat")
+        self._add_scoped("root_guarded_mem", "Guarded root memory")
+        self._add_scoped("awake_guarded_mem", "Guarded under awake_own")
+
+        self.life.tree.evolve(
+            authority="own",
+            op="batch",
+            ops=[
+                # 1. Unconditional inject leaf directly under root -> MUST flag
+                {
+                    "op": "add",
+                    "name": "root_direct_uncond_inject",
+                    "kind": "leaf",
+                    "parent": "root",
+                    "when": {"always": True},
+                    "do": {"inject": {"memory": ["root_bloat"]}},
+                    "about": "direct unconditional inject under root",
+                },
+                # 2. Unconditional custom composite directly under root -> children MUST flag
+                {
+                    "op": "add",
+                    "name": "root_uncond_parallel",
+                    "kind": "parallel",
+                    "policy": "collect",
+                    "parent": "root",
+                    "when": {"always": True},
+                    "about": "unconditional parallel under root",
+                },
+                {
+                    "op": "add",
+                    "name": "root_nested_uncond_inject",
+                    "kind": "leaf",
+                    "parent": "root_uncond_parallel",
+                    "when": {"always": True},
+                    "do": {"inject": {"memory": ["root_nested_bloat"]}},
+                    "about": "nested unconditional inject under root composite",
+                },
+                {
+                    "op": "add",
+                    "name": "root_any_bypass_inject",
+                    "kind": "leaf",
+                    "parent": "root_uncond_parallel",
+                    "when": {"any": [{"always": True}, {"fact": "chat_place", "is": "repo_a"}]},
+                    "do": {"inject": {"memory": ["root_any_bloat"]}},
+                    "about": "disjunction bypass inject under root composite",
+                },
+                # 3. Conditional inject leaf directly under root -> MUST NOT flag
+                {
+                    "op": "add",
+                    "name": "root_direct_guarded_inject",
+                    "kind": "leaf",
+                    "parent": "root",
+                    "when": {"fact": "chat_place", "is": "repo_a"},
+                    "do": {"inject": {"memory": ["root_guarded_mem"]}},
+                    "about": "directly guarded inject under root",
+                },
+                # 4. Unconditional leaf inside a guarded custom composite directly under root -> MUST NOT flag
+                {
+                    "op": "add",
+                    "name": "root_guarded_parallel",
+                    "kind": "parallel",
+                    "policy": "collect",
+                    "parent": "root",
+                    "when": {"fact": "chat_place", "is": "repo_a"},
+                    "about": "guarded parallel under root",
+                },
+                {
+                    "op": "add",
+                    "name": "root_guarded_child_always",
+                    "kind": "leaf",
+                    "parent": "root_guarded_parallel",
+                    "when": {"always": True},
+                    "do": {"inject": {"text": "guarded child 1"}},
+                    "about": "always leaf inside guarded root composite",
+                },
+                {
+                    "op": "add",
+                    "name": "root_guarded_child_2",
+                    "kind": "leaf",
+                    "parent": "root_guarded_parallel",
+                    "when": {"action": "ship_pr"},
+                    "do": {"inject": {"text": "guarded child 2"}},
+                    "about": "second child so wrapper is not single-child",
+                },
+                # 5. Unconditional inject leaf under guarded `awake_own` -> MUST NOT flag
+                {
+                    "op": "add",
+                    "name": "awake_own_guarded_inject",
+                    "kind": "leaf",
+                    "parent": "awake_own",
+                    "when": {"always": True},
+                    "do": {"inject": {"memory": ["awake_guarded_mem"]}},
+                    "about": "inject guarded by awake_own (asleep == False)",
+                },
+            ],
+        )
+
+        # Runtime check: assemble_context ticks from root, so the 3 unconditional leaves fire even on an unrelated place
+        assembled = self.life.tree.assemble_context({"facts": {"chat_place": "other_repo", "asleep": True}})
+        self.assertIn("root_direct_uncond_inject", assembled["nodes"])
+        self.assertIn("root_nested_uncond_inject", assembled["nodes"])
+        self.assertIn("root_any_bypass_inject", assembled["nodes"])
+        self.assertNotIn("root_direct_guarded_inject", assembled["nodes"])
+        self.assertNotIn("root_guarded_child_always", assembled["nodes"])
+        self.assertNotIn("awake_own_guarded_inject", assembled["nodes"])
+
+        audit = self.life.tree.topology_audit()
+        self.assertTrue(audit["has_findings"])
+        flagged = {item["node"]: item for item in audit["unconditional_context_inject"]}
+        self.assertEqual(
+            set(flagged.keys()),
+            {"root_direct_uncond_inject", "root_nested_uncond_inject", "root_any_bypass_inject"},
+        )
+        self.assertEqual(flagged["root_direct_uncond_inject"]["parent"], "root")
+        self.assertEqual(
+            flagged["root_direct_uncond_inject"]["ancestor_chain"],
+            ["root", "root_direct_uncond_inject"],
+        )
+        self.assertEqual(
+            flagged["root_nested_uncond_inject"]["ancestor_chain"],
+            ["root", "root_uncond_parallel", "root_nested_uncond_inject"],
+        )
+        self.assertEqual(
+            flagged["root_any_bypass_inject"]["ancestor_chain"],
+            ["root", "root_uncond_parallel", "root_any_bypass_inject"],
+        )
+        for exempted in (
+            "root_direct_guarded_inject",
+            "root_guarded_child_always",
+            "root_guarded_child_2",
+            "awake_own_guarded_inject",
+        ):
+            self.assertNotIn(exempted, flagged)
 
     # ------------------------------------------------------------------
     # (b) consolidate_topology: retire_skills, rollback safety, context_nodes

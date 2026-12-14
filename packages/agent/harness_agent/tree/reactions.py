@@ -1623,9 +1623,28 @@ def _extract_ordered_skill_steps_sequences(steps_spec: Any) -> list[list[dict[st
     return [ordered] if len(ordered) >= 2 else []
 
 
-def _when_is_unconditional(cond: Any) -> bool:
-    """True when a BT node condition imposes no concrete guard (`None`, `{}`,
-    `{"always": True}`, or an `all`/`any` wrapper containing only unconditional conditions)."""
+def _when_is_always_false(cond: Any, _depth: int = 0) -> bool:
+    """True when a BT node condition is statically always false under `holds()`."""
+    if _depth > 16 or not isinstance(cond, dict) or not cond:
+        return False
+    if set(cond) == {"always"}:
+        return not bool(cond["always"])
+    if set(cond) == {"all"} and isinstance(cond["all"], list):
+        return any(_when_is_always_false(part, _depth + 1) for part in cond["all"])
+    if set(cond) == {"any"} and isinstance(cond["any"], list):
+        return all(_when_is_always_false(part, _depth + 1) for part in cond["any"])
+    if set(cond) == {"not"}:
+        inner = cond["not"]
+        return isinstance(inner, dict) and bool(inner) and _when_is_unconditional(inner, _depth + 1)
+    return False
+
+
+def _when_is_unconditional(cond: Any, _depth: int = 0) -> bool:
+    """True when a BT node condition imposes no concrete guard under `holds()`
+    (`None`, `{}`, `{"always": True}`, `all` of unconditional parts, `any` with
+    any unconditional branch, or `not` of an always-false condition)."""
+    if _depth > 16:
+        return False
     if cond is None:
         return True
     if not isinstance(cond, dict):
@@ -1635,9 +1654,11 @@ def _when_is_unconditional(cond: Any) -> bool:
     if set(cond) == {"always"}:
         return bool(cond["always"])
     if set(cond) == {"all"} and isinstance(cond["all"], list):
-        return all(_when_is_unconditional(part) for part in cond["all"])
+        return all(_when_is_unconditional(part, _depth + 1) for part in cond["all"])
     if set(cond) == {"any"} and isinstance(cond["any"], list):
-        return bool(cond["any"]) and all(_when_is_unconditional(part) for part in cond["any"])
+        return any(_when_is_unconditional(part, _depth + 1) for part in cond["any"])
+    if set(cond) == {"not"}:
+        return _when_is_always_false(cond["not"], _depth + 1)
     return False
 
 
@@ -1961,8 +1982,8 @@ def audit_nodes_topology(
         )
 
     # 9. unconditional_context_inject: non-seed, enabled, active, non-owner soft `inject` leaves
-    #    under `context_assembly` whose entire ancestor path strictly below `context_assembly`
-    #    down to the leaf has zero concrete guard.
+    #    reachable from `root` whose entire ancestor path strictly below `root` down to the leaf
+    #    has zero concrete guard (covers both `root -> context_assembly -> ...` and `root -> ...`).
     unconditional_context_inject: list[dict[str, Any]] = []
     for name, node in sorted(nodes.items()):
         if name in SEED_NODE_NAMES or node.get("invariant") != "soft":
@@ -1982,10 +2003,9 @@ def audit_nodes_topology(
         if not isinstance(inj, (dict, str)):
             continue
         path = path_of_in_map(nodes, name)
-        if "context_assembly" not in path:
+        if not path or path[0] != "root":
             continue
-        ctx_idx = path.index("context_assembly")
-        sub_path = path[ctx_idx + 1:]
+        sub_path = path[1:]
         if not sub_path:
             continue
         if all(_when_is_unconditional((nodes.get(anc) or {}).get("when")) for anc in sub_path):
