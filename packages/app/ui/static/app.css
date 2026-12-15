@@ -1055,8 +1055,8 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .li.lit { box-shadow: inset 2px 0 0 var(--ar-accent); }
 .li .ver, .fv { font: 400 12px var(--ar-mono); color: var(--ar-dim); overflow-wrap: anywhere; }
 .li .ord { display: inline-block; width: 22px; font: 500 11px var(--ar-mono); color: var(--ar-dim); }
-.lb { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--ar-line); font: 400 12px var(--ar-body); color: var(--ar-muted); white-space: nowrap; }
-.lb:hover { color: var(--ar-fg); border-color: var(--ar-accent); }
+.lb, .sr .bw-path-row button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--ar-line); font: 400 12px var(--ar-body); color: var(--ar-muted); white-space: nowrap; }
+.lb:hover, .sr .bw-path-row button:hover { color: var(--ar-fg); border-color: var(--ar-accent); }
 .lb.danger:hover { color: var(--ar-outcome-failed); border-color: var(--ar-outcome-failed); }
 .disc { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; font-weight: 500; }
 .disc span { min-width: 0; overflow-wrap: anywhere; }
@@ -2361,7 +2361,7 @@ details.act[open] + .task-live { display: none; }
 .art-view { padding: 4px 2px 24px; font-size: 14px; line-height: 1.6; }
 
 /* ── Unified Rounded Primitives across ALL remaining cards, dialogs, menus, lists, and calendar items ── */
-.menu .mi, .po, .lb, .applies button, .tag, .ev, .warnline, .finder input, .dlg .field, .dlg .opt, .dlg .opt input,
+.menu .mi, .po, .lb, .sr .bw-path-row button, .applies button, .tag, .ev, .warnline, .finder input, .dlg .field, .dlg .opt, .dlg .opt input,
 .dlg .preset, .dlg .kept, .dlg .pv, .dlg pre.cmd, .dlg .logtail, .dlg .picks.folders, .pg-settings .file, .pg-settings .file .fn button,
 .apply, .ld pre, .pg-latest, .pg-findbar, .ft-row, .art-item, .br-url, .br-agent-tog, .msg-acts .ma, .pg-empty .starter,
 .mg button, .pc-dayh b, .pc-month .num, .pc-ev, .pc-found .hit, .pc-pop .b, .menu .mf, .menu .mh em { border-radius: var(--r-sm, 6px); }

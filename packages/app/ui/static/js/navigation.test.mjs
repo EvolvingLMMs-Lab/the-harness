@@ -167,7 +167,7 @@ test('Profile shows distinct identity IDs and file status without repeating name
     assert.doesNotMatch(html, /<small>(?:default|Identity|Soul|Empty)<\/small>/)
     assert.match(html, /<b>IDENTITY\.md<\/b>[\s\S]*>2 lines</)
     assert.match(html, /<b>USER\.md<\/b>[\s\S]*>empty</)
-    assert.match(html, /class="lb" data-ws-pick/)
+    assert.match(html, /data-ws-pick/)
     assert.match(html, /class="lb av-up"/)
     assert.match(await draw('Nova'), /<small>default<\/small>/)
 })
