@@ -20,7 +20,7 @@ from prompt_toolkit.filters import Condition
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
-from prompt_toolkit.layout.processors import PasswordProcessor
+from prompt_toolkit.layout.processors import AfterInput, PasswordProcessor
 from prompt_toolkit.styles import Style
 from rich.console import Console
 from rich.text import Text
@@ -244,7 +244,8 @@ async def confirm(title: str, text: str = "", yes: str = "Yes", no: str = "No") 
     return await choose(title, [no, yes], text=text, hint="↑↓ move · Enter choose · Esc cancel") == 1
 
 
-async def ask(title: str, default: str = "", hint: str = "Enter keep · Esc cancel", secret: bool = False) -> str | None:
+async def ask(title: str, default: str = "", hint: str = "Enter keep · Esc cancel", secret: bool = False,
+              *, placeholder: str = "") -> str | None:
     """One line typed full screen (a setting's value): the text, None when cancelled.
     `secret`: what is typed is not shown."""
     field = Buffer(multiline=False)
@@ -256,7 +257,10 @@ async def ask(title: str, default: str = "", hint: str = "Enter keep · Esc canc
 
     bound = _bound("Select", {"select:accept": lambda event: event.app.exit(result=field.text),
                               "select:cancel": close}, close)
-    body = Window(BufferControl(field, input_processors=[PasswordProcessor()] if secret else None), height=1,
+    processors = [PasswordProcessor()] if secret else []
+    if placeholder:
+        processors.append(AfterInput(lambda: "" if field.text else placeholder, style="class:dim"))
+    body = Window(BufferControl(field, input_processors=processors), height=1,
                   get_line_prefix=lambda *_: "› ")
     app = Application(Layout(HSplit([Window(FormattedTextControl([("class:title", title)]), height=1), body,
                                      Window(FormattedTextControl([("class:dim", hint)]), height=1)]),

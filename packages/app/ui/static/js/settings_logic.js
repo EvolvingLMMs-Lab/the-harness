@@ -127,7 +127,7 @@ export function searchSettings(schema, ownSchema, query, lang = 'en') {
         seen.add(name)
         const titleObj = spec.title || {}
         const title = (lang === 'zh' ? titleObj.zh || titleObj.en : titleObj.en || titleObj.zh) || name
-        const details = [spec.hint, spec.about || spec.description]
+        const details = [spec.hint, spec.placeholder, spec.about || spec.description]
             .map((text) => typeof text === 'string' ? text : text?.[lang] || text?.en || text?.zh || '').join(' ')
         const optionsText = Array.isArray(spec.options)
             ? spec.options.map((o) => `${o.value} ${o.en || ''} ${o.zh || ''}`).join(' ')

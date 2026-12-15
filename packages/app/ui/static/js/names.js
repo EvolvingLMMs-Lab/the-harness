@@ -3,7 +3,8 @@
 // the package that owns it (GET /api/app/settings → schema[section][key], and
 // GET /api/agent/settings → schema["section.key"] for an identity's own):
 //
-//     {name, title: {en, zh}, hint: {en, zh} | null, about: {en, zh}, type, choices: [value…] | null,
+//     {name, title: {en, zh}, hint: {en, zh} | null, placeholder: {en, zh} | null,
+//      about: {en, zh}, type, choices: [value…] | null,
 //      labels: {value: {en, zh}}, options: [{value, en, zh}], scope, bounds, …}
 //
 // The page keeps no copy of these texts. A package that describes a setting only in part

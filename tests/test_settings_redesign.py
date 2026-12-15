@@ -42,19 +42,25 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
             for key, spec in keys.items():
                 name = f"{section}.{key}"
                 self.assertEqual(spec["description"], spec["about"], name)
-                if not spec.get("hint"):
-                    continue
-                with self.subTest(setting=name):
-                    hint = spec["hint"]
-                    self.assertNotEqual(hint["en"], hint["zh"])
-                    for lang, line in hint.items():
-                        self.assertTrue(line.strip(), lang)
-                        self.assertLessEqual(len(line), 80)
-                        self.assertNotRegex(line, r"[\r\n]|the-harness\b|--[a-z]|[A-Z]+_[A-Z_]+|[a-z_]\.[a-z_]")
+                for field in ("hint", "placeholder"):
+                    words = spec.get(field)
+                    if not words:
+                        continue
+                    with self.subTest(setting=name, field=field):
+                        self.assertNotEqual(words["en"], words["zh"])
+                        for lang, line in words.items():
+                            self.assertTrue(line.strip(), lang)
+                            self.assertLessEqual(len(line), 80)
+                            self.assertNotRegex(line, r"[\r\n]|the-harness\b|--[a-z]|[A-Z]+_[A-Z_]+|[a-z_]\.[a-z_]")
         for lang in ("en", "zh"):
             rows = {row["name"]: row for row in tui_settings.settings_rows(desc, {}, lang=lang)}
-            for section, key in (("approvals", "timeout_minutes"), ("agent", "daily_budget")):
+            for section, key in (("approvals", "programs"), ("agent", "daily_budget")):
                 self.assertEqual(rows[f"{section}.{key}"]["hint"], desc[section][key]["hint"][lang])
+            for section, key in (("instructions", "root_markers"), ("computer", "browser_area"),
+                                 ("agent", "workspace_quota_mb"), ("limits", "max_steps")):
+                row = rows[f"{section}.{key}"]
+                self.assertFalse(row["hint"])
+                self.assertEqual(row["placeholder"], desc[section][key]["placeholder"][lang])
             self.assertFalse(rows["search.provider"]["hint"])
 
     def test_tui_settings_consumes_ssot_catalog_and_bilingual_labels(self):

@@ -99,10 +99,10 @@ test('searchSettings searches bilingual titles, keys, and options while skipping
     assert.equal(searchSettings(schema, own, 'deprecated', 'en').length, 0)
 })
 
-test('settings search includes both visible hints and the full reference', () => {
-    const spec = { title: { en: 'Web search' }, about: { en: 'TAVILY_API_KEY' }, hint: { en: 'Choose a provider', zh: '选择提供商' } }
+test('settings search includes hints, placeholders and the full reference', () => {
+    const spec = { title: { en: 'Web search' }, about: { en: 'TAVILY_API_KEY' }, hint: { en: 'Choose a provider', zh: '选择提供商' }, placeholder: { en: 'Provider name', zh: '服务商名称' } }
     const schema = { search: { provider: spec } }
-    for (const [query, lang] of [['TAVILY_API_KEY', 'en'], ['Choose a', 'en'], ['选择提供商', 'zh']]) {
+    for (const [query, lang] of [['TAVILY_API_KEY', 'en'], ['Choose a', 'en'], ['选择提供商', 'zh'], ['服务商名称', 'zh']]) {
         assert.equal(searchSettings(schema, {}, query, lang)[0]?.name, 'search.provider')
     }
 })

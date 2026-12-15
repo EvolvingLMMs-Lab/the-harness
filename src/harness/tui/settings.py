@@ -201,6 +201,7 @@ def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=Non
                 "page": page_title(page_id, use_lang),
                 "title": tr(description.get("title"), use_lang, key),
                 "hint": tr(description.get("hint"), use_lang),
+                "placeholder": tr(description.get("placeholder"), use_lang),
                 "description": description,
                 "value": value,
                 "scope": "identity" if is_identity else "global",
@@ -928,7 +929,7 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 detail = " · ".join(filter(None, (detail, identity)))
             about.append(detail)
             reference = tr(row["description"].get("about"), lang)
-            keywords.append(f"{row['name']} {row['hint']} {reference}")
+            keywords.append(f"{row['name']} {row['hint']} {row['placeholder']} {reference}")
 
         view_title = t("设置", "Settings", lang) if title == "Settings" else (t("权限与安全", "Permissions", lang) if title == "Permissions" else title)
         at = await views.choose(
@@ -999,6 +1000,7 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 typed = await views.ask(
                     " · ".join(filter(None, (row["title"], row["hint"]))),
                     "" if row["value"] is None else str(row["value"]),
+                    placeholder=row["placeholder"],
                     hint=t("Enter 保存 · Esc 取消", "Enter save · Esc cancel", lang),
                 )
                 value = None if typed is None else int(typed) if kind == "int" else float(typed) if kind == "float" else typed

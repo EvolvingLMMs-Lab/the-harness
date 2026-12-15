@@ -614,6 +614,21 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(spec["about"]["en"], listing.kwargs["keywords"][0])
         self.assertIn(spec["name"], listing.kwargs["keywords"][0])
 
+    async def test_input_format_only_appears_as_an_editable_field_placeholder(self):
+        spec = {"type": "int", "title": {"en": "Limit"}, "placeholder": {"en": "0 means no limit"}}
+        store = mock.Mock()
+        store.get.return_value = {"general": {"language": "en"}, "limits": {"max_steps": 4}}
+        with mock.patch("harness.settings.Settings", return_value=store), \
+                mock.patch.object(tui_settings, "described", return_value={"limits": {"max_steps": spec}}), \
+                mock.patch.object(views, "choose", side_effect=[0, None]) as choose, \
+                mock.patch.object(views, "ask", return_value=None) as ask:
+            await tui_settings.config_view("unused")
+        listing = choose.call_args_list[0]
+        self.assertEqual(listing.kwargs["about"], [""])
+        self.assertIn("0 means no limit", listing.kwargs["keywords"][0])
+        self.assertEqual(ask.call_args.args, ("Limit", "4"))
+        self.assertEqual(ask.call_args.kwargs["placeholder"], "0 means no limit")
+
     async def test_settings_can_filter_on_the_reference_without_displaying_it(self):
         from prompt_toolkit.application import create_app_session
         from prompt_toolkit.input import create_pipe_input
