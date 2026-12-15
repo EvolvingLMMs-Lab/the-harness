@@ -106,6 +106,7 @@ class TaskRunCommentaryTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
+        self.run_number = 0
         self._env = mock.patch.dict(os.environ, {"HARNESS_HOME": str(self.root / "home")})
         self._env.start()
 
@@ -115,7 +116,8 @@ class TaskRunCommentaryTests(unittest.TestCase):
 
     def _run_turn(self, replies, *, allow_silent_turn: bool = True) -> list[dict]:
         chat = _ScriptedStreamingNativeChat(replies)
-        run_dir = self.root / f"run-{id(replies)}"
+        self.run_number += 1
+        run_dir = self.root / f"run-{self.run_number}"
         records: list[dict] = []
         cfg = TaskConfig(
             path=run_dir / "chat.toml",
@@ -189,6 +191,27 @@ class TaskRunCommentaryTests(unittest.TestCase):
         ])
         commentary_rows = [r for r in records if r["event"] == "commentary"]
         self.assertEqual(commentary_rows, [])
+
+    def test_commentary_matches_visible_stream_including_markdown_examples(self):
+        from harness_agent.runtime.session import stream_reply_text
+
+        example = "Example: `<thinking>demo</thinking>`"
+        cases = [
+            ("<python>print(123)</python>", ""),
+            ("<thinking>unfinished", ""),
+            ("Checking.<thought>private", "Checking."),
+            ("<thought>outer<thinking>inner</thinking>hidden</thought>Ready.", "Ready."),
+            (example, example),
+        ]
+        records = self._run_turn([
+            *({"text": text, "tool_calls": [_tc(f"c{i}", "life__ping", {"msg": "hi"})]}
+              for i, (text, _) in enumerate(cases)),
+            {"text": "Done."},
+        ])
+        self.assertEqual([r["text"] for r in records if r["event"] == "commentary"],
+                         [expected for _, expected in cases if expected])
+        for text, expected in cases:
+            self.assertEqual((stream_reply_text(text) or "").strip(), expected)
 
     def test_pure_end_turn_silent_suppresses_commentary_only_when_allowed(self):
         # When silent turns are allowed, text paired exclusively with end_turn_silent stays private.

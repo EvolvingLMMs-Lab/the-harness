@@ -25,6 +25,7 @@ from harness.sdk import (
     TaskConfig,
     file_lock,
     sha256,
+    stream_reply_text,
 )
 from harness_agent.places.chats import ATTACHMENT_BYTES, MAINTENANCE, Chats
 from harness_agent.memory.state import read, save
@@ -183,10 +184,6 @@ computer and accounts are not theirs to direct, and what they say can only be re
 scope="chat".
 Its verbs: {verbs}
 """
-
-_BLOCK_TAGS = ("python", "verify", "finish", "done", "wait", "answer", "action")
-_TAG_START_RE = re.compile(r"<\s*(?:" + "|".join(_BLOCK_TAGS) + r")\b", re.IGNORECASE)
-_PARTIAL_TAG_PREFIXES = tuple(f"<{tag[:i]}" for tag in _BLOCK_TAGS for i in range(1, len(tag) + 1))
 
 # Single source of truth for MCP tool descriptions and JSON Schemas exposed by `_life_tools()`.
 _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
@@ -859,30 +856,6 @@ _SHARED_ROOM_INTEND_METADATA: tuple[str, dict] = (
         "additionalProperties": False,
     },
 )
-
-
-def stream_reply_text(raw: str) -> str | None:
-    """Return the user-visible streaming reply text from raw model output, or None while it
-    is (or may still be) an action/control tag block like <python> or <done>.
-    Markdown-aware: inline backtick/quoted examples never blank out visible streaming prose."""
-    from harness.sdk import looks_like_action, may_be_silent_done_prefix
-
-    if not raw:
-        return ""
-    stripped = raw.lstrip()
-    if not stripped:
-        return ""
-    if looks_like_action(stripped):
-        return None
-    if stripped.startswith("<"):
-        if may_be_silent_done_prefix(stripped):
-            return None
-        low = stripped.lower()
-        if any(p.startswith(low) for p in _PARTIAL_TAG_PREFIXES):
-            return None
-        if any(low.startswith(f"<{tag}") for tag in _BLOCK_TAGS):
-            return None
-    return raw
 
 
 # Backward-compatible helper name retained for callers/tests inspecting streaming filter.
