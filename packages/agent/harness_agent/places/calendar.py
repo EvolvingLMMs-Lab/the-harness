@@ -34,6 +34,9 @@ from harness_agent.memory.state import read, save
 
 KINDS = ("goal", "task", "reminder", "plan")
 _REPEAT_SECONDS = {"daily": 86400, "weekly": 7 * 86400}
+# A repeat keeps its local wall-clock time: it steps in calendar days, not elapsed seconds,
+# so a daily 09:00 stays at 09:00 across a daylight-saving change.
+_REPEAT_DAYS = {"daily": 1, "weekly": 7}
 REPEATS = (None, *_REPEAT_SECONDS)
 MORNING = 6
 # How many removed entries are kept to be put back.
@@ -50,8 +53,9 @@ def _time(value, now=None) -> float:
     if len(text) <= 5 and ":" in text:
         hour, minute = map(int, text.split(":"))
         now = now or time.time()
-        moment = datetime.fromtimestamp(now).replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
-        return moment if moment > now else moment + 86400
+        moment = datetime.fromtimestamp(now).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        # Tomorrow is the next local date at that time, which is not always 24 hours later.
+        return moment.timestamp() if moment.timestamp() > now else (moment + timedelta(days=1)).timestamp()
     return datetime.fromisoformat(text).timestamp()
 
 
@@ -59,13 +63,67 @@ def iso(seconds) -> str:
     return datetime.fromtimestamp(seconds).isoformat(timespec="minutes")
 
 
+def _nth_occurrence(row, k):
+    """Start of the k-th occurrence (0 is the first): the first's local date and time moved by
+    whole days. A local time that does not exist that day (skipped by a daylight-saving change)
+    lands just after the gap; one that exists twice is the first of the two."""
+    days = _REPEAT_DAYS[row["repeat"]]
+    return (datetime.fromtimestamp(row["at"]) + timedelta(days=days * k)).timestamp()
+
+
+def _occurrences(row, low, high):
+    """(k, start) of each occurrence of a repeating entry starting in [low, high)."""
+    step = _REPEAT_SECONDS[row["repeat"]]
+    # One step of slack: a local day is 23 to 25 hours, so the estimate can be off by one.
+    k = max(0, int((low - row["at"]) // step) - 1)
+    found = []
+    while True:
+        at = _nth_occurrence(row, k)
+        if at >= high:
+            return found
+        if at >= low:
+            found.append((k, at))
+        k += 1
+
+
 def _occurrence_at(row, when):
     """Scheduled start of the latest occurrence at a time, or the first if still upcoming."""
     step = _REPEAT_SECONDS.get(row.get("repeat"))
     start = row["at"]
-    if not step:
+    if not step or when <= start:
         return start
-    return start + max(0, int((when - start) // step)) * step
+    k = int((when - start) // step)
+    while k > 0 and _nth_occurrence(row, k) > when:
+        k -= 1
+    while _nth_occurrence(row, k + 1) <= when:
+        k += 1
+    return _nth_occurrence(row, k)
+
+
+def _legacy_at(row, k):
+    """Where the k-th occurrence was before repeats kept local time: k whole steps of
+    elapsed seconds. Results recorded then are keyed by it."""
+    return row["at"] + k * _REPEAT_SECONDS[row["repeat"]]
+
+
+def _canonical_at(row, at):
+    """An occurrence start given the old way (elapsed seconds, e.g. by a due event from
+    before an upgrade) as the start it has now; any other time unchanged."""
+    step = _REPEAT_SECONDS.get(row.get("repeat"))
+    if not step or at < row["at"] or _occurrence_at(row, at) == at:
+        return at
+    k, rest = divmod(at - row["at"], step)
+    return _nth_occurrence(row, int(k)) if rest == 0 else at
+
+
+def _result_of(row, results, at):
+    """The recorded result of the occurrence starting at `at`, also when it was keyed the old way."""
+    found = results.get(str(float(at)))
+    if found is None and row.get("repeat") and at >= row["at"]:
+        k = next((k for k, start in _occurrences(row, at, at + 1) if start == at), None)
+        if k is not None:
+            found = results.get(str(float(_legacy_at(row, k))))
+    return found or {}
 
 
 def _occurrence_results(row):
@@ -235,10 +293,10 @@ class Calendar:
             if row is None:
                 return None
             # Pending events from older versions only have the dispatch watermark.
-            at = _occurrence_at(row, row.get("done") or ts) if due_at is None else due_at
+            at = _occurrence_at(row, row.get("done") or ts) if due_at is None else _canonical_at(row, due_at)
             if _occurrence_at(row, at) != at:  # The entry was rescheduled during the turn.
                 return None
-            existing = _occurrence_results(row).get(str(float(at)), {}) if row.get("repeat") else row
+            existing = _result_of(row, _occurrence_results(row), at) if row.get("repeat") else row
             if existing.get("completed_at") is not None:
                 return dict(row)
             _set_result(row, at, {"outcome": out_text, "completed_at": ts})
@@ -271,9 +329,7 @@ class Calendar:
             lasts = (row["until"] - row["at"]) if has_end else 0.0
             times = [row["at"]]
             if step:
-                first = row["at"] + max(0, int((window_start - lasts - row["at"]) // step)) * step
-                times = [at for at in (first + i * step for i in range(int((window_end - window_start + lasts) // step) + 2))
-                         if at >= row["at"]]
+                times = [at for _k, at in _occurrences(row, window_start - lasts, window_end)]
             results = _occurrence_results(row) if step else {}
             completed_at = row.get("completed_at")
             missed_at = row.get("missed")
@@ -284,7 +340,7 @@ class Calendar:
                 if missed_at and at <= missed_at:
                     continue
                 if step:
-                    completed_at = results.get(str(float(at)), {}).get("completed_at")
+                    completed_at = _result_of(row, results, at).get("completed_at")
                 if completed_at is not None and at <= float(completed_at) <= t:
                     continue
                 occ = {
@@ -523,16 +579,14 @@ class Calendar:
             lasts = row["until"] - row["at"] if row.get("until") and row["until"] > row["at"] else 1800
             times = [row["at"]]
             if step:
-                first = row["at"] + max(0, int((start - lasts - row["at"]) // step)) * step
-                times = [t for t in (first + i * step for i in range(int((end - start + lasts) // step) + 2))
-                         if t >= row["at"]]
+                times = [at for _k, at in _occurrences(row, start - lasts, end)]
             times = [at for at in times if at < end and at + lasts > start]   # any part of it is in the stretch
             if wanted and step and times:
                 times = [next((at for at in times if at >= now), times[-1])]
             results = _occurrence_results(row) if step else {}
             last_due = _occurrence_at(row, row["done"]) if row.get("done") is not None else None
             for at in times:
-                result = results.get(str(float(at)), {}) if step else row
+                result = _result_of(row, results, at) if step else row
                 handled = last_due == at
                 outcome = result.get("outcome") if result.get("completed_at") is not None or handled else None
                 missed = bool(row.get("missed")) and at <= row["missed"]
