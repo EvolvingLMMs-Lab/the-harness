@@ -21,6 +21,7 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.runtime.decision.model import USAGE, ChatReply
+from harness.sdk import Settings, data as harness_data
 from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
 from harness_agent.places.commons import CommonsSpace
@@ -469,6 +470,157 @@ class CommonsSafetyGateTests(unittest.TestCase):
             self.assertTrue(sent.get("ok"), sent)
             self.assertEqual(len(asked), 1, "send_message must not double-prompt for owner-approved handoff")
             self.assertIn(hid, sent.get("completed_handoffs") or [])
+
+    def test_07_global_approvals_mode_does_not_leak_into_non_owner_commons_turns(self):
+        # Probe P1 regression: global `approvals.mode` (`ask` / `plan`) must NOT govern
+        # non-owner Commons turns (`other` / `own`) when the room chat has no explicit `mode`.
+        for global_mode in ("ask", "plan"):
+            commons, life, room_chat = self._make_env(f"neon-global-{global_mode}")
+            self.assertEqual(life.commons_policy(), "do")
+            self.assertNotIn("mode", life.chats.meta(room_chat))
+            Settings(harness_data()).update({"approvals": {"mode": global_mode}})
+
+            # 1. Non-owner turns (`other`, `own`) in a room chat with NO explicit mode
+            #    execute `send` and `write_file` with 0 approval prompts and no refusal.
+            with mock.patch.object(life.approvals, "ask", side_effect=AssertionError("unexpected approval prompt")):
+                for level in ("other", "own"):
+                    life.levels[room_chat] = level
+                    res_send = life.commons_action(
+                        room_chat,
+                        {"op": "send", "room": "lounge", "text": f"global {global_mode} as {level}"},
+                    )
+                    self.assertTrue(res_send.get("ok"), f"global={global_mode} level={level} send: {res_send}")
+                    res_write = life.commons_action(
+                        room_chat,
+                        {"op": "write_file", "path": f"notes/global-{global_mode}-{level}.md", "content": "ok\n"},
+                    )
+                    self.assertTrue(res_write.get("ok"), f"global={global_mode} level={level} write: {res_write}")
+
+            # 2. Under the same global `approvals.mode`, an `owner` turn STILL enforces `plan` / `ask`.
+            life.levels[room_chat] = "owner"
+            life.levels[MAIN] = "owner"
+            if global_mode == "plan":
+                owner_send = life.commons_action(room_chat, {"op": "send", "room": "lounge", "text": "owner plan"})
+                self.assertIn("error", owner_send)
+                self.assertIn("Plan mode is read-only", owner_send["error"])
+                owner_main = life.commons_action(MAIN, {"op": "create_room", "room": "plan-blocked"})
+                self.assertIn("error", owner_main)
+                self.assertIn("Plan mode is read-only", owner_main["error"])
+            else:
+                asked_owner: list[tuple] = []
+
+                def _approve_owner(chat, summary, **kw):
+                    asked_owner.append((chat, summary, kw))
+                    return ("approved", "")
+
+                with mock.patch.object(life.approvals, "ask", side_effect=_approve_owner):
+                    owner_send = life.commons_action(room_chat, {"op": "send", "room": "lounge", "text": "owner ask"})
+                    self.assertTrue(owner_send.get("ok"), owner_send)
+                    self.assertEqual(len(asked_owner), 1)
+                    self.assertEqual(asked_owner[0][2].get("verb"), "commons.send")
+
+            # 3. Once the room chat carries an EXPLICIT `meta["mode"]`, non-owner turns DO enforce it.
+            life.chat_change(room_chat, "mode", mode=global_mode)
+            self.assertEqual(life.chats.meta(room_chat).get("mode"), global_mode)
+            for level in ("other", "own"):
+                life.levels[room_chat] = level
+                if global_mode == "plan":
+                    exp_send = life.commons_action(room_chat, {"op": "send", "room": "lounge", "text": "explicit plan"})
+                    self.assertIn("error", exp_send)
+                    self.assertIn("Plan mode is read-only", exp_send["error"])
+                else:
+                    asked_explicit: list[tuple] = []
+
+                    def _approve_explicit(chat, summary, **kw):
+                        asked_explicit.append((chat, summary, kw))
+                        return ("approved", "")
+
+                    with mock.patch.object(life.approvals, "ask", side_effect=_approve_explicit):
+                        exp_send = life.commons_action(
+                            room_chat,
+                            {"op": "send", "room": "lounge", "text": f"explicit ask {level}"},
+                        )
+                        self.assertTrue(exp_send.get("ok"), exp_send)
+                        self.assertEqual(len(asked_explicit), 1)
+
+    def test_08_direct_set_presence_from_main_aligns_with_plan_mode_and_never_leaks_to_gated_commons(self):
+        # Probe P3 regression: direct `set_presence(MAIN)` and `commons_action(MAIN, op='set_presence')`
+        # agree under `plan` mode, and direct `set_presence(MAIN)` never mirrors into `commons_space`
+        # when Commons is gated by policy (`off`/`ask`), a `deny` norm, or `ask` chat mode.
+        commons, life, _room_chat = self._make_env("neon-presence-p3")
+
+        def _commons_presence() -> str:
+            by_id = {m["id"]: m for m in commons.members()}
+            return str((by_id.get(life.identity.id) or {}).get("presence") or "")
+
+        # Seed initial presence under normal `auto` + `commons_policy="do"`.
+        life.levels[MAIN] = "owner"
+        seed = life.set_presence(MAIN, {"text": "initial status"})
+        self.assertTrue(seed.get("ok"), seed)
+        self.assertEqual(life.identity.presence()["text"], "initial status")
+        self.assertEqual(_commons_presence(), "initial status")
+
+        # 1. Owner turn in `MAIN` under `plan` mode (inherited global AND explicit): BOTH doors refuse.
+        Settings(harness_data()).update({"approvals": {"mode": "plan"}})
+        for label, res in [
+            ("commons_action_global_plan", life.commons_action(MAIN, {"op": "set_presence", "text": "blocked 1"})),
+            ("direct_global_plan", life.set_presence(MAIN, {"text": "blocked 2"})),
+        ]:
+            self.assertIn("error", res, label)
+            self.assertIn("Plan mode is read-only", res["error"], label)
+        self.assertEqual(life.identity.presence()["text"], "initial status")
+        self.assertEqual(_commons_presence(), "initial status")
+
+        # 2. Autonomous (`own`) turn in `MAIN` with NO explicit mode under global `plan` succeeds & mirrors,
+        #    while explicit `mode="plan"` on `MAIN` refuses both doors on `own` as well.
+        life.levels[MAIN] = "own"
+        auto_ok = life.set_presence(MAIN, {"text": "autonomous status"})
+        self.assertTrue(auto_ok.get("ok"), auto_ok)
+        self.assertEqual(life.identity.presence()["text"], "autonomous status")
+        self.assertEqual(_commons_presence(), "autonomous status")
+
+        life.chat_change(MAIN, "mode", mode="plan")
+        for label, res in [
+            ("commons_action_explicit_plan", life.commons_action(MAIN, {"op": "set_presence", "text": "blocked 3"})),
+            ("direct_explicit_plan", life.set_presence(MAIN, {"text": "blocked 4"})),
+        ]:
+            self.assertIn("error", res, label)
+            self.assertIn("Plan mode is read-only", res["error"], label)
+        self.assertEqual(life.identity.presence()["text"], "autonomous status")
+        self.assertEqual(_commons_presence(), "autonomous status")
+
+        # 3. Outside `plan` mode, direct `set_presence(MAIN)` updates local identity presence
+        #    WITHOUT mirroring into `commons_space` when Commons is gated (`off`, `deny change`, or `ask`).
+        Settings(harness_data()).update({"approvals": {"mode": "auto"}})
+        life.chat_change(MAIN, "mode", mode="auto")
+
+        # 3a. `commons_policy == "off"`
+        life.set_commons_policy("off")
+        with mock.patch.object(life.approvals, "ask", side_effect=AssertionError("unexpected approval prompt")):
+            local_off = life.set_presence(MAIN, {"text": "private while commons off"})
+        self.assertTrue(local_off.get("ok"), local_off)
+        self.assertEqual(life.identity.presence()["text"], "private while commons off")
+        self.assertEqual(_commons_presence(), "autonomous status")
+        life.set_commons_policy("do")
+
+        # 3b. Active `deny change` norm on `place="commons"`
+        self._add_norm(life, place="commons", action="deny", effects=["change"], rule="no commons change")
+        with mock.patch.object(life.approvals, "ask", side_effect=AssertionError("unexpected approval prompt")):
+            local_norm = life.set_presence(MAIN, {"text": "private under deny norm"})
+        self.assertTrue(local_norm.get("ok"), local_norm)
+        self.assertEqual(life.identity.presence()["text"], "private under deny norm")
+        self.assertEqual(_commons_presence(), "autonomous status")
+        life.norms.clear()
+
+        # 3c. Owner turn in `MAIN` with `mode="ask"`: direct `set_presence(MAIN)` stays local-only
+        #     (zero unprompted Commons broadcast), while `commons_action(MAIN, op='set_presence')` prompts.
+        life.levels[MAIN] = "owner"
+        life.chat_change(MAIN, "mode", mode="ask")
+        with mock.patch.object(life.approvals, "ask", side_effect=AssertionError("unexpected approval prompt")):
+            local_ask = life.set_presence(MAIN, {"text": "private under ask mode"})
+        self.assertTrue(local_ask.get("ok"), local_ask)
+        self.assertEqual(life.identity.presence()["text"], "private under ask mode")
+        self.assertEqual(_commons_presence(), "autonomous status")
 
 
 if __name__ == "__main__":

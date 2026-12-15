@@ -669,28 +669,27 @@ class _LifeCommonsMixin:
             return "delete"
         return "change"
 
-    def _gate_commons_action(
+    def _explicit_chat_mode(self, chat) -> str | None:
+        explicit = self.chats.meta(chat).get("mode")
+        return explicit if explicit in ("plan", "ask", "auto", "full") else None
+
+    def _evaluate_commons_gate(
         self,
         chat: str,
         *,
         op: str,
-        target: str,
-        summary: str,
-        detail: str = "",
         room_slug: str | None = None,
         explicit_hid: str | None = None,
         self_authored_delete: bool = False,
-        gate_meta: dict | None = None,
-    ) -> str | None:
-        """Enforce the L4 safety policy (`safety.evaluate_policy`), scoped norms, chat execution
-        mode (`plan` | `ask` | `auto` | `full`), and `commons_policy` (`do` | `ask` | `off`) on
-        mutating agent actions in Commons. Returns None when permitted, or an objective error
-        string when refused/declined."""
+    ) -> tuple[str, str, dict]:
+        """Pure policy evaluation for Commons mutating actions (shared by
+        `_gate_commons_action` and the `set_presence` Commons-mirror check)."""
         policy = self.commons_policy()
         eff = self._commons_op_effect(op)
         verb = f"commons.{op}"
         level = self.levels.get(chat, "own")
         mode = self._chat_mode(chat)
+        explicit_mode = self._explicit_chat_mode(chat)
         current_room = self._commons_room_of(chat)
         is_owner_private = (
             level == "owner"
@@ -768,14 +767,60 @@ class _LifeCommonsMixin:
                 reply_policy=reply_policy,
             )
 
-        if level != "owner" and verdict != "refuse" and mode in ("plan", "ask"):
+        # For non-owner turns, enforce chat execution mode ONLY when explicitly set on
+        # the chat meta (never inherit global `approvals.mode`, matching folder places).
+        if level != "owner" and verdict != "refuse" and explicit_mode in ("plan", "ask"):
             verdict, reason = safety.in_mode(
                 verdict,
                 reason,
-                mode=mode,
+                mode=explicit_mode,
                 effect=eff,
                 verb=verb,
             )
+
+        return verdict, reason, {
+            "policy": policy,
+            "eff": eff,
+            "verb": verb,
+            "level": level,
+            "is_owner_private": is_owner_private,
+            "own_place": own_place,
+            "in_chat": in_chat,
+            "has_approved_handoff": has_approved_handoff,
+        }
+
+    def _gate_commons_action(
+        self,
+        chat: str,
+        *,
+        op: str,
+        target: str,
+        summary: str,
+        detail: str = "",
+        room_slug: str | None = None,
+        explicit_hid: str | None = None,
+        self_authored_delete: bool = False,
+        gate_meta: dict | None = None,
+    ) -> str | None:
+        """Enforce the L4 safety policy (`safety.evaluate_policy`), scoped norms, chat execution
+        mode (`plan` | `ask` | `auto` | `full`), and `commons_policy` (`do` | `ask` | `off`) on
+        mutating agent actions in Commons. Returns None when permitted, or an objective error
+        string when refused/declined."""
+        verdict, reason, ctx = self._evaluate_commons_gate(
+            chat,
+            op=op,
+            room_slug=room_slug,
+            explicit_hid=explicit_hid,
+            self_authored_delete=self_authored_delete,
+        )
+        policy = ctx["policy"]
+        eff = ctx["eff"]
+        verb = ctx["verb"]
+        level = ctx["level"]
+        is_owner_private = ctx["is_owner_private"]
+        own_place = ctx["own_place"]
+        in_chat = ctx["in_chat"]
+        has_approved_handoff = ctx["has_approved_handoff"]
 
         if verdict == "refuse":
             if (
@@ -1501,7 +1546,8 @@ class _LifeCommonsMixin:
         req = request if isinstance(request, dict) else {"text": request}
         raw_text = str(req.get("text") or "")
         text = " ".join("".join(ch if ch.isprintable() else " " for ch in raw_text).split()).strip()[:120]
-        if is_local_commons or (from_commons and self.commons_space is not None):
+        via_commons_gate = bool(is_local_commons or (from_commons and self.commons_space is not None))
+        if via_commons_gate:
             scope_label = f"Commons #{commons_room}" if commons_room else "Commons"
             denied_gate = self._gate_commons_action(
                 chat,
@@ -1516,12 +1562,29 @@ class _LifeCommonsMixin:
             )
             if denied_gate:
                 return {"error": denied_gate}
+        else:
+            level = self.levels.get(chat, "own")
+            effective_mode = self._chat_mode(chat) if level == "owner" else self._explicit_chat_mode(chat)
+            if effective_mode == "plan":
+                _, plan_reason = safety.in_mode(
+                    "allow",
+                    "",
+                    mode="plan",
+                    effect="change",
+                    verb="set_presence",
+                )
+                return {"error": plan_reason}
         pres = self.identity.set_presence(text, now=self.clock())
         if self.commons_space is not None:
-            place_obj = self.places.get("commons")
-            presence = getattr(place_obj, "presence", None)
-            src = f"presence/{presence}" if presence else None
-            self.commons_space.set_presence(self.identity.id, self.identity.name, text, source=src)
+            should_mirror = via_commons_gate
+            if not should_mirror:
+                verdict, _reason, ctx = self._evaluate_commons_gate(chat, op="set_presence")
+                should_mirror = verdict == "allow" and ctx["policy"] == "do"
+            if should_mirror:
+                place_obj = self.places.get("commons")
+                presence = getattr(place_obj, "presence", None)
+                src = f"presence/{presence}" if presence else None
+                self.commons_space.set_presence(self.identity.id, self.identity.name, text, source=src)
         return {"ok": True, "presence": pres}
 
     _HANDOFF_EN_STOPWORDS = frozenset({
