@@ -179,7 +179,7 @@ try {
 } catch (err) { $('#result').textContent = 'FAIL: ' + err.message }
 </script>`
 
-const identitiesFixture = `<!doctype html><html lang="en"><meta charset="utf-8">
+const identitiesFixture = (afterSearch) => `<!doctype html><html lang="en"><meta charset="utf-8">
 <link rel="stylesheet" href="/app.css">
 <div class="app" data-view="calendar"><div class="pc"></div><div class="pg-layer"></div></div>
 <output id="result">RUNNING</output>
@@ -211,13 +211,14 @@ try {
     const app = { view: 'calendar', identity: identities[0], identities }
     const reads = [], writes = []
     const start = new Date().setHours(10, 0, 0, 0) / 1000
-    let delayBeta = false, releaseBeta
+    let delayBeta = false, releaseBeta, failBeta = false
     window.fetch = async (url, init = {}) => {
         const u = new URL(url, location.href)
         if (init.method === 'POST') writes.push(u.pathname)
         if (u.pathname !== '/api/agent/calendar') return Response.json({})
         const id = u.searchParams.get('identity')
         reads.push(id)
+        if (id === 'b' && failBeta) return Response.json({ error: 'offline' }, { status: 500 })
         if (id === 'b' && delayBeta) await new Promise((resolve) => { releaseBeta = resolve })
         // Calendar ids and chat ids are only unique within one identity.
         return Response.json({ paused_own: false, entries: [{
@@ -245,25 +246,7 @@ try {
     for (let i = 0; i < 20 && !$('.pc-found'); i++) await settle()
     const hits = $$('.pc-found .hit')
     check(hits.length === 2, 'search includes both calendars')
-    hits.find((hit) => hit.textContent.includes('Beta')).click()
-    await settle()
-    check($('.pc-pop.card')?.textContent.includes('notes for b'), 'open the matching identity despite identical id and start')
-    check(!$('.pc-pop [data-chat], .pc-pop [data-edit], .pc-pop [data-delete]'), 'foreign details offer no edit, delete or active chat link')
-    press('Delete')
-    press('e')
-    check(!$('.pg-layer.open') && writes.length === 0, 'keyboard cannot change a foreign entry')
-    await schedules()
-    await select('Beta')
-    check(titles().length === 1 && titles()[0].includes('Beta') && !$('[data-sched-edit], [data-sched-del]'), 'filter to another calendar without enabling edits')
-    delayBeta = true
-    const stale = calendar.refresh()
-    await settle()
-    await select('Alpha')
-    releaseBeta()
-    await stale
-    await settle()
-    check(titles().length === 1 && $('[data-sched-edit]') && $('[data-sched-del]'), 'active calendar is editable again')
-    check($('.sched-row').textContent.includes('notes for a'), 'a late response cannot overwrite the active entry')
+    ${afterSearch}
     check(!writes.length && app.identity.id === 'a', 'viewing calendars leaves the active identity untouched')
     $('#result').textContent = 'PASS'
 } catch (err) { $('#result').textContent = 'FAIL: ' + err.message }
@@ -313,5 +296,52 @@ test('autonomous switch waits for its mode and for a change on its way, across r
 })
 
 test('calendar filters overlapping schedules by identity without switching or writing', { skip }, async () => {
-    assert.equal(await inChromium(identitiesFixture), 'PASS')
+    const page = identitiesFixture(`
+        hits.find((hit) => hit.textContent.includes('Beta')).click()
+        await settle()
+        check($('.pc-pop.card')?.textContent.includes('notes for b'), 'open the matching identity despite identical id and start')
+        check(!$('.pc-pop [data-chat], .pc-pop [data-edit], .pc-pop [data-delete]'), 'foreign details offer no edit, delete or active chat link')
+        press('Delete')
+        press('e')
+        check(!$('.pg-layer.open') && writes.length === 0, 'keyboard cannot change a foreign entry')
+        await schedules()
+        await select('Beta')
+        check(titles().length === 1 && titles()[0].includes('Beta') && !$('[data-sched-edit], [data-sched-del]'), 'filter to another calendar without enabling edits')
+        delayBeta = true
+        const stale = calendar.refresh()
+        await settle()
+        await select('Alpha')
+        releaseBeta()
+        await stale
+        await settle()
+        check(titles().length === 1 && $('[data-sched-edit]') && $('[data-sched-del]'), 'active calendar is editable again')
+        check($('.sched-row').textContent.includes('notes for a'), 'a late response cannot overwrite the active entry')
+    `)
+    assert.equal(await inChromium(page), 'PASS')
+})
+
+test('all-identities search follows membership changes without a new query', { skip }, async () => {
+    const page = identitiesFixture(`
+        app.identities = [identities[0], { ...identities[1], moved: true }, { id: 'c', name: 'Gamma' }]
+        await calendar.refresh()
+        await settle()
+        const names = $$('.pc-found .hit').map(hit => hit.textContent)
+        check(names.length === 2 && names.some(t => t.includes('Alpha')) && names.some(t => t.includes('Gamma'))
+            && !names.some(t => t.includes('Beta')), 'search drops retired Beta and includes newly available Gamma')
+    `)
+    assert.equal(await inChromium(page), 'PASS')
+})
+
+test('retry recovers a failed calendar refresh while searching all identities', { skip }, async () => {
+    const page = identitiesFixture(`
+        failBeta = true
+        await calendar.refresh()
+        const retry = $('.st-problem [data-act="cal-refresh"]')
+        check(retry, 'failed calendar refresh offers a retry')
+        failBeta = false
+        retry.click()
+        await settle()
+        check(find.value === 'Review' && $$('.pc-found .hit').length === 2, 'retry restores the current search')
+    `)
+    assert.equal(await inChromium(page), 'PASS')
 })

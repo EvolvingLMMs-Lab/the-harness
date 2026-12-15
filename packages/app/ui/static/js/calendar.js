@@ -99,11 +99,12 @@ const stretch = () => { const [from, to] = range(); return { from: from.toISOStr
 
 // The picker changes what is displayed, never the active identity. Only the active
 // identity's own calendar accepts changes. The empty selection overlays all calendars.
-let source, picker
+let source, picker, roster = []
 const readOnly = () => source !== app.identity.id
 const sources = () => calendarSources(app.identities || [app.identity])
 
-function selectSource(id) {
+function selectSource(id, list = sources()) {
+    roster = list
     if (id !== source) undo = null
     source = id
     ++asked
@@ -116,7 +117,13 @@ function selectSource(id) {
 function updatePicker() {
     const list = sources()
     const available = source ? list.some(s => s.id === source) : list.length > 1
-    if (!available) selectSource(app.identity.id)
+    // A query can outlive a rename, retirement or creation. Drop the old results
+    // (and any pending search) before reading from the new set of calendars.
+    const changed = list.length !== roster.length || list.some((s, i) => s.id !== roster[i].id || s.label !== roster[i].label)
+    if (!available || (changed && readOnly())) {
+        selectSource(available ? source : app.identity.id, list)
+        draw()
+    }
     const status = tt('只读', 'Read only')
     picker.setOptions([
         { value: '', label: tt('所有身份', 'All identities'), right: status },
@@ -873,7 +880,7 @@ const KEYS = {
     'cal-day': () => show('day'), 'cal-week': () => show('week'), 'cal-month': () => show('month'), 'cal-year': () => show('year'),
     'cal-today': () => { anchor = startOfDay(new Date()); return load() },
     'cal-next': () => step(1), 'cal-previous': () => step(-1), 'cal-go': goTo, 'cal-create': create, 'cal-undo': undoLast,
-    'cal-refresh': () => { found = null; return query ? search() : load() },
+    'cal-refresh': () => { found = null; return query && !broken ? search() : load() },
     'cal-search': () => { const f = $('.pc-find'); f.focus(); f.select() },
     'cal-open': () => { const node = chosen && nodeOf(chosen); if (node) card(chosen, node) },
     'cal-edit': () => {
