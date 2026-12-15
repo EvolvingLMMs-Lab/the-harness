@@ -121,6 +121,25 @@ MAX_AUTO_RESUME_ATTEMPTS = 2
 REACTIVE_WAITING_CAP = 20
 
 
+_ERROR_TRACEBACK_MAX_CHARS = 8000
+
+
+def _format_error_traceback(error: BaseException, limit: int = _ERROR_TRACEBACK_MAX_CHARS) -> str:
+    """Return a bounded traceback for `error`, preferring any preserved `error_traceback`
+    from `TaskRun` and falling back to formatting `error.__traceback__`."""
+    tb = str(getattr(error, "error_traceback", "") or "").strip()
+    if not tb:
+        raw = "".join(traceback.format_exception(type(error), error, error.__traceback__)).strip()
+        if raw and raw != "NoneType: None":
+            tb = raw
+    if not tb:
+        return ""
+    if len(tb) <= limit:
+        return tb
+    head = "... (traceback truncated) ...\n"
+    return head + tb[-(limit - len(head)):]
+
+
 class Job:
     """One thing for a chat's worker: an owner's message, or a wake."""
 
@@ -3806,12 +3825,14 @@ class Life(
 
                     problem = problems.explain(error)
                     err_kind, err_recoverable = classify_error(error, code=problem.code)
+                    err_tb = _format_error_traceback(error)
                     err_model = self._error_model_info(
                         chat, session, target_info=target_model_info, model_bound=model_bound
                     )
                     self.chats.record(chat, "error", job=job.id, job_kind=job.kind, error=problem.reason, kind=type(error).__name__,
                                       **({"fix": problem.fix} if problem.fix else {}), code=problem.code,
                                       **({"log": problem.log} if problem.log else {}),
+                                      **({"traceback": err_tb} if err_tb else {}),
                                       **err_model)
                     had_exception = True
                     job.result = {
@@ -4403,6 +4424,7 @@ class Life(
                             {
                                 "name": s["name"],
                                 "description": str(s.get("description") or "")[:200],
+                                "uses": int(s.get("uses") or 0),
                                 **({"achieves": str(s["achieves"]).strip()[:120]} if s.get("achieves") else {}),
                                 **({"check_needs_repair": True} if s.get("check_needs_repair") else {}),
                                 "context": self.tree.context_of(s["name"]),
@@ -4465,7 +4487,8 @@ class Life(
                                     "`always_hot` entries are in every prompt and only an explicit recall counts as a use, so "
                                     "judge them by `chars` and whether they still belong in every prompt, not by `uses`. "
                                     "(1) keep `global`/`project` hot memories strictly to concise declarative facts, "
-                                    "merging duplicates and removing superseded keys (`life__remember` / `life__forget`); "
+                                    "merging duplicates and archiving or removing superseded keys, completed one-off "
+                                    "task results, and transient environment/network notes (`life__remember` / `life__forget`); "
                                     "if `hot_worst_view` shows another chat's `chat`-scoped memories pushing hot pressure high, "
                                     "clean or move them directly via `life__forget(key=..., scope='chat', chat=...)` or "
                                     "`life__remember(op='move', key='chat:<chat>:<key>', scope='scoped')`; "
@@ -4473,12 +4496,16 @@ class Life(
                                     "gotchas into a concise fact + general behavior (`life__learn_skill`, code optional) + "
                                     "cold `scope='scoped'` memory + Behavior Tree `inject` branches; "
                                     "(3) unify narrow per-project behaviors into one general behavior (`life__learn_skill` "
-                                    "with `supersedes=[...]`), split mixed `scoped` memories into universal vs per-place/time "
+                                    "with `supersedes=[...]`), retire narrow single-task zero-use behaviors via "
+                                    "`life__forget_skill` (removing any referencing tree nodes in the same `batch`), "
+                                    "split mixed `scoped` memories into universal vs per-place/time "
                                     "layers, inspect near-limit `scoped_memories` (`chars >= 1600`) and proactively split or "
                                     "tighten them so future updates stay well under the 2,000-character limit, and refactor flat "
                                     "sibling `inject` leaves into clean nested `Parallel[collect]` + `Selector` subtrees "
                                     "via `life__tree_evolve(op='batch', ops=[...])`; also inspect `topology_audit` under "
-                                    "the two-phase Growing Behavior Tree protocol — lift repeated sibling rules "
+                                    "the two-phase Growing Behavior Tree protocol: inspect `unconditional_context_inject` "
+                                    "(add a concrete `action`/`chat_place` guard or remove always-on custom `inject` nodes "
+                                    "under `context_assembly`), lift repeated sibling rules "
                                     "(`lift_candidates`) up their shared `lca` ancestor chain, collapse degenerate "
                                     "`single_child_wrappers`, prune `shadowed_siblings`, group `flat_sprawl`, "
                                     "group `same_goal_scattered` leaves into a shared `Selector` or consolidate them, "
@@ -4486,14 +4513,14 @@ class Life(
                                     "and inspect `check_health_warnings` (`check_needs_repair`: repair the faulty `check` "
                                     "rather than demoting the skill) in one atomic `batch` commit; "
                                     "(4) distill genuinely missing repeated manual workflows into reusable behaviors/skills or "
-                                    "objective reactions — never recreate or replace existing exact `hot_memories`/`scoped_memories` "
+                                    "objective reactions; never recreate or replace existing exact `hot_memories`/`scoped_memories` "
                                     "or BT links from truncated turn titles; "
                                     "(5) `skills` lists what you learned and the tree nodes that bring context when it runs "
                                     "(`context`): where one has none and your work on it left rules, styles or places worth "
                                     "having at hand, keep them as `scoped` memory and mount them on its action; many skills "
                                     "need none. If `life__remember` rejects an entry for exceeding the 2,000-character limit, "
-                                    "NEVER ignore the error or claim it was saved — immediately compress or split into a focused "
-                                    "new key and retry until the write succeeds — then end silently."
+                                    "NEVER ignore the error or claim it was saved: immediately compress or split into a focused "
+                                    "new key and retry until the write succeeds, then end silently."
                                 ),
                                 "skills": shown_skills,
                                 "hot_memories": shown_hot,
@@ -4564,19 +4591,23 @@ class Life(
                             **({"transcript_snapshot": transcript_snapshot} if isinstance(transcript_snapshot, dict) else {}),
                             "instructions": (
                                 "Silent background learning review of your recent work in this chat. "
-                                "Do not send a user-facing reply — keep hot memory (`scope='global'/'project'`) "
-                                "strictly to concise declarative facts; learn reusable general behaviors or "
-                                "verified skills (`life__learn_skill` / `life.learn_skill`, code optional); "
-                                "mount situation-specific rules/gotchas via `scope='scoped'` memory + "
-                                "`life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, "
-                                "`hour`/`weekday`, `chat_others` via Parallel/Selector); or add objective "
-                                "recurring reactions (new dispatch rules anchor on `last_matched_leaf` along "
-                                "`last_matched_path`, narrowing conditions on fallback anchors) and practice intentions. "
-                                "Inspect `topology_audit` if present for `same_goal_scattered`, `effect_conflict`, "
-                                "or `check_health_warnings` (`check_needs_repair`). "
+                                "Do not send a user-facing reply. Skip one-off task logs and transient sandbox, "
+                                "network, or timeout glitches when nothing genuinely generalizes. Keep hot memory "
+                                "(`scope='global'/'project'`) strictly to concise declarative facts; learn reusable "
+                                "general behaviors or verified skills (`life__learn_skill` / `life.learn_skill`, "
+                                "code optional) and avoid creating narrow single-task skills; mount situation-specific "
+                                "rules/gotchas via `scope='scoped'` memory + `life__tree_evolve` `inject` branches "
+                                "(with concrete guards across `action`, `chat_place`, `hour`/`weekday`, `chat_others` "
+                                "via Parallel/Selector, never unconditional `when: {\"always\": true}` custom "
+                                "`context_assembly` injects); or add objective recurring reactions (new dispatch rules "
+                                "anchor on `last_matched_leaf` along `last_matched_path`, narrowing conditions on "
+                                "fallback anchors) and practice intentions. "
+                                "Inspect `topology_audit` if present for `unconditional_context_inject`, "
+                                "`same_goal_scattered`, `effect_conflict`, or `check_health_warnings` "
+                                "(`check_needs_repair`). "
                                 "If `life__remember` / `remember` "
                                 "rejects an entry for exceeding the 2,000-character limit, NEVER ignore the error "
-                                "or claim it was saved — immediately compress or split into a focused new `scoped` "
+                                "or claim it was saved: immediately compress or split into a focused new `scoped` "
                                 "key and retry until the write succeeds. Never recreate or replace exact "
                                 "existing `scoped_memories` or BT links from truncated log excerpts; then end silently."
                             ),
@@ -5247,34 +5278,26 @@ class Life(
                 if assembled.get("texts"):
                     out = {**out, "situated_context": assembled["texts"]}
                 return out
-        verdict, reason = self.check(chat, verb, place=place, obj=obj)
+        # Use the same declaration for policy and presentation, even if the place reconnects.
+        effect = self._place_effect(place, verb)
+        verdict, reason = self.check(chat, verb, place=place, obj=obj, effect=effect)
         if verdict == "refuse":
             return refused("forbidden", reason)
         if verdict == "approve":
             from harness.sdk import approval as approval_ssot
 
-            vocab_effect = None
-            try:
-                verbs = place.vocabulary().get("verbs") or {} if hasattr(place, "vocabulary") else {}
-                vocab_effect = (verbs.get(verb) or {}).get("effect")
-            except Exception:
-                vocab_effect = None
             place_label = (getattr(place, "row", {}) or {}).get("name") or place.id
             args_dict = args if isinstance(args, dict) else {}
-            target_hint = str(args_dict.get("text") or args_dict.get("command") or args_dict.get("path") or obj or "").strip()
+            destination = (obj or args_dict.get("to")) if effect == "send" else None
+            target_hint = destination or args_dict.get("text") or args_dict.get("command") or args_dict.get("path") or obj
             presented = approval_ssot.present(
-                {
-                    "verb": verb,
-                    "target": target_hint,
-                    "input": args_dict,
-                    **({"effect": vocab_effect} if vocab_effect else {}),
-                },
+                {"verb": verb, "effect": effect, "target": target_hint, "input": args_dict},
                 place_name=place_label,
             )
             state, why = self.approvals.ask(
                 chat,
                 presented["what"],
-                verb=presented["verb"],
+                verb=verb,  # a session grant is for this verb, not all verbs of the same effect
                 place=place.id,
                 effect=presented["effect"],
                 title=presented["title"],
@@ -5300,17 +5323,22 @@ class Life(
             outcome = {**outcome, "situated_context": assembled["texts"]}
         return outcome
 
+    @staticmethod
+    def _place_effect(place, verb) -> str:
+        try:
+            verbs = (place.vocabulary().get("verbs") or {}) if hasattr(place, "vocabulary") else {}
+            effect = (verbs.get(verb) or {}).get("effect")
+        except Exception:
+            return ""
+        return (effect or "").lower()
+
     def check(self, chat, verb, *, place=None, obj=None, effect=None, place_kind=None) -> tuple:
         """The safety layer's verdict on one action of the turn running in `chat`, honoring
         both the fixed safety rules and the chat's execution mode (plan | ask | auto | full)."""
         meta = self.chats.meta(chat)
         place = place or self.places.get(meta.get("place"))
         if effect is None:
-            try:
-                verbs = place.vocabulary().get("verbs") or {} if hasattr(place, "vocabulary") else {}
-                effect = (verbs.get(verb) or {}).get("effect")
-            except Exception:
-                effect = None
+            effect = self._place_effect(place, verb)
         desktop_seen = self.facts.get("desktop_input_seen")
         recent_desktop = (
             desktop_seen is not None

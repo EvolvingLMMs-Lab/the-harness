@@ -29,6 +29,7 @@ import * as thread from './thread.js'
 import { reconcilePending, collectPreviewHandoff, mergeChatRecords, inspectErrorTurn, formatErrorCopy } from './chat.js'
 import { attachmentUrl } from './attachments.js'
 import * as composer from './composer.js'
+import { chatBarState } from './chat-state.js'
 import * as statusbar from './statusbar.js'
 import * as panel from './panel.js'
 import * as settings from './settings.js'
@@ -305,9 +306,10 @@ function drawBar() {
     const stopping = app.isStopping(app.chat)
     const wait = app.approvals.some((a) => a.chat === app.chat)
     const presence = (app.life && app.life.presence && typeof app.life.presence.text === 'string') ? app.life.presence.text.trim() : ''
-    s.className = 'state' + (wait ? ' wait' : stopping ? ' stopping' : busy ? ' busy' : presence ? ' presence' : '')
-    s.textContent = app.life.paused ? tt('‖ 已暂停', '‖ paused') : wait ? tt('● 待批准', '● needs approval') : stopping ? tt('● 正在停止…', '● stopping…') : busy ? tt('● 运行中', '● running') : presence
-    s.title = (!app.life.paused && !wait && !busy && presence) ? presence : ''
+    const { text, kind } = chatBarState({ paused: app.life.paused, wait, stopping, busy, presence })
+    s.className = kind ? `state ${kind}` : 'state'
+    s.textContent = text
+    s.title = kind === 'presence' ? presence : ''
 }
 function drawChat(opts = {}) {
     if (app.view !== 'chat') return
@@ -1130,7 +1132,11 @@ async function slow({ skipIdentities = false } = {}) {
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
     else if (app.view === 'commons') { commons.refresh(app) }
 }
-app.refresh = async () => { await Promise.all([refreshList(), slow()]); if (app.view === 'chat') await app.kick() }
+app.refresh = async () => {
+    await Promise.all([refreshList(), slow()])
+    if (app.view === 'chat') await app.kick()
+    else if (app.view === 'calendar') await calendar.load(true)
+}
 app.refreshList = refreshList
 app.redrawChat = () => drawChat()
 
@@ -1449,7 +1455,6 @@ function actions() {
     on('msg-fork', (n) => app.forkChat(app.chat, { seq: n.dataset.arg }))
     on('msg-rewind', (n) => rewindTo(n.dataset.arg))
     on('msg-regen', (n) => regenerate(n.dataset.arg))
-    on('model-choose', () => onboarding.modelDialog(app, { first: false, after: () => app.refresh() }))
     on('model-pick', (n) => composer.pickModel(app, n))
     on('effort-pick', (n) => composer.pickEffort(app, n))
     on('mode-pick', (n) => composer.pickMode(app, n))

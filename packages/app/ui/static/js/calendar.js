@@ -13,13 +13,15 @@
 // at a time already past was never due: it is "missed", drawn and worded as that. A calendar
 // with nothing on it is an ordinary empty calendar.
 import { sashHtml } from './sash.js'
-import { esc, tt, outcome, usd } from './i18n.js'
+import { esc, tt, pauseOwnLabel, outcome, usd } from './i18n.js'
 import { get, post, failed } from './api.js'
 import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
-import { meant, keysOf } from './keys.js'
+import { pageHeader } from './page-header.js'
+import { meant } from './keys.js'
 import { laneCapacity, layoutTimed } from './calendar-layout.js'
+import { calendarSources, readCalendars } from './calendar-sources.js'
 
 // Pixels an hour in the day and week views; minutes a drag snaps to; pixels before a press is a drag.
 const HOUR = 44, SNAP = 15, SLOP = 4
@@ -32,7 +34,9 @@ const KINDS = [['task', '任务', 'Task'], ['reminder', '提醒', 'Reminder'], [
 
 let app = null
 let anchor = startOfDay(new Date()), view = prefs.get('calendar.view', 'week')
-let entries = [], loaded = false, broken = null, pausedOwn = false
+let entries = [], loaded = false, broken = null, pausedOwn = null, loadVersion = 0
+// identities whose change of autonomous mode is on its way; kept when the calendar opens again
+const savingOwn = new Set()
 let pop = null // the small box that is open: quick create, or an entry's card
 let chosen = null // the entry the keyboard acts on
 let undo = null // how to take the last change back
@@ -72,7 +76,8 @@ const categoryName = (cat) => ({
     own: tt('自主运行', 'Autonomous'),
     learn: tt('学习', 'Learning'),
 }[cat] || tt('日程', 'Events'))
-const mine = (e) => !!e.planned && !String(e.id).startsWith('log-') // what the owner can change
+const scheduled = (e) => !!e.planned && !String(e.id).startsWith('log-')
+const mine = (e) => scheduled(e) && !e.source && !readOnly()
 const movable = (e) => mine(e) && !e.repeat
 const whole = (e) => e.end - e.start >= DAY // a whole day or longer: the row on top
 const visible = () => entries.filter((e) => shownKind(cls(e)))
@@ -93,30 +98,97 @@ function range() {
 }
 const stretch = () => { const [from, to] = range(); return { from: from.toISOString(), to: to.toISOString() } }
 
+// The picker changes what is displayed, never the active identity. Only the active
+// identity's own calendar accepts changes. The empty selection overlays all calendars.
+let source, picker, roster = []
+const readOnly = () => source !== app.identity.id
+const sources = () => calendarSources(app.identities || [app.identity])
+
+function selectSource(id, list = sources()) {
+    roster = list
+    if (id !== source) undo = null
+    source = id
+    ++asked
+    entries = []; loaded = false; broken = null; found = null
+    chosen = null; dragging = null; pausedOwn = null
+    closePop()
+    $('.pc').classList.toggle('read-only', readOnly())
+}
+
+function updatePicker() {
+    const list = sources()
+    const available = source ? list.some(s => s.id === source) : list.length > 1
+    // A query can outlive a rename, retirement or creation. Drop the old results
+    // (and any pending search) before reading from the new set of calendars.
+    const changed = list.length !== roster.length || list.some((s, i) => s.id !== roster[i].id || s.label !== roster[i].label)
+    if (!available || (changed && readOnly())) {
+        selectSource(available ? source : app.identity.id, list)
+        draw()
+    }
+    const status = tt('只读', 'Read only')
+    picker.setOptions([
+        { value: '', label: tt('所有身份', 'All identities'), right: status },
+        ...list.map(({ id, label }) => ({ value: id, label, right: id === app.identity.id ? '' : status })),
+    ], source)
+    const trigger = $('.pc-source')
+    trigger.hidden = list.length < 2
+    trigger.dataset.tip = [picker.selected?.label, readOnly() && status].filter(Boolean).join(' · ')
+}
+
+async function readRange(params) {
+    const read = identity => get('/api/agent/calendar', { identity, ...params })
+    if (!readOnly()) return read(app.identity.id)
+    const list = sources().filter(s => !source || s.id === source)
+    const result = await readCalendars(list, read)
+    if (result.unavailable) {
+        const names = result.unavailable.join(tt('、', ', '))
+        return { error: tt(`无法加载日历：${names}`, `Could not load calendars: ${names}`) }
+    }
+    return result
+}
+
 // ── the frame ──
 export async function open(given) {
     app = given
-    loaded = false; broken = null; chosen = null; query = ''; found = null
+    ++loadVersion; query = ''
     const host = $('.pc')
-    host.innerHTML = `
+    host.innerHTML = frameHtml()
+    wireFrame(host)
+    await load()
+    budget()
+}
+
+export function frameHtml() {
+    return `${pageHeader(tt('日历', 'Calendar'))}
+<div class="pc-main">
   <div class="pc-left"><button type="button" class="pc-create" data-act="cal-create" data-tip="${tt('新建', 'Create')}" data-keys="C">${icon('plus', 14)}<span>${tt('创建', 'Create')}</span></button>
     <div class="pc-mini"></div>
     <fieldset class="pc-cals"><legend>${tt('筛选', 'Filters')}</legend>
       ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['learn', tt('学习', 'Learning')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
         .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
-    <div class="pc-own"><label><input type="checkbox" data-own><span>${tt('自主执行', 'Autonomous mode')}</span></label></div>
+    <div class="pc-own"><label><span>${pauseOwnLabel()}</span><input class="tog" type="checkbox" role="switch" data-own disabled></label></div>
     <div class="pc-budget"><b>${tt('今日自主预算', "Today's budget")}</b><div class="ubar"><i></i></div><small></small></div>
   </div>
   ${sashHtml('calendar')}
-  <div class="pc-main">
-    <div class="pc-head">${ic('sidebar', tt('展开左栏', 'Show sidebar'), { act: 'side-toggle', keys: keysOf('sidebar'), cls: 'show-side' })}
+  <div class="pc-content">
+    <div class="pc-head">
       <button type="button" class="pc-today" data-act="cal-today" data-tip="${tt('回到今天', 'Go to today')}" data-keys="T">${tt('今天', 'Today')}</button>${ic('left', tt('上一段', 'Previous'), { act: 'cal-step', keys: 'K', cls: 'prev', attrs: 'data-arg="-1"' })}${ic('right', tt('下一段', 'Next'), { act: 'cal-step', keys: 'J', cls: 'next', attrs: 'data-arg="1"' })}<h2></h2>
       <input type="search" class="pc-find" placeholder="${tt('搜索日历', 'Search calendar')}" aria-label="${tt('搜索日历', 'Search calendar')}" data-tip="${tt('搜索', 'Search')}" data-keys="/">
+      ${selectTriggerHtml({ cls: 'pc-source', attrs: `aria-label="${tt('日历身份', 'Calendar identity')}"` })}
       <span class="pc-views seg" role="radiogroup" aria-label="${tt('视图', 'View')}">${VIEWS.map(([k, z, e, key]) => `<button type="button" role="radio" aria-checked="${k === view}" data-act="cal-view" data-arg="${k}" data-tip="${tt(z + '视图', e + ' view')}" data-keys="${key.toUpperCase()}">${tt(z, e)}</button>`).join('')}</span>
       ${selectTriggerHtml({ cls: 'pc-views-sel', value: view, label: (() => { const cur = VIEWS.find(([k]) => k === view) || VIEWS[0]; return tt(cur[1], cur[2]) })(), attrs: `aria-label="${esc(tt('切换视图', 'Switch view'))}"` })}</div>
     <div class="pc-body">${loading()}</div>
-  </div>`
+  </div>
+</div>`
+}
+
+function wireFrame(host) {
     $$('[data-cal]', host).forEach((box) => { box.onchange = () => { SHOW[box.dataset.cal] = box.checked; draw() } })
+    selectSource(app.identity.id)
+    picker = wireSelect(host.querySelector('.pc-source'), {
+        align: 'end',
+        onChange: id => { selectSource(id); draw(); load() },
+    })
     const viewSel = host.querySelector('.pc-views-sel')
     if (viewSel) {
         wireSelect(viewSel, {
@@ -126,12 +198,23 @@ export async function open(given) {
             onChange: (val) => { view = val; prefs.set('calendar.view', view); load() },
         })
     }
-    host.querySelector('[data-own]').onchange = async (e) => {
-        const r = await post('/api/agent/calendar', { identity: app.identity.id, action: e.target.checked ? 'resume_own' : 'pause_own', ...stretch() })
-        if (!r.ok) { e.target.checked = !e.target.checked; return said(r) }
-        pausedOwn = !!r.data.paused_own
-        if (Array.isArray(r.data.entries)) { entries = r.data.entries; draw() }
-        toast(pausedOwn ? tt('已暂停自主运行；你的消息与 @ 提及仍正常响应。', 'Autonomous mode paused; direct messages and mentions continue.') : tt('已恢复自主运行。', 'Autonomous mode resumed.'))
+    const own = host.querySelector('[data-own]')
+    showOwn()
+    own.onchange = async () => {
+        const identity = app.identity.id
+        if (readOnly() || savingOwn.has(identity) || pausedOwn === null) return showOwn()
+        const on = !own.checked
+        savingOwn.add(identity)
+        ++loadVersion
+        showOwn()
+        const r = await post('/api/agent/own', { identity, on })
+        savingOwn.delete(identity)
+        if (app.identity.id !== identity || readOnly()) return
+        if (r.ok) pausedOwn = r.data.paused_own
+        showOwn()
+        if (!r.ok) said(r)
+        else toast(pausedOwn ? tt('已暂停自主运行', 'Autonomous work paused') : tt('已解除自主运行暂停', 'Autonomous work unpaused'))
+        if (app.view === 'calendar') await load()
     }
     const find = host.querySelector('.pc-find')
     let asking = null
@@ -146,25 +229,40 @@ export async function open(given) {
     resizing.observe(body)
     clearInterval(clock); clock = setInterval(() => { if (app.view === 'calendar') nowLine(); else clearInterval(clock) }, 30000)
     clearInterval(reloading); reloading = setInterval(() => { if (app.view !== 'calendar') return clearInterval(reloading); if (!pop && !dragging && !dialogOpen() && !document.hidden) load(true) }, 30000)
-    await load()
-    budget()
 }
 
 export async function load(quiet = false) {
+    updatePicker()
+    const version = ++loadVersion
+    const identity = app.identity.id
     const asked = `${view}/${anchor.getTime()}`
-    const got = await get('/api/agent/calendar', { identity: app.identity.id, ...stretch() })
-    if (asked !== `${view}/${anchor.getTime()}` || app.view !== 'calendar') return
+    const got = await readRange(stretch())
+    if (version !== loadVersion || identity !== app.identity.id || asked !== `${view}/${anchor.getTime()}` || app.view !== 'calendar') return
+    if (got?.error) { broken = got; draw(); return }
     if (!got) { if (!loaded || !quiet) { broken = failed.get('/api/agent/calendar'); draw() } return }
     broken = null; loaded = true
-    entries = got.entries || []; pausedOwn = !!got.paused_own
+    entries = got.entries || []
+    if (!savingOwn.has(identity)) pausedOwn = typeof got.paused_own === 'boolean' ? got.paused_own : null
     if (!quiet || (!dragging && !pop && !document.activeElement?.closest('.pc-group'))) draw()
 }
 export const refresh = () => load()
 
+// The switch of the calendar on screen, whichever opening drew it: off and waiting until the
+// mode is read, and while a change of it is on its way.
+function showOwn() {
+    const own = $('.pc [data-own]'); if (!own) return
+    own.indeterminate = pausedOwn === null
+    own.disabled = readOnly() || pausedOwn === null || savingOwn.has(app.identity.id)
+    own.checked = pausedOwn === true
+}
+
 // One change of the calendar: the host answers with the stretch after it and what it made of
 // the entry. `back`: how to take it back (said with "Undo", and done by z).
 async function change(body, saidText, back) {
-    const r = await post('/api/agent/calendar', { identity: app.identity.id, ...body, ...stretch() })
+    if (readOnly()) return null
+    const identity = app.identity.id
+    const r = await post('/api/agent/calendar', { identity, ...body, ...stretch() })
+    if (app.identity.id !== identity || readOnly()) return null
     if (!r.ok) { said(r, tt('修改失败', 'Failed to update')); draw(); return null }
     entries = r.data.entries || entries
     found = null
@@ -208,7 +306,7 @@ function draw() {
     $$('.pc-views button', host).forEach((b) => b.setAttribute('aria-checked', b.dataset.arg === view))
     const viewSel = host.querySelector('.pc-views-sel')
     if (viewSel) viewSel.value = view
-    host.querySelector('[data-own]').checked = !pausedOwn
+    showOwn()
     const body = host.querySelector('.pc-body')
     body.className = `pc-body v-${query ? 'find' : view}`
     if (broken) { body.innerHTML = problem(broken, { title: tt('日历加载失败', 'Calendar could not be loaded'), retry: 'cal-refresh' }); return }
@@ -222,9 +320,9 @@ function draw() {
 }
 
 function schedulesView(body) {
-    const planned = entries.filter((e) => mine(e)).sort((a, b) => a.start - b.start)
+    const planned = entries.filter(scheduled).sort((a, b) => a.start - b.start)
     if (!planned.length) {
-        body.innerHTML = `<div class="pc-sched"><div class="st st-empty"><b>${tt('暂无定时任务', 'No scheduled automations')}</b><span></span><button type="button" class="b" data-act="cal-create">${icon('plus', 14)}${tt('新建任务', 'Create schedule')}</button></div></div>`
+        body.innerHTML = `<div class="pc-sched"><div class="st st-empty"><b>${tt('暂无定时任务', 'No scheduled automations')}</b>${readOnly() ? '' : `<button type="button" class="b" data-act="cal-create">${icon('plus', 14)}${tt('新建任务', 'Create schedule')}</button>`}</div></div>`
         return
     }
     const seen = new Set(), uniq = []
@@ -233,10 +331,10 @@ function schedulesView(body) {
         <i class="sw ${cls(e)}"></i>
         <div class="sched-main"><b>${esc(e.title)}</b><small>${esc(span(e))}${e.repeat ? ` · ${e.repeat === 'daily' ? tt('每天', 'Daily') : tt('每周', 'Weekly')}` : ''}${e.note ? ` · ${esc(e.note)}` : ''}</small></div>
         <span class="sched-kind">${esc((KINDS.find((k) => k[0] === e.kind) || ['', e.kind, e.kind])[tt(1, 2)])}</span>
-        <div class="sched-acts">
+        ${mine(e) ? `<div class="sched-acts">
             <button type="button" class="b quiet" data-sched-edit="${esc(e.id)}">${tt('编辑', 'Edit')}</button>
             <button type="button" class="b quiet danger" data-sched-del="${esc(e.id)}">${tt('删除', 'Delete')}</button>
-        </div>
+        </div>` : ''}
     </div>`).join('')}</div>`
     body.querySelectorAll('[data-sched-edit]').forEach((b) => {
         b.onclick = () => { const e = uniq.find((x) => String(x.id) === b.dataset.schedEdit); if (e) form({ ...e, edit: e }) }
@@ -249,7 +347,7 @@ function schedulesView(body) {
 const priority = (e) => e.outcome === 'waiting' || e.refused || ['failed', 'refused'].includes(e.outcome) ? 0
     : live(e) || (e.planned && !missed(e) && e.start >= Date.now() / 1000) ? 1 : 2
 function sameEntry(a, b) {
-    if (a.start !== b.start) return false
+    if (a.source !== b.source || a.start !== b.start) return false
     if (!String(a.id).startsWith('log-') || !String(b.id).startsWith('log-')) return String(a.id) === String(b.id)
     // Log IDs are assigned within each response, so search and day view can number the same entry differently.
     return ['end', 'title', 'kind', 'who', 'chat', 'outcome', 'note'].every((k) => a[k] === b[k])
@@ -264,6 +362,7 @@ const mark = (e) => { const oc = e.refused ? 'refused' : missed(e) ? 'missed' : 
 const label = (e) => `${e.title}, ${span(e)}, ${who(e)}${e.refused ? ', ' + tt('被安全层拒绝', 'refused by the safety layer') : missed(e) ? ', ' + outcome('missed') : e.outcome ? ', ' + statusText(e.outcome) : ''}`
 const nodeOf = (e) => $(`.pc-body .pc-ev[data-id="${CSS.escape(String(e.id))}"][data-start="${e.start}"]`)
 const attrs = (e) => `data-id="${esc(e.id)}" data-start="${e.start}" aria-label="${esc(label(e))}"`
+    + (e.source ? ` data-tip="${esc(e.title)}"` : '')
 
 function grid(body) {
     const ds = days(), today = startOfDay(new Date()).getTime(), names = WEEKDAYS()
@@ -394,14 +493,14 @@ let asked = 0
 async function search() {
     if (!query) { found = null; return draw() }
     const mine = ++asked, q = query
-    const got = await get('/api/agent/calendar', { identity: app.identity.id, q })
+    const got = await readRange({ q })
     if (mine !== asked || q !== query) return // a newer search is on its way
-    found = { q, entries: got ? got.entries || [] : null }
+    found = { q, entries: got?.entries, error: got?.error ? got : failed.get('/api/agent/calendar') }
     draw()
 }
 function results(body) {
     if (!found || found.q !== query) { body.innerHTML = loading(tt('搜索中…', 'Searching…')); if (!found) search(); return }
-    if (!found.entries) { body.innerHTML = problem(failed.get('/api/agent/calendar'), { title: tt('搜索失败', 'Search failed'), retry: 'cal-refresh' }); return }
+    if (!found.entries) { body.innerHTML = problem(found.error, { title: tt('搜索失败', 'Search failed'), retry: 'cal-refresh' }); return }
     const hits = found.entries.filter((e) => cls(e) !== 'sleep' && cls(e) !== 'hidden')
     body.innerHTML = `<div class="pc-found"><p>${tt(`共找到 ${hits.length} 项包含“${esc(query)}”的日程（前后一年内）`, `${hits.length} matching entr${hits.length === 1 ? 'y' : 'ies'} for "${esc(query)}" (±1 year)`)}</p>`
         + (hits.length ? hits.map((e) => `<button type="button" class="hit" data-act="cal-hit" data-arg="${esc(e.id)}" data-start="${e.start}"><i class="sw ${cls(e)}"></i><span class="when">${esc(span(e))}</span><b>${esc(e.title)}</b>${mark(e)}<span class="who">${esc(who(e))}</span></button>`).join('')
@@ -487,7 +586,7 @@ function card(e, target, container = null) {
         + (oc ? `<dt>${tt('结果', 'Outcome')}</dt><dd><span class="oc ${esc(oc)}">${esc(statusText(oc))}</span>${e.refused ? ' ' + esc(tt('安全层拒绝了其中一步', 'the safety layer refused a step')) : ''}${oc === 'missed' ? ' ' + esc(tt('已过期，未执行', 'Expired (not run)')) : ''}</dd>` : e.planned && date(e.start) > new Date() ? `<dt>${tt('结果', 'Outcome')}</dt><dd>${tt('尚未到期', 'Not due yet')}</dd>` : '')
         + (e.place ? `<dt>${tt('在哪里', 'Where')}</dt><dd>${esc(e.place)}</dd>` : '')
         + (e.note ? `<dt>${tt('备注', 'Note')}</dt><dd>${esc(e.note)}</dd>` : '') + `</dl>`
-        + (e.chat ? `<div class="pa"><button type="button" class="b" data-chat>${tt('打开对应对话', 'Open conversation')}</button></div>` : '')
+        + (e.chat && !readOnly() ? `<div class="pa"><button type="button" class="b" data-chat>${tt('打开对应对话', 'Open conversation')}</button></div>` : '')
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', e.title)
     box._back = target
     if (container) positionPop(box, target.getBoundingClientRect()); else place(box, target.getBoundingClientRect())
@@ -555,6 +654,8 @@ function showGroup(target, selected = null) {
 
 // The whole form ("More options", Edit, and Create from the keyboard).
 function form({ title: name = '', start, end, kind = 'task', repeat = null, note = '', has_end = true, edit = null }) {
+    if (readOnly()) return
+    const identity = app.identity.id
     const a = date(start), b = date(end)
     const allDay = end - start >= DAY && a.getHours() === 0 && a.getMinutes() === 0
     const kindOpts = KINDS.map(([k, z, e]) => ({ value: k, label: tt(z, e) }))
@@ -598,7 +699,9 @@ function form({ title: name = '', start, end, kind = 'task', repeat = null, note
             for (const k of Object.keys(fields)) if (fields[k] === was[k]) delete fields[k]
             if (!Object.keys(fields).length) return closeDialog()
         }
-        const r = await post('/api/agent/calendar', { identity: app.identity.id, action: edit ? 'update' : 'add', ...(edit ? { id: edit.id } : {}), ...fields, ...stretch() })
+        if (readOnly() || identity !== app.identity.id) return
+        const r = await post('/api/agent/calendar', { identity, action: edit ? 'update' : 'add', ...(edit ? { id: edit.id } : {}), ...fields, ...stretch() })
+        if (readOnly() || identity !== app.identity.id) return
         if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
         closeDialog()
         entries = r.data.entries || entries; found = null
@@ -636,7 +739,7 @@ function wirePointer(body) {
         const cell = ev.target.closest('.pc-month .cell, .pc-allday .cell')
         const inGrid = !!ev.target.closest('.pc-grid')
         const e = node ? entry(node) : null
-        if (node && !e) return
+        if ((node && !e) || (!node && readOnly())) return
         if (!node && !cell && !(inGrid && ev.target.closest('.pc-col'))) return
         if (ev.target.closest('.num, .more')) return
         if (!node && closedBy === ev) return
@@ -788,7 +891,7 @@ const KEYS = {
     'cal-day': () => show('day'), 'cal-week': () => show('week'), 'cal-month': () => show('month'), 'cal-year': () => show('year'),
     'cal-today': () => { anchor = startOfDay(new Date()); return load() },
     'cal-next': () => step(1), 'cal-previous': () => step(-1), 'cal-go': goTo, 'cal-create': create, 'cal-undo': undoLast,
-    'cal-refresh': () => { found = null; return query ? search() : load() },
+    'cal-refresh': () => { found = null; return query && !broken ? search() : load() },
     'cal-search': () => { const f = $('.pc-find'); f.focus(); f.select() },
     'cal-open': () => { const node = chosen && nodeOf(chosen); if (node) card(chosen, node) },
     'cal-edit': () => {
@@ -798,7 +901,7 @@ const KEYS = {
         form({ ...e, edit: e })
     },
     'cal-delete': () => {
-        if (!chosen) return
+        if (!chosen || readOnly()) return
         if (!mine(chosen)) return toast(tt('历史执行记录不可删除。', 'Completed history entries cannot be deleted.'))
         const e = chosen; chosen = null; closePop()
         return remove(e)
