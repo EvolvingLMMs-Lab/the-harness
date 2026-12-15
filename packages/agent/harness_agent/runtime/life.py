@@ -5265,7 +5265,11 @@ class Life(
                 if blocked is not None:
                     return refused("behavior_tree_stop", str(blocked.get("reason") or "blocked by Behavior Tree"))
                 if verb == "commons.set_presence":
-                    res = self.set_presence(chat, args if isinstance(args, dict) else {"text": str(args or "")})
+                    res = self.set_presence(
+                        chat,
+                        args if isinstance(args, dict) else {"text": str(args or "")},
+                        from_commons=True,
+                    )
                     if isinstance(res, dict) and res.get("error"):
                         return refused("forbidden", res["error"])
                     out = {"end": "done", "result": res}

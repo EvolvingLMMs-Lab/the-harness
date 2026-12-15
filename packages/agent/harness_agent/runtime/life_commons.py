@@ -9,6 +9,7 @@ import secrets
 import threading
 import time
 
+from harness.sdk import authority as safety
 from harness_agent.memory.task_board import (
     OutboxTransitionError,
     TaskAuthError,
@@ -648,6 +649,26 @@ class _LifeCommonsMixin:
                 return True
         return False
 
+    _COMMONS_STANDING_ALLOW_NORM = {
+        "id": "__commons_policy_do__",
+        "place": "commons",
+        "rule": "Commons policy is 'do'",
+        "mode": "custom",
+        "action": "allow",
+        "effects": ["send", "change", "delete"],
+        "by": "owner",
+        "status": "active",
+    }
+
+    @staticmethod
+    def _commons_op_effect(op: str) -> str:
+        clean = str(op or "").strip().lower()
+        if clean in ("send", "react"):
+            return "send"
+        if clean == "delete_file":
+            return "delete"
+        return "change"
+
     def _gate_commons_action(
         self,
         chat: str,
@@ -658,33 +679,126 @@ class _LifeCommonsMixin:
         detail: str = "",
         room_slug: str | None = None,
         explicit_hid: str | None = None,
+        self_authored_delete: bool = False,
+        gate_meta: dict | None = None,
     ) -> str | None:
-        """Enforce `commons_policy` (`do` | `ask` | `off`) on mutating agent actions in Commons.
-        Returns None when permitted, or an objective error string when refused/declined.
-
-        - `policy == 'do'`: permitted immediately.
-        - `policy == 'off'`: blocks autonomous/non-owner turns; during a direct owner-directed
-          private turn (`levels[chat] == 'owner'`), asks one-shot owner approval instead of hard-failing.
-        - `policy == 'ask'`: routes through `self.approvals.ask`.
-        - A room seat delivering a Private->Room handoff that was already owner-approved is not
-          re-prompted or re-blocked."""
+        """Enforce the L4 safety policy (`safety.evaluate_policy`), scoped norms, chat execution
+        mode (`plan` | `ask` | `auto` | `full`), and `commons_policy` (`do` | `ask` | `off`) on
+        mutating agent actions in Commons. Returns None when permitted, or an objective error
+        string when refused/declined."""
         policy = self.commons_policy()
-        if policy == "do":
-            return None
-        if (
-            op == "send"
-            and room_slug
-            and self._commons_room_of(chat) == room_slug
-            and self._has_owner_approved_pending_handoff(chat, room_slug, explicit_hid=explicit_hid)
-        ):
-            return None
+        eff = self._commons_op_effect(op)
+        verb = f"commons.{op}"
+        level = self.levels.get(chat, "own")
+        mode = self._chat_mode(chat)
+        current_room = self._commons_room_of(chat)
         is_owner_private = (
-            self.levels.get(chat) == "owner"
+            level == "owner"
             and self._is_verified_private_owner_audience(chat)
         )
-        if policy == "off" and not is_owner_private:
+        is_shared_non_commons = (
+            current_room is None
+            and (self._is_shared_chat(chat) or level == "other")
+        )
+        own_place = not is_shared_non_commons
+        in_chat = (
+            room_slug is None
+            or current_room is None
+            or current_room == room_slug
+        )
+        has_approved_handoff = bool(
+            op == "send"
+            and room_slug
+            and current_room == room_slug
+            and self._has_owner_approved_pending_handoff(chat, room_slug, explicit_hid=explicit_hid)
+        )
+        proactive = "do" if (policy != "off" or has_approved_handoff) else "off"
+        reply_policy = (
+            "auto"
+            if (policy == "do" or has_approved_handoff)
+            else ("approve" if policy == "ask" else None)
+        )
+        norms_for_eval = (
+            (*self.norms, self._COMMONS_STANDING_ALLOW_NORM)
+            if policy == "do"
+            else tuple(self.norms)
+        )
+
+        if level == "other" and op == "delete_file" and self_authored_delete:
+            verdict, reason = safety.evaluate_policy(
+                level=level,
+                effect="change",
+                place_kind="space",
+                proactive=proactive,
+                own_place=own_place,
+                in_chat=in_chat,
+                verb=verb,
+                mode=mode,
+                norms=norms_for_eval,
+                place_id="commons",
+                reply_policy=reply_policy,
+            )
+            if verdict != "refuse":
+                del_verdict, del_reason = safety.evaluate_policy(
+                    level="own",
+                    effect="delete",
+                    place_kind="space",
+                    proactive="do",
+                    own_place=True,
+                    in_chat=True,
+                    verb=verb,
+                    mode="auto",
+                    norms=(*self.norms, self._COMMONS_STANDING_ALLOW_NORM),
+                    place_id="commons",
+                )
+                if del_verdict == "refuse":
+                    verdict, reason = del_verdict, del_reason
+        else:
+            verdict, reason = safety.evaluate_policy(
+                level=level,
+                effect=eff,
+                place_kind="space",
+                proactive=proactive,
+                own_place=own_place,
+                in_chat=in_chat,
+                verb=verb,
+                mode=mode,
+                norms=norms_for_eval,
+                place_id="commons",
+                reply_policy=reply_policy,
+            )
+
+        if level != "owner" and verdict != "refuse" and mode in ("plan", "ask"):
+            verdict, reason = safety.in_mode(
+                verdict,
+                reason,
+                mode=mode,
+                effect=eff,
+                verb=verb,
+            )
+
+        if verdict == "refuse":
+            if (
+                policy == "off"
+                and not is_owner_private
+                and not has_approved_handoff
+                and own_place
+                and in_chat
+                and not str(reason or "").startswith("scoped norm active")
+                and "Plan mode" not in str(reason or "")
+            ):
+                return "Commons actions are disabled by owner policy (commons policy is 'off')."
+            return reason or "Action refused by safety policy."
+
+        if policy == "off" and not is_owner_private and not has_approved_handoff:
             return "Commons actions are disabled by owner policy (commons policy is 'off')."
-        eff = "send" if op in ("send", "react") else "change"
+
+        if verdict == "allow" and policy == "do":
+            return None
+
+        if has_approved_handoff:
+            return None
+
         ask_chat = chat if is_owner_private else MAIN
         ask_summary = (
             f"{summary} (Commons policy is currently 'off')"
@@ -696,20 +810,22 @@ class _LifeCommonsMixin:
             if policy == "off"
             else f"Commons · {op}"
         )
-        decision, reason = self.approvals.ask(
+        decision, ask_reason = self.approvals.ask(
             ask_chat,
             ask_summary,
-            verb=f"commons.{op}",
+            verb=verb,
             place="commons",
             effect=eff,
             title=ask_title,
             target=target,
             detail=detail[:400],
-            authority=self.levels.get(chat, "own"),
+            authority=level,
         )
         if decision == "approved":
+            if isinstance(gate_meta, dict):
+                gate_meta["owner_approved"] = True
             return None
-        return f"Owner {decision} this Commons action" + (f": {reason}" if reason else ".")
+        return f"Owner {decision} this Commons action" + (f": {ask_reason}" if ask_reason else ".")
 
     def attach_commons(self, commons_space: CommonsSpace, *, connect_place: bool = True) -> None:
         """Attach this identity to the local multi-agent Commons space (zero-config ASP v0)."""
@@ -1187,16 +1303,18 @@ class _LifeCommonsMixin:
             return {"error": "send requires non-empty text"}
         commons_room = self._commons_room_of(chat)
         if commons_room and self.commons_space is not None:
+            explicit_hid = req.get("handoff_id") or req.get("action_id")
             denied = self._gate_commons_action(
                 chat,
                 op="send",
                 target=f"#{commons_room}",
                 summary=f"Post message in Commons #{commons_room}",
                 detail=text,
+                room_slug=commons_room,
+                explicit_hid=explicit_hid,
             )
             if denied:
                 return {"error": denied}
-            explicit_hid = req.get("handoff_id") or req.get("action_id")
             guard_ctx, guard_err = self._prepare_task_commons_send(
                 req,
                 commons_room,
@@ -1329,6 +1447,7 @@ class _LifeCommonsMixin:
                     op="react",
                     target=f"#{commons_room}",
                     summary=f"React {reaction} in Commons #{commons_room}",
+                    room_slug=commons_room,
                 )
                 if denied:
                     return {"error": denied}
@@ -1370,7 +1489,7 @@ class _LifeCommonsMixin:
             "time": _format_clock(row.get("time")),
         }
 
-    def set_presence(self, chat, request) -> dict:
+    def set_presence(self, chat, request, *, from_commons: bool = False) -> dict:
         """Update or clear the identity's peripheral ambient status (outside the chat feed)."""
         denied = self._deny_if_worker(chat, "set_presence") or self._deny_if_maintenance(chat, "set_presence")
         if denied is not None:
@@ -1382,15 +1501,16 @@ class _LifeCommonsMixin:
         req = request if isinstance(request, dict) else {"text": request}
         raw_text = str(req.get("text") or "")
         text = " ".join("".join(ch if ch.isprintable() else " " for ch in raw_text).split()).strip()[:120]
-        if is_local_commons:
+        if is_local_commons or (from_commons and self.commons_space is not None):
+            scope_label = f"Commons #{commons_room}" if commons_room else "Commons"
             denied_gate = self._gate_commons_action(
                 chat,
                 op="set_presence",
                 target="presence",
                 summary=(
-                    f"Update presence in Commons #{commons_room}"
+                    f"Update presence in {scope_label}"
                     if text
-                    else f"Clear presence in Commons #{commons_room}"
+                    else f"Clear presence in {scope_label}"
                 ),
                 detail=text,
             )
@@ -1785,7 +1905,7 @@ class _LifeCommonsMixin:
         if current_room_guard is None and self._is_shared_chat(chat):
             return {"error": "external shared rooms cannot access local Commons"}
         if op == "set_presence":
-            return self.set_presence(chat, req)
+            return self.set_presence(chat, req, from_commons=True)
         room = str(req.get("room") or current_room_guard or COMMONS_DEFAULT_ROOM).strip()
         place_obj = self.places.get("commons")
         presence = getattr(place_obj, "presence", None)
@@ -1914,6 +2034,7 @@ class _LifeCommonsMixin:
             path_arg = str(req.get("path") or "").strip()
             if not path_arg:
                 return {"error": "delete_file requires a non-empty 'path'"}
+            self_authored_delete = False
             if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
                 try:
                     existing = self.commons_space.read_file(path_arg)
@@ -1928,11 +2049,13 @@ class _LifeCommonsMixin:
                             f"({existing['path']!r} was authored by {owner_lbl})"
                         )
                     }
+                self_authored_delete = True
             denied = self._gate_commons_action(
                 chat,
                 op="delete_file",
                 target=path_arg,
                 summary=f"Delete shared file {path_arg} in Commons",
+                self_authored_delete=self_authored_delete,
             )
             if denied:
                 return {"error": denied}
@@ -1977,7 +2100,7 @@ class _LifeCommonsMixin:
             if current_room is None and is_shared_caller:
                 return {"error": "shared or non-owner conversations cannot send into a Commons room"}
             explicit_hid = req.get("handoff_id") or req.get("action_id")
-            pre_gate_policy = self.commons_policy()
+            gate_meta: dict[str, bool] = {}
             denied = self._gate_commons_action(
                 chat,
                 op="send",
@@ -1986,10 +2109,11 @@ class _LifeCommonsMixin:
                 detail=text,
                 room_slug=slug,
                 explicit_hid=explicit_hid,
+                gate_meta=gate_meta,
             )
             if denied:
                 return {"error": denied}
-            owner_approved_handoff = pre_gate_policy in ("ask", "off")
+            owner_approved_handoff = bool(gate_meta.get("owner_approved"))
             guard_ctx, guard_err = self._prepare_task_commons_send(
                 req,
                 slug,
@@ -2244,6 +2368,7 @@ class _LifeCommonsMixin:
                 op="react",
                 target=f"#{slug}",
                 summary=f"React {tok} in Commons #{slug}",
+                room_slug=slug,
             )
             if denied:
                 return {"error": denied}

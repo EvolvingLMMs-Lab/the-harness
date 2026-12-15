@@ -91,6 +91,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_approval_place_scope",
     "test_initial_orientation_isolation",
     "test_commons_ergonomics_and_safety",
+    "test_commons_safety_gate",
     "test_memory_usage_stats",
     "test_memory_full_consolidation_deadlock",
     "test_memory_blackboard_phase1a",
@@ -184,6 +185,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_ui_plugin_hooks",
     "test_error_traceback_and_none_content",
     "test_antigravity_acp_host_bridge",
+    "test_commons_safety_gate",
 )
 
 AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (

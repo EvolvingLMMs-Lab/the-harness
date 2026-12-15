@@ -709,6 +709,14 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(ok_empty["file"]["size"], 0)
 
         # 3. Shared-room delete allows deleting OWN files while still blocking deleting another member's files
+        for life_x in (life_a, life_b):
+            life_x.chats.ensure(
+                "place-commons-room-lounge",
+                kind="place",
+                title="Commons · #Lounge",
+                place="commons",
+                thing="room:lounge",
+            )
         life_a.levels["place-commons-room-lounge"] = "other"
         life_b.levels["place-commons-room-lounge"] = "other"
         deny_other = life_b.commons_action("place-commons-room-lounge", {"op": "delete_file", "path": "notes/check.md"})
