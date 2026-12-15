@@ -2,7 +2,7 @@
 core: patch
 ---
 
-Keep the latest dynamic turn context as a replaceable state snapshot so autonomous wakes do not grow conversation history with repeated context blocks.
+Autonomous wakes can append just the changed context paragraphs, preserving earlier messages for prompt caching.
 
 <!-- zh -->
-将动态 turn context 保留为可替换的最新状态快照，避免自主唤醒反复追加上下文导致会话历史膨胀。
+自主唤醒时可仅追加变化的上下文段落，保留历史消息以便复用提示缓存。

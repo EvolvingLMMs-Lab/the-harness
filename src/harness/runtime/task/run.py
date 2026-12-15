@@ -73,7 +73,8 @@ from harness.runtime.status import ERROR, FINISHED, IDLE, PAUSED, RUNNING, STATU
 from harness.runtime.learning.active import sandbox_of
 from harness.runtime.reactive.tree import told as tree_told
 from harness.runtime.decision.messages import (chunk_messages_by_tokens, clear_results, latest, recent_start,
-                                               strip_clock_header, strip_prior_turn_reasoning, tokens as message_tokens)
+                                               strip_clock_header, strip_prior_turn_reasoning, tokens as message_tokens,
+                                               wake_context_update)
 from harness.runtime.decision.model import is_context_overflow, parse_context_overflow_limit
 from harness.runtime.decision.protocol import (DIRECT_KINDS, KINDS, ProtocolError, looks_like_action,
                                                parse_reply, wait_check, wait_seconds)
@@ -500,10 +501,15 @@ class TaskRun:
                         self._last_turn_clock,
                     )
                     if body_changed or force_full or has_experience_delta:
+                        tctx_block = tctx
+                        if (sender == "internal" and clock_line and body and self._last_turn_context_body
+                                and not has_experience_delta):
+                            update = wake_context_update(self._last_turn_context_body, body)
+                            if update != body:
+                                tctx_block = f"{clock_line}\n\n{update}"
                         self._last_turn_context = tctx
                         self._last_turn_context_body = body
                         self._last_turn_clock = clock_line
-                        tctx_block = tctx
                     elif clock_line and clock_line != self._last_turn_clock:
                         self._last_turn_clock = clock_line
                         tctx_block = clock_line
@@ -2485,20 +2491,10 @@ class TaskRun:
         """Add a user message to the history."""
         self.messages.append({"role": "user", "content": content})
 
-    def _tell_system(self, content: str, *, replace_turn_context: bool = False) -> None:
-        """Add a chronological system message, replacing the current context snapshot when requested."""
+    def _tell_system(self, content: str) -> None:
+        """Add a chronological mid-conversation system context message (never mutating message #0)."""
         text = str(content or "").strip()
         if text:
-            if replace_turn_context:
-                self.messages[:] = [message for message in self.messages
-                                    if not (
-                                        message.get("role") == "system"
-                                        and "[Turn context]" in str(message.get("content") or "")
-                                    ) and not (
-                                        message.get("role") == "system"
-                                        and str(message.get("content") or "").startswith("Current time:")
-                                        and "\n" not in str(message.get("content") or "")
-                                    )]
             self.messages.append({"role": "system", "content": text})
 
     @property
@@ -4864,9 +4860,7 @@ class TaskRun:
         content.append(self._ambient(loop))
         with self._condition:
             if turn_ctx_blocks:
-                context = "\n\n".join(turn_ctx_blocks)
-                _, context_body = strip_clock_header(context)
-                self._tell_system(context, replace_turn_context=bool(context_body))
+                self._tell_system("\n\n".join(turn_ctx_blocks))
             self._say(content)
             if (state or {}).get("ended"):
                 self._run_end = "episode_ended"
