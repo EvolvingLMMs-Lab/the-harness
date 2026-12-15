@@ -34,7 +34,13 @@ export function settingRow({ name, spec = {}, value, title, about, only, choices
     } else if (type === 'int' || type === 'float') {
         control = `<input type="number" aria-labelledby="${id}" step="${type === 'int' ? 1 : 'any'}"${limit('min', range[0])}${limit('max', range[1])} value="${esc(value)}">`
     } else if (type === 'rules') control = `<span class="ro" data-count>${esc(count((value || []).length))}</span><button type="button" class="b" data-rules aria-describedby="${id}">${tt('编辑…', 'Edit…')}</button>`
-    else if (Array.isArray(value)) control = `<span class="ro">${esc(value.join(', '))}</span>`
+    else if (type === 'map') {
+        const entries = (value && typeof value === 'object' && !Array.isArray(value))
+            ? Object.entries(value).filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== 'default')
+            : []
+        const summary = entries.length ? entries.map(([k, v]) => `${k}=${v}`).join(', ') : tt('默认', 'Default')
+        control = `<span class="ro">${esc(summary)}</span>`
+    } else if (Array.isArray(value)) control = `<span class="ro">${esc(value.join(', '))}</span>`
     else if (long) control = `<textarea rows="3" aria-labelledby="${id}">${esc(value ?? '')}</textarea>`
     else control = `<input type="text" aria-labelledby="${id}" value="${esc(value ?? '')}">`
     return `<div class="sr${long ? ' long' : ''}" data-name="${esc(name)}" data-type="${esc(type)}">`

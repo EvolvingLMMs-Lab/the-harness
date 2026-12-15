@@ -50,6 +50,7 @@ import inspect
 import json
 from pathlib import Path
 import queue
+import sqlite3
 import threading
 import time
 import traceback
@@ -64,7 +65,7 @@ from harness_agent.memory.learning import (
     _WRITE_MODULES,
     check_read_only_python_source,
 )
-from harness_agent.memory.state import Identity, IdentityError, agents_root, first, identities, read, release, save
+from harness_agent.memory.state import Identity, IdentityError, agents_root, first, identities, identifier, read, release, save
 from harness_agent.memory.task_board import TaskBoard
 from harness_agent.places import channels as channels_module
 from harness_agent.places import places as places_module
@@ -120,6 +121,25 @@ MAX_AUTO_RESUME_ATTEMPTS = 2
 REACTIVE_WAITING_CAP = 20
 
 
+_ERROR_TRACEBACK_MAX_CHARS = 8000
+
+
+def _format_error_traceback(error: BaseException, limit: int = _ERROR_TRACEBACK_MAX_CHARS) -> str:
+    """Return a bounded traceback for `error`, preferring any preserved `error_traceback`
+    from `TaskRun` and falling back to formatting `error.__traceback__`."""
+    tb = str(getattr(error, "error_traceback", "") or "").strip()
+    if not tb:
+        raw = "".join(traceback.format_exception(type(error), error, error.__traceback__)).strip()
+        if raw and raw != "NoneType: None":
+            tb = raw
+    if not tb:
+        return ""
+    if len(tb) <= limit:
+        return tb
+    head = "... (traceback truncated) ...\n"
+    return head + tb[-(limit - len(head)):]
+
+
 class Job:
     """One thing for a chat's worker: an owner's message, or a wake."""
 
@@ -135,6 +155,107 @@ class Job:
     def to_dict(self):
         return {"id": self.id, "kind": self.kind, "chat": self.chat, **self.data}
 
+
+
+def resolve_chat_model_settings(
+    identity,
+    meta: dict | None = None,
+    *,
+    directory=None,
+) -> tuple[str | None, str | None, dict[str, str]]:
+    """Canonical 3-tier SSOT resolver for a chat's effective ``(model, effort, model_options)``:
+    Chat override -> Identity default -> Global default.
+
+    - ``effective_model``: ``chat_model or identity.model_entry()`` (``None`` for global default).
+    - ``effective_effort``:
+        1. chat ``meta["effort"]`` if set (including ``"default"``), else
+        2. ``""`` if the chat explicitly switched to a different model than the identity's effective model, else
+        3. ``identity.model_effort()`` if set (including ``"default"``), else
+        4. global ``model.reasoning_effort`` if valid for the effective model (else ``None`` / ``""``).
+    - ``effective_options``:
+        - if chat switched models: chat ``meta["model_options"]`` filtered against effective model;
+        - else: base (``identity.model_options()`` if identity sets its own ``agent.model``, else
+          ``{**global_model_options, **identity.model_options()}``) overlaid with chat ``meta["model_options"]``,
+          filtered via ``model_list.filter_model_options``.
+    """
+    from harness.sdk import Settings, data as harness_data, model_list, providers
+
+    meta = meta if isinstance(meta, dict) else {}
+    base_dir = directory if directory is not None else harness_data()
+
+    chat_model_raw = str(meta.get("model") or "").strip() or None
+    id_model_raw = str(identity.model_entry() or "").strip() if hasattr(identity, "model_entry") else ""
+    id_model_raw = id_model_raw or None
+    effective_model = chat_model_raw or id_model_raw
+
+    identity_entry = None
+    effective_entry = None
+    try:
+        identity_entry = model_list.resolve_entry(base_dir, id_model_raw)
+        effective_entry = identity_entry if not chat_model_raw else model_list.resolve_entry(base_dir, effective_model)
+    except Exception:
+        identity_entry = None
+        effective_entry = None
+
+    chat_switched_model = False
+    if chat_model_raw:
+        if identity_entry and effective_entry and identity_entry.get("id") and effective_entry.get("id"):
+            chat_switched_model = effective_entry["id"] != identity_entry["id"]
+        elif id_model_raw:
+            chat_switched_model = chat_model_raw != id_model_raw
+        else:
+            chat_switched_model = True
+
+    global_model_settings: dict = {}
+    try:
+        global_model_settings = dict((Settings(base_dir).get().get("model") or {}))
+    except Exception:
+        global_model_settings = {}
+
+    chat_effort = str(meta.get("effort") or "").strip() or None
+    id_effort = identity.model_effort() if hasattr(identity, "model_effort") else None
+    if chat_effort:
+        effective_effort: str | None = chat_effort
+    elif chat_switched_model:
+        effective_effort = ""
+    elif id_effort:
+        effective_effort = id_effort
+    else:
+        g_eff = str(global_model_settings.get("reasoning_effort") or "default").strip()
+        if not g_eff or g_eff == "default":
+            effective_effort = None
+        else:
+            levels = list((effective_entry or {}).get("efforts") or ())
+            is_acp = bool(effective_entry and providers.is_agent(effective_entry.get("provider")))
+            if effective_entry is not None and (levels or is_acp) and g_eff not in levels:
+                effective_effort = ""
+            else:
+                effective_effort = g_eff
+
+    chat_opts = meta.get("model_options") if isinstance(meta.get("model_options"), dict) else {}
+    id_opts = identity.model_options() if hasattr(identity, "model_options") else {}
+    global_opts = (
+        global_model_settings.get("model_options")
+        if isinstance(global_model_settings.get("model_options"), dict)
+        else {}
+    )
+
+    if chat_switched_model:
+        merged_opts = dict(chat_opts)
+    else:
+        base_opts = dict(id_opts) if id_model_raw else {**global_opts, **id_opts}
+        merged_opts = {**base_opts, **chat_opts}
+
+    if effective_entry is not None:
+        effective_options = model_list.filter_model_options(effective_entry, merged_opts)
+    else:
+        effective_options = {
+            str(k).strip(): str(v).strip()
+            for k, v in merged_opts.items()
+            if str(k).strip() and v is not None and str(v).strip() not in ("", "default")
+        }
+
+    return effective_model, effective_effort, effective_options
 
 
 class Life(
@@ -214,6 +335,8 @@ class Life(
             if pending:
                 self.waiting[chat] = pending
         self._cooldown_recheck_at: dict[str, float] = {}
+        self._bt_cooldown_at: dict[str, float] = {}
+        self._route_waiting_locks: dict[str, threading.RLock] = {}
         self._departures: dict[str, dict] = {}
         self._settling: set[str] = set()
         self._waiting_for_chat: dict[str, set[str]] = {}
@@ -333,7 +456,10 @@ class Life(
     def start(self) -> None:
         self.identity.live()
         self.alive = True
-        self.chats.record(MAIN, "life", state="started", paused=self.paused)
+        try:
+            self.chats.record(MAIN, "life", state="started", paused=self.paused)
+        except sqlite3.OperationalError as error:
+            print(json.dumps({"agent": self.identity.id, "warn": f"life start record failed: {error}"}), flush=True)
         for row in places_module.load(self.identity):
             self._open_place(row)
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
@@ -426,7 +552,7 @@ class Life(
 
     def _auto_resume_enabled(self) -> bool:
         try:
-            from harness.paths import data
+            from harness.sdk import data
             from harness.sdk import Settings
 
             val = (Settings(data()).get().get("agent") or {}).get("auto_resume")
@@ -651,18 +777,25 @@ class Life(
             return job.result
         return {"queued": job.id, "chat": chat}
 
+    def _resolve_chat_model_settings(self, chat) -> tuple[str | None, str | None, dict[str, str]]:
+        """Resolve effective (model, effort, model_options) for `chat` via canonical 3-tier SSOT."""
+        return resolve_chat_model_settings(self.identity, self.chats.meta(chat))
+
     def _model(self, chat):
-        """The model of a turn in `chat`: the chat's own (its `model`: an entry of the model
-        list, with its `effort`) when it has one, else the identity's as its settings stand now."""
-        meta = self.chats.meta(chat)
+        """The model of a turn in `chat`: resolved via 3-tier SSOT
+        (Chat override -> Identity default -> Global default)."""
+        eff_model, eff_effort, eff_options = self._resolve_chat_model_settings(chat)
         takes = inspect.signature(self.model_factory).parameters
-        if (meta.get("model") or meta.get("effort") or meta.get("model_options")) and takes:
+        if (eff_model is not None or eff_effort is not None or eff_options) and takes:
             extra = {}
-            if meta.get("effort") and "effort" in takes:
-                extra["effort"] = meta["effort"]
-            if meta.get("model_options") and "model_options" in takes:
-                extra["model_options"] = meta["model_options"]
-            return self.model_factory(meta.get("model"), **extra)
+            if eff_effort is not None and "effort" in takes:
+                extra["effort"] = eff_effort
+            if "model_options" in takes:
+                if eff_options:
+                    extra["model_options"] = eff_options
+                elif eff_model is not None or eff_effort is not None:
+                    extra["model_options"] = {}
+            return self.model_factory(eff_model, **extra)
         return self.model_factory()
 
     def _open_place(self, row) -> None:
@@ -874,27 +1007,52 @@ class Life(
                 row["calendar_occurrences"] = job.data["calendar_occurrences"]
             shutdown_interrupted.append(row)
         self._shutdown_interrupted = shutdown_interrupted
-        for chat in list(self.busy):
-            if chat == MAINTENANCE:
-                continue
-            state = read(self.chats.folder(chat) / "state.json", {})
-            it = state.get("interrupted_task") if isinstance(state, dict) else None
-            extra = {"resumable_run": it["run"], **({"goal": it["goal"]} if it.get("goal") else {})} if isinstance(it, dict) and it.get("run") else {}
-            self.chats.record(chat, "interrupted", reason="the host quit", reason_code="host_quit", **extra)
-        for place in self.places.values():
-            place.close()
-        if self.commons_space is not None:
+        try:
+            for chat in list(self.busy):
+                if chat == MAINTENANCE:
+                    continue
+                state = read(self.chats.folder(chat) / "state.json", {})
+                it = state.get("interrupted_task") if isinstance(state, dict) else None
+                extra = {"resumable_run": it["run"], **({"goal": it["goal"]} if it.get("goal") else {})} if isinstance(it, dict) and it.get("run") else {}
+                try:
+                    self.chats.record(chat, "interrupted", reason="the host quit", reason_code="host_quit", **extra)
+                except Exception:
+                    pass
+            for place in self.places.values():
+                try:
+                    place.close()
+                except Exception:
+                    pass
+            if self.commons_space is not None:
+                try:
+                    self.commons_space.unregister_feed_listener(self.identity.id)
+                except Exception:
+                    pass
             try:
-                self.commons_space.unregister_feed_listener(self.identity.id)
+                self.chats.record(MAIN, "life", state="stopped")
             except Exception:
                 pass
-        self.chats.record(MAIN, "life", state="stopped")
-        self.alive = False
-        self._cooldown_recheck_at.clear()
-        self.chats.notify()
-        self._persist()
-        self.chats.close()
-        release(self.identity)
+        finally:
+            self.alive = False
+            self._cooldown_recheck_at.clear()
+            self._bt_cooldown_at.clear()
+            self._route_waiting_locks.clear()
+            try:
+                self.chats.notify()
+            except Exception:
+                pass
+            try:
+                self._persist()
+            except Exception:
+                pass
+            try:
+                self.chats.close()
+            except Exception:
+                pass
+            try:
+                release(self.identity)
+            except Exception:
+                pass
 
     def pause(self) -> None:
         if not self.paused:
@@ -1683,7 +1841,7 @@ class Life(
                 else ("peer" if kind.startswith("commons.") else "external")
             )
         )
-        event = {"seq": row["seq"], "time": row["time"], "kind": kind, "scope": scope, "place": place, "data": data,
+        event = {"seq": row["seq"], "time": float(self.clock()), "kind": kind, "scope": scope, "place": place, "data": data,
                  "addressed": bool(data.get("addressed")), "end": entry.get("end"), "verb": entry.get("verb"),
                  "own": own, "provenance": ev_provenance, "others": how.get("others")}
         # Zero-hidden-timer event-driven CDL receipt check closure & lazy expiration.
@@ -1840,7 +1998,7 @@ class Life(
                 provider_id = cfg.get("agent") or cfg.get("provider") or cfg.get("backend")
         except Exception:
             pass
-        if not model_id or provider_id in (None, "", "openai_chat"):
+        if not model_id or provider_id in (None, "", "openai_chat", "openai_responses"):
             try:
                 from harness.sdk import data as harness_data, model_list
 
@@ -1849,7 +2007,7 @@ class Life(
                 if isinstance(entry, dict):
                     if not model_id and entry.get("model"):
                         model_id = entry["model"]
-                    if provider_id in (None, "", "openai_chat") and entry.get("provider"):
+                    if provider_id in (None, "", "openai_chat", "openai_responses") and entry.get("provider"):
                         if not model_id or entry.get("model") == model_id:
                             provider_id = entry["provider"]
             except Exception:
@@ -1881,7 +2039,7 @@ class Life(
         info = target_info if isinstance(target_info, dict) else self._resolve_target_model_info(chat)
         if not model_id and info.get("model"):
             model_id = info["model"]
-        if provider_id in (None, "", "openai_chat") and info.get("provider"):
+        if provider_id in (None, "", "openai_chat", "openai_responses") and info.get("provider"):
             if not model_id or not info.get("model") or info.get("model") == model_id:
                 provider_id = info["provider"]
         out = {}
@@ -2166,6 +2324,55 @@ class Life(
             facts["action"] = action
         return {"event": event, "action": action, "facts": facts, "now": t}
 
+    @staticmethod
+    def _valid_seqs(raw) -> list[int]:
+        if not isinstance(raw, list):
+            return []
+        seen: set[int] = set()
+        out: list[int] = []
+        for s in raw:
+            if isinstance(s, int) and not isinstance(s, bool) and s not in seen:
+                seen.add(s)
+                out.append(s)
+        return out
+
+    def _schedule_recheck_deadline(self, chat: str, due_at: float | None, *, now: float) -> None:
+        with self._lock:
+            bt_cd = self._bt_cooldown_at.get(chat)
+            valid_bt = bt_cd if (bt_cd is not None and bt_cd > now) else None
+            candidates = [float(x) for x in (valid_bt, due_at) if isinstance(x, (int, float)) and not isinstance(x, bool)]
+            if candidates:
+                self._cooldown_recheck_at[chat] = min(candidates)
+            else:
+                self._cooldown_recheck_at.pop(chat, None)
+
+    def _claimed_consume_seqs(self, chat: str) -> set[int]:
+        with self._lock:
+            return {
+                s
+                for row in self._queued.values()
+                if row.get("chat") == chat and row.get("kind") == "wake"
+                for s in self._valid_seqs(row.get("consume_seqs"))
+            }
+
+    def _pop_waiting_seqs(self, chat: str, seqs: set[int]) -> None:
+        if not seqs:
+            return
+        with self._lock:
+            rows = self.waiting.get(chat)
+            if not rows:
+                return
+            kept = [e for e in rows if not (isinstance(e, dict) and e.get("seq") in seqs)]
+            if len(kept) == len(rows):
+                return
+            if kept:
+                self.waiting[chat] = kept
+            else:
+                self.waiting.pop(chat, None)
+                self._cooldown_recheck_at.pop(chat, None)
+                self._bt_cooldown_at.pop(chat, None)
+        self._persist()
+
     def _route(self, chat, event) -> dict | None:
         """Evaluate the Behavior Tree from its root on `event`. Supports multi-step `Sequence`
         skill subtrees (halting on first skill failure) and `Selector` fallbacks (advancing to
@@ -2198,7 +2405,8 @@ class Life(
                 self.maintenance.run_same_tick_maintenance(chat, arb.selected)
                 break
             step_failed = False
-            for taken in arb.selected:
+            tick_ctx: dict = {}
+            for step_idx, taken in enumerate(arb.selected):
                 node_name = str(taken.get("node") or "")
                 if node_name in executed_nodes:
                     continue
@@ -2210,22 +2418,34 @@ class Life(
                     has_fallback = bool(
                         probe.taken and any(str(t.get("node") or "") not in executed_nodes for t in probe.taken)
                     )
+                has_next_step = any(
+                    str(t.get("node") or "") not in executed_nodes for t in arb.selected[step_idx + 1:]
+                )
+                extra_taken: dict = {}
                 if has_fallback:
-                    taken = {**taken, "_suppress_fail_wake": True}
-                ok = self._answer(chat, taken, event, view=view)
+                    extra_taken["_suppress_fail_wake"] = True
+                if has_next_step:
+                    extra_taken["_has_next_step"] = True
+                if tick_ctx.get("consume_seqs"):
+                    extra_taken["_scoped_seqs"] = list(tick_ctx["consume_seqs"])
+                if extra_taken:
+                    taken = {**taken, **extra_taken}
+                ok = self._answer(chat, taken, event, view=view, tick_ctx=tick_ctx)
                 if not ok:
                     failed_nodes.add(node_name)
                     step_failed = True
+                    break
+                if tick_ctx.get("running"):
                     break
             if not step_failed:
                 break
         if primary_taken is None and earliest_cooldown_at is not None and self.waiting.get(chat):
             now = float(view.get("now") if view.get("now") is not None else self.clock())
-            prev = self._cooldown_recheck_at.get(chat)
-            if prev is not None and prev > now:
-                self._cooldown_recheck_at[chat] = min(prev, earliest_cooldown_at)
-            else:
-                self._cooldown_recheck_at[chat] = earliest_cooldown_at
+            with self._lock:
+                prev_bt = self._bt_cooldown_at.get(chat)
+                self._bt_cooldown_at[chat] = min(prev_bt, earliest_cooldown_at) if (prev_bt is not None and prev_bt > now) else earliest_cooldown_at
+                prev = self._cooldown_recheck_at.get(chat)
+                self._cooldown_recheck_at[chat] = min(prev, earliest_cooldown_at) if (prev is not None and prev > now) else earliest_cooldown_at
         return primary_taken
 
     def _facts_from(self, event) -> None:
@@ -2378,7 +2598,7 @@ class Life(
             return True
         return False
 
-    def _answer(self, chat, taken, event=None, *, view=None) -> bool:
+    def _answer(self, chat, taken, event=None, *, view=None, tick_ctx=None) -> bool:
         answer = taken.get("answer") or {}
         target_chat = chat
         if "wake" in answer and self._is_endogenous_idle_wake(
@@ -2482,6 +2702,12 @@ class Life(
                 or (event.get("own") and event.get("kind") == "folder.changed")
             ):
                 extra["trigger_events"] = [event]
+            ctx_cseqs = tick_ctx.get("consume_seqs") if isinstance(tick_ctx, dict) else None
+            ev_cseqs = self._valid_seqs(event.get("consume_seqs")) if (isinstance(event, dict) and event.get("kind") == "skill.escalated") else []
+            if ev_cseqs:
+                extra["consume_seqs"] = ev_cseqs
+            elif ctx_cseqs:
+                extra["consume_seqs"] = list(ctx_cseqs)
             self.wake(target_chat, self._wake_reason(taken, event), whose=whose, node=taken["node"], **extra)
             return True
         elif "stop" in answer:
@@ -2495,6 +2721,8 @@ class Life(
         elif "remind" in answer:
             self.remind(answer["remind"], chat=chat, node=taken["node"])
             self._maybe_notify(answer, chat, event)
+            if isinstance(tick_ctx, dict) and tick_ctx.get("consume_seqs"):
+                self._pop_waiting_seqs(chat, set(tick_ctx["consume_seqs"]))
             self.tree.counted(taken["node"], True)
             return True
         elif "skill" in answer:
@@ -2506,33 +2734,38 @@ class Life(
                     self.chats.record(chat, "learned", kind="reaction", name=taken["node"], evidence="demoted")
                 return False
             outcome = runner(chat, answer["skill"], answer.get("args") or {}, event, taken)
+            now_ts = float(view.get("now") if isinstance(view, dict) and view.get("now") is not None else self.clock())
+            if (outcome or {}).get("defer") is True:
+                rin = (outcome or {}).get("recheck_in")
+                self._schedule_recheck_deadline(chat, (now_ts + float(rin)) if isinstance(rin, (int, float)) else None, now=now_ts)
+                if isinstance(tick_ctx, dict):
+                    tick_ctx["running"] = True
+                return True
             ok = (outcome or {}).get("end") == "done"
             force_demote = bool((outcome or {}).get("_permanent_skill_error"))
-            if ok and isinstance(event, dict) and event.get("seq") is not None:
-                rows = self.waiting.get(chat)
-                if rows:
-                    kept = [e for e in rows if e.get("seq") != event.get("seq")]
-                    if kept:
-                        self.waiting[chat] = kept
-                    else:
-                        self.waiting.pop(chat, None)
-                        self._cooldown_recheck_at.pop(chat, None)
-                    self._persist()
+            if ok:
+                if "recheck_in" in (outcome or {}):
+                    rin = (outcome or {}).get("recheck_in")
+                    self._schedule_recheck_deadline(chat, (now_ts + float(rin)) if isinstance(rin, (int, float)) else None, now=now_ts)
+                out_cseqs = self._valid_seqs((outcome or {}).get("consume_seqs"))
+                ctx_cseqs = tick_ctx.get("consume_seqs") if isinstance(tick_ctx, dict) else None
+                if not (outcome or {}).get("keep_waiting"):
+                    if out_cseqs and isinstance(tick_ctx, dict) and taken.get("_has_next_step"):
+                        tick_ctx["consume_seqs"] = out_cseqs
+                    elif not (ctx_cseqs and not out_cseqs and taken.get("_has_next_step")):
+                        pop_seqs = out_cseqs or ctx_cseqs or ([event["seq"]] if isinstance(event, dict) and event.get("seq") is not None else [])
+                        if pop_seqs:
+                            self._pop_waiting_seqs(chat, set(pop_seqs))
             demoted = self.tree.counted(taken["node"], ok, force_demote=force_demote)
             if demoted:
                 self.chats.record(chat, "learned", kind="reaction", name=taken["node"], evidence="demoted")
             return ok
         else:
-            if answer.get("nothing") and isinstance(event, dict) and event.get("seq") is not None:
-                rows = self.waiting.get(chat)
-                if rows:
-                    kept = [e for e in rows if e.get("seq") != event.get("seq")]
-                    if kept:
-                        self.waiting[chat] = kept
-                    else:
-                        self.waiting.pop(chat, None)
-                        self._cooldown_recheck_at.pop(chat, None)
-                    self._persist()
+            if answer.get("nothing"):
+                ctx_cseqs = tick_ctx.get("consume_seqs") if isinstance(tick_ctx, dict) else None
+                pop_seqs = ctx_cseqs or ([event["seq"]] if isinstance(event, dict) and event.get("seq") is not None else [])
+                if pop_seqs:
+                    self._pop_waiting_seqs(chat, set(pop_seqs))
             self.tree.counted(taken["node"], True)
             return True
 
@@ -2545,23 +2778,32 @@ class Life(
             if chat == MAIN:
                 self._pending_orient_routed = False
             return
-        try:
-            events = list(self.waiting.get(chat) or ())
-            if (
-                chat == MAIN
-                and self._has_ready_model(MAIN)
-                and any(isinstance(e, dict) and e.get("kind") == "world.ready" for e in events)
-            ):
-                if not self._oriented:
-                    self._oriented = True
-                    self._persist()
-            for event in events:
-                self._route(chat, event)
-            if not self._chat_has_active_or_queued_work(chat) and not self._is_departed(chat):
-                self._settle_departures_for(chat)
-        finally:
-            if chat == MAIN:
-                self._pending_orient_routed = False
+        with self._lock:
+            route_lock = self._route_waiting_locks.setdefault(chat, threading.RLock())
+        with route_lock:
+            try:
+                events = list(self.waiting.get(chat) or ())
+                if (
+                    chat == MAIN
+                    and self._has_ready_model(MAIN)
+                    and any(isinstance(e, dict) and e.get("kind") == "world.ready" for e in events)
+                ):
+                    if not self._oriented:
+                        self._oriented = True
+                        self._persist()
+                for event in events:
+                    seq = event.get("seq") if isinstance(event, dict) else None
+                    if seq is not None:
+                        if seq in self._claimed_consume_seqs(chat):
+                            continue
+                        if not any(isinstance(r, dict) and r.get("seq") == seq for r in (self.waiting.get(chat) or ())):
+                            continue
+                    self._route(chat, event)
+                if not self._chat_has_active_or_queued_work(chat) and not self._is_departed(chat):
+                    self._settle_departures_for(chat)
+            finally:
+                if chat == MAIN:
+                    self._pending_orient_routed = False
 
     def _emit_internal_event(
         self,
@@ -2698,55 +2940,92 @@ class Life(
             chat = MAIN
         if whose != "owner" and self._is_context_overflow_halted(chat):
             return
-        with self._lock:
+        with self._ready:
             incoming_wait = data.get("wait_for_chat")
-            for jid, row in self._queued.items():
+            incoming_cseq_set = set(self._valid_seqs(data.get("consume_seqs"))) or None
+            matched_jid: str | None = None
+            matched_row: dict | None = None
+            absorbed_jids: list[str] = []
+            for jid, row in list(self._queued.items()):
                 if row["chat"] == chat and row["kind"] == "wake" and not row.get("started"):
-                    if why not in row["why"]:
-                        row["why"].append(why)
-                    if whose == "owner":
-                        row["whose"] = "owner"
-                    if extra_triggers:
-                        row.setdefault("trigger_events", []).extend(extra_triggers)
-                    if data.get("matched_path") and not row.get("matched_path"):
-                        row["matched_path"] = list(data["matched_path"])
-                    if data.get("node") and not row.get("node"):
-                        row["node"] = data["node"]
-                        if data.get("node_about"):
+                    row_cseq_set = set(self._valid_seqs(row.get("consume_seqs"))) or None
+                    if row_cseq_set is not None and incoming_cseq_set is not None and row_cseq_set != incoming_cseq_set:
+                        continue
+                    if matched_row is None:
+                        matched_jid = jid
+                        matched_row = row
+                        if row_cseq_set is not None and incoming_cseq_set is None:
+                            row.pop("consume_seqs", None)
+                        if why not in row["why"]:
+                            row["why"].append(why)
+                        if whose == "owner":
+                            row["whose"] = "owner"
+                        if extra_triggers:
+                            row.setdefault("trigger_events", []).extend(extra_triggers)
+                        if data.get("matched_path") and not row.get("matched_path"):
+                            row["matched_path"] = list(data["matched_path"])
+                        if data.get("node") and not row.get("node"):
+                            row["node"] = data["node"]
+                            if data.get("node_about"):
+                                row["node_about"] = data["node_about"]
+                        elif data.get("node_about") and not row.get("node_about") and data.get("node") == row.get("node"):
                             row["node_about"] = data["node_about"]
-                    elif data.get("node_about") and not row.get("node_about") and data.get("node") == row.get("node"):
-                        row["node_about"] = data["node_about"]
-                    if incoming_wait:
-                        merged_wait = self._merge_wait_for_chat(row.get("wait_for_chat"), incoming_wait)
-                        if merged_wait:
-                            row["wait_for_chat"] = merged_wait
-                    for qjob in self.queues.get(chat) or ():
-                        if qjob.id == jid:
-                            if why not in (qjob.data.get("why") or ()):
-                                qjob.data.setdefault("why", []).append(why)
-                            if whose == "owner":
-                                qjob.data["whose"] = "owner"
-                            if extra_triggers:
-                                qjob.data.setdefault("trigger_events", []).extend(extra_triggers)
-                            if data.get("matched_path") and not qjob.data.get("matched_path"):
-                                qjob.data["matched_path"] = list(data["matched_path"])
-                            if data.get("node") and not qjob.data.get("node"):
-                                qjob.data["node"] = data["node"]
-                                if data.get("node_about"):
-                                    qjob.data["node_about"] = data["node_about"]
+                        if incoming_wait:
+                            merged_wait = self._merge_wait_for_chat(row.get("wait_for_chat"), incoming_wait)
+                            if merged_wait:
+                                row["wait_for_chat"] = merged_wait
+                    elif incoming_cseq_set is None:
+                        for r_why in row.get("why") or ():
+                            if r_why not in matched_row["why"]:
+                                matched_row["why"].append(r_why)
+                        if row.get("whose") == "owner":
+                            matched_row["whose"] = "owner"
+                        if row.get("trigger_events"):
+                            matched_row.setdefault("trigger_events", []).extend(row["trigger_events"])
+                        if row.get("wait_for_chat"):
+                            merged_wait = self._merge_wait_for_chat(matched_row.get("wait_for_chat"), row["wait_for_chat"])
+                            if merged_wait:
+                                matched_row["wait_for_chat"] = merged_wait
+                        self._queued.pop(jid, None)
+                        absorbed_jids.append(jid)
+            if matched_jid is not None and matched_row is not None:
+                absorbed_set = set(absorbed_jids)
+                qlist = self.queues.get(chat)
+                if qlist:
+                    kept_qjobs = []
+                    for qjob in qlist:
+                        if qjob.id == matched_jid:
+                            if incoming_cseq_set is None:
+                                qjob.data.pop("consume_seqs", None)
+                            qjob.data["why"] = list(matched_row["why"])
+                            qjob.data["whose"] = matched_row["whose"]
+                            if matched_row.get("trigger_events"):
+                                qjob.data["trigger_events"] = list(matched_row["trigger_events"])
+                            if matched_row.get("matched_path") and not qjob.data.get("matched_path"):
+                                qjob.data["matched_path"] = list(matched_row["matched_path"])
+                            if matched_row.get("node") and not qjob.data.get("node"):
+                                qjob.data["node"] = matched_row["node"]
+                                if matched_row.get("node_about"):
+                                    qjob.data["node_about"] = matched_row["node_about"]
                             elif (
-                                data.get("node_about")
+                                matched_row.get("node_about")
                                 and not qjob.data.get("node_about")
-                                and data.get("node") == qjob.data.get("node")
+                                and matched_row.get("node") == qjob.data.get("node")
                             ):
-                                qjob.data["node_about"] = data["node_about"]
-                            if incoming_wait:
-                                merged_wait = self._merge_wait_for_chat(qjob.data.get("wait_for_chat"), incoming_wait)
-                                if merged_wait:
-                                    qjob.data["wait_for_chat"] = merged_wait
-                            break
-                    self._persist()
-                    return
+                                qjob.data["node_about"] = matched_row["node_about"]
+                            if matched_row.get("wait_for_chat"):
+                                qjob.data["wait_for_chat"] = matched_row["wait_for_chat"]
+                            kept_qjobs.append(qjob)
+                        elif qjob.id in absorbed_set:
+                            if hasattr(qjob, "done"):
+                                qjob.done.set()
+                        else:
+                            kept_qjobs.append(qjob)
+                    self.queues[chat] = kept_qjobs
+                if absorbed_set:
+                    self._ready.notify_all()
+                self._persist()
+                return
         self._submit(Job("wake", chat, why=[why], whose=whose, queued=self.clock(), **data))
 
     def _tick(self) -> None:
@@ -2788,15 +3067,21 @@ class Life(
     def _release_cooldown_waiting(self, now: float) -> None:
         """Re-route chats whose waiting events were suppressed solely by a BT cooldown
         once that BT node's explicit cooldown deadline has elapsed."""
-        for chat, due_at in list(self._cooldown_recheck_at.items()):
-            if due_at > now:
-                continue
-            if not self.waiting.get(chat):
+        due_chats: list[str] = []
+        with self._lock:
+            for chat, due_at in list(self._cooldown_recheck_at.items()):
+                if due_at > now:
+                    continue
+                if not self.waiting.get(chat):
+                    self._cooldown_recheck_at.pop(chat, None)
+                    self._bt_cooldown_at.pop(chat, None)
+                    continue
+                if chat in self.busy or self._is_departed(chat):
+                    continue
                 self._cooldown_recheck_at.pop(chat, None)
-                continue
-            if chat in self.busy or self._is_departed(chat):
-                continue
-            self._cooldown_recheck_at.pop(chat, None)
+                self._bt_cooldown_at.pop(chat, None)
+                due_chats.append(chat)
+        for chat in due_chats:
             self._route_waiting(chat)
 
     def _release_deferred(self) -> None:
@@ -3540,12 +3825,14 @@ class Life(
 
                     problem = problems.explain(error)
                     err_kind, err_recoverable = classify_error(error, code=problem.code)
+                    err_tb = _format_error_traceback(error)
                     err_model = self._error_model_info(
                         chat, session, target_info=target_model_info, model_bound=model_bound
                     )
                     self.chats.record(chat, "error", job=job.id, job_kind=job.kind, error=problem.reason, kind=type(error).__name__,
                                       **({"fix": problem.fix} if problem.fix else {}), code=problem.code,
                                       **({"log": problem.log} if problem.log else {}),
+                                      **({"traceback": err_tb} if err_tb else {}),
                                       **err_model)
                     had_exception = True
                     job.result = {
@@ -3951,7 +4238,22 @@ class Life(
     def _take_wake_events(self, chat, job):
         with self._lock:
             triggers = list(job.data.get("trigger_events") or ())
-            waiting = self.waiting.pop(chat, [])
+            wanted = self._valid_seqs(job.data.get("consume_seqs"))
+            if wanted:
+                wanted_set = set(wanted)
+                rows = list(self.waiting.get(chat) or ())
+                by_seq: dict[int, list[dict]] = {}
+                kept = [r for r in rows if not (isinstance(r, dict) and r.get("seq") in wanted_set)]
+                for r in rows:
+                    if isinstance(r, dict) and r.get("seq") in wanted_set:
+                        by_seq.setdefault(r["seq"], []).append(r)
+                if kept:
+                    self.waiting[chat] = kept
+                else:
+                    self.waiting.pop(chat, None)
+                waiting = [r for s in wanted for r in by_seq.get(s, ())]
+            else:
+                waiting = self.waiting.pop(chat, [])
             events = list(job.data.get("resume_events") or ()) + triggers
             events.extend(e for e in waiting if e not in triggers)
 
@@ -3983,7 +4285,10 @@ class Life(
         else:
             # The lowest of the sources that triggered it: someone else's words, else its own.
             sources = []
+            cseq_set = set(self._valid_seqs(job.data.get("consume_seqs"))) or None
             for event in self.waiting.get(chat) or ():
+                if cseq_set is not None and event.get("seq") not in cseq_set:
+                    continue
                 if event.get("own"):
                     continue
                 data = event.get("data") or {}
@@ -4119,6 +4424,7 @@ class Life(
                             {
                                 "name": s["name"],
                                 "description": str(s.get("description") or "")[:200],
+                                "uses": int(s.get("uses") or 0),
                                 **({"achieves": str(s["achieves"]).strip()[:120]} if s.get("achieves") else {}),
                                 **({"check_needs_repair": True} if s.get("check_needs_repair") else {}),
                                 "context": self.tree.context_of(s["name"]),
@@ -4181,7 +4487,8 @@ class Life(
                                     "`always_hot` entries are in every prompt and only an explicit recall counts as a use, so "
                                     "judge them by `chars` and whether they still belong in every prompt, not by `uses`. "
                                     "(1) keep `global`/`project` hot memories strictly to concise declarative facts, "
-                                    "merging duplicates and removing superseded keys (`life__remember` / `life__forget`); "
+                                    "merging duplicates and archiving or removing superseded keys, completed one-off "
+                                    "task results, and transient environment/network notes (`life__remember` / `life__forget`); "
                                     "if `hot_worst_view` shows another chat's `chat`-scoped memories pushing hot pressure high, "
                                     "clean or move them directly via `life__forget(key=..., scope='chat', chat=...)` or "
                                     "`life__remember(op='move', key='chat:<chat>:<key>', scope='scoped')`; "
@@ -4189,12 +4496,16 @@ class Life(
                                     "gotchas into a concise fact + general behavior (`life__learn_skill`, code optional) + "
                                     "cold `scope='scoped'` memory + Behavior Tree `inject` branches; "
                                     "(3) unify narrow per-project behaviors into one general behavior (`life__learn_skill` "
-                                    "with `supersedes=[...]`), split mixed `scoped` memories into universal vs per-place/time "
+                                    "with `supersedes=[...]`), retire narrow single-task zero-use behaviors via "
+                                    "`life__forget_skill` (removing any referencing tree nodes in the same `batch`), "
+                                    "split mixed `scoped` memories into universal vs per-place/time "
                                     "layers, inspect near-limit `scoped_memories` (`chars >= 1600`) and proactively split or "
                                     "tighten them so future updates stay well under the 2,000-character limit, and refactor flat "
                                     "sibling `inject` leaves into clean nested `Parallel[collect]` + `Selector` subtrees "
                                     "via `life__tree_evolve(op='batch', ops=[...])`; also inspect `topology_audit` under "
-                                    "the two-phase Growing Behavior Tree protocol — lift repeated sibling rules "
+                                    "the two-phase Growing Behavior Tree protocol: inspect `unconditional_context_inject` "
+                                    "(add a concrete `action`/`chat_place` guard or remove always-on custom `inject` nodes "
+                                    "under `context_assembly`), lift repeated sibling rules "
                                     "(`lift_candidates`) up their shared `lca` ancestor chain, collapse degenerate "
                                     "`single_child_wrappers`, prune `shadowed_siblings`, group `flat_sprawl`, "
                                     "group `same_goal_scattered` leaves into a shared `Selector` or consolidate them, "
@@ -4202,14 +4513,14 @@ class Life(
                                     "and inspect `check_health_warnings` (`check_needs_repair`: repair the faulty `check` "
                                     "rather than demoting the skill) in one atomic `batch` commit; "
                                     "(4) distill genuinely missing repeated manual workflows into reusable behaviors/skills or "
-                                    "objective reactions — never recreate or replace existing exact `hot_memories`/`scoped_memories` "
+                                    "objective reactions; never recreate or replace existing exact `hot_memories`/`scoped_memories` "
                                     "or BT links from truncated turn titles; "
                                     "(5) `skills` lists what you learned and the tree nodes that bring context when it runs "
                                     "(`context`): where one has none and your work on it left rules, styles or places worth "
                                     "having at hand, keep them as `scoped` memory and mount them on its action; many skills "
                                     "need none. If `life__remember` rejects an entry for exceeding the 2,000-character limit, "
-                                    "NEVER ignore the error or claim it was saved — immediately compress or split into a focused "
-                                    "new key and retry until the write succeeds — then end silently."
+                                    "NEVER ignore the error or claim it was saved: immediately compress or split into a focused "
+                                    "new key and retry until the write succeeds, then end silently."
                                 ),
                                 "skills": shown_skills,
                                 "hot_memories": shown_hot,
@@ -4280,19 +4591,23 @@ class Life(
                             **({"transcript_snapshot": transcript_snapshot} if isinstance(transcript_snapshot, dict) else {}),
                             "instructions": (
                                 "Silent background learning review of your recent work in this chat. "
-                                "Do not send a user-facing reply — keep hot memory (`scope='global'/'project'`) "
-                                "strictly to concise declarative facts; learn reusable general behaviors or "
-                                "verified skills (`life__learn_skill` / `life.learn_skill`, code optional); "
-                                "mount situation-specific rules/gotchas via `scope='scoped'` memory + "
-                                "`life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, "
-                                "`hour`/`weekday`, `chat_others` via Parallel/Selector); or add objective "
-                                "recurring reactions (new dispatch rules anchor on `last_matched_leaf` along "
-                                "`last_matched_path`, narrowing conditions on fallback anchors) and practice intentions. "
-                                "Inspect `topology_audit` if present for `same_goal_scattered`, `effect_conflict`, "
-                                "or `check_health_warnings` (`check_needs_repair`). "
+                                "Do not send a user-facing reply. Skip one-off task logs and transient sandbox, "
+                                "network, or timeout glitches when nothing genuinely generalizes. Keep hot memory "
+                                "(`scope='global'/'project'`) strictly to concise declarative facts; learn reusable "
+                                "general behaviors or verified skills (`life__learn_skill` / `life.learn_skill`, "
+                                "code optional) and avoid creating narrow single-task skills; mount situation-specific "
+                                "rules/gotchas via `scope='scoped'` memory + `life__tree_evolve` `inject` branches "
+                                "(with concrete guards across `action`, `chat_place`, `hour`/`weekday`, `chat_others` "
+                                "via Parallel/Selector, never unconditional `when: {\"always\": true}` custom "
+                                "`context_assembly` injects); or add objective recurring reactions (new dispatch rules "
+                                "anchor on `last_matched_leaf` along `last_matched_path`, narrowing conditions on "
+                                "fallback anchors) and practice intentions. "
+                                "Inspect `topology_audit` if present for `unconditional_context_inject`, "
+                                "`same_goal_scattered`, `effect_conflict`, or `check_health_warnings` "
+                                "(`check_needs_repair`). "
                                 "If `life__remember` / `remember` "
                                 "rejects an entry for exceeding the 2,000-character limit, NEVER ignore the error "
-                                "or claim it was saved — immediately compress or split into a focused new `scoped` "
+                                "or claim it was saved: immediately compress or split into a focused new `scoped` "
                                 "key and retry until the write succeeds. Never recreate or replace exact "
                                 "existing `scoped_memories` or BT links from truncated log excerpts; then end silently."
                             ),
@@ -4331,8 +4646,19 @@ class Life(
                     jpath = self.tree.path_of(jleaf)
                     if jpath:
                         self._last_matched_path[chat] = jpath
-            self._cooldown_recheck_at.pop(chat, None)
+            if not self.waiting.get(chat):
+                self._cooldown_recheck_at.pop(chat, None)
+                self._bt_cooldown_at.pop(chat, None)
             self._persist()
+            if (
+                self._valid_seqs(job.data.get("consume_seqs"))
+                and not events
+                and not job.data.get("resume_events")
+                and not job.data.get("trigger_events")
+                and not job.data.get("entry")
+                and not job.data.get("intention")
+            ):
+                return {"answer": None, "chat": chat, "skipped": "already_seen"}
             commons_room = self._commons_room_of(chat)
             room_position = None
             if commons_room and self.commons_space is not None:
@@ -4952,7 +5278,9 @@ class Life(
                 if assembled.get("texts"):
                     out = {**out, "situated_context": assembled["texts"]}
                 return out
-        verdict, reason = self.check(chat, verb, place=place, obj=obj)
+        # Use the same declaration for policy and presentation, even if the place reconnects.
+        effect = self._place_effect(place, verb)
+        verdict, reason = self.check(chat, verb, place=place, obj=obj, effect=effect)
         if verdict == "refuse":
             return refused("forbidden", reason)
         if verdict == "approve":
@@ -4960,15 +5288,16 @@ class Life(
 
             place_label = (getattr(place, "row", {}) or {}).get("name") or place.id
             args_dict = args if isinstance(args, dict) else {}
-            target_hint = str(args_dict.get("text") or args_dict.get("command") or args_dict.get("path") or obj or "").strip()
+            destination = (obj or args_dict.get("to")) if effect == "send" else None
+            target_hint = destination or args_dict.get("text") or args_dict.get("command") or args_dict.get("path") or obj
             presented = approval_ssot.present(
-                {"verb": verb, "target": target_hint, "input": args_dict},
+                {"verb": verb, "effect": effect, "target": target_hint, "input": args_dict},
                 place_name=place_label,
             )
             state, why = self.approvals.ask(
                 chat,
                 presented["what"],
-                verb=presented["verb"],
+                verb=verb,  # a session grant is for this verb, not all verbs of the same effect
                 place=place.id,
                 effect=presented["effect"],
                 title=presented["title"],
@@ -4994,17 +5323,22 @@ class Life(
             outcome = {**outcome, "situated_context": assembled["texts"]}
         return outcome
 
+    @staticmethod
+    def _place_effect(place, verb) -> str:
+        try:
+            verbs = (place.vocabulary().get("verbs") or {}) if hasattr(place, "vocabulary") else {}
+            effect = (verbs.get(verb) or {}).get("effect")
+        except Exception:
+            return ""
+        return (effect or "").lower()
+
     def check(self, chat, verb, *, place=None, obj=None, effect=None, place_kind=None) -> tuple:
         """The safety layer's verdict on one action of the turn running in `chat`, honoring
         both the fixed safety rules and the chat's execution mode (plan | ask | auto | full)."""
         meta = self.chats.meta(chat)
         place = place or self.places.get(meta.get("place"))
         if effect is None:
-            try:
-                verbs = place.vocabulary().get("verbs") or {} if hasattr(place, "vocabulary") else {}
-                effect = (verbs.get(verb) or {}).get("effect")
-            except Exception:
-                effect = None
+            effect = self._place_effect(place, verb)
         desktop_seen = self.facts.get("desktop_input_seen")
         recent_desktop = (
             desktop_seen is not None
@@ -5026,6 +5360,24 @@ class Life(
             own_place = meta.get("place") == getattr(place, "id", None)
         else:
             own_place = meta.get("place") == getattr(place, "id", None) or chat == MAIN
+        values = row.get("values") if isinstance(row.get("values"), dict) else {}
+        channel_kind = row.get("channel") or (place_id if (place_id and place_id in self.channel_kinds) else None)
+        declared_reply = ((self.channel_kinds.get(channel_kind or place_id) or {}).get("messages") or {}).get("reply")
+        reply_verb = declared_reply or (f"{channel_kind}.reply" if channel_kind else None)
+        raw_reply_policy = str(values.get("reply_policy") or "").strip().lower()
+        scoped_reply_policy = (
+            raw_reply_policy
+            if (
+                resolved_kind == "space"
+                and proactive == "do"
+                and own_place
+                and in_chat
+                and raw_reply_policy in ("approve", "auto")
+                and reply_verb
+                and verb == reply_verb
+            )
+            else None
+        )
         return safety.evaluate_policy(
             level=self.levels.get(chat, "own"),
             effect=(effect or "change").lower(),
@@ -5038,6 +5390,7 @@ class Life(
             mode=self._chat_mode(chat),
             norms=self.norms,
             place_id=getattr(place, "id", None),
+            reply_policy=scoped_reply_policy,
         )
 
     def approve_send(self, chat, request) -> tuple:
@@ -5190,11 +5543,11 @@ class Service:
             configuration. An agent that runs its own turns is only named (AgentChoice)."""
             from harness.sdk import chat_model as named
 
-            config = model_config(name or identity.model_entry())
-            if effort:
-                config = {**config, "reasoning_effort": effort}
-            if isinstance(model_options, dict) and model_options:
-                config = {**config, "model_options": dict(model_options)}
+            config = model_config(
+                name or identity.model_entry(),
+                effort=effort,
+                model_options=model_options,
+            )
             key = json.dumps(config, sort_keys=True, default=str)
             if key not in models:
                 models[key] = named(config)
@@ -5235,26 +5588,27 @@ class Service:
                 "learn": "off",
                 "reflect": False,
             }
+            eff_model, eff_effort, eff_options = resolve_chat_model_settings(identity, meta)
             return app.build_conversation(
                 self.server, run_dir,
                 workspace=workspace, folder=folder, ssh=ssh_spec,
-                model_entry=(meta or {}).get("model") or identity.model_entry(),
-                reasoning_effort=(meta or {}).get("effort"),
-                model_options=(meta or {}).get("model_options"),
+                model_entry=eff_model,
+                reasoning_effort=eff_effort,
+                model_options=eff_options or None,
                 runtime={"identity": identity.id, "lazy_kernel": True, **extra_rt},
                 library=library, restore=restore, chat=chat, account=account,
                 allow_environments=allow_envs, allow_agents=allow_agents,
                 authority=authority, mode=mode,
             )
 
-        chats_view = Chats(identity)
-
         def chat_model_ready(chat_id: str = MAIN) -> bool:
             try:
-                chat_model = chats_view.meta(chat_id).get("model")
+                folder_name = MAIN if chat_id == MAIN else (str(chat_id) if chat_id == MAINTENANCE else identifier(chat_id))
+                meta = read(identity.directory / "sessions" / folder_name / "meta.json", {})
+                chat_model_entry = meta.get("model") if isinstance(meta, dict) else None
             except Exception:
                 return False
-            return bool(model_ready(chat_model or identity.model_entry()))
+            return bool(model_ready(chat_model_entry or identity.model_entry()))
 
         has_model = False
         try:
@@ -5293,7 +5647,7 @@ class Service:
             except IdentityError as error:
                 self.errors[name] = str(error)
                 print(json.dumps({"agent": name, "not_started": str(error)}), flush=True)
-            except Exception:
+            except Exception as error:
                 # Isolate a single broken identity so it never brings down the whole agent
                 # background service, and attempt one safe deterministic self-heal first.
                 folder = agents_root() / name
@@ -5323,6 +5677,11 @@ class Service:
                     if life.alive:
                         try:
                             life.close()
+                        except Exception:
+                            pass
+                    else:
+                        try:
+                            life.chats.close()
                         except Exception:
                             pass
                     raise

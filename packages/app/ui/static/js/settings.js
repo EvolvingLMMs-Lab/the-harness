@@ -14,6 +14,8 @@ import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
 import { prefs } from './prefs.js'
 import { resolveSection, isIdentityPage, sortIdentities, searchSettings, identitySubtitle } from './settings_logic.js'
+import { openOptimizeModal, syncOptimizeSlot } from './optimize.js'
+import * as plugins from './plugins.js'
 import * as general from './pages/general.js'
 import * as model from './pages/model.js'
 import * as safety from './pages/safety.js'
@@ -75,7 +77,9 @@ function context(app, id) {
         return (own && own.schema && own.schema[name]) || (core.schema[section] || {})[key] || {}
     }
     const mine = (name) => spec(name).scope === 'identity'
+    const seenKeys = new Set()
     const value = (name) => {
+        seenKeys.add(name)
         const [section, key] = split(name)
         if (section === 'spaces') return ((own || {}).spaces || {})[key.replace(/\.proactive$/, '')]
         if (mine(name) && own && own.values && name in own.values) return own.values[name]
@@ -85,9 +89,13 @@ function context(app, id) {
     const c = {
         app, section: id, id: who.id, name: who.name || who.id, many: app.identities.length > 1, pane: $('.pg-settings .pane'),
         get: read, spec, value, core: () => core, own: () => own,
+        seen: seenKeys,
+        claim(name) { seenKeys.add(name) },
         setting(name, options = {}) {
+            seenKeys.add(name)
             const s = spec(name)
             if (s.shown === false) return ''
+            if (Array.isArray(s.surfaces) && s.surfaces.length && !s.surfaces.includes('app')) return ''
             const html = settingRow({ name, spec: s, value: value(name), ...options, tag: options.tag ?? '' })
             if (!s.advanced || options.inline) return html
             c.advanced.push(html)
@@ -98,20 +106,64 @@ function context(app, id) {
             return rows ? `<div class="lg">${esc(title)}</div>${rows}` : ''
         },
         advanced: [],
-        async save(name, v) {
+        invalidateCache(prefix = '') {
+            for (const key of [...seen.keys()]) {
+                if (!prefix || key.startsWith(prefix)) {
+                    seen.delete(key)
+                    fresh.delete(key)
+                }
+            }
+        },
+        async save(name, v, extra = null) {
             const [section, key] = split(name)
             const r = mine(name)
-                ? await post('/api/agent/settings', { identity: who.id, key: name, value: v })
+                ? await post('/api/agent/settings', { identity: who.id, key: name, value: v, ...(extra && typeof extra === 'object' ? extra : {}) })
                 : await post('/api/app/settings', { [section]: { [key]: v } })
             if (!r.ok) return r
             if (mine(name)) {
                 if (r.data && r.data.values) { own = r.data; seen.set('/api/agent/settings' + JSON.stringify({ identity: who.id }), own) }
-                if (name === 'agent.model' && app.reloadIdentities) app.reloadIdentities()
+                if (name === 'agent.workspace_path') c.invalidateCache('/api/app/about')
+                if ((name === 'agent.model' || name === 'agent.reasoning_effort' || name === 'agent.model_options') && app.reloadIdentities) app.reloadIdentities()
+                if (isIdentityPage(id) && !dialogOpen()) syncOptimizeSlot(c)
             } else {
                 if (r.data && r.data.values) { core = { ...core, values: r.data.values }; seen.set('/api/app/settings{}', core) }
                 if (app.applied) app.applied(section, key, v)
             }
             return r
+        },
+        async refreshBackgroundPane() {
+            const pane = $('.pg-settings .pane')
+            const page = PAGES[id]
+            if (!pane || !page || app.section !== id) return
+            const nextCtx = context(app, id)
+            ctx = nextCtx
+            let html
+            try {
+                html = await page.draw(nextCtx)
+                if (!/^\s*<div\b[^>]*\bst-problem\b/.test(html || '')) {
+                    html += plugins.renderSettings(id, nextCtx)
+                    html += renderUnclaimedPackageSettings(id, nextCtx)
+                }
+                if (nextCtx.advanced.length) {
+                    html += `<details class="adv"${prefs.get(`settings.advanced.${id}`, false) ? ' open' : ''}><summary>${tt('高级', 'Advanced')}<small>${tt(`${nextCtx.advanced.length} 项`, `${nextCtx.advanced.length} setting${nextCtx.advanced.length === 1 ? '' : 's'}`)}</small></summary>${nextCtx.advanced.join('')}</details>`
+                }
+            } catch {
+                return
+            }
+            if (app.section !== id || nextCtx.id !== activeIdentity(app).id) return
+            const top = pane.scrollTop
+            const headEl = pane.querySelector(':scope > .lt')
+            if (headEl) {
+                while (headEl.nextSibling) headEl.nextSibling.remove()
+                headEl.insertAdjacentHTML('afterend', html)
+            } else {
+                pane.innerHTML = html
+            }
+            pane.scrollTop = top
+            wireSettings(pane, (name, v) => nextCtx.save(name, v), (name, told) => rulesDialog(nextCtx, name, told))
+            const more = pane.querySelector('details.adv')
+            if (more) more.ontoggle = () => prefs.set(`settings.advanced.${id}`, more.open)
+            if (page.wire && !pane.querySelector(':scope > .st-problem')) page.wire(nextCtx, pane)
         },
         reload() { seen.clear(); return open(app, id) },
     }
@@ -219,6 +271,43 @@ function renderCurrentSearch(app) {
     wireSettings(pane, (name, v) => ctx.save(name, v), (name, told) => rulesDialog(ctx, name, told))
 }
 
+export function renderUnclaimedPackageSettings(pageId, c, schemaOverride = null, ownSchemaOverride = null) {
+    const schema = schemaOverride || (core && core.schema) || {}
+    const ownSchema = ownSchemaOverride || (own && own.schema) || {}
+    const lang = language()
+    const bySection = new Map()
+    const titleBySection = new Map()
+    const collect = (section, key, spec) => {
+        if (!spec || spec.shown === false || spec.page !== pageId) return
+        if (Array.isArray(spec.surfaces) && spec.surfaces.length && !spec.surfaces.includes('app')) return
+        const full = `${section}.${key}`
+        if (c.seen.has(full)) return
+        if (!bySection.has(section)) bySection.set(section, [])
+        if (!bySection.get(section).includes(full)) bySection.get(section).push(full)
+        if (!titleBySection.has(section) && spec.section_title) titleBySection.set(section, spec.section_title)
+    }
+    for (const [section, keys] of Object.entries(schema)) {
+        if (!keys || typeof keys !== 'object') continue
+        for (const [key, spec] of Object.entries(keys)) collect(section, key, spec)
+    }
+    for (const [full, spec] of Object.entries(ownSchema)) {
+        const dot = full.indexOf('.')
+        if (dot <= 0) continue
+        const section = full.slice(0, dot)
+        if (section === 'spaces') continue
+        collect(section, full.slice(dot + 1), spec)
+    }
+    let out = ''
+    for (const [section, names] of bySection) {
+        if (!names.length) continue
+        const secTitle = titleBySection.get(section)
+        const fallback = section.replace(/[_-]+/g, ' ').replace(/^\w/, (ch) => ch.toUpperCase())
+        const heading = secTitle ? ((lang === 'zh' ? secTitle.zh || secTitle.en : secTitle.en || secTitle.zh) || fallback) : fallback
+        out += c.group(heading, names)
+    }
+    return out
+}
+
 export async function open(app, rawId, again = false) {
     const id = resolveSection(rawId)
     if (target && !app.identities.some((i) => i.id === target)) target = null
@@ -245,7 +334,8 @@ export async function open(app, rawId, again = false) {
     const scopePill = page.identity
         ? `<button type="button" class="id-pill" data-act="settings-picker"><span class="id-av">${renderAvatarHtml(who, { size: 18 })}</span><span class="id-pill-name">${esc(who.name || who.id)}</span>${icon('down', 11)}</button>`
         : ''
-    const head = () => `<div class="lt"><h2>${esc(sectionName(id))}</h2>${scopePill}</div>`
+    const optSlot = page.identity ? `<span class="lt-opt" data-opt-slot></span>` : ''
+    const head = () => `<div class="lt"><h2>${esc(sectionName(id))}</h2>${scopePill}${optSlot}</div>`
     const markKey = `${id}/${who.id}`
     if (!s.classList.contains('open') || pane.dataset.page !== markKey) {
         if (!navSearch.trim()) { pane.innerHTML = head() + loading(); pane.scrollTop = 0 }
@@ -280,6 +370,10 @@ export async function open(app, rawId, again = false) {
     } else {
         try {
             html = await page.draw(ctx)
+            if (!/^\s*<div\b[^>]*\bst-problem\b/.test(html || '')) {
+                html += plugins.renderSettings(id, ctx)
+                html += renderUnclaimedPackageSettings(id, ctx)
+            }
             if (ctx.advanced.length) {
                 html += `<details class="adv"${prefs.get(`settings.advanced.${id}`, false) ? ' open' : ''}><summary>${tt('高级', 'Advanced')}<small>${tt(`${ctx.advanced.length} 项`, `${ctx.advanced.length} setting${ctx.advanced.length === 1 ? '' : 's'}`)}</small></summary>${ctx.advanced.join('')}</details>`
             }
@@ -298,6 +392,7 @@ export async function open(app, rawId, again = false) {
     const more = pane.querySelector('details.adv')
     if (more) more.ontoggle = () => prefs.set(`settings.advanced.${id}`, more.open)
     if (page.wire && !pane.querySelector(':scope > .st-problem')) page.wire(ctx, pane)
+    if (page.identity && !pane.querySelector(':scope > .st-problem')) syncOptimizeSlot(ctx)
     if (sign) {
         const back = $$('[data-act], .sr[data-name] .ctl > *, [id]', pane).find((n) => (sign[0] && n.dataset.act === sign[0] && n.dataset.arg === sign[1])
             || (sign[2] && n.closest('[data-name]') && n.closest('[data-name]').dataset.name === sign[2]) || (sign[3] && n.id === sign[3]))
@@ -336,7 +431,8 @@ export function openFor(app, rawId, identityId) {
     return open(app, rawId)
 }
 
-export function follow() { target = null; seen.clear() }
+export function invalidateCache() { seen.clear(); fresh = new Set() }
+export function follow() { target = null; invalidateCache() }
 export const current = () => ctx
 
 export function actions(app) {
@@ -357,6 +453,9 @@ export function actions(app) {
     })
     on('settings-new-identity', () => {
         if (app.newIdentity) app.newIdentity()
+    })
+    on('settings-optimize', () => {
+        if (ctx) return openOptimizeModal(ctx)
     })
     for (const page of Object.values(PAGES)) if (page.actions) page.actions(app)
 }

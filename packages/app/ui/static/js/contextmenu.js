@@ -15,6 +15,7 @@ import * as keys from './keys.js'
 import * as composer from './composer.js'
 import * as commons from './commons.js'
 import * as panel from './panel.js'
+import { localFileContext, revealInFileManager, revealLabel } from './file-reveal.js'
 
 const k = (combo) => keys.label(combo)
 
@@ -72,6 +73,12 @@ function joinPath(root, rel) {
     const cleanRel = rel.replace(/^[\\/]+/, '').replace(/[\\/]/g, sep)
     return `${cleanRoot}${sep}${cleanRel}`
 }
+
+function fileRevealPath(fileRef) {
+    return fileRef && !fileRef.ssh ? (fileRef.revealPath || fileRef.fullPath || '') : ''
+}
+
+const revealItem = () => ({ id: 'open-folder', label: revealLabel(), icon: 'folder' })
 
 function trimSeparators(items) {
     const out = []
@@ -202,8 +209,8 @@ export function buildContextMenuSpec(ctx = {}) {
         )
         if (f.fullPath && !f.ssh) {
             items.push({ id: 'open-vscode', label: tt('在 VS Code 打开', 'Open in VS Code'), icon: 'external' })
-            if (f.isDir) items.push({ id: 'open-folder', label: tt('在文件管理器中显示', 'Reveal in file manager'), icon: 'folder' })
         }
+        if (fileRevealPath(f)) items.push(revealItem())
         if (ctx.diffPath) {
             items.push('-', { id: 'revert-diff', label: tt('撤销改动…', 'Revert changes…'), icon: 'rewind', danger: true })
         }
@@ -215,11 +222,14 @@ export function buildContextMenuSpec(ctx = {}) {
         items.push({ id: 'copy-code', label: tt('复制代码', 'Copy code'), icon: 'copy' }, '-')
     }
 
-    // 8. Artifact viewer
-    if (ctx.artifact && ctx.artifact.viewing) {
-        items.push({ id: 'artifact-copy', label: tt('复制 Markdown', 'Copy Markdown'), icon: 'copy' })
-        if (ctx.artifact.path) {
-            items.push({ id: 'artifact-open-external', label: tt('在外部打开', 'Open externally'), icon: 'external' })
+    // 8. Artifact viewer or inline card
+    if (ctx.artifact) {
+        const { kind, path, viewing } = ctx.artifact
+        const copyLabel = viewing && panel.artifactCopyLabel(kind)
+        if (copyLabel) items.push({ id: 'artifact-copy', label: copyLabel, icon: 'copy' })
+        if (path) {
+            if (viewing) items.push({ id: 'artifact-open-external', label: tt('在外部打开', 'Open externally'), icon: 'external' })
+            if (!fileRevealPath(ctx.fileRef)) items.push(revealItem())
         }
         items.push('-')
     }
@@ -477,15 +487,23 @@ export function mount(app) {
         const inlineFile = target.closest('[data-act="open-file"], .md-file, .ts-file')
         const treeRow = target.closest('[data-ft-path]')
         const diffCard = target.closest('.df-card')
-        const inFileViewer = target.closest('.fv-code, .fv-preview, .ft-bar')
+        const inFileViewer = panelInfo.fileViewing && target.closest('.pg-pane, .pg-panel-acts')
 
         if (inlineFile) {
             const p = inlineFile.dataset.path || inlineFile.dataset.arg || ''
             if (p) {
+                const basePath = inlineFile.closest('[data-base-path]')?.dataset.basePath || ''
+                const absolute = panel.isAbsoluteLocalPath(p)
+                const local = !panelInfo.fileSsh && (absolute || !/^(?:[\\/]{2}|[a-z][a-z0-9+.-]*:\/\/)/i.test(p))
+                let fullPath = ''
+                if (local && absolute) fullPath = p
+                else if (local && !basePath) fullPath = joinPath(panelInfo.fileRoot, p)
                 fileRef = {
                     path: p,
+                    basePath,
                     line: inlineFile.dataset.line ? Number(inlineFile.dataset.line) : null,
-                    fullPath: panelInfo.fileRoot && !panelInfo.fileSsh ? joinPath(panelInfo.fileRoot, p) : '',
+                    fullPath,
+                    revealPath: local && !absolute && app.identity?.id ? p : '',
                     isDir: false,
                     ssh: panelInfo.fileSsh,
                     source: 'inline',
@@ -512,13 +530,13 @@ export function mount(app) {
                 fileRef = {
                     path: p,
                     line: null,
-                    fullPath: panelInfo.fileRoot && !panelInfo.fileSsh ? joinPath(panelInfo.fileRoot, p) : '',
+                    fullPath: panelInfo.diffSsh ? '' : joinPath(panelInfo.diffRoot, p),
                     isDir: false,
-                    ssh: panelInfo.fileSsh,
+                    ssh: panelInfo.diffSsh,
                     source: 'diff',
                 }
             }
-        } else if (inFileViewer && panelInfo.fileViewing) {
+        } else if (inFileViewer) {
             const fv = panelInfo.fileViewing
             fileRef = {
                 path: fv.path || '',
@@ -531,8 +549,14 @@ export function mount(app) {
         }
 
         const cbEl = target.closest('.md .cb')
-        const inArtifact = !!target.closest('.art-view')
-        const artifact = inArtifact && panelInfo.artifactViewing ? { viewing: true, path: panelInfo.artifactViewing.path || '' } : null
+        const inlineArtifactPath = target.closest('[data-artifact-path]')?.dataset.artifactPath
+        const viewing = panelInfo.artifactViewing
+        let artifact = null
+        if (inlineArtifactPath) {
+            artifact = { path: inlineArtifactPath }
+        } else if (viewing && target.closest('[data-artifact-view], .pg-panel-acts')) {
+            artifact = { viewing: true, path: viewing.path || '', kind: panel.artifactKind(viewing) }
+        }
 
         const msgWrap = target.closest('.pe-user-wrap[data-seq], .pe.say[data-seq]')
         let message = null
@@ -599,7 +623,7 @@ export function mount(app) {
                 if (inCommons) commons.insertComposerText(quoted, app)
                 else composer.insertText(quoted)
             },
-            'open-file': () => fileRef && panel.openFile(app, fileRef.path, fileRef.line),
+            'open-file': () => fileRef && panel.openFile(app, fileRef.path, fileRef.line, { basePath: fileRef.basePath }),
             'mention-file': () => fileRef && composer.insertText(`@file:${fileRef.path} `),
             'copy-path': () => fileRef && copy(fileRef.path, tt('路径已复制', 'Path copied')),
             'open-vscode': async () => {
@@ -607,10 +631,12 @@ export function mount(app) {
                 const r = await post('/api/app/open_path', { path: fileRef.fullPath, editor: 'code' })
                 if (!r.ok) said(r)
             },
-            'open-folder': async () => {
-                if (!fileRef || !fileRef.fullPath) return
-                const r = await post('/api/app/open_path', { path: fileRef.fullPath })
-                if (!r.ok) said(r)
+            'open-folder': () => {
+                const filePath = fileRevealPath(fileRef)
+                const path = filePath || artifact?.path
+                if (!path) return
+                const context = panel.isAbsoluteLocalPath(path) ? undefined : localFileContext(app, filePath ? fileRef.basePath : '')
+                return revealInFileManager(path, context)
             },
             'revert-diff': () => diffPath && panel.revertFile(app, diffPath),
             'copy-code': () => {

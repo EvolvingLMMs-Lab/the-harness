@@ -1,0 +1,70 @@
+line = "A Discord bot: guild channels, threads, and DMs over Gateway WebSocket"
+entry = "harness_discord.space:main"
+
+[channel]
+name = { en = "Discord", zh = "Discord" }
+about = { en = "A Discord Bot account connected via Gateway WebSocket and REST API", zh = "通过 Gateway WebSocket 和 REST API 接入的 Discord 机器人账号" }
+serve = ["--api-base", "{api_base}", "--gateway-url", "{gateway_url}", "--dm", "{dm}", "--config", "{config}"]
+
+[[channel.fields]]
+id = "token"
+kind = "secret"
+env = "HARNESS_DISCORD_TOKEN"
+required = true
+label = { en = "Bot token", zh = "机器人 Token" }
+help = { en = "Bot token from Discord Developer Portal (stored in credentials and passed via HARNESS_DISCORD_TOKEN)", zh = "从 Discord Developer Portal 获取的机器人 Token（保存在凭据中，通过 HARNESS_DISCORD_TOKEN 传入）" }
+
+[[channel.fields]]
+id = "dm"
+kind = "choice"
+label = { en = "Private messages from strangers", zh = "陌生人私聊" }
+help = { en = "The owner and paired people can always talk to it", zh = "主人和已配对的人始终可以和它私聊" }
+default = "pairing"
+choices = [
+    { value = "pairing", en = "Give a pairing code; you approve it", zh = "给一个配对码，由你批准" },
+    { value = "allowlist", en = "Only people already paired", zh = "只有已配对的人" },
+    { value = "open", en = "Anyone", zh = "任何人" },
+    { value = "off", en = "Nobody", zh = "都不接受" },
+]
+
+[[channel.fields]]
+id = "api_base"
+kind = "text"
+label = { en = "REST API base URL", zh = "REST API 地址" }
+help = { en = "Change only for a custom API mirror or local mock server", zh = "仅在使用自定义 API 镜像或本地模拟服务时修改" }
+default = "https://discord.com/api/v10"
+
+[[channel.fields]]
+id = "gateway_url"
+kind = "text"
+label = { en = "Gateway WebSocket URL", zh = "Gateway WebSocket 地址" }
+help = { en = "Optional override; leave empty to resolve from /gateway/bot", zh = "可选覆盖地址；留空则自动从 /gateway/bot 获取" }
+default = ""
+
+[channel.login]
+text = { en = "Connects to Discord Gateway with your bot token; the space comes online once READY arrives.", zh = "使用机器人 Token 连接 Discord Gateway；收到 READY 后即上线。" }
+online = "discord.online"
+
+[channel.groups]
+list = "discord.groups"
+enter = "discord.enter_group"
+leave = "discord.leave_group"
+modes = [
+    { value = "mention", en = "Wake on @-mention or reply", zh = "被 @ 或被回复时唤醒" },
+    { value = "all", en = "Wake on every message", zh = "每条消息均唤醒" },
+]
+
+[channel.owner]
+code = "discord.owner_code"
+bound = "discord.owner_bound"
+text = { en = "From your own Discord account, send this code to the bot in a direct message within ten minutes.", zh = "十分钟内，用你自己的 Discord 账号把这个码私聊发给机器人。" }
+
+[channel.pairing]
+requested = "discord.pairing_requested"
+approve = "discord.pair"
+revoke = "discord.unpair"
+
+[channel.messages]
+event = "discord.message"
+reply = "discord.reply"
+send = "discord.send"

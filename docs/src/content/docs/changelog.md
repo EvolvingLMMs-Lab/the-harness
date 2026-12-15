@@ -4,6 +4,40 @@ title: Changelog
 
 Changes in each public release are recorded below.
 
+## 0.92.0
+
+- - Prefer a newer locally installed `codex` CLI via `CODEX_PATH` when launching `codex-acp` so newly released Codex models appear without waiting on `codex-acp`'s bundled `@openai/codex` dependency (while keeping explicit `CODEX_PATH`, standalone installs, and newer bundled copies untouched). - Add ACP Registry adapter updates across CLI (`the-harness agents update <id>`), API (`POST /api/app/acp` `action="update"`), Desktop Connectors UI, and TUI, exposing `installed_version` and `update_available`. - Auto-invalidate cached ACP model catalogs and warm probe sessions when an adapter or local Codex binary changes, and add a `Refresh` button in the model catalog dialog.
+- Extend the shared Python SSOT Ghost Bot Optimize engine (`GET /api/agent/optimize`), Desktop GUI modal, and Terminal TUI with 0-token display name recommendations (including Chinese-punctuation SOUL.md extraction), explicit physical personal-space folder migration to `~/.harness/workspaces/<BotName>` (guarded against any active chat or background task with reversible move-back Undo), and zero-probing project folder connection.
+- Add a shared Python SSOT Ghost Bot optimization engine (`GET /api/agent/optimize`) consumed by both the Desktop GUI Settings Optimize modal and Terminal TUI (`/settings` and `/agent`), surfacing deterministic setting recommendations with in-place Accept, Dismiss, and Undo actions.
+- Stop silently downgrading `reasoning_effort="max"` to `"high"` on direct DeepSeek (`api.deepseek.com`) endpoints, and expose `"max"` in DeepSeek's `effort_levels()`.
+- Persist bounded Python tracebacks on failed TaskRun turns and chat error records (included when copying an error) while keeping one-line error messages, and guard `content: None` and null streaming fields in compaction, message pruning, and SSE parsers.
+- Clean up descendant and orphaned child processes whenever a Python kernel is killed, closed, or recovers from a crash.
+- When an installed desktop frontend requires a different Harness version, the fallback page shows both versions and how to recover.
+- Add watched-repository reply policies (`local`, `approve`, `auto`), optional dedicated bot token support (`HARNESS_GITHUB_TOKEN`), `author_type` bot metadata, PR review/inline-comment reading, and remote read-only repository inspection (`github.tree`, `github.file`, `github.search`) to the `github` channel, along with channel-agnostic L4 reply approval (`reply_approval` in `evaluate_policy`) and out-of-the-box read-only Behavior Tree skill execution on unmuted channels.
+- Consolidate user environment and `PATH` resolution into `harness.core.user_env` (exported via `harness.sdk`): hydrate `PATH` and an allowlist of toolchain/proxy/certificate variables from a bounded interactive login-shell probe at session-host startup (preserving native precedence ahead of `/usr/bin` with static fallback), and refresh `PATH` on executable lookup misses and built-in terminal launches so newly installed CLIs resolve without restarting the host.
+- Add per-identity and global default reasoning effort and model options (`agent.reasoning_effort`, `agent.model_options`, `model.model_options`) with a unified 3-tier resolution SSOT across backend, CLI, Desktop GUI, and TUI.
+- Added the opt-in `openai_responses` backend for the OpenAI Responses API / Open Responses (`/v1/responses`) protocol, including a shared URL resolver with L4 network isolation, stateless `store: false` request/tool/reasoning mapping with prefix-mutation invalidation, full indexed SSE streaming with non-streaming parity, and strict `incomplete` and 404/405 error handling.
+- Add generic package UI/TUI extension hooks (`ui_plugin`, `chat_commands`, and `tui_start` on package host modules, dynamic `options`/`page`/`surfaces` in package `settings.toml`, automatic package settings rendering in desktop Settings, and static image/audio MIME types).
+
+## 0.91.2
+
+- Auto-recover from unexpected Python `KernelDied` crashes (such as container OOM SIGKILL `-9`, native crashes, or cell timeouts) in both native-tool and XML `<python>` execution paths instead of aborting the entire `TaskRun` session. A crashed kernel is closed, cleared alongside stale running program/unit state, and its active library entries are re-enqueued so a fresh kernel starts automatically on the next `python` call, bounded by `MAX_CONSECUTIVE_KERNEL_CRASHES = 3` while preserving interrupt, wall-time, and SIGTERM episode-shutdown handling.
+- Model requests now retry transient HTTP/SSE disconnects, truncated stream chunks, and empty completion choice frames with jittered backoff and up to four default retries.
+- On macOS, opening the desktop app replaces an idle session host started under another app so the desktop app’s Accessibility and Screen Recording permissions apply. Open sessions continue on their existing host.
+
+## 0.91.1
+
+- Fix an `UnboundLocalError` in `Service.start()` when an identity fails to boot and deterministic self-healing finds nothing to repair, restoring per-identity fault isolation and surfacing the real startup error instead of aborting the entire agent background service.
+
+## 0.91.0
+
+- Use `--thinking` with `run` or `replay` to display provider-reported reasoning. ACP thought chunks appear chronologically without repeating aggregated reasoning; ordinary text, answer-only and JSON output retain their defaults.
+- Refuse `end_turn_silent` on direct 1:1 private owner message turns across both ACP and native API backends so an accidental mid-turn call (such as waiting for a background task) cannot swallow the visible reply to the owner.
+- Validate host-tool arguments against their declared JSON Schema before dispatch (returning structured field errors instead of raw Python `TypeError`s) and surface interrupted/dropped tool calls explicitly in trace events and turn summaries (#566).
+- OpenAI-compatible providers (`openai_chat`, including `custom` and `ollama`) now stream replies over SSE by default with `stream_options.include_usage` for token accounting (falling back automatically on gateways that reject `stream_options`). Streaming can be toggled globally via `model.stream` in `config.toml` or per model entry in `models.json` (applies to both `openai_chat` and `openrouter`).
+- The terminal transcript viewer (`Ctrl+O` / `/transcript`) now loads full model call details and reasoning instead of stripped placeholders, and multi-step turns retain non-streamed model reasoning after tool calls.
+- Align TUI `general.thinking` display with the settings contract and Desktop GUI: render a single-line `· Thought` header in `collapsed` mode for plain replies and classic reasoning items, stream in-flight reasoning above `_working()` in `expanded` mode before reply text starts, and render settled `task_step(kind="thought")` rows as capped multi-line dim italic (#614).
+
 ## 0.90.0
 
 - Scoped shell interpreter detection in approval prose stripping to outer command text outside heredocs and benign prose flags, unified PowerShell/POSIX heredoc stripping into a single left-to-right pass, added PowerShell `iex`/`invoke-expression` detection, and hardened shell credential token scanning for inline interpreter code.

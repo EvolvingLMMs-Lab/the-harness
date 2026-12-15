@@ -1,14 +1,14 @@
 blank_issues_enabled: true
 contact_links:
-  - name: GitHub Discussions (Ideas, Q&A, Roadmap)
+  - name: GitHub Discussions (Ideas, Q&A, Roadmap / 讨论区)
     url: https://github.com/EvolvingLMMs-Lab/the-harness/discussions
-    about: Ask questions, propose architectural changes, or discuss new ideas before coding.
-  - name: Documentation
+    about: Ask questions, propose architectural changes, or discuss new ideas before coding. / 提问、架构方案讨论或新想法交流。
+  - name: Documentation / 文档
     url: https://harness.lmms-lab.com/docs/
-    about: Installation, quickstart, configuration, and extension guides.
-  - name: Discord Community
+    about: Installation, quickstart, configuration, and extension guides. / 安装、快速上手、配置与扩展包开发指南。
+  - name: Discord Community / Discord 社区
     url: https://discord.gg/JbxU88aZyZ
-    about: Chat with maintainers and other community developers.
-  - name: Report a Security Vulnerability
+    about: Chat with maintainers and other community developers. / 与维护者和社区开发者实时交流。
+  - name: Report a Security Vulnerability / 报告安全漏洞
     url: https://github.com/EvolvingLMMs-Lab/the-harness/security/advisories/new
-    about: Report security issues privately instead of opening a public issue.
+    about: Report security issues privately instead of opening a public issue. / 通过私密渠道提交安全漏洞，请勿直接公开提交 Issue。

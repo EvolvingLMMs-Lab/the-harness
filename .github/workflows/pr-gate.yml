@@ -1,0 +1,287 @@
+name: pr-gate
+
+on:
+  pull_request_target:
+    types: [opened, reopened, labeled]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  slop-cleanup:
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'slop' &&
+      github.event.pull_request.state == 'open'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Close and scrub PR labeled as slop
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const rawLogin = pr.user?.login || '';
+            const login = rawLogin.toLowerCase();
+            const isBot = pr.user?.type === 'Bot' || login.endsWith('[bot]');
+            const exemptAssociations = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+
+            if (isBot || exemptAssociations.includes(pr.author_association)) {
+              core.info(`Skipping slop-cleanup for exempt author ${rawLogin} (${pr.author_association}).`);
+              return;
+            }
+
+            const marker = '<!-- pr-gate:slop -->';
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: pr.number,
+              per_page: 100,
+            });
+            if (!comments.some((c) => typeof c.body === 'string' && c.body.includes(marker))) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pr.number,
+                body: [
+                  marker,
+                  'This pull request was closed as unverified AI slop.',
+                  '',
+                  'If you believe this was closed in error, leave a comment explaining your change and local verification evidence.',
+                ].join('\n'),
+              });
+            }
+
+            await github.rest.pulls.update({
+              owner,
+              repo,
+              pull_number: pr.number,
+              state: 'closed',
+              title: 'ai slop',
+              body: 'This pull request was closed as unverified AI slop. If you believe this was closed in error, leave a comment explaining why.',
+            });
+
+  gate:
+    if: github.event.action == 'opened' || github.event.action == 'reopened'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enforce first-time contributor PR gate
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const rawLogin = pr.user?.login || '';
+            const login = rawLogin.toLowerCase();
+            const isBot = pr.user?.type === 'Bot' || login.endsWith('[bot]');
+
+            if (pr.author_association === 'CONTRIBUTOR') {
+              try {
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  labels: ['contributor'],
+                });
+              } catch (err) {
+                core.warning(`Could not add contributor label: ${err.message}`);
+              }
+            }
+
+            const exemptAssociations = ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR'];
+            if (isBot || exemptAssociations.includes(pr.author_association)) {
+              core.info(`Author ${rawLogin} is exempt (${pr.author_association}).`);
+              return;
+            }
+
+            async function isVouched(authorLogin) {
+              try {
+                const { data } = await github.rest.repos.getContent({
+                  owner,
+                  repo,
+                  path: '.github/VOUCHED.txt',
+                  ref: 'main',
+                });
+                if (!data || Array.isArray(data) || !data.content) {
+                  return false;
+                }
+                const content = Buffer.from(data.content, 'base64').toString('utf8');
+                const allowlist = content
+                  .split(/\r?\n/)
+                  .map((line) => line.replace(/#.*$/, '').trim().toLowerCase())
+                  .filter(Boolean);
+                return allowlist.includes(authorLogin);
+              } catch (err) {
+                if (err.status === 404) {
+                  return false;
+                }
+                throw err;
+              }
+            }
+
+            if (await isVouched(login)) {
+              core.info(`Author ${rawLogin} is listed in .github/VOUCHED.txt.`);
+              return;
+            }
+
+            async function postCommentOnce(marker, body) {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: pr.number,
+                per_page: 100,
+              });
+              if (comments.some((c) => typeof c.body === 'string' && c.body.includes(marker))) {
+                return;
+              }
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pr.number,
+                body: `${marker}\n${body}`,
+              });
+            }
+
+            // 1. Concurrency check: first-time contributors may keep at most 1 open PR at a time.
+            const openPrs = await github.paginate(github.rest.pulls.list, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const openByAuthor = new Set(
+              openPrs
+                .filter((p) => (p.user?.login || '').toLowerCase() === login)
+                .map((p) => p.number)
+            );
+            if (pr.state === 'open') {
+              openByAuthor.add(pr.number);
+            }
+            if (openByAuthor.size > 1) {
+              const otherNumbers = [...openByAuthor]
+                .filter((n) => n !== pr.number)
+                .sort((a, b) => a - b)
+                .map((n) => `#${n}`)
+                .join(', ');
+              await postCommentOnce(
+                '<!-- pr-gate:concurrency -->',
+                [
+                  `Thanks for your interest in contributing, @${rawLogin}.`,
+                  '',
+                  `First-time contributors may keep at most 1 open pull request at a time (you already have ${otherNumbers} open). Please finish or close your existing pull request before opening another one.`,
+                ].join('\n')
+              );
+              await github.rest.pulls.update({
+                owner,
+                repo,
+                pull_number: pr.number,
+                state: 'closed',
+              });
+              return;
+            }
+
+            // 2. Issue-first and maintainer assignment check.
+            const issueNumbers = new Set();
+
+            try {
+              const gqlResult = await github.graphql(
+                `
+                  query($owner: String!, $repo: String!, $number: Int!) {
+                    repository(owner: $owner, name: $repo) {
+                      pullRequest(number: $number) {
+                        closingIssuesReferences(first: 10) {
+                          nodes {
+                            number
+                            repository {
+                              nameWithOwner
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                `,
+                { owner, repo, number: pr.number }
+              );
+              const nodes = gqlResult?.repository?.pullRequest?.closingIssuesReferences?.nodes || [];
+              const targetRepo = `${owner}/${repo}`.toLowerCase();
+              for (const node of nodes) {
+                if (
+                  node &&
+                  typeof node.number === 'number' &&
+                  node.repository?.nameWithOwner?.toLowerCase() === targetRepo
+                ) {
+                  issueNumbers.add(node.number);
+                }
+              }
+            } catch (err) {
+              core.warning(`GraphQL closingIssuesReferences lookup failed: ${err.message}`);
+            }
+
+            const bodyText = pr.body || '';
+            const issueRegex = /(?:closes|fixes|resolves|ref|related(?:\s+to)?):?\s+#(\d+)/gi;
+            for (const match of bodyText.matchAll(issueRegex)) {
+              const num = Number.parseInt(match[1], 10);
+              if (Number.isInteger(num) && num > 0) {
+                issueNumbers.add(num);
+              }
+            }
+
+            let hasAssignedOpenIssue = false;
+            for (const issueNumber of issueNumbers) {
+              try {
+                const { data: issue } = await github.rest.issues.get({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                });
+                const isOpenIssue = issue.state === 'open' && !issue.pull_request;
+                const isAssignedToAuthor = (issue.assignees || []).some(
+                  (assignee) => (assignee.login || '').toLowerCase() === login
+                );
+                if (isOpenIssue && isAssignedToAuthor) {
+                  hasAssignedOpenIssue = true;
+                  break;
+                }
+              } catch (err) {
+                if (err.status === 404 || err.status === 410) {
+                  continue;
+                }
+                throw err;
+              }
+            }
+
+            if (hasAssignedOpenIssue) {
+              core.info(`Author ${rawLogin} passed issue assignment check.`);
+              return;
+            }
+
+            await postCommentOnce(
+              '<!-- pr-gate:assign -->',
+              [
+                `Thanks for your interest in contributing, @${rawLogin}.`,
+                '',
+                'To keep review focused on aligned work, first-time contributors must be assigned to an open issue before opening a pull request:',
+                '',
+                '1. Pick an issue labeled `open-for-contribution` (see #580) or file a new issue describing the problem.',
+                '2. Comment on that issue with your planned approach.',
+                '3. Wait for a maintainer to assign the issue to you.',
+                '4. Reopen this pull request (or open a new one) with `Fixes #<number>` in the description.',
+                '',
+                'Once you have a merged commit in this repository, this gate no longer applies. See `CONTRIBUTING.md` for details.',
+              ].join('\n')
+            );
+            await github.rest.pulls.update({
+              owner,
+              repo,
+              pull_number: pr.number,
+              state: 'closed',
+            });

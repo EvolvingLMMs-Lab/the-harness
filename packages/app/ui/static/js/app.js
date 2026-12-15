@@ -29,6 +29,7 @@ import * as thread from './thread.js'
 import { reconcilePending, collectPreviewHandoff, mergeChatRecords, inspectErrorTurn, formatErrorCopy } from './chat.js'
 import { attachmentUrl } from './attachments.js'
 import * as composer from './composer.js'
+import { chatBarState } from './chat-state.js'
 import * as statusbar from './statusbar.js'
 import * as panel from './panel.js'
 import * as settings from './settings.js'
@@ -45,6 +46,8 @@ import * as contextmenu from './contextmenu.js'
 import { mountAttachments, openLightboxFromButton } from './attachments.js'
 import { exportChatMarkdown } from './export.js'
 import { syncWidgetThemes } from './widget.js'
+import { localFileContext, revealInFileManager } from './file-reveal.js'
+import * as plugins from './plugins.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
 // list, the life and the approvals; of usage and the models.
@@ -303,9 +306,10 @@ function drawBar() {
     const stopping = app.isStopping(app.chat)
     const wait = app.approvals.some((a) => a.chat === app.chat)
     const presence = (app.life && app.life.presence && typeof app.life.presence.text === 'string') ? app.life.presence.text.trim() : ''
-    s.className = 'state' + (wait ? ' wait' : stopping ? ' stopping' : busy ? ' busy' : presence ? ' presence' : '')
-    s.textContent = app.life.paused ? tt('‖ 已暂停', '‖ paused') : wait ? tt('● 待批准', '● needs approval') : stopping ? tt('● 正在停止…', '● stopping…') : busy ? tt('● 运行中', '● running') : presence
-    s.title = (!app.life.paused && !wait && !busy && presence) ? presence : ''
+    const { text, kind } = chatBarState({ paused: app.life.paused, wait, stopping, busy, presence })
+    s.className = kind ? `state ${kind}` : 'state'
+    s.textContent = text
+    s.title = kind === 'presence' ? presence : ''
 }
 function drawChat(opts = {}) {
     if (app.view !== 'chat') return
@@ -742,7 +746,7 @@ app.showStatus = () => {
     ]
     const d = dialog(`<h5>${tt('会话状态', 'Session status')}</h5>`
         + `<div class="keys">${rows.map(([k, v]) => `<div class="kr"><span>${esc(k)}</span><span>${esc(String(v))}</span></div>`).join('')}</div>`
-        + `<div class="row"><span class="res"></span><button type="button" class="btn" data-default>${tt('关闭', 'Close')}</button></div>`)
+        + `<div class="row"><span class="res"></span><button type="button" class="btn" data-default data-dismiss>${tt('关闭', 'Close')}</button></div>`)
     d.querySelector('[data-default]').onclick = closeDialog
 }
 function sideToggle() {
@@ -910,10 +914,13 @@ async function loadIdentity(preloaded) {
     const current = raw.find((i) => i.current && !i.moved) || raw.find((i) => !i.moved) || raw.find((i) => i.current) || raw[0]
     if (current) {
         const prevId = app.identity && app.identity.id
+        const prevName = app.identity && app.identity.name
         const next = {
             id: current.id,
             name: current.name || current.id,
             model: current.model || '',
+            effort: current.effort || '',
+            model_options: current.model_options || null,
             avatar_preset: current.avatar_preset,
             has_avatar: !!current.has_avatar,
             avatar_mtime: current.avatar_mtime || 0,
@@ -921,6 +928,9 @@ async function loadIdentity(preloaded) {
         }
         if (prevId && prevId !== current.id) resetIdentitySessionState(next)
         else app.identity = next
+        if (prevId && (prevId !== next.id || prevName !== next.name)) {
+            plugins.notifyIdentityChanged(app.identity)
+        }
     }
     app.identities = sortIdentities(raw, app.identity.id)
 }
@@ -958,12 +968,13 @@ async function useIdentity(id) {
     if (app.view === 'chat') composer.leave(app)
     const target = (app.identities || []).find((i) => i.id === id)
     const savedChat = resolveRestoredChat(lastChats.get(id), null, { draftId: DRAFT_CHAT })
-    const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '' })
+    const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '', effort: (target && target.effort) || '', model_options: (target && target.model_options) || null })
     settings.follow()
     const preloaded = r.data && (Array.isArray(r.data) || Array.isArray(r.data.identities)) ? r.data : null
     if (preloaded) await loadIdentity(preloaded)
     else await loadIdentity()
     if (identityEpoch !== epoch) return
+    plugins.notifyIdentityChanged(app.identity)
     const listTask = refreshList()
     const chatTask = openChat(savedChat)
     slow({ skipIdentities: true })
@@ -1121,7 +1132,11 @@ async function slow({ skipIdentities = false } = {}) {
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
     else if (app.view === 'commons') { commons.refresh(app) }
 }
-app.refresh = async () => { await Promise.all([refreshList(), slow()]); if (app.view === 'chat') await app.kick() }
+app.refresh = async () => {
+    await Promise.all([refreshList(), slow()])
+    if (app.view === 'chat') await app.kick()
+    else if (app.view === 'calendar') await calendar.load(true)
+}
 // A community language's catalog arrives after the page is drawn: its fixed text is drawn again.
 onLanguageChange(() => redraw())
 app.refreshList = refreshList
@@ -1131,7 +1146,9 @@ app.redrawChat = () => drawChat()
 app.applied = (section, key, value) => {
     app.values[section] = { ...(app.values[section] || {}), [key]: value }
     if (section === 'general' && key === 'theme') theme(value)
-    if (section === 'general' && key === 'language') { setLanguage(value); redraw() }
+    if (section === 'general' && key === 'language') setLanguage(value)
+    plugins.notifySettingApplied(section, key, value)
+    if (section === 'general' && key === 'language') redraw()
     if (section === 'general' && key === 'thinking') {
         const feed = $('.pg-feed')
         if (feed) feed._rows = ['']
@@ -1158,6 +1175,37 @@ async function setGeneral(key, value) {
     const r = await post('/api/app/settings', { general: { [key]: value } })
     if (!r.ok) return said(r)
     app.applied('general', key, value)
+}
+app.saveSetting = async (section, key, value) => {
+    const spec = (app.schema && app.schema[section] && app.schema[section][key]) || {}
+    const isIdentity = spec.scope === 'identity' && app.identity && app.identity.id
+    const r = isIdentity
+        ? await post('/api/agent/settings', { identity: app.identity.id, key: `${section}.${key}`, value })
+        : await post('/api/app/settings', { [section]: { [key]: value } })
+    if (!r.ok) return r
+    settings.invalidateCache()
+    if (isIdentity) {
+        if (app.reloadIdentities) app.reloadIdentities()
+    } else {
+        app.applied(section, key, value)
+    }
+    return r
+}
+app.reopenSettings = (pageId) => {
+    if (app.section === pageId) settings.open(app, pageId, true)
+}
+app.reloadSettings = async () => {
+    const s = await get('/api/app/settings')
+    if (s) {
+        app.values = s.values || {}
+        app.schema = s.schema || {}
+        app.uiPlugins = s.ui_plugins || []
+        app.chatCommands = s.chat_commands || []
+        settings.invalidateCache()
+        composer.invalidateSlashCommands()
+        await plugins.sync(app)
+    }
+    return s
 }
 // Thinking display mode: SSOT from general.thinking ('collapsed' | 'expanded' | 'hidden').
 app.thinkingMode = () => {
@@ -1271,7 +1319,7 @@ function copyError(seq) {
 // Open logs: the end of the host's log, in the window (the page may be on another computer than the log).
 async function openLogs(seq) {
     const r = record(seq) || {}
-    const close = `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-copy hidden>${tt('复制', 'Copy')}</button><button type="button" class="btn" data-default>${tt('关闭', 'Close')}</button></div>`
+    const close = `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-copy hidden>${tt('复制', 'Copy')}</button><button type="button" class="btn" data-default data-dismiss>${tt('关闭', 'Close')}</button></div>`
     const d = dialog(`<h5>${tt('日志', 'Logs')}</h5><div class="logs">${loading()}</div>${close}`)
     d.classList.add('wide')
     d.querySelector('[data-default]').onclick = closeDialog
@@ -1330,6 +1378,7 @@ function commands() {
         { title: tt('快捷键', 'Keyboard shortcuts'), group: go, icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: openShortcuts },
         ...SECTIONS.map(([id]) => ({ title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, group: go, icon: 'settings', run: () => settings.open(app, id) })),
         ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme dark light 主题', run: () => setGeneral('theme', id) })),
+        ...plugins.paletteCommands(),
         ...languages.map(([id, zh, en]) => ({ title: tt(`语言：${zh}`, `Language: ${en}`), group: look, also: 'language 语言', run: () => setGeneral('language', id) })),
         ...app.identities.filter((i) => i.id !== app.identity.id).map((i) => (i.moved
             ? { title: tt(`重新启用身份 ${i.name || i.id}`, `Re-enable identity ${i.name || i.id}`), group: tt('身份', 'Identity'), also: i.id, run: () => app.openSettingsFor('profile', i.id) }
@@ -1388,18 +1437,11 @@ function actions() {
     on('open-preview', (n) => panel.openUrl(app, n.dataset.arg))
     on('artifact-copy', () => panel.copyViewingArtifact(app))
     on('artifact-open-external', (n) => panel.openViewingArtifactExternal(n.dataset.full))
+    on('reveal-local-path', (n) => revealInFileManager(n.dataset.arg))
     on('open-local-path', async (n) => {
         const baseHost = n && typeof n.closest === 'function' ? n.closest('[data-base-path]') : null
         const basePath = baseHost ? (baseHost.dataset.basePath || '') : ''
-        const cleanBase = basePath.replaceAll('\\', '/')
-        const baseDir = cleanBase.includes('/') ? cleanBase.slice(0, cleanBase.lastIndexOf('/')) : ''
-        const scope = app.chatScope ? app.chatScope(app.chat) : (app.chat ? { chat: app.chat } : {})
-        const r = await post('/api/app/open_path', {
-            path: n.dataset.arg,
-            ...(app.identity && app.identity.id ? { identity: app.identity.id } : {}),
-            ...scope,
-            ...(baseDir ? { base_dir: baseDir } : {}),
-        })
+        const r = await post('/api/app/open_path', { path: n.dataset.arg, ...localFileContext(app, basePath) })
         if (!r.ok) said(r)
     })
     on('artifact-approve', async (n) => {
@@ -1534,6 +1576,7 @@ function shortcuts() {
     // Esc, asked in this order: what is open over the page, then what has the keyboard, then
     // the views, and with nothing left the turn at work
     const within = (selector) => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(selector))
+    keys.onEscape(5, () => plugins.handleEscape())
     keys.onEscape(10, closePalette)
     keys.onEscape(20, () => closeMenu(true))
     keys.onEscape(30, closeDialog)
@@ -1548,13 +1591,13 @@ function shortcuts() {
     keys.onEscape(70, () => { const root = $('.app'); if (!root.classList.contains('side-open')) return false; root.classList.remove('side-open'); return true })
     keys.onEscape(90, () => { if (app.view !== 'chat' || !app.busy(app.chat)) return false; composer.stop(app); return true })
     // with a dialog, a menu or the palette open, the keys are theirs
-    keys.start({ blocked: (id) => (dialogOpen() || menuOpen() || paletteOpen()) && id !== 'palette' })
+    keys.start({ blocked: (id) => (plugins.isBlockingKeys() || dialogOpen() || menuOpen() || paletteOpen()) && id !== 'palette' })
 }
 
 async function main() {
     const [setRaw, idRows] = await Promise.all([get('/api/app/settings'), get('/api/agent/identities')])
     const set = setRaw || {}
-    app.values = set.values || {}; app.schema = set.schema || {}
+    app.values = set.values || {}; app.schema = set.schema || {}; app.uiPlugins = set.ui_plugins || []; app.chatCommands = set.chat_commands || []
     setLanguage((app.values.general || {}).language)
     theme((app.values.general || {}).theme)
     matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => theme((app.values.general || {}).theme))
@@ -1567,9 +1610,11 @@ async function main() {
     wireActions(document); tips(document); contextmenu.mount(app)
     onReach(reach)
     frame()
+    plugins.initEarly(app)
     // the app's name on this channel (The Harness Dev on the dev channel), where the page shows it
     get('/api/app').then((s) => { if (s && s.product) { document.title = s.product; const mode = $('.pg-mode'); if (mode) mode.textContent = s.product } })
     await loadIdentity(idRows)
+    await plugins.sync(app)
     if (!app.identity.id) {
         // No identity to show: the host says why (a package it left out, or the request's own failure).
         const host = (await get('/api/host')) || {}

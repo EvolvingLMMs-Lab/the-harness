@@ -1,0 +1,38 @@
+name: 渠道 / 空间 / 扩展包需求 (中文)
+description: 申请或提议新的集成扩展包（例如 Telegram、Discord、Slack、飞书、Notion）
+labels: ["channel-request", "area:packages"]
+body:
+  - type: input
+    id: service
+    attributes:
+      label: 目标服务或环境
+      placeholder: 例如：Telegram Bot、Discord、Slack、飞书、Notion
+    validations:
+      required: true
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 集成类型
+      options:
+        - 聊天渠道（与身份进行双向消息对话）
+        - 空间（来自外部服务的事件与动作）
+        - 环境 / 具身接口
+        - 技能 / 工具扩展包
+    validations:
+      required: true
+
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 核心能力与使用场景
+      description: 希望 Agent 监听哪些事件、执行哪些操作？
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: 实现意向
+      options:
+        - label: 我有兴趣参与开发或共同维护该扩展包

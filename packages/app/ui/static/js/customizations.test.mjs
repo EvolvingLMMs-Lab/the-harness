@@ -208,6 +208,32 @@ test('Behavior Tree dry run posts the probe, expands and highlights paths, and c
 
     await click('[data-bt-view]', { btView: 'list' })
     assert.match(body.innerHTML, /class="bt-shell mode-list"/)
+    assert.match(body.innerHTML, /<div class="bt-stage">/)
+    assert.match(body.innerHTML, /class="cu-right bt-detail-pane" data-bt-drawer/)
+    assert.match(canvas.innerHTML, /<svg class="st-svg"/)
+    assert.match(canvas.innerHTML, /data-bt-sel="mute_folder"/)
     await click('[data-bt-view]', { btView: 'canvas' })
     assert.match(body.innerHTML, /class="bt-shell mode-canvas"/)
+    assert.match(body.innerHTML, /data-bt-layout-toggle/)
+    assert.match(body.innerHTML, /data-bt-layout="radial"/)
+
+    // Switch layout projection via bottom-right compact menu and verify persistence in prefs
+    await click('[data-bt-layout]', { btLayout: 'radial' })
+    const savedRaw = [...store.values()].join(' ')
+    assert.match(savedRaw, /radial/)
+
+    // Clicking "+ New" renders an in-place pulsing ghost preview node and clears it on cancel
+    await click('[data-bt-new]')
+    assert.match(canvas.innerHTML, /st-new-preview/)
+    assert.match(canvas.innerHTML, /st-new-edge/)
+    assert.match(canvas.innerHTML, /data-bt-preview-new="1"/)
+    await click('[data-bt-cancel]')
+    assert.doesNotMatch(canvas.innerHTML, /st-new-preview/)
+    assert.doesNotMatch(canvas.innerHTML, /st-new-edge/)
+
+    // One-click "Test" button in Inspector derives probe directly from selected node's `when` AST
+    const reqBefore = requests.length
+    await click('[data-bt-test-node]', { btTestNode: reflex.name })
+    assert.equal(requests.length, reqBefore + 1)
+    assert.equal(requests.at(-1).body.action, 'simulate')
 })

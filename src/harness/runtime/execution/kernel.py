@@ -318,24 +318,33 @@ class Kernel:
         from harness.runtime.safety.approval import WORKER_APPROVAL_KEY
 
         env = {name: value for name, value in env.items() if name.upper() != WORKER_APPROVAL_KEY}
-        from harness.core.procs import hidden_window_kwargs
+        from harness.core.procs import ProcessTree, hidden_window_kwargs
 
-        if managed is not None:
-            with managed_launcher(managed.options()) as (launch, pass_fds):
-                self.process = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                                stderr=self._log, env={}, pass_fds=pass_fds, bufsize=0,
-                                                **hidden_window_kwargs())
-        else:
-            self.process = subprocess.Popen(
-                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
-                cwd=cwd, env=env, bufsize=0, **hidden_window_kwargs(),
-            )
-            # Startup data can exceed Windows' command-line limit as the library grows.
-            self._send(options)
+        session_kwargs = {"start_new_session": True} if os.name != "nt" else {}
         self._replies: queue.Queue = queue.Queue()
         # run() and pause() may write from different threads; the order of what they
         # write is the order the kernel sees.
         self._writing = threading.Lock()
+        self._reader = None
+        if managed is not None:
+            with managed_launcher(managed.options()) as (launch, pass_fds):
+                self.process = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                stderr=self._log, env={}, pass_fds=pass_fds, bufsize=0,
+                                                **hidden_window_kwargs(), **session_kwargs)
+                self._tree = ProcessTree(self.process, own_process_group=os.name != "nt")
+        else:
+            self.process = subprocess.Popen(
+                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
+                cwd=cwd, env=env, bufsize=0, **hidden_window_kwargs(), **session_kwargs,
+            )
+            self._tree = ProcessTree(self.process, own_process_group=os.name != "nt")
+            # Startup data can exceed Windows' command-line limit as the library grows.
+            try:
+                self._send(options)
+            except BaseException:
+                self.kill()
+                self.close()
+                raise
         # A managed kernel: the cell whose reply is awaited, the cells whose reply went as
         # "running" (their result is a unit_end), their deadlines, and what the isolated
         # kernel calls each unit.
@@ -346,7 +355,11 @@ class Kernel:
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
         self.cells = 0
-        ready = self._receive(start_timeout)
+        try:
+            ready = self._receive(start_timeout)
+        except BaseException:
+            self.close()
+            raise
         if ready.get("status") != "ready":
             self.close()
             raise KernelDied(f"Kernel failed to start: {ready.get('error')}")
@@ -384,7 +397,7 @@ class Kernel:
                 continue
             if not isinstance(message, dict) or message.get("op") is not None or not any(
                     key in message for key in ("status", "value", "error")):
-                self.process.kill()
+                self.kill()
                 self._replies.put({"status": "protocol_error", "error": "Unknown kernel message; execution stopped"})
                 break
             self._replies.put(message)
@@ -624,27 +637,31 @@ class Kernel:
             pass
 
     def kill(self):
-        """Kill the kernel process if it still runs."""
+        """Kill the kernel process and any descendant processes."""
         if self._managed is not None:
             self._managed.stop()
+        self._tree.terminate(force=True)
         if self.process.poll() is None:
             self.process.kill()
             self.process.wait()
 
     def close(self):
         """Ask the kernel to close its session and exit (killing it when it does not within
-        30 s), then close the pipes and the log."""
+        30 s), reap any lingering descendant processes, then close the pipes and the log."""
         if self._managed is not None:
             self.kill()
-        if self.process.poll() is None:
-            try:
-                self._write({"op": "close"})
-                self.process.wait(timeout=30)
-            except (OSError, subprocess.TimeoutExpired):
-                self.kill()
+        else:
+            if self.process.poll() is None:
+                try:
+                    self._write({"op": "close"})
+                    self.process.wait(timeout=30)
+                except (OSError, subprocess.TimeoutExpired):
+                    self.kill()
+            self._tree.terminate(force=False)
         for stream in (self.process.stdin, self.process.stdout):
             stream.close()
-        self._reader.join(timeout=5)
+        if self._reader is not None:
+            self._reader.join(timeout=5)
         if self._log is not subprocess.DEVNULL:
             self._log.close()
         if self._workspace:

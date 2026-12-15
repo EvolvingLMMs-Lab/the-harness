@@ -219,7 +219,7 @@ class _LifeContextMixin:
         sys_tools_tokens = 1800
         mcp_items: list[dict] = []
         try:
-            from harness.settings import Settings as _Settings
+            from harness.sdk import Settings as _Settings
             mcp_cfg = (_Settings().read().get("mcp") or {}).get("servers") or {}
             if isinstance(mcp_cfg, dict):
                 for sname, scfg in mcp_cfg.items():
@@ -1959,7 +1959,7 @@ class _LifeContextMixin:
     def _check_quota_for_targets(self, request: dict, targets: list[ActionTarget]) -> tuple[bool, str]:
         """L4 disk quota guard for any quota-enforced space (personal workspace). Reads and
         pure deletes/cleanups always bypass quota so an over-quota workspace can never deadlock."""
-        from harness.runtime.safety import approval as _approval_mod
+        from harness.sdk import approval as _approval_mod
 
         needs_quota = any(
             t.space.quota_enforced and t.effect != "read" and not t.is_cleanup

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.6.0
+
+- Extend the shared Python SSOT Ghost Bot Optimize engine (`GET /api/agent/optimize`), Desktop GUI modal, and Terminal TUI with 0-token display name recommendations (including Chinese-punctuation SOUL.md extraction), explicit physical personal-space folder migration to `~/.harness/workspaces/<BotName>` (guarded against any active chat or background task with reversible move-back Undo), and zero-probing project folder connection.
+- Add a shared Python SSOT Ghost Bot optimization engine (`GET /api/agent/optimize`) consumed by both the Desktop GUI Settings Optimize modal and Terminal TUI (`/settings` and `/agent`), surfacing deterministic setting recommendations with in-place Accept, Dismiss, and Undo actions.
+- Behavior Tree program skills can now opt into waiting-queue context (`waiting`, `now`, `chat_busy`), defer re-evaluation via `defer` / `recheck_in`, and consume or scope an ordered subset of pending events via `consume_seqs`.
+- Harden `Chats` SQLite WAL writes against transient Windows `database is locked` errors with 30s `busy_timeout`, `BEGIN IMMEDIATE` transactions with rollback and jittered retry, safe `Life.start()`/`Life.close()` cleanup, guarded `Learning._quietly()` fallback logging, and zero leaked `Chats` handles.
+- Persist bounded Python tracebacks on failed TaskRun turns and chat error records (included when copying an error) while keeping one-line error messages, and guard `content: None` and null streaming fields in compaction, message pruning, and SSE parsers.
+- Add watched-repository reply policies (`local`, `approve`, `auto`), optional dedicated bot token support (`HARNESS_GITHUB_TOKEN`), `author_type` bot metadata, PR review/inline-comment reading, and remote read-only repository inspection (`github.tree`, `github.file`, `github.search`) to the `github` channel, along with channel-agnostic L4 reply approval (`reply_approval` in `evaluate_policy`) and out-of-the-box read-only Behavior Tree skill execution on unmuted channels.
+- Add per-identity and global default reasoning effort and model options (`agent.reasoning_effort`, `agent.model_options`, `model.model_options`) with a unified 3-tier resolution SSOT across backend, CLI, Desktop GUI, and TUI.
+- Fixed behavior tree snapshots that labeled agent-created nodes as built-in and undercounted learned nodes.
+- Added the opt-in `openai_responses` backend for the OpenAI Responses API / Open Responses (`/v1/responses`) protocol, including a shared URL resolver with L4 network isolation, stateless `store: false` request/tool/reasoning mapping with prefix-mutation invalidation, full indexed SSE streaming with non-streaming parity, and strict `incomplete` and 404/405 error handling.
+- Space approvals show the declared action and the destination of an outgoing message. Session approvals stay limited to the requested verb.
+- Add generic package UI/TUI extension hooks (`ui_plugin`, `chat_commands`, and `tui_start` on package host modules, dynamic `options`/`page`/`surfaces` in package `settings.toml`, automatic package settings rendering in desktop Settings, and static image/audio MIME types).
+
+## 0.5.1
+
+- Fix an `UnboundLocalError` in `Service.start()` when an identity fails to boot and deterministic self-healing finds nothing to repair, restoring per-identity fault isolation and surfacing the real startup error instead of aborting the entire agent background service.
+
+## 0.5.0
+
+- Connected channel spaces (`github`, `qq`, `watch`, and other Agent Space Protocol channels) now route addressed notifications, `@`-mentions, and explicit Behavior Tree event rules out of the box without switching `spaces.<account>.proactive` away from its default `"off"`, while keeping unaddressed channel traffic off `unhandled_world` and honoring explicit `"off"` mutes.
+- Bound channel space turns now inject space vocabulary verbs and guidance pages via `place_verbs` (and refresh empty session verbs once the space comes online), allow unmuted channel checks on `level="own"` turns while preserving `DEFAULT_PROACTIVE["space"] = "off"`, explicit `"off"` mutes, and L4 `level="other"` boundaries, and expand or clear optional non-secret channel fields cleanly.
+- ### English - Fix conversation auto-title generation across reasoning models and ACP backends: disable thinking where supported, raise the one-shot output budget with an automatic reasoning retry when empty or rejected, skip unconfigured HTTP fallback entries lacking credentials, and enable clean inline `<chat_title>` extraction for native ACP new chats. ### 中文 - 修复推理模型与 ACP 后端的对话自动标题生成：在支持的提供商上关闭思考并提高单次取名输出预算（返回空正文或拒绝关闭思考时自动重试一次），跳过未配置密钥的 HTTP 回退模型，并为原生 ACP 新对话补齐无闪烁的内联标题提取。
+- Refuse `end_turn_silent` on direct 1:1 private owner message turns across both ACP and native API backends so an accidental mid-turn call (such as waiting for a background task) cannot swallow the visible reply to the owner.
+- A dropped `Life` no longer stays pinned alive by its identity's memory-mount-index callback, so its `sessions/chats.db` connection is released once nothing else references it instead of lingering open (causing `WinError 32` on Windows teardown).
+- Strip `<chat_title>` markup (including nested, unclosed, and truncated tags) and reject refusal strings in `clean_title()`, `fallback_title()`, and `Session._apply_inline_title()`, preventing literal `<chat_title>...</chat_title>` tags from leaking into sidebar chat titles when native ACP backends emit `session_title` updates.
+- Failed autonomous wakes no longer bypass the cooldown and retry guard when an error has an empty message.
+- Expose objective tree summary counts, per-node custom flags, cached Git commit counts, changed node lists per commit, and read-only `git_log` / `git_diff` actions on `/api/agent/tree`.
+- The terminal transcript viewer (`Ctrl+O` / `/transcript`) now loads full model call details and reasoning instead of stripped placeholders, and multi-step turns retain non-streamed model reasoning after tool calls.
+- Behavior Trees discover Git on demand, so installing Git or updating PATH no longer requires restarting the session host.
+
 ## 0.4.0
 
 - When the host restarts while waiting for an approval, the chat shows the request as cancelled and removes its answer buttons. The host also drops the obsolete approval reminder from the events it replays.

@@ -137,6 +137,7 @@ fn chinese() -> bool {
 }
 
 /// One of the shell's own texts, in Chinese or English.
+#[cfg(test)]
 fn tt<'a>(zh: &'a str, en: &'a str) -> &'a str {
     if chinese() { zh } else { en }
 }
@@ -751,6 +752,10 @@ fn browser_op_lock() -> &'static Mutex<()> {
 }
 
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the existing frontend command interface"
+)]
 async fn browser_open(
     app: AppHandle,
     caller: tauri::Webview,
@@ -818,7 +823,7 @@ async fn browser_open(
                             serde_json::to_string(next_url.as_str()),
                             serde_json::to_string(&nav_tab_key),
                         ) {
-                            let _ = main.eval(&format!(
+                            let _ = main.eval(format!(
                                 "window.__harnessBrowserNav && window.__harnessBrowserNav({encoded_url}, {encoded_tab})"
                             ));
                         }
@@ -835,7 +840,7 @@ async fn browser_open(
                             serde_json::to_string(&new_tab_key),
                         ) {
                             delegated = main
-                                .eval(&format!(
+                                .eval(format!(
                                     "window.__harnessBrowserNewTab && window.__harnessBrowserNewTab({encoded_url}, {encoded_tab})"
                                 ))
                                 .is_ok();
@@ -866,6 +871,10 @@ async fn browser_open(
 }
 
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the existing frontend command interface"
+)]
 async fn browser_bounds(
     app: AppHandle,
     caller: tauri::Webview,
@@ -1038,6 +1047,7 @@ fn autostart(choice: &str) -> i32 {
 /// `the-harness -p "hi"`) rather than a desktop shell launch (no args, an http(s) URL, or
 /// one of the shell's own internal flags). Used on Linux where `/usr/bin/the-harness` serves
 /// as both the desktop app launcher and the primary CLI command.
+#[cfg(any(target_os = "linux", test))]
 fn is_cli_invocation(args: &[String]) -> bool {
     let Some(first) = args.get(1) else {
         return false;
@@ -1674,6 +1684,7 @@ fn due_with_interval(mode: &str, since_last: Option<Duration>, asked: bool, inte
     }
 }
 
+#[cfg(test)]
 fn due(mode: &str, since_last: Option<Duration>, asked: bool) -> bool {
     due_with_interval(mode, since_last, asked, UPDATE_EVERY)
 }
@@ -2177,17 +2188,17 @@ fn main() {
         .build(context)
         .expect("the desktop shell");
 
-    app.run(move |app, event| match event {
+    app.run(move |_app, event| match event {
         // Only Quit (an explicit exit code) ends the shell; no open window is not a reason.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { has_visible_windows, .. } => {
-            let main_visible = app
+            let main_visible = _app
                 .get_window("main")
                 .and_then(|w| w.is_visible().ok())
                 .unwrap_or(false);
             if !has_visible_windows || !main_visible {
-                open(app, None);
+                open(_app, None);
             }
         }
         RunEvent::Exit => stop_host_on_exit(&state),

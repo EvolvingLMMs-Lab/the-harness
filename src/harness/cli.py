@@ -2391,8 +2391,10 @@ def doctor_checks(host: bool = True) -> list[dict]:
         elif chosen is None or not model["ready"]:
             check("model", False, f"no model is set up ({model.get('detail') or 'none chosen'})", "the-harness setup")
         elif providers.is_agent(chosen["provider"]):
+            from .core import user_env
+
             known = providers.AGENTS.get(chosen["provider"].removeprefix("acp:"))
-            path = shutil.which(known.executable) if known else None
+            path = user_env.which(known.executable) if known else None
             signed = onboarding.signed_in(path, known) if path else None
             if known is not None and path is None:
                 check("model", False, f"the model comes from {name}, and its command is not on this computer", known.setup)
@@ -2486,6 +2488,28 @@ def _value_of(kind: str, text: str):
             return json.loads(text)
         except ValueError:
             raise UsageError("a list of rules is given as JSON: '[{\"level\": ...}]'") from None
+    if kind == "map":
+        raw = str(text or "").strip()
+        if not raw or raw == "{}":
+            return {}
+        if raw.startswith("{"):
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                raise UsageError("a map is given as JSON ('{\"key\":\"value\"}') or comma-separated key=value pairs") from None
+            if not isinstance(parsed, dict):
+                raise UsageError("a map is given as a JSON object ('{\"key\":\"value\"}') or key=value pairs")
+            return parsed
+        out = {}
+        for part in raw.split(","):
+            seg = part.strip()
+            if not seg:
+                continue
+            if "=" not in seg:
+                raise UsageError(f"expected key=value pair or JSON object, got {seg!r}")
+            k, v = seg.split("=", 1)
+            out[k.strip()] = v.strip()
+        return out
     return text
 
 

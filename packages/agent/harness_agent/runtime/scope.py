@@ -1129,7 +1129,7 @@ def _python_snippet_literal_paths(code: str) -> tuple[bool, list[str], bool]:
 
 
 def _classify_segment_effect(seg: str) -> str:
-    from harness.runtime.safety import approval as _approval_mod
+    from harness.sdk import approval as _approval_mod
 
     if _approval_mod._SHELL_PUBLISH_RE.search(seg):
         return "publish"
@@ -1472,7 +1472,7 @@ def resolve_action_targets(
 ) -> list[ActionTarget]:
     """Single canonical resolver mapping any structured tool or shell request to the exact
     list of `(Space, effect)` targets it touches."""
-    from harness.runtime.safety import approval as _approval_mod
+    from harness.sdk import approval as _approval_mod
 
     req = request if isinstance(request, dict) else {}
     inp = _approval_mod._extract_input(req)

@@ -8,12 +8,14 @@ autonomous mode, and selectable clone options)."""
 
 import asyncio
 import locale
+import math
 import os
 from types import SimpleNamespace
+from urllib.parse import quote
 
 from .. import model_list
 from ..core import format as formats
-from ..settings import CATALOG_PAGES, page_of as _catalog_page_of
+from ..settings import CATALOG_PAGES, page_of as _catalog_page_of, resolve_page as _catalog_resolve_page
 from . import views
 
 # Keep ORDER/PAGES/KEYS aliases for backward compatibility with callers and tests,
@@ -94,7 +96,7 @@ def en(words, fallback="") -> str:
 
 def resolve_page(name: str) -> str:
     raw = str(name or "").strip().lower()
-    return LEGACY_PAGE_ALIASES.get(raw, raw)
+    return _catalog_resolve_page(raw) or LEGACY_PAGE_ALIASES.get(raw, raw)
 
 
 def sort_identities(rows: list, current_id: str | None = None) -> list:
@@ -154,14 +156,22 @@ def page_title(page_id: str, lang: str = "en") -> str:
 
 
 def shown(description: dict, value, lang: str = "en") -> str:
-    """A value in words: localized choice name, on/off, rule count, or clipped value."""
+    """A value in words: localized choice name, on/off, rule count, map summary, or clipped value."""
     kind = description.get("type") or description.get("kind")
     if kind == "rules":
         n = len(value or ())
         return t(f"{n} 条规则", f"{n} rule{'' if n == 1 else 's'}", lang)
+    if kind == "map":
+        if isinstance(value, dict):
+            pairs = [f"{k}={v}" for k, v in value.items() if v not in (None, "", "default")]
+            if pairs:
+                return formats.clip(", ".join(pairs), 50)
+        return t("默认", "Default", lang)
     if kind == "bool":
         return t("开", "on", lang) if value else t("关", "off", lang)
     if kind == "choice":
+        if value is None and description.get("widget") == "effort":
+            value = "" if description.get("scope") == "identity" else "default"
         return tr((description.get("labels") or {}).get(value), lang, str(value))
     if description.get("widget") == "model" and value in ("", None):
         return t("跟随全局默认", "Follow default", lang)
@@ -180,7 +190,8 @@ def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=Non
         for key, description in keys.items():
             name = f"{section}.{key}"
             page_id = page_of(name, description)
-            if name in LEFT_OUT or description.get("shown") is False:
+            surfaces = description.get("surfaces")
+            if name in LEFT_OUT or description.get("shown") is False or (surfaces and "tui" not in surfaces):
                 continue
             if wanted is not None and page_id not in wanted:
                 continue
@@ -317,6 +328,145 @@ async def _pick_model(host, title: str, current_value: str, lang: str, *, allow_
                 continue
 
 
+async def _resolve_model_entry(host, directory, *, is_identity: bool, own: dict | None) -> dict | None:
+    """Resolve the active model entry (with `efforts` and `options`) for either global or identity scope."""
+    target_id = str((own or {}).get("agent.model") or "").strip() if is_identity else ""
+    if host is not None:
+        try:
+            got_models = await asyncio.to_thread(host.get, "/api/app/models")
+            rows = [m for m in ((got_models or {}).get("models") or ()) if isinstance(m, dict)]
+        except Exception:
+            rows = []
+        if target_id:
+            hit = next((m for m in rows if target_id in (m.get("id"), m.get("model"), f"{m.get('provider')}/{m.get('model')}")), None)
+            if hit is not None:
+                return hit
+        try:
+            app_info = await asyncio.to_thread(host.get, "/api/app")
+            llm = (app_info or {}).get("llm") or {}
+        except Exception:
+            llm = {}
+        if llm.get("id"):
+            hit = next((m for m in rows if m.get("id") == llm.get("id")), None)
+            if hit is not None:
+                return hit
+        if llm.get("model"):
+            return llm
+        if rows:
+            return next((m for m in rows if m.get("enabled") is not False), rows[0])
+    try:
+        return model_list.resolve_entry(directory, target_id or None)
+    except Exception:
+        return None
+
+
+async def _pick_effort(host, directory, row: dict, *, own: dict | None, values: dict, lang: str) -> str | None:
+    """Model-aware reasoning effort picker for both `model.reasoning_effort` and `agent.reasoning_effort`."""
+    is_identity = row.get("scope") == "identity"
+    description = row.get("description") or {}
+    labels_map = description.get("labels") or {}
+    entry = await _resolve_model_entry(host, directory, is_identity=is_identity, own=own)
+    efforts = list((entry or {}).get("efforts") or ())
+    if entry is not None and not efforts:
+        await views.failed(
+            row["title"],
+            t("当前模型不支持调整思考强度", "The selected model does not support adjustable reasoning effort", lang),
+        )
+        return None
+    if entry is not None:
+        choices = (["", "default", *efforts] if is_identity else ["default", *efforts])
+    else:
+        choices = list(description.get("choices") or description.get("bounds") or (["", "default"] if is_identity else ["default"]))
+    global_eff = str(((values or {}).get("model") or {}).get("reasoning_effort") or "default").strip() or "default"
+    effort_labels = (entry or {}).get("effort_labels") or {}
+
+    def label_for(choice: str) -> str:
+        if choice == "" and is_identity:
+            eff_g = global_eff if (not efforts or global_eff in efforts) else "default"
+            g_label = tr(labels_map.get(eff_g), lang, effort_labels.get(eff_g, eff_g))
+            if not str((own or {}).get("agent.model") or "").strip():
+                return t(f"跟随全局默认（{g_label}）", f"Follow global default ({g_label})", lang)
+            return tr(labels_map.get(""), lang, t("跟随全局默认", "Follow global default", lang))
+        if choice in labels_map:
+            return tr(labels_map.get(choice), lang, choice)
+        return str(effort_labels.get(choice) or choice)
+
+    cur = "" if (row.get("value") is None and is_identity) else str(row.get("value") or ("default" if not is_identity else ""))
+    cur_idx = choices.index(cur) if cur in choices else 0
+    picked_idx = await views.choose(
+        row["title"],
+        [label_for(ch) for ch in choices],
+        text=row.get("about") or "",
+        current=cur_idx,
+        hint=t("↑↓ 选择 · Enter 确认 · Esc 取消", "↑↓ move · Enter choose · Esc cancel", lang),
+    )
+    return None if picked_idx is None else choices[picked_idx]
+
+
+async def _edit_model_options(host, directory, row: dict, *, own: dict | None, lang: str) -> dict | None:
+    """Interactive editor for `model.model_options` and `agent.model_options` scoped to the active model."""
+    is_identity = row.get("scope") == "identity"
+    entry = await _resolve_model_entry(host, directory, is_identity=is_identity, own=own)
+    declared = [o for o in ((entry or {}).get("options") or ()) if isinstance(o, dict) and o.get("id")]
+    if not declared:
+        await views.failed(
+            row["title"],
+            t("当前模型没有可配置的扩展选项", "The selected model has no configurable model options", lang),
+        )
+        return None
+    working = dict(row.get("value") or {}) if isinstance(row.get("value"), dict) else {}
+    initial = dict(working)
+    at = 0
+    while True:
+        lines = []
+        for opt in declared:
+            oid = str(opt["id"])
+            oname = str(opt.get("name") or oid)
+            cur = working.get(oid)
+            choices = [c for c in (opt.get("options") or ()) if isinstance(c, dict) and c.get("value")]
+            if cur:
+                hit = next((c for c in choices if c.get("value") == cur), None)
+                shown_val = str((hit or {}).get("name") or cur)
+            else:
+                def_val = opt.get("default")
+                hit = next((c for c in choices if c.get("value") == def_val), None) if def_val else None
+                shown_val = (
+                    t(f"默认（{hit.get('name') or def_val}）", f"Default ({hit.get('name') or def_val})", lang)
+                    if hit else t("默认", "Default", lang)
+                )
+            lines.append(f"{formats.clip(oname, 36):<38} {shown_val}")
+        lines.append(t("✓ 完成并保存", "✓ Done & save", lang))
+        idx = await views.choose(
+            row["title"],
+            lines,
+            current=min(at, len(lines) - 1),
+            hint=t("↑↓ 移动 · Enter 修改 · Esc 完成", "↑↓ move · Enter edit · Esc done", lang),
+        )
+        if idx is None or idx == len(declared):
+            return working if working != initial else None
+        at = idx
+        opt = declared[idx]
+        oid = str(opt["id"])
+        choices = [c for c in (opt.get("options") or ()) if isinstance(c, dict) and c.get("value")]
+        val_keys = [""] + [str(c["value"]) for c in choices]
+        val_labels = [t("默认（跟随继承）", "Default (inherit)", lang)] + [str(c.get("name") or c["value"]) for c in choices]
+        cur_val = str(working.get(oid) or "")
+        cur_v_idx = val_keys.index(cur_val) if cur_val in val_keys else 0
+        picked = await views.choose(
+            str(opt.get("name") or oid),
+            val_labels,
+            current=cur_v_idx,
+            hint=t("↑↓ 选择 · Enter 确认 · Esc 返回", "↑↓ move · Enter select · Esc back", lang),
+        )
+        if picked is None:
+            continue
+        chosen_val = val_keys[picked]
+        if not chosen_val:
+            working.pop(oid, None)
+        else:
+            working[oid] = chosen_val
+
+
 def _rules_spec(section: str, key: str, description: dict):
     """Return a Setting-compatible spec for views._rules, or None when an unknown rules key
     declares no schema fields."""
@@ -334,6 +484,319 @@ def _rules_spec(section: str, key: str, description: dict):
         fields_when=description.get("fields_when") or {},
         kind="rules",
     )
+
+
+def _fetch_optimize(host, identity_id: str, lang: str) -> dict | None:
+    if host is None or not identity_id:
+        return None
+    return host.get(f"/api/agent/optimize?identity={quote(str(identity_id), safe='')}&lang={quote(str(lang or 'en'), safe='')}")
+
+
+def _optimize_values_equal(a, b) -> bool:
+    if a == b:
+        return True
+    if a is None or b is None:
+        return False
+    if isinstance(a, (int, float)) or isinstance(b, (int, float)):
+        try:
+            fa, fb = float(a), float(b)
+            if math.isfinite(fa) and math.isfinite(fb):
+                return abs(fa - fb) < 1e-9
+        except (TypeError, ValueError):
+            pass
+    return str(a) == str(b)
+
+
+def _shorten_home_path(full_path: str, home_dir: str = "") -> str:
+    raw = str(full_path or "").strip()
+    home = str(home_dir or "").strip().rstrip("/\\")
+    if not raw or not home:
+        return raw
+    if raw == home:
+        return "~"
+    if raw.startswith(f"{home}/") or raw.startswith(f"{home}\\"):
+        return f"~{raw[len(home):]}"
+    return raw
+
+
+def format_optimize_row(item: dict, lang: str = "en") -> str:
+    accepted = item.get("state") == "accepted"
+    kind = item.get("action_kind") or "accept"
+    mark = "✓" if accepted else " "
+    title = formats.clip(str(item.get("title") or item.get("key") or ""), 32)
+    from_label = str(item.get("from_label") or "")
+    to_label = str(item.get("to_label") or "")
+    diff = f"{from_label} → {to_label}" if to_label else from_label
+    tag = ""
+    if not accepted:
+        if kind == "move":
+            tag = t(" [移动]", " [Move]", lang)
+        elif kind == "pick_project":
+            tag = t(" [连接]", " [Connect]", lang)
+    return f"{mark} {title:<34} {diff}{tag}".rstrip()
+
+
+def _reconcile_optimize_session(session_items: list[dict], fresh_recs: list[dict], dismissed: dict) -> list[dict]:
+    fresh_by_key = {
+        rec["key"]: rec
+        for rec in (fresh_recs or ())
+        if isinstance(rec, dict) and rec.get("key")
+        and not (rec["key"] in dismissed and _optimize_values_equal(dismissed[rec["key"]], rec.get("recommended_value")))
+    }
+    out: list[dict] = []
+    for item in session_items:
+        key = item.get("key")
+        if not key:
+            continue
+        if item.get("state") == "accepted":
+            out.append(item)
+            continue
+        fresh = fresh_by_key.get(key)
+        if fresh is not None:
+            out.append({
+                **item,
+                "action_kind": fresh.get("action_kind") or item.get("action_kind") or "accept",
+                "title": fresh.get("title") or item.get("title") or key,
+                "recommended_value": fresh.get("recommended_value"),
+                "from_label": fresh.get("from_label", ""),
+                "to_label": fresh.get("to_label", ""),
+            })
+    return out
+
+
+async def optimize_view(host, identity_id: str, *, lang: str = "en") -> list[str]:
+    """Interactive Ghost Bot Optimize view consuming the shared Python SSOT
+    (`GET /api/agent/optimize`) with Accept / Move / Connect / Undo / Dismiss / Restore parity."""
+    if host is None or not identity_id:
+        return []
+    try:
+        payload = await asyncio.to_thread(_fetch_optimize, host, identity_id, lang)
+    except Exception as error:  # noqa: BLE001
+        await views.failed(t("无法加载优化建议", "Could not load recommendations", lang), error)
+        return []
+    if not isinstance(payload, dict) or not payload.get("eligible"):
+        await views.failed(
+            t("无法优化", "Cannot optimize", lang),
+            t("该 Ghost Bot 暂不可优化", "This Ghost Bot is not eligible for optimization", lang),
+        )
+        return []
+
+    name = str(payload.get("name") or identity_id)
+    home_dir = str(payload.get("home_dir") or os.path.expanduser("~"))
+    own_map = dict(payload.get("own") or {})
+    dismissed: dict = {}
+    session_items = [
+        {**rec, "action_kind": rec.get("action_kind") or "accept", "state": "pending"}
+        for rec in (payload.get("recommendations") or ())
+        if isinstance(rec, dict) and rec.get("key")
+    ]
+    applied_notes: list[str] = []
+    at = 0
+
+    async def refresh_after_change() -> None:
+        nonlocal name, home_dir, own_map, session_items
+        try:
+            fresh = await asyncio.to_thread(_fetch_optimize, host, identity_id, lang)
+        except Exception:  # noqa: BLE001
+            return
+        if not isinstance(fresh, dict):
+            return
+        name = str(fresh.get("name") or name)
+        home_dir = str(fresh.get("home_dir") or home_dir)
+        own_map = dict(fresh.get("own") or {})
+        session_items = _reconcile_optimize_session(session_items, fresh.get("recommendations") or [], dismissed)
+
+    while True:
+        pending_count = sum(1 for it in session_items if it.get("state") == "pending")
+        dismissed_count = len(dismissed)
+        top_parts = [t(f"{pending_count} 项建议", f"{pending_count} pending", lang)]
+        if dismissed_count:
+            top_parts.append(t(f"{dismissed_count} 项已忽略", f"{dismissed_count} dismissed", lang))
+        rows = [format_optimize_row(item, lang) for item in session_items]
+        picked = await views.browse(
+            t(f"智能优化 · {name}", f"Optimize · {name}", lang),
+            rows,
+            keys=["a", "u", "d", "r"],
+            current=min(at, max(len(rows) - 1, 0)),
+            top=" · ".join(top_parts),
+            hint=t(
+                "↑↓ 移动 · Enter/a 应用 · u 撤销 · d 忽略 · r 恢复 · Esc 返回",
+                "↑↓ move · Enter/a apply · u undo · d dismiss · r restore · Esc back",
+                lang,
+            ),
+            empty=t("暂无优化建议", "No recommendations", lang),
+        )
+        if picked is None:
+            return applied_notes
+        key, index = picked
+        if index is not None:
+            at = index
+
+        if key == "r":
+            if not dismissed:
+                continue
+            dismissed.clear()
+            try:
+                fresh = await asyncio.to_thread(_fetch_optimize, host, identity_id, lang)
+            except Exception as error:  # noqa: BLE001
+                await views.failed(t("无法刷新建议", "Could not refresh recommendations", lang), error)
+                continue
+            if isinstance(fresh, dict):
+                name = str(fresh.get("name") or name)
+                home_dir = str(fresh.get("home_dir") or home_dir)
+                own_map = dict(fresh.get("own") or {})
+                accepted_by_key = {it["key"]: it for it in session_items if it.get("state") == "accepted"}
+                rebuilt: list[dict] = []
+                seen_keys: set[str] = set()
+                for rec in (fresh.get("recommendations") or ()):
+                    if not isinstance(rec, dict) or not rec.get("key"):
+                        continue
+                    rk = rec["key"]
+                    seen_keys.add(rk)
+                    if rk in accepted_by_key:
+                        rebuilt.append(accepted_by_key[rk])
+                    else:
+                        rebuilt.append({**rec, "action_kind": rec.get("action_kind") or "accept", "state": "pending"})
+                for rk, it in accepted_by_key.items():
+                    if rk not in seen_keys:
+                        rebuilt.append(it)
+                session_items = rebuilt
+                at = 0
+            continue
+
+        if index is None or index >= len(session_items):
+            continue
+        item = session_items[index]
+        kind = item.get("action_kind") or "accept"
+
+        if key in ("enter", "a"):
+            if item.get("state") != "pending":
+                continue
+            item_key = item["key"]
+            if kind == "rename":
+                prev_name = name
+                new_name = str(item.get("recommended_value") or "").strip()
+                try:
+                    await asyncio.to_thread(
+                        host.post,
+                        "/api/agent/identity",
+                        {"action": "rename", "id": identity_id, "name": new_name},
+                    )
+                except Exception as error:  # noqa: BLE001
+                    await views.failed(t("重命名失败", "Failed to rename", lang), error)
+                    continue
+                item["state"] = "accepted"
+                item["had_own"] = True
+                item["prev_own"] = prev_name
+                applied_notes.append(f"{item.get('title') or item_key} ({item_key}) = {new_name}")
+                await refresh_after_change()
+                continue
+
+            if kind == "pick_project":
+                folder = await views.ask(
+                    t("项目文件夹路径", "Project folder path", lang),
+                    "",
+                    hint=t("Enter 连接 · Esc 取消", "Enter connect · Esc cancel", lang),
+                )
+                if not folder or not folder.strip():
+                    continue
+                clean_folder = folder.strip()
+                try:
+                    res = await asyncio.to_thread(
+                        host.post,
+                        "/api/agent/places",
+                        {"identity": identity_id, "action": "project", "folder": clean_folder},
+                    )
+                except Exception as error:  # noqa: BLE001
+                    await views.failed(t("连接失败", "Failed to connect", lang), error)
+                    continue
+                place_id = str((res or {}).get("place") or "")
+                display_target = _shorten_home_path(clean_folder, home_dir)
+                item["state"] = "accepted"
+                item["recommended_value"] = place_id
+                item["to_label"] = display_target
+                item["had_own"] = True
+                item["prev_own"] = None
+                applied_notes.append(f"{item.get('title') or item_key} ({item_key}) = {display_target}")
+                await refresh_after_change()
+                continue
+
+            had_own = item_key in own_map
+            prev_own = own_map.get(item_key) if had_own else None
+            body = {"identity": identity_id, "key": item_key, "value": item.get("recommended_value")}
+            if kind == "move":
+                body["move"] = True
+            try:
+                res = await asyncio.to_thread(host.post, "/api/agent/settings", body)
+            except Exception as error:  # noqa: BLE001
+                await views.failed(
+                    t("移动失败", "Failed to move folder", lang) if kind == "move" else t("应用失败", "Failed to apply", lang),
+                    error,
+                )
+                continue
+            saved_val = ((res or {}).get("values") or {}).get(item_key)
+            if saved_val not in (None, ""):
+                item["recommended_value"] = saved_val
+            item["state"] = "accepted"
+            item["had_own"] = had_own
+            item["prev_own"] = prev_own
+            applied_notes.append(f"{item.get('title') or item_key} ({item_key}) = {item.get('to_label') or item.get('recommended_value')}")
+            await refresh_after_change()
+        elif key == "u":
+            if item.get("state") != "accepted":
+                continue
+            item_key = item["key"]
+            if kind == "rename":
+                prev_name = str(item.get("prev_own") or identity_id).strip()
+                try:
+                    await asyncio.to_thread(
+                        host.post,
+                        "/api/agent/identity",
+                        {"action": "rename", "id": identity_id, "name": prev_name},
+                    )
+                except Exception as error:  # noqa: BLE001
+                    await views.failed(t("撤销失败", "Failed to undo", lang), error)
+                    continue
+                item["state"] = "pending"
+                await refresh_after_change()
+                continue
+
+            if kind == "pick_project":
+                try:
+                    await asyncio.to_thread(
+                        host.post,
+                        "/api/agent/places",
+                        {"identity": identity_id, "action": "disconnect", "place": item.get("recommended_value")},
+                    )
+                except Exception as error:  # noqa: BLE001
+                    await views.failed(t("撤销失败", "Failed to undo", lang), error)
+                    continue
+                item["state"] = "pending"
+                item["recommended_value"] = "__pick_folder__"
+                item["to_label"] = ""
+                await refresh_after_change()
+                continue
+
+            restore_val = item.get("prev_own") if item.get("had_own") else None
+            body = {"identity": identity_id, "key": item_key, "value": restore_val}
+            if kind == "move":
+                body["move"] = True
+            try:
+                await asyncio.to_thread(host.post, "/api/agent/settings", body)
+            except Exception as error:  # noqa: BLE001
+                await views.failed(
+                    t("撤销移动失败", "Failed to undo move", lang) if kind == "move" else t("撤销失败", "Failed to undo", lang),
+                    error,
+                )
+                continue
+            item["state"] = "pending"
+            await refresh_after_change()
+        elif key == "d":
+            if item.get("state") != "pending":
+                continue
+            dismissed[item["key"]] = item.get("recommended_value")
+            session_items.pop(index)
+            at = min(index, max(len(session_items) - 1, 0))
 
 
 async def config_view(directory, client=None, pages=None, title="Settings", host=None) -> list[str]:
@@ -431,6 +894,24 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 lang,
             ))
             about.append(t("在 全部 / 仅本机 / 仅身份 之间切换", "Cycle between All / Global only / Identity only", lang))
+        if pages is None and active_identity and resolved_host is not None:
+            try:
+                opt_snap = await asyncio.to_thread(_fetch_optimize, resolved_host, active_identity, lang)
+            except Exception:  # noqa: BLE001
+                opt_snap = None
+            if isinstance(opt_snap, dict) and opt_snap.get("eligible"):
+                rec_cnt = len(opt_snap.get("recommendations") or ())
+                opt_status = (
+                    t(f"{rec_cnt} 项建议", f"{rec_cnt} recommendation{'' if rec_cnt == 1 else 's'}", lang)
+                    if rec_cnt else t("暂无建议", "No recommendations", lang)
+                )
+                entries.append({"_action": "optimize"})
+                lines.append(t(
+                    f"[智能优化] {opt_status}  ▸ Enter 查看",
+                    f"[Optimize] {opt_status}  ▸ Enter to review",
+                    lang,
+                ))
+                about.append(t(f"身份 {active_identity}", f"identity {active_identity}", lang))
 
         cur_id_meta = next((i for i in identities if i.get("id") == active_identity), None)
         budget_ok = cur_id_meta.get("budget_available", True) if isinstance(cur_id_meta, dict) else True
@@ -476,6 +957,10 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
             scope_filter = order[(order.index(scope_filter) + 1) % len(order)]
             at = 0
             continue
+        if picked.get("_action") == "optimize":
+            applied = await optimize_view(resolved_host, active_identity, lang=lang)
+            changed.extend(applied)
+            continue
 
         row = picked
         description, kind = row["description"], row["description"].get("type") or row["description"].get("kind")
@@ -485,6 +970,10 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 value = not row["value"]
             elif widget == "model":
                 value = await _pick_model(resolved_host, row["title"], str(row["value"] or ""), lang, allow_default=True)
+            elif widget == "effort":
+                value = await _pick_effort(resolved_host, directory, row, own=own, values=values, lang=lang)
+            elif widget == "model_options":
+                value = await _edit_model_options(resolved_host, directory, row, own=own, lang=lang)
             elif kind == "choice":
                 choices = list(description.get("choices") or description.get("bounds") or ())
                 picked_idx = await views.choose(
@@ -557,10 +1046,10 @@ async def identities_view(host, current: str | None):
             here = t("（当前对话）", "(open here)", lang) if row["id"] == current else ""
             rows.append(f"{mark} {row['id'][:14]:<14} {str(row.get('name') or '')[:16]:<16} {model_text:<18} {summary_text} {here}".rstrip())
         picked = await views.browse(
-            t("Ghost Bot 管理", "Ghost Bots", lang), rows, keys=["n", "r", "x"], current=min(at, max(len(rows) - 1, 0)),
+            t("Ghost Bot 管理", "Ghost Bots", lang), rows, keys=["n", "r", "o", "x"], current=min(at, max(len(rows) - 1, 0)),
             top=t("● 当前 Ghost Bot · 排序：当前 → 最近活跃 → 名称", "● current Ghost Bot · sorted: active → recent → name", lang),
-            hint=t("↑↓ 移动 · Enter 切换 · n 新建 · r 重命名 · x 删除 · Esc 返回",
-                   "↑↓ move · Enter use · n new · r rename · x delete · esc back", lang),
+            hint=t("↑↓ 移动 · Enter 切换 · n 新建 · r 重命名 · o 优化 · x 删除 · Esc 返回",
+                   "↑↓ move · Enter use · n new · r rename · o optimize · x delete · esc back", lang),
             empty=t("暂无 Ghost Bot", "No Ghost Bots.", lang),
         )
         if picked is None:
@@ -676,6 +1165,8 @@ async def identities_view(host, current: str | None):
                                        hint=t("Enter 保存 · Esc 取消", "Enter save · Esc cancel", lang))
                 if name and name.strip():
                     await asyncio.to_thread(change, {"action": "rename", "id": row["id"], "name": name.strip()})
+            elif key == "o":
+                await optimize_view(host, row["id"], lang=lang)
             elif key == "x":
                 if await views.confirm(t(f"删除身份 {row['id']}？", f"Delete the identity {row['id']}?", lang),
                                        await asyncio.to_thread(_goes_with, host, row["id"], lang),

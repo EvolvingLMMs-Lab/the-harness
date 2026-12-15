@@ -321,11 +321,12 @@ test('workspace PDF previews are scoped to the local project and can open in the
     const path = 'docs/report & notes.pdf'
     const fullPath = `/project/${path}`
     let ssh = false
+    let hasFullPath = true
     let mime = 'application/pdf'
     let opened = null
     fetchHandler = async (url, opts) => {
         if (url.startsWith('/api/app/place_file')) {
-            return { ok: true, json: async () => ({ path, full_path: fullPath, mime, ssh, binary: true, size: 100 }) }
+            return { ok: true, json: async () => ({ path, full_path: hasFullPath ? fullPath : '', mime, ssh, binary: true, size: 100 }) }
         }
         if (url === '/api/app/open_path') opened = { method: opts.method, body: JSON.parse(opts.body) }
         return { ok: true, json: async () => ({}), text: async () => '{}' }
@@ -336,6 +337,7 @@ test('workspace PDF previews are scoped to the local project and can open in the
     assert.equal(url.pathname, '/api/app/place_file')
     assert.deepEqual(Object.fromEntries(url.searchParams), { identity: 'gemini', place: 'my-project', path, raw: '1', token: 'test-token' })
     assert.match(paneEl.innerHTML, /data-fv="open"/)
+    assert.match(paneEl.innerHTML, /data-act="reveal-local-path" aria-label="Reveal in file manager"[^>]*data-arg="\/project\/docs\/report &amp; notes\.pdf"/)
     await paneEl.onclick({ target: { closest: () => ({ dataset: { fv: 'open', full: fullPath } }) } })
     assert.deepEqual(opened, { method: 'POST', body: { path: fullPath } })
 
@@ -345,7 +347,83 @@ test('workspace PDF previews are scoped to the local project and can open in the
     ssh = true
     mime = 'application/pdf'
     await panel.openFile(app, path)
-    assert.doesNotMatch(paneEl.innerHTML, /fv-pdf|data-fv="open"/)
+    assert.doesNotMatch(paneEl.innerHTML, /fv-pdf|data-fv="open"|data-act="reveal-local-path"/)
+
+    ssh = false
+    hasFullPath = false
+    await panel.openFile(app, path)
+    assert.doesNotMatch(paneEl.innerHTML, /data-act="reveal-local-path"/)
+})
+
+test('artifact headers reveal local paths and show copy only for text artifacts', async () => {
+    const app = makeApp('chat-artifact-toolbar')
+    const fixtures = {
+        'clip.mov': { mime: 'application/octet-stream', copy: null },
+        'still': { mime: 'IMAGE/PNG', copy: null },
+        'wave': { is_video: true, copy: null },
+        'widget.html': { mime: 'text/html', copy: 'Copy HTML' },
+        'report.md': { mime: 'text/markdown', copy: 'Copy Markdown' },
+        'pathless.mp4': { mime: 'video/mp4', copy: null, pathless: true },
+    }
+    fetchHandler = async (url) => {
+        const name = new URL(url, location.href).searchParams.get('name')
+        const { copy, pathless, ...data } = fixtures[name] || {}
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+                ...data,
+                name,
+                ...(pathless ? {} : { path: '/artifacts/' + name }),
+                text: '<h1>Report</h1>',
+            }),
+        }
+    }
+
+    for (const [name, { copy, pathless }] of Object.entries(fixtures)) {
+        await panel.openArtifact(app, name)
+        if (copy) {
+            assert.ok(headEl.innerHTML.includes('data-act="artifact-copy" aria-label="' + copy + '"'))
+        } else {
+            assert.doesNotMatch(headEl.innerHTML, /data-act="artifact-copy"/)
+        }
+        assert.match(paneEl.innerHTML, /data-artifact-view/)
+        if (pathless) {
+            assert.doesNotMatch(headEl.innerHTML, /data-act="reveal-local-path"/)
+        } else {
+            assert.match(headEl.innerHTML, /data-act="reveal-local-path" aria-label="Reveal in file manager"/)
+            assert.ok(headEl.innerHTML.includes('data-arg="/artifacts/' + name + '"'))
+        }
+    }
+})
+
+test('file context follows the active workspace before its file tree is loaded', async () => {
+    const app = makeApp('chat-local-path-context')
+    app.workspaceStats = { [app.chat]: { folder: '/project/worktree', ssh: false } }
+    assert.equal(panel.getContextInfo(app).fileRoot, '/project/worktree')
+    assert.equal(panel.getContextInfo(app).fileSsh, false)
+
+    fetchHandler = async (url) => {
+        if (url.startsWith('/api/app/place_changes')) {
+            return {
+                ok: true,
+                json: async () => ({ folder: 'worktree', root: '/project/changes', files: [] }),
+            }
+        }
+        return { ok: true, json: async () => ({}) }
+    }
+    panel.open(app, 'changes')
+    await panel.render(app)
+    assert.equal(panel.getContextInfo(app).diffRoot, '/project/changes')
+    assert.equal(panel.getContextInfo(app).diffSsh, false)
+
+    app.chat = 'chat-ssh-path-context'
+    app.row = () => ({ place: 'ssh-place' })
+    app.life = { places: [{ kind: 'ssh', id: 'ssh-place' }] }
+    assert.equal(panel.getContextInfo(app).fileRoot, '')
+    assert.equal(panel.getContextInfo(app).fileSsh, true)
+    assert.equal(panel.getContextInfo(app).diffRoot, '')
+    assert.equal(panel.getContextInfo(app).diffSsh, true)
 })
 
 test('workspace markdown, html, svg default to preview with source toggle and line jump switches to source', async () => {

@@ -4,6 +4,40 @@ title: 变更记录
 
 以下记录各个公开版本的变更。
 
+## 0.92.0
+
+- - 启动 `codex-acp` 时，优先通过 `CODEX_PATH` 使用本机安装的较新 `codex` CLI，新发布的 Codex 模型不必等 `codex-acp` 自带的 `@openai/codex` 依赖更新就能出现（显式设置的 `CODEX_PATH`、独立安装和更新的自带版本不受影响）。 - 命令行（`the-harness agents update <id>`）、API（`POST /api/app/acp`，`action="update"`）、桌面端连接器页面和终端都可以更新 ACP Registry 适配器，并提供 `installed_version` 和 `update_available`。 - 适配器或本机 Codex 程序变化时，缓存的 ACP 模型目录和预热的探测会话自动失效；模型目录对话框新增“刷新”按钮。
+- 为共享的 Python SSOT Ghost Bot 智能优化引擎（`GET /api/agent/optimize`）、桌面端弹窗与终端 TUI 新增三项 0 Token 建议：兼容中文标点 `SOUL.md` 提取的显示名对齐建议、拦截全部活跃对话与后台任务且支持可逆物理目录迁移的个人空间目录对齐（`~/.harness/workspaces/<Bot名字>`），以及零目录探测的项目文件夹快捷接入。
+- 新增共享的 Python SSOT Ghost Bot 智能优化引擎（`GET /api/agent/optimize`），同时供桌面端设置页「智能优化」弹窗与终端 TUI（`/settings` 与 `/agent`）消费，给出确定性配置建议并支持原地接受、忽略与撤销。
+- 直连 DeepSeek（`api.deepseek.com`）时，不再把 `reasoning_effort="max"` 悄悄降为 `"high"`；DeepSeek 的 `effort_levels()` 也提供 `"max"`。
+- 在 TaskRun 失败摘要、trace 与对话错误记录中持久化有界 Python 堆栈（复制错误时一并附上），同时保持简洁的单行错误提示，并在上下文压缩、消息裁剪与 SSE 流解析路径中安全处理 `content: None` 及空字段。
+- Python 内核被终止、关闭或从崩溃中恢复时，一并清理它的后代进程和孤儿子进程。
+- 桌面前端与 Harness 版本不兼容时，备用页面会显示版本要求、当前版本和恢复方法。
+- 为 `github` 渠道新增关注仓库回复策略（`local`、`approve`、`auto`）、可选独立机器人 Token（`HARNESS_GITHUB_TOKEN`）、`author_type` 机器人标识、PR 评审与行内评论读取，以及远端只读仓库检查能力（`github.tree`、`github.file`、`github.search`）；同时在核心安全层与 Agent 运行时补齐渠道无关的回复审批策略（`evaluate_policy` 的 `reply_approval`）及未静音渠道的只读行为树技能默认运行支持。
+- 将用户环境与 `PATH` 解析统一收敛至 `harness.core.user_env`（通过 `harness.sdk` 导出）：在会话宿主启动时通过带超时与进程组清理的交互式登录 Shell 探测注入 `PATH` 及白名单工具链/代理/证书变量（保留 `/usr/bin` 之前的原生优先级并提供静态回退），并在可执行文件查找未命中及打开内置终端时按需刷新 `PATH`，无需重启宿主即可识别新安装的 CLI。
+- 新增按身份和全局设置的默认思考强度与模型选项（`agent.reasoning_effort`、`agent.model_options`、`model.model_options`），后端、命令行、桌面端和终端统一按三层优先级取值。
+- 新增可选启用的 `openai_responses` 后端以支持 OpenAI Responses API / Open Responses（`/v1/responses`）协议，包括与 L4 网络隔离共享的统一 URL 解析器、无状态 `store: false` 请求/工具/推理项映射与前缀变更自动失效、完整的索引式 SSE 流式状态机与非流式输出一致性，以及严格的 `incomplete` 与 404/405 诊断错误处理。
+- 新增通用扩展包 UI/TUI 钩子（`host` 模块支持 `ui_plugin`、`chat_commands` 与 `tui_start`，`settings.toml` 支持动态 `options`、`page` 页面挂载与 `surfaces` 前端过滤，桌面端设置页自动渲染扩展包配置项，并补齐静态图片/音频 MIME 类型）。
+
+## 0.91.2
+
+- 在原生工具与 XML `<python>` 两条执行路径中自动从意外 Python `KernelDied` 崩溃（如容器 OOM SIGKILL `-9`、原生崩溃或单次执行超时）中恢复，而不再直接中止整局 `TaskRun` 会话。崩溃的内核会被安全关闭，并同步清理残留的运行中程序/单元状态、重新排队已激活的技能库条目，使下一次 `python` 调用自动拉起全新内核；连续崩溃上限为 `MAX_CONSECUTIVE_KERNEL_CRASHES = 3`，同时保留手动中断、超时墙钟与 SIGTERM 回合终止处理。
+- 模型请求现在会以带抖动退避和默认最多 4 次重试的方式，自动重试瞬时 HTTP/SSE 断连、截断的流式 JSON 分块以及空的完成选项响应。
+- 在 macOS 上，打开桌面应用时，如果空闲宿主的权限归属于其他程序，应用会重新启动宿主，使自己的辅助功能和屏幕录制授权生效。已有会话会继续在原宿主上运行。
+
+## 0.91.1
+
+- 修复 `Service.start()` 在某个身份启动异常且自动修复无匹配项时因缺少 `as error` 触发 `UnboundLocalError` 导致整个 agent 后台服务跳过启动的问题，恢复单身份故障隔离并透出真实错误原因。
+
+## 0.91.0
+
+- 为 `run` 和 `replay` 新增 `--thinking` 参数以显示模型提供商返回的思考过程。ACP 思考分片按时间顺序输出且不重复汇总推理；普通文本、仅答案和 JSON 输出保持默认行为不变。
+- 在 ACP 和原生 API 后端的 1:1 私有主人消息回合中拒绝 `end_turn_silent`，避免回合中途（例如等待后台任务时）误调用而吞掉给主人的可见回复。
+- 在派发宿主工具前按声明的 JSON Schema 校验参数（返回结构化字段错误而非原始 Python `TypeError`），并在轨迹事件与回合摘要中显式呈现被中断或丢弃的工具调用（#566）。
+- OpenAI 兼容提供商（`openai_chat`，含 `custom`、`ollama` 等）现在默认开启 SSE 流式输出并附带 `stream_options.include_usage` 统计 token 用量（遇到拒绝该字段的严格网关时自动降级兼容）。可通过 `config.toml` 的 `model.stream` 或 `models.json` 单条模型的 `stream` 字段按需开关（同时作用于 `openai_chat` 与 `openrouter`）。
+- 终端详情视图（`Ctrl+O` / `/transcript`）现在会加载完整的模型调用详情与思考过程（不再显示被裁剪的空占位行），且多步工具调用回合在工具执行后也能保留非流式返回的思考内容。
+- 对齐终端 TUI 的 `general.thinking` 显示与设置契约及桌面端体验：`collapsed` 模式下普通回复与经典推理项渲染为单行 `· Thought` 标题；`expanded` 模式下在正文输出前将流式思考实时渲染在 `_working()` 上方；已落盘的 `task_step(kind="thought")` 行以限高多行弱化斜体显示（#614）。
+
 ## 0.90.0
 
 - 将审批安全扫描中的解释器检测限定在 heredoc 正文与常规说明参数之外，把 PowerShell/POSIX heredoc 剥离合并为单次扫描，补充 PowerShell `iex`/`invoke-expression` 检测，并加固内联解释器代码中的凭证路径拆分扫描。

@@ -17,7 +17,8 @@ version. Its names, by what they are for:
                    Admission (the host side of a managed kernel: its proposals admitted as units)
     Workers        WORKER_METHODS, create_server, BenchWorker (what a benchmark's worker
                    shares), Action, Observation, Transition, EpisodeCursor, OutcomeToken,
-                   pid_alive, file_lock, hidden_window_kwargs, start_detached, data_url, image_data_url, decode_data_url, encode_png, fit_into,
+                   pid_alive, responsible_process_path, file_lock, hidden_window_kwargs, start_detached,
+                   data_url, image_data_url, decode_data_url, encode_png, fit_into,
                    finite_bounds, validate_vector, validate_position,
                    ShieldResult, PASS, REJECTED, finite, in_screen, bounded, reject,
                    Lanes, free_port, free_ports, OwnPort, git_revision, now, stamp
@@ -31,14 +32,20 @@ version. Its names, by what they are for:
     Services       ensure, McpClient, McpError, McpSession, McpSessionGone, MCP_PROTOCOL_VERSION (an MCP
                    session over another transport), load_services, SERVICES_ROOT, ServiceSpec
     Paths          ROOT, CHECKOUT_ROOT, home, active_packages, import_roots, python_path, third_party, find,
-                   atomic_write, atomic_read_bytes, atomic_read_text (atomic file I/O)
-    Spaces         served_spaces (what the enabled packages serve as spaces, with their declarations)
+                   atomic_write, atomic_read_bytes, atomic_read_text (atomic file I/O),
+                   user_env, hydrate_user_env, refresh_user_path (login-shell/registry PATH SSOT)
+    Packages       load_package_manifest, library_places, scrub_library_value, library_package_name,
+                   send_library
+    Spaces         served_spaces (what the enabled packages serve as spaces, with their declarations),
+                   SpaceEnvironment (a space reached as an environment: connect, local, for_worker),
+                   outcome_message (an outcome as the space gave it)
     Connectors     connectors (mcp_servers, mcp_add, mcp_update, mcp_remove, mcp_enable, mcp_tools,
                    mcp_test, mcp_from_json, mcp_name; agents,
                    agent_add, agent_remove, agent_test, registry_refresh: what harness mcp and
                    harness agents do), onboarding (found, tryout, choose: the model's sources)
     Session host   Host, HttpServer, sessions (LIVE, ENDED, live, word, ended_status), serve_files;
-                   hosts (installed package host extensions);
+                   read_host_address, reachable_host, call_host;
+                   hosts, chat_commands (installed package host extensions);
                    TaskHost, TaskServer (the server a package's API handlers are given, and its tests')
     Settings       data, Settings, check_setting (a value of section.key as kept, or ValueError),
                    settings_schema ({section: {key: Setting}}, with each setting's scope),
@@ -109,6 +116,7 @@ _NAMES = {
     "record_kind": "harness.runtime.events:record_kind",
     "ReactiveFault": "harness.runtime.reactive.rules:ReactiveFault",
     "call_reactive": "harness.runtime.reactive.rules:call_reactive",
+    "Reflexes": "harness.runtime.reactive.tree:Reflexes",
     "Learner": "harness.runtime.learning.learner:Learner",
     "candidate": "harness.runtime.learning.learner:candidate",
     "entry_key": "harness.runtime.learning.learner:entry_key",
@@ -143,6 +151,7 @@ _NAMES = {
     "EpisodeCursor": "harness.core.codec:EpisodeCursor",
     "OutcomeToken": "harness.core.codec:OutcomeToken",
     "pid_alive": "harness.core.procs:pid_alive",
+    "responsible_process_path": "harness.core.procs:responsible_process_path",
     "file_lock": "harness.core.procs:file_lock",
     "SHARED_LOCK_DIR": "harness.core.procs:SHARED_LOCK_DIR",
     "hidden_window_kwargs": "harness.core.procs:hidden_window_kwargs",
@@ -195,8 +204,14 @@ _NAMES = {
     "bench_environment": "harness.packages.provision:bench_environment",
     "environments": "harness.packages.environments",
     "package_sources": "harness.packages.sources",
+    "load_package_manifest": "harness.packages.manifest:load",
+    "library_places": "harness.packages.libraries:_places",
+    "scrub_library_value": "harness.packages.libraries:_scrub",
+    "library_package_name": "harness.packages.libraries:package_name",
+    "send_library": "harness.packages.libraries:send",
     # Services.
     "ensure": "harness.services.broker:ensure",
+    "ensure_package": "harness.packages:ensure",
     "StdioServer": "harness.services.mcp_stdio:StdioServer",
     "McpClient": "harness.services.mcp:McpClient",
     "McpError": "harness.services.mcp:McpError",
@@ -253,12 +268,18 @@ _NAMES = {
     "FRAMES": "harness.core.media:FRAMES",
     # The session host: its client and its HTTP server.
     "Host": "harness.host:Host",
+    "read_host_address": "harness.host:read_address",
+    "reachable_host": "harness.host:_reachable",
+    "call_host": "harness.host.client:_call",
+    "index_file": "harness.host:index_file",
     "HttpServer": "harness.host.http:Server",
     "TaskHost": "harness.host.tasks:TaskHost",
     "TaskServer": "harness.host.tasks:TaskServer",
     "sessions": "harness.host.sessions",
     # The spaces the enabled packages serve ({name: (package, declaration)}: spaces/<name>.toml).
     "served_spaces": "harness.space.serve:provided",
+    "SpaceEnvironment": "harness.space.environment:SpaceEnvironment",
+    "outcome_message": "harness.space.environment:outcome_message",
     # Evaluation (the eval package): experiments, suites, their command line and pages.
     "ResolvedAgent": "harness.config.agent:ResolvedAgent",
     "overridden_agent": "harness.config.agent:overridden_agent",
@@ -301,10 +322,14 @@ _NAMES = {
     "atomic_write": "harness.core:atomic_write",
     "atomic_read_bytes": "harness.core:atomic_read_bytes",
     "atomic_read_text": "harness.core:atomic_read_text",
+    "user_env": "harness.core.user_env",
+    "hydrate_user_env": "harness.core.user_env:hydrate_user_env",
+    "refresh_user_path": "harness.core.user_env:refresh_user_path",
     "ssh": "harness.core.ssh",
     "serve_worker": "harness.core.worker:main",
     "first": "harness.extensions:first",
     "hosts": "harness.extensions:hosts",
+    "chat_commands": "harness.extensions:chat_commands",
     "episodes": "harness.core.episodes",
     "resolve_run": "harness.host:resolve_run",
     "UsageError": "harness.cli:UsageError",

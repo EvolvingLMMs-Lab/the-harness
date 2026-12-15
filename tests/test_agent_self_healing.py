@@ -29,6 +29,9 @@ class _FakeLife:
     def start(self):
         self.alive = True
 
+    def attach_commons(self, space):
+        self.commons = space
+
     def close(self):
         self.alive = False
 

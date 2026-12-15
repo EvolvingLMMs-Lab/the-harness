@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- - Prefer a newer locally installed `codex` CLI via `CODEX_PATH` when launching `codex-acp` so newly released Codex models appear without waiting on `codex-acp`'s bundled `@openai/codex` dependency (while keeping explicit `CODEX_PATH`, standalone installs, and newer bundled copies untouched). - Add ACP Registry adapter updates across CLI (`the-harness agents update <id>`), API (`POST /api/app/acp` `action="update"`), Desktop Connectors UI, and TUI, exposing `installed_version` and `update_available`. - Auto-invalidate cached ACP model catalogs and warm probe sessions when an adapter or local Codex binary changes, and add a `Refresh` button in the model catalog dialog.
+- Consolidate user environment and `PATH` resolution into `harness.core.user_env` (exported via `harness.sdk`): hydrate `PATH` and an allowlist of toolchain/proxy/certificate variables from a bounded interactive login-shell probe at session-host startup (preserving native precedence ahead of `/usr/bin` with static fallback), and refresh `PATH` on executable lookup misses and built-in terminal launches so newly installed CLIs resolve without restarting the host.
+
+## 0.5.2
+
+- Use `--thinking` with `run` or `replay` to display provider-reported reasoning. ACP thought chunks appear chronologically without repeating aggregated reasoning; ordinary text, answer-only and JSON output retain their defaults.
+- Refuse `end_turn_silent` on direct 1:1 private owner message turns across both ACP and native API backends so an accidental mid-turn call (such as waiting for a background task) cannot swallow the visible reply to the owner.
+
 ## 0.5.1
 
 - Clear stale `end_turn_silent` suppression state inside multi-wakeup ACP turns when the agent resumes with a new tool call, a failed or explicit `send` host call, or a subsequent message wave, so resumed live streaming, commentary, and final replies are never swallowed while genuine final silent endings and parallel tool batches remain silent.

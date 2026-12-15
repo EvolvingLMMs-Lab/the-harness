@@ -14,8 +14,6 @@ core: minor
 computer: patch
 ---
 A task given only a folder installs the package of the environment it needs.
-<!-- zh -->
-只给一个目录的任务会自动安装它需要的环境包。
 ```
 
 - **Header**: one line for each component the change touches, `core` (The Harness itself)
@@ -26,8 +24,6 @@ A task given only a folder installs the package of the environment it needs.
     the text says what breaks and what to do instead.
 - **Text**: a sentence or two for the people who use The Harness: what changed for them,
   not how it was done. Write in the present tense.
-- **Chinese**: optional, after a `<!-- zh -->` line. Maintainers translate the rest when
-  they release.
 
 A change people would not notice (a refactor, a faster test) needs a note with an empty
 header, so that the check knows it was decided:

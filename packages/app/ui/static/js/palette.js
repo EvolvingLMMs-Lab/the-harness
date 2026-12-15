@@ -86,7 +86,7 @@ export function openShortcuts() {
     const d = dialog(`<h5>${esc(tt('快捷键', 'Keyboard shortcuts'))}</h5>`
         + GROUPS.map(([id, zh, en]) => `<div class="kg">${esc(tt(zh, en))}</div><div class="keys">`
             + SHORTCUTS.filter((s) => s.group === id).map((s) => `<div class="kr"><span>${esc(nameOf(s))}</span><span class="kk">${keys(s)}</span></div>`).join('') + `</div>`).join('')
-        + `<div class="row"><span class="res"></span><button type="button" class="btn" data-default>${esc(tt('关闭', 'Close'))}</button></div>`)
+        + `<div class="row"><span class="res"></span><button type="button" class="btn" data-default data-dismiss>${esc(tt('关闭', 'Close'))}</button></div>`)
     d.classList.add('wide')
     d.querySelector('.btn').onclick = closeDialog
 }

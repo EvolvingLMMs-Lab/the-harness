@@ -34,7 +34,7 @@ import time
 from urllib.error import URLError
 from urllib.parse import quote
 
-from ..core.procs import file_lock, start_detached
+from ..core.procs import file_lock, responsible_process_path, start_detached
 from ..core.wait import wait_until
 from ..paths import PACKAGE, data, python_path
 from .. import channel
@@ -200,23 +200,27 @@ class Host:
         self.state = None
 
     @classmethod
-    def connect(cls, start: bool = True, *, port: int | None = None, log=None) -> "Host | None":
+    def connect(cls, start: bool = True, *, port: int | None = None, log=None,
+                app_owner: str | None = None) -> "Host | None":
         """The host of this user, started first when none runs (with `start`; else None).
         A host of other code is replaced only when idle. New work cannot silently run
-        under older code. start=False observes an existing host without replacing it."""
+        under older code. start=False observes an existing host without replacing it.
+        The macOS shell passes its responsible executable to replace an idle host
+        whose permissions belong to another program."""
         log = log or (lambda message: None)
-        host = _reachable(read_address())
         if not start:
-            return host
+            return _reachable(read_address())
         check_data()
-        if host is not None:
-            host = _same_code(host, log)
-        if host is not None or not start:
-            return host
-        with _start_lock():
+        if not app_owner:
             host = _reachable(read_address())
             if host is not None:
                 host = _same_code(host, log)
+                if host is not None:
+                    return host
+        with _start_lock():
+            host = _reachable(read_address())
+            if host is not None:
+                host = _same_code(host, log, app_owner=app_owner)
                 if host is not None:
                     return host
             return _spawn(port, log)
@@ -386,10 +390,15 @@ def _reachable(address: dict | None) -> Host | None:
     return host
 
 
-def _same_code(host: Host, log) -> Host | None:
+def _same_code(host: Host, log, *, app_owner: str | None = None) -> Host | None:
     info = host.state
     mine = identity()
     if all(info.get(key) == value for key, value in mine.items()):
+        if app_owner and info.get("running") is False:
+            owner = responsible_process_path(info.get("pid"))
+            if owner and owner != app_owner:
+                log(f"harness: replacing the idle session host whose macOS permissions belong to {owner}")
+                return _replace(host, reuse_if_busy=True)
         return _same_packages(host, log)
     if info.get("running"):
         raise Problem(f"the session host runs different code ({info.get('version')} from {info.get('source')}) "
@@ -419,11 +428,17 @@ def _same_packages(host: Host, log) -> Host | None:
     return _replace(host)
 
 
-def _replace(host: Host) -> None:
+def _replace(host: Host, *, reuse_if_busy: bool = False) -> Host | None:
     """Stop an idle host so that a new one starts; refused when it does not go away."""
     try:
         host.stop()
-    except (RemoteError, URLError, OSError):
+    except RemoteError:
+        if reuse_if_busy:
+            # A session may have opened between GET /api/host and the non-forced stop.
+            current = _reachable(read_address())
+            if current is not None and current.token == host.token and current.state.get("running"):
+                return current
+    except (URLError, OSError):
         pass
     if not wait_until(lambda: _reachable(read_address()) is None, 15, 0.2):
         raise Problem("the previous session host did not stop, so no new one was started",

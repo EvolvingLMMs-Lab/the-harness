@@ -7,6 +7,9 @@
 <p align="center">
   <a href="README.md">English</a> &nbsp;·&nbsp;
   <strong>简体中文</strong> &nbsp;·&nbsp;
+  <a href="README.ja.md">日本語</a> &nbsp;·&nbsp;
+  <a href="README.ko.md">한국어</a> &nbsp;·&nbsp;
+  <a href="README.es.md">Español</a> &nbsp;·&nbsp;
   <a href="https://agent.lmms-lab.com/?lang=zh">Ghost Bot</a> &nbsp;·&nbsp;
   <a href="https://harness.lmms-lab.com/docs/zh-cn/getting-started/quickstart/">快速上手</a> &nbsp;·&nbsp;
   <a href="https://harness.lmms-lab.com/docs/zh-cn/">文档</a> &nbsp;·&nbsp;
@@ -31,6 +34,12 @@
 ## 快速开始
 
 **桌面端应用（macOS · Windows · Linux）：** 从 [GitHub Releases](https://github.com/EvolvingLMMs-Lab/the-harness/releases/latest) 下载安装包（内置 Python 与 `the-harness` 命令行，开箱即用，无需终端配置），或在 macOS (Apple Silicon) 上使用 Homebrew 安装（`brew tap EvolvingLMMs-Lab/tap && brew install --cask EvolvingLMMs-Lab/tap/the-harness`）。
+
+**让 AI Agent 帮你安装** ——直接复制发给你的 Agent：
+
+```text
+请阅读 https://raw.githubusercontent.com/EvolvingLMMs-Lab/the-harness/main/llms-install.md，按步骤在这台电脑上帮我安装并验证 The Harness。
+```
 
 **命令行与终端** *（需要 Python 3.11+）*：
 

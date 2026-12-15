@@ -30,20 +30,27 @@ CLEAN_PACKAGES: tuple[str, ...] = (
     "acp",
     "browser",
     "computer",
+    "dingtalk",
+    "discord",
+    "email",
     "eval",
     "external-agents",
     "feishu",
     "github",
     "local-models",
+    "matrix",
     "mcp-example",
     "mcp-server",
     "perception",
     "qq",
+    "slack",
+    "telegram",
     "watch",
     "workspace",
 )
 
 CORE_TESTS: tuple[str, ...] = (
+    "test_frontend_recovery",
     "test_packages",
     "test_cli",
     "test_model_attribution",
@@ -56,20 +63,30 @@ CORE_TESTS: tuple[str, ...] = (
     "test_provider_feedback",
     "test_cli_prepare",
     "test_release_notes",
+    "test_channel",
     "test_dev_check",
     "test_readme_packages_sync",
     "test_starter_examples",
     "test_host_path",
+    "test_user_env",
     "test_repo_package_ranges",
     "test_community_locales",
     "test_sse_dataless_events_and_annotations",
+    "test_model_transient_retry",
+    "test_openai_responses",
     "test_taskrun_out_program_guard_and_verify_cancel",
+    "test_kernel_crash_recovery",
+    "test_kernel_process_cleanup",
     "test_host_tool_validation",
     "test_registry_sync",
+    "test_output_token_defaults_and_truncation",
+    "test_ui_plugin_hooks",
+    "test_error_traceback_and_none_content",
 )
 
 AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_agent_package_layout",
+    "test_agent_self_healing",
     "test_atomic_stop_and_interruption",
     "test_background_maintenance_lane",
     "test_approval_place_scope",
@@ -117,7 +134,17 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_app_terminal_shell",
     "test_tree_git_option_injection",
     "test_windows_isolation_and_codex_mcp_approval",
+    "test_acp_codex_binary_and_update",
     "test_auto_title_fixes",
+    "test_bt_skill_waiting_protocol",
+    "test_affinity_reservoir_example",
+    "test_identity_model_defaults_ssot",
+    "test_identity_optimize_ssot",
+    "test_digest_skill_example",
+    "test_chats_sqlite_lock_resilience",
+    "test_github_bt_repo_responder",
+    "test_antigravity_acp_host_bridge",
+    "test_consolidation_anti_bloat",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
@@ -126,17 +153,24 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_package_source_recovery",
     "test_cli_prepare",
     "test_release_notes",
+    "test_channel",
     "test_dev_check",
     "test_readme_packages_sync",
     "test_starter_examples",
     "test_atomic_io",
     "test_host_path",
+    "test_user_env",
     "test_repo_package_ranges",
     "test_sse_dataless_events_and_annotations",
+    "test_model_transient_retry",
+    "test_openai_responses",
     "test_taskrun_out_program_guard_and_verify_cancel",
+    "test_kernel_crash_recovery",
+    "test_kernel_process_cleanup",
     "test_folder_watcher_windows_parity",
     "test_windows_hidden_subprocesses",
     "test_windows_isolation_and_codex_mcp_approval",
+    "test_acp_codex_binary_and_update",
     "test_app_host_path_and_symlink_safety",
     "test_app_terminal_shell",
     "test_l4_approval_spoof_and_shell_classification",
@@ -144,6 +178,13 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_maintenance_scoped_eviction_readback_and_preview",
     "test_host_tool_validation",
     "test_registry_sync",
+    "test_bt_skill_waiting_protocol",
+    "test_affinity_reservoir_example",
+    "test_output_token_defaults_and_truncation",
+    "test_chats_sqlite_lock_resilience",
+    "test_ui_plugin_hooks",
+    "test_error_traceback_and_none_content",
+    "test_antigravity_acp_host_bridge",
 )
 
 AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (
@@ -170,6 +211,7 @@ def build_pythonpath(root: Path = ROOT, existing: str | None = None, sep: str = 
 def js_test_files(root: Path = ROOT) -> list[str]:
     """Return sorted relative JS test file paths for `node --test`."""
     found = sorted(glob.glob(str(root / "packages/app/ui/static/js/*.test.mjs")))
+    found.extend(sorted(glob.glob(str(root / "plugins/*/tests/*.test.mjs"))))
     md_test = root / "tests/markdown.test.mjs"
     if md_test.is_file():
         found.append(str(md_test))
@@ -221,7 +263,8 @@ def run_group(group: str, *, base: str = "origin/main", root: Path = ROOT, verbo
             print("No JS test files found.", file=sys.stderr)
             return 1
         node = os.environ.get("HARNESS_TEST_NODE") or "node"
-        return _run([node, "--test", *files], env=base_env, cwd=root)
+        env = {**base_env, "HARNESS_TEST_PYTHON": base_env.get("HARNESS_TEST_PYTHON") or py}
+        return _run([node, "--test", *files], env=env, cwd=root)
 
     if group == "packages":
         env = {**base_env, "PYTHONPATH": build_pythonpath(root, base_env.get("PYTHONPATH"))}

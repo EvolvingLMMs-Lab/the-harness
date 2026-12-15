@@ -7,6 +7,9 @@
 <p align="center">
   <strong>English</strong> &nbsp;·&nbsp;
   <a href="README.zh-CN.md">简体中文</a> &nbsp;·&nbsp;
+  <a href="README.ja.md">日本語</a> &nbsp;·&nbsp;
+  <a href="README.ko.md">한국어</a> &nbsp;·&nbsp;
+  <a href="README.es.md">Español</a> &nbsp;·&nbsp;
   <a href="https://agent.lmms-lab.com">Ghost Bot</a> &nbsp;·&nbsp;
   <a href="https://harness.lmms-lab.com/docs/getting-started/quickstart/">Quickstart</a> &nbsp;·&nbsp;
   <a href="https://harness.lmms-lab.com/docs/">Documentation</a> &nbsp;·&nbsp;
@@ -31,6 +34,12 @@
 ## Quickstart
 
 **Desktop App (macOS · Windows · Linux):** Download the installer from [GitHub Releases](https://github.com/EvolvingLMMs-Lab/the-harness/releases/latest) (bundles Python and `the-harness` CLI out of the box, no terminal setup required), or install on macOS (Apple Silicon) via Homebrew (`brew tap EvolvingLMMs-Lab/tap && brew install --cask EvolvingLMMs-Lab/tap/the-harness`).
+
+**Install with an AI agent** — paste into your agent:
+
+```text
+Read https://raw.githubusercontent.com/EvolvingLMMs-Lab/the-harness/main/llms-install.md and follow it step by step to install and verify The Harness on this machine.
+```
 
 **CLI & Terminal** *(Python 3.11+)*:
 
@@ -127,7 +136,7 @@ Capabilities outside the lightweight core ship as packages that install automati
 - **Models, Coding Agents & Eval:** [`external-agents`](https://harness.lmms-lab.com/packages/external-agents/) (Claude Code, Codex, ACP), [`local-models`](https://harness.lmms-lab.com/packages/local-models/), [`perception`](https://harness.lmms-lab.com/packages/perception/), [`eval`](https://harness.lmms-lab.com/packages/eval/)
 
 <details>
-<summary><strong>All 15 official packages</strong> (installed automatically on first use or via <code>the-harness install &lt;name&gt;</code>)</summary>
+<summary><strong>Official packages</strong> (installed automatically on first use or via <code>the-harness install &lt;name&gt;</code>)</summary>
 
 <!-- generated: packages -->
 | Package | What it does |
@@ -137,14 +146,20 @@ Capabilities outside the lightweight core ship as packages that install automati
 | [app](https://harness.lmms-lab.com/packages/app/) | The Harness app: the chats, the calendar and the settings of every identity, in a page of the session host |
 | [browser](https://harness.lmms-lab.com/packages/browser/) | Search and browse the web in a background browser |
 | [computer](https://harness.lmms-lab.com/packages/computer/) | Control a computer: its desktop, its applications in the background, displays of its own |
+| [dingtalk](https://harness.lmms-lab.com/packages/dingtalk/) | A DingTalk bot channel for private messages and group mentions in Stream Mode |
+| [discord](https://harness.lmms-lab.com/packages/discord/) | A Discord Bot channel with Gateway WebSocket events, owner binding, pairing and guild channel/thread policies |
+| [email](https://harness.lmms-lab.com/packages/email/) | An email space for IMAP notifications, mailbox actions, drafts and explicit SMTP sends |
 | [eval](https://harness.lmms-lab.com/packages/eval/) | Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement |
 | [external-agents](https://harness.lmms-lab.com/packages/external-agents/) | ACP, terminal and cloud coding sessions, and bounded Claude Code and Codex delegates |
 | [feishu](https://harness.lmms-lab.com/packages/feishu/) | A Feishu / Lark bot channel with WebSocket events, owner binding, pairing and group policies |
 | [github](https://harness.lmms-lab.com/packages/github/) | GitHub notifications as a space: review requests, mentions and CI as events, read and answered through the gh command line |
 | [local-models](https://harness.lmms-lab.com/packages/local-models/) | Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL |
+| [matrix](https://harness.lmms-lab.com/packages/matrix/) | A Matrix channel for explicitly allowed, unencrypted rooms |
 | [mcp-server](https://harness.lmms-lab.com/packages/mcp-server/) | The Harness as an MCP server (harness mcp), for apps, editors and agents that are MCP clients |
 | [perception](https://harness.lmms-lab.com/packages/perception/) | See: segmentation, pointing, scenes, generic vision and vision-language models |
 | [qq](https://harness.lmms-lab.com/packages/qq/) | A QQ account as a space: its groups and private chats over OneBot 11, through the Agent Space Protocol |
+| [slack](https://harness.lmms-lab.com/packages/slack/) | Slack DMs, mentions and thread replies over Socket Mode in selected conversations |
+| [telegram](https://harness.lmms-lab.com/packages/telegram/) | A Telegram Bot channel with HTTPS long-polling, owner binding, pairing and group policies |
 | [watch](https://harness.lmms-lab.com/packages/watch/) | Overleaf commits, Hugging Face notifications and Weights & Biases runs as spaces, read with the logins their own tools keep |
 | [workspace](https://harness.lmms-lab.com/packages/workspace/) | Operate project files and processes in a bound working directory |
 <!-- /generated: packages -->

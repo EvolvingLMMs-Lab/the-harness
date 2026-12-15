@@ -46,7 +46,7 @@ import traceback
 from xml.sax.saxutils import escape
 
 from .. import channel
-from ..core.procs import hidden_window_kwargs
+from ..core.procs import hidden_window_kwargs, responsible_process_path
 from ..problems import Problem, explain
 
 NAME = f"{channel.product()} host"
@@ -481,11 +481,23 @@ def _ended(code: int, began: float, log: Path, written: int, answered: bool):
                    "open The Harness, or run harness, to start it again", code="host_stopped", log=log)
 
 
+def _app_owner() -> str | None:
+    """The shell's executable if macOS attributes this helper to that shell."""
+    if system() != "macos" or not os.environ.get(COMMAND_ENV):
+        return None
+    try:
+        launcher = os.path.realpath(command()[0])
+    except (ValueError, OSError):
+        return None
+    owner = responsible_process_path(os.getpid())
+    return owner if owner == launcher else None
+
+
 def page() -> dict:
     """The session host (started when none runs) and its app page: {url, token, page}."""
     from . import Host
 
-    host = Host.connect(log=lambda line: print(line, file=sys.stderr))
+    host = Host.connect(log=lambda line: print(line, file=sys.stderr), app_owner=_app_owner())
     return {"url": host.url, "token": host.token, "page": host.page()}
 
 

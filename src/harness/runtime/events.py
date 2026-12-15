@@ -185,6 +185,7 @@ EVENTS = {
     "finish_refused": {"source": "harness", "shown": True},
     "wrap_up": {"source": "program", "shown": False},
     "kernel_died": {"source": "harness", "shown": False},
+    "kernel_recovered": {"source": "harness", "shown": False},
     "interrupted": {"source": "harness", "shown": False},
     "error": {"source": "harness", "shown": False},
     "cleanup_error": {"source": "harness", "shown": False},

@@ -28,14 +28,28 @@ export async function draw(ctx) {
 
     modelsList = (gotModels && gotModels.models) || []
     globalLlm = (appStatus && appStatus.llm) || {}
-    const defaultLabel = globalLlm.model ? models.modelLabel(globalLlm) : tt('未配置', 'Not set')
     const mine = ctx.value('agent.model') || ''
     const chosen = modelsList.find((m) => m.id === mine)
-    const triggerLabel = chosen
-        ? models.modelLabel(chosen)
-        : mine
-            ? mine
-            : tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`)
+    const globalEntry = modelsList.find((m) => m.id === globalLlm.id) || (globalLlm.model ? globalLlm : null)
+    const effectiveEntry = chosen || globalEntry
+    const effEffort = models.resolveEffectiveEffort({
+        modelEntry: effectiveEntry,
+        identityEffort: ctx.value('agent.reasoning_effort') || '',
+        globalEffort: ctx.value('model.reasoning_effort') || globalLlm.effort || '',
+    })
+    const effOpts = models.resolveEffectiveModelOptions({
+        modelEntry: effectiveEntry,
+        identityModel: mine,
+        identityOptions: ctx.value('agent.model_options') || {},
+        globalOptions: ctx.value('model.model_options') || globalLlm.model_options || {},
+    })
+    const triggerHtml = effectiveEntry
+        ? models.modelSummaryHtml(effectiveEntry, {
+            effort: effEffort,
+            modelOptions: effOpts,
+            followDefault: !mine,
+        })
+        : esc(mine || tt('跟随全局默认（未配置）', 'Follow global default (Not set)'))
 
     const liveIdent = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
     const avPreset = (liveIdent && liveIdent.avatar_preset) || (p && p.avatar_preset) || 'ghost-cyan'
@@ -51,7 +65,7 @@ export async function draw(ctx) {
     const overview = `<div class="lg">${tt('身份信息', 'Identity')}</div>`
         + `<div class="sr" data-avatar-row><div><b>${tt('头像', 'Avatar')}</b><small data-av-status role="status"></small></div><div class="ctl">${renderAvatarPickerHtml({ preset: avPreset, existingIdentity: avIdent })}</div></div>`
         + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
-        + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ label: triggerLabel, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
+        + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ html: triggerHtml, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
         + `<div class="sr" data-ws-path-row><div><b id="sr-ws-path">${tt('个人空间目录', 'Personal space folder')}</b>${wsSub ? `<small data-ws-sub>${esc(wsSub)}</small>` : ''}</div><div class="ctl bw-path-row"><input type="text" aria-labelledby="sr-ws-path" data-ws-path value="${esc(wsPathVal)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></div>`
         + `<div class="sr" data-ws-quota-row><div><b id="sr-ws-quota">${tt('个人空间上限 (MB)', 'Personal space limit (MB)')}</b></div><div class="ctl"><input type="number" aria-labelledby="sr-ws-quota" data-ws-quota min="0" max="1048576" step="128" value="${wsQuotaVal != null ? esc(String(wsQuotaVal)) : ''}" placeholder="1024"></div></div>`
         + ctx.setting('agent.improvement_program')
@@ -186,30 +200,105 @@ export function wire(ctx, pane) {
     const btn = pane.querySelector('[data-own-model]')
     if (btn) {
         const defaultLabel = globalLlm.model ? models.modelLabel(globalLlm) : tt('未配置', 'Not set')
-        btn.onclick = () => {
-            models.openModelPicker(btn, {
-                modelsList,
-                selectedId: btn.dataset.value || '',
+        const resolveEffectiveEntry = (modelId) => {
+            const chosen = modelId ? modelsList.find((m) => m.id === modelId) : null
+            const globalEntry = modelsList.find((m) => m.id === globalLlm.id) || (globalLlm.model ? globalLlm : null)
+            return chosen || globalEntry
+        }
+        const getMenuState = () => {
+            const selectedId = btn.dataset.value || ''
+            const m = resolveEffectiveEntry(selectedId)
+            const efforts = Array.isArray(m && m.efforts) ? m.efforts : []
+            const gEff = ctx.value('model.reasoning_effort') || globalLlm.effort || 'default'
+            const curIdEff = ctx.value('agent.reasoning_effort') || ''
+            const effResolved = models.resolveEffectiveEffort({
+                modelEntry: m,
+                identityEffort: curIdEff,
+                globalEffort: gEff,
+            })
+            const effG = (gEff && gEff !== 'default' && efforts.includes(gEff)) ? gEff : 'default'
+            const followEffLabel = !selectedId
+                ? tt(`跟随全局默认（${models.effortLabel(effG, m)}）`, `Follow global default (${models.effortLabel(effG, m)})`)
+                : tt('跟随全局默认', 'Follow global default')
+            const effortChoices = [
+                { value: '', label: followEffLabel },
+                { value: 'default', label: tt('模型默认', "Model's default") },
+                ...efforts.map((e) => ({ value: e, label: models.effortLabel(e, m) })),
+            ]
+            const resolvedOpts = models.resolveEffectiveModelOptions({
+                modelEntry: m,
+                identityModel: selectedId,
+                identityOptions: ctx.value('agent.model_options') || {},
+                globalOptions: ctx.value('model.model_options') || globalLlm.model_options || {},
+            })
+            return {
+                modelEntry: m,
+                selectedId,
                 defaultId: globalLlm.id || '',
                 defaultLabel,
+                modelsList,
+                effort: effResolved,
+                effortSelected: curIdEff,
+                effortDisplay: !curIdEff
+                    ? (effResolved && effResolved !== 'default' ? models.effortLabel(effResolved, m) : tt('全局默认', 'Global default'))
+                    : curIdEff === 'default'
+                        ? tt('模型默认', "Model's default")
+                        : models.effortLabel(curIdEff, m),
+                effortChoices,
+                modelOptions: resolvedOpts,
+            }
+        }
+        const refreshTrigger = () => {
+            const st = getMenuState()
+            const lbl = btn.querySelector('.mp-label')
+            if (!lbl) return
+            lbl.innerHTML = st.modelEntry
+                ? models.modelSummaryHtml(st.modelEntry, {
+                    effort: st.effort,
+                    modelOptions: st.modelOptions,
+                    followDefault: !st.selectedId,
+                })
+                : esc(st.selectedId || tt('跟随全局默认（未配置）', 'Follow global default (Not set)'))
+        }
+        btn.onclick = () => {
+            models.openModelConfigPopover(btn, {
+                getState: getMenuState,
                 allowDefault: true,
+                side: 'bottom',
                 align: 'end',
                 onAddProvider: () => ctx.app.openSettings('model'),
                 onManage: () => ctx.app.openSettings('model'),
                 onCatalogModels: (allModels) => { modelsList = allModels },
-                onSelect: (m, allModels) => {
+                onSelectModel: async (m, allModels) => {
                     if (Array.isArray(allModels)) modelsList = allModels
                     const val = m ? m.id : ''
                     if (val === (btn.dataset.value || '')) return
-                    lock(btn, ctx.save('agent.model', val).then((r) => {
+                    await lock(btn, ctx.save('agent.model', val).then((r) => {
                         if (!r.ok) return flash(btn.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
                         btn.dataset.value = val
-                        const lbl = btn.querySelector('.mp-label')
-                        if (lbl) lbl.textContent = m ? models.modelLabel(m) : tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`)
+                        refreshTrigger()
                         flash(btn.parentElement, tt('已保存', 'Saved'))
                         ctx.app.reloadIdentities()
                         ctx.app.modelHint()
                     }))
+                },
+                onSelectEffort: async (lvl) => {
+                    const r = await ctx.save('agent.reasoning_effort', lvl || null)
+                    if (!r.ok) return flash(btn.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
+                    refreshTrigger()
+                    flash(btn.parentElement, tt('已保存', 'Saved'))
+                    ctx.app.reloadIdentities()
+                    ctx.app.modelHint()
+                },
+                onSelectOption: async (optId, optVal) => {
+                    const cur = ctx.value('agent.model_options') || {}
+                    const nextMap = { ...(typeof cur === 'object' && cur ? cur : {}), [optId]: optVal }
+                    const r = await ctx.save('agent.model_options', nextMap)
+                    if (!r.ok) return flash(btn.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
+                    refreshTrigger()
+                    flash(btn.parentElement, tt('已保存', 'Saved'))
+                    ctx.app.reloadIdentities()
+                    ctx.app.modelHint()
                 },
             })
         }

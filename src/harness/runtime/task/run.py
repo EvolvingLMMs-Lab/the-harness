@@ -38,6 +38,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import threading
 import time
+import traceback
 from types import SimpleNamespace
 import uuid
 
@@ -93,6 +94,8 @@ PROMPT_ADDED = "From now on, in addition to your instructions:\n{text}"
 PROMPT_REMOVED = "This part of your instructions no longer holds:\n{text}"
 LIBRARY_CHANGED = ("The entries of your library in force changed. This list replaces the one in your instructions:\n"
                    "{text}")
+# Maximum consecutive unexpected Python kernel crashes before failing closed (Axiom F6).
+MAX_CONSECUTIVE_KERNEL_CRASHES = 3
 
 
 def _guide_page(file) -> str:
@@ -269,6 +272,7 @@ class TaskRun:
         self._lazy_kernel = bool(config.runtime.get("lazy_kernel", False))
         self._kernel_factory = None
         self._kernel_lock = threading.Lock()
+        self._consecutive_kernel_crashes = 0
         self.host_tools = None
         self.system_extra = None
         self.turn_context = None
@@ -2510,12 +2514,16 @@ class TaskRun:
                                          **({"images": images} if images else {})}, ensure_ascii=False))
 
         if start and self._recorded_last is not None and self._recorded_last[0] == start - 1:
-            parts = content_parts(messages[start - 1]["content"])
+            parts = content_parts(messages[start - 1].get("content"))
             line("user", parts[self._recorded_last[1]:])
         for message in messages[start:]:
             parts = content_parts(message.get("content"))
             if not parts and message.get("tool_calls"):
-                calls = [f"{(c.get('function') or {}).get('name')}(...)" for c in message["tool_calls"]]
+                calls = [
+                    f"{(c.get('function') or {}).get('name')}(...)"
+                    for c in (message.get("tool_calls") or ())
+                    if isinstance(c, dict)
+                ]
                 parts = [{"type": "input_text", "text": " ".join(calls)}]
             line(message["role"], parts)
         self._recorded = len(messages)
@@ -2711,10 +2719,14 @@ class TaskRun:
         request = deepcopy(messages) if self._images else text_only(deepcopy(messages))
         request = strip_prior_turn_reasoning(request, getattr(self, "_turn_msg_start", 0))
         ask = {"type": "input_text", "text": decisions.COMPACT}
-        if request[-1]["role"] == "user":
-            content = request[-1]["content"]
-            request[-1]["content"] = [*([{"type": "input_text", "text": content}] if isinstance(content, str)
-                                        else content), ask]
+        if request and request[-1].get("role") == "user":
+            content = request[-1].get("content")
+            base_parts = (
+                [{"type": "input_text", "text": content}]
+                if isinstance(content, str)
+                else (list(content) if isinstance(content, list) else [])
+            )
+            request[-1]["content"] = [*base_parts, ask]
         else:
             request.append({"role": "user", "content": [ask]})
         return request
@@ -2849,7 +2861,7 @@ class TaskRun:
                 lines.append(f"Earlier summary so far:\n{running}\n")
             lines.append(f"Transcript segment {idx}/{len(chunks)} ({len(chunk)} messages):")
             for msg in chunk:
-                lines.append(f"[{msg.get('role', 'user')}] {msg.get('content', '')}")
+                lines.append(f"[{msg.get('role', 'user')}] {msg.get('content') or ''}")
             lines.append("\n" + decisions.COMPACT)
             req = [{"role": "user", "content": [{"type": "input_text", "text": "\n".join(lines)}]}]
             try:
@@ -2990,18 +3002,37 @@ class TaskRun:
                 f"{number}. {said}" for number, said in enumerate(self._said, 1))
         before = len(messages)
         with self._condition:
-            first = dict(messages[0])
-            content = first["content"]
-            first["content"] = [
-                *([{"type": "input_text", "text": content}] if isinstance(content, str)
-                  else [part for part in content if not part.get("summary")]),
+            summary_parts = [
                 {"type": "input_text", "text": decisions.COMPACTED.format(
                     summary=text, record=self.directory / RECORD_FILE), "summary": True},
                 *([{"type": "input_text", "text": decisions.GUIDES_READ.format(
                     names=", ".join(f'"{name}"' for name in self._guides_read)), "summary": True}]
-                  if self._guides_read else [])]
+                  if self._guides_read else []),
+            ]
+            if messages and isinstance(messages[0], dict) and messages[0].get("role") == "user":
+                first = dict(messages[0])
+                content = first.get("content")
+                first_parts = (
+                    [{"type": "input_text", "text": content}]
+                    if isinstance(content, str)
+                    else (
+                        [part for part in content if not (isinstance(part, dict) and part.get("summary"))]
+                        if isinstance(content, list)
+                        else []
+                    )
+                )
+                first["content"] = [*first_parts, *summary_parts]
+            else:
+                first = {"role": "user", "content": summary_parts}
             self._record()
-            messages[:] = [first, *messages[max(kept, 1):]]
+            tail_start = max(kept, 1)
+            while (
+                tail_start < len(messages)
+                and isinstance(messages[tail_start], dict)
+                and messages[tail_start].get("role") == "tool"
+            ):
+                tail_start += 1
+            messages[:] = [first, *messages[tail_start:]]
             # (Everything that is left has been written: the summary itself is not a message.)
             self._recorded, self._recorded_last = len(messages), None
             # The next request's record replaces every message the trace has (rebuild_messages).
@@ -3020,12 +3051,15 @@ class TaskRun:
         # message the next call ends with, is told as it is now, not as it was before the summary.
         with self._condition:
             last = messages[-1]
-            stale = (last["role"] == "user" and not isinstance(last["content"], str)
-                     and any(part.get("ambient") for part in last["content"]))
+            last_content = last.get("content")
+            stale = (last.get("role") == "user" and isinstance(last_content, list)
+                     and any(isinstance(part, dict) and part.get("ambient") for part in last_content))
         if stale:
             fresh = self._ambient(loop)
             with self._condition:
-                last["content"] = [part for part in last["content"] if not part.get("ambient")] + [fresh]
+                last_content = last.get("content")
+                if isinstance(last_content, list):
+                    last["content"] = [part for part in last_content if not (isinstance(part, dict) and part.get("ambient"))] + [fresh]
         self.trace.emit("compaction", action="done", how=how, tokens=tokens, messages_before=before,
                         messages=len(messages), summary=text, **detail)
         self._save()
@@ -3076,6 +3110,37 @@ class TaskRun:
                 self.trace.emit("private_paths", paths=list(self.profile["private_paths"]),
                                 guarded=self.kernel.private)
             return self.kernel
+
+    def _recover_dead_kernel(self, dead_kernel) -> None:
+        """Close a crashed kernel, detach it, drop dangling program/unit state, and re-enqueue
+        previously active library entries so they re-activate on the respawned kernel."""
+        if dead_kernel is not None:
+            try:
+                dead_kernel.close()
+            except Exception:
+                pass
+        with self._kernel_lock:
+            if dead_kernel is None or self.kernel is dead_kernel:
+                self.kernel = None
+        with self._condition:
+            self._programs.clear()
+            self._units.clear()
+            self._asked.clear()
+            if self._still_since is None:
+                self._still_since = time.time()
+            for key, entry in self._active_library.items():
+                self._activation_queue.setdefault(key, entry)
+            self._active_library.clear()
+
+    @staticmethod
+    def _kernel_recovery_feedback(error: KernelDied) -> str:
+        return (
+            f"KernelDied: {error}\n"
+            "The Python kernel process exited unexpectedly (for example, due to OOM/SIGKILL, "
+            "a native crash, or a cell timeout). In-memory variables and definitions from the "
+            "previous kernel were lost. A fresh Python kernel will start automatically on your "
+            "next python call."
+        )
 
     def run(self) -> dict:
         """Run the conversation to its end and return its summary (the status of its last
@@ -3382,9 +3447,12 @@ class TaskRun:
             trace.emit("interrupted")
             raise
         except Exception as error:
+            tb = _format_bounded_traceback()
             summary["status"] = "error"
             summary["error"] = f"{type(error).__name__}: {error}"
-            trace.emit("error", message=summary["error"])
+            if tb:
+                summary["error_traceback"] = tb
+            trace.emit("error", message=summary["error"], **({"traceback": tb} if tb else {}))
         finally:
             self._close_episode(token)
         return summary
@@ -3442,6 +3510,7 @@ class TaskRun:
         until the user says how to go on."""
         summary, trace = self.summary, self.trace
         summary.pop("error", None)
+        summary.pop("error_traceback", None)
         from copy import deepcopy
         with self._condition:
             self._turns += 1
@@ -3454,7 +3523,7 @@ class TaskRun:
             self._turn_compacted = False
             pre_len = len(self.messages)
             pre_last_content = (
-                deepcopy(self.messages[-1]["content"])
+                deepcopy(self.messages[-1].get("content"))
                 if self.messages and self.messages[-1].get("role") == "user"
                 else None
             )
@@ -3479,12 +3548,18 @@ class TaskRun:
                 trace.emit("interrupted")
                 reason = "interrupted"
             else:
+                tb = _format_bounded_traceback()
                 summary["error"] = f"{type(error).__name__}: {error}"
-                trace.emit("error", message=summary["error"])
+                if tb:
+                    summary["error_traceback"] = tb
+                trace.emit("error", message=summary["error"], **({"traceback": tb} if tb else {}))
                 reason = "error"
         except Exception as error:
+            tb = _format_bounded_traceback()
             summary["error"] = f"{type(error).__name__}: {error}"
-            trace.emit("error", message=summary["error"])
+            if tb:
+                summary["error_traceback"] = tb
+            trace.emit("error", message=summary["error"], **({"traceback": tb} if tb else {}))
             reason = "error"
         with self._condition:
             self._interrupt = False
@@ -3727,12 +3802,14 @@ class TaskRun:
                 trace.emit("malformed_dropped", messages=dropped)
                 loop.malformed_from = None
             return "tool_calls", tool_calls
-        if (not reply.text.strip() and reply.usage.get("finish_reason") != "length"
+        finish_reason = str(reply.usage.get("finish_reason") or "")
+        is_incomplete = finish_reason == "length" or finish_reason.startswith("incomplete")
+        if (not reply.text.strip() and not is_incomplete
                 and loop.empties < decisions.EMPTY_RETRIES):
             return "empty", None
         loop.empties = 0
         # An empty reply is a format error after EMPTY_RETRIES, never an answer.
-        plain = (reply.usage.get("finish_reason") != "length"
+        plain = (not is_incomplete
                  and bool(reply.text.strip()) and not looks_like_action(reply.text))
         if self.uses_native_tools and plain:
             parsed = ProtocolError("plain prose reply")
@@ -3740,8 +3817,10 @@ class TaskRun:
             presentation = {"kind": "message", "body": reply.text.strip()}
         else:
             try:
-                if reply.usage.get("finish_reason") == "length":
+                if finish_reason == "length":
                     raise ProtocolError("The reply was truncated; nothing ran")
+                if finish_reason.startswith("incomplete"):
+                    raise ProtocolError(f"The reply was incomplete ({finish_reason}); nothing ran")
                 parsed = parse_reply(reply.text, loop.kinds)
                 parsed.program = (loop.actions(parsed.body, skills=frozenset(loop.skills),
                                                allow_skills=bool(self.config.runtime.get("fixed_skills", False)))
@@ -4253,15 +4332,32 @@ class TaskRun:
                 except KernelDied as error:
                     trace.emit("span_end", id=span, error=f"KernelDied: {error}"[:300])
                     trace.emit("kernel_died", message=str(error))
-                    _append_tool_result(call_id, name, f"KernelDied: {error}")
                     batch_errors.append(f"python: KernelDied: {error}")
                     if self._interrupt:
+                        _append_tool_result(call_id, name, f"KernelDied: {error}")
                         self.kernel = None
                         continue
-                    if not time_expired(self.seconds_left()):
+                    if time_expired(self.seconds_left()):
+                        _append_tool_result(call_id, name, f"KernelDied: {error}")
+                        turn_end = "wall_time"
+                        continue
+                    if self._closing or ("code -15" in str(error) and getattr(self.env, "closed", False)):
+                        _append_tool_result(call_id, name, f"KernelDied: {error}")
                         raise
-                    turn_end = "wall_time"
+                    self._consecutive_kernel_crashes = getattr(self, "_consecutive_kernel_crashes", 0) + 1
+                    self._recover_dead_kernel(kernel)
+                    if self._consecutive_kernel_crashes >= MAX_CONSECUTIVE_KERNEL_CRASHES:
+                        _append_tool_result(call_id, name, f"KernelDied: {error}")
+                        raise
+                    trace.emit(
+                        "kernel_recovered",
+                        crashes=self._consecutive_kernel_crashes,
+                        error=str(error)[:300],
+                    )
+                    _append_tool_result(call_id, name, self._kernel_recovery_feedback(error))
+                    self.reason = "error"
                     continue
+                self._consecutive_kernel_crashes = 0
 
                 if result["status"] != "running":
                     self._unit_arrived(result, post_notice=False)
@@ -4529,9 +4625,23 @@ class TaskRun:
             if self._interrupt:
                 self.kernel = None
                 raise Interrupted()
-            if not time_expired(self.seconds_left()):
+            if time_expired(self.seconds_left()):
+                return "wall_time"
+            if self._closing or ("code -15" in str(error) and getattr(self.env, "closed", False)):
                 raise
-            return "wall_time"
+            self._consecutive_kernel_crashes = getattr(self, "_consecutive_kernel_crashes", 0) + 1
+            self._recover_dead_kernel(kernel)
+            if self._consecutive_kernel_crashes >= MAX_CONSECUTIVE_KERNEL_CRASHES:
+                raise
+            trace.emit(
+                "kernel_recovered",
+                crashes=self._consecutive_kernel_crashes,
+                error=str(error)[:300],
+            )
+            self._came_to(self._kernel_recovery_feedback(error))
+            self.reason = "error"
+            return None
+        self._consecutive_kernel_crashes = 0
         if result["status"] != "running":
             self._unit_arrived(result)
             return None
@@ -4735,9 +4845,10 @@ class TaskRun:
             # already says it (a call that was set aside), that part gives way to this one,
             # which tells again what that one told as changed.
             last = self.messages[-1] if self.messages else None
-            if last is not None and last["role"] == "user" and not isinstance(last["content"], str) and any(
-                    part.get("ambient") for part in last["content"]):
-                last["content"] = [part for part in last["content"] if not part.get("ambient")]
+            last_content = last.get("content") if isinstance(last, dict) else None
+            if last is not None and last.get("role") == "user" and isinstance(last_content, list) and any(
+                    isinstance(part, dict) and part.get("ambient") for part in last_content):
+                last["content"] = [part for part in last_content if not (isinstance(part, dict) and part.get("ambient"))]
                 self._reflex_told, self._learning_told = getattr(self, "_ambient_before", ({}, None))
             self._ambient_before = dict(getattr(self, "_reflex_told", {})), self._learning_told
         content.append(self._ambient(loop))
@@ -4915,9 +5026,11 @@ class TaskRun:
 
     def _extend_request(self, parts):
         last = self.messages[-1]
-        content = last["content"]
+        content = last.get("content")
         if isinstance(content, str):
             content = [{"type": "input_text", "text": content}]
+        elif not isinstance(content, list):
+            content = []
         last["content"] = [*content, *parts]
         if self._logged == len(self.messages):
             self._logged -= 1
@@ -5155,6 +5268,7 @@ class TaskRun:
                 if self._shutdown_ends_the_episode(outcome):
                     summary["status"] = "episode_ended"
                     summary.pop("error", None)
+                    summary.pop("error_traceback", None)
                 if outcome.get("unscorable") and summary["status"] != "interrupted":
                     # The environment dropped this episode (e.g. it marked it unstable
                     # mid-way): neither a success nor a failure of the policy.
@@ -5211,6 +5325,21 @@ SEARCHER = "Search the web for what the user names and list what you found, one 
 VIEWER = ("You describe a view for an agent that cannot see it. Say what is shown: the windows or objects, the "
           "text and numbers exactly as written, the controls and where each is (pixel coordinates from the top "
           "left). Facts only, no advice.")
+
+
+_TRACEBACK_MAX_CHARS = 8000
+
+
+def _format_bounded_traceback(limit: int = _TRACEBACK_MAX_CHARS) -> str:
+    """Return the active exception traceback bounded to `limit` characters, preserving the
+    innermost frames and final exception line when truncated."""
+    tb = traceback.format_exc().strip()
+    if not tb or tb == "NoneType: None":
+        return ""
+    if len(tb) <= limit:
+        return tb
+    head = "... (traceback truncated) ...\n"
+    return head + tb[-(limit - len(head)):]
 
 
 def _object(reference: str):

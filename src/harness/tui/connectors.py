@@ -642,17 +642,27 @@ async def _add_agent(host, client, agents, note):
 
 async def _agent(host, row, key, note):
     identifier, name = row["id"], str(row.get("name") or row["id"])
+    can_update = row.get("state") == "connected" and row.get("source") != "custom" and bool(
+        row.get("installed_version") or row.get("version")
+    )
     if key == "t":
         action = "test"
+    elif key == "u" and can_update:
+        action = "update"
     elif key == "x":
         action = "remove"
     else:
+        ver = (
+            f"{row.get('installed_version')} -> {row.get('version')}"
+            if row.get("update_available") and row.get("installed_version") and row.get("version")
+            else (row.get("installed_version") or row.get("version") or "—")
+        )
         about = "\n".join([f"id        {identifier}", f"from      {row.get('source')}", f"state     {row.get('state')}",
-                           f"version   {row.get('version') or '—'}",
+                           f"version   {ver}",
                            f"sign-in   {'signed in' if row.get('signed_in') else row.get('sign_in') or 'unknown'}",
                            f"paid by   {row.get('plan') or '—'}"])
-        action = await _menu(name, about, [("test", "Test"),
-                                           ("remove", "Remove")])
+        choices = [("test", "Test")] + ([("update", "Update")] if can_update else []) + [("remove", "Remove")]
+        action = await _menu(name, about, choices)
     if action == "test":
         if key == "t" and not await views.confirm(f"Have {name} answer one word?", "The call is made under its own sign-in and plan.",
                                                   yes="Yes, test it"):
@@ -660,6 +670,13 @@ async def _agent(host, row, key, note):
         result = (await views._load(f"Asking {name}", lambda: host.post("/api/app/acp", {"action": "test", "id": identifier},
                                                                        timeout=300)))["result"]
         await views.read(f"{name} answers in {result.get('seconds')} s", str(result.get("reply") or ""))
+    elif action == "update":
+        result = (await views._load(f"Updating {name}", lambda: host.post("/api/app/acp", {"action": "update", "id": identifier},
+                                                                         timeout=600)))["result"]
+        if result.get("updated"):
+            note(f"updated {name} to {result.get('version')}")
+        else:
+            note(f"{name} is already up to date ({result.get('version') or ''})")
     elif action == "remove" and await views.confirm(f"Remove the external agent {name}?", yes="Yes, remove it"):
         await _wait("Removing", lambda: host.post("/api/app/acp", {"action": "remove", "id": identifier}))
         note(f"removed the external agent {name}")

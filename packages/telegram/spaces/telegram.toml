@@ -1,0 +1,63 @@
+line = "A Telegram bot: private chats and groups over HTTPS long-polling"
+entry = "harness_telegram.space:main"
+
+[channel]
+name = { en = "Telegram", zh = "Telegram" }
+about = { en = "A Telegram Bot account connected via Bot API HTTPS long-polling (getUpdates)", zh = "通过 Telegram Bot API HTTPS 长轮询（getUpdates）接入的 Telegram 机器人账号" }
+serve = ["--api-base", "{api_base}", "--dm", "{dm}", "--config", "{config}"]
+
+[[channel.fields]]
+id = "token"
+kind = "secret"
+env = "HARNESS_TELEGRAM_TOKEN"
+required = true
+label = { en = "Bot token", zh = "机器人 Token" }
+help = { en = "Token from @BotFather (stored in credentials and passed via HARNESS_TELEGRAM_TOKEN)", zh = "从 @BotFather 获取的 Token（保存在凭据中，通过 HARNESS_TELEGRAM_TOKEN 传入）" }
+
+[[channel.fields]]
+id = "dm"
+kind = "choice"
+label = { en = "Private messages from strangers", zh = "陌生人私聊" }
+help = { en = "The owner and paired people can always talk to it", zh = "主人和已配对的人始终可以和它私聊" }
+default = "pairing"
+choices = [
+    { value = "pairing", en = "Give a pairing code; you approve it", zh = "给一个配对码，由你批准" },
+    { value = "allowlist", en = "Only people already paired", zh = "只有已配对的人" },
+    { value = "open", en = "Anyone", zh = "任何人" },
+    { value = "off", en = "Nobody", zh = "都不接受" },
+]
+
+[[channel.fields]]
+id = "api_base"
+kind = "text"
+label = { en = "Bot API base URL", zh = "Bot API 地址" }
+help = { en = "Change only for a custom Bot API mirror or local mock server", zh = "仅在使用自定义 Bot API 镜像或本地模拟服务时修改" }
+default = "https://api.telegram.org"
+
+[channel.login]
+text = { en = "Verify your bot token from @BotFather; the space comes online once getMe succeeds.", zh = "验证来自 @BotFather 的机器人 Token；getMe 成功后即上线。" }
+online = "telegram.online"
+
+[channel.groups]
+list = "telegram.groups"
+enter = "telegram.enter_group"
+leave = "telegram.leave_group"
+modes = [
+    { value = "mention", en = "Wake on @-mention or reply", zh = "被 @ 或被回复时唤醒" },
+    { value = "all", en = "Wake on every message", zh = "每条消息均唤醒" },
+]
+
+[channel.owner]
+code = "telegram.owner_code"
+bound = "telegram.owner_bound"
+text = { en = "From your own Telegram account, send this code to the bot in a private message within ten minutes.", zh = "十分钟内，用你自己的 Telegram 账号把这个码私聊发给机器人。" }
+
+[channel.pairing]
+requested = "telegram.pairing_requested"
+approve = "telegram.pair"
+revoke = "telegram.unpair"
+
+[channel.messages]
+event = "telegram.message"
+reply = "telegram.reply"
+send = "telegram.send"

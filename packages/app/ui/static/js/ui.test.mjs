@@ -25,7 +25,28 @@ class FakeElement {
         this.hidden = false
         this.disabled = false
         this._innerHTML = ''
+        this.classList = {
+            add: (...cls) => {
+                const cur = new Set(this.className.split(/\s+/).filter(Boolean))
+                cls.forEach((c) => cur.add(c))
+                this.className = [...cur].join(' ')
+            },
+            remove: (...cls) => {
+                const cur = new Set(this.className.split(/\s+/).filter(Boolean))
+                cls.forEach((c) => cur.delete(c))
+                this.className = [...cur].join(' ')
+            },
+            toggle: (c, force) => {
+                const cur = new Set(this.className.split(/\s+/).filter(Boolean))
+                const on = force === undefined ? !cur.has(c) : !!force
+                if (on) cur.add(c); else cur.delete(c)
+                this.className = [...cur].join(' ')
+                return on
+            },
+            contains: (c) => this.className.split(/\s+/).includes(c),
+        }
     }
+    get firstElementChild() { return this.children[0] || null }
     get parentElement() { return this.parentNode }
     get isConnected() {
         let cur = this
@@ -83,14 +104,24 @@ class FakeElement {
     getBoundingClientRect() { return { left: 12, right: 112, top: 400, bottom: 432, width: 100, height: 32 } }
     focus() { doc.activeElement = this }
     matches(sel) {
+        sel = sel.trim()
         if (sel === ':focus-visible') return !!this._focusVisible
         if (sel === '[data-tip]') return !!this.dataset.tip
+        if (sel.startsWith('.')) return this.classList.contains(sel.slice(1))
+        const attrMatch = sel.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/)
+        if (attrMatch) {
+            const [, k, val] = attrMatch
+            if (k === 'hidden') return !!this.hidden || this.attrs.has('hidden')
+            if (!this.attrs.has(k)) return false
+            return val === undefined ? true : this.attrs.get(k) === val
+        }
         return false
     }
     closest(sel) {
+        const parts = sel.split(',').map((s) => s.trim()).filter(Boolean)
         let cur = this
         while (cur) {
-            if (cur.matches && cur.matches(sel)) return cur
+            if (cur.matches && parts.some((p) => cur.matches(p))) return cur
             cur = cur.parentNode
         }
         return null
@@ -104,9 +135,20 @@ class FakeElement {
         if (hidMatch) {
             return this.children.find((c) => c.tagName === 'INPUT' && c.attrs.get('type') === 'hidden' && c.attrs.get('name') === hidMatch[1]) || null
         }
-        return null
+        return this.querySelectorAll(sel)[0] || null
     }
-    querySelectorAll() { return [] }
+    querySelectorAll(sel) {
+        const parts = String(sel || '').split(',').map((s) => s.trim()).filter(Boolean)
+        const out = []
+        const walk = (node) => {
+            for (const c of node.children) {
+                if (parts.some((p) => c.matches(p))) out.push(c)
+                walk(c)
+            }
+        }
+        walk(this)
+        return out
+    }
     addEventListener(type, fn, capture = false) {
         const key = `${type}:${capture ? 1 : 0}`
         if (!this.listeners.has(key)) this.listeners.set(key, new Set())
@@ -176,7 +218,7 @@ globalThis.innerHeight = win.innerHeight
 globalThis.addEventListener = win.addEventListener.bind(win)
 globalThis.removeEventListener = win.removeEventListener.bind(win)
 
-const { menu, closeMenu, menuOpen, scrollAffectsTarget, tips, rectsIntersect, hasOpenOverlay, hasOverlayOccluding, MODAL_OVERLAY_SELECTOR, FLOATING_OVERLAY_SELECTOR, selectTriggerHtml, wireSelect } = await import('./ui.js')
+const { menu, closeMenu, menuOpen, scrollAffectsTarget, tips, rectsIntersect, hasOpenOverlay, hasOverlayOccluding, MODAL_OVERLAY_SELECTOR, FLOATING_OVERLAY_SELECTOR, selectTriggerHtml, wireSelect, closeDialog, dialogOpen, wireDialogs, findDialogDismiss, pulseDialogDismiss } = await import('./ui.js')
 const { openPalette, closePalette, paletteOpen } = await import('./palette.js')
 
 function buildShellFixture() {
@@ -528,4 +570,133 @@ test('selectTriggerHtml and wireSelect expose synchronous .value, hidden input s
     assert.equal(hidden.value, 'inject')
     assert.deepEqual(onChanges, [['inject', 'none']])
     assert.deepEqual(domChanges, ['inject'])
+})
+
+function buildDialogFixture({ dismissAttr = 'data-cancel', includeDismiss = true } = {}) {
+    const layer = new FakeElement('div')
+    layer.className = 'pg-layer open'
+    const dlg = new FakeElement('div')
+    dlg.className = 'dlg'
+    const input = new FakeElement('input')
+    input.className = 'field'
+    const primary = new FakeElement('button')
+    primary.className = 'btn'
+    primary.setAttribute('data-default', '')
+    let dismissBtn = null
+    if (includeDismiss) {
+        dismissBtn = new FakeElement('button')
+        dismissBtn.className = dismissAttr === 'data-dismiss' ? 'btn' : 'btn quiet'
+        dismissBtn.setAttribute(dismissAttr, '')
+        dlg.append(input, dismissBtn, primary)
+    } else {
+        dlg.append(input, primary)
+    }
+    layer.append(dlg)
+    doc.body.append(layer)
+    return { layer, dlg, input, dismissBtn, primary }
+}
+
+function dispatchBackdropClick(layer, target = layer) {
+    let prevented = false
+    const downEv = { target, preventDefault() { prevented = true } }
+    win.dispatch('mousedown', downEv, true)
+    doc.dispatch('mousedown', downEv, true)
+    layer.dispatch('mousedown', downEv, false)
+    layer.dispatch('click', { target: layer, preventDefault() {} }, false)
+    return { prevented }
+}
+
+test('wireDialogs preserves dialog focus and pulses dismiss button on backdrop click instead of closing', async () => {
+    const origQs = doc.querySelector
+    const { layer, dlg, input, dismissBtn } = buildDialogFixture({ dismissAttr: 'data-cancel' })
+    doc.querySelector = (sel) => (sel === '.pg-layer' ? layer : null)
+    try {
+        wireDialogs()
+        input.focus()
+        assert.equal(doc.activeElement, input)
+        assert.equal(dialogOpen(), true)
+
+        // Clicking backdrop preserves focus (preventDefault on mousedown), keeps dialog open, and pulses dismiss button.
+        const res = dispatchBackdropClick(layer, layer)
+        assert.equal(res.prevented, true, 'backdrop mousedown must preventDefault to avoid blurring dialog input')
+        assert.equal(dialogOpen(), true, 'backdrop click must not close modal dialog')
+        assert.equal(doc.activeElement, input, 'focused input inside dialog must keep focus')
+        assert.equal(dismissBtn.classList.contains('is-dismiss-hint'), true, 'dismiss button must receive .is-dismiss-hint highlight')
+
+        // Wait for pulse cleanup timer to elapse cleanly.
+        pulseDialogDismiss(dlg, { durationMs: 25 })
+        assert.equal(dismissBtn.classList.contains('is-dismiss-hint'), true)
+        await new Promise((r) => setTimeout(r, 45))
+        assert.equal(dismissBtn.classList.contains('is-dismiss-hint'), false, '.is-dismiss-hint must clear after duration')
+    } finally {
+        if (dismissBtn._dismissHintTimer) clearTimeout(dismissBtn._dismissHintTimer)
+        closeDialog()
+        doc.querySelector = origQs
+        layer.remove()
+    }
+})
+
+test('wireDialogs ignores drag-overshoot from inside dialog and dismisses floating menu first without pulsing', () => {
+    const origQs = doc.querySelector
+    const { layer, dlg, input, dismissBtn } = buildDialogFixture({ dismissAttr: 'data-later' })
+    const anchorBtn = new FakeElement('button')
+    anchorBtn.className = 'select-btn'
+    dlg.append(anchorBtn)
+    doc.querySelector = (sel) => (sel === '.pg-layer' ? layer : null)
+    try {
+        wireDialogs()
+        input.focus()
+
+        // Drag selection starting inside .dlg and releasing over .pg-layer must neither close nor pulse.
+        const drag = dispatchBackdropClick(layer, input)
+        assert.equal(drag.prevented, false, 'mousedown inside .dlg must not preventDefault')
+        assert.equal(dialogOpen(), true)
+        assert.equal(dismissBtn.classList.contains('is-dismiss-hint'), false)
+
+        // Open a floating menu inside the dialog; first backdrop click should close only the menu and keep focus in dialog.
+        closeMenu()
+        menu(anchorBtn, [{ label: 'Option A' }, { label: 'Option B' }])
+        assert.equal(menuOpen(), true)
+        const firstClick = dispatchBackdropClick(layer, layer)
+        assert.equal(firstClick.prevented, true)
+        assert.equal(menuOpen(), false, 'first backdrop click must dismiss open floating menu')
+        assert.equal(dialogOpen(), true, 'dialog must stay open after dismissing floating menu')
+        assert.equal(dlg.contains(doc.activeElement), true, 'focus must stay inside the dialog after menu closes')
+        assert.equal(dismissBtn.classList.contains('is-dismiss-hint'), false, 'menu-dismiss click must not pulse dialog dismiss button')
+
+        // Second backdrop click (no menu open) pulses the dialog dismiss button.
+        dispatchBackdropClick(layer, layer)
+        assert.equal(dismissBtn.classList.contains('is-dismiss-hint'), true)
+    } finally {
+        if (dismissBtn._dismissHintTimer) clearTimeout(dismissBtn._dismissHintTimer)
+        closeMenu()
+        closeDialog()
+        doc.querySelector = origQs
+        layer.remove()
+    }
+})
+
+test('findDialogDismiss supports data-no, data-dismiss, and safely returns null on progress-only dialogs', () => {
+    const origQs = doc.querySelector
+    const fNo = buildDialogFixture({ dismissAttr: 'data-no' })
+    const fDismiss = buildDialogFixture({ dismissAttr: 'data-dismiss' })
+    const fProgress = buildDialogFixture({ includeDismiss: false })
+    doc.querySelector = (sel) => (sel === '.pg-layer' ? fProgress.layer : null)
+    try {
+        assert.equal(findDialogDismiss(fNo.dlg), fNo.dismissBtn)
+        assert.equal(findDialogDismiss(fDismiss.dlg), fDismiss.dismissBtn)
+        assert.equal(findDialogDismiss(fProgress.dlg), null)
+
+        wireDialogs()
+        fProgress.input.focus()
+        assert.doesNotThrow(() => dispatchBackdropClick(fProgress.layer, fProgress.layer))
+        assert.equal(dialogOpen(), true)
+        assert.equal(doc.activeElement, fProgress.input)
+    } finally {
+        closeDialog()
+        doc.querySelector = origQs
+        fNo.layer.remove()
+        fDismiss.layer.remove()
+        fProgress.layer.remove()
+    }
 })

@@ -15,6 +15,7 @@ import { markdown } from './markdown.js'
 import * as timeline from './timeline.js'
 import { createTabStore, browserHostLabel, fileTabLabel, normalizeTabPath } from './panel_tabs.js'
 import { mountWidgetIframe } from './widget.js'
+import { revealButton } from './file-reveal.js'
 
 export const RAIL = [
     ['overview', '概览', 'Overview'],
@@ -489,7 +490,7 @@ function parentDirOf(filePath) {
     return idx > 0 ? clean.slice(0, idx) : ''
 }
 
-function isAbsoluteLocalPath(p) {
+export function isAbsoluteLocalPath(p) {
     const s = String(p || '').trim()
     return /^file:\/\//i.test(s) || /^[a-z]:[/\\]/i.test(s) || (s.startsWith('/') && !s.startsWith('//'))
 }
@@ -708,12 +709,19 @@ export function openUrl(app, rawUrl, { chat = app.chat, scopeKey = null, newTab 
 export function getContextInfo(app) {
     const key = panelKey(app)
     const fst = getFileState(key)
+    const changes = changesState.get(key)
+    const workspace = app.workspaceStats?.[app.chat]
+    const placeId = app.row?.()?.place || app.meta?.[app.chat]?.place
+    const placeSsh = app.life?.places?.some((p) => p.id === placeId && p.kind === 'ssh')
+    const fileSsh = !!(fst.ssh || changes?.ssh || workspace?.ssh || placeSsh)
     const active = tabStore.activeTab(key)
     const chatTabs = tabStore.getChat(key)
     return {
         fileViewing: active && active.kind === 'file' ? active.data.viewing : null,
-        fileRoot: fst.root || '',
-        fileSsh: !!fst.ssh,
+        fileRoot: fileSsh ? '' : (fst.root || changes?.root || workspace?.folder || ''),
+        fileSsh,
+        diffRoot: changes?.root || '',
+        diffSsh: !!(changes?.ssh || placeSsh),
         artifactViewing: active && active.kind === 'artifact' ? active.data.viewing : null,
         tabCount: chatTabs.items.length,
     }
@@ -899,14 +907,15 @@ export async function render(app, { force = false } = {}) {
     const closeBtn = ic('overview', tt('收起右侧边栏', 'Collapse side panel'), { act: 'tools-close', cls: 'on', keys: keysOf('tools') })
 
     if (head) {
-        const isHtmlViewing = !!(viewingArt && (viewingArt.mime === 'text/html' || /\.html?$/i.test(String(viewingArt.name || ''))))
-        const isImageViewing = !!(viewingArt && (viewingArt.is_image || /^image\//i.test(String(viewingArt.mime || '')) || /\.(png|jpe?g|webp|svg)$/i.test(String(viewingArt.name || ''))))
-        const copyBtn = isImageViewing
-            ? ''
-            : ic('copy', isHtmlViewing ? tt('复制 HTML', 'Copy HTML') : tt('复制 Markdown', 'Copy Markdown'), { act: 'artifact-copy' })
-        const artActs = (active && active.kind === 'artifact' && viewingArt)
-            ? `${copyBtn}${viewingArt.path ? ic('external', tt('在外部打开本地文件', 'Open local file'), { act: 'artifact-open-external', attrs: `data-full="${esc(viewingArt.path)}"` }) : ''}`
-            : ''
+        let artActs = ''
+        if (viewingArt) {
+            const copyLabel = artifactCopyLabel(artifactKind(viewingArt))
+            if (copyLabel) artActs += ic('copy', copyLabel, { act: 'artifact-copy' })
+            if (viewingArt.path) {
+                artActs += revealButton(viewingArt.path)
+                artActs += ic('external', tt('在外部打开本地文件', 'Open local file'), { act: 'artifact-open-external', attrs: `data-full="${esc(viewingArt.path)}"` })
+            }
+        }
         if (!chatTabs.items.length) {
             head.innerHTML = `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`
         } else {
@@ -999,12 +1008,12 @@ export async function render(app, { force = false } = {}) {
     if (shown === 'artifact') {
         if (force && active && active.data && active.data.name) {
             active.data.error = null
-            if (!active.data.viewing) pane.innerHTML = `<div class="pg-view">${loading()}</div>`
+            if (!active.data.viewing) pane.innerHTML = `<div class="pg-view" data-artifact-view>${loading()}</div>`
             syncNativeBrowser(app)
             await loadArtifactTab(app, chat, active, ovKey)
             return
         }
-        pane.innerHTML = `<div class="pg-view">${buildArtifactHtml(active)}</div>`
+        pane.innerHTML = `<div class="pg-view" data-artifact-view>${buildArtifactHtml(active)}</div>`
         wireView(app, pane, shown, active)
         syncNativeBrowser(app)
         return
@@ -1636,15 +1645,29 @@ function buildSideHomeHtml(app, snap) {
     return buildSideHomeShellHtml(buildSideHomeBodyHtml(app, snap))
 }
 
+export function artifactKind(artifact) {
+    const mime = String(artifact?.mime || '').toLowerCase()
+    const name = String(artifact?.name || '')
+    if (artifact?.is_video || mime.startsWith('video/') || /\.(mp4|webm|ogv|mov)$/i.test(name)) return 'video'
+    if (artifact?.is_image || mime.startsWith('image/') || /\.(png|jpe?g|webp|svg)$/i.test(name)) return 'image'
+    if (mime === 'text/html' || /\.html?$/i.test(name)) return 'html'
+    return 'markdown'
+}
+
+export function artifactCopyLabel(kind) {
+    if (kind === 'markdown') return tt('复制 Markdown', 'Copy Markdown')
+    if (kind === 'html') return tt('复制 HTML', 'Copy HTML')
+    return ''
+}
+
 function buildArtifactHtml(tab) {
     const viewing = tab && tab.data ? tab.data.viewing : null
     if (!viewing) {
         if (tab && tab.data && tab.data.error) return problem(tab.data.error, { retry: 'tool-retry' })
         return loading()
     }
-    const mime = String(viewing.mime || '').toLowerCase()
-    const isVideo = !!(viewing.is_video || /^video\//.test(mime) || /\.(mp4|webm|ogv|mov)$/i.test(String(viewing.name || '')))
-    if (isVideo) {
+    const kind = artifactKind(viewing)
+    if (kind === 'video') {
         const rawBase = String(viewing.url || '')
         const tok = sessionKey()
         const src = rawBase && tok && !/[?&]token=/.test(rawBase)
@@ -1652,8 +1675,7 @@ function buildArtifactHtml(tab) {
             : rawBase
         return `<div class="pane-scroll"><div class="art-vid-panel"><video class="art-vid" src="${esc(src)}" controls preload="metadata" playsinline></video></div></div>`
     }
-    const isImage = !!(viewing.is_image || /^image\//.test(mime) || /\.(png|jpe?g|webp|svg)$/i.test(String(viewing.name || '')))
-    if (isImage) {
+    if (kind === 'image') {
         const rawBase = String(viewing.url || '')
         const tok = sessionKey()
         const src = rawBase && tok && !/[?&]token=/.test(rawBase)
@@ -1661,8 +1683,7 @@ function buildArtifactHtml(tab) {
             : rawBase
         return `<div class="pane-scroll"><div class="art-img-panel"><img class="art-img" src="${esc(src)}" alt="${esc(viewing.title || viewing.name || '')}"></div></div>`
     }
-    const isHtml = mime === 'text/html' || /\.html?$/i.test(String(viewing.name || ''))
-    if (isHtml) {
+    if (kind === 'html') {
         const viewMode = (tab && tab.data && tab.data.artMode) === 'source' ? 'source' : 'preview'
         const bar = `<div class="art-wg-bar"><div class="seg">`
             + `<button type="button" data-art-mode="preview" class="${viewMode === 'preview' ? 'on' : ''}">${tt('预览', 'Preview')}</button>`
@@ -1805,6 +1826,7 @@ function buildFileHtml(tab) {
         <button type="button" class="b quiet" data-fv="mention" data-path="${esc(f.path)}">@ ${tt('引用', 'Mention')}</button>
         ${ic('copy', tt('复制路径', 'Copy path'), { attrs: `data-fv="copy" data-path="${esc(f.path)}"` })}
         ${open}
+        ${!f.ssh && f.full_path ? revealButton(f.full_path) : ''}
         ${f.ssh ? '' : ic('external', tt('在编辑器打开', 'Open in VS Code'), { attrs: `data-fv="code" data-full="${esc(f.full_path || '')}"` })}
     </div>`
     if (previewKind === 'pdf' && tab.data.fileQuery && globalThis.navigator?.pdfViewerEnabled !== false) {

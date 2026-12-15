@@ -1328,10 +1328,9 @@ class Identity:
         answers of its record) and where the original is; the originals stay as they were."""
         count = 0
         try:
-            from harness.host import index_file
-            from harness.host.sessions import history
+            from harness.sdk import index_file, sessions
 
-            rows = history(index_file())
+            rows = sessions.history(index_file())
         except Exception:  # no host index, or one this version cannot read: nothing to list
             rows = []
         for row in rows:
@@ -4617,6 +4616,23 @@ class Identity:
         one, else what an earlier version kept), or None for the default model."""
         return self.effective().get("agent.model") or self.config.get("model") or None
 
+    def model_effort(self) -> str | None:
+        """This identity's own reasoning effort override (agent.reasoning_effort), or None
+        when empty/unset (meaning follow global default)."""
+        raw = str(self.effective().get("agent.reasoning_effort") or "").strip()
+        return raw or None
+
+    def model_options(self) -> dict[str, str]:
+        """This identity's own default model options (agent.model_options)."""
+        raw = self.effective().get("agent.model_options")
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(k).strip(): str(v).strip()
+            for k, v in raw.items()
+            if str(k).strip() and v is not None and str(v).strip() not in ("", "default")
+        }
+
     _RESERVED_IDENTITY_DIRS = frozenset({"memory", "sessions", "tree", "library", "usage", "calendar"})
 
     def _validate_workspace_path(self, raw: str) -> Path:
@@ -4628,8 +4644,15 @@ class Identity:
         if resolved.exists() and not resolved.is_dir():
             raise ValueError(f"workspace_path is not a directory: {resolved}")
         id_dir = self.directory.resolve()
+        agents_dir = self.root.resolve()
+        data_dir = agents_dir.parent.resolve()
+        default_ws = (id_dir / "workspace").resolve()
+        if resolved == data_dir or resolved == agents_dir:
+            raise ValueError("workspace_path cannot be the Harness data or agents root directory")
         if resolved == id_dir or resolved in id_dir.parents:
             raise ValueError("workspace_path cannot be or contain the identity runtime directory")
+        if resolved != default_ws and agents_dir in resolved.parents:
+            raise ValueError("workspace_path cannot point inside the internal agents directory")
         for sub in self._RESERVED_IDENTITY_DIRS:
             reserved = (id_dir / sub).resolve()
             if resolved == reserved or reserved in resolved.parents:
@@ -4644,6 +4667,64 @@ class Identity:
         if create:
             ws.mkdir(parents=True, exist_ok=True)
         return ws
+
+    def move_workspace(self, target_path: str | None, *, busy_chats=None) -> dict:
+        """Physically move this identity's personal space folder to `target_path`
+        (or back to the default `<identity>/workspace` when `target_path` is None/empty)
+        and update `agent.workspace_path` atomically with rollback on setting failure."""
+        active = [str(c) for c in (busy_chats or ()) if c]
+        if active:
+            raise ValueError(
+                f"cannot move workspace while conversations or background tasks are active: {', '.join(active)}"
+            )
+        old_ws = self.workspace_dir(create=False)
+        clean = str(target_path or "").strip() or None
+        new_ws = self._validate_workspace_path(clean) if clean else (self.directory / "workspace").resolve()
+        for other_id in identities(self.root):
+            if other_id == self.id:
+                continue
+            try:
+                other_ws = Identity(other_id, root=self.root, create=False).workspace_dir(create=False)
+            except (OSError, ValueError):
+                continue
+            if other_ws == new_ws:
+                raise ValueError(f"workspace folder {new_ws} is already used by Ghost Bot {other_id!r}")
+        moved_on_disk = False
+        if old_ws != new_ws:
+            if new_ws.exists() and not new_ws.is_dir():
+                raise ValueError(f"workspace_path is not a directory: {new_ws}")
+            old_has_items = old_ws.is_dir() and any(old_ws.iterdir())
+            new_has_items = new_ws.is_dir() and any(new_ws.iterdir())
+            if old_has_items and new_has_items:
+                raise ValueError(f"target folder {new_ws} already exists and is not empty")
+            if old_ws.is_dir():
+                new_ws.parent.mkdir(parents=True, exist_ok=True)
+                if new_ws.is_dir():
+                    if not new_has_items:
+                        new_ws.rmdir()
+                        shutil.move(str(old_ws), str(new_ws))
+                        moved_on_disk = True
+                    else:
+                        old_ws.rmdir()
+                else:
+                    shutil.move(str(old_ws), str(new_ws))
+                    moved_on_disk = True
+            else:
+                new_ws.mkdir(parents=True, exist_ok=True)
+        else:
+            new_ws.mkdir(parents=True, exist_ok=True)
+        try:
+            self.set_setting("workspace_path", None if clean is None else str(new_ws), section_name="agent")
+        except Exception:
+            if moved_on_disk and new_ws.is_dir() and not old_ws.exists():
+                try:
+                    old_ws.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(new_ws), str(old_ws))
+                except OSError:
+                    pass
+            raise
+        self.invalidate_workspace_usage()
+        return {"from_path": str(old_ws), "path": str(new_ws)}
 
     def workspace_quota_mb(self, *, settings: dict | None = None) -> int:
         """Configured disk quota in MB for the personal space (0 = unlimited)."""
@@ -4854,11 +4935,15 @@ class Identity:
         try:
             own = self.settings()
             row["model"] = self.model_entry() or ""
+            row["effort"] = self.model_effort() or ""
+            row["model_options"] = self.model_options() or None
             row["daily_budget"] = float(own.get("daily_budget") or 0.0)
             row["daily_calls"] = int(own.get("daily_calls") or 0)
             row["proactive"] = str(own.get("proactive") or "off")
         except Exception:
             row.setdefault("model", self.config.get("model") or "")
+            row.setdefault("effort", "")
+            row.setdefault("model_options", None)
             row.setdefault("daily_budget", 0.0)
             row.setdefault("daily_calls", 0)
             row.setdefault("proactive", "off")

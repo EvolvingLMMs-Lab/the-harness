@@ -231,13 +231,16 @@ def presets(server, body):
 
 def _extract_init_settings(body: dict) -> dict:
     init_settings = dict(body.get("settings") or {}) if isinstance(body.get("settings"), dict) else {}
-    for short, full in (("model", "agent.model"), ("daily_budget", "agent.daily_budget"),
+    for short, full in (("model", "agent.model"),
+                        ("reasoning_effort", "agent.reasoning_effort"),
+                        ("model_options", "agent.model_options"),
+                        ("daily_budget", "agent.daily_budget"),
                         ("daily_calls", "agent.daily_calls"), ("reserve", "agent.reserve"),
                         ("proactive", "agent.proactive"), ("learning_mode", "learning.mode"),
                         ("workspace_path", "agent.workspace_path"),
                         ("workspace_quota_mb", "agent.workspace_quota_mb"),
                         ("improvement_program", "agent.improvement_program")):
-        if body.get(short) not in (None, ""):
+        if body.get(short) not in (None, "", {}):
             init_settings[full] = body[short]
     return init_settings
 
@@ -406,19 +409,19 @@ def usage(server, body):
                           fix, code="budget_not_raised") from None
     start, end = _one(body.get("from")), _one(body.get("to"))
     span = account.span(_one(body.get("range")) or "today", start=start, end=end)
-    chats = Chats(identity)
-    known = set(chats.ids())
-    by_chat, by_task = [], []
-    for source in span.pop("by_source"):
-        if source["kind"] == "chat":
-            by_chat.append({"chat": source["id"], "there": source["id"] in known,
-                            "title": chats.meta(source["id"]).get("title") if source["id"] in known else source["id"],
-                            **{key: source[key] for key in ("cost_usd", "plan_usd", "calls", "seconds", "last")}})
-        else:
-            if not source.get("title") and source["id"] in known:
-                source["title"] = chats.meta(source["id"]).get("title")  # learning from that chat
-            by_task.append({key: source[key] for key in ("kind", "id", "title", "whose", "cost_usd", "plan_usd", "calls",
-                                                         "seconds", "last")})
+    with Chats(identity) as chats:
+        known = set(chats.ids())
+        by_chat, by_task = [], []
+        for source in span.pop("by_source"):
+            if source["kind"] == "chat":
+                by_chat.append({"chat": source["id"], "there": source["id"] in known,
+                                "title": chats.meta(source["id"]).get("title") if source["id"] in known else source["id"],
+                                **{key: source[key] for key in ("cost_usd", "plan_usd", "calls", "seconds", "last")}})
+            else:
+                if not source.get("title") and source["id"] in known:
+                    source["title"] = chats.meta(source["id"]).get("title")  # learning from that chat
+                by_task.append({key: source[key] for key in ("kind", "id", "title", "whose", "cost_usd", "plan_usd", "calls",
+                                                             "seconds", "last")})
     today = {**account.day(), "budget_available": budget_ok}
     return {"identity": identity.id, "budget_available": budget_ok, **span, "by_chat": by_chat, "by_task": by_task,
             "today": today, **({"week": account.week()} if _one(body.get("week")) else {})}
@@ -997,13 +1000,11 @@ def tree(server, body):
             limit = max(1, min(100, int(raw_limit)))
         except (TypeError, ValueError) as exc:
             raise Problem("limit must be an integer", "send a positive integer up to 100", code="bad_request") from exc
-        st = found.tree.git_status()
-        return {
-            "branch": st.get("branch") or "",
-            "head": (st.get("head") or "")[:10],
-            "total_commits": found.tree.git_commit_count(),
-            "log": found.tree.git_log(limit=limit, include_nodes=True),
-        }
+        raw_offset = body.get("offset", 0)
+        if (isinstance(raw_offset, bool) or not isinstance(raw_offset, int)
+                or not 0 <= raw_offset <= 2_147_483_647):
+            raise Problem("offset must be a non-negative integer", code="bad_request")
+        return found.tree.git_history_page(limit=limit, offset=raw_offset)
     elif action == "git_diff":
         ref = _one(body.get("ref"))
         ref_a = _one(body.get("ref_a"))
@@ -1144,6 +1145,36 @@ def setting_name(body) -> tuple:
     return section_text, key
 
 
+def _active_workspace_tasks(found) -> list[str]:
+    """Return every active conversation or background task on `found` that could hold
+    files/handles inside its personal space folder (critical on Windows `shutil.move`)."""
+    active: list[str] = []
+    lock = getattr(found, "_lock", None)
+    if lock is not None:
+        with lock:
+            active.extend(sorted(str(c) for c in getattr(found, "busy", ())))
+            for chat_id, worker in list((getattr(found, "workers", None) or {}).items()):
+                if worker is not None and getattr(worker, "is_alive", lambda: False)():
+                    cid = str(chat_id)
+                    if cid not in active:
+                        active.append(cid)
+    else:
+        active.extend(sorted(str(c) for c in getattr(found, "busy", ())))
+    if hasattr(found, "_background_status"):
+        try:
+            bg = found._background_status() or {}
+            if bg.get("busy"):
+                for task in bg.get("tasks") or ():
+                    label = str(task.get("kind") or task.get("id") or "background")
+                    if label not in active:
+                        active.append(label)
+                if not active:
+                    active.append("background")
+        except Exception:
+            pass
+    return active
+
+
 def settings(server, body):
     """GET: what holds for this identity of every setting an identity may have its own value
     of. POST {key: "section.key", value}: its own value (null: the global one again);
@@ -1200,24 +1231,119 @@ def settings(server, body):
                     else:
                         live_place.row["proactive"] = value
         else:
-            prev_model = identity.model_entry() if (section, key) == ("agent", "model") else None
+            from harness.sdk import check_setting, data as harness_data, model_list
+
+            prev_model = identity.model_entry() if (section, key) in (
+                ("agent", "model"), ("agent", "reasoning_effort"), ("agent", "model_options"),
+            ) else None
+            prev_effort = identity.model_effort() if (section, key) in (
+                ("agent", "model"), ("agent", "reasoning_effort"), ("agent", "model_options"),
+            ) else None
+            prev_options = identity.model_options() if (section, key) == ("agent", "model_options") else None
+            move_ws = (section, key) == ("agent", "workspace_path") and (body.get("move") is True or _flag(body.get("move")))
             try:
-                identity.set_setting(key, value, section)
-                if (section, key) == ("agent", "workspace_path"):
-                    identity.workspace_dir(create=True)
-                    old_main = found.sessions.pop("main", None)
-                    if old_main is not None:
-                        try:
-                            old_main.close()
-                        except Exception:
-                            pass
-                elif (section, key) == ("agent", "model"):
+                if (section, key) == ("agent", "reasoning_effort") and value not in (None, "", "default"):
+                    checked_eff = check_setting("agent", "reasoning_effort", value)
+                    eff_entry = model_list.resolve_entry(harness_data(), prev_model)
+                    if eff_entry is not None:
+                        efforts = list(eff_entry.get("efforts") or ())
+                        if not efforts:
+                            raise ValueError(
+                                f"{eff_entry.get('name') or eff_entry.get('model') or 'this model'} "
+                                "does not support reasoning effort levels"
+                            )
+                        if checked_eff not in efforts:
+                            raise ValueError(
+                                f"{eff_entry.get('name') or eff_entry.get('model') or 'this model'} "
+                                f"has no effort {checked_eff!r}; its efforts are {', '.join(efforts)}"
+                            )
+                elif (section, key) == ("agent", "model_options") and value is not None:
+                    checked_opts = check_setting("agent", "model_options", value)
+                    if checked_opts:
+                        eff_entry = model_list.resolve_entry(harness_data(), prev_model)
+                        if eff_entry is not None:
+                            value = model_list.validate_model_options(eff_entry, checked_opts)
+                if move_ws:
+                    active_tasks = _active_workspace_tasks(found)
+                    if active_tasks:
+                        raise Problem(
+                            f"conversations or background tasks are running ({', '.join(active_tasks)})",
+                            "wait for all active turns and background tasks to finish or stop them before moving the personal space folder",
+                            code="workspace_busy",
+                        )
+                    for chat_id in list(getattr(found, "sessions", {}).keys()):
+                        old_session = found.sessions.pop(chat_id, None)
+                        if old_session is not None:
+                            try:
+                                old_session.close()
+                            except Exception:
+                                pass
+                    try:
+                        identity.move_workspace(value, busy_chats=active_tasks)
+                    except (ValueError, OSError) as error:
+                        raise Problem(
+                            str(error),
+                            "choose an empty or unused target folder",
+                            code="workspace_move_failed",
+                        ) from None
+                else:
+                    identity.set_setting(key, value, section)
+                    if (section, key) == ("agent", "workspace_path"):
+                        identity.workspace_dir(create=True)
+                        for chat_id in list(getattr(found, "sessions", {}).keys()):
+                            if chat_id in getattr(found, "busy", ()):
+                                continue
+                            old_session = found.sessions.pop(chat_id, None)
+                            if old_session is not None:
+                                try:
+                                    old_session.close()
+                                except Exception:
+                                    pass
+                if (section, key) == ("agent", "model"):
                     new_model = identity.model_entry()
-                    if new_model != prev_model:
+                    new_entry = model_list.resolve_entry(harness_data(), new_model)
+                    if new_entry is not None:
+                        own_map = identity.own()
+                        if "agent.reasoning_effort" in own_map:
+                            cur_eff = identity.model_effort()
+                            new_efforts = list(new_entry.get("efforts") or ())
+                            if cur_eff and (not new_efforts or (cur_eff != "default" and cur_eff not in new_efforts)):
+                                identity.set_setting("reasoning_effort", None, "agent")
+                        if "agent.model_options" in own_map:
+                            cur_opts = identity.model_options()
+                            pruned_opts = model_list.filter_model_options(new_entry, cur_opts)
+                            if pruned_opts != cur_opts:
+                                identity.set_setting("model_options", pruned_opts or None, "agent")
+                    new_effort = identity.model_effort()
+                    if new_model != prev_model or new_effort != prev_effort:
                         found.notify_model_changed(
                             "main",
                             old_model=prev_model,
                             new_model=new_model,
+                            old_effort=prev_effort,
+                            new_effort=new_effort,
+                            change_scope="identity",
+                        )
+                elif (section, key) == ("agent", "reasoning_effort"):
+                    new_effort = identity.model_effort()
+                    if new_effort != prev_effort:
+                        found.notify_model_changed(
+                            "main",
+                            old_model=prev_model,
+                            new_model=prev_model,
+                            old_effort=prev_effort,
+                            new_effort=new_effort,
+                            change_scope="identity",
+                        )
+                elif (section, key) == ("agent", "model_options"):
+                    new_options = identity.model_options()
+                    if new_options != prev_options:
+                        found.notify_model_changed(
+                            "main",
+                            old_model=prev_model,
+                            new_model=prev_model,
+                            old_effort=prev_effort,
+                            new_effort=prev_effort,
                             change_scope="identity",
                         )
             except ValueError as error:
@@ -1239,6 +1365,20 @@ def settings(server, body):
             "agent": identity.settings(), "learning": {"mode": found.learning.mode(),
                                                         **identity.settings_section("learning")},
             "spaces": spaces_map}
+
+
+def optimize(server, body):
+    """GET {identity?, lang?}: deterministic Ghost Bot optimization recommendations (SSOT
+    shared by Desktop GUI and Terminal TUI)."""
+    from harness_agent.identity import optimize as optimize_mod
+
+    lang = _one(body.get("lang"))
+    data_dir = getattr(getattr(server, "app", None), "directory", None)
+    peek = _identity(body, allow_retired=True)
+    if (peek.directory / state.RETIRED).exists():
+        return optimize_mod.evaluate_retired(peek, lang=lang, data_dir=data_dir)
+    found = _life(server, body)
+    return optimize_mod.evaluate_life(found, lang=lang, data_dir=data_dir)
 
 
 def learned(server, body):
@@ -1700,7 +1840,7 @@ def feeds(server, body):
 
 
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "showcase": showcase, "feeds": feeds, "opened": opened,
+       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "showcase": showcase, "feeds": feeds, "opened": opened,
        "queue": queue, "stop": stop, "background/stop": background_stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}

@@ -306,6 +306,7 @@ class _ProbeSlot:
         self.adapter = None
         self.tmpdir = None
         self.factory = None
+        self.fingerprint = None
         self.timer: threading.Timer | None = None
 
     def close(self) -> None:
@@ -315,6 +316,7 @@ class _ProbeSlot:
         adapter, self.adapter = self.adapter, None
         tmpdir, self.tmpdir = self.tmpdir, None
         self.factory = None
+        self.fingerprint = None
         if adapter is not None:
             try:
                 adapter.close()
@@ -326,8 +328,10 @@ class _ProbeSlot:
             except Exception:  # noqa: BLE001
                 pass
 
-    def alive(self, factory) -> bool:
+    def alive(self, factory, fingerprint=None) -> bool:
         if self.adapter is None or self.factory is not factory:
+            return False
+        if fingerprint is not None and self.fingerprint != fingerprint:
             return False
         if getattr(self.adapter, "ended", False):
             return False
@@ -385,20 +389,53 @@ def close_probes(provider: str | None = None) -> None:
 atexit.register(close_probes)
 
 
+_OFFERED_FINGERPRINTS: dict[str, object] = {}
+
+
+def invalidate_offered(provider: str | None = None) -> None:
+    """Clear cached model-catalog answers and close warm probe sessions for `provider`
+    (or all providers when `provider` is None)."""
+    if provider is None:
+        _OFFERED.clear()
+        _OFFERED_FINGERPRINTS.clear()
+        close_probes(None)
+        return
+    for key in [k for k in list(_OFFERED) if k[0] == provider]:
+        _OFFERED.pop(key, None)
+    _OFFERED_FINGERPRINTS.pop(provider, None)
+    close_probes(provider)
+
+
+def _acp_adapter_fingerprint(provider: str):
+    """Best-effort O(1) adapter fingerprint (installed manifest + resolved CLI binary)."""
+    try:
+        from .extensions import modules
+
+        for module in modules():
+            fn = getattr(module, "adapter_fingerprint", None)
+            if callable(fn):
+                return fn(provider)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def _strip_zw(text: str) -> str:
     return text.replace("\u200b", "").replace("\u200c", "").replace("\u200d", "").replace("\ufeff", "").strip()
 
 
-def _cache_offered(provider: str, model: str | None, answer: dict) -> None:
+def _cache_offered(provider: str, model: str | None, answer: dict, *, fingerprint=None) -> None:
     now = time.time()
     _OFFERED[(provider, model or "")] = (now, answer)
     cur = answer.get("current")
     if (not model or model == "default") and isinstance(cur, str) and cur:
         _OFFERED[(provider, cur)] = (now, answer)
+    if fingerprint is not None:
+        _OFFERED_FINGERPRINTS[provider] = fingerprint
 
 
 def offered(directory: Path, provider: str, model: str | None = None, log=None, *,
-            base_url: str | None = None, key: str | None = None) -> dict:
+            base_url: str | None = None, key: str | None = None, refresh: bool = False) -> dict:
     """What the source `provider` offers: {"models": [{id, name, description?, efforts?,
     images?}], "current": the model it uses unless told (an agent's own setting; None for a
     provider), "efforts": the effort levels of `model` (of `current` without one)}.
@@ -412,19 +449,36 @@ def offered(directory: Path, provider: str, model: str | None = None, log=None, 
     transient_key = str(key or "").strip() or None
     transient = bool(transient_base or transient_key)
     cache_key = (provider, model or "")
-    if not transient:
+    fingerprint = _acp_adapter_fingerprint(provider) if providers.is_agent(provider) else None
+    stale_fp = (
+        fingerprint is not None
+        and provider in _OFFERED_FINGERPRINTS
+        and _OFFERED_FINGERPRINTS[provider] != fingerprint
+    )
+    if not transient and not refresh and not stale_fp:
         kept = _OFFERED.get(cache_key)
         if kept and time.time() - kept[0] < OFFERED_SECONDS:
             return kept[1]
     if providers.is_agent(provider):
         prepare_agent(provider, log or (lambda message: None))
+        fingerprint = _acp_adapter_fingerprint(provider)
         slot = _probe_slot(provider)
         with slot.lock:
-            kept = _OFFERED.get(cache_key)
-            if kept and time.time() - kept[0] < OFFERED_SECONDS:
-                return kept[1]
-            answer = _declared(provider, model, _slot=slot)
-            _cache_offered(provider, model, answer)
+            stale_fp = (
+                fingerprint is not None
+                and provider in _OFFERED_FINGERPRINTS
+                and _OFFERED_FINGERPRINTS[provider] != fingerprint
+            )
+            if refresh or stale_fp:
+                for k in [k for k in list(_OFFERED) if k[0] == provider]:
+                    _OFFERED.pop(k, None)
+                slot.close()
+            else:
+                kept = _OFFERED.get(cache_key)
+                if kept and time.time() - kept[0] < OFFERED_SECONDS:
+                    return kept[1]
+            answer = _declared(provider, model, _slot=slot, _fingerprint=fingerprint)
+            _cache_offered(provider, model, answer, fingerprint=fingerprint)
             return answer
     else:
         from .settings import Credentials
@@ -452,7 +506,7 @@ def _acp_adapter_factory(provider: str):
     return None
 
 
-def _declared(provider: str, model: str | None, *, _slot: _ProbeSlot | None = None) -> dict:
+def _declared(provider: str, model: str | None, *, _slot: _ProbeSlot | None = None, _fingerprint=None) -> dict:
     """What an ACP agent declares in a session opened for the question (its config options:
     the models, and the thought levels of the model it is on). Reuses one warm probe session
     per provider so switching models only sends `session/set_config_option` (~100ms) instead of
@@ -518,7 +572,7 @@ def _declared(provider: str, model: str | None, *, _slot: _ProbeSlot | None = No
 
     def _query_on_slot(slot: _ProbeSlot) -> dict:
         for attempt in range(2):
-            reused = slot.alive(factory)
+            reused = slot.alive(factory, _fingerprint)
             if not reused:
                 slot.close()
                 tmpdir = TemporaryDirectory(ignore_cleanup_errors=True)
@@ -536,6 +590,7 @@ def _declared(provider: str, model: str | None, *, _slot: _ProbeSlot | None = No
                 slot.adapter = adapter
                 slot.tmpdir = tmpdir
                 slot.factory = factory
+                slot.fingerprint = _fingerprint
             adapter = slot.adapter
             try:
                 cfg = adapter.capabilities.get("config_options") or []

@@ -19,9 +19,8 @@ import re
 import shutil
 from urllib.error import HTTPError, URLError
 
+from .core import user_env
 from .core.http import open_url
-
-_SHUTIL_WHICH = shutil.which
 
 
 @dataclass(frozen=True)
@@ -132,35 +131,9 @@ def transcript_provider_list() -> list[dict]:
 
 
 
-def _agent_bin_dirs(executable: str) -> list[Path]:
-    """Per-user bin directories where agent CLI installers place binaries."""
-    home = Path.home()
-    if os.name == "nt":
-        local = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
-        roaming = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
-        return [
-            local / executable / "bin",
-            local / "Programs" / executable / "bin",
-            home / ".local" / "bin",
-            roaming / "npm",
-        ]
-    return [
-        home / ".local" / "bin",
-        home / "bin",
-        home / f".{executable}" / "bin",
-    ]
-
-
 def which_agent(executable: str) -> str | None:
-    """Locate an agent CLI on PATH, or in its standard per-user install folder when the CLI
-    was installed after the desktop app started (before PATH refreshed)."""
-    found = shutil.which(executable)
-    if found:
-        return found
-    if shutil.which is not _SHUTIL_WHICH:
-        return None
-    extra = [str(folder) for folder in _agent_bin_dirs(executable) if folder.is_dir()]
-    return _SHUTIL_WHICH(executable, path=os.pathsep.join(extra)) if extra else None
+    """Locate an agent CLI on PATH, refreshing the user PATH once on lookup miss."""
+    return user_env.which(executable)
 
 
 def is_agent(provider) -> bool:
@@ -234,7 +207,7 @@ def models_url(settings: dict) -> str:
         base = base or "https://openrouter.ai/api/v1"
     if not base:
         raise ValueError("give the base URL of the endpoint")
-    base = base.rstrip("/").removesuffix("/chat/completions")
+    base = base.rstrip("/").removesuffix("/chat/completions").removesuffix("/responses")
     return base + ("/key" if provider.backend == "openrouter" else "/models")
 
 
@@ -280,9 +253,9 @@ def catalog(directory: Path, identifier: str, *, base_url: str | None = None, ke
     chosen = load(directory)
     base = given_base or (chosen.get("base_url") if chosen["provider"] == identifier else None) or provider.base_url
     if provider.backend == "openrouter":
-        url = (base or "https://openrouter.ai/api/v1").rstrip("/").removesuffix("/chat/completions") + "/models"
+        url = (base or "https://openrouter.ai/api/v1").rstrip("/").removesuffix("/chat/completions").removesuffix("/responses") + "/models"
     elif base:
-        url = base.rstrip("/").removesuffix("/chat/completions") + "/models"
+        url = base.rstrip("/").removesuffix("/chat/completions").removesuffix("/responses") + "/models"
     else:
         raise ValueError("configure the endpoint before looking up models")
     given_key = str(key or "").strip() or None
@@ -388,6 +361,13 @@ def model_role(settings: dict, advanced: dict | None = None) -> dict:
     if provider is None:
         # An ACP agent runs its own turns (runtime/decision/model.py AgentChoice).
         role.update(backend="acp", agent=settings["provider"])
+    elif (settings.get("backend") or advanced.get("backend")) == "openai_responses":
+        # Opt-in OpenAI Responses API / Open Responses (/v1/responses) backend.
+        default_base = "https://openrouter.ai/api/v1" if provider.backend == "openrouter" else provider.base_url
+        role.update(backend="openai_responses", base_url=settings.get("base_url") or default_base,
+                    stream=stream)
+        if provider.key_env:
+            role["api_key_env"] = provider.key_env
     elif provider.backend == "openrouter":
         # Streamed by default, as configs/models' OpenRouter files are: chunks keep coming
         # while the model thinks, so a dropped connection shows within the read timeout.

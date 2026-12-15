@@ -12,6 +12,7 @@ import { esc, tt, when } from '../i18n.js'
 import { get, post, failed } from '../api.js'
 import { $, $$, on, dialog, closeDialog, refocus, press, confirm, said, toast, steps, row, mark, act, empty, problem, radios, toggle, ic, menu, selectTriggerHtml, wireSelect } from '../ui.js'
 import { icon } from '../icons.js'
+import { clearOfferedCache } from '../models.js'
 import { said as words } from '../names.js'
 
 export const identity = true
@@ -82,11 +83,17 @@ export async function draw(ctx, { only = 'all', mcp: withMcp = true } = {}) {
     // ── external agents ──
     const agents = (acp && acp.agents) || []
     const acpHtml = !acp ? problem(failed.get('/api/app/acp'), { title: tt('无法加载外部代理', 'Failed to load external agents'), retry: 'settings' })
-        : (agents.length ? agents.map((a) => row({ title: esc(a.name || a.id), sub: esc([a.id, a.version, a.signed_in === false ? tt(`未登录：${a.sign_in}`, `not signed in: ${a.sign_in}`) : a.plan ? tt(`用${a.plan === 'your Claude plan' ? '你的 Claude 订阅' : a.plan === 'your ChatGPT plan' ? '你的 ChatGPT 订阅' : a.plan}`, `uses ${a.plan}`) : ''].filter(Boolean).join(' · ')),
-            marks: mark({ connected: tt('已连接', 'connected'), found: tt('本机已安装', 'installed'), available: tt('目录可用', 'in registry') }[a.state] || a.state, a.state === 'connected' ? 'eff' : 'prop')
-                + (a.signed_in === true ? mark(tt('已登录', 'signed in'), 'eff') : a.signed_in === false ? mark(tt('未登录', 'not signed in'), 'prop') : ''),
-            actions: `<button type="button" class="lb" data-act="acp-test" data-arg="${esc(a.id)}" data-tip="${tt('测试：会用一次这个工具的订阅额度', 'Test: uses your plan in this tool once')}">${tt('测试', 'Test')}</button>`
-                + (a.source === 'found' ? '' : act(tt('移除', 'Remove'), 'acp-remove', a.id, { danger: true })) })).join('')
+        : (agents.length ? agents.map((a) => {
+            const ver = a.update_available && a.installed_version && a.version ? `${a.installed_version} → ${a.version}` : (a.installed_version || a.version || '')
+            const canUpdate = a.state === 'connected' && a.source !== 'custom' && Boolean(a.installed_version || a.version)
+            return row({ title: esc(a.name || a.id), sub: esc([a.id, ver, a.signed_in === false ? tt(`未登录：${a.sign_in}`, `not signed in: ${a.sign_in}`) : a.plan ? tt(`用${a.plan === 'your Claude plan' ? '你的 Claude 订阅' : a.plan === 'your ChatGPT plan' ? '你的 ChatGPT 订阅' : a.plan}`, `uses ${a.plan}`) : ''].filter(Boolean).join(' · ')),
+                marks: mark({ connected: tt('已连接', 'connected'), found: tt('本机已安装', 'installed'), available: tt('目录可用', 'in registry') }[a.state] || a.state, a.state === 'connected' ? 'eff' : 'prop')
+                    + (a.signed_in === true ? mark(tt('已登录', 'signed in'), 'eff') : a.signed_in === false ? mark(tt('未登录', 'not signed in'), 'prop') : '')
+                    + (a.update_available ? mark(tt('可更新', 'update available'), 'prop') : ''),
+                actions: `<button type="button" class="lb" data-act="acp-test" data-arg="${esc(a.id)}" data-tip="${tt('测试：会用一次这个工具的订阅额度', 'Test: uses your plan in this tool once')}">${tt('测试', 'Test')}</button>`
+                    + (canUpdate ? act(tt('更新', 'Update'), 'acp-update', a.id) : '')
+                    + (a.source === 'found' ? '' : act(tt('移除', 'Remove'), 'acp-remove', a.id, { danger: true })) })
+        }).join('')
             : empty(tt('暂无外部代理', 'No external agents'), ''))
         + `<div class="btns"><button type="button" class="b" data-act="acp-add">${icon('plus', 14)}${tt('添加外部 agent…', 'Add an external agent…')}</button></div>`
     // ── skill sources ──
@@ -830,10 +837,23 @@ export function actions() {
         toast(tt(`响应正常（${r.data.result.seconds} 秒）：${r.data.result.reply}`, `Responded (${r.data.result.seconds} s): ${r.data.result.reply}`))
         return c.reload()
     })
+    on('acp-update', async (n) => {
+        n.disabled = true
+        const r = await post('/api/app/acp', { action: 'update', id: n.dataset.arg })
+        n.disabled = false
+        if (!r.ok) return said(r, tt('更新失败', 'Update failed'))
+        const res = (r.data && r.data.result) || {}
+        clearOfferedCache(n.dataset.arg)
+        toast(res.updated
+            ? tt(`已更新到 ${res.version}`, `Updated to ${res.version}`)
+            : tt(`已是最新（${res.version || ''}）`, `Already up to date (${res.version || ''})`))
+        return c.reload()
+    })
     on('acp-remove', async (n) => {
         if (!(await confirm({ title: tt(`移除外部 agent ${n.dataset.arg}？`, `Remove the external agent ${n.dataset.arg}?`), text: tt('选了它的对话不再能用。它自己和它的登录不动。', 'Chats that use it stop working. The agent itself and its sign-in are not touched.'), yes: tt('移除', 'Remove'), danger: true }))) return
         const r = await post('/api/app/acp', { action: 'remove', id: n.dataset.arg })
         if (!r.ok) return said(r)
+        clearOfferedCache(n.dataset.arg)
         return c.reload()
     })
     on('source-add', sourceAdd)
