@@ -210,7 +210,8 @@ class Approvals:
             }
             self.rows.append(row)
             # Kept here: an answer may come (and take it from _waits) before the card is out.
-            waited = self._waits[req_id] = threading.Event()
+            waited = threading.Event()
+            self._waits[req_id] = (waited, job)
             self._save()
         sync_cb = getattr(self.life, "_on_approval_board_sync", None)
         if callable(sync_cb):
@@ -311,6 +312,10 @@ class Approvals:
         save(norms_path, norms)
         return row
 
+    def _request_stopped(self, req_id):
+        _, job = self._waits.get(req_id, (None, None))
+        return job.stopped if job is not None else None
+
     def answer(self, request_id, accept, reason="", by="app", scope="once") -> dict:
         """The owner's answer (accepting opaque `id`, external `channel_code`, or legacy `code`).
         The first one wins: {id, state, handled_elsewhere}.
@@ -331,7 +336,9 @@ class Approvals:
             if row["state"] != "waiting":
                 return {"id": req_id, "state": row["state"], "handled_elsewhere": True}
             eff = str(row.get("effect") or "").strip().lower()
-            if accept and requested_scope == "session":
+            # A late answer can wake the waiter before its next stop poll.
+            stopped = self._request_stopped(req_id)
+            if not stopped and accept and requested_scope == "session":
                 key = str(row.get("verb") or eff or "")
                 chat_id = str(row.get("chat") or "")
                 if key and eff not in ("login", "credentials"):
@@ -349,7 +356,7 @@ class Approvals:
                             and other_eff not in ("login", "credentials")
                         ):
                             sibling_ids.append(other_id)
-            elif accept and requested_scope == "place":
+            elif not stopped and accept and requested_scope == "place":
                 place_id = str(row.get("place") or "").strip()
                 if place_id and eff in safety.APPROVE:
                     norm_row = self._grant_place_norm(place_id, eff, chat=row.get("chat"))
@@ -369,6 +376,9 @@ class Approvals:
                                 and other_place in (place_id, canon_place)
                             ):
                                 sibling_ids.append(other_id)
+        if stopped:
+            self._end(req_id, "cancelled", stopped)
+            return {"id": req_id, "state": row["state"], "handled_elsewhere": True}
         if accept:
             if effective_scope == "place":
                 default_reason = "allowed for this place"
@@ -392,9 +402,13 @@ class Approvals:
             if row is None or row["state"] != "waiting":
                 return
             canonical_id = str(row.get("id") or row.get("code") or req_id)
+            # A session or place grant can also resolve sibling requests.
+            stopped = self._request_stopped(canonical_id)
+            if stopped:
+                state, reason, by = "cancelled", stopped, None
             row.update(state=state, reason=reason, answered=self.life.clock(), **({"by": by} if by else {}))
             self._save()
-            waited = self._waits.pop(canonical_id, None)
+            waited, _ = self._waits.pop(canonical_id, (None, None))
         card = {"id": canonical_id, "what": row["what"], "state": state, "reason": reason}
         self.life.chats.record(MAIN, "approval", **card)
         if row["chat"] != MAIN:
