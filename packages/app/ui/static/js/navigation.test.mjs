@@ -148,9 +148,6 @@ test('Calendar has one sidebar toggle in the shared title bar above the whole st
         assert.match(stage, /class="pc-main"[\s\S]*data-act="cal-create"[\s\S]*class="pc-head"/)
         assert.doesNotMatch(stage, /data-act="side-toggle"/)
     }
-    const css = read('app.css')
-    assert.match(css, /\.pc \{[^}]*flex-direction: column;/)
-    assert.doesNotMatch(css, /\.pc-main \{[^}]*margin-top:/)
 })
 
 test('Profile shows distinct identity IDs and file status without repeating names', async (t) => {

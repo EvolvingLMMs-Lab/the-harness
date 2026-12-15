@@ -8,7 +8,7 @@ import { $, ic, on, toast, ask, confirm, empty, copy } from './ui.js'
 import { icon } from './icons.js'
 import { renderMarkdown } from './markdown.js'
 import { renderAvatarHtml } from './avatars.js'
-import { pageHeader } from './page_header.js'
+import { pageHeader } from './page-header.js'
 
 export const TABS = [
     ['commons', '房间', 'Rooms', 'chat'],

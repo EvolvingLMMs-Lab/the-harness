@@ -18,7 +18,7 @@ import { get, post, failed } from './api.js'
 import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
-import { pageHeader } from './page_header.js'
+import { pageHeader } from './page-header.js'
 import { meant } from './keys.js'
 import { laneCapacity, layoutTimed } from './calendar-layout.js'
 

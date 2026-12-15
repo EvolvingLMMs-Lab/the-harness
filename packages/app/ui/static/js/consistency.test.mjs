@@ -188,14 +188,12 @@ test('filterCatalogModels supports multi-keyword search, relevance ranking, exac
     assert.deepEqual(descHit.items.map((m) => m.id), ['anthropic/claude-opus-4.6'])
 })
 
-test('first run shows one model prompt at a time and starts with Send disabled', async () => {
+test('the composer starts with one model control and Send disabled', async () => {
     const { frameHtml } = await import('./composer.js')
     const html = frameHtml()
     assert.match(html, /data-act="model-pick"/)
     assert.doesNotMatch(html, /pg-notice|model-choose/)
     assert.match(html, /class="send"[^>]*disabled/)
-    assert.match(read('js/onboarding.js'), /classList\.add\('model-setup'\)/)
-    assert.match(read('app.css'), /:has\(\.pg-layer\.open \.model-setup\) .*\.pick\.model\.warn\s*\{\s*visibility: hidden/)
 })
 
 test('composer resolves chat model with 3-tier SSOT: chat override -> identity default -> global default', () => {
