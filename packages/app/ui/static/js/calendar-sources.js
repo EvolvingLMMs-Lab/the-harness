@@ -7,7 +7,16 @@ export function calendarSources(identities) {
         names.set(id, label)
         counts.set(label, (counts.get(label) || 0) + 1)
     }
-    return Array.from(names, ([id, label]) => ({ id, label: counts.get(label) > 1 ? `${label} (${id})` : label }))
+    // Reserve literal names first, even when they look like generated labels.
+    const used = new Set(names.values())
+    return Array.from(names, ([id, name]) => {
+        if (counts.get(name) === 1) return { id, label: name }
+        const base = `${name} (${id})`
+        let label = base
+        for (let n = 2; used.has(label); n++) label = `${base} #${n}`
+        used.add(label)
+        return { id, label }
+    })
 }
 
 // Keep the log- prefix used to match a search hit to the same event in a different range.

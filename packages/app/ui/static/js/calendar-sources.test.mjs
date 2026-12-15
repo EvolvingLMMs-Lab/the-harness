@@ -33,3 +33,19 @@ test('a failed calendar read identifies the missing source instead of reporting 
     assert.deepEqual(result.unavailable, ['Study (work)'])
     assert.equal(result.entries, undefined)
 })
+
+test('generated labels cannot shadow literal names regardless of picker order', () => {
+    const identities = [
+        { id: 'alpha', name: 'Study' },
+        { id: 'beta', name: 'Study' },
+        { id: 'gamma', name: 'Study (alpha)' },
+        { id: 'delta', name: 'Study (alpha) #2' },
+    ]
+    for (const list of [identities, identities.slice().reverse()]) {
+        const labels = new Map(calendarSources(list).map(({ id, label }) => [id, label]))
+        assert.equal(new Set(labels.values()).size, identities.length)
+        assert.equal(labels.get('gamma'), 'Study (alpha)')
+        assert.equal(labels.get('delta'), 'Study (alpha) #2')
+        assert.equal(labels.get('beta'), 'Study (beta)')
+    }
+})
