@@ -592,6 +592,7 @@ class ProtocolTargetsAndGuardsTests(unittest.TestCase):
             text=True,
             capture_output=True,
             check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         js_results = json.loads(proc.stdout)
         self.assertEqual(len(js_results), len(vectors))
