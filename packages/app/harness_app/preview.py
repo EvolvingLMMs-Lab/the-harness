@@ -656,8 +656,8 @@ class _StaticPreviewHandler(BaseHTTPRequestHandler):
             return self._send_simple(HTTPStatus.NOT_FOUND, b"Not found\n", "text/plain; charset=utf-8")
         size = int(st.st_size)
         mime = _guess_static_mime(path)
-        range_header = self.headers.get("Range") or ""
-        asked = re.fullmatch(r"\s*bytes=(\d*)-(\d*)\s*", range_header) if range_header else None
+        range_header = (self.headers.get("Range") or "").strip()
+        asked = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header) if range_header else None
         if asked:
             first, last = asked.groups()
             if first or last:
@@ -737,7 +737,7 @@ class _StaticPreviewHandler(BaseHTTPRequestHandler):
         if mount is None:
             return self._send_simple(HTTPStatus.NOT_FOUND, b"Preview mount not found\n", "text/plain; charset=utf-8")
         if not sep:
-            location = f"/s/{slug}/" + (f"?{parsed.query}" if parsed.query else "")
+            location = f"/s/{quote(mount.slug, safe='')}/"
             return self._send_simple(HTTPStatus.FOUND, b"", "text/plain; charset=utf-8", [("Location", location)])
         try:
             target, ended_with_slash = _safe_subpath_under(mount.root_dir, subpath)
@@ -748,7 +748,9 @@ class _StaticPreviewHandler(BaseHTTPRequestHandler):
 
         if target.is_dir():
             if not ended_with_slash:
-                location = raw_path + "/" + (f"?{parsed.query}" if parsed.query else "")
+                rel_dir = target.relative_to(mount.root_dir.resolve()).as_posix()
+                encoded_parts = "/".join(quote(seg, safe="") for seg in rel_dir.split("/") if seg and seg != ".")
+                location = f"/s/{quote(mount.slug, safe='')}/{encoded_parts}/" if encoded_parts else f"/s/{quote(mount.slug, safe='')}/"
                 return self._send_simple(HTTPStatus.FOUND, b"", "text/plain; charset=utf-8", [("Location", location)])
             index_path = target / "index.html"
             if index_path.is_symlink():
