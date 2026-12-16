@@ -1432,7 +1432,22 @@ function actions() {
         )
     })
     on('artifact-open', (n) => panel.openArtifact(app, n.dataset.arg))
-    on('open-preview', (n) => panel.openUrl(app, n.dataset.arg))
+    on('open-preview', async (n) => {
+        const previewPath = n.dataset.previewPath || ''
+        if (previewPath) {
+            const r = await post('/api/app/previews', {
+                action: 'mount',
+                identity: app.identity.id,
+                chat: app.chat,
+                path: previewPath,
+                title: n.dataset.previewTitle || '',
+            })
+            const mountedUrl = r && r.ok && r.data && r.data.preview && r.data.preview.url
+            if (mountedUrl) { panel.openUrl(app, mountedUrl); return }
+            if (r && !r.ok && !n.dataset.arg) { said(r); return }
+        }
+        panel.openUrl(app, n.dataset.arg)
+    })
     on('artifact-copy', () => panel.copyViewingArtifact(app))
     on('artifact-open-external', (n) => panel.openViewingArtifactExternal(n.dataset.full))
     on('reveal-local-path', (n) => revealInFileManager(n.dataset.arg))

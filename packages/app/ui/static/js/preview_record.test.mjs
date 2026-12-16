@@ -20,4 +20,19 @@ test('previewCard renders title, url, open-preview action, and escapes HTML', ()
     assert.match(html, /data-arg="http:\/\/127\.0\.0\.1:5173\/\?a=1&amp;b=2"/)
     assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; Demo/)
     assert.doesNotMatch(html, /<script>/)
+    assert.doesNotMatch(html, /data-preview-path=/)
+})
+
+test('previewCard carries data-preview-path for host-served static previews', () => {
+    const html = previewCard({
+        event: 'preview',
+        url: 'http://127.0.0.1:59123/s/abc123/',
+        path: 'workspace/v2-handbook/index.html',
+        title: 'V2 Handbook',
+        preview_kind: 'static',
+    })
+    assert.match(html, /data-act="open-preview"/)
+    assert.match(html, /data-preview-path="workspace\/v2-handbook\/index\.html"/)
+    assert.match(html, /data-preview-title="V2 Handbook"/)
+    assert.match(html, /<span class="code">workspace\/v2-handbook\/index\.html<\/span>/)
 })
