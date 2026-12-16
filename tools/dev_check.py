@@ -125,6 +125,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_unified_self_continuity",
     "test_commons_unicode_room_creation",
     "test_commons_room_and_message_mgmt",
+    "test_commons_room_members",
     "test_calendar_summary_pending_and_spend",
     "test_tree_restore_stats_and_match_value",
     "test_maintenance_scoped_eviction_readback_and_preview",

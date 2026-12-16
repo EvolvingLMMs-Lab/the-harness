@@ -4,7 +4,7 @@
 // and `/api/agent/feeds` identically to TUI (/commons, /showcase, /feeds) and CLI.
 import { agent } from './api.js'
 import { esc, tt, when } from './i18n.js'
-import { $, ic, on, toast, ask, confirm, empty, copy } from './ui.js'
+import { $, ic, on, toast, ask, confirm, dialog, closeDialog, empty, copy } from './ui.js'
 import { icon } from './icons.js'
 import { renderMarkdown } from './markdown.js'
 import { renderAvatarHtml } from './avatars.js'
@@ -88,6 +88,7 @@ let showcaseItems = []
 let showcaseDetail = null
 let feedsData = { feeds: [], items: [], counts: {} }
 let loadingTab = false
+let refreshPending = false
 let lastRenderKey = ''
 let lastMsgKey = ''
 let boundApp = null
@@ -694,10 +695,83 @@ function renderMembersHtml(members) {
         : `<div class="cm-rail-empty">${esc(tt('暂无在线成员', 'No members online'))}</div>`
 }
 
+export function roomPickerHtml(available, current) {
+    const known = new Set(current?.member_ids || [])
+    const candidates = available.filter(m => m.id && m.id !== 'owner')
+    const full = current && candidates.every(m => known.has(m.id))
+    const options = candidates.map(m =>
+        `<label class="check"><input type="checkbox" data-uid value="${esc(m.id)}"${known.has(m.id) ? ' checked disabled' : ''}>
+          <span>${esc(m.name || m.id)} <small>${esc(m.id)}</small></span></label>`).join('')
+    return `<h5>${esc(current ? tt('邀请成员', 'Invite members') + ' · #' + current.title : tt('新建房间', 'New room'))}</h5>
+        ${current ? '' : `<label><span>${esc(tt('房间名', 'Room name'))}</span><input class="field" data-name maxlength="120" autofocus></label>
+          <label class="check"><input type="checkbox" data-select>${esc(tt('仅限所选成员和我', 'Only selected members and me'))}</label>
+          <p class="note" data-public>${esc(tt('公开房间，所有成员可见。', 'Everyone in Commons can see this room.'))}</p>`}
+        <div data-choices${current ? '' : ' hidden'}>
+          <div class="cm-invite-list">${options || esc(tt('暂无可选成员', 'No members available'))}</div>
+          <p class="note">${esc(tt('新成员只能看到加入后的消息，旧消息的引用预览会隐藏。共享文件仍对 Commons 全员可见。',
+          'New members see messages posted after joining. Earlier quotes are hidden. Shared files stay visible to everyone in Commons.'))}</p>
+        </div>
+        <div class="row"><span class="res" role="alert">${full ? esc(tt('所有成员都已加入', 'Everyone is already in this room')) : ''}</span>
+          <button type="button" class="btn quiet" data-no>${esc(tt('取消', 'Cancel'))}</button>
+          <button type="button" class="btn" data-yes data-default${full ? ' disabled' : ''}>${esc(current ? tt('邀请', 'Invite') : tt('创建', 'Create'))}</button></div>`
+}
+
+export function bindRoomPicker(d, current, submit, done) {
+    const select = d.querySelector('[data-select]')
+    const yes = d.querySelector('[data-yes]')
+    const error = d.querySelector('.res')
+    if (select) select.onchange = () => {
+        d.querySelector('[data-choices]').hidden = !select.checked
+        d.querySelector('[data-public]').hidden = select.checked
+        error.textContent = ''
+    }
+    d.querySelector('[data-no]').onclick = closeDialog
+    yes.onclick = async () => {
+        if (yes.disabled) return
+        const name = current?.id || d.querySelector('[data-name]').value.trim()
+        if (!name) return void (error.textContent = tt('请填写房间名', 'Enter a room name'))
+        const body = current ? { room: name } : { room: name, title: name }
+        if (current || select.checked) {
+            body.member_ids = Array.from(d.querySelectorAll('[data-uid]:checked:not(:disabled)'), n => n.value)
+            if (!body.member_ids.length) {
+                error.textContent = tt('请选择至少一位新成员', 'Select at least one new member')
+                return
+            }
+        }
+        yes.disabled = true
+        const result = await submit(current ? 'invite_members' : 'create_room', body)
+        if (!result.ok) {
+            error.textContent = result.error || tt('保存失败', 'Could not save')
+            yes.disabled = false
+            return
+        }
+        await done(result.data)
+    }
+}
+
+function openRoomPicker(app, current = null) {
+    const available = commonsData?.available_members
+    if (!Array.isArray(available)) return toast(tt('请刷新房间列表或更新服务端', 'Refresh rooms or update the server'))
+    const d = dialog(roomPickerHtml(available, current))
+    bindRoomPicker(d, current, agent.commonsAct, async data => {
+        if (!d.isConnected) return
+        closeDialog()
+        if (!current && data?.room?.id) {
+            snapshotCurrentFeed()
+            activeRoom = data.room.id
+            selectedFilePath = null
+            selectedFileDetail = null
+            fileEditMode = false
+        }
+        await refresh(app)
+    })
+}
+
 function renderRoomBarHtml(curRoom, msgCount, policy) {
     return `<b>#${esc(curRoom.title || curRoom.id)}</b>
           <span class="cm-muted">${msgCount} ${esc(tt('条消息', 'messages'))}</span>
           <span class="grow"></span>
+          ${curRoom.restricted ? ic('plus', tt('邀请成员', 'Invite members'), { act: 'commons-invite', arg: curRoom.id, cls: 'pa' }) : ''}
           ${renderPolicyControl(policy)}
           ${ic('more', tt('房间操作', 'Room actions'), { act: 'commons-room-menu', arg: curRoom.id, cls: 'pa' })}`
 }
@@ -1477,12 +1551,18 @@ export function draw(app = boundApp, { force = false } = {}) {
 }
 
 export async function refresh(app = boundApp) {
-    if (!app || loadingTab) return
+    if (!app) return
+    if (loadingTab) {
+        refreshPending = true
+        return
+    }
     loadingTab = true
     try {
         const identId = (app.identity && app.identity.id) || 'default'
         if (activeTab === 'commons') {
-            const res = await agent.commons(activeRoom, { identity: identId })
+            const requested = activeRoom
+            const res = await agent.commons(requested, { identity: identId })
+            if (activeRoom !== requested || activeTab !== 'commons') return
             if (res) {
                 commonsData = res
                 if (res.room && res.room.id) activeRoom = res.room.id
@@ -1523,6 +1603,10 @@ export async function refresh(app = boundApp) {
         draw(app)
     } finally {
         loadingTab = false
+        if (refreshPending) {
+            refreshPending = false
+            await refresh(app)
+        }
     }
 }
 
@@ -1566,17 +1650,10 @@ export function actions(app) {
         fileEditMode = false
         refresh(app)
     })
-    on('commons-new-room', async () => {
-        const name = await ask({ title: tt('新建房间', 'New room'), label: tt('房间名', 'Room name'), placeholder: tt('例如 tea-room', 'e.g. tea-room') })
-        if (!name || !name.trim()) return
-        snapshotCurrentFeed()
-        const r = await agent.commonsAct('create_room', { room: name.trim(), title: name.trim() })
-        if (!r.ok) return toast(r.error || tt('创建失败', 'Failed to create room'))
-        if (r.data && r.data.room && r.data.room.id) activeRoom = r.data.room.id
-        selectedFilePath = null
-        selectedFileDetail = null
-        fileEditMode = false
-        await refresh(app)
+    on('commons-new-room', () => openRoomPicker(app))
+    on('commons-invite', n => {
+        const room = commonsData?.room
+        if (room?.restricted && room.id === n.dataset.arg) openRoomPicker(app, room)
     })
     on('commons-files-toggle', () => {
         filesSectionCollapsed = !filesSectionCollapsed

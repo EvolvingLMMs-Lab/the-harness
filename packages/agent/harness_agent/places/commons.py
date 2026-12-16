@@ -421,6 +421,8 @@ class CommonsSpace:
             scope="shared",
         )
         self._feed_listeners: dict[str, Any] = {}
+        self._room_listeners: dict[str, Any] = {}
+        self._retired_member_rooms: set[str] = set()
         self._feeds_poll_lock = threading.Lock()
         self._feeds_polling = False
         self._rooms: dict[str, dict[str, Any]] = {}
@@ -490,6 +492,8 @@ class CommonsSpace:
                             }
                             if int(info.get("high_seq") or 0) > 0:
                                 room_entry["high_seq"] = int(info["high_seq"])
+                            if info.get("restricted"):
+                                room_entry["restricted"] = True
                             self._rooms[slug] = room_entry
             except (OSError, ValueError):
                 pass
@@ -688,8 +692,54 @@ class CommonsSpace:
             self._thread.join(timeout=5.0)
         self.address = None
 
+    def listen_member(self, uid: str, listener) -> None:
+        """Attach the local host's identity-bound inbox, outside ASP's shared role."""
+        with self._lock:
+            if listener is None:
+                self._room_listeners.pop(uid, None)
+            else:
+                self._room_listeners[uid] = listener
+
+    def _member_deliveries_unlocked(self, kind: str, data: dict, source: str | None):
+        """Snapshot recipients under the space lock. None is the public broadcast path."""
+        slug = data.get("room")
+        if not slug:
+            return None
+        audience = self._audience(slug)
+        if audience is None:
+            return None
+        deliveries = []
+        for uid, cutoff in audience.items():
+            send = self._room_listeners.get(uid)
+            if send is None:
+                continue
+            payload = dict(data)
+            if kind == "commons.message":
+                if int(data["seq"]) <= cutoff:
+                    continue
+                if data.get("reply_to") and not self.get_message(data["reply_to"], room=slug, viewer=uid):
+                    payload.pop("reply_preview", None)
+                    payload.pop("reply_to", None)
+            elif kind == "commons.reaction":
+                if not self.get_message(data["message_id"], room=slug, viewer=uid):
+                    continue
+            elif kind == "commons.message_deleted" and int(data.get("target_seq") or 0) <= cutoff:
+                continue
+            deliveries.append((send, {"type": kind, "data": payload, "source": source or "outside"}))
+        return deliveries
+
+    @staticmethod
+    def _notify_members(deliveries) -> None:
+        for send, event in deliveries:
+            send(event)
+
     def _emit_asp(self, event_type: str, data: dict[str, Any], *, source: str | None = None) -> None:
-        """Schedule an ASP event broadcast onto the space's event loop (thread-safe)."""
+        """Keep member-only payloads out of the public ASP event log, including replay."""
+        with self._lock:
+            deliveries = self._member_deliveries_unlocked(event_type, data, source)
+        if deliveries is not None:
+            self._notify_members(deliveries)
+            return
         loop = self._loop
         if loop is None or loop.is_closed():
             return
@@ -811,13 +861,101 @@ class CommonsSpace:
                 return slug
         return slug
 
-    def ensure_room(self, room: str, title: str = "") -> dict[str, Any]:
+    def _member_path(self, slug: str) -> Path:
+        return self.rooms_dir / f"{slug}.members.json"
+
+    def _audience(self, slug: str) -> dict[str, int] | None:
+        """None denotes a public room. A broken membership file never grants access."""
+        if slug in self._retired_member_rooms:
+            return {}
+        if not self._rooms.get(slug, {}).get("restricted") and not slug.startswith("room-"):
+            return None
+        path = self._member_path(slug)
+        try:
+            members = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {} if self._rooms.get(slug, {}).get("restricted") else None
+        except (ValueError, OSError):
+            return {}
+        if not isinstance(members, dict) or not all(type(n) is int and n >= 0 for n in members.values()):
+            return {}
+        return members
+
+    def is_restricted(self, room: str) -> bool:
+        return self._audience(self._resolve_room_slug(room)) is not None
+
+    def _validated_members(self, member_ids) -> list[str]:
+        if not isinstance(member_ids, list) or not member_ids or any(
+            not isinstance(uid, str) or not uid or uid == "owner" or uid not in self._members for uid in member_ids
+        ):
+            raise ValueError("select one or more known Commons members")
+        return list(dict.fromkeys(member_ids))
+
+    def create_member_room(self, title: str, member_ids: list[str]) -> dict:
+        """Owner API. Use a fresh id so deleted rooms cannot inherit a session's earlier history."""
+        title = str(title or "").strip()[:120]
+        with self._lock:
+            ids = self._validated_members(member_ids)
+            if not title or self._resolve_room_slug(title) in self._rooms:
+                raise ValueError("choose a new room name")
+            slug = "room-" + secrets.token_hex(10)
+            info = {"id": slug, "title": title, "created": self.clock(), "restricted": True}
+            with self._room_lock(slug):
+                atomic_write(self._member_path(slug), json.dumps(dict.fromkeys(ids, 0)))
+                self._rooms[slug] = info
+                self._messages[slug] = []
+                self._save_meta()
+            return {**info, "member_ids": ids}
+
+    def invite_members(self, room: str, member_ids: list[str]) -> dict:
+        """Owner API. Snapshot the last allocated message seq only on first admission."""
+        with self._lock:
+            slug = self._require_existing_room_unlocked(room)
+            ids = self._validated_members(member_ids)
+            with self._room_lock(slug):
+                members = self._audience(slug)
+                if not members:
+                    raise ValueError("select a room with a valid member list")
+                added = [uid for uid in ids if uid not in members]
+                if added:
+                    self._sync_room_from_disk_unlocked(slug)
+                    msgs = self._messages.get(slug) or []
+                    high = max(int(self._rooms[slug].get("high_seq") or 0), int(msgs[-1]["seq"]) if msgs else 0)
+                    members.update(dict.fromkeys(added, high))
+                    atomic_write(self._member_path(slug), json.dumps(members))
+                return {"room": slug, "member_ids": list(members), "added": added}
+
+    def _visible_messages(self, slug: str, viewer: str | None) -> list[dict]:
+        members = self._audience(slug)
+        msgs = self._messages.get(slug) or []
+        if members is None or viewer == "owner":
+            return msgs
+        if viewer not in members:
+            raise ValueError("unknown room")
+        visible = [m for m in msgs if int(m.get("seq") or 0) > members[viewer]]
+        ids = {m["id"] for m in visible}
+        result = []
+        for msg in visible:
+            if msg.get("reply_to") or msg.get("reply_preview"):
+                ref = msg.get("reply_to")
+                if ref not in ids or (msg.get("reply_preview") or {}).get("id") != ref:
+                    msg = {k: v for k, v in msg.items() if k not in ("reply_preview", "reply_to")}
+            result.append(msg)
+        return result
+
+    def ensure_room(self, room: str, title: str = "", *, viewer: str | None = None) -> dict[str, Any]:
         norm_room = str(room or "").strip()
         clean_title = str(title or "").strip()[:120]
         effective_title = clean_title or (norm_room[:120] if (norm_room and not norm_room.isascii()) else "")
         slug = slugify_room(norm_room)
         created = False
         with self._lock:
+            for candidate in (norm_room, effective_title):
+                if candidate:
+                    resolved = self._resolve_room_slug(candidate)
+                    if self._audience(resolved) is not None:
+                        self._visible_messages(resolved, viewer)
+                        return dict(self._rooms[resolved])
             existing = self._rooms.get(slug)
             if existing is not None:
                 existing_title_cf = str(existing.get("title") or "").strip().casefold()
@@ -929,24 +1067,31 @@ class CommonsSpace:
             slug = self._require_existing_room_unlocked(room)
             if slug == DEFAULT_ROOM:
                 raise ValueError(f"cannot delete default room {DEFAULT_ROOM!r}")
+            event = {"room": slug, "chat": f"room:{slug}"}
             with self._room_lock(slug):
+                deliveries = self._member_deliveries_unlocked("commons.room_deleted", event, source)
+                # Never detach an unreadable log from its restriction marker.
+                log_path = self.rooms_dir / f"{slug}.jsonl"
+                if deliveries is not None:
+                    log_path.unlink(missing_ok=True)
+                    self._member_path(slug).unlink(missing_ok=True)
+                    self._retired_member_rooms.add(slug)
+                else:
+                    try:
+                        log_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 self._rooms.pop(slug, None)
                 self._messages.pop(slug, None)
                 self._idempotency_index.pop(slug, None)
                 self._room_file_sizes.pop(slug, None)
                 self._room_presence.pop(slug, None)
-                log_path = self.rooms_dir / f"{slug}.jsonl"
-                try:
-                    log_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
                 self._save_meta()
-            remaining = self.list_rooms()
-        self._emit_asp(
-            "commons.room_deleted",
-            {"room": slug, "chat": f"room:{slug}"},
-            source=source,
-        )
+            remaining = self.list_rooms(viewer="owner")
+        if deliveries is not None:
+            self._notify_members(deliveries)
+        else:
+            self._emit_asp("commons.room_deleted", event, source=source)
         return {"deleted": slug, "rooms": remaining}
 
     def delete_message(self, room: str, message_id: str, *, source: str | None = None) -> dict[str, Any]:
@@ -977,19 +1122,23 @@ class CommonsSpace:
                 self._rewrite_room_log_unlocked(slug, remaining)
         self._emit_asp(
             "commons.message_deleted",
-            {"room": slug, "message_id": target_id, "chat": f"room:{slug}"},
+            {"room": slug, "message_id": target_id, "chat": f"room:{slug}", "target_seq": deleted_seq},
             source=source,
         )
         return {"deleted": target_id, "room": slug}
 
-    def list_rooms(self) -> list[dict[str, Any]]:
+    def list_rooms(self, *, viewer: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
             out = []
             for slug, info in self._rooms.items():
-                msgs = self._messages.get(slug) or []
+                try:
+                    msgs = self._visible_messages(slug, viewer)
+                except ValueError:
+                    continue
                 last = msgs[-1] if msgs else None
                 out.append({
                     "id": slug,
+                    **({"restricted": True} if info.get("restricted") else {}),
                     "title": info["title"],
                     "created": info["created"],
                     "message_count": len(msgs),
@@ -1013,7 +1162,7 @@ class CommonsSpace:
         id_cf = str(identity_id or "").strip().casefold()
         name_cf = str(identity_name or "").strip().casefold()
         with self._lock:
-            msgs = list(self._messages.get(slug) or ())
+            msgs = list(self._visible_messages(slug, identity_id))
         if not msgs:
             return {"status": "empty", "new_after_me": 0, "addressed_after_me": 0, "summary": ""}
 
@@ -1081,12 +1230,17 @@ class CommonsSpace:
             "summary": summary,
         }
 
-    def members(self, *, room: str | None = None) -> list[dict[str, Any]]:
+    def members(self, *, room: str | None = None, viewer: str | None = None) -> list[dict[str, Any]]:
         slug = self._resolve_room_slug(room) if room else None
         with self._lock:
+            audience = self._audience(slug) if slug else None
+            if audience is not None and viewer != "owner" and viewer not in audience:
+                raise ValueError("unknown room")
             overrides = dict(self._room_presence.get(slug) or {}) if slug else {}
             rows = []
             for m in self._members.values():
+                if audience is not None and m["id"] != "owner" and m["id"] not in audience:
+                    continue
                 row = dict(m)
                 if overrides and row["id"] in overrides:
                     row["presence"] = overrides[row["id"]]
@@ -1094,22 +1248,29 @@ class CommonsSpace:
         rows.sort(key=lambda m: (not m.get("online"), -float(m.get("updated") or 0)))
         return rows
 
-    def read_room(self, room: str = DEFAULT_ROOM, *, limit: int = 50, after_seq: int = 0) -> dict[str, Any]:
+    def read_room(self, room: str = DEFAULT_ROOM, *, limit: int = 50, after_seq: int = 0,
+                  viewer: str | None = None) -> dict[str, Any]:
         slug = self._resolve_room_slug(room)
         with self._lock:
             info = self._rooms.get(slug)
             if info is None:
                 raise ValueError(f"unknown room {slug!r}")
-            msgs = [m for m in (self._messages.get(slug) or []) if int(m.get("seq") or 0) > int(after_seq or 0)]
+            msgs = [m for m in self._visible_messages(slug, viewer) if int(m.get("seq") or 0) > int(after_seq or 0)]
             if limit and limit > 0:
                 msgs = msgs[-int(limit) :]
+            info = dict(info)
+            members = self.members(room=slug, viewer=viewer)
+            audience = self._audience(slug)
+            if audience is not None:
+                info.pop("high_seq", None)
+                info["member_ids"] = list(audience)
             return {
-                "room": dict(info),
+                "room": info,
                 "messages": [dict(m) for m in msgs],
-                "members": self.members(room=slug),
+                "members": members,
             }
 
-    def get_message(self, message_id: str, *, room: str | None = None) -> dict[str, Any] | None:
+    def get_message(self, message_id: str, *, room: str | None = None, viewer: str | None = None) -> dict[str, Any] | None:
         """Look up a persisted room message by exact `message_id` (optionally scoped to `room`).
         Host-verified read-only lookup for trigger attribution and provenance."""
         target_id = str(message_id or "").strip()
@@ -1121,14 +1282,18 @@ class CommonsSpace:
             else:
                 slugs = list(self._messages.keys())
             for slug in slugs:
-                for m in reversed(self._messages.get(slug) or ()):
+                try:
+                    visible = self._visible_messages(slug, viewer)
+                except ValueError:
+                    continue
+                for m in reversed(visible):
                     if str(m.get("id") or "") == target_id:
                         row = dict(m)
                         row.setdefault("room", slug)
                         return row
         return None
 
-    def verify_owner_message(self, room: str, message_id: str) -> dict[str, Any] | None:
+    def verify_owner_message(self, room: str, message_id: str, *, viewer: str | None = None) -> dict[str, Any] | None:
         """Look up `message_id` in `room`'s persisted log and return a host-verified receipt
         ONLY when an exact matching message exists with `from_owner is True` (never spoofable
         by peer message text or cross-room IDs). Returns `None` otherwise."""
@@ -1137,7 +1302,10 @@ class CommonsSpace:
         if not target_id:
             return None
         with self._lock:
-            msgs = list(self._messages.get(slug) or ())
+            try:
+                msgs = self._visible_messages(slug, viewer)
+            except ValueError:
+                return None
         for m in reversed(msgs):
             if str(m.get("id") or "") == target_id:
                 if m.get("from_owner") is True:
@@ -1183,7 +1351,7 @@ class CommonsSpace:
             return clean
         return clean[: limit - 1].rstrip() + "…"
 
-    def find_by_idempotency_key(self, room: str, idempotency_key: str | None) -> dict[str, Any] | None:
+    def find_by_idempotency_key(self, room: str, idempotency_key: str | None, *, viewer: str | None = None) -> dict[str, Any] | None:
         """Look up a previously persisted message in `room` by server-side `idempotency_key`."""
         idem_key = normalize_idempotency_key(idempotency_key)
         if not idem_key:
@@ -1191,7 +1359,7 @@ class CommonsSpace:
         slug = self._resolve_room_slug(room)
         with self._lock:
             existing = (self._idempotency_index.get(slug) or {}).get(idem_key)
-            return dict(existing) if existing is not None else None
+            return self.get_message(existing["id"], room=slug, viewer=viewer) if existing is not None else None
 
     def post_message(
         self,
@@ -1230,14 +1398,17 @@ class CommonsSpace:
                 self.ensure_room(room)
             self._sync_room_from_disk_unlocked(slug)
             msgs = self._messages.setdefault(slug, [])
+            visible = self._visible_messages(slug, sender_id)
             idem_map = self._idempotency_index.setdefault(slug, {})
             if idem_key is not None:
                 existing = idem_map.get(idem_key)
                 if existing is not None:
-                    dedup_row = dict(existing)
+                    dedup_row = self.get_message(existing["id"], room=slug, viewer=sender_id)
+                    if dedup_row is None:
+                        raise ValueError("invalid message key")
                     dedup_row["deduplicated"] = True
                     return dedup_row
-            current_seq = int(msgs[-1]["seq"]) if msgs else 0
+            current_seq = int(visible[-1]["seq"]) if visible else 0
             if exp_seq is not None and current_seq != exp_seq:
                 newer = [
                     {
@@ -1247,7 +1418,7 @@ class CommonsSpace:
                         "from_owner": bool(m.get("from_owner")),
                         "text": str(m.get("text") or "")[:600],
                     }
-                    for m in msgs
+                    for m in visible
                     if int(m.get("seq") or 0) > exp_seq
                 ][-6:]
                 raise CommonsStaleConflict(
@@ -1258,8 +1429,10 @@ class CommonsSpace:
                 )
             reply_preview = None
             if reply_id is not None:
-                target = next((m for m in reversed(msgs) if str(m.get("id")) == reply_id), None)
+                target = next((m for m in reversed(visible) if str(m.get("id")) == reply_id), None)
                 if target is None:
+                    if self._audience(slug) is not None:
+                        raise ValueError("unknown message")
                     raise ValueError(f"no message {reply_id!r} in room {slug!r}")
                 reply_id = str(target["id"])
                 reply_preview = {
@@ -1268,7 +1441,7 @@ class CommonsSpace:
                     "name": str(target.get("name") or target.get("sender") or ""),
                     "excerpt": self._reply_excerpt(str(target.get("text") or "")),
                 }
-            high_seq = max(current_seq, int((self._rooms.get(slug) or {}).get("high_seq") or 0))
+            high_seq = max(int(msgs[-1]["seq"]) if msgs else 0, int(self._rooms[slug].get("high_seq") or 0))
             seq = high_seq + 1
             now_ts = self.clock()
             existing_ids = {str(m.get("id") or "") for m in msgs}
@@ -1340,12 +1513,14 @@ class CommonsSpace:
         if not token or len(token) > REACTION_MAX_LEN:
             raise ValueError(f"reaction must be 1..{REACTION_MAX_LEN} characters")
         with self._lock:
-            msgs = self._messages.get(slug) or []
+            msgs = self._visible_messages(slug, sender_id)
             if not msgs:
                 raise ValueError(f"no messages in room {slug!r}")
             if message_id:
                 target = next((m for m in reversed(msgs) if str(m.get("id")) == str(message_id)), None)
                 if target is None:
+                    if self._audience(slug) is not None:
+                        raise ValueError("unknown message")
                     raise ValueError(f"no message {message_id!r} in room {slug!r}")
             elif target_seq is not None:
                 try:
@@ -1354,6 +1529,8 @@ class CommonsSpace:
                     raise ValueError(f"invalid target_seq {target_seq!r}") from exc
                 target = next((m for m in reversed(msgs) if int(m.get("seq") or 0) == wanted_seq), None)
                 if target is None:
+                    if self._audience(slug) is not None:
+                        raise ValueError("unknown message")
                     raise ValueError(f"no message seq {wanted_seq} in room {slug!r}")
             else:
                 target = msgs[-1]
@@ -1430,6 +1607,7 @@ class CommonsSpace:
         clean = " ".join(str(text or "").split()).strip()[:160]
         sid = str(sender_id)
         with self._lock:
+            self._visible_messages(slug, sid)
             member = self.register_member(sid, sender_name, online=True)
             if clean:
                 self._room_presence.setdefault(slug, {})[sid] = clean
@@ -1723,6 +1901,8 @@ class CommonsSpace:
         text = str(args.get("text") or "").strip()
         if not text:
             raise Refused("commons.empty", "message text is required")
+        if self.is_restricted(room):
+            raise Refused("commons.unknown_room", "unknown room")
         sid, sname, src = self._caller_identity(ctx, args)
         try:
             msg = self.post_message(
@@ -1758,6 +1938,8 @@ class CommonsSpace:
         room = str(args.get("room") or obj or DEFAULT_ROOM)
         if room.startswith("room:"):
             room = room.split(":", 1)[1]
+        if self.is_restricted(room):
+            raise Refused("commons.unknown_room", "unknown room")
         sid, sname, src = self._caller_identity(ctx, args)
         try:
             rec = self.add_reaction(
@@ -1774,7 +1956,10 @@ class CommonsSpace:
 
     async def _verb_create_room(self, ctx):
         args = getattr(ctx, "args", None) or {}
-        info = self.ensure_room(str(args.get("room") or DEFAULT_ROOM), str(args.get("title") or ""))
+        try:
+            info = self.ensure_room(str(args.get("room") or DEFAULT_ROOM), str(args.get("title") or ""))
+        except ValueError as exc:
+            raise Refused("commons.unknown_room", "unknown room") from exc
         return {"result": {"ok": True, "room": info}}
 
     async def _verb_list_rooms(self, ctx):

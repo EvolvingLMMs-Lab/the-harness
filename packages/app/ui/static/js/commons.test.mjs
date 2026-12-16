@@ -6,6 +6,61 @@ import { dirname, join } from 'node:path'
 
 globalThis.location = { search: '' }
 const { renderAvatarHtml, resolveGhostColors } = await import('./avatars.js')
+const { roomPickerHtml, bindRoomPicker } = await import('./commons.js')
+
+describe('Commons room membership picker', () => {
+    const current = { id: 'r1', title: 'A & B', member_ids: ['one'], restricted: true }
+    it('escapes labels, locks existing members, omits owner, and explains the limits before submit', () => {
+        const html = roomPickerHtml([{ id: 'owner' }, { id: 'one' }, { id: 'two', name: '<img>' }], current)
+        assert.ok(html.includes('A &amp; B') && html.includes('&lt;img&gt;'))
+        assert.match(html, /value="one" checked disabled/)
+        assert.doesNotMatch(html, /value="owner"|data-select/)
+        assert.match(html, /加入后|after joining/)
+        assert.match(html, /共享文件|Shared files/)
+        assert.match(roomPickerHtml([], null), /data-choices hidden/)
+        const full = roomPickerHtml([{ id: 'one' }, { id: 'owner' }], current)
+        assert.match(full, /所有成员都已加入|Everyone is already/)
+        assert.match(full, /data-yes data-default disabled/)
+    })
+    function picker(room, submit) {
+        const fields = { '[data-name]': { value: ' New ' }, '.res': {}, '[data-select]': room ? null : {} }
+        const pending = []
+        const d = { querySelector: k => k in fields ? fields[k] : (fields[k] = {}),
+            querySelectorAll: k => { assert.equal(k, '[data-uid]:checked:not(:disabled)'); return pending } }
+        bindRoomPicker(d, room, submit, () => {})
+        return { fields, pending, save: fields['[data-yes]'].onclick }
+    }
+    it('preserves public creation and never falls back to it for empty selections', async () => {
+        const calls = []
+        const { fields, pending, save } = picker(null, async (...args) => { calls.push(args); return { ok: false } })
+        await save()
+        fields['[data-select]'].checked = true
+        fields['[data-select]'].onchange()
+        await save()
+        assert.ok(fields['.res'].textContent)
+        pending.push({ value: 'two' })
+        await save()
+        assert.deepEqual(calls, [
+            ['create_room', { room: 'New', title: 'New' }],
+            ['create_room', { room: 'New', title: 'New', member_ids: ['two'] }],
+        ])
+    })
+    it('retries errors in place and ignores double submission', async () => {
+        const calls = []
+        const { pending, save, fields } = picker(current, async (...args) => {
+            calls.push(args)
+            return { ok: calls.length === 2, error: 'offline' }
+        })
+        await save()
+        pending.push({ value: 'two' })
+        await Promise.all([save(), save()])
+        assert.equal(fields['.res'].textContent, 'offline')
+        await save()
+        assert.equal(calls.length, 2)
+        assert.deepEqual(calls[0], ['invite_members', { room: 'r1', member_ids: ['two'] }])
+        assert.deepEqual(calls[1], calls[0])
+    })
+})
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 

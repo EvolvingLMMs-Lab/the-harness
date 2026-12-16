@@ -775,7 +775,7 @@ class _LifeChatsMixin:
             )
             verified_owner_message = None
             if raw_source_msg_id and commons_room and self.commons_space is not None:
-                verified_owner_message = self.commons_space.verify_owner_message(commons_room, raw_source_msg_id)
+                verified_owner_message = self.commons_space.verify_owner_message(commons_room, raw_source_msg_id, viewer=self.identity.id)
             now_ts = self.clock()
             origin_room_slug = slugify_room(commons_room) if commons_room else str(source_room).strip().lstrip("#").lower()
             anchor_msg_id = raw_source_msg_id or None
@@ -783,7 +783,7 @@ class _LifeChatsMixin:
             anchor_excerpt = ""
             if commons_room and self.commons_space is not None:
                 try:
-                    recent_msgs = (self.commons_space.read_room(commons_room, limit=50) or {}).get("messages") or []
+                    recent_msgs = (self.commons_space.read_room(commons_room, limit=50, viewer=self.identity.id) or {}).get("messages") or []
                 except Exception:
                     recent_msgs = []
                 matched_msg = None
