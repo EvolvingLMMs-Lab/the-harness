@@ -67,6 +67,8 @@ def _nth_occurrence(row, k):
     """Start of the k-th occurrence (0 is the first): the first's local date and time moved by
     whole days. A local time that does not exist that day (skipped by a daylight-saving change)
     lands just after the gap; one that exists twice is the first of the two."""
+    if k == 0:
+        return row["at"]   # exactly as given: adding days would drop which of two 01:30s it was
     days = _REPEAT_DAYS[row["repeat"]]
     return (datetime.fromtimestamp(row["at"]) + timedelta(days=days * k)).timestamp()
 
@@ -98,6 +100,29 @@ def _occurrence_at(row, when):
     while _nth_occurrence(row, k + 1) <= when:
         k += 1
     return _nth_occurrence(row, k)
+
+
+def _handled_through(row):
+    """Start of the latest occurrence that `done` (the time it was last taken up) covers.
+    Newer files record it (`done_through`); in older ones `done` was measured against
+    elapsed-second occurrences, so it is read that way: an occurrence the old scheduler ran
+    an hour off its local time is not run again after an upgrade."""
+    done = row.get("done")
+    if done is None:
+        return None
+    if row.get("done_through") is not None:
+        return row["done_through"]
+    step = _REPEAT_SECONDS.get(row.get("repeat"))
+    if not step:
+        return _occurrence_at(row, done)
+    if done < row["at"]:
+        return done   # before its first time: no occurrence taken up yet
+    return _nth_occurrence(row, int((done - row["at"]) // step))
+
+
+def _mark_done(row, now):
+    row["done"] = now
+    row["done_through"] = _occurrence_at(row, now) if now >= row["at"] else now
 
 
 def _legacy_at(row, k):
@@ -208,7 +233,7 @@ class Calendar:
         row.pop("missed", None)
         if row["at"] <= now:
             row["missed"] = now
-            row["done"] = now   # due() takes it for handled up to now
+            _mark_done(row, now)   # due() takes it for handled up to now
 
     def update(self, entry, *, by="owner", due_at=None, **changes) -> dict:
         """Change a planned entry: any of title, at, until (None: no end), kind, repeat, note,
@@ -234,13 +259,17 @@ class Calendar:
             if "repeat" in changes:
                 if changes["repeat"] not in REPEATS:
                     raise Problem("repeat is daily, weekly or nothing", f"not {changes['repeat']!r}", code="calendar_repeat")
-                if changes["repeat"] != row.get("repeat"):
+                changed = changes["repeat"] != row.get("repeat")
+                if changed:
                     row.pop("occurrence_results", None)
                 row["repeat"] = changes["repeat"]
+                if changed and row.get("done") is not None:
+                    _mark_done(row, row["done"])   # taken up to that time, under the new repeat
             try:
                 now = self.life.clock()
                 if changes.get("at") not in (None, ""):
                     row["at"], row["done"] = _time(changes["at"], now), None
+                    row.pop("done_through", None)
                     row.pop("completed_at", None)
                     row.pop("outcome", None)
                     row.pop("occurrence_results", None)
@@ -266,7 +295,7 @@ class Calendar:
                 result = {"outcome": out_text} if out_text else {}
                 if out_text and out_text.lower() != "in_progress":
                     result["completed_at"] = now
-                at = _occurrence_at(row, now) if due_at is None or "at" in changes else due_at
+                at = _occurrence_at(row, now) if due_at is None or "at" in changes else _canonical_at(row, due_at)
                 if _occurrence_at(row, at) != at:
                     raise ValueError("the calendar occurrence was rescheduled")
                 _set_result(row, at, result)
@@ -293,7 +322,10 @@ class Calendar:
             if row is None:
                 return None
             # Pending events from older versions only have the dispatch watermark.
-            at = _occurrence_at(row, row.get("done") or ts) if due_at is None else _canonical_at(row, due_at)
+            if due_at is not None:
+                at = _canonical_at(row, due_at)
+            else:
+                at = _handled_through(row) if row.get("done") else _occurrence_at(row, ts)
             if _occurrence_at(row, at) != at:  # The entry was rescheduled during the turn.
                 return None
             existing = _result_of(row, _occurrence_results(row), at) if row.get("repeat") else row
@@ -445,7 +477,7 @@ class Calendar:
                 if row["at"] > now or (row.get("done") and not row.get("repeat")):
                     continue
                 latest = _occurrence_at(row, now)
-                if row.get("done") and row["done"] >= latest:
+                if row.get("done") and _handled_through(row) >= latest:
                     continue
                 found.append({**row, "due_at": latest})
         return found
@@ -455,7 +487,7 @@ class Calendar:
         with self._lock:
             row = next((r for r in self.entries if r["id"] == entry_id), None)
             if row is not None:
-                row["done"] = now
+                _mark_done(row, now)
                 self._save()
 
     def due(self, now) -> list:
@@ -466,7 +498,7 @@ class Calendar:
                 for item in found:
                     row = next((r for r in self.entries if r["id"] == item["id"]), None)
                     if row is not None:
-                        row["done"] = now
+                        _mark_done(row, now)
                 self._save()
         return found
 
@@ -584,7 +616,7 @@ class Calendar:
             if wanted and step and times:
                 times = [next((at for at in times if at >= now), times[-1])]
             results = _occurrence_results(row) if step else {}
-            last_due = _occurrence_at(row, row["done"]) if row.get("done") is not None else None
+            last_due = _handled_through(row)
             for at in times:
                 result = _result_of(row, results, at) if step else row
                 handled = last_due == at
