@@ -2278,6 +2278,9 @@ class Life(
             "chat_kind": "main",
             "chat_others": False,
             "chat_trust": "private",
+            "chat_place_kind": None,
+            "chat_is_workspace": False,
+            "chat_is_daily": True,
             "room_addressed": False,
             "room_from_owner": False,
             "room_addressed_other": False,
@@ -2290,12 +2293,22 @@ class Life(
         if chat is not None:
             meta = self.chats.meta(chat)
             facts["chat"] = chat
-            facts["chat_place"] = meta.get("place")
+            bound_place = meta.get("place")
+            facts["chat_place"] = bound_place
+            place_obj = self.places.get(bound_place) if bound_place else None
+            place_kind = getattr(place_obj, "kind", None) if place_obj is not None else None
+            if place_kind is None and bound_place:
+                place_row = self._chat_place_row(chat) if hasattr(self, "_chat_place_row") else None
+                if isinstance(place_row, dict):
+                    place_kind = place_row.get("kind")
+            facts["chat_place_kind"] = place_kind
             facts["chat_mode"] = self._chat_mode(chat)
             facts["chat_kind"] = self.scope(chat).kind
             is_shared = self._is_shared_chat(chat)
             facts["chat_others"] = is_shared
             facts["chat_trust"] = self._chat_trust(chat)
+            facts["chat_is_workspace"] = bool(place_kind == "folder")
+            facts["chat_is_daily"] = bool(not is_shared and place_kind != "folder")
             facts["chat_busy"] = bool(chat in self.busy)
             facts["room_pending_count"] = sum(
                 1 for e in (self.waiting.get(chat) or ())

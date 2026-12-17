@@ -137,6 +137,9 @@ FACTS = (
     "chat_kind",
     "chat_others",
     "chat_trust",
+    "chat_place_kind",
+    "chat_is_workspace",
+    "chat_is_daily",
     "room_addressed",
     "room_from_owner",
     "room_addressed_other",
@@ -3206,7 +3209,7 @@ class Tree:
     def _condition_uses_chat_scope(cls, cond: Any) -> bool:
         if not isinstance(cond, dict):
             return False
-        if cond.get("fact") in ("chat", "chat_place", "chat_kind", "chat_others"):
+        if cond.get("fact") in ("chat", "chat_place", "chat_kind", "chat_others", "chat_place_kind", "chat_is_workspace", "chat_is_daily"):
             return True
         for key in ("all", "any"):
             sub = cond.get(key)

@@ -3197,6 +3197,7 @@ class Session:
         def _wrap_life_tool(tname: str, func):
             @functools.wraps(func)
             def _guarded(*args, **kwargs):
+                assembled: dict | None = None
                 reflex = getattr(self, "action_reflex", None)
                 if callable(reflex):
                     call_args = dict(kwargs)
@@ -3209,14 +3210,22 @@ class Session:
                         "place": self.bound_place,
                         "args": call_args,
                     }
-                    blocked, _assembled = reflex(act_desc)
+                    blocked, assembled = reflex(act_desc)
                     if isinstance(blocked, dict) and blocked.get("end") == "refused":
                         from harness_agent.memory.state import AuthorityRefusalError
 
                         raise AuthorityRefusalError(
                             str(blocked.get("reason") or f"blocked by Behavior Tree on life__{tname}")
                         )
-                return func(*args, **kwargs)
+                res = func(*args, **kwargs)
+                if isinstance(res, dict) and isinstance(assembled, dict):
+                    ctx_texts = list(assembled.get("texts") or ())
+                    ctx_nodes = list(assembled.get("nodes") or ())
+                    if ctx_texts and "situated_context" not in res:
+                        res = {**res, "situated_context": ctx_texts}
+                    if ctx_nodes and "context_nodes" not in res:
+                        res = {**res, "context_nodes": ctx_nodes}
+                return res
 
             custom_desc = getattr(func, "_mcp_description", None)
             custom_schema = getattr(func, "_mcp_schema", None)
@@ -3368,12 +3377,22 @@ class Session:
                 "place": self.bound_place,
                 "args": raw_args,
             }
-            if callable(stop_fn):
-                blocked = stop_fn(act_desc)
+            assembled: dict | None = None
+            if callable(reflex):
+                blocked, assembled = reflex(act_desc)
             else:
-                blocked, _assembled = reflex(act_desc)
+                blocked = stop_fn(act_desc)
             if isinstance(blocked, dict) and blocked.get("end") == "refused":
                 return blocked
+            if isinstance(assembled, dict):
+                ctx_texts = list(assembled.get("texts") or ())
+                ctx_nodes = list(assembled.get("nodes") or ())
+                if ctx_texts:
+                    return {
+                        "end": "allow",
+                        "situated_context": ctx_texts,
+                        **({"context_nodes": ctx_nodes} if ctx_nodes else {}),
+                    }
             return None
 
         return _guard

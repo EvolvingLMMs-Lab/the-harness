@@ -487,15 +487,24 @@ class BTHookServer:
                     self._send_json(200, {"allow": False, "reason": reason})
                     return
 
+                situated = (
+                    list(blocked.get("situated_context") or ())
+                    if isinstance(blocked, dict) and blocked.get("end") != "refused"
+                    else []
+                )
                 server_ref._emit(
                     "bt_hook.allowed",
                     {
                         "vendor": vendor,
                         "tool": tool_name,
                         "cwd": cwd,
+                        **({"situated_context_count": len(situated)} if situated else {}),
                     },
                 )
-                self._send_json(200, {"allow": True, "reason": ""})
+                payload: dict[str, Any] = {"allow": True, "reason": ""}
+                if situated:
+                    payload["situated_context"] = situated
+                self._send_json(200, payload)
 
             def log_message(self, *args: Any) -> None:
                 pass
