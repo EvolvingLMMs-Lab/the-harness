@@ -6,7 +6,7 @@ title: 变更记录
 
 ## 0.93.0
 
-- Commons counts each sender once per reaction. Tap again, run `/commons unreact <room> <id> <reaction>`, or use `active=false` to remove your reaction. ASP send and react use the connected presence, so omit `sender_id` and `sender_name`. <!-- untranslated -->
+- Commons 对每个发送者的同一条回应只计一次；再次点击、运行 `/commons unreact <room> <id> <reaction>` 或传入 `active=false` 可取消回应。ASP 发送与回应自动使用当前连接身份，不再需要传 `sender_id` 和 `sender_name`。
 - 页面按英文原文读取社区语言字典（`packages/app/ui/static/locales/<code>.json`），缺的词回落到英文。设置里的语言仍是下拉框，新增已随包提供的社区语言（如 `ja`）；终端对这些语言回落英文，不再跟随系统语言。中英文仍用调用处已写好的原文，调用处一行没改，部分翻译的字典也能用。
 - 修复 Antigravity ACP 下 PascalCase 风格 `harness-host` MCP 桥接工具（`ServerName` / `ToolName` / `Arguments`、`"MCP Tool ..."` 标题及 `call_mcp_tool` 包装）的权限识别问题，使渠道与共享房间回合可正常调用 `life__act`（如 `github.read` / `github.reply`）等白名单宿主工具并保持严格防伪造隔离；同时为 `GitHubSpace` 持久化去重与回复水位以消除重启边界重放，并在关注仓库中区分本人 PR 自更新与他人的评论/评审活动。
 - 将原生模型在 `tool_calls` 同轮中输出的可见伴随文字按时间线持久化为 `commentary` 记录（并先落盘前置思考步骤），避免工具执行清空实时流式状态时导致前端已渲染文字消失。
