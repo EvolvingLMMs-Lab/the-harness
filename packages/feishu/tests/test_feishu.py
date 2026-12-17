@@ -130,16 +130,18 @@ class Events:
 
 
 class World:
-    def __init__(self, *, dm="pairing", groups=None, owner=None, paired=None, ack_emoji=""):
+    def __init__(self, *, dm="pairing", groups=None, owner=None, paired=None, ack_emoji="", api=None):
         self.initial = {"identity": "default", "app_id": "cli_test", "domain": "feishu", "dm": dm,
                         "groups": groups or {}, "owner": owner, "paired": paired or [], "ack_emoji": ack_emoji}
+        self._custom_api = api
 
     async def __aenter__(self):
         self.folder = tempfile.TemporaryDirectory()
         self.config = Path(self.folder.name) / "feishu.json"
         self.config.write_text(json.dumps(self.initial), encoding="utf-8")
         self.settings = feishu.Settings(self.config)
-        self.api, self.events = Platform(), Events()
+        self.api = self._custom_api if self._custom_api is not None else Platform()
+        self.events = Events()
         self.owner_key = generate_key()
         self.channel = feishu.FeishuSpace("cli_test", app_secret="fixture-secret", settings=self.settings,
                                          api=self.api, events=self.events, owner_identity=self.owner_key.identity)
@@ -751,6 +753,88 @@ class ReactionsCardsAndStreaming(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((after.end, after.reason.code), (End.REFUSED, "feishu.stream_closed"))
             unknown = await w.member.act("feishu.stream_finish", "card:missing", {})
             self.assertEqual((unknown.end, unknown.reason.code), (End.REFUSED, "feishu.unknown_card"))
+
+    async def test_stream_cache_evicts_finished_cards_before_active_streams(self):
+        async with World(groups={"oc_group": "all"}) as w:
+            active = await w.member.act("feishu.stream_start", "group:oc_group", {"text": "initial"})
+            self.assertIs(active.end, End.DONE)
+            active_ref = active.result["card"]
+            for i in range(feishu.STREAM_CARD_LIMIT):
+                started = await w.member.act("feishu.stream_start", "group:oc_group", {"text": f"tmp {i}"})
+                self.assertIs(started.end, End.DONE)
+                finished = await w.member.act("feishu.stream_finish", started.result["card"], {})
+                self.assertIs(finished.end, End.DONE)
+            updated = await w.member.act("feishu.stream_update", active_ref, {"text": "still alive"})
+            self.assertEqual((updated.end, updated.result["sequence"]), (End.DONE, 1))
+            finished = await w.member.act("feishu.stream_finish", active_ref, {"text": "done"})
+            self.assertEqual((finished.end, finished.result["sequence"], finished.result["streaming"]),
+                             (End.DONE, 3, False))
+
+    async def test_stream_finish_records_content_update_when_settings_patch_fails_or_is_uncertain(self):
+        cases = (
+            ("forbidden", (403, {"code": 230002, "msg": "forbidden"}), End.FAILED, "feishu.api_error"),
+            ("lost_receipt", (502, "bad gateway"), End.UNKNOWN, "feishu.delivery_unknown"),
+        )
+        for name, patch_response, expected_end, expected_code in cases:
+            with (
+                self.subTest(case=name),
+                HTTPFixture(
+                    (200, TOKEN_RECEIPT),
+                    (200, {"code": 0, "bot": {"open_id": "ou_bot", "app_name": "Test"}}),
+                    (200, {"code": 0, "data": {"card_id": f"card_{name}"}}),
+                    (200, {"code": 0, "data": {"message_id": f"om_{name}"}}),
+                    (200, {"code": 0, "data": {}}),
+                    patch_response,
+                ) as platform,
+            ):
+                api = FeishuAPI("cli_test", "fixture-secret")
+                async with World(groups={"oc_group": "all"}, api=api) as w:
+                    started = await w.member.act("feishu.stream_start", "group:oc_group", {"text": "start"})
+                    self.assertIs(started.end, End.DONE)
+                    card_ref = started.result["card"]
+                    outcome = await w.member.act("feishu.stream_finish", card_ref, {"text": "final text"})
+                    self.assertIs(outcome.end, expected_end)
+                    self.assertEqual(outcome.reason.code, expected_code)
+                    self.assertEqual(len(outcome.effects), 1)
+                    self.assertEqual(outcome.effects[0]["kind"], "content_updated")
+                    self.assertEqual(outcome.effects[0]["card"], card_ref)
+                    self.assertEqual(outcome.effects[0]["sequence"], 1)
+                    if expected_end is End.UNKNOWN:
+                        self.assertEqual(outcome.unconfirmed, ["streaming_stopped"])
+                        self.assertIn("feishu.delivery_unknown",
+                                      feishu.VOCABULARY["verbs"]["feishu.stream_finish"]["reasons"])
+                        self.assertIn("unknown",
+                                      feishu.VOCABULARY["verbs"]["feishu.stream_finish"]["outcomes"])
+                    self.assertFalse(platform.responses)
+
+    async def test_add_reaction_without_reaction_id_is_unknown(self):
+        with HTTPFixture(
+            (200, TOKEN_RECEIPT),
+            (200, {"code": 0, "bot": {"open_id": "ou_bot", "app_name": "Test"}}),
+            (200, {"code": 0, "data": {}}),
+        ) as platform:
+            api = FeishuAPI("cli_test", "fixture-secret")
+            async with World(groups={"oc_group": "all"}, api=api) as w:
+                w.events.push(event("om_no_rx_id", text="ping"))
+                await w.until(lambda: len(w.messages()) == 1)
+                outcome = await w.member.act("feishu.react", w.messages()[0]["message"], {"emoji": "Typing"})
+                self.assertIs(outcome.end, End.UNKNOWN)
+                self.assertEqual(outcome.reason.code, "feishu.delivery_unknown")
+                self.assertEqual(outcome.known, {"accepted": True})
+                self.assertEqual(outcome.unconfirmed, ["reaction_id"])
+                self.assertFalse(platform.responses)
+
+    async def test_invalid_emoji_and_reaction_codes_are_in_vocabulary_and_refused(self):
+        self.assertIn("feishu.invalid_emoji", feishu.VOCABULARY["verbs"]["feishu.react"]["reasons"])
+        self.assertIn("feishu.invalid_reaction", feishu.VOCABULARY["verbs"]["feishu.unreact"]["reasons"])
+        async with World(groups={"oc_group": "all"}) as w:
+            w.events.push(event("om_bad_rx", text="ping"))
+            await w.until(lambda: len(w.messages()) == 1)
+            msg_id = w.messages()[0]["message"]
+            bad_emoji = await w.member.act("feishu.react", msg_id, {"emoji": " "})
+            self.assertEqual((bad_emoji.end, bad_emoji.reason.code), (End.REFUSED, "feishu.invalid_emoji"))
+            bad_rx = await w.member.act("feishu.unreact", msg_id, {"reaction_id": " "})
+            self.assertEqual((bad_rx.end, bad_rx.reason.code), (End.REFUSED, "feishu.invalid_reaction"))
 
 
 class ChannelDeclaration(unittest.TestCase):

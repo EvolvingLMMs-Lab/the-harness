@@ -19,7 +19,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from agent_space.space import Refused, Space, SqliteStore
+from agent_space.space import Failed, Refused, Space, SqliteStore, Uncertain
 from agent_space.util import now
 
 from .transport import (
@@ -99,14 +99,14 @@ VOCABULARY = {
                          "object": "feishu.message", "params": REACT, "effect": "change",
                          "default": {"end": "refused", "reason": {"code": "feishu.unknown_message"}},
                          "stale": "allow", "outcomes": ["done", "refused", "failed", "unknown"],
-                         "reasons": ["feishu.unknown_message", "feishu.auth_failed", "feishu.api_error",
-                                     "feishu.delivery_unknown"]},
+                         "reasons": ["feishu.unknown_message", "feishu.invalid_emoji", "feishu.auth_failed",
+                                     "feishu.api_error", "feishu.delivery_unknown"]},
         "feishu.unreact": {"line": "Remove an emoji reaction from a message by its reaction_id.",
                            "object": "feishu.message", "params": UNREACT, "effect": "change",
                            "default": {"end": "refused", "reason": {"code": "feishu.unknown_message"}},
                            "stale": "allow", "outcomes": ["done", "refused", "failed"],
-                           "reasons": ["feishu.unknown_message", "feishu.auth_failed", "feishu.api_error",
-                                       "feishu.transport"]},
+                           "reasons": ["feishu.unknown_message", "feishu.invalid_reaction", "feishu.auth_failed",
+                                       "feishu.api_error", "feishu.transport"]},
         "feishu.send_card": {"line": "Send an interactive Card JSON 2.0 message to a chat (pass `markdown` or raw `card`).",
                              "object": "feishu.chat", "params": CARD, "effect": "send",
                              "default": {"end": "refused", "reason": {"code": "feishu.unknown_chat"}},
@@ -134,9 +134,9 @@ VOCABULARY = {
         "feishu.stream_finish": {"line": "Finalize a CardKit streaming card, optionally writing final text and disabling streaming mode.",
                                  "object": "feishu.card", "params": STREAM_FINISH, "effect": "change",
                                  "default": {"end": "refused", "reason": {"code": "feishu.unknown_card"}},
-                                 "stale": "allow", "outcomes": ["done", "refused", "failed"],
+                                 "stale": "allow", "outcomes": ["done", "refused", "failed", "unknown"],
                                  "reasons": ["feishu.unknown_card", "feishu.stream_closed", "feishu.auth_failed",
-                                             "feishu.api_error", "feishu.transport"]},
+                                             "feishu.api_error", "feishu.transport", "feishu.delivery_unknown"]},
         "feishu.owner_code": {"line": "A one-time code that binds the owner's Feishu/Lark: the owner sends it to the account in "
                                   "a private message within ten minutes.", "effect": "change",
                           "default": {"end": "done"}, "stale": "allow"},
@@ -448,10 +448,11 @@ class FeishuSpace:
         if not emoji:
             raise Refused("feishu.invalid_emoji", "emoji must not be empty")
         data = await self.api.add_reaction(message["message_id"], emoji)
-        result = {"message_id": message["message_id"], "emoji": emoji}
-        if data.get("reaction_id"):
-            result["reaction_id"] = data["reaction_id"]
-        return {"result": result}
+        reaction_id = data.get("reaction_id") if isinstance(data, dict) else None
+        if not isinstance(reaction_id, str) or not reaction_id:
+            raise Uncertain("feishu.delivery_unknown", "Feishu accepted the reaction without a reaction_id",
+                            known={"accepted": True}, unconfirmed=["reaction_id"])
+        return {"result": {"message_id": message["message_id"], "emoji": emoji, "reaction_id": reaction_id}}
 
     async def _unreact(self, ctx):
         message = self.messages.get(ctx.object or "")
@@ -523,9 +524,11 @@ class FeishuSpace:
         }
         self._card_locks[key] = asyncio.Lock()
         while len(self._cards) > STREAM_CARD_LIMIT:
-            oldest = next(iter(self._cards))
-            self._cards.pop(oldest, None)
-            self._card_locks.pop(oldest, None)
+            evict = next((k for k, v in self._cards.items() if not v["streaming"]), None)
+            if evict is None:
+                break
+            self._cards.pop(evict, None)
+            self._card_locks.pop(evict, None)
         return key
 
     async def _stream_start(self, ctx):
@@ -592,16 +595,35 @@ class FeishuSpace:
         async with self._card_locks[card_key]:
             if not state["streaming"]:
                 raise Refused("feishu.stream_closed", f"streaming card {card_key} is already finished")
+            effects: list[dict[str, Any]] = []
             if "text" in ctx.args:
                 state["sequence"] += 1
+                content_seq = state["sequence"]
                 await self.api.update_card_content(state["card_id"], state["element_id"],
-                                                   ctx.args["text"], sequence=state["sequence"])
+                                                   ctx.args["text"], sequence=content_seq)
+                effects.append({
+                    "kind": "content_updated",
+                    "card": card_key,
+                    "card_id": state["card_id"],
+                    "element_id": state["element_id"],
+                    "sequence": content_seq,
+                })
             config: dict[str, Any] = {"streaming_mode": False}
             if "summary" in ctx.args:
                 config["summary"] = {"content": ctx.args["summary"]}
             state["sequence"] += 1
             seq = state["sequence"]
-            await self.api.update_card_settings(state["card_id"], {"config": config}, sequence=seq)
+            try:
+                await self.api.update_card_settings(state["card_id"], {"config": config}, sequence=seq)
+            except Failed as error:
+                if effects:
+                    raise Failed(error.code, error.text, effects=[*effects, *error.effects], data=error.data) from None
+                raise
+            except Uncertain as error:
+                if effects:
+                    raise Uncertain(error.code, error.text, known=error.known,
+                                    unconfirmed=error.unconfirmed, effects=[*effects, *error.effects]) from None
+                raise
             state["streaming"] = False
             return {"result": {"card": card_key, "card_id": state["card_id"], "sequence": seq, "streaming": False}}
 

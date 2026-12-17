@@ -143,6 +143,9 @@ class FeishuAPI:
                 if method == "POST" and path.startswith("/open-apis/im/v1/messages"):
                     raise Uncertain("feishu.delivery_unknown", "no valid receipt from Feishu",
                                     known={"handed_to_http": True}, unconfirmed=["delivered"]) from None
+                if method == "PATCH" and path.startswith("/open-apis/cardkit/v1/cards/") and path.endswith("/settings"):
+                    raise Uncertain("feishu.delivery_unknown", "no valid receipt from Feishu",
+                                    known={"handed_to_http": True}, unconfirmed=["streaming_stopped"]) from None
                 raise Failed("feishu.transport", "no valid receipt from Feishu") from None
             if payload["code"] == 0:
                 return payload
@@ -188,7 +191,12 @@ class FeishuAPI:
     async def add_reaction(self, message_id, emoji):
         path = f"/open-apis/im/v1/messages/{quote(message_id, safe='')}/reactions"
         payload = await self.request("POST", path, {"reaction_type": {"emoji_type": emoji}})
-        return payload.get("data") or {}
+        data = payload.get("data") or {}
+        reaction_id = data.get("reaction_id")
+        if not isinstance(reaction_id, str) or not reaction_id:
+            raise Uncertain("feishu.delivery_unknown", "Feishu accepted the reaction without a reaction_id",
+                            known={"accepted": True}, unconfirmed=["reaction_id"])
+        return data
 
     async def delete_reaction(self, message_id, reaction_id):
         path = f"/open-apis/im/v1/messages/{quote(message_id, safe='')}/reactions/{quote(reaction_id, safe='')}"
