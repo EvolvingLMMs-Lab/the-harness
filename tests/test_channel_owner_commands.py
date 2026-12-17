@@ -178,6 +178,78 @@ class ChannelOwnerCommandsTests(unittest.TestCase):
         self.assertIn("Model reset to default", self.replies[-1][1])
         self.assertIsNone(self.life.identity.model_entry())
 
+    def test_disabled_model_cannot_be_selected_by_id_or_spec(self):
+        from harness.sdk import model_list
+
+        model_list.models(
+            self.data_dir,
+            {
+                "action": "save",
+                "provider": "openai",
+                "model": "gpt-disabled",
+                "name": "Disabled GPT",
+                "efforts": ["low", "high"],
+                "enabled": False,
+            },
+        )
+        disabled_row = next(
+            r for r in model_list.models(self.data_dir) if r.get("model") == "gpt-disabled"
+        )
+        before = self.life.identity.model_entry()
+
+        for idx, query in enumerate(
+            (disabled_row["id"], "openai/gpt-disabled", "gpt-disabled", "Disabled GPT"),
+            start=1,
+        ):
+            self._emit_msg(f"/model {query}", message=f"msg:dis{idx}")
+            self.assertIn("Model not found", self.replies[-1][1])
+            self.assertEqual(self.life.identity.model_entry(), before)
+
+    def test_model_default_prunes_incompatible_effort_and_options(self):
+        from harness.sdk import model_list
+
+        model_list.models(
+            self.data_dir,
+            {
+                "action": "save",
+                "provider": "openai",
+                "model": "gpt-5-pro",
+                "name": "GPT 5 Pro",
+                "efforts": ["low", "medium", "high", "xhigh"],
+                "options": [
+                    {
+                        "id": "verbosity",
+                        "options": [{"value": "concise"}, {"value": "detailed"}],
+                    }
+                ],
+                "enabled": True,
+            },
+        )
+        notified = []
+        orig_notify = self.life.notify_model_changed
+
+        def _spy(*args, **kwargs):
+            notified.append(kwargs)
+            return orig_notify(*args, **kwargs)
+
+        self.life.notify_model_changed = _spy
+
+        self._emit_msg("/model openai/gpt-5-pro", message="msg:dp1")
+        self._emit_msg("/effort xhigh", message="msg:dp2")
+        self.life.identity.set_setting("model_options", {"verbosity": "detailed"}, "agent")
+        self.assertEqual(self.life.identity.model_effort(), "xhigh")
+        self.assertEqual(self.life.identity.model_options(), {"verbosity": "detailed"})
+
+        # Resetting to default (openai/gpt-5, which lacks xhigh and verbosity option)
+        # must prune both incompatible effort and model_options.
+        self._emit_msg("/model default", message="msg:dp3")
+        self.assertIn("Model reset to default", self.replies[-1][1])
+        self.assertIn("effort reset to default", self.replies[-1][1])
+        self.assertIsNone(self.life.identity.model_entry())
+        self.assertIsNone(self.life.identity.model_effort())
+        self.assertEqual(self.life.identity.model_options(), {})
+        self.assertIsNone(notified[-1]["new_effort"])
+
     def test_effort_show_validate_and_reset(self):
         self._emit_msg("/model openai/gpt-5", message="msg:e0")
         self._emit_msg("/effort", message="msg:e1")

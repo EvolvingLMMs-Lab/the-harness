@@ -3782,6 +3782,26 @@ class _LifeChatsMixin:
         ]
         return "\n".join(lines)
 
+    def _prune_incompatible_model_settings(self, entry: dict | None) -> bool:
+        from harness.sdk import model_list
+
+        if not isinstance(entry, dict):
+            return False
+        effort_pruned = False
+        own_map = self.identity.own()
+        if "agent.reasoning_effort" in own_map:
+            cur_eff = self.identity.model_effort()
+            new_efforts = list(entry.get("efforts") or ())
+            if cur_eff and (not new_efforts or (cur_eff != "default" and cur_eff not in new_efforts)):
+                self.identity.set_setting("reasoning_effort", None, "agent")
+                effort_pruned = True
+        if "agent.model_options" in own_map:
+            cur_opts = self.identity.model_options()
+            pruned_opts = model_list.filter_model_options(entry, cur_opts)
+            if pruned_opts != cur_opts:
+                self.identity.set_setting("model_options", pruned_opts or None, "agent")
+        return effort_pruned
+
     def _channel_cmd_model(self, chat: str, arg: str) -> str:
         from harness.sdk import data as harness_data, model_list
 
@@ -3813,6 +3833,8 @@ class _LifeChatsMixin:
             if self.chats.meta(chat).get("model"):
                 self.chats.update(chat, model=None)
             new_model = self.identity.model_entry()
+            default_entry = model_list.resolve_entry(base_dir, new_model)
+            effort_pruned = self._prune_incompatible_model_settings(default_entry)
             new_effort = self.identity.model_effort()
             if new_model != prev_model or new_effort != prev_effort:
                 self.notify_model_changed(
@@ -3823,7 +3845,6 @@ class _LifeChatsMixin:
                     new_effort=new_effort,
                     change_scope="identity",
                 )
-            default_entry = model_list.resolve_entry(base_dir, new_model)
             resolved = (
                 (model_list.display_name(base_dir, new_model) if new_model else "")
                 or str((default_entry or {}).get("name") or "").strip()
@@ -3835,9 +3856,12 @@ class _LifeChatsMixin:
                 or new_model
                 or "global default"
             )
-            return f"Model reset to default ({resolved})."
+            suffix = f" (effort reset to {new_effort or 'default'})" if effort_pruned else ""
+            return f"Model reset to default ({resolved}){suffix}."
 
         chosen = model_list.resolve_entry(base_dir, arg)
+        if chosen is not None and chosen.get("enabled") is False:
+            chosen = None
         if chosen is None:
             q = arg.casefold()
             rows = [r for r in model_list.models(base_dir) if r.get("enabled", True)]
@@ -3862,19 +3886,7 @@ class _LifeChatsMixin:
         if self.chats.meta(chat).get("model"):
             self.chats.update(chat, model=None)
 
-        effort_pruned = False
-        own_map = self.identity.own()
-        if "agent.reasoning_effort" in own_map:
-            cur_eff = self.identity.model_effort()
-            new_efforts = list(chosen.get("efforts") or ())
-            if cur_eff and (not new_efforts or (cur_eff != "default" and cur_eff not in new_efforts)):
-                self.identity.set_setting("reasoning_effort", None, "agent")
-                effort_pruned = True
-        if "agent.model_options" in own_map:
-            cur_opts = self.identity.model_options()
-            pruned_opts = model_list.filter_model_options(chosen, cur_opts)
-            if pruned_opts != cur_opts:
-                self.identity.set_setting("model_options", pruned_opts or None, "agent")
+        effort_pruned = self._prune_incompatible_model_settings(chosen)
 
         new_model = self.identity.model_entry()
         new_effort = self.identity.model_effort()
