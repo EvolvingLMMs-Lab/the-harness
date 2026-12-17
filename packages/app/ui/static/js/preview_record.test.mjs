@@ -34,5 +34,21 @@ test('previewCard carries data-preview-path for host-served static previews', ()
     assert.match(html, /data-act="open-preview"/)
     assert.match(html, /data-preview-path="workspace\/v2-handbook\/index\.html"/)
     assert.match(html, /data-preview-title="V2 Handbook"/)
+    assert.doesNotMatch(html, /data-preview-root=/)
     assert.match(html, /<span class="code">workspace\/v2-handbook\/index\.html<\/span>/)
+})
+
+test('previewCard preserves data-preview-root for nested static previews across host restarts', () => {
+    const html = previewCard({
+        event: 'preview',
+        url: 'http://127.0.0.1:59123/s/abc123/pages/intro.html',
+        path: 'workspace/demo/pages/intro.html',
+        root: 'workspace/demo',
+        title: 'Demo Intro',
+        preview_kind: 'static',
+    })
+    assert.match(html, /data-act="open-preview"/)
+    assert.match(html, /data-preview-path="workspace\/demo\/pages\/intro\.html"/)
+    assert.match(html, /data-preview-root="workspace\/demo"/)
+    assert.match(html, /data-preview-title="Demo Intro"/)
 })

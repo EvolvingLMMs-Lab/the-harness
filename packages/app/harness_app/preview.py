@@ -127,6 +127,22 @@ def _free_loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _is_loopback_port_in_use(port: int) -> bool:
+    """Return True if 127.0.0.1:`port` already has a listener or cannot be bound exclusively."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            sock.bind(("127.0.0.1", int(port)))
+    except OSError:
+        return True
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=0.15):
+            return True
+    except OSError:
+        return False
+
+
 def _fresh_env_path(current: str) -> str:
     if os.name != "nt":
         return current
@@ -361,9 +377,9 @@ def _terminate_process_tree(proc: subprocess.Popen | None, job: _WinJobObject | 
         job.terminate()
     if proc is None:
         return
-    if proc.poll() is not None:
-        return
     if os.name == "nt":
+        if proc.poll() is not None:
+            return
         try:
             proc.wait(timeout=1.5)
             return
@@ -389,34 +405,65 @@ def _terminate_process_tree(proc: subprocess.Popen | None, job: _WinJobObject | 
             pass
         return
 
-    # POSIX: kill the dedicated process group started with start_new_session=True.
+    # POSIX: always signal the dedicated process group started with start_new_session=True,
+    # even when the wrapper parent process has already exited while a child keeps running.
+    pgid = proc.pid
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        return
+    except Exception:
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                pass
+            except Exception:
+                return
+        time.sleep(0.05)
+
+    try:
+        os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError:
         return
     except Exception:
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-    try:
-        proc.wait(timeout=2.0)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
-    except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-    try:
-        proc.wait(timeout=2.0)
-    except Exception:
-        pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    reap_deadline = time.monotonic() + 2.0
+    while time.monotonic() < reap_deadline:
+        if proc.poll() is not None:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                pass
+            except Exception:
+                return
+        time.sleep(0.05)
 
 
 # -- Data models ---------------------------------------------------------------------------
@@ -505,9 +552,14 @@ class ManagedPreviewService:
             kwargs.update(hidden_window_kwargs())
         else:
             kwargs["start_new_session"] = True
-        self._proc = subprocess.Popen(self.resolved_argv, **kwargs)
-        if os.name == "nt":
-            job = _WinJobObject()
+        job = _WinJobObject() if os.name == "nt" else None
+        try:
+            self._proc = subprocess.Popen(self.resolved_argv, **kwargs)
+        except Exception:
+            if job is not None:
+                job.terminate()
+            raise
+        if job is not None:
             if job.assign(self._proc):
                 self._job = job
             else:
@@ -803,6 +855,9 @@ class PreviewManager:
     def __init__(self, *, host_port: int | None = None) -> None:
         self._host_port = host_port
         self._lock = threading.RLock()
+        self._key_locks: dict[tuple[str, str, str], threading.Lock] = {}
+        self._starting_ports: set[int] = set()
+        self._starting_count: int = 0
         self._static_server: _StaticPreviewHTTPServer | None = None
         self._static_thread: threading.Thread | None = None
         self._mounts_by_slug: dict[str, StaticMount] = {}
@@ -812,6 +867,14 @@ class PreviewManager:
         self._closed = False
         with _LIVE_MANAGERS_LOCK:
             _LIVE_MANAGERS.add(self)
+
+    def _key_lock_for(self, key: tuple[str, str, str]) -> threading.Lock:
+        with self._lock:
+            lock = self._key_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._key_locks[key] = lock
+            return lock
 
     @property
     def static_port(self) -> int | None:
@@ -939,80 +1002,159 @@ class PreviewManager:
         if "://" in clean_url_path or "\x00" in clean_url_path or any(ch.isspace() for ch in clean_url_path):
             raise ValueError("url_path must be a clean relative path starting with '/'")
 
+        requested_port: int | None = None
         if port is not None and int(port) != 0:
-            chosen_port = int(port)
-            if chosen_port < 1024 or chosen_port > 65535:
+            requested_port = int(port)
+            if requested_port < 1024 or requested_port > 65535:
                 raise ValueError("port must be between 1024 and 65535 (or omitted for auto-assign)")
-            if self._host_port and chosen_port == int(self._host_port):
+            if self._host_port and requested_port == int(self._host_port):
                 raise ValueError("preview service cannot bind the Ghost Bot host port")
-        else:
-            chosen_port = _free_loopback_port()
 
-        rendered_argv = [tok.replace("{port}", str(chosen_port)) for tok in argv_template]
-        env = {k: v for k, v in os.environ.items() if k.upper() not in _SECRET_ENV_KEYS}
-        env["PORT"] = str(chosen_port)
-        env["HOST"] = "127.0.0.1"
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONIOENCODING"] = "utf-8"
+        base_env = {k: v for k, v in os.environ.items() if k.upper() not in _SECRET_ENV_KEYS}
+        base_env["HOST"] = "127.0.0.1"
+        base_env["PYTHONUTF8"] = "1"
+        base_env["PYTHONIOENCODING"] = "utf-8"
         if os.name == "nt":
-            path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
-            env[path_key] = _fresh_env_path(env.get(path_key, ""))
-            env_path = env[path_key]
+            path_key = next((k for k in base_env if k.upper() == "PATH"), "PATH")
+            base_env[path_key] = _fresh_env_path(base_env.get(path_key, ""))
+            env_path = base_env[path_key]
         else:
-            env_path = env.get("PATH", "")
+            env_path = base_env.get("PATH", "")
 
-        exe = rendered_argv[0]
-        if exe in ("python", "python3") and sys.executable:
-            resolved_exe = sys.executable
-        else:
-            resolved_exe = shutil.which(exe, path=env_path)
-            if resolved_exe is None:
-                if Path(exe).is_file():
-                    resolved_exe = exe
+        raw_exe = argv_template[0]
+        pre_resolved_exe: str | None = None
+        if "{port}" not in raw_exe:
+            if raw_exe in ("python", "python3") and sys.executable:
+                pre_resolved_exe = sys.executable
+            else:
+                found_exe = shutil.which(raw_exe, path=env_path)
+                if found_exe is not None:
+                    pre_resolved_exe = found_exe
+                elif Path(raw_exe).is_file():
+                    pre_resolved_exe = raw_exe
                 else:
-                    raise ValueError(f"executable not found on PATH: {exe!r}")
-        resolved_argv = [resolved_exe, *rendered_argv[1:]]
+                    raise ValueError(f"executable not found on PATH: {raw_exe!r}")
 
+        ident_id = str(identity)
+        chat_id = str(chat or "main")
         clean_name = str(name or "").strip()[:80]
         svc_key = clean_name or f"{resolved_cwd}|{json.dumps(argv_template)}"
-        clean_title = str(title or clean_name or "").strip()[:120] or f"{Path(exe).name} :{chosen_port}"
+        key_lock = self._key_lock_for((ident_id, chat_id, svc_key))
 
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("preview manager is closed")
-            # Replace an existing service for the same (identity, chat, key) cleanly.
-            for existing_id, existing in list(self._services.items()):
-                if existing.identity == str(identity) and existing.chat == str(chat) and existing.key == svc_key:
-                    self._services.pop(existing_id, None)
-                    existing.stop()
-            alive_count = sum(1 for s in self._services.values() if s.alive)
-            if alive_count >= MAX_SERVICES:
-                raise ValueError(f"maximum concurrent managed preview services ({MAX_SERVICES}) reached; stop an existing one first")
+        # Lock order invariant: per-key `key_lock` (outer) -> `self._lock` (inner).
+        with key_lock:
+            replaced_services: list[ManagedPreviewService] = []
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("preview manager is closed")
+                for existing_id, existing in list(self._services.items()):
+                    if existing.identity == ident_id and existing.chat == chat_id and existing.key == svc_key:
+                        self._services.pop(existing_id, None)
+                        replaced_services.append(existing)
 
-        svc = ManagedPreviewService(
-            identity=str(identity),
-            chat=str(chat or "main"),
-            key=svc_key,
-            cwd=resolved_cwd,
-            command=rendered_argv,
-            resolved_argv=resolved_argv,
-            port=chosen_port,
-            url_path=clean_url_path,
-            title=clean_title,
-            env=env,
-        )
-        try:
-            svc.wait_ready(timeout=ready_timeout)
-        except Exception:
-            svc.stop()
-            raise
+            for existing in replaced_services:
+                existing.stop()
 
-        with self._lock:
-            if self._closed:
-                svc.stop()
-                raise RuntimeError("preview manager closed during startup")
-            self._services[svc.id] = svc
-            return svc.describe()
+            if requested_port is not None and any(s.port == requested_port for s in replaced_services):
+                release_deadline = time.monotonic() + 2.0
+                while time.monotonic() < release_deadline and _is_loopback_port_in_use(requested_port):
+                    time.sleep(0.05)
+
+            reserved_port: int | None = None
+            slot_reserved = False
+            try:
+                with self._lock:
+                    if self._closed:
+                        raise RuntimeError("preview manager is closed")
+                    alive_count = sum(1 for s in self._services.values() if s.alive)
+                    if alive_count + self._starting_count >= MAX_SERVICES:
+                        raise ValueError(
+                            f"maximum concurrent managed preview services ({MAX_SERVICES}) reached; stop an existing one first"
+                        )
+                    live_ports = {s.port for s in self._services.values() if s.alive}
+                    if self._static_server is not None:
+                        live_ports.add(int(self._static_server.server_address[1]))
+
+                    if requested_port is not None:
+                        chosen_port = requested_port
+                        if (
+                            chosen_port in live_ports
+                            or chosen_port in self._starting_ports
+                            or _is_loopback_port_in_use(chosen_port)
+                        ):
+                            raise ValueError(f"port 127.0.0.1:{chosen_port} is already in use")
+                    else:
+                        chosen_port = None
+                        for _ in range(16):
+                            cand = _free_loopback_port()
+                            if (
+                                cand not in live_ports
+                                and cand not in self._starting_ports
+                                and (self._host_port is None or cand != int(self._host_port))
+                            ):
+                                chosen_port = cand
+                                break
+                        if chosen_port is None:
+                            raise ValueError("could not allocate a free loopback port for preview service")
+
+                    self._starting_ports.add(chosen_port)
+                    self._starting_count += 1
+                    reserved_port = chosen_port
+                    slot_reserved = True
+
+                rendered_argv = [tok.replace("{port}", str(chosen_port)) for tok in argv_template]
+                env = dict(base_env)
+                env["PORT"] = str(chosen_port)
+                exe = rendered_argv[0]
+                if pre_resolved_exe is not None:
+                    resolved_exe = pre_resolved_exe
+                elif exe in ("python", "python3") and sys.executable:
+                    resolved_exe = sys.executable
+                else:
+                    resolved_exe = shutil.which(exe, path=env_path)
+                    if resolved_exe is None:
+                        if Path(exe).is_file():
+                            resolved_exe = exe
+                        else:
+                            raise ValueError(f"executable not found on PATH: {exe!r}")
+                resolved_argv = [resolved_exe, *rendered_argv[1:]]
+                clean_title = str(title or clean_name or "").strip()[:120] or f"{Path(exe).name} :{chosen_port}"
+
+                svc = ManagedPreviewService(
+                    identity=ident_id,
+                    chat=chat_id,
+                    key=svc_key,
+                    cwd=resolved_cwd,
+                    command=rendered_argv,
+                    resolved_argv=resolved_argv,
+                    port=chosen_port,
+                    url_path=clean_url_path,
+                    title=clean_title,
+                    env=env,
+                )
+                try:
+                    svc.wait_ready(timeout=ready_timeout)
+                except Exception:
+                    svc.stop()
+                    raise
+
+                closed_during_start = False
+                with self._lock:
+                    if self._closed:
+                        closed_during_start = True
+                    else:
+                        self._services[svc.id] = svc
+                        result = svc.describe()
+                if closed_during_start:
+                    svc.stop()
+                    raise RuntimeError("preview manager closed during startup")
+                return result
+            finally:
+                if slot_reserved:
+                    with self._lock:
+                        self._starting_count = max(0, self._starting_count - 1)
+                        if reserved_port is not None:
+                            self._starting_ports.discard(reserved_port)
 
     def list_previews(self, *, identity: str | None = None, chat: str | None = None) -> dict:
         with self._lock:

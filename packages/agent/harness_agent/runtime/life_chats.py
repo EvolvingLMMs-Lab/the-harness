@@ -3274,9 +3274,10 @@ class _LifeChatsMixin:
                 return {"error": "host static preview is not available in this runtime"}
             auth_root, target_path, canon_rel = self._resolve_preview_space_path(chat, raw_path, effect="read")
             mount_root = None
+            canon_root = ""
             raw_root = str(req.get("root") or "").strip()
             if raw_root:
-                r_auth, mount_root, _ = self._resolve_preview_space_path(chat, raw_root, effect="read", require_dir=True)
+                r_auth, mount_root, canon_root = self._resolve_preview_space_path(chat, raw_root, effect="read", require_dir=True)
                 if r_auth != auth_root:
                     raise ValueError("open_preview: 'root' and 'path' must belong to the same authorized space")
             res = self.preview_handler(
@@ -3292,6 +3293,7 @@ class _LifeChatsMixin:
             if not res.get("ok"):
                 return res
             prev = res["preview"]
+            record_extra = {"root": canon_root} if canon_root else {}
             self.chats.record(
                 chat,
                 "preview",
@@ -3301,6 +3303,7 @@ class _LifeChatsMixin:
                 preview_kind="static",
                 preview_id=prev["id"],
                 path=canon_rel,
+                **record_extra,
             )
             return {
                 "ok": True,
@@ -3310,6 +3313,7 @@ class _LifeChatsMixin:
                 "preview_kind": "static",
                 "id": prev["id"],
                 "path": canon_rel,
+                **record_extra,
             }
 
         # 2. Host-managed live preview service (bound to Ghost Bot host lifecycle, not transient turns).
