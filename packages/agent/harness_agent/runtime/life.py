@@ -2301,7 +2301,10 @@ class Life(
             place_obj = self.places.get(bound_place) if bound_place else None
             place_kind = getattr(place_obj, "kind", None) if place_obj is not None else None
             if place_kind is None and bound_place:
-                place_row = self._chat_place_row(chat) if hasattr(self, "_chat_place_row") else None
+                try:
+                    place_row = self._chat_place_row(chat) if hasattr(self, "_chat_place_row") else None
+                except Exception:
+                    place_row = None
                 if isinstance(place_row, dict):
                     place_kind = place_row.get("kind")
             facts["chat_place_kind"] = place_kind

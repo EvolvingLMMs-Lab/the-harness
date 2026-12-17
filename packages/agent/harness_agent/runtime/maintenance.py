@@ -1969,28 +1969,50 @@ class MaintenanceEngine:
         tree_head_before = self._tree_head_sha()
         on_disk_by_seq = {int(r["seq"]): r for r in rows if r.get("kind") != "maintenance"}
         business = [r for r in rows if int(r.get("seq") or 0) > cursor and r.get("kind") != "maintenance"]
+        qd_summary: dict[str, Any] | None = None
         if candidates is None:
             if not business:
                 return {"ok": True, "end": "done", "status": "idle", "staged": [], "cursor": cursor}
-            new_cursor = max(int(r["seq"]) for r in business)
-            if not self.life.experience.verify_epoch(epoch_read):
-                return {"ok": False, "end": "done", "status": "discarded_stale_epoch", "staged": []}
-            with self._lock, file_lock(self._lock_path):
-                st = self._read_state_unlocked()
-                st["cursors"]["evolve_tree"] = max(int(st["cursors"].get("evolve_tree") or 0), new_cursor)
-                if source_event_id:
-                    st["processed_event_ids"].append(str(source_event_id))
-                    st["processed_event_ids"] = st["processed_event_ids"][-400:]
-                self._write_state_unlocked(st)
-            self._record_maintenance_ledger(
-                chat=chat,
-                skill="builtin.evolve_tree",
-                status="handled",
-                outcome=f"evaluated {len(business)} on-disk events (no new tree candidates staged)",
-                source_event_seqs=[int(r["seq"]) for r in business],
-                branch=branch or "tree_evolution",
+            from harness_agent.tree.qd_replay import replay_real_events_qd
+
+            existing_names = {
+                str(n.get("name") or "")
+                for n in (self.life.tree.nodes() if hasattr(self.life.tree, "nodes") else ())
+                if isinstance(n, dict) and n.get("name")
+            }
+            qd_res = replay_real_events_qd(
+                business,
+                base_bus=getattr(self.life, "micro_parts", None),
+                existing_tree_names=existing_names,
             )
-            return {"ok": True, "end": "done", "status": "evaluated_no_candidates", "staged": [], "cursor": new_cursor}
+            qd_cands = list(qd_res.get("candidates") or ())
+            if not qd_cands:
+                new_cursor = max(int(r["seq"]) for r in business)
+                if not self.life.experience.verify_epoch(epoch_read):
+                    return {"ok": False, "end": "done", "status": "discarded_stale_epoch", "staged": []}
+                with self._lock, file_lock(self._lock_path):
+                    st = self._read_state_unlocked()
+                    st["cursors"]["evolve_tree"] = max(int(st["cursors"].get("evolve_tree") or 0), new_cursor)
+                    if source_event_id:
+                        st["processed_event_ids"].append(str(source_event_id))
+                        st["processed_event_ids"] = st["processed_event_ids"][-400:]
+                    self._write_state_unlocked(st)
+                self._record_maintenance_ledger(
+                    chat=chat,
+                    skill="builtin.evolve_tree",
+                    status="handled",
+                    outcome=f"evaluated {len(business)} on-disk events (no new tree candidates staged)",
+                    source_event_seqs=[int(r["seq"]) for r in business],
+                    branch=branch or "tree_evolution",
+                )
+                return {"ok": True, "end": "done", "status": "evaluated_no_candidates", "staged": [], "cursor": new_cursor}
+            candidates = qd_cands
+            qd_summary = {
+                "source": "qd_replay",
+                "archive_size": int(qd_res.get("archive_size") or 0),
+                "replayed_events": int(qd_res.get("replayed_events") or 0),
+                "candidates_generated": len(qd_cands),
+            }
 
         if not self.life.experience.verify_epoch(epoch_read):
             return {"ok": False, "end": "done", "status": "discarded_stale_epoch", "staged": []}
@@ -2112,6 +2134,7 @@ class MaintenanceEngine:
                 },
                 "epoch": epoch_read,
                 "created_at": float(self.life.clock()),
+                **({"qd_metadata": copy.deepcopy(cand["qd_metadata"])} if isinstance(cand.get("qd_metadata"), dict) else {}),
             }
             staged.append(record)
             touched_seqs.extend(seqs)
@@ -2175,6 +2198,7 @@ class MaintenanceEngine:
             "cursor": new_cursor,
             "staged": staged,
             "rejected": rejected,
+            **({"qd_replay": qd_summary} if qd_summary is not None else {}),
         }
 
     def reconcile_shadow_adoption(
