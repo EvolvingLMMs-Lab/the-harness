@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+import math
 from typing import Any
 
 from .models import (
@@ -167,6 +168,17 @@ def validate_interaction_event(raw: NeutralInteractionEvent | dict[str, Any]) ->
     return NeutralInteractionEvent.from_dict(raw)
 
 
+def _format_fixed2(value: float) -> str:
+    """Format a [0, 1] float to 2 decimals with deterministic half-up rounding.
+
+    Matches `formatFixed2()` in `packages/avatar/runtime/body_runtime.js`.
+    """
+    scaled = math.floor(float(value) * 1_000_000_000.0 + 0.5)
+    cents = (scaled + 5_000_000) // 10_000_000
+    whole, frac = divmod(cents, 100)
+    return f"{whole}.{frac:02d}"
+
+
 def _format_proprioception_line(
     *,
     character_id: str,
@@ -178,8 +190,8 @@ def _format_proprioception_line(
 ) -> str:
     base = (
         f"[body id={character_id} target={active_target} mode={state.context_mode} "
-        f"mood={state.mood}({state.intensity:.2f}) act={state.activity} "
-        f"energy={state.energy:.2f} speak={1 if state.speaking else 0} outfit={outfit}"
+        f"mood={state.mood}({_format_fixed2(state.intensity)}) act={state.activity} "
+        f"energy={_format_fixed2(state.energy)} speak={1 if state.speaking else 0} outfit={outfit}"
     )
     badge_part = f" badge={status_badge}" if status_badge else ""
     events_part = f" cues={','.join(event_tokens)}" if event_tokens else ""

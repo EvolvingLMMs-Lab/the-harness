@@ -257,3 +257,68 @@ test("createBodyRuntime manages state, gesture decay, neutral events, and propri
   runtime.dispose();
   assert.equal(cancelled, true);
 });
+
+test("invalid triggerGesture does not cancel or strand an active gesture timer", async () => {
+  const manifest = makeManifest();
+
+  // Deterministic fake-timer check: invalid input must not cancel the previous timer.
+  let scheduledFn = null;
+  let cancelCount = 0;
+  let decayedFrame = null;
+  const fakeRuntime = createBodyRuntime(manifest, {
+    scheduleTimer: (fn) => {
+      scheduledFn = fn;
+      return "timer-wave";
+    },
+    cancelTimer: () => {
+      cancelCount += 1;
+    },
+  });
+
+  fakeRuntime.triggerGesture({ kind: "wave", duration_ms: 200 }, (frame) => {
+    decayedFrame = frame;
+  });
+  assert.throws(() => fakeRuntime.triggerGesture({ kind: "invalid" }), /gesture\.kind/);
+  assert.throws(() => fakeRuntime.triggerGesture({ kind: "nod", duration_ms: -1 }), /duration_ms/);
+  assert.equal(cancelCount, 0);
+  assert.equal(fakeRuntime.getGesture()?.kind, "wave");
+
+  scheduledFn();
+  assert.equal(fakeRuntime.getGesture(), null);
+  assert.notEqual(decayedFrame, null);
+  assert.equal(decayedFrame.gesture, null);
+
+  // Real-timer repro: wave(200ms) -> invalid gesture caught -> expires to null after 350ms.
+  const realRuntime = createBodyRuntime(manifest);
+  try {
+    realRuntime.triggerGesture({ kind: "wave", duration_ms: 200 });
+    assert.throws(() => realRuntime.triggerGesture({ kind: "invalid" }), /gesture\.kind/);
+    assert.equal(realRuntime.getGesture()?.kind, "wave");
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(realRuntime.getGesture(), null);
+  } finally {
+    realRuntime.dispose();
+  }
+});
+
+test("proprioceptionLine uses deterministic half-up 2-decimal formatting", () => {
+  const manifest = makeManifest();
+  const cases = [
+    [0.0, 1.0, "0.00", "1.00"],
+    [0.125, 0.375, "0.13", "0.38"],
+    [0.625, 0.875, "0.63", "0.88"],
+    [0.145, 0.255, "0.15", "0.26"],
+    [0.995, 0.005, "1.00", "0.01"],
+  ];
+  for (const [intensity, energy, expI, expE] of cases) {
+    const line = proprioceptionLine(
+      manifest,
+      { mood: "neutral", intensity, energy },
+      { activeTarget: "avatar_25d" }
+    );
+    assert.ok(
+      line.includes(`mood=neutral(${expI})`) && line.includes(`energy=${expE}`),
+      `expected (${expI}, ${expE}) for (${intensity}, ${energy}), got: ${line}`
+    );
+  }
+});

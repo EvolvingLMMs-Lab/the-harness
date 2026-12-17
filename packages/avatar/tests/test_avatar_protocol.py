@@ -552,6 +552,31 @@ class ProtocolTargetsAndGuardsTests(unittest.TestCase):
                 "gesture": BodyGesture(kind="blink", duration_ms=150, intensity=1.0),
                 "prefer": "monogram",
             },
+            # Half-way rounding boundary cases (must match half-up identically in Python and JS).
+            {
+                "state": BodyState(mood="neutral", intensity=0.125, energy=0.375, activity="idle", context_mode="talk"),
+                "gesture": None,
+                "prefer": "avatar_25d",
+                "expected_prop_tokens": ("mood=neutral(0.13)", "energy=0.38"),
+            },
+            {
+                "state": BodyState(mood="neutral", intensity=0.625, energy=0.875, activity="idle", context_mode="talk"),
+                "gesture": None,
+                "prefer": "avatar_25d",
+                "expected_prop_tokens": ("mood=neutral(0.63)", "energy=0.88"),
+            },
+            {
+                "state": BodyState(mood="neutral", intensity=0.145, energy=0.255, activity="idle", context_mode="talk"),
+                "gesture": None,
+                "prefer": "avatar_25d",
+                "expected_prop_tokens": ("mood=neutral(0.15)", "energy=0.26"),
+            },
+            {
+                "state": BodyState(mood="neutral", intensity=0.995, energy=0.005, activity="idle", context_mode="talk"),
+                "gesture": None,
+                "prefer": "avatar_25d",
+                "expected_prop_tokens": ("mood=neutral(1.00)", "energy=0.01"),
+            },
         ]
 
         sample_events = [
@@ -559,6 +584,7 @@ class ProtocolTargetsAndGuardsTests(unittest.TestCase):
             {"kind": "proximity_enter", "region": "near", "timestamp": 1700000002, "source_view": "world"},
         ]
 
+        rounding_sweep = [k / 1000.0 for k in range(0, 1001, 5)] + [1.0 / 3.0, 2.0 / 3.0, 1.0 / 7.0]
         payload = {
             "manifest": self.manifest.to_dict(),
             "events": sample_events,
@@ -570,6 +596,7 @@ class ProtocolTargetsAndGuardsTests(unittest.TestCase):
                 }
                 for v in vectors
             ],
+            "rounding_sweep": rounding_sweep,
         }
 
         js_script = (
@@ -579,12 +606,15 @@ class ProtocolTargetsAndGuardsTests(unittest.TestCase):
             "const chunks = [];\n"
             "for await (const chunk of process.stdin) chunks.push(chunk);\n"
             "const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));\n"
-            "const out = input.vectors.map((v) => {\n"
+            "const vectors = input.vectors.map((v) => {\n"
             "  const frame = compileFrame(input.manifest, v.state, { gesture: v.gesture, prefer: v.prefer });\n"
             "  const prop = proprioceptionLine(input.manifest, v.state, { activeTarget: frame.target, recentEvents: input.events });\n"
             "  return { frame, prop };\n"
             "});\n"
-            "process.stdout.write(JSON.stringify(out));\n"
+            "const sweep = input.rounding_sweep.map((val) =>\n"
+            "  proprioceptionLine(input.manifest, { mood: 'neutral', intensity: val, energy: val }, { activeTarget: 'avatar_25d' })\n"
+            ");\n"
+            "process.stdout.write(JSON.stringify({ vectors, sweep }));\n"
         )
         proc = subprocess.run(
             [node, "--input-type=module", "-e", js_script],
@@ -594,8 +624,11 @@ class ProtocolTargetsAndGuardsTests(unittest.TestCase):
             check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        js_results = json.loads(proc.stdout)
+        js_payload = json.loads(proc.stdout)
+        js_results = js_payload["vectors"]
+        js_sweep = js_payload["sweep"]
         self.assertEqual(len(js_results), len(vectors))
+        self.assertEqual(len(js_sweep), len(rounding_sweep))
 
         for idx, (vec, js_res) in enumerate(zip(vectors, js_results)):
             py_frame = compile_frame(self.manifest, vec["state"], gesture=vec["gesture"], prefer=vec["prefer"]).to_dict()
@@ -607,6 +640,16 @@ class ProtocolTargetsAndGuardsTests(unittest.TestCase):
             ).to_prompt_line()
             self.assertEqual(py_frame, js_res["frame"], f"frame mismatch on parity vector {idx} ({vec['prefer']})")
             self.assertEqual(py_prop, js_res["prop"], f"proprioception mismatch on parity vector {idx}")
+            for token in vec.get("expected_prop_tokens", ()):
+                self.assertIn(token, py_prop, f"missing expected token {token!r} in {py_prop!r}")
+
+        for val, js_line in zip(rounding_sweep, js_sweep):
+            py_line = proprioception_summary(
+                self.manifest,
+                BodyState(mood="neutral", intensity=val, energy=val),
+                active_target="avatar_25d",
+            ).to_prompt_line()
+            self.assertEqual(py_line, js_line, f"proprioception rounding mismatch for value {val!r}")
 
 
 if __name__ == "__main__":

@@ -176,6 +176,15 @@ function round4(value) {
   return Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
 }
 
+function formatFixed2(value) {
+  // Exact deterministic half-up 2-decimal formatting (matches Python _format_fixed2).
+  const scaled = Math.floor(Number(value) * 1_000_000_000 + 0.5);
+  const cents = Math.floor((scaled + 5_000_000) / 10_000_000);
+  const whole = Math.floor(cents / 100);
+  const frac = cents % 100;
+  return `${whole}.${String(frac).padStart(2, "0")}`;
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -624,8 +633,8 @@ export function proprioceptionLine(manifest, rawState, options = {}) {
 
   const base =
     `[body id=${manifest.dna.id} target=${activeTarget} mode=${state.context_mode} ` +
-    `mood=${state.mood}(${state.intensity.toFixed(2)}) act=${state.activity} ` +
-    `energy=${state.energy.toFixed(2)} speak=${state.speaking ? 1 : 0} outfit=${slots.outfit}`;
+    `mood=${state.mood}(${formatFixed2(state.intensity)}) act=${state.activity} ` +
+    `energy=${formatFixed2(state.energy)} speak=${state.speaking ? 1 : 0} outfit=${slots.outfit}`;
   const badgePart = slots.status_badge ? ` badge=${slots.status_badge}` : "";
   const eventsPart = tokens.length > 0 ? ` cues=${tokens.join(",")}` : "";
 
@@ -688,9 +697,10 @@ export function createBodyRuntime(manifest, options = {}) {
   }
 
   function triggerGesture(rawGesture, onDecay = null) {
-    clearGestureTimer();
     const normalized = normalizeBodyGesture(rawGesture);
-    activeGesture = normalized && normalized.kind !== "none" ? normalized : null;
+    const nextGesture = normalized && normalized.kind !== "none" ? normalized : null;
+    clearGestureTimer();
+    activeGesture = nextGesture;
     if (activeGesture && activeGesture.duration_ms > 0) {
       gestureTimer = scheduleTimer(() => {
         gestureTimer = null;
