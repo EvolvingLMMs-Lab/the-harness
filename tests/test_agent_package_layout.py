@@ -52,7 +52,7 @@ LIFE_MIXIN_MODULES: dict[str, str] = {
 }
 
 EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
-    "tree": frozenset({"reactions", "tree_git", "policy_compiler", "cdl_codec", "migration", "share"}),
+    "tree": frozenset({"reactions", "tree_git", "policy_compiler", "cdl_codec", "migration", "share", "micro_parts", "qd_replay"}),
     "runtime": frozenset(
         {"life", "session", "worker", "maintenance", "recover", "scope"} | set(LIFE_MIXIN_MODULES)
     ),
@@ -62,7 +62,7 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     "identity": frozenset({"presets", "cards", "take", "commands", "titles", "optimize"}),
 }
 
-SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({"optimize", "share"}) | set(LIFE_MIXIN_MODULES)
+SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({"optimize", "share", "micro_parts", "qd_replay"}) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {
     mod: subpkg
