@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-13T20:16:53Z",
+ "updated": "2026-12-17T01:52:39Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -879,6 +879,32 @@
     }
    },
    "latest": "0.10.3"
+  },
+  "dingtalk": {
+   "summary": "A DingTalk bot channel for private messages and group mentions in Stream Mode",
+   "versions": {
+    "0.1.0": {
+     "file": "dingtalk/0.1.0/dingtalk-0.1.0.tar.gz",
+     "sha256": "4e6a95cb167964e54e4a696ac53e427e5e10aafd78b24e4dd9b23a037729f0b6",
+     "size": 10970,
+     "harness": ">=0.91.2,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "spaces": [
+       "dingtalk"
+      ]
+     },
+     "published": "2026-12-17T01:52:39Z",
+     "yanked": false,
+     "readme": "dingtalk/0.1.0/README.md"
+    }
+   },
+   "latest": "0.1.0"
   },
   "discord": {
    "summary": "A Discord Bot channel with Gateway WebSocket events, owner binding, pairing and guild channel/thread policies",
