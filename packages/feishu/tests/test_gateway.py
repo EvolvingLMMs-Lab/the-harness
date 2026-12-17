@@ -367,6 +367,7 @@ class WebSocketEventsSubprocess(unittest.IsolatedAsyncioTestCase):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             try:
                 line = await asyncio.to_thread(proc.stdout.readline)
