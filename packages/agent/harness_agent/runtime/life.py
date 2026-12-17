@@ -104,6 +104,7 @@ from harness_agent.runtime.scope import Scope, resolve_action_targets, scope_of
 from harness_agent.runtime.session import Interrupted, Session
 from harness_agent.runtime.worker import WorkerRegistry
 from harness_agent.safety.approvals import Approvals, parse as parse_code
+from harness_agent.tree.micro_parts import PartBus
 from harness_agent.tree.policy_compiler import (
     PolicyCompiler,
     classify_error,
@@ -429,6 +430,8 @@ class Life(
         self._approval_blocked_tasks: dict[str, list[str]] = {}
         self.worker_registry = WorkerRegistry(identity, task_board=self.task_board, clock=clock)
         self.maintenance = MaintenanceEngine(self)
+        self.micro_parts = PartBus.load(identity.directory / "tree" / "micro-parts.json", default_parts=True)
+        self._micro_blackboard: dict = {}
         self._experience_bootstrapped_v1 = bool(saved.get("experience_bootstrapped_v1"))
         self._pending_room_handoffs: dict[str, list[str]] = {}
         self._pending_handoff_meta: dict[str, dict] = {}

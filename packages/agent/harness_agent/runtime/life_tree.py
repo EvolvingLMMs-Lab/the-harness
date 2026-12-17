@@ -214,7 +214,35 @@ class _LifeTreeMixin:
                 if not s.get("archived")
             ],
             "budget": budget,
+            **({"micro_parts": self.micro_parts.list_parts()} if is_private_owner and hasattr(self, "micro_parts") else {}),
         }
+
+    def dispatch_micro_part(
+        self,
+        kind: str,
+        *,
+        chat: str | None = None,
+        place: str | None = None,
+        data: dict | None = None,
+    ):
+        """Dispatch a typed event across plugged behavioral Micro-Parts using the shared Blackboard."""
+        from harness_agent.tree.micro_parts import PartEvent
+
+        resolved_place = place
+        if resolved_place is None and chat is not None:
+            try:
+                resolved_place = self.chats.meta(chat).get("place")
+            except Exception:
+                resolved_place = None
+        ev = PartEvent(
+            kind=str(kind),
+            now=float(self.clock()),
+            place=resolved_place,
+            chat=chat,
+            data=dict(data or {}),
+        )
+        with self._lock:
+            return self.micro_parts.dispatch(ev, self._micro_blackboard)
 
     def _local_commons_reflex_introspection(
         self,
