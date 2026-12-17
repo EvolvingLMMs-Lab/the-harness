@@ -434,6 +434,11 @@ def replay_real_events_qd(
     _add_pick(max(ranked, key=lambda kv: (kv[1][1]["restraint_index"], kv[1][1]["coherence_quality"])))
     # 3. Most expressive viable elite (lowest restraint that still passes zero-spam hard gate)
     _add_pick(min(ranked, key=lambda kv: (kv[1][1]["restraint_index"], -kv[1][1]["coherence_quality"])))
+    # 4. Backfill remaining slots with top-ranked distinct archive cells so real archives never collapse to 1
+    for item in ranked:
+        if len(picks) >= max_candidates:
+            break
+        _add_pick(item)
 
     anchor_seqs = [ev.seq for ev in events[-20:]]
     existing = set(existing_tree_names or ())
