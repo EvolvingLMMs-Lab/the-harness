@@ -127,12 +127,15 @@ def _free_loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _is_loopback_port_in_use(port: int) -> bool:
-    """Return True if 127.0.0.1:`port` already has a listener or cannot be bound exclusively."""
+def _is_loopback_port_in_use(port: int, *, replacing: bool = False) -> bool:
+    """Check for a listener or a port that cannot be bound for this start."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            elif os.name == "posix" and replacing:
+                # A stopped HTTP server can leave accepted connections in TIME_WAIT.
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", int(port)))
     except OSError:
         return True
@@ -1055,9 +1058,10 @@ class PreviewManager:
             for existing in replaced_services:
                 existing.stop()
 
-            if requested_port is not None and any(s.port == requested_port for s in replaced_services):
+            replacing_port = requested_port is not None and any(s.port == requested_port for s in replaced_services)
+            if replacing_port:
                 release_deadline = time.monotonic() + 2.0
-                while time.monotonic() < release_deadline and _is_loopback_port_in_use(requested_port):
+                while time.monotonic() < release_deadline and _is_loopback_port_in_use(requested_port, replacing=True):
                     time.sleep(0.05)
 
             reserved_port: int | None = None
@@ -1080,7 +1084,7 @@ class PreviewManager:
                         if (
                             chosen_port in live_ports
                             or chosen_port in self._starting_ports
-                            or _is_loopback_port_in_use(chosen_port)
+                            or _is_loopback_port_in_use(chosen_port, replacing=replacing_port)
                         ):
                             raise ValueError(f"port 127.0.0.1:{chosen_port} is already in use")
                     else:
