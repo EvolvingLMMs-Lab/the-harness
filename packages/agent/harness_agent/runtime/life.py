@@ -1805,9 +1805,19 @@ class Life(
             # The owner's private chat in a channel joins the main conversation.
             if self._answer_code(data.get("text") or "", place):
                 return
+            channel_name = self.places[place].row.get("channel") if place in self.places else place
+            if self._handle_channel_command(
+                chat,
+                data.get("text") or "",
+                place=place,
+                channel=channel_name,
+                message=data.get("message"),
+                target_chat=data.get("chat"),
+            ):
+                return
             # The reply goes to this message: kept on its own job (a second message before the
             # first was answered took the first's reply when this was one per chat).
-            self.say(MAIN, data.get("text") or "", channel=self.places[place].row.get("channel"),
+            self.say(MAIN, data.get("text") or "", channel=channel_name,
                      reply_to=(place, data.get("message")))
             return
         scope = self._event_scope(place, kind, entry)
@@ -2146,6 +2156,265 @@ class Life(
         self.chats.record(MAIN, "approval_answer", code=found[0], accept=found[1], channel=place,
                           handled_elsewhere=result["handled_elsewhere"])
         return True
+
+    def _handle_channel_command(
+        self,
+        chat: str,
+        text: str,
+        *,
+        place: str,
+        channel: str | None,
+        message: str | None = None,
+        target_chat: str | None = None,
+    ) -> bool:
+        """Handle zero-LLM owner slash commands (/status, /model, /effort) over IM channels.
+
+        Parameterized by `chat` so future group-chat gating can reuse the same core logic.
+        Returns True when the message was handled as a command (and replied via `_deliver`),
+        or False to let ordinary messages and other slash workflows continue to the model.
+        """
+        stripped = str(text or "").strip()
+        if not stripped.startswith("/"):
+            return False
+        parts = stripped.split(None, 1)
+        cmd = parts[0].split("@", 1)[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if cmd == "/status":
+            reply = self._channel_cmd_status(chat)
+        elif cmd in ("/model", "/models"):
+            reply = self._channel_cmd_model(chat, arg)
+        elif cmd == "/effort":
+            reply = self._channel_cmd_effort(chat, arg)
+        else:
+            return False
+        self.chats.record(chat, "channel_command", command=cmd, arg=arg, channel=channel, place=place)
+        self._deliver(
+            chat,
+            reply,
+            channel=channel,
+            reply_to=(place, message),
+            target_chat=target_chat,
+        )
+        return True
+
+    def _channel_cmd_status(self, chat: str) -> str:
+        from harness.sdk import data as harness_data, model_list, version as harness_version
+
+        base_dir = harness_data()
+        eff_model, eff_effort, _ = resolve_chat_model_settings(
+            self.identity, self.chats.meta(chat), directory=base_dir
+        )
+        eff_entry = model_list.resolve_entry(base_dir, eff_model)
+        model_label = model_list.display_name(base_dir, eff_model) if eff_model else ""
+        if not model_label and eff_entry is not None:
+            model_label = str(eff_entry.get("name") or "").strip() or (
+                f"{eff_entry.get('provider')}/{eff_entry.get('model')}"
+                if eff_entry.get("provider") and eff_entry.get("model")
+                else str(eff_entry.get("model") or "")
+            )
+            if model_label and not eff_model:
+                model_label = f"{model_label} (default)"
+        model_label = model_label or eff_model or "not set"
+        effort_label = eff_effort or "default"
+        if self.paused:
+            run_state = "paused"
+        elif self.busy:
+            run_state = "busy"
+        else:
+            run_state = "idle"
+        auto_state = "paused" if self.paused_own else "active"
+        channel_ids = list(self.channel_kinds.keys())
+        online_channels = sum(
+            1 for cid in channel_ids
+            if self.logged_in.get(cid) or getattr(self.places.get(cid), "online", False)
+        )
+        lines = [
+            f"{self.identity.name} · v{harness_version}",
+            f"State: {run_state} (autonomous: {auto_state})",
+            f"Model: {model_label}",
+            f"Effort: {effort_label}",
+            f"Channels: {online_channels}/{len(channel_ids)} online · Places: {len(self.places)}",
+        ]
+        return "\n".join(lines)
+
+    def _channel_cmd_model(self, chat: str, arg: str) -> str:
+        from harness.sdk import data as harness_data, model_list
+
+        base_dir = harness_data()
+        eff_model, _, _ = resolve_chat_model_settings(
+            self.identity, self.chats.meta(chat), directory=base_dir
+        )
+        eff_entry = model_list.resolve_entry(base_dir, eff_model)
+
+        if not arg:
+            rows = [r for r in model_list.models(base_dir) if r.get("enabled", True)]
+            if not rows:
+                current = model_list.display_name(base_dir, eff_model) or eff_model or "not set"
+                return f"Current model: {current}\nNo enabled models in model list."
+            active_id = (eff_entry or {}).get("id")
+            lines = ["Models:"]
+            for row in rows:
+                rid = row.get("id")
+                spec = f"{row.get('provider')}/{row.get('model')}"
+                name = str(row.get("name") or "").strip()
+                label = f"{name} ({spec})" if name and name not in (row.get("model"), spec) else spec
+                mark = "*" if (active_id and rid == active_id) or (not active_id and eff_model in (rid, row.get("model"), spec)) else "-"
+                lines.append(f"{mark} {label}")
+            lines.append("Use /model <name|provider/model> to switch, or /model default to reset.")
+            return "\n".join(lines)
+
+        prev_model = self.identity.model_entry()
+        prev_effort = self.identity.model_effort()
+        if arg.lower() in ("default", "reset", "clear"):
+            self.identity.set_setting("model", None, "agent")
+            if self.chats.meta(chat).get("model"):
+                self.chats.update(chat, model=None)
+            new_model = self.identity.model_entry()
+            new_effort = self.identity.model_effort()
+            if new_model != prev_model or new_effort != prev_effort:
+                self.notify_model_changed(
+                    chat,
+                    old_model=prev_model,
+                    new_model=new_model,
+                    old_effort=prev_effort,
+                    new_effort=new_effort,
+                    change_scope="identity",
+                )
+            default_entry = model_list.resolve_entry(base_dir, new_model)
+            resolved = (
+                (model_list.display_name(base_dir, new_model) if new_model else "")
+                or str((default_entry or {}).get("name") or "").strip()
+                or (
+                    f"{default_entry.get('provider')}/{default_entry.get('model')}"
+                    if isinstance(default_entry, dict) and default_entry.get("provider") and default_entry.get("model")
+                    else ""
+                )
+                or new_model
+                or "global default"
+            )
+            return f"Model reset to default ({resolved})."
+
+        chosen = model_list.resolve_entry(base_dir, arg)
+        if chosen is None:
+            q = arg.casefold()
+            rows = [r for r in model_list.models(base_dir) if r.get("enabled", True)]
+            matches = [
+                r for r in rows
+                if q in (
+                    str(r.get("name") or "").casefold(),
+                    str(r.get("model") or "").casefold(),
+                    f"{r.get('provider')}/{r.get('model')}".casefold(),
+                )
+            ]
+            if len(matches) == 1:
+                chosen = dict(matches[0])
+            elif len(matches) > 1:
+                opts = ", ".join(f"{m.get('provider')}/{m.get('model')}" for m in matches)
+                return f"Ambiguous model '{arg}': {opts}. Specify provider/model."
+            else:
+                return f"Model not found: {arg}. Send /model to list available models."
+
+        chosen_value = chosen.get("id") or f"{chosen.get('provider')}/{chosen.get('model')}"
+        self.identity.set_setting("model", chosen_value, "agent")
+        if self.chats.meta(chat).get("model"):
+            self.chats.update(chat, model=None)
+
+        effort_pruned = False
+        own_map = self.identity.own()
+        if "agent.reasoning_effort" in own_map:
+            cur_eff = self.identity.model_effort()
+            new_efforts = list(chosen.get("efforts") or ())
+            if cur_eff and (not new_efforts or (cur_eff != "default" and cur_eff not in new_efforts)):
+                self.identity.set_setting("reasoning_effort", None, "agent")
+                effort_pruned = True
+        if "agent.model_options" in own_map:
+            cur_opts = self.identity.model_options()
+            pruned_opts = model_list.filter_model_options(chosen, cur_opts)
+            if pruned_opts != cur_opts:
+                self.identity.set_setting("model_options", pruned_opts or None, "agent")
+
+        new_model = self.identity.model_entry()
+        new_effort = self.identity.model_effort()
+        if new_model != prev_model or new_effort != prev_effort:
+            self.notify_model_changed(
+                chat,
+                old_model=prev_model,
+                new_model=new_model,
+                old_effort=prev_effort,
+                new_effort=new_effort,
+                change_scope="identity",
+            )
+        label = (
+            model_list.display_name(base_dir, chosen_value)
+            or chosen.get("name")
+            or f"{chosen.get('provider')}/{chosen.get('model')}"
+        )
+        suffix = f" (effort reset to {new_effort or 'default'})" if effort_pruned else ""
+        return f"Model set to {label}{suffix}."
+
+    def _channel_cmd_effort(self, chat: str, arg: str) -> str:
+        from harness.sdk import check_setting, data as harness_data, model_list
+
+        base_dir = harness_data()
+        eff_model, eff_effort, _ = resolve_chat_model_settings(
+            self.identity, self.chats.meta(chat), directory=base_dir
+        )
+        eff_entry = model_list.resolve_entry(base_dir, eff_model)
+        levels = list((eff_entry or {}).get("efforts") or ())
+        model_label = (
+            (eff_entry or {}).get("name")
+            or (eff_entry or {}).get("model")
+            or eff_model
+            or "this model"
+        )
+
+        if not arg:
+            supported = ", ".join(levels) if levels else "none"
+            return f"Current effort: {eff_effort or 'default'}\nSupported ({model_label}): {supported}"
+
+        prev_model = self.identity.model_entry()
+        prev_effort = self.identity.model_effort()
+        if arg.lower() in ("default", "reset", "clear"):
+            self.identity.set_setting("reasoning_effort", None, "agent")
+            if self.chats.meta(chat).get("effort"):
+                self.chats.update(chat, effort=None)
+            new_effort = self.identity.model_effort()
+            if new_effort != prev_effort:
+                self.notify_model_changed(
+                    chat,
+                    old_model=prev_model,
+                    new_model=prev_model,
+                    old_effort=prev_effort,
+                    new_effort=new_effort,
+                    change_scope="identity",
+                )
+            return "Effort reset to default."
+
+        try:
+            checked_eff = check_setting("agent", "reasoning_effort", arg.lower())
+        except ValueError as error:
+            return str(error)
+
+        if eff_entry is not None:
+            if not levels:
+                return f"{model_label} does not support reasoning effort levels."
+            if checked_eff not in levels:
+                return f"{model_label} has no effort '{checked_eff}'. Supported: {', '.join(levels)}."
+
+        self.identity.set_setting("reasoning_effort", checked_eff, "agent")
+        if self.chats.meta(chat).get("effort"):
+            self.chats.update(chat, effort=None)
+        new_effort = self.identity.model_effort()
+        if new_effort != prev_effort:
+            self.notify_model_changed(
+                chat,
+                old_model=prev_model,
+                new_model=prev_model,
+                old_effort=prev_effort,
+                new_effort=new_effort,
+                change_scope="identity",
+            )
+        return f"Effort set to {checked_eff}."
 
     def record_owner_active(self, active: bool = True, *, source: str = "desktop") -> None:
         """Record objective owner presence timestamp. Only physical desktop input events
@@ -5426,7 +5695,7 @@ class Life(
             detail=presented.get("detail"),
         )
 
-    def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None):
+    def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None, target_chat=None):
         """A reply goes back where it was asked: the place's chat (a reply to the message that
         woke it), or the owner's channel chat."""
         if not answer:
@@ -5435,10 +5704,17 @@ class Life(
         if chat == MAIN and channel and (reply_to or chat in self.reply_to):
             place, message = reply_to if reply_to else self.reply_to.pop(chat)
             found = self.places.get(place)
-            verb = ((self.channel_kinds.get(place) or {}).get("messages") or {}).get("reply")
-            if found is not None and hasattr(found, "act") and verb:
-                outcome = found.act(verb, {"text": answer}, message)
-                self.chats.record(chat, "outcome", verb="reply", channel=channel, **outcome_fields(outcome))
+            names = (self.channel_kinds.get(place) or {}).get("messages") or {}
+            if found is not None and hasattr(found, "act"):
+                if message and names.get("reply"):
+                    verb, obj, label = names["reply"], message, "reply"
+                elif target_chat and names.get("send"):
+                    verb, obj, label = names["send"], target_chat, "send"
+                else:
+                    verb, obj, label = None, None, None
+                if verb:
+                    outcome = found.act(verb, {"text": answer}, obj)
+                    self.chats.record(chat, "outcome", verb=label, channel=channel, **outcome_fields(outcome))
             return
         if meta.get("kind") == "place":
             found = self.places.get(meta.get("place"))
