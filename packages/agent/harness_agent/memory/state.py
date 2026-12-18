@@ -50,6 +50,45 @@ from harness_agent.safety import keys
 
 _log = logging.getLogger(__name__)
 
+_ACCESS_LOCK_GUARD = threading.Lock()
+_ACCESS_DIR_LOCKS: dict[str, threading.RLock] = {}
+_ACCESS_LOCK_DEPTH = threading.local()
+
+
+@contextlib.contextmanager
+def access_policy_lock(ident):
+    """Re-entrant per-identity lock serializing `[access]` policy read-modify-write across
+    threads and processes (shared by `/api/agent/access`, `/api/agent/settings`, and migration)."""
+    directory = ident.directory if hasattr(ident, "directory") else ident
+    resolved = Path(directory).expanduser().resolve()
+    key = str(resolved)
+    with _ACCESS_LOCK_GUARD:
+        rlock = _ACCESS_DIR_LOCKS.get(key)
+        if rlock is None:
+            rlock = threading.RLock()
+            _ACCESS_DIR_LOCKS[key] = rlock
+    depths = getattr(_ACCESS_LOCK_DEPTH, "depths", None)
+    if depths is None:
+        depths = {}
+        _ACCESS_LOCK_DEPTH.depths = depths
+    with rlock:
+        depth = depths.get(key, 0)
+        depths[key] = depth + 1
+        try:
+            if depth == 0:
+                resolved.mkdir(parents=True, exist_ok=True)
+                with file_lock(resolved / ".access-policy.lock"):
+                    yield
+            else:
+                yield
+        finally:
+            rem = depths.get(key, 1) - 1
+            if rem <= 0:
+                depths.pop(key, None)
+            else:
+                depths[key] = rem
+
+
 FORMAT = 2
 # learning.admission's level that only an identity has: as each environment says.
 OWN_ADMISSION = "by_environment"

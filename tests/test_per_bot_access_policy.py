@@ -379,6 +379,7 @@ class L4EnforcementRegressionTests(unittest.TestCase):
         run._cancelling = False
         approval_called = []
         run.approval_handler = lambda req: (approval_called.append(req) or (True, "ok"))
+        run.trace = SimpleNamespace(emit=lambda *a, **k: None)
         replies = []
         run._reply_permission = lambda ident, opt: replies.append((ident, opt))
 
@@ -386,12 +387,25 @@ class L4EnforcementRegressionTests(unittest.TestCase):
         self.assertEqual(set(smeta["claudeCode"]["options"]["disallowedTools"]), {"WebSearch", "WebFetch", "Agent", "Task"})
         self.assertTrue(run._is_dedicated_peer())
 
-        # Permission request for WebSearch and Task must be hard-rejected without calling approval_handler
-        for idx, tool_title in enumerate(("WebSearch", "WebFetch", "Task", "Agent"), start=1):
+        # Permission requests for web search / fetch and sub-agent tools must be hard-rejected
+        # without calling approval_handler, including underscored names & ACP fetch kind.
+        blocked_calls = [
+            {"toolCallId": "tc-1", "title": "WebSearch", "kind": "tool"},
+            {"toolCallId": "tc-2", "title": "WebFetch", "kind": "tool"},
+            {"toolCallId": "tc-3", "title": "Task", "kind": "tool"},
+            {"toolCallId": "tc-4", "title": "Agent", "kind": "tool"},
+            {"toolCallId": "tc-5", "name": "search_web", "title": "Search docs", "kind": "tool"},
+            {"toolCallId": "tc-6", "title": "Read page", "kind": "tool", "rawInput": {"toolName": "read_url_content"}},
+            {"toolCallId": "tc-7", "title": "Query", "kind": "tool", "rawInput": {"ToolName": "google_web_search"}},
+            {"toolCallId": "tc-8", "name": "invoke_subagent", "title": "Helper", "kind": "tool"},
+            {"toolCallId": "tc-9", "title": "https://example.com", "kind": "fetch"},
+            {"toolCallId": "tc-10", "title": "Task: explore repo", "kind": "tool"},
+        ]
+        for idx, tc in enumerate(blocked_calls, start=1):
             run._resolve_permission(
                 idx,
                 {
-                    "toolCall": {"toolCallId": f"tc-{idx}", "title": tool_title, "kind": "tool"},
+                    "toolCall": tc,
                     "options": [
                         {"optionId": "allow", "kind": "allow_once"},
                         {"optionId": "deny", "kind": "reject_once"},
@@ -399,8 +413,37 @@ class L4EnforcementRegressionTests(unittest.TestCase):
                 },
             )
         self.assertEqual(approval_called, [])
-        self.assertEqual(replies, [(1, "deny"), (2, "deny"), (3, "deny"), (4, "deny")])
-        self.assertEqual(len(run._turn_refusals), 4)
+        self.assertEqual(replies, [(i, "deny") for i in range(1, len(blocked_calls) + 1)])
+        self.assertEqual(len(run._turn_refusals), len(blocked_calls))
+
+        # Unrelated local file/shell tools mentioning "agent", "task", "fetch", or "subagent" in
+        # paths or commands must NOT be falsely refused by the access-policy guard.
+        allowed_calls = [
+            {"toolCallId": "ok-1", "title": "Edit packages/agent/harness_agent/host.py", "kind": "edit"},
+            {"toolCallId": "ok-2", "title": "Read src/harness/runtime/task/delegation.py", "kind": "read"},
+            {"toolCallId": "ok-3", "title": "Run git fetch origin", "kind": "execute"},
+            {"toolCallId": "ok-4", "title": "Bash: git fetch --all", "kind": "tool"},
+            {"toolCallId": "ok-5", "title": "Read tests/test_subagent_delegation.py", "kind": "read"},
+            {"toolCallId": "ok-6", "title": "Edit packages/agent/README.md", "kind": "tool"},
+        ]
+        base_idx = len(blocked_calls) + 1
+        for offset, tc in enumerate(allowed_calls):
+            run._resolve_permission(
+                base_idx + offset,
+                {
+                    "toolCall": tc,
+                    "options": [
+                        {"optionId": "allow", "kind": "allow_once"},
+                        {"optionId": "deny", "kind": "reject_once"},
+                    ],
+                },
+            )
+        self.assertEqual(len(approval_called), len(allowed_calls))
+        self.assertEqual(
+            replies[len(blocked_calls):],
+            [(base_idx + i, "allow") for i in range(len(allowed_calls))],
+        )
+        self.assertEqual(len(run._turn_refusals), len(blocked_calls))
 
     def test_access_api_and_settings_roundtrip(self):
         from harness_agent import host as agent_host
@@ -513,6 +556,15 @@ class L4EnforcementRegressionTests(unittest.TestCase):
             caps = ident.access_policy()["capabilities"]
             self.assertFalse(caps["desktop"])
             self.assertFalse(caps["browser"])
+
+        # 3. Shared access_policy_lock is safely re-entrant on the same thread
+        with agent_state.access_policy_lock(ident):
+            with agent_state.access_policy_lock(ident):
+                agent_host.access(srv, {
+                    "identity": ident.id, "action": "set_capability",
+                    "capability": "desktop", "allowed": True,
+                })
+        self.assertTrue(ident.access_policy()["capabilities"]["desktop"])
 
 
 if __name__ == "__main__":

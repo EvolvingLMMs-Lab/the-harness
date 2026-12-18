@@ -101,7 +101,16 @@ class Commands:
                 self.note(f"set {name} = {value}")
             elif section == "access" and client is not None:
                 try:
-                    parsed = value if key == "mode" else value.lower() in ("true", "on", "yes", "1")
+                    if key == "mode":
+                        parsed = value
+                    else:
+                        low = value.strip().lower()
+                        if low in ("true", "on", "yes", "1"):
+                            parsed = True
+                        elif low in ("false", "off", "no", "0"):
+                            parsed = False
+                        else:
+                            raise ValueError(f"{name} expects true/false (or on/off/yes/no/1/0), got {value!r}")
                     client.post("settings", {"key": name, "value": parsed})
                 except Exception as error:  # noqa: BLE001
                     self.problem(error)
