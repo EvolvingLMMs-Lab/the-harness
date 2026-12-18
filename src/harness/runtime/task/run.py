@@ -73,10 +73,11 @@ from harness.runtime.status import ERROR, FINISHED, IDLE, PAUSED, RUNNING, STATU
 from harness.runtime.learning.active import sandbox_of
 from harness.runtime.reactive.tree import told as tree_told
 from harness.runtime.decision.messages import (chunk_messages_by_tokens, clear_results, latest, recent_start,
-                                               strip_clock_header, strip_prior_turn_reasoning, tokens as message_tokens)
+                                               strip_clock_header, strip_prior_turn_reasoning, tokens as message_tokens,
+                                               wake_context_update)
 from harness.runtime.decision.model import is_context_overflow, parse_context_overflow_limit
 from harness.runtime.decision.protocol import (DIRECT_KINDS, KINDS, ProtocolError, looks_like_action,
-                                               parse_reply, wait_check, wait_seconds)
+                                               parse_reply, stream_reply_text, wait_check, wait_seconds)
 from harness.runtime.decision.tools import build_native_tools, validate_tool_arguments
 
 import harness.runtime.learning.views as library_view
@@ -500,10 +501,15 @@ class TaskRun:
                         self._last_turn_clock,
                     )
                     if body_changed or force_full or has_experience_delta:
+                        tctx_block = tctx
+                        if (sender == "internal" and clock_line and body and self._last_turn_context_body
+                                and not has_experience_delta):
+                            update = wake_context_update(self._last_turn_context_body, body)
+                            if update != body:
+                                tctx_block = f"{clock_line}\n\n{update}"
                         self._last_turn_context = tctx
                         self._last_turn_context_body = body
                         self._last_turn_clock = clock_line
-                        tctx_block = tctx
                     elif clock_line and clock_line != self._last_turn_clock:
                         self._last_turn_clock = clock_line
                         tctx_block = clock_line
@@ -3801,6 +3807,18 @@ class TaskRun:
                 self._logged -= dropped
                 trace.emit("malformed_dropped", messages=dropped)
                 loop.malformed_from = None
+            all_silent = all(
+                (str(((tc.get("function") or {}).get("name") or "")).strip() == "end_turn_silent")
+                or (
+                    self._native_host_map.get(str(((tc.get("function") or {}).get("name") or "")).strip())
+                    == ("life", "end_turn_silent")
+                )
+                for tc in tool_calls
+            )
+            if not (all_silent and getattr(self, "allow_silent_turn", True)):
+                commentary = (stream_reply_text(reply.text) or "").strip()
+                if commentary:
+                    trace.emit("commentary", text=commentary)
             return "tool_calls", tool_calls
         finish_reason = str(reply.usage.get("finish_reason") or "")
         is_incomplete = finish_reason == "length" or finish_reason.startswith("incomplete")

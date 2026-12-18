@@ -16,7 +16,7 @@
 // otherwise. The list, the life and the approvals are asked every 1.5 s; usage and the models
 // every 10 s. With the page closed the life goes on.
 import { get, post, failed, onReach, unreachable, agent, sessionKey } from './api.js'
-import { esc, tt, language, setLanguage, SECTIONS, sectionName } from './i18n.js'
+import { esc, tt, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import * as models from './models.js'
@@ -1141,6 +1141,8 @@ app.refresh = async () => {
     if (app.view === 'chat') await app.kick()
     else if (app.view === 'calendar') await calendar.load(true)
 }
+// A community language's catalog arrives after the page is drawn: its fixed text is drawn again.
+onLanguageChange(() => redraw())
 app.refreshList = refreshList
 app.redrawChat = () => drawChat()
 
@@ -1437,7 +1439,25 @@ function actions() {
         )
     })
     on('artifact-open', (n) => panel.openArtifact(app, n.dataset.arg))
-    on('open-preview', (n) => panel.openUrl(app, n.dataset.arg))
+    on('open-preview', async (n) => {
+        const previewPath = n.dataset.previewPath || ''
+        if (previewPath) {
+            const previewRoot = n.dataset.previewRoot || ''
+            const payload = {
+                action: 'mount',
+                identity: app.identity.id,
+                chat: app.chat,
+                path: previewPath,
+                title: n.dataset.previewTitle || '',
+            }
+            if (previewRoot) payload.root = previewRoot
+            const r = await post('/api/app/previews', payload)
+            const mountedUrl = r && r.ok && r.data && r.data.preview && r.data.preview.url
+            if (mountedUrl) { panel.openUrl(app, mountedUrl); return }
+            if (r && !r.ok && !n.dataset.arg) { said(r); return }
+        }
+        panel.openUrl(app, n.dataset.arg)
+    })
     on('artifact-copy', () => panel.copyViewingArtifact(app))
     on('artifact-open-external', (n) => panel.openViewingArtifactExternal(n.dataset.full))
     on('reveal-local-path', (n) => revealInFileManager(n.dataset.arg))
@@ -1460,7 +1480,6 @@ function actions() {
     on('msg-fork', (n) => app.forkChat(app.chat, { seq: n.dataset.arg }))
     on('msg-rewind', (n) => rewindTo(n.dataset.arg))
     on('msg-regen', (n) => regenerate(n.dataset.arg))
-    on('model-choose', () => onboarding.modelDialog(app, { first: false, after: () => app.refresh() }))
     on('model-pick', (n) => composer.pickModel(app, n))
     on('effort-pick', (n) => composer.pickEffort(app, n))
     on('mode-pick', (n) => composer.pickMode(app, n))

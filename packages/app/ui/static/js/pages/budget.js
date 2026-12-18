@@ -1,6 +1,6 @@
 // Settings › Budget & Autonomy (Identity): daily budget, reserve, unpriced call cap,
 // autonomous mode, pause toggle, and connected workspaces with per-workspace autonomy.
-import { esc, tt } from '../i18n.js'
+import { esc, tt, pauseOwnLabel } from '../i18n.js'
 import { get, post } from '../api.js'
 import { on, dialog, closeDialog, press, confirm, said, toast, toggle, flash, row, mark, act, empty, lock } from '../ui.js'
 
@@ -34,9 +34,8 @@ export async function draw(ctx) {
             + `<div class="sr" data-budget-unavailable><div><b>${tt('每日额度', 'Daily limits')}</b></div><div class="ctl">${mark(tt('不可用', 'Unavailable'), 'none')}</div></div>`
     return ``
         + limitsSection
-        + `<div class="lg">${tt('自主运行', 'Autonomous mode')}</div>`
-        + control('data-own-mode', tt('自主执行', 'Autonomous mode'),
-            typeof life?.paused_own === 'boolean' ? !life.paused_own : null)
+        + `<div class="lg">${tt('运行控制', 'Activity controls')}</div>`
+        + control('data-own-mode', pauseOwnLabel(), life?.paused_own)
         + control('data-life', tt('暂停此身份', 'Pause this identity'), life?.paused)
         + ctx.setting('agent.proactive')
         + ctx.setting('agent.stale_hours')
@@ -46,7 +45,7 @@ export async function draw(ctx) {
             sub: esc([kind(p.kind), p.folder, p.single_body ? tt('单对话独占', 'one chat at a time') : ''].filter(Boolean).join(' · ')),
             marks: mark(p.online === false ? tt('离线', 'offline') : tt('已连接', 'connected'), p.online === false ? 'prop' : 'eff'),
             actions: act(tt('断开', 'Disconnect'), 'computer-disconnect', p.id, { danger: true }),
-        }) + ctx.setting(`spaces.${p.id}.proactive`, { title: tt(`在“${p.title || p.id}”中自主运行`, `Autonomous mode in "${p.title || p.id}"`), about: '' })).join('')
+        }) + ctx.setting(`spaces.${p.id}.proactive`, { title: tt(`在“${p.title || p.id}”中自主运行`, `Autonomous mode in "${p.title || p.id}"`) })).join('')
             : empty(tt('暂无已连接的工作区', 'No connected workspaces'), ''))
         + `<div class="btns">${Object.keys(KIND).map((k) => `<button type="button" class="b" data-act="computer-connect" data-arg="${k}">＋ ${esc(kind(k))}</button>`).join('')}</div>`
 }
@@ -70,15 +69,15 @@ export function wire(ctx, pane) {
         const autonomous = !!t.closest('[data-own-mode]')
         t.onclick = () => {
             if (t.getAttribute('aria-busy') === 'true') return
-            const on = t.getAttribute('aria-checked') !== 'true'
+            const pause = t.getAttribute('aria-checked') !== 'true'
             return lock(t, (async () => {
-                if (!autonomous && on && !await confirm({ title: tt('暂停此身份？', 'Pause this identity?'),
+                if (!autonomous && pause && !await confirm({ title: tt('暂停此身份？', 'Pause this identity?'),
                     text: tt('此身份的计划任务也将暂停。', 'Scheduled tasks for this identity will also pause.'),
                     yes: tt('暂停', 'Pause') })) return
-                const r = autonomous ? await post('/api/agent/own', { identity: ctx.id, on })
-                    : await post(on ? '/api/agent/pause' : '/api/agent/resume', { identity: ctx.id })
+                const r = autonomous ? await post('/api/agent/own', { identity: ctx.id, on: !pause })
+                    : await post(pause ? '/api/agent/pause' : '/api/agent/resume', { identity: ctx.id })
                 if (!r.ok) return flash(t.parentElement, r.error || tt('修改失败', 'Failed to update'), { error: true, fix: r.fix || '' })
-                const checked = autonomous ? !r.data.paused_own : r.data.paused
+                const checked = autonomous ? r.data.paused_own : r.data.paused
                 t.classList.toggle('on', checked)
                 t.setAttribute('aria-checked', String(checked))
                 flash(t.parentElement, tt('已保存', 'Saved'))

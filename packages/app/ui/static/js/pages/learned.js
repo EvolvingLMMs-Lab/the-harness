@@ -5,6 +5,7 @@ import { post, failed } from '../api.js'
 import { flash, lock, empty, problem, toast, said, confirm, dialog, closeDialog, selectTriggerHtml, wireSelect } from '../ui.js'
 import { icon } from '../icons.js'
 import { sashHtml } from '../sash.js'
+import { settingHint, said as saidText } from '../names.js'
 import * as models from '../models.js'
 
 export const identity = true
@@ -43,12 +44,12 @@ export async function draw(ctx) {
     const reviewVal = ctx.value('learning.review_model') || ''
     const reviewEntry = reviewModels.find((m) => m.id === reviewVal)
     const reviewSpec = ctx.spec('learning.review_model') || {}
-    const lang = language()
-    const reviewTitle = (reviewSpec.title && (reviewSpec.title[lang] || reviewSpec.title.en)) || tt('反思模型', 'Review model')
+    const reviewTitle = saidText(reviewSpec.title) || tt('反思模型', 'Review model')
+    const reviewHint = settingHint(reviewSpec)
     const reviewLabel = reviewEntry ? models.modelLabel(reviewEntry) : reviewVal || tt('此身份的模型', "This identity's model")
     const reviewRow = reviewSpec.shown === false
         ? ''
-        : `<div class="sr" data-review-model-row><div><b id="sr-review-model">${esc(reviewTitle)}</b></div><div class="ctl">${models.modelTriggerHtml({ label: reviewLabel, attrs: `aria-labelledby="sr-review-model" data-review-model data-value="${esc(reviewVal)}"` })}</div></div>`
+        : `<div class="sr" data-review-model-row><div><b id="sr-review-model">${esc(reviewTitle)}</b>${reviewHint ? `<small>${esc(reviewHint)}</small>` : ''}</div><div class="ctl">${models.modelTriggerHtml({ label: reviewLabel, attrs: `aria-labelledby="sr-review-model" data-review-model data-value="${esc(reviewVal)}"` })}</div></div>`
 
     const policyHtml = `<div class="st-policy-strip">`
         + ctx.setting('learning.mode')
