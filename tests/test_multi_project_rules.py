@@ -40,7 +40,7 @@ class MultiProjectRulesTests(unittest.TestCase):
                 os.environ[k] = v
         self._tmp.cleanup()
 
-    def _make_server(self, *, proj_a: Path, proj_b: Path, active_chat: str | None = "chat-a"):
+    def _make_server(self, *, proj_a: Path, proj_b: Path, active_chat: str | None = "chat-a", chat_metas=None):
         from harness_agent.memory.state import Identity
 
         ident = Identity("default", root=self.data_dir / "agents", create=True)
@@ -63,6 +63,8 @@ class MultiProjectRulesTests(unittest.TestCase):
             ),
         }
         metas = {"chat-a": {"place": "place-a"}} if active_chat else {}
+        if chat_metas:
+            metas.update(chat_metas)
         life = SimpleNamespace(identity=ident, places=places, chats=_FakeChats(metas))
         agent_svc = SimpleNamespace(
             life=lambda _id=None: life if (_id in (None, "default")) else None,
@@ -138,6 +140,49 @@ class MultiProjectRulesTests(unittest.TestCase):
                 "text": "# Symlink escape\n",
             })
         self.assertEqual(outside.read_text(encoding="utf-8"), "original\n")
+
+    def test_isolated_worktree_preserves_distinct_rule_keys_and_write_targets(self):
+        from harness_app import host as app_host
+
+        proj_a = self.root / "orig_repo"
+        proj_b = self.root / "beta"
+        wt_dir = self.root / "wt-copy"
+        for folder in (proj_a, proj_b, wt_dir):
+            folder.mkdir()
+        (proj_a / "AGENTS.md").write_text("ORIGINAL\n", encoding="utf-8")
+        (wt_dir / "AGENTS.md").write_text("COPY\n", encoding="utf-8")
+
+        srv = self._make_server(
+            proj_a=proj_a,
+            proj_b=proj_b,
+            active_chat=None,
+            chat_metas={
+                "wt-chat": {
+                    "place": "place-a",
+                    "isolation": "worktree",
+                    "copy": {"folder": str(wt_dir)},
+                }
+            },
+        )
+        got = app_host.rules(srv, {"identity": "default", "chat": "wt-chat"})
+        places = [p["place"] for p in got["projects"]]
+        self.assertEqual(len(places), len(set(places)), f"duplicate project place keys: {places}")
+        active_proj = next(p for p in got["projects"] if p["active"])
+        self.assertEqual(Path(active_proj["folder"]).resolve(), wt_dir.resolve())
+        self.assertEqual(active_proj["place"], "place-a@worktree:wt-chat")
+        self.assertEqual(active_proj["title"], "Alpha (worktree)")
+
+        # Saving via the active worktree's explicit place key writes ONLY to the worktree
+        app_host.rules(srv, {
+            "identity": "default",
+            "chat": "wt-chat",
+            "scope": "project",
+            "place": active_proj["place"],
+            "file": "AGENTS.md",
+            "text": "EDITED",
+        })
+        self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "ORIGINAL\n")
+        self.assertEqual((wt_dir / "AGENTS.md").read_text(encoding="utf-8"), "EDITED")
 
 
 if __name__ == "__main__":

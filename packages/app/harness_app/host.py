@@ -1315,6 +1315,16 @@ def rules(server, body):
             "folder": pdir,
             "active": False,
         })
+    base_place_dir = _place_folder(server, row["id"], None, place_id=place_id) if place_id else None
+    is_worktree_copy = bool(
+        chat and place_id and project_dir is not None and base_place_dir is not None
+        and project_dir.resolve() != base_place_dir.resolve()
+    )
+    active_place_id = f"{place_id}@worktree:{chat}" if is_worktree_copy else place_id
+    active_place_title = f"{place_title} (worktree)" if (is_worktree_copy and place_title) else place_title
+    if is_worktree_copy and all_projects and all_projects[0].get("active"):
+        all_projects[0]["place"] = active_place_id
+        all_projects[0]["title"] = active_place_title
 
     action = str(body.get("action") or "").strip().lower()
     if body.get("file") is not None and (body.get("text") is not None or action in ("delete", "archive", "restore")):
@@ -1345,7 +1355,9 @@ def rules(server, body):
                     name, str(body["text"]), scope=mem_scope, place=mem_place, visibility=mem_vis,
                 )
         elif scope == "project" and name in ("AGENTS.md", "CLAUDE.md"):
-            if raw_place is not None:
+            if is_worktree_copy and raw_place == active_place_id:
+                write_project_dir = project_dir
+            elif raw_place is not None:
                 if raw_place not in places_map:
                     raise ValueError(f"unknown project place {raw_place!r}")
                 write_project_dir = _place_folder(server, row["id"], None, place_id=raw_place)
@@ -1373,8 +1385,8 @@ def rules(server, body):
     if project_dir is not None:
         for name in ("AGENTS.md", "CLAUDE.md"):
             items.append(_entry("project", project_dir, name, extra={
-                **({"place": place_id} if place_id else {}),
-                **({"place_title": place_title} if place_title else {}),
+                **({"place": active_place_id} if active_place_id else {}),
+                **({"place_title": active_place_title} if active_place_title else {}),
             }))
     projects_payload = [
         {
