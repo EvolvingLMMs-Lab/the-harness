@@ -134,6 +134,19 @@ class Commands:
         """/permissions: what waits for your approval and what is allowed (Safety & Defaults)."""
         self._settings(pages=("safety",), title="Permissions")
 
+    def do_tree(self, _):
+        """/tree: browse and manage the active identity's Behavior Tree."""
+        if not self._agent_mode():
+            self.note("/tree is for an identity's chat: the-harness --identity ID", "yellow")
+            return
+
+        async def show():
+            client = await self._request(self._client)
+            if client is not None:
+                await self._view(library.tree_view(client))
+
+        self.app.create_background_task(self._guarded(show))
+
     def do_mode(self, words):
         """/mode [plan | ask | auto | full]: show or switch the 4-level execution mode for this chat."""
         modes = {"plan": "plan (read-only)", "ask": "ask (confirm before edits)",
@@ -2104,9 +2117,9 @@ class Commands:
         self.app.create_background_task(self._guarded(show))
 
     def do_customizations(self, _):
-        """/customizations: menu for library/behavior tree, skills, memory, rules, and MCP."""
+        """/customizations: menu for Behavior Tree, skills, memory, rules, and MCP."""
         items = (
-            ("Library / Behavior tree", lambda: self.do_library("")),
+            ("Behavior tree", lambda: self.do_tree("")),
             ("Skills", lambda: self.do_skills("")),
             ("Memory", lambda: self.do_memory("")),
             ("Rules", lambda: self.do_rules("")),
