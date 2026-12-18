@@ -156,6 +156,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_per_bot_access_policy",
     "test_persist_tool_commentary",
     "test_channel_owner_commands",
+    "test_global_skill_catalog",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
