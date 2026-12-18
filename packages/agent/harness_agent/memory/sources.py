@@ -175,15 +175,17 @@ def _skills_in(folder: Path) -> list:
 
 
 def _tree_digest(folder: Path, *, ignore_origin: bool = True) -> str:
-    """Deterministic SHA-256 digest of all non-ignored files in `folder`."""
+    """Deterministic SHA-256 digest of all non-ignored files in `folder` (including hidden dirs/files)."""
     h = hashlib.sha256()
     root = Path(folder)
     if not root.is_dir():
         return ""
     entries: list[tuple[str, Path]] = []
     for current, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIPPED and not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if d not in SKIPPED and not (Path(current) / d).is_symlink())
         for fname in sorted(files):
+            if fname in SKIPPED:
+                continue
             if ignore_origin and fname == "origin.json" and Path(current) == root:
                 continue
             p = Path(current) / fname
@@ -343,45 +345,79 @@ def migrate_legacy_identity_sources(data_dir: Path | None = None, *, root: Path 
         sources_dirty = False
         migrated_sources = 0
         migrated_skills = 0
-        newly_migrated_skills: set[str] = set()
+        skills_needing_access_deny: set[str] = set()
         preserved_collisions: list[dict] = []
         legacy_files_to_backup: list[Path] = []
         clean_dirs_to_remove: list[tuple[Path, Path]] = []
+        source_id_remaps: dict[str, dict[str, str]] = {}
 
+        # Phase 1a: Merge legacy `skill-sources.json` entries in memory and record any
+        # per-identity source ID renames/deduplications before staging skills.
         for id_dir in id_dirs:
             bid = id_dir.name
             legacy_file = id_dir / FILE
-            legacy_skills_dir = id_dir / "skills"
+            if not (legacy_file.is_file() and not legacy_file.is_symlink()):
+                continue
+            id_remap = source_id_remaps.setdefault(bid, {})
+            legacy_rows = read(legacy_file, [], recover=True)
+            if isinstance(legacy_rows, dict) and isinstance(legacy_rows.get("sources"), list):
+                legacy_rows = legacy_rows["sources"]
+            if isinstance(legacy_rows, list):
+                for row in legacy_rows:
+                    if not isinstance(row, dict) or not row.get("from"):
+                        continue
+                    src_from = row["from"]
+                    old_id = str(row.get("id") or "").strip()
+                    if src_from in seen_from:
+                        target_row = seen_from[src_from]
+                        target_id = str(target_row.get("id") or "").strip()
+                        if old_id and target_id:
+                            id_remap[old_id] = target_id
+                        merged = sorted({*(target_row.get("skills") or ()), *(row.get("skills") or ())})
+                        if merged != target_row.get("skills"):
+                            target_row["skills"] = merged
+                            sources_dirty = True
+                        continue
+                    rid = str(row.get("id") or _slug(Path(src_from.split("#")[-1].rstrip("/")).stem or "source")[:24])
+                    if rid in taken_ids:
+                        base = rid[:20]
+                        rid = next(f"{base}_{n}" for n in range(2, 1000) if f"{base}_{n}" not in taken_ids)
+                    taken_ids.add(rid)
+                    if old_id:
+                        id_remap[old_id] = rid
+                    new_row = {**row, "id": rid}
+                    existing_sources.append(new_row)
+                    seen_from[src_from] = new_row
+                    sources_dirty = True
+                    migrated_sources += 1
+            legacy_files_to_backup.append(legacy_file)
 
-            if legacy_file.is_file() and not legacy_file.is_symlink():
-                legacy_rows = read(legacy_file, [], recover=True)
-                if isinstance(legacy_rows, dict) and isinstance(legacy_rows.get("sources"), list):
-                    legacy_rows = legacy_rows["sources"]
-                if isinstance(legacy_rows, list):
-                    for row in legacy_rows:
-                        if not isinstance(row, dict) or not row.get("from"):
-                            continue
-                        src_from = row["from"]
-                        if src_from in seen_from:
-                            target_row = seen_from[src_from]
-                            merged = sorted({*(target_row.get("skills") or ()), *(row.get("skills") or ())})
-                            if merged != target_row.get("skills"):
-                                target_row["skills"] = merged
-                                sources_dirty = True
-                            continue
-                        rid = str(row.get("id") or _slug(Path(src_from.split("#")[-1].rstrip("/")).stem or "source")[:24])
-                        if rid in taken_ids:
-                            base = rid[:20]
-                            rid = next(f"{base}_{n}" for n in range(2, 1000) if f"{base}_{n}" not in taken_ids)
-                        taken_ids.add(rid)
-                        new_row = {**row, "id": rid}
-                        existing_sources.append(new_row)
-                        seen_from[src_from] = new_row
-                        sources_dirty = True
-                        migrated_sources += 1
-                legacy_files_to_backup.append(legacy_file)
+        def _resolved_skill_source_id(bid: str, origin: dict) -> str | None:
+            orig_from = origin.get("from")
+            if orig_from and orig_from in seen_from:
+                target_id = str(seen_from[orig_from].get("id") or "").strip()
+                if target_id:
+                    return target_id
+            orig_source_id = str(origin.get("skill_source") or "").strip()
+            if orig_source_id:
+                remapped = source_id_remaps.get(bid, {}).get(orig_source_id)
+                if remapped:
+                    return remapped
+            return None
 
-            if legacy_skills_dir.is_dir():
+        # Phase 1b: Stage legacy installed skills into temporary sibling folders and
+        # classify duplicates/collisions without publishing anything yet.
+        staged_moves: list[dict] = []
+        planned_staging_by_skill: dict[str, Path] = {}
+        preserved_to_mark: list[tuple[Path, dict, str, str]] = []
+        access_denied: dict[str, list[str]] = {}
+
+        try:
+            for id_dir in id_dirs:
+                bid = id_dir.name
+                legacy_skills_dir = id_dir / "skills"
+                if not legacy_skills_dir.is_dir():
+                    continue
                 for sdir in sorted(legacy_skills_dir.iterdir(), key=lambda p: p.name.lower()):
                     if not sdir.is_dir() or sdir.is_symlink() or sdir.name.startswith("."):
                         continue
@@ -391,18 +427,16 @@ def migrate_legacy_identity_sources(data_dir: Path | None = None, *, root: Path 
                     dest = g_root / sdir.name
                     g_root.mkdir(parents=True, exist_ok=True)
 
-                    if not dest.exists():
+                    existing_target = planned_staging_by_skill.get(sdir.name)
+                    if existing_target is None and dest.exists():
+                        existing_target = dest
+
+                    if existing_target is None:
                         has_prog = (sdir / "program.py").is_file() and not (sdir / "program.py").is_symlink()
                         has_prop = (sdir / "program.proposed.py").is_file() and not (sdir / "program.proposed.py").is_symlink()
                         if has_prog and has_prop:
                             # Ambiguous dual-program folder: preserve locally rather than discarding either.
-                            save(sdir / "origin.json", {
-                                **origin,
-                                "source": "local",
-                                "migrated_from": "installed",
-                                "migration_preserved": True,
-                            })
-                            preserved_collisions.append({"identity": bid, "skill": sdir.name})
+                            preserved_to_mark.append((sdir, origin, bid, sdir.name))
                             continue
 
                         staging = _staging_dir(g_root, f"migrate-{_slug(sdir.name)[:24]}")
@@ -410,6 +444,10 @@ def migrate_legacy_identity_sources(data_dir: Path | None = None, *, root: Path 
                             shutil.copytree(sdir, staging, ignore=shutil.ignore_patterns(*SKIPPED))
                             if _tree_digest(sdir, ignore_origin=True) != _tree_digest(staging, ignore_origin=True):
                                 raise OSError(f"staged copy integrity mismatch for skill {sdir.name!r}")
+                            next_origin = dict(origin)
+                            resolved_src_id = _resolved_skill_source_id(bid, origin)
+                            if resolved_src_id:
+                                next_origin["skill_source"] = resolved_src_id
                             approved_sha = None
                             if has_prog:
                                 # Keep global copy unapproved for other bots; record per-bot approval
@@ -417,67 +455,98 @@ def migrate_legacy_identity_sources(data_dir: Path | None = None, *, root: Path 
                                 os.replace(staging / "program.py", staging / "program.proposed.py")
                                 approved_sha = program_sha256(staging / "program.proposed.py")
                                 save(staging / "origin.json", {
-                                    **{k: v for k, v in origin.items() if k not in ("tested", "test")},
+                                    **{k: v for k, v in next_origin.items() if k not in ("tested", "test")},
                                     "source": "installed",
                                     "evidence": "proposed",
                                     "waits": "its own test here",
                                 })
-                            os.rename(staging, dest)
+                            elif resolved_src_id and resolved_src_id != origin.get("skill_source"):
+                                save(staging / "origin.json", next_origin)
                         except BaseException:
                             shutil.rmtree(staging, ignore_errors=True)
                             raise
 
-                        if approved_sha and bid in known_identity_ids:
-                            ident = Identity(bid, root=ag_root, create=False)
-                            record_global_skill_approval(
-                                ident,
-                                sdir.name,
-                                approved_sha,
-                                evidence=str(origin.get("evidence") or "own_test"),
-                                tested=origin.get("tested"),
-                            )
-                        migrated_skills += 1
-                        newly_migrated_skills.add(sdir.name)
+                        planned_staging_by_skill[sdir.name] = staging
+                        staged_moves.append({
+                            "bid": bid,
+                            "sdir": sdir,
+                            "staging": staging,
+                            "dest": dest,
+                            "origin": next_origin,
+                            "approved_sha": approved_sha,
+                            "published": False,
+                        })
+                        skills_needing_access_deny.add(sdir.name)
                         clean_dirs_to_remove.append((sdir, dest))
                     else:
-                        # Destination already exists: ONLY deduplicate when contents are byte-identical
-                        # (including filenames, so a second bot's tested program.py or edited SKILL.md
-                        # is never dropped).
-                        if _tree_digest(sdir, ignore_origin=True) == _tree_digest(dest, ignore_origin=True):
+                        # Destination already exists (either on disk or staged earlier in this run):
+                        # ONLY deduplicate when contents are byte-identical (including filenames and
+                        # dotfiles/hidden directories, so a second bot's customization or tested
+                        # program.py is never dropped).
+                        if _tree_digest(sdir, ignore_origin=True) == _tree_digest(existing_target, ignore_origin=True):
                             clean_dirs_to_remove.append((sdir, dest))
+                            if sdir.name not in planned_staging_by_skill and dest.is_dir():
+                                dest_origin = read(dest / "origin.json", {}, recover=True)
+                                if isinstance(dest_origin, dict) and dest_origin.get("source") == "installed":
+                                    skills_needing_access_deny.add(sdir.name)
                         else:
-                            save(sdir / "origin.json", {
-                                **origin,
-                                "source": "local",
-                                "migrated_from": "installed",
-                                "migration_preserved": True,
-                            })
-                            preserved_collisions.append({"identity": bid, "skill": sdir.name})
+                            preserved_to_mark.append((sdir, origin, bid, sdir.name))
 
-        # Persist merged global skill sources BEFORE touching any legacy files.
+            # Phase 2: Prevent access widening BEFORE publishing staged skills into `g_root`.
+            # Any existing identity that did NOT own a migrated skill receives an explicit deny
+            # rule first, so a failure during `set_access_policy()` never exposes unguarded skills
+            # and a subsequent retry restores all missing deny rules cleanly.
+            if skills_needing_access_deny and known_identity_ids:
+                for bid in sorted(known_identity_ids):
+                    ident = Identity(bid, root=ag_root, create=False)
+                    pol = ident.access_policy()
+                    changed = False
+                    denied_for_bot: list[str] = []
+                    for skill_name in sorted(skills_needing_access_deny):
+                        if bid in owners_by_skill.get(skill_name, ()):
+                            continue
+                        if access_mod.allows_item(pol, "skills", skill_name):
+                            pol = access_mod.set_item_access(pol, "skills", skill_name, False)
+                            changed = True
+                            denied_for_bot.append(skill_name)
+                    if changed:
+                        ident.set_access_policy(pol)
+                        access_denied[bid] = denied_for_bot
+
+            # Phase 3: Atomically publish staged skills into `g_root` and record per-bot approvals.
+            for move in staged_moves:
+                os.rename(move["staging"], move["dest"])
+                move["published"] = True
+                if move["approved_sha"] and move["bid"] in known_identity_ids:
+                    ident = Identity(move["bid"], root=ag_root, create=False)
+                    record_global_skill_approval(
+                        ident,
+                        move["sdir"].name,
+                        move["approved_sha"],
+                        evidence=str(move["origin"].get("evidence") or "own_test"),
+                        tested=move["origin"].get("tested"),
+                    )
+                migrated_skills += 1
+        except BaseException:
+            for move in staged_moves:
+                if not move["published"]:
+                    shutil.rmtree(move["staging"], ignore_errors=True)
+            raise
+
+        # Mark colliding local copies after access rules and publication have succeeded.
+        for sdir, origin, bid, skill_name in preserved_to_mark:
+            save(sdir / "origin.json", {
+                **origin,
+                "source": "local",
+                "migrated_from": "installed",
+                "migration_preserved": True,
+            })
+            preserved_collisions.append({"identity": bid, "skill": skill_name})
+
+        # Phase 4: Persist merged global skill sources BEFORE backing up any legacy files.
         if sources_dirty:
             g_sources_file.parent.mkdir(parents=True, exist_ok=True)
             save(g_sources_file, existing_sources)
-
-        # Prevent access widening: any existing identity that did NOT own a newly migrated
-        # skill gets an explicit deny rule in its per-bot `[access]` policy.
-        access_denied: dict[str, list[str]] = {}
-        if newly_migrated_skills and known_identity_ids:
-            for bid in sorted(known_identity_ids):
-                ident = Identity(bid, root=ag_root, create=False)
-                pol = ident.access_policy()
-                changed = False
-                denied_for_bot: list[str] = []
-                for skill_name in sorted(newly_migrated_skills):
-                    if bid in owners_by_skill.get(skill_name, ()):
-                        continue
-                    if access_mod.allows_item(pol, "skills", skill_name):
-                        pol = access_mod.set_item_access(pol, "skills", skill_name, False)
-                        changed = True
-                        denied_for_bot.append(skill_name)
-                if changed:
-                    ident.set_access_policy(pol)
-                    access_denied[bid] = denied_for_bot
 
         # Back up legacy skill-sources.json files instead of unlinking.
         for legacy_file in legacy_files_to_backup:
@@ -487,7 +556,7 @@ def migrate_legacy_identity_sources(data_dir: Path | None = None, *, root: Path 
                 except OSError:
                     pass
 
-        # Clean up only verified, cleanly migrated duplicate legacy skill folders.
+        # Phase 5: Clean up only verified, cleanly migrated duplicate legacy skill folders.
         for sdir, dest in clean_dirs_to_remove:
             if dest.is_dir() and sdir.is_dir():
                 try:
