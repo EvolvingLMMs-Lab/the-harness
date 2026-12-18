@@ -12,8 +12,6 @@ these by name, harness/extensions.py, and imports nothing of this package):
     background the resident life of every identity (life.Service): keeps the host up
     identity   the identity a terminal chat runs as (harness --identity)
     Ghost / Agent  harness.sdk.Ghost (alias harness.sdk.Agent)"""
-import contextlib
-import threading
 import time
 
 from harness.sdk import Host, Problem
@@ -2162,32 +2160,14 @@ def _capabilities_status(server, data_dir) -> dict:
     }
 
 
-_ACCESS_LOCK_GUARD = threading.Lock()
-_ACCESS_DIR_LOCKS: dict[str, threading.RLock] = {}
-
-
 def _require_access_bool(raw, field: str = "allowed") -> bool:
     if not isinstance(raw, bool):
         raise ValueError(f"{field} must be a boolean")
     return raw
 
 
-@contextlib.contextmanager
 def _access_policy_lock(ident):
-    from pathlib import Path
-    from harness.sdk import file_lock
-
-    resolved = Path(ident.directory).expanduser().resolve()
-    key = str(resolved)
-    with _ACCESS_LOCK_GUARD:
-        rlock = _ACCESS_DIR_LOCKS.get(key)
-        if rlock is None:
-            rlock = threading.RLock()
-            _ACCESS_DIR_LOCKS[key] = rlock
-    with rlock:
-        resolved.mkdir(parents=True, exist_ok=True)
-        with file_lock(resolved / ".access-policy.lock"):
-            yield
+    return state.access_policy_lock(ident)
 
 
 def _invalidate_live_access(server, identity_id: str) -> None:
