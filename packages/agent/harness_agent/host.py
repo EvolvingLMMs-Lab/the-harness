@@ -12,6 +12,8 @@ these by name, harness/extensions.py, and imports nothing of this package):
     background the resident life of every identity (life.Service): keeps the host up
     identity   the identity a terminal chat runs as (harness --identity)
     Ghost / Agent  harness.sdk.Ghost (alias harness.sdk.Agent)"""
+import contextlib
+import threading
 import time
 
 from harness.sdk import Host, Problem
@@ -1339,32 +1341,33 @@ def settings(server, body):
             from harness.sdk import access as access_mod, connectors as connectors_mod, data as harness_data
 
             data_dir = getattr(getattr(server, "app", None), "directory", None) or harness_data()
-            cur = identity.access_policy()
-            try:
-                if key == "mode":
-                    known_mcp = [r["name"] for r in connectors_mod.mcp_servers(data_dir) if r.get("name")]
-                    app_obj = getattr(server, "app", None)
-                    known_skills = [
-                        r["name"]
-                        for r in ((app_obj.skills().get("skills") or ()) if app_obj is not None and hasattr(app_obj, "skills") else ())
-                        if r.get("name") and not r.get("locked")
-                    ]
-                    nxt = access_mod.set_mode(cur, str(value or "all"), known_mcp=known_mcp, known_skills=known_skills)
-                elif key.startswith("capability."):
-                    cap = key.removeprefix("capability.")
-                    nxt = access_mod.set_capability(cur, cap, bool(value))
-                elif key.startswith("mcp."):
-                    sname = key.removeprefix("mcp.")
-                    nxt = access_mod.set_item_access(cur, "mcp", sname, bool(value))
-                elif key.startswith("skill."):
-                    sname = key.removeprefix("skill.")
-                    nxt = access_mod.set_item_access(cur, "skills", sname, bool(value))
-                else:
-                    raise ValueError(f"no access setting {section}.{key}")
-            except ValueError as error:
-                raise Problem(str(error), "use access.mode, access.capability.<name>, access.mcp.<name>, or access.skill.<name>",
-                              code="setting_value") from None
-            identity.set_access_policy(nxt)
+            with _access_policy_lock(identity):
+                cur = identity.access_policy()
+                try:
+                    if key == "mode":
+                        known_mcp = [r["name"] for r in connectors_mod.mcp_servers(data_dir) if r.get("name")]
+                        app_obj = getattr(server, "app", None)
+                        known_skills = [
+                            r["name"]
+                            for r in ((app_obj.skills().get("skills") or ()) if app_obj is not None and hasattr(app_obj, "skills") else ())
+                            if r.get("name") and not r.get("locked")
+                        ]
+                        nxt = access_mod.set_mode(cur, str(value or "all"), known_mcp=known_mcp, known_skills=known_skills)
+                    elif key.startswith("capability."):
+                        cap = key.removeprefix("capability.")
+                        nxt = access_mod.set_capability(cur, cap, _require_access_bool(value, "value"))
+                    elif key.startswith("mcp."):
+                        sname = key.removeprefix("mcp.")
+                        nxt = access_mod.set_item_access(cur, "mcp", sname, _require_access_bool(value, "value"))
+                    elif key.startswith("skill."):
+                        sname = key.removeprefix("skill.")
+                        nxt = access_mod.set_item_access(cur, "skills", sname, _require_access_bool(value, "value"))
+                    else:
+                        raise ValueError(f"no access setting {section}.{key}")
+                except ValueError as error:
+                    raise Problem(str(error), "use access.mode, access.capability.<name>, access.mcp.<name>, or access.skill.<name>",
+                                  code="setting_value") from None
+                identity.set_access_policy(nxt)
             if hasattr(found, "invalidate_sessions_for_access"):
                 found.invalidate_sessions_for_access()
         else:
@@ -2025,6 +2028,34 @@ def _capabilities_status(server, data_dir) -> dict:
     }
 
 
+_ACCESS_LOCK_GUARD = threading.Lock()
+_ACCESS_DIR_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _require_access_bool(raw, field: str = "allowed") -> bool:
+    if not isinstance(raw, bool):
+        raise ValueError(f"{field} must be a boolean")
+    return raw
+
+
+@contextlib.contextmanager
+def _access_policy_lock(ident):
+    from pathlib import Path
+    from harness.sdk import file_lock
+
+    resolved = Path(ident.directory).expanduser().resolve()
+    key = str(resolved)
+    with _ACCESS_LOCK_GUARD:
+        rlock = _ACCESS_DIR_LOCKS.get(key)
+        if rlock is None:
+            rlock = threading.RLock()
+            _ACCESS_DIR_LOCKS[key] = rlock
+    with rlock:
+        resolved.mkdir(parents=True, exist_ok=True)
+        with file_lock(resolved / ".access-policy.lock"):
+            yield
+
+
 def _invalidate_live_access(server, identity_id: str) -> None:
     service = (getattr(server, "background", None) or {}).get("agent")
     if service is None:
@@ -2069,13 +2100,14 @@ def access(server, body):
                 if not raw_id:
                     raise ValueError("identity is required")
                 ident = _load_identity(raw_id)
-                nxt = access_mod.set_mode(
-                    ident.access_policy(),
-                    str(body.get("mode") or "all"),
-                    known_mcp=known_mcp,
-                    known_skills=known_skills,
-                )
-                ident.set_access_policy(nxt)
+                with _access_policy_lock(ident):
+                    nxt = access_mod.set_mode(
+                        ident.access_policy(),
+                        str(body.get("mode") or "all"),
+                        known_mcp=known_mcp,
+                        known_skills=known_skills,
+                    )
+                    ident.set_access_policy(nxt)
                 _invalidate_live_access(server, ident.id)
                 result = {"identity": ident.id, "access": nxt}
             elif action == "set_item":
@@ -2084,8 +2116,10 @@ def access(server, body):
                 ident = _load_identity(raw_id)
                 domain = str(body.get("domain") or "").strip().lower()
                 name = str(body.get("name") or "").strip()
-                nxt = access_mod.set_item_access(ident.access_policy(), domain, name, bool(body.get("allowed")))
-                ident.set_access_policy(nxt)
+                allowed = _require_access_bool(body.get("allowed"), "allowed")
+                with _access_policy_lock(ident):
+                    nxt = access_mod.set_item_access(ident.access_policy(), domain, name, allowed)
+                    ident.set_access_policy(nxt)
                 _invalidate_live_access(server, ident.id)
                 result = {"identity": ident.id, "access": nxt}
             elif action == "set_item_bots":
@@ -2100,8 +2134,9 @@ def access(server, body):
                     ident = _load_identity(bid)
                     if (ident.directory / state.RETIRED).exists():
                         continue
-                    nxt = access_mod.set_item_access(ident.access_policy(), domain, name, bid in wanted)
-                    ident.set_access_policy(nxt)
+                    with _access_policy_lock(ident):
+                        nxt = access_mod.set_item_access(ident.access_policy(), domain, name, bid in wanted)
+                        ident.set_access_policy(nxt)
                     _invalidate_live_access(server, bid)
                     updated_ids.append(bid)
                 result = {"domain": domain, "name": name, "bots": sorted(wanted), "updated": updated_ids}
@@ -2110,8 +2145,10 @@ def access(server, body):
                     raise ValueError("identity is required")
                 ident = _load_identity(raw_id)
                 cap = str(body.get("capability") or "").strip().lower()
-                nxt = access_mod.set_capability(ident.access_policy(), cap, bool(body.get("allowed")))
-                ident.set_access_policy(nxt)
+                allowed = _require_access_bool(body.get("allowed"), "allowed")
+                with _access_policy_lock(ident):
+                    nxt = access_mod.set_capability(ident.access_policy(), cap, allowed)
+                    ident.set_access_policy(nxt)
                 _invalidate_live_access(server, ident.id)
                 result = {"identity": ident.id, "access": nxt}
             else:

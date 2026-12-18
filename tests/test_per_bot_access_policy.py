@@ -440,6 +440,80 @@ class L4EnforcementRegressionTests(unittest.TestCase):
         agent_host.settings(srv, {"identity": "public-helper", "key": "access.capability.web_search", "value": False})
         self.assertFalse(core_access.allows_capability(bot_b.access_policy(), "web_search"))
 
+    def test_concurrent_capability_writes_and_strict_boolean_validation(self):
+        import threading
+        from harness.sdk import Problem
+        from harness_agent import host as agent_host
+        from harness_agent.memory import state as agent_state
+
+        ident = agent_state.Identity("race_bot", root=self.data_dir / "agents", create=True)
+        app_obj = SimpleNamespace(
+            directory=self.data_dir,
+            skills=lambda: {"skills": [{"name": "checklist", "on": True}]},
+            workspaces=SimpleNamespace(environments=lambda: [{"value": "apps"}]),
+            _has_browser_provider=lambda: True,
+        )
+        live = SimpleNamespace(identity=ident, invalidate_sessions_for_access=lambda: None)
+        agent_svc = SimpleNamespace(
+            lives={ident.id: live},
+            life=lambda ident_id=None: live,
+        )
+        srv = SimpleNamespace(app=app_obj, background={"agent": agent_svc})
+
+        # 1. Reject non-boolean values (e.g. "false", 0, 1) across both endpoints
+        agent_host.access(srv, {
+            "identity": ident.id, "action": "set_capability",
+            "capability": "desktop", "allowed": False,
+        })
+        for bad in ("false", "true", 0, 1, "0"):
+            with self.assertRaises(Problem):
+                agent_host.access(srv, {
+                    "identity": ident.id, "action": "set_capability",
+                    "capability": "desktop", "allowed": bad,
+                })
+            with self.assertRaises(Problem):
+                agent_host.access(srv, {
+                    "identity": ident.id, "action": "set_item",
+                    "domain": "mcp", "name": "linear", "allowed": bad,
+                })
+            with self.assertRaises(Problem):
+                agent_host.settings(srv, {
+                    "identity": ident.id, "key": "access.capability.web_search", "value": bad,
+                })
+        self.assertFalse(ident.access_policy()["capabilities"]["desktop"])
+
+        # 2. 10/10 synchronized concurrent capability disables preserve both writes
+        for _ in range(10):
+            agent_host.access(srv, {
+                "identity": ident.id, "action": "set_capability",
+                "capability": "desktop", "allowed": True,
+            })
+            agent_host.access(srv, {
+                "identity": ident.id, "action": "set_capability",
+                "capability": "browser", "allowed": True,
+            })
+            barrier = threading.Barrier(2)
+            errors = []
+
+            def toggle(cap_name):
+                try:
+                    barrier.wait(timeout=5)
+                    agent_host.access(srv, {
+                        "identity": ident.id, "action": "set_capability",
+                        "capability": cap_name, "allowed": False,
+                    })
+                except BaseException as exc:
+                    errors.append(exc)
+
+            t1 = threading.Thread(target=toggle, args=("desktop",))
+            t2 = threading.Thread(target=toggle, args=("browser",))
+            t1.start(); t2.start()
+            t1.join(timeout=5); t2.join(timeout=5)
+            self.assertEqual(errors, [])
+            caps = ident.access_policy()["capabilities"]
+            self.assertFalse(caps["desktop"])
+            self.assertFalse(caps["browser"])
+
 
 if __name__ == "__main__":
     unittest.main()
