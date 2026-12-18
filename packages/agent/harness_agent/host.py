@@ -19,7 +19,7 @@ from harness_agent.memory import state
 from harness_agent.cli import model
 from harness_agent.sdk import Agent, Ghost  # noqa: F401  (harness.sdk.Ghost / harness.sdk.Agent)
 from harness_agent.memory.state import Identity
-from harness_agent.places.chats import INTERNAL_CHATS, MAIN
+from harness_agent.places.chats import INTERNAL_CHATS, MAIN, compact_commons_reactions, commons_reaction_segment
 from harness_agent.runtime.session import Session
 
 # Transparent HTTP/SSE API prefix alias: /api/ghost/* routes to the exact same handlers as /api/agent/*.
@@ -571,7 +571,15 @@ def _merge_commons_room_history(found, name: str, records: list[dict], *, limit:
     if j < len(records):
         merged.extend(records[j:])
     if limit is not None and len(merged) > limit:
-        merged = merged[-limit:]
+        # Synthetic history must not evict a real message whose cursor was already consumed.
+        merged = compact_commons_reactions(merged)
+        excess = len(merged) - limit
+        if excess > 0:
+            # Discard reaction extras, then the oldest synthetic rows. Real cursor rows stay put.
+            extras = [i for i, row in enumerate(merged) if commons_reaction_segment(row) is not None]
+            extras.extend(i for i, row in enumerate(merged) if row.get("commons_history"))
+            victims = set(extras[:excess])
+            merged = [row for i, row in enumerate(merged) if i not in victims]
     return merged
 
 
@@ -579,7 +587,8 @@ def chat(server, body):
     """GET {chat, after?, before?, all?, limit?, slim?}: cursor-paginated chat transcript and
     live reply state.
     - `before=<seq>`: fetch up to `limit` records strictly older than `before` (scroll-up history).
-    - `after=<seq>`: fetch records strictly newer than `after` (incremental catch-up).
+    - `after=<seq>`: fetch records strictly newer than `after`. Bounded Commons reads with
+      background included take the first page after the cursor. Other reads keep the tail.
     - `all=1` (or `limit=0`): unbounded read (e.g. full export).
     Returns `has_more` and `oldest_seq` for standard cursor pagination; `complete` is true when
     no older records remain."""
@@ -603,18 +612,22 @@ def chat(server, body):
             limit = None
     else:
         limit = 500
-    with found.chats.together():
-        # Together: a reply is either still being written or in the records, never both or neither.
+    room_of = getattr(found, "_commons_room_of", None)
+    room_page = limit is not None and callable(room_of) and bool(room_of(name))
+    options = dict(after=after, before=before, limit=limit, slim=slim, include_background=include_background)
+    if room_page:
+        # Capture the live reply with the SQLite snapshot, not after a long room scan.
         page = found.chats.read_page(
-            name,
-            after=after,
-            before=before,
-            limit=limit,
-            slim=slim,
-            include_background=include_background,
+            name, **options, commons_timeline=True, capture_live=lambda: _live_copy(found.live.get(name)),
         )
-        live = _live_copy(found.live.get(name))
+        live = page["live"]
+    else:
+        with found.chats.together():
+            page = found.chats.read_page(name, **options)
+            live = _live_copy(found.live.get(name))
     records = page["records"]
+    if room_page:
+        records = compact_commons_reactions(records)
     has_more = bool(page["has_more"])
     oldest_seq = page["oldest_seq"]
     newest_seq = page["newest_seq"]
@@ -1045,10 +1058,101 @@ def tree(server, body):
         found.tree.git_revert(str(body.get("ref") or name or ""))
     elif action == "git_cherry_pick":
         found.tree.git_cherry_pick(str(body.get("ref") or name or ""))
+    elif action in ("export_bundle", "share_gist", "merge_preview", "merge_apply"):
+        from harness_agent.tree import share as tree_share
+
+        if action == "export_bundle":
+            root_node = body.get("root_node") or None
+            include_skills = body.get("include_skills", True) is not False
+            try:
+                return tree_share.export_subtree(
+                    found.identity,
+                    tree=found.tree,
+                    root_node=str(root_node) if root_node else None,
+                    include_skills=include_skills,
+                )
+            except ValueError as exc:
+                raise Problem(
+                    str(exc),
+                    "check the subtree name or remove credentials before exporting",
+                    code="bad_request",
+                ) from exc
+        if action == "share_gist":
+            root_node = body.get("root_node") or None
+            include_skills = body.get("include_skills", True) is not False
+            confirmed = bool(body.get("confirm"))
+            try:
+                return tree_share.share_gist(
+                    found.identity,
+                    tree=found.tree,
+                    root_node=str(root_node) if root_node else None,
+                    include_skills=include_skills,
+                    public=bool(body.get("public")),
+                    confirm=(lambda _preview: True) if confirmed else None,
+                )
+            except (ValueError, OSError) as exc:
+                raise Problem(
+                    str(exc),
+                    "sign in with `gh auth login`, or copy the st1: share code / export JSON",
+                    code="bad_request",
+                ) from exc
+        for key, expected, msg, hint in (
+            ("exclude_nodes", list, "exclude_nodes must be a list of node names", "pass a JSON array of strings"),
+            (
+                "node_strategies",
+                dict,
+                "node_strategies must be an object",
+                "pass a JSON map of node name to strategy",
+            ),
+            (
+                "skill_strategies",
+                dict,
+                "skill_strategies must be an object",
+                "pass a JSON map of skill name to strategy",
+            ),
+            ("bundle", dict, "bundle must be a JSON object", "pass a valid .skilltree.json bundle object"),
+        ):
+            if body.get(key) is not None and not isinstance(body.get(key), expected):
+                raise Problem(msg, hint, code="bad_request")
+        src_id_raw = body.get("source_identity")
+        src_life = _life(server, {"identity": str(src_id_raw)}) if src_id_raw else None
+        excl_raw = body.get("exclude_nodes")
+        kwargs = {
+            "target_tree": found.tree,
+            "source_identity": src_life.identity if src_life else None,
+            "source_tree": src_life.tree if src_life else None,
+            "source_url": str(body.get("source_url") or "").strip() or None,
+            "bundle": body.get("bundle"),
+            "source_root": str(body.get("source_root") or "").strip() or None,
+            "target_parent": str(body.get("target_parent") or "").strip() or None,
+            "exclude_nodes": [str(x) for x in excl_raw if isinstance(x, str)] if excl_raw is not None else None,
+            "default_strategy": str(body.get("default_strategy") or "skip"),
+            "node_strategies": body.get("node_strategies"),
+            "skill_strategies": body.get("skill_strategies"),
+            "include_skills": body.get("include_skills", True) is not False,
+        }
+        try:
+            if action == "merge_preview":
+                out = tree_share.preview_import(found.identity, **kwargs)
+                out.pop("_plan", None)
+                return out
+            applied = tree_share.apply_import(
+                found.identity,
+                enable_imported=body.get("enable_imported", True) is not False,
+                **kwargs,
+            )
+        except (ValueError, OSError) as exc:
+            raise Problem(
+                str(exc),
+                "check the import source, bundle format, and conflict strategies",
+                code="bad_request",
+            ) from exc
+        return {**found.tree.full(), **applied}
     elif action:
         raise Problem(
             f"no action {action!r} for the tree",
-            "the actions are add, edit, move, wrap, enable, disable, remove, simulate, and git_*",
+            "the actions are add, edit, move, wrap, enable, disable, remove, simulate, "
+            "export_bundle, share_gist, merge_preview, merge_apply, and git_*",
             code="no_action",
         )
     if body.get("all") is True or _flag(body.get("all")):
@@ -1592,7 +1696,9 @@ def react(server, body):
     name = _one(body.get("chat")) or "main"
     res = found.react_message(
         name,
-        {"reaction": body.get("reaction"), "target_seq": body.get("target_seq")},
+        {"reaction": body.get("reaction"), "target_seq": body.get("target_seq"),
+         "message_id": body.get("message_id"), "active": body.get("active", True),
+         "expected_reaction_rev": body.get("expected_reaction_rev")},
         from_owner=True,
     )
     if res.get("error"):
@@ -1637,7 +1743,7 @@ def commons(server, body):
         return {
             "rooms": rooms,
             "room": detail["room"],
-            "messages": detail["messages"],
+            "messages": [{"reaction_rev": 0, **msg} for msg in detail["messages"]],
             "members": detail["members"],
             "files": space.list_files(),
             "files_dir": str(space.files_dir),
@@ -1699,16 +1805,23 @@ def commons(server, body):
             "message": msg,
         }
     if action == "react":
+        from harness_agent.places.commons import StaleReaction
+
         owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
         try:
-            rec = space.add_reaction(
+            rec = space.set_reaction(
                 room,
                 str(body.get("reaction") or ""),
                 message_id=body.get("message_id"),
+                target_seq=body.get("target_seq"),
+                active=body.get("active", True),
+                expected_reaction_rev=body.get("expected_reaction_rev"),
                 sender_id="owner",
                 sender_name=owner_name,
                 from_owner=True,
             )
+        except StaleReaction as err:
+            raise Problem(str(err), "refresh the message and check your reaction", code="stale_reaction") from None
         except ValueError as err:
             raise Problem(str(err), "provide a short reaction and valid message", code="bad_reaction") from None
         return {"ok": True, "reaction": rec}

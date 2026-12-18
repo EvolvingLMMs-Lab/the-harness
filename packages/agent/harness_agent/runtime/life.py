@@ -70,7 +70,7 @@ from harness_agent.memory.task_board import TaskBoard
 from harness_agent.places import channels as channels_module
 from harness_agent.places import places as places_module
 from harness_agent.places.calendar import Calendar
-from harness_agent.places.chats import MAIN, MAINTENANCE, Chats, outcome_fields
+from harness_agent.places.chats import MAIN, MAINTENANCE, Chats, outcome_fields, compact_commons_reactions
 from harness_agent.places.commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from harness_agent.places.feeds import FeedWatch
 from harness_agent.places.showcase import Showcase
@@ -270,7 +270,8 @@ class Life(
     def __init__(self, identity: Identity, *, connection=None, model=None, model_config=None, tasks=None,
                  runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False,
                  model_ready=None, model_entry_ready=None,
-                 commons_space: CommonsSpace | None = None, feed_fetcher=None, app_update_handler=None):
+                 commons_space: CommonsSpace | None = None, feed_fetcher=None, app_update_handler=None,
+                 preview_handler=None):
         self.identity = identity
         self.connection = connection          # the host (harness.sdk.Host)
         self.is_run_alive = is_run_alive      # (run_id) -> bool: whether the host currently runs it
@@ -291,6 +292,7 @@ class Life(
         self.tasks_factory = tasks            # retained optional parameter (unused in single-brain mode)
         self.runner_factory = runner_factory  # (chat, row, meta, authority, mode) -> runner_factory for Session
         self.app_update_handler = app_update_handler  # optional L4-guarded desktop updater bridge
+        self.preview_handler = preview_handler  # optional host-owned persistent preview bridge
         self.clock = clock
         self.orient_on_start = bool(orient_on_start)
         self.chats = Chats(identity)
@@ -1806,9 +1808,19 @@ class Life(
             # The owner's private chat in a channel joins the main conversation.
             if self._answer_code(data.get("text") or "", place):
                 return
+            channel_name = self.places[place].row.get("channel") if place in self.places else place
+            if self._handle_channel_command(
+                chat,
+                data.get("text") or "",
+                place=place,
+                channel=channel_name,
+                message=data.get("message"),
+                target_chat=data.get("chat"),
+            ):
+                return
             # The reply goes to this message: kept on its own job (a second message before the
             # first was answered took the first's reply when this was one per chat).
-            self.say(MAIN, data.get("text") or "", channel=self.places[place].row.get("channel"),
+            self.say(MAIN, data.get("text") or "", channel=channel_name,
                      reply_to=(place, data.get("message")))
             return
         scope = self._event_scope(place, kind, entry)
@@ -5249,19 +5261,25 @@ class Life(
         if hours <= 0:
             return list(events), None
         edge = self.clock() - hours * 3600
-        old = [event for event in events if event["time"] < edge]
-        recent = [event for event in events if event["time"] >= edge]
+        old, recent = [], []
+        for event in events:
+            stamp = event.get("time")
+            (old if isinstance(stamp, (int, float)) and stamp < edge else recent).append(event)
         if not old:
             return recent, None
         lines = []
-        for event in old:
+        for event in compact_commons_reactions(old, limit=200):
             data = event.get("data") or {}
             what = data.get("text") or event.get("end") or event["kind"]
+            if event.get("kind") == "commons.reaction" and event.get("place") == "commons" and not data.get("text"):
+                token = json.dumps(data.get("reaction"), ensure_ascii=False)
+                action = "removed" if data.get("active") is False else "added"
+                what = f"commons.reaction {action} {token} on {data.get('message_id', '?')}"
             who = data.get("name") or data.get("from") or event.get("place")
             lines.append(f"- {time.strftime('%m-%d %H:%M', time.localtime(event['time']))} {who}: {str(what)[:200]}"
                          + (" (named it)" if event.get("addressed") else ""))
         summary = (f"{len(old)} earlier events older than {hours:g} hours while I was away — judge which still "
-                   "matter instead of answering old messages one by one:\n" + "\n".join(lines[-200:]))
+                   "matter instead of answering old messages one by one:\n" + "\n".join(lines))
         return recent, summary
 
     def act(self, chat, verb, obj, args):
@@ -5466,7 +5484,7 @@ class Life(
             detail=presented.get("detail"),
         )
 
-    def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None):
+    def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None, target_chat=None):
         """A reply goes back where it was asked: the place's chat (a reply to the message that
         woke it), or the owner's channel chat."""
         if not answer:
@@ -5475,10 +5493,17 @@ class Life(
         if chat == MAIN and channel and (reply_to or chat in self.reply_to):
             place, message = reply_to if reply_to else self.reply_to.pop(chat)
             found = self.places.get(place)
-            verb = ((self.channel_kinds.get(place) or {}).get("messages") or {}).get("reply")
-            if found is not None and hasattr(found, "act") and verb:
-                outcome = found.act(verb, {"text": answer}, message)
-                self.chats.record(chat, "outcome", verb="reply", channel=channel, **outcome_fields(outcome))
+            names = (self.channel_kinds.get(place) or {}).get("messages") or {}
+            if found is not None and hasattr(found, "act"):
+                if message and names.get("reply"):
+                    verb, obj, label = names["reply"], message, "reply"
+                elif target_chat and names.get("send"):
+                    verb, obj, label = names["send"], target_chat, "send"
+                else:
+                    verb, obj, label = None, None, None
+                if verb:
+                    outcome = found.act(verb, {"text": answer}, obj)
+                    self.chats.record(chat, "outcome", verb=label, channel=channel, **outcome_fields(outcome))
             return
         if meta.get("kind") == "place":
             found = self.places.get(meta.get("place"))
@@ -5678,6 +5703,14 @@ class Service:
                 return {"error": "desktop app package is not installed in this host"}
             return agent_update(self.server, op=op, identity=identity, chat=chat, reason=reason)
 
+        def preview_handler(*, op: str = "list", identity: str | None = None,
+                            chat: str | None = None, **kwargs) -> dict:
+            try:
+                from harness_app.preview import agent_preview
+            except ImportError:
+                return {"error": "desktop app package is not installed in this host"}
+            return agent_preview(self.server, op=op, identity=identity, chat=chat, **kwargs)
+
         return Life(identity, connection=connection, model=chat_model,
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
                     runner_factory=runner_factory,
@@ -5686,7 +5719,8 @@ class Service:
                     model_ready=chat_model_ready,
                     model_entry_ready=lambda name=None: model_ready(name or identity.model_entry()),
                     commons_space=self.get_commons(),
-                    app_update_handler=app_update_handler)
+                    app_update_handler=app_update_handler,
+                    preview_handler=preview_handler)
 
     def start(self) -> None:
         from harness_agent.runtime.recover import heal_identity

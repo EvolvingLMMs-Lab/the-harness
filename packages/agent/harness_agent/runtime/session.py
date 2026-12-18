@@ -25,8 +25,9 @@ from harness.sdk import (
     TaskConfig,
     file_lock,
     sha256,
+    stream_reply_text,
 )
-from harness_agent.places.chats import ATTACHMENT_BYTES, MAINTENANCE, Chats
+from harness_agent.places.chats import ATTACHMENT_BYTES, MAINTENANCE, Chats, compact_commons_reactions
 from harness_agent.memory.state import read, save
 from harness_agent.identity.titles import (
     INLINE_TITLE_PROMPT,
@@ -184,10 +185,6 @@ scope="chat".
 Its verbs: {verbs}
 """
 
-_BLOCK_TAGS = ("python", "verify", "finish", "done", "wait", "answer", "action")
-_TAG_START_RE = re.compile(r"<\s*(?:" + "|".join(_BLOCK_TAGS) + r")\b", re.IGNORECASE)
-_PARTIAL_TAG_PREFIXES = tuple(f"<{tag[:i]}" for tag in _BLOCK_TAGS for i in range(1, len(tag) + 1))
-
 # Single source of truth for MCP tool descriptions and JSON Schemas exposed by `_life_tools()`.
 _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
     "state": (
@@ -328,7 +325,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "commons": (
-        "Local Commons rooms, files & shared feeds (from personal workspace, send routes to the room; overwrite needs expected_sha or append=true).",
+        "Use expected_sha or append=true for overwrites. Local Commons rooms, files & shared feeds (from personal workspace, send routes to the room). Set active=false to clear your reaction.",
         {
             "type": "object",
             "properties": {
@@ -365,6 +362,8 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "message_id": {"type": "string"},
                 "target_seq": {"type": "integer"},
                 "reaction": {"type": "string"},
+                "active": {"type": "boolean"},
+                "expected_reaction_rev": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer"},
                 "feed_id": {"type": "string"},
                 "item_id": {"type": "string"},
@@ -422,11 +421,13 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "react": (
-        "Attach a lightweight reaction onto a message without sending a full reply.",
+        "React without sending a full reply. In Commons use active=false to remove your reaction.",
         {
             "type": "object",
             "properties": {
                 "reaction": {"type": "string", "description": "1-16 char glyph."},
+                "active": {"type": "boolean"},
+                "expected_reaction_rev": {"type": "integer", "minimum": 0},
                 "target_seq": {"type": "integer"},
                 "message_id": {"type": "string"},
             },
@@ -461,15 +462,25 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "open_preview": (
-        "Open an http(s) URL in this chat's side-panel browser preview.",
+        "Open a URL, host-served static dir/file (path), or host-managed dev server (command) in preview; or list/stop/logs.",
         {
             "type": "object",
             "properties": {
+                "op": {"type": "string", "enum": ["open", "list", "stop", "logs"]},
                 "url": {"type": "string"},
+                "path": {"type": "string", "description": "Local static file/dir."},
+                "root": {"type": "string"},
+                "command": {"type": "array", "items": {"type": "string"}, "description": "Argv ({port}, PORT)."},
+                "cwd": {"type": "string"},
+                "name": {"type": "string"},
+                "port": {"type": "integer"},
+                "url_path": {"type": "string"},
+                "ready_timeout": {"type": "number"},
+                "id": {"type": "string"},
+                "lines": {"type": "integer"},
                 "title": {"type": "string"},
                 "new_tab": {"type": "boolean"},
             },
-            "required": ["url"],
             "additionalProperties": False,
         },
     ),
@@ -859,30 +870,6 @@ _SHARED_ROOM_INTEND_METADATA: tuple[str, dict] = (
         "additionalProperties": False,
     },
 )
-
-
-def stream_reply_text(raw: str) -> str | None:
-    """Return the user-visible streaming reply text from raw model output, or None while it
-    is (or may still be) an action/control tag block like <python> or <done>.
-    Markdown-aware: inline backtick/quoted examples never blank out visible streaming prose."""
-    from harness.sdk import looks_like_action, may_be_silent_done_prefix
-
-    if not raw:
-        return ""
-    stripped = raw.lstrip()
-    if not stripped:
-        return ""
-    if looks_like_action(stripped):
-        return None
-    if stripped.startswith("<"):
-        if may_be_silent_done_prefix(stripped):
-            return None
-        low = stripped.lower()
-        if any(p.startswith(low) for p in _PARTIAL_TAG_PREFIXES):
-            return None
-        if any(low.startswith(f"<{tag}") for tag in _BLOCK_TAGS):
-            return None
-    return raw
 
 
 # Backward-compatible helper name retained for callers/tests inspecting streaming filter.
@@ -1497,7 +1484,7 @@ class Session:
             self._live_suppressed = False
             self._live(visible, self._thought)
 
-    def _flush_thought_step(self) -> None:
+    def _flush_thought_step(self, *, clear_live: bool = True) -> None:
         """Seal in-flight TaskRun thinking into a chronological `task_step(kind='thought')`
         right before tool/cell execution so thinking and tools never invert or dual-spin."""
         if not self._in_turn or getattr(self._task_run, "native_agent", False):
@@ -1519,7 +1506,8 @@ class Session:
             text=seg,
             **({"seconds": elapsed} if elapsed is not None else {}),
         )
-        self._live(None, None)
+        if clear_live:
+            self._live(None, None)
 
     def _has_skill(self, name: str) -> bool:
         run = self._task_run
@@ -1904,7 +1892,7 @@ class Session:
             ("place_policy", '- life.place_policy(place, proactive) -> change a connected place policy ("off"|"learn"|"do"; downgrades apply at once, upgrades ask owner approval)'),
             ("tree_evolve", '- life.tree_evolve(op="add|edit|move|wrap|enable|disable|remove|batch|preview|git_*", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None, preview_op=None, window_hours=None)'),
             ("write_artifact", '- life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)'),
-            ("open_preview", '- life.open_preview(url="http://127.0.0.1:8080", title="", new_tab=False) -> open URL in the app browser preview'),
+            ("open_preview", '- life.open_preview(url=None, path=None, command=None, cwd=None, op="open|list|stop|logs", id=None, title="", new_tab=False) -> open a URL, host-served static dir/file, or host-managed local preview service'),
             ("app_update", '- life.app_update(op="status|check|restart", reason="") -> check signed desktop updates or queue an idle restart (requires app.agent_self_update=true)'),
             ("contribute", '- life.contribute(op="status|search_issues|open_issue|open_draft_pr", ...) -> opt-in Agent Experience Improvement Program (requires agent.improvement_program=true)'),
             ("task", '- life.task(op="list|upsert|update|remove", task_id=None, task_name=None, audience="private", state="running", outline="", last_progress="", exit_code=None, raw_evidence_ref=None) -> unified Live Task Board'),
@@ -3080,8 +3068,12 @@ class Session:
                 tools[name] = _call_send
                 continue
             if name == "react":
-                def _call_react(reaction="", target_seq=None, message_id=None, _fn=fn):
+                def _call_react(reaction="", target_seq=None, message_id=None, active=True, expected_reaction_rev=None, _fn=fn):
                     payload = {"reaction": reaction, "target_seq": target_seq}
+                    if active is not True:
+                        payload["active"] = active
+                    if expected_reaction_rev is not None:
+                        payload["expected_reaction_rev"] = expected_reaction_rev
                     if message_id is not None:
                         payload["message_id"] = message_id
                     res = _fn(payload)
@@ -3633,6 +3625,7 @@ class Session:
                     seg_text = clean_body.strip() or seg_text
             with self.chats.together():
                 if seg_text:
+                    self._flush_thought_step(clear_live=False)
                     self._event("commentary", text=seg_text, run_seq=row.get("seq"))
                 self._live("", self._thought)
             return
@@ -4607,7 +4600,7 @@ class Session:
                 cue = self._wake_cue(why, stamped_events, extra_context)
                 if self._wake_restart_resume:
                     blocks = [f"[{_format_clock(now_ts)} | wake] {cue}"]
-                    restart_events = _objective_restart_events(stamped_events)
+                    restart_events = _objective_restart_events(compact_commons_reactions(stamped_events))
                     if restart_events:
                         blocks.append(json.dumps(restart_events, ensure_ascii=False))
                     if isinstance(extra_context, dict) and extra_context.get("resume_note"):
@@ -4627,7 +4620,7 @@ class Session:
                     return None if silent_only else result
 
                 visible_events = [
-                    e for e in stamped_events
+                    e for e in compact_commons_reactions(stamped_events)
                     if not (isinstance(e, dict) and e.get("kind") == "turn.settled")
                 ]
                 handoff_events = [

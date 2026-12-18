@@ -69,6 +69,10 @@ def lang_of(values: dict | None = None) -> str:
     choice = str(((values or {}).get("general") or {}).get("language") or "system").strip().lower()
     if choice in ("zh", "en"):
         return choice
+    if choice != "system":
+        # A community language has no TUI translation: read English, as the desktop page does
+        # for what its catalog lacks.
+        return "en"
     env_lang = os.environ.get("LC_ALL") or os.environ.get("LANG") or ""
     if not env_lang:
         try:
@@ -204,7 +208,8 @@ def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=Non
                 "page_id": page_id,
                 "page": page_title(page_id, use_lang),
                 "title": tr(description.get("title"), use_lang, key),
-                "about": tr(description.get("about"), use_lang),
+                "hint": tr(description.get("hint"), use_lang),
+                "placeholder": tr(description.get("placeholder"), use_lang),
                 "description": description,
                 "value": value,
                 "scope": "identity" if is_identity else "global",
@@ -396,7 +401,7 @@ async def _pick_effort(host, directory, row: dict, *, own: dict | None, values: 
     picked_idx = await views.choose(
         row["title"],
         [label_for(ch) for ch in choices],
-        text=row.get("about") or "",
+        text=row.get("hint") or "",
         current=cur_idx,
         hint=t("↑↓ 选择 · Enter 确认 · Esc 取消", "↑↓ move · Enter choose · Esc cancel", lang),
     )
@@ -979,6 +984,7 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
         budget_ok = cur_id_meta.get("budget_available", True) if isinstance(cur_id_meta, dict) else True
         _BUDGET_KEYS = ("agent.daily_budget", "agent.reserve", "agent.daily_calls")
 
+        keywords = [""] * len(entries)
         for row in found:
             unavailable = not budget_ok and row["name"] in _BUDGET_KEYS
             entries.append({**row, "_unavailable": unavailable} if unavailable else row)
@@ -987,12 +993,17 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
             prefix = f"[{scope_badge}] {row['page']}{adv}{row['title']}"
             val_text = t("不可用", "Unavailable", lang) if unavailable else shown(row["description"], row["value"], lang)
             lines.append(f"{formats.clip(prefix, 62):<64} {val_text}")
-            scope_note = t(f" · 身份 {active_identity}", f" · identity {active_identity}", lang) if row["scope"] == "identity" and active_identity else ""
-            about.append(f"{row['about']}\n{row['name']}{scope_note}")
+            detail = row["hint"]
+            if row["scope"] == "identity" and active_identity:
+                identity = t(f"身份 {active_identity}", f"identity {active_identity}", lang)
+                detail = " · ".join(filter(None, (detail, identity)))
+            about.append(detail)
+            reference = tr(row["description"].get("about"), lang)
+            keywords.append(f"{row['name']} {row['hint']} {row['placeholder']} {reference}")
 
         view_title = t("设置", "Settings", lang) if title == "Settings" else (t("权限与安全", "Permissions", lang) if title == "Permissions" else title)
         at = await views.choose(
-            view_title, lines, current=min(at, max(len(lines) - 1, 0)), about=about,
+            view_title, lines, current=min(at, max(len(lines) - 1, 0)), about=about, keywords=keywords,
             hint=t("↑↓ 移动 · Enter 修改 · 直接输入搜索 · Esc 关闭", "↑↓ move · Enter change · type to search · Esc close", lang),
         )
         if at is None:
@@ -1041,7 +1052,7 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 picked_idx = await views.choose(
                     row["title"],
                     [tr((description.get("labels") or {}).get(choice), lang, str(choice)) for choice in choices],
-                    text=row["about"],
+                    text=row["hint"],
                     current=choices.index(row["value"]) if row["value"] in choices else 0,
                     hint=t("↑↓ 选择 · Enter 确认 · Esc 取消", "↑↓ move · Enter choose · Esc cancel", lang),
                 )
@@ -1054,15 +1065,12 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                         t(f"{row['name']} 的规则无法在此视图中编辑。", f"{row['name']} rules cannot be edited in this view.", lang),
                     )
                     continue
-                value = await views._rules(
-                    {"setting": row["name"], "about": row["about"], "value": row["value"] or [],
-                     "section": row["section"], "key": row["key"]},
-                    spec,
-                )
+                value = await views._rules(row, spec)
             else:
                 typed = await views.ask(
-                    f"{row['title']}" + (f" ({row['about']})" if row["about"] else ""),
+                    " · ".join(filter(None, (row["title"], row["hint"]))),
                     "" if row["value"] is None else str(row["value"]),
+                    placeholder=row["placeholder"],
                     hint=t("Enter 保存 · Esc 取消", "Enter save · Esc cancel", lang),
                 )
                 value = None if typed is None else int(typed) if kind == "int" else float(typed) if kind == "float" else typed
