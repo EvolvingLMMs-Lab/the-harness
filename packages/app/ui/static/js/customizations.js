@@ -14,6 +14,7 @@ import { prefs } from './prefs.js'
 import { pageHeader } from './page-header.js'
 import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
+import { ruleKey, collectRuleGroups } from './rules_logic.js'
 import { sashHtml } from './sash.js'
 import { downloadBlob } from './export.js'
 import { historyCommits, skillTreeSnapshot, skillTreePng } from './skill_tree_history.js'
@@ -49,6 +50,7 @@ import {
 } from './skill_tree.js'
 import * as connectors from './pages/connectors.js'
 import * as packages from './pages/packages.js'
+import { openPersonalityEditor } from './bot_wizard.js'
 
 export const TABS = [
     ['skills', '技能', 'Skills', 'command'],
@@ -383,37 +385,36 @@ const chatScope = (app) => (
         : (app.isDraft && app.isDraft() ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : { chat: app.chat })
 )
 
-// ── 2. Rules (Global / Project / Persona — Memory separated into its own tab) ──
+// ── 2. Rules (Global / Registered Projects / Persona — Memory separated into its own tab) ──
 async function renderRules(app, body) {
     const got = await get('/api/app/rules', { identity: app.identity.id, ...chatScope(app) })
     if (!got) { body.innerHTML = problem(failed.get('/api/app/rules'), { retry: 'customizations' }); return }
-    const files = (got.files || []).filter((f) => f.scope !== 'memory' && f.name !== 'MEMORY.md')
-    const keyOf = (f) => `${f.scope}:${f.name}`
-    if (!selectedRule || !files.some((f) => keyOf(f) === selectedRule)) selectedRule = files[0] ? keyOf(files[0]) : null
-    const cur = files.find((f) => keyOf(f) === selectedRule) || null
-    const groups = [
-        ['global', tt('全局规则', 'Global')],
-        ...(got.project ? [['project', `${tt('项目', 'Project')} · ${got.project}`]] : []),
-        ['persona', tt('身份人设', 'Persona')],
-    ]
+    const { groups, flat: files } = collectRuleGroups(got, {
+        includePersona: true,
+        labels: { global: tt('全局规则', 'Global'), project: tt('项目', 'Project'), persona: tt('身份人设', 'Persona') },
+    })
+    if (!selectedRule || !files.some((f) => ruleKey(f) === selectedRule || `${f.scope}:${f.name}` === selectedRule)) {
+        selectedRule = files[0] ? ruleKey(files[0]) : null
+    }
+    const cur = files.find((f) => ruleKey(f) === selectedRule || `${f.scope}:${f.name}` === selectedRule) || null
+    if (cur) selectedRule = ruleKey(cur)
     editorDirty = false
     body.innerHTML = `<div class="cu-split">
         <div class="cu-left">
             <div class="cu-list">
-                ${groups.map(([sc, label]) => {
-                    const items = files.filter((f) => f.scope === sc)
-                    if (!items.length) return ''
-                    return `<div class="cu-sec">${esc(label)}</div>` + items.map((f) => `<button type="button" class="cu-item${keyOf(f) === selectedRule ? ' on' : ''}" data-rl-sel="${esc(keyOf(f))}">
+                ${groups.map((g) => `<div class="cu-sec">${esc(g.label)}</div>` + g.items.map((f) => {
+                    const key = ruleKey(f)
+                    return `<button type="button" class="cu-item${key === selectedRule ? ' on' : ''}" data-rl-sel="${esc(key)}">
                         ${icon('file', 14)}<span class="cu-it-main"><b>${esc(f.title || f.name)}</b><small>${f.exists ? tt('已存在', 'active') : tt('新建', 'new')}</small></span>
-                    </button>`).join('')
-                }).join('')}
+                    </button>`
+                }).join('')).join('')}
             </div>
         </div>
         ${sashHtml('custom')}
         <div class="cu-right">
             ${cur ? `<div class="cu-ins-head">
                 <div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(cur.path)}</p></div>
-                <div class="cu-ins-acts"><span class="cu-dirty" data-dirty hidden>${tt('未保存', 'Unsaved')}</span><button type="button" class="b" data-rl-save>${tt('保存', 'Save')}</button></div>
+                <div class="cu-ins-acts"><span class="cu-dirty" data-dirty hidden>${tt('未保存', 'Unsaved')}</span>${cur.scope === 'persona' && cur.name === 'SOUL.md' ? `<button type="button" class="b" data-rl-personality>${tt('性格设置…', 'Personality…')}</button>` : ''}<button type="button" class="b" data-rl-save>${tt('保存', 'Save')}</button></div>
             </div>
             <textarea class="cu-editor" data-rl-text spellcheck="false" placeholder="# ${esc(cur.name)}">${esc(cur.text || '')}</textarea>` : empty(tt('暂无规则文件', 'No rule files'))}
         </div>
@@ -429,15 +430,39 @@ async function renderRules(app, body) {
             renderRules(app, body)
             return
         }
+        const personalityBtn = e.target.closest('[data-rl-personality]')
+        if (personalityBtn && cur && cur.scope === 'persona' && cur.name === 'SOUL.md') {
+            if (!(await guardUnsaved())) return
+            openPersonalityEditor(app, {
+                identityId: app.identity.id,
+                identityName: app.identity.name,
+                onSaved: async () => {
+                    if (app.reloadIdentities) await app.reloadIdentities()
+                    renderRules(app, body)
+                },
+            })
+            return
+        }
         const save = e.target.closest('[data-rl-save]')
         if (save && cur && ta) {
             save.disabled = true
-            const r = await post('/api/app/rules', { identity: app.identity.id, ...chatScope(app), scope: cur.scope, file: cur.name, text: ta.value })
+            const payload = {
+                identity: app.identity.id,
+                ...chatScope(app),
+                ...(cur.place ? { place: cur.place } : {}),
+                scope: cur.scope,
+                file: cur.name,
+                text: ta.value,
+            }
+            const r = await post('/api/app/rules', payload)
             save.disabled = false
             if (!r.ok) return said(r)
             cur.text = ta.value
+            cur.exists = true
             editorDirty = false
             if (dirty) dirty.hidden = true
+            const activeSub = body.querySelector(`[data-rl-sel="${CSS.escape ? CSS.escape(selectedRule) : selectedRule}"] small`)
+            if (activeSub) activeSub.textContent = tt('已存在', 'active')
             toast(tt(`已保存 ${cur.title || cur.name}`, `Saved ${cur.title || cur.name}`))
         }
     }
