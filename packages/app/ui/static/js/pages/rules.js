@@ -1,15 +1,18 @@
-// Settings › Rules (Global): global ~/.harness/AGENTS.md, active project AGENTS.md / CLAUDE.md,
-// and instruction-file discovery policy (instructions.*). Persona files stay in Profile & Persona.
+// Settings › Rules (Global): global ~/.harness/AGENTS.md, registered project AGENTS.md / CLAUDE.md,
+// active identity persona files (with Personality editor shortcut on SOUL.md), and instruction-file
+// discovery policy (instructions.*).
 import { esc, tt } from '../i18n.js'
 import { post, failed } from '../api.js'
 import { empty, problem, toast, said } from '../ui.js'
 import { icon } from '../icons.js'
 import { sashHtml } from '../sash.js'
+import { ruleKey, collectRuleGroups } from '../rules_logic.js'
+import { openPersonalityEditor } from '../bot_wizard.js'
 
 export const identity = false
 export const split = true
 
-let selectedRule = null // "global:AGENTS.md" or "project:<name>"
+let selectedRule = null // "global:AGENTS.md", "project:<place>:<name>", or "persona:<name>"
 let lastData = null
 
 const chatScope = (app) => (
@@ -19,29 +22,36 @@ const chatScope = (app) => (
             : (app && app.chat ? { chat: app.chat } : {}))
 )
 
-const ruleKey = (f) => `${f.scope}:${f.name}`
-
 export function onOpen(opts) {
     if (opts && opts.rule) selectedRule = opts.rule
 }
 
-function collectRuleGroups(got) {
-    const rawFiles = Array.isArray(got && got.files) ? got.files : []
-    const groups = []
-    const globalItems = rawFiles.filter((f) => f && f.scope === 'global')
-    if (globalItems.length) {
-        groups.push({ id: 'global', label: tt('本机', 'Global'), items: globalItems })
-    }
-    const projectItems = rawFiles.filter((f) => f && f.scope === 'project')
-    if (projectItems.length) {
-        groups.push({
-            id: 'project',
-            label: got && got.project ? `${tt('项目', 'Project')} · ${got.project}` : tt('项目', 'Project'),
-            items: projectItems,
-        })
-    }
-    const flat = groups.flatMap((g) => g.items)
-    return { groups, flat }
+function groupedRules(got) {
+    return collectRuleGroups(got, {
+        includePersona: true,
+        labels: {
+            global: tt('本机', 'Global'),
+            project: tt('项目', 'Project'),
+            persona: tt('身份人设', 'Persona'),
+        },
+    })
+}
+
+function findRule(flat, key) {
+    if (!key) return null
+    return flat.find((f) => ruleKey(f) === key || `${f.scope}:${f.name}` === key) || null
+}
+
+function renderDetail(cur) {
+    if (!cur) return empty(tt('暂无规则文件', 'No rule files'), '')
+    const personalityBtn = cur.scope === 'persona' && cur.name === 'SOUL.md'
+        ? `<button type="button" class="b" data-rl-personality>${tt('性格设置…', 'Personality…')}</button>`
+        : ''
+    return `<div class="cu-ins-head">`
+        + `<div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(cur.path || '')}</p></div>`
+        + `<div class="cu-ins-acts"><span class="cu-dirty" data-dirty hidden>${tt('未保存', 'Unsaved')}</span>${personalityBtn}<button type="button" class="b" data-rl-save>${tt('保存', 'Save')}</button></div>`
+        + `</div>`
+        + `<textarea class="cu-editor" data-rl-text spellcheck="false" placeholder="# ${esc(cur.name)}">${esc(cur.text || '')}</textarea>`
 }
 
 export async function draw(ctx) {
@@ -53,11 +63,9 @@ export async function draw(ctx) {
         return problem(failed.get('/api/app/rules'), { title: tt('无法加载规则文件', 'Failed to load rules'), retry: 'settings' })
     }
     lastData = { got, identId, scopeParams: chatScope(app) }
-    const { groups, flat } = collectRuleGroups(got)
-    if (!selectedRule || !flat.some((f) => ruleKey(f) === selectedRule)) {
-        selectedRule = flat[0] ? ruleKey(flat[0]) : null
-    }
-    const cur = flat.find((f) => ruleKey(f) === selectedRule) || null
+    const { groups, flat } = groupedRules(got)
+    const cur = findRule(flat, selectedRule) || flat[0] || null
+    selectedRule = cur ? ruleKey(cur) : null
     if (ctx.setDirty) ctx.setDirty(false)
 
     const policyHtml = `<div class="st-policy-strip">`
@@ -77,19 +85,11 @@ export async function draw(ctx) {
         }).join('')).join('')
         : empty(tt('暂无规则文件', 'No rule files'), '')
 
-    const detailHtml = cur
-        ? `<div class="cu-ins-head">`
-            + `<div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(cur.path || '')}</p></div>`
-            + `<div class="cu-ins-acts"><span class="cu-dirty" data-dirty hidden>${tt('未保存', 'Unsaved')}</span><button type="button" class="b" data-rl-save>${tt('保存', 'Save')}</button></div>`
-            + `</div>`
-            + `<textarea class="cu-editor" data-rl-text spellcheck="false" placeholder="# ${esc(cur.name)}">${esc(cur.text || '')}</textarea>`
-        : empty(tt('暂无规则文件', 'No rule files'), '')
-
     return policyHtml
         + `<div class="cu-split st-split-body" data-rules-wb>`
         + `<div class="cu-left"><div class="cu-list">${listHtml}</div></div>`
         + sashHtml('custom')
-        + `<div class="cu-right" data-rl-detail>${detailHtml}</div>`
+        + `<div class="cu-right" data-rl-detail>${renderDetail(cur)}</div>`
         + `</div>`
 }
 
@@ -97,10 +97,10 @@ export function wire(ctx, pane) {
     const wb = pane.querySelector('[data-rules-wb]')
     if (!wb || !lastData) return
     const { got, identId, scopeParams } = lastData
-    const { flat } = collectRuleGroups(got)
+    const { flat } = groupedRules(got)
 
     const bindEditor = () => {
-        const cur = flat.find((f) => ruleKey(f) === selectedRule) || null
+        const cur = findRule(flat, selectedRule)
         const ta = wb.querySelector('[data-rl-text]')
         const dirty = wb.querySelector('[data-dirty]')
         if (ctx.setDirty) ctx.setDirty(false)
@@ -115,16 +115,10 @@ export function wire(ctx, pane) {
 
     const redrawDetail = () => {
         const detail = wb.querySelector('[data-rl-detail]')
-        const cur = flat.find((f) => ruleKey(f) === selectedRule) || null
+        const cur = findRule(flat, selectedRule)
         wb.querySelectorAll('[data-rl-sel]').forEach((b) => b.classList.toggle('on', b.dataset.rlSel === selectedRule))
         if (!detail) return
-        detail.innerHTML = cur
-            ? `<div class="cu-ins-head">`
-                + `<div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(cur.path || '')}</p></div>`
-                + `<div class="cu-ins-acts"><span class="cu-dirty" data-dirty hidden>${tt('未保存', 'Unsaved')}</span><button type="button" class="b" data-rl-save>${tt('保存', 'Save')}</button></div>`
-                + `</div>`
-                + `<textarea class="cu-editor" data-rl-text spellcheck="false" placeholder="# ${esc(cur.name)}">${esc(cur.text || '')}</textarea>`
-            : empty(tt('暂无规则文件', 'No rule files'), '')
+        detail.innerHTML = renderDetail(cur)
         bindEditor()
     }
 
@@ -138,9 +132,27 @@ export function wire(ctx, pane) {
             redrawDetail()
             return
         }
+        const personalityBtn = e.target.closest('[data-rl-personality]')
+        if (personalityBtn) {
+            const cur = findRule(flat, selectedRule)
+            if (cur && cur.scope === 'persona' && cur.name === 'SOUL.md') {
+                if (ctx.guardUnsaved && !(await ctx.guardUnsaved())) return
+                const app = ctx.app || {}
+                openPersonalityEditor(app, {
+                    identityId: identId,
+                    identityName: (app.identity && app.identity.name) || ctx.name || identId,
+                    onSaved: async () => {
+                        if (app.reloadIdentities) await app.reloadIdentities()
+                        if (ctx.invalidateCache) ctx.invalidateCache('/api/app/rules')
+                        if (ctx.reload) await ctx.reload()
+                    },
+                })
+                return
+            }
+        }
         const save = e.target.closest('[data-rl-save]')
         if (save) {
-            const cur = flat.find((f) => ruleKey(f) === selectedRule) || null
+            const cur = findRule(flat, selectedRule)
             const ta = wb.querySelector('[data-rl-text]')
             const dirty = wb.querySelector('[data-dirty]')
             if (!cur || !ta) return
@@ -148,6 +160,7 @@ export function wire(ctx, pane) {
             const r = await post('/api/app/rules', {
                 identity: identId,
                 ...scopeParams,
+                ...(cur.place ? { place: cur.place } : {}),
                 scope: cur.scope,
                 file: cur.name,
                 text: ta.value,

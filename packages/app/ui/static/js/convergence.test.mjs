@@ -65,8 +65,27 @@ const FETCH_MOCKS = {
         memory_stats: { hot_chars: 120, hot_limit: 4000 },
         files: [
             { scope: 'global', name: 'AGENTS.md', path: '~/.harness/AGENTS.md', exists: true, text: '# Global rules' },
-            { scope: 'project', name: 'AGENTS.md', path: '/repo/AGENTS.md', exists: true, text: '# Repo rules' },
+            { scope: 'project', place: 'p1', name: 'AGENTS.md', path: '/repo/AGENTS.md', exists: true, text: '# Repo rules' },
+            { scope: 'persona', name: 'SOUL.md', path: '~/.harness/agents/default/SOUL.md', exists: true, text: 'Be helpful.' },
             { scope: 'memory', name: 'style.md', title: 'Style', mem_scope: 'private', exists: true, text: 'Be concise', mounted_by: [{ node: 'context_assembly', label: 'Context assembly', enabled: true, active: true }] },
+        ],
+        projects: [
+            {
+                place: 'p1',
+                title: 'demo-repo',
+                active: true,
+                files: [
+                    { scope: 'project', place: 'p1', name: 'AGENTS.md', path: '/repo/AGENTS.md', exists: true, text: '# Repo rules' },
+                ],
+            },
+            {
+                place: 'p2',
+                title: 'other-repo',
+                active: false,
+                files: [
+                    { scope: 'project', place: 'p2', name: 'AGENTS.md', path: '/other/AGENTS.md', exists: false, text: '' },
+                ],
+            },
         ],
     },
     '/api/app/skills': {
@@ -207,7 +226,8 @@ test('customizations-jump routes legacy tabs to Settings and tree to Behavior Tr
 })
 
 test('Settings › Rules, Channels, Memory & Learning, and Profile render inline without Manage bounce stubs', async () => {
-    // 1. Rules
+    // 1. Rules (multi-project groups + Personality shortcut on persona:SOUL.md)
+    rules.onOpen({ rule: 'persona:SOUL.md' })
     const rulesHtml = await rules.draw({
         id: 'default',
         app: { identity: { id: 'default' }, chat: 'main', isDraft: () => false, chatScope: () => ({ chat: 'main' }) },
@@ -219,6 +239,10 @@ test('Settings › Rules, Channels, Memory & Learning, and Profile render inline
     assert.match(rulesHtml, /data-key="instructions\.load"/)
     assert.match(rulesHtml, /Global/)
     assert.match(rulesHtml, /demo-repo/)
+    assert.match(rulesHtml, /other-repo/)
+    assert.match(rulesHtml, /data-rl-sel="project:p1:AGENTS\.md"/)
+    assert.match(rulesHtml, /data-rl-sel="project:p2:AGENTS\.md"/)
+    assert.match(rulesHtml, /data-rl-personality/)
 
     // 2. Channels inline (no Manage bounce)
     const chAnswers = {
@@ -279,10 +303,14 @@ test('Settings › Rules, Channels, Memory & Learning, and Profile render inline
             '/api/agent/about': { folder: '/agents/default', fingerprint: 'abc' },
         }[p] || null),
     })
+    assert.match(profHtml, /data-act="persona-wizard"/)
     assert.match(profHtml, /data-act="persona-modal-edit" data-arg="SOUL\.md"/)
     assert.doesNotMatch(profHtml, /MEMORY\.md/)
 
-    // 5. No legacy integrations.js stub remains
+    // 5. No legacy integrations.js stub remains & inspector header wraps cleanly
     const settingsSrc = readFileSync(new URL('./settings.js', import.meta.url), 'utf8')
     assert.doesNotMatch(settingsSrc, /pages\/integrations\.js/)
+    const appCss = readFileSync(new URL('../app.css', import.meta.url), 'utf8')
+    assert.match(appCss, /\.cu-ins-head\s*\{[^}]*flex-wrap:\s*wrap;/)
+    assert.match(appCss, /\.cu-ins-acts\s*\{[^}]*flex-wrap:\s*wrap;/)
 })
