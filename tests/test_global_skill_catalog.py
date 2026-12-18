@@ -576,6 +576,50 @@ class GlobalSkillCatalogTests(unittest.TestCase):
         self.assertFalse((g_root / "beta_exec").exists())
         self.assertTrue((g_root / "alpha_only").is_dir())
 
+    def test_migration_and_promote_do_not_follow_symlinks_and_use_access_lock(self):
+        outside = self.base / "outside_secret.txt"
+        outside.write_text("TOP_SECRET_OUTSIDE", encoding="utf-8")
+
+        alpha = Identity("alpha")
+        beta = Identity("beta")
+        migrated_dir = _write_skill(
+            alpha.directory / "skills" / "sym_migrated",
+            "sym_migrated",
+            description="Skill with a symlinked file.",
+            origin={"source": "installed", "from": "github:org/sym", "skill_source": "sym", "evidence": "proposed"},
+        )
+        learned_dir = _write_skill(
+            alpha.directory / "skills" / "sym_learned",
+            "sym_learned",
+            description="Learned skill with a symlinked file.",
+        )
+        try:
+            (migrated_dir / "leak.txt").symlink_to(outside)
+            (learned_dir / "leak.txt").symlink_to(outside)
+        except OSError:
+            self.skipTest("symlinks not supported in this environment")
+
+        lock_calls = []
+        from harness_agent.memory import state as agent_state
+
+        orig_lock = agent_state.access_policy_lock
+
+        def tracked_lock(ident):
+            lock_calls.append(ident.id)
+            return orig_lock(ident)
+
+        with mock.patch.object(sources, "access_policy_lock", tracked_lock):
+            sources.migrate_legacy_identity_sources(self.data_dir, root=self.ag_root)
+
+        g_root = sources.global_skills_root(self.data_dir)
+        self.assertTrue((g_root / "sym_migrated" / "SKILL.md").is_file())
+        self.assertFalse((g_root / "sym_migrated" / "leak.txt").exists())
+        self.assertIn("beta", lock_calls)
+
+        sources.promote_learned_skill(alpha, "sym_learned", data_dir=self.data_dir)
+        self.assertTrue((g_root / "sym_learned" / "SKILL.md").is_file())
+        self.assertFalse((g_root / "sym_learned" / "leak.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

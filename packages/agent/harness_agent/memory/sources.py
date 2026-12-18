@@ -35,7 +35,14 @@ from pathlib import Path
 from harness.sdk import Problem, file_lock
 
 from harness_agent.memory.learning import parse_skill_md
-from harness_agent.memory.state import Identity, agents_root, identities as list_identities, read, save
+from harness_agent.memory.state import (
+    Identity,
+    access_policy_lock,
+    agents_root,
+    identities as list_identities,
+    read,
+    save,
+)
 
 FILE = "skill-sources.json"
 APPROVALS_FILE = "global-skill-approvals.json"
@@ -199,6 +206,25 @@ def _tree_digest(folder: Path, *, ignore_origin: bool = True) -> str:
         h.update(p.read_bytes())
         h.update(b"\x00")
     return h.hexdigest()
+
+
+def _copy_skill_tree(src: Path, dst: Path, *, ignore_root_files: tuple[str, ...] = ()) -> None:
+    """Copy a skill folder without copying or dereferencing symlinks (matching `_tree_digest`)."""
+    src_root = Path(src).resolve()
+    root_ignored = set(ignore_root_files)
+
+    def _ignore(directory: str, names: list[str]) -> set[str]:
+        base = Path(directory)
+        at_root = base.resolve() == src_root
+        return {
+            name
+            for name in names
+            if name in SKIPPED
+            or (at_root and name in root_ignored)
+            or (base / name).is_symlink()
+        }
+
+    shutil.copytree(src, dst, ignore=_ignore)
 
 
 def _staging_dir(parent: Path, prefix: str) -> Path:
@@ -441,7 +467,7 @@ def migrate_legacy_identity_sources(data_dir: Path | None = None, *, root: Path 
 
                         staging = _staging_dir(g_root, f"migrate-{_slug(sdir.name)[:24]}")
                         try:
-                            shutil.copytree(sdir, staging, ignore=shutil.ignore_patterns(*SKIPPED))
+                            _copy_skill_tree(sdir, staging)
                             if _tree_digest(sdir, ignore_origin=True) != _tree_digest(staging, ignore_origin=True):
                                 raise OSError(f"staged copy integrity mismatch for skill {sdir.name!r}")
                             next_origin = dict(origin)
@@ -499,19 +525,20 @@ def migrate_legacy_identity_sources(data_dir: Path | None = None, *, root: Path 
             if skills_needing_access_deny and known_identity_ids:
                 for bid in sorted(known_identity_ids):
                     ident = Identity(bid, root=ag_root, create=False)
-                    pol = ident.access_policy()
-                    changed = False
-                    denied_for_bot: list[str] = []
-                    for skill_name in sorted(skills_needing_access_deny):
-                        if bid in owners_by_skill.get(skill_name, ()):
-                            continue
-                        if access_mod.allows_item(pol, "skills", skill_name):
-                            pol = access_mod.set_item_access(pol, "skills", skill_name, False)
-                            changed = True
-                            denied_for_bot.append(skill_name)
-                    if changed:
-                        ident.set_access_policy(pol)
-                        access_denied[bid] = denied_for_bot
+                    with access_policy_lock(ident):
+                        pol = ident.access_policy()
+                        changed = False
+                        denied_for_bot: list[str] = []
+                        for skill_name in sorted(skills_needing_access_deny):
+                            if bid in owners_by_skill.get(skill_name, ()):
+                                continue
+                            if access_mod.allows_item(pol, "skills", skill_name):
+                                pol = access_mod.set_item_access(pol, "skills", skill_name, False)
+                                changed = True
+                                denied_for_bot.append(skill_name)
+                        if changed:
+                            ident.set_access_policy(pol)
+                            access_denied[bid] = denied_for_bot
 
             # Phase 3: Atomically publish staged skills into `g_root` and record per-bot approvals.
             for move in staged_moves:
@@ -611,9 +638,12 @@ def promote_learned_skill(identity, name: str, *, data_dir: Path | None = None) 
     clean = str(name or "").strip()
     if not clean or "/" in clean or "\\" in clean or clean in (".", ".."):
         raise Problem(f"invalid skill name {name!r}", "choose an existing learned skill", code="no_skill")
-    src = (Path(identity.directory) / "skills" / clean).resolve()
+    raw_src = Path(identity.directory) / "skills" / clean
+    if raw_src.is_symlink():
+        raise Problem(f"no learned skill {clean!r} on {identity.id}", "choose an existing learned skill", code="no_skill")
+    src = raw_src.resolve()
     own_root = (Path(identity.directory) / "skills").resolve()
-    if own_root not in src.parents or not (src / "SKILL.md").is_file():
+    if own_root not in src.parents or not (src / "SKILL.md").is_file() or (src / "SKILL.md").is_symlink():
         raise Problem(f"no learned skill {clean!r} on {identity.id}", "choose an existing learned skill", code="no_skill")
     base_dir = _data_dir(data_dir=data_dir)
     slug = _slug(clean)
@@ -624,7 +654,7 @@ def promote_learned_skill(identity, name: str, *, data_dir: Path | None = None) 
         staging = _staging_dir(g_root, f"promote-{slug[:24]}")
         backup = None
         try:
-            shutil.copytree(src, staging, ignore=shutil.ignore_patterns(*SKIPPED, "origin.json"))
+            _copy_skill_tree(src, staging, ignore_root_files=("origin.json",))
             save(staging / "origin.json", {
                 "source": "promoted",
                 "from_identity": identity.id,
@@ -700,7 +730,7 @@ def _take(base_dir: Path, top: Path, parsed: dict, source: dict, *, clock=time.t
     target = g_root / name
     staging = _staging_dir(g_root, f"take-{name[:24]}")
     try:
-        shutil.copytree(top, staging, ignore=shutil.ignore_patterns(*SKIPPED))
+        _copy_skill_tree(top, staging)
         waits = (staging / "program.py").is_file()
         if waits:
             os.replace(staging / "program.py", staging / "program.proposed.py")
