@@ -79,7 +79,6 @@ export async function draw(ctx) {
                 ? personaFiles.map((f) => {
                     const raw = (f.text || '').trim()
                     const lines = raw ? raw.split(/\r?\n/).length : 0
-                    const firstLine = raw ? (raw.split(/\r?\n/).find((l) => l.trim()) || '').replace(/^#+\s*/, '').slice(0, 72) : ''
                     const action = retired
                         ? ''
                         : `<button type="button" class="lb" data-act="persona-modal-edit" data-arg="${esc(f.name)}">${tt('编辑…', 'Edit…')}</button>`
