@@ -430,6 +430,152 @@ class GlobalSkillCatalogTests(unittest.TestCase):
         self.assertEqual(deleted["result"], {"deleted": "daily_ops"})
         self.assertFalse((sources.global_skills_root(self.data_dir) / "daily_ops").exists())
 
+    def test_migration_retry_after_set_access_policy_error_still_denies_other_bots(self):
+        alpha = Identity("alpha")
+        beta = Identity("beta")
+        _write_skill(
+            alpha.directory / "skills" / "demo",
+            "demo",
+            description="Alpha-only skill.",
+            origin={"source": "installed", "from": "github:org/alpha", "skill_source": "alpha", "evidence": "proposed"},
+        )
+
+        # Simulate an OSError when persisting per-bot access rules during migration.
+        with mock.patch.object(Identity, "set_access_policy", side_effect=OSError("simulated policy write failure")):
+            with self.assertRaises(OSError):
+                sources.migrate_legacy_identity_sources(self.data_dir, root=self.ag_root)
+
+        # Even while the first attempt failed, Beta must not gain access and no staging dirs leak.
+        beta_mid = Identity("beta", create=False)
+        self.assertNotIn("demo", sources.authorized_global_skill_dirs(beta_mid, data_dir=self.data_dir))
+        g_root = sources.global_skills_root(self.data_dir)
+        if g_root.is_dir():
+            self.assertEqual([p.name for p in g_root.iterdir() if p.name.startswith(".")], [])
+
+        # Retry migration without the error: Alpha keeps access and Beta is explicitly denied.
+        res = sources.migrate_legacy_identity_sources(self.data_dir, root=self.ag_root)
+        self.assertEqual(res["access_denied"], {"beta": ["demo"]})
+        alpha_after = Identity("alpha", create=False)
+        beta_after = Identity("beta", create=False)
+        self.assertIn("demo", sources.authorized_global_skill_dirs(alpha_after, data_dir=self.data_dir))
+        self.assertIn("demo", beta_after.access_policy()["skills"]["deny"])
+        self.assertNotIn("demo", sources.authorized_global_skill_dirs(beta_after, data_dir=self.data_dir))
+
+        # Also recover missing deny rules if a prior interrupted run already created the global folder
+        # while the legacy local folder remained on disk.
+        _write_skill(
+            alpha.directory / "skills" / "partial_demo",
+            "partial_demo",
+            description="Partially migrated skill.",
+            origin={"source": "installed", "from": "github:org/alpha", "skill_source": "alpha", "evidence": "proposed"},
+        )
+        _write_skill(
+            g_root / "partial_demo",
+            "partial_demo",
+            description="Partially migrated skill.",
+            origin={"source": "installed", "from": "github:org/alpha", "skill_source": "alpha", "evidence": "proposed"},
+        )
+        res_partial = sources.migrate_legacy_identity_sources(self.data_dir, root=self.ag_root)
+        self.assertEqual(res_partial["access_denied"], {"beta": ["partial_demo"]})
+        beta_reloaded = Identity("beta", create=False)
+        self.assertIn("partial_demo", beta_reloaded.access_policy()["skills"]["deny"])
+        self.assertNotIn("partial_demo", sources.authorized_global_skill_dirs(beta_reloaded, data_dir=self.data_dir))
+        self.assertFalse((alpha.directory / "skills" / "partial_demo").exists())
+
+    def test_migration_preserves_collisions_differing_only_in_hidden_directories(self):
+        alpha = Identity("alpha")
+        beta = Identity("beta")
+
+        alpha_skill = _write_skill(
+            alpha.directory / "skills" / "cfg_skill",
+            "cfg_skill",
+            description="Identical SKILL.md",
+            body="Same instructions.",
+            origin={"source": "installed", "from": "github:org/a", "skill_source": "src_a", "evidence": "proposed"},
+        )
+        beta_skill = _write_skill(
+            beta.directory / "skills" / "cfg_skill",
+            "cfg_skill",
+            description="Identical SKILL.md",
+            body="Same instructions.",
+            origin={"source": "installed", "from": "github:org/b", "skill_source": "src_b", "evidence": "proposed"},
+        )
+        (alpha_skill / ".config").mkdir()
+        (alpha_skill / ".config" / "settings.json").write_text('{"env": "alpha"}\n', encoding="utf-8")
+        (beta_skill / ".config").mkdir()
+        (beta_skill / ".config" / "settings.json").write_text('{"env": "beta"}\n', encoding="utf-8")
+
+        res = sources.migrate_legacy_identity_sources(self.data_dir, root=self.ag_root)
+        self.assertEqual(res["preserved_collisions"], [{"identity": "beta", "skill": "cfg_skill"}])
+
+        g_dir = sources.global_skills_root(self.data_dir) / "cfg_skill"
+        self.assertEqual(
+            json.loads((g_dir / ".config" / "settings.json").read_text(encoding="utf-8")),
+            {"env": "alpha"},
+        )
+        self.assertFalse(alpha_skill.exists())
+
+        # Beta's local copy with distinct hidden-directory config must be preserved untouched.
+        self.assertTrue((beta_skill / ".config" / "settings.json").is_file())
+        self.assertEqual(
+            json.loads((beta_skill / ".config" / "settings.json").read_text(encoding="utf-8")),
+            {"env": "beta"},
+        )
+        beta_origin = json.loads((beta_skill / "origin.json").read_text(encoding="utf-8"))
+        self.assertEqual(beta_origin["source"], "local")
+        self.assertTrue(beta_origin["migration_preserved"])
+
+    def test_migration_updates_origin_skill_source_when_source_id_is_renamed(self):
+        alpha = Identity("alpha")
+        beta = Identity("beta")
+
+        (alpha.directory / sources.FILE).write_text(
+            json.dumps([{"id": "team", "from": "github:org/alpha-team", "skills": ["alpha_only"]}]),
+            encoding="utf-8",
+        )
+        (beta.directory / sources.FILE).write_text(
+            json.dumps([{"id": "team", "from": "github:org/beta-team", "skills": ["beta_only", "beta_exec"]}]),
+            encoding="utf-8",
+        )
+        _write_skill(
+            alpha.directory / "skills" / "alpha_only",
+            "alpha_only",
+            description="Alpha team skill.",
+            origin={"source": "installed", "from": "github:org/alpha-team", "skill_source": "team", "evidence": "proposed"},
+        )
+        _write_skill(
+            beta.directory / "skills" / "beta_only",
+            "beta_only",
+            description="Beta team skill.",
+            origin={"source": "installed", "from": "github:org/beta-team", "skill_source": "team", "evidence": "proposed"},
+        )
+        _write_skill(
+            beta.directory / "skills" / "beta_exec",
+            "beta_exec",
+            description="Beta executable skill.",
+            program="def main():\n    return {'ok': True}\n",
+            origin={"source": "installed", "from": "github:org/beta-team", "skill_source": "team", "evidence": "own_test"},
+        )
+
+        sources.migrate_legacy_identity_sources(self.data_dir, root=self.ag_root)
+
+        listed = {row["id"]: row for row in sources.listing(data_dir=self.data_dir)["sources"]}
+        self.assertIn("team", listed)
+        self.assertIn("team_2", listed)
+        self.assertEqual(listed["team_2"]["from"], "github:org/beta-team")
+
+        g_root = sources.global_skills_root(self.data_dir)
+        self.assertEqual(json.loads((g_root / "alpha_only" / "origin.json").read_text(encoding="utf-8"))["skill_source"], "team")
+        self.assertEqual(json.loads((g_root / "beta_only" / "origin.json").read_text(encoding="utf-8"))["skill_source"], "team_2")
+        self.assertEqual(json.loads((g_root / "beta_exec" / "origin.json").read_text(encoding="utf-8"))["skill_source"], "team_2")
+
+        removed = sources.remove(None, "team_2", keep=False, data_dir=self.data_dir)
+        self.assertEqual(removed["removed"], "team_2")
+        self.assertEqual(sorted(removed["skills_removed"]), ["beta_exec", "beta_only"])
+        self.assertFalse((g_root / "beta_only").exists())
+        self.assertFalse((g_root / "beta_exec").exists())
+        self.assertTrue((g_root / "alpha_only").is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()
