@@ -718,6 +718,11 @@ class _LifeCommonsMixin:
                 self.commons_space.unregister_feed_listener(self.identity.id)
             except Exception:
                 pass
+            if hasattr(self.commons_space, "unregister_member"):
+                try:
+                    self.commons_space.unregister_member(self.identity.id)
+                except Exception:
+                    pass
         self.commons_space = commons_space
         commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
         pres = self.identity.presence() or {}
