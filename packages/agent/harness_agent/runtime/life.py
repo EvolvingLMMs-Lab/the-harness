@@ -2386,65 +2386,12 @@ class Life(
                 facts["room_from_owner"] = True
         if isinstance(action, dict):
             facts["action"] = action
-        # Build objective open loops for continuous cognitive dynamics & analytic flip-clock crossings
-        # (zero hidden timers: strictly derived from live intentions, unread world changes, and quiet time).
-        unread_world_changes = 0
-        oldest_pending_ts: float | None = None
-        world = getattr(self, "world", None)
-        if world is not None:
-            try:
-                pending_world = world.pending_for(self.identity.id)
-                unread_world_changes = len(pending_world)
-                for pev in pending_world:
-                    pts = pev.get("time") if isinstance(pev, dict) else None
-                    if isinstance(pts, (int, float)) and pts > 0:
-                        if oldest_pending_ts is None or float(pts) < oldest_pending_ts:
-                            oldest_pending_ts = float(pts)
-            except Exception:
-                unread_world_changes = 0
+        unread_world_changes, loops = self._build_drive_loops(
+            now=t,
+            last_act=last_act,
+            has_pending_work=has_pending_work,
+        )
         facts["unread_world_changes"] = unread_world_changes
-        loops: list[dict] = []
-        try:
-            for item in self.intentions.all() if hasattr(self, "intentions") else ():
-                if not isinstance(item, dict):
-                    continue
-                st = str(item.get("status") or "").strip().lower()
-                if st not in ("active", "incubating"):
-                    continue
-                created = float(item.get("created") or item.get("touched_at") or last_act or t)
-                itags = {"world", "explore", "probe"}
-                for k in ("kind", "place"):
-                    v = str(item.get(k) or "").strip().lower()
-                    if v:
-                        itags.add(v)
-                loops.append({
-                    "id": str(item.get("id") or ""),
-                    "status": st,
-                    "created_at": created,
-                    "salience": 0.45 if st == "active" else 0.28,
-                    "tau_seconds": 3600.0,
-                    "tags": sorted(itags),
-                })
-        except Exception:
-            pass
-        if unread_world_changes > 0:
-            loops.append({
-                "id": "world_unread_changes",
-                "status": "active",
-                "created_at": oldest_pending_ts if oldest_pending_ts is not None else max(0.0, t - 60.0),
-                "salience": round(min(0.65, 0.28 + 0.10 * unread_world_changes), 4),
-                "tau_seconds": 240.0,
-                "tags": ["world", "explore", "probe", "novelty"],
-            })
-        if not has_pending_work:
-            loops.append({
-                "id": "ambient_quiet_tension",
-                "status": "incubating",
-                "created_at": float(last_act),
-                "salience": 0.42,
-                "tau_seconds": 600.0,
-                "tags": ["idle", "body", "rest", "world", "explore"],
-            })
         return {"event": event, "action": action, "facts": facts, "now": t, "loops": loops}
 
     @staticmethod
@@ -3268,62 +3215,7 @@ class Life(
                 if (taken.get("answer") or {}).get("notify") == "limit":
                     self._sleep_notified = True
                 self._answer(MAIN, taken, view=sit_view)
-        # Analytic flip-clock evaluation for continuous-drive branches (`body_idle_settle` /
-        # `cognitive_world_probe`): zero polling timers — dispatches `world.idle` ONLY when an
-        # enabled `drive_gte` node actually crosses its threshold at `now` or `next_flip_time`.
         self._tick_drive_flip(sit_view, now=now)
-
-    def _tick_drive_flip(self, sit_view: dict, *, now: float) -> None:
-        if self.busy or self.asleep_since or self.paused:
-            return
-        if not hasattr(self.tree, "next_flip_time") or not hasattr(self.tree, "dynamics"):
-            return
-        loops = tuple(sit_view.get("loops") or ())
-        dyn = self.tree.dynamics
-        should_probe = bool(self._next_world_flip_at is not None and now >= self._next_world_flip_at)
-        if not should_probe:
-            for node in self.tree.data.get("nodes") or ():
-                if not isinstance(node, dict) or not node.get("enabled", True):
-                    continue
-                if node.get("parent") != "cognitive_branches":
-                    continue
-                when = node.get("when")
-                if not isinstance(when, dict):
-                    continue
-                # Extract top-level or `all` `drive_gte` threshold cheaply without mutating state.
-                thresh = None
-                if "drive_gte" in when:
-                    thresh = float(when["drive_gte"])
-                elif isinstance(when.get("all"), list):
-                    for clause in when["all"]:
-                        if isinstance(clause, dict) and "drive_gte" in clause:
-                            thresh = float(clause["drive_gte"])
-                            break
-                if thresh is not None and dyn.effective_drive(node, now=now, loops=loops) >= thresh:
-                    should_probe = True
-                    break
-        if should_probe:
-            idle_ev = {
-                "kind": "world.idle",
-                "scope": "internal",
-                "place": "main",
-                "time": now,
-                "data": {
-                    "idle_seconds": sit_view.get("facts", {}).get("idle_seconds", 0.0),
-                    "unread_world_changes": sit_view.get("facts", {}).get("unread_world_changes", 0),
-                },
-            }
-            idle_view = {**sit_view, "event": idle_ev}
-            res = self.tree.judge_tick(idle_view)
-            for taken in res.taken:
-                path = taken.get("path") or ()
-                if "cognitive_branches" in path or str(taken.get("node") or "") in ("body_idle_settle", "cognitive_world_probe"):
-                    self._answer(MAIN, taken, idle_ev, view=idle_view)
-                    break
-        try:
-            self._next_world_flip_at = self.tree.next_flip_time(now=now, loops=loops)
-        except Exception:
-            self._next_world_flip_at = None
 
     def _release_cooldown_waiting(self, now: float) -> None:
         """Re-route chats whose waiting events were suppressed solely by a BT cooldown
