@@ -38,6 +38,37 @@ class _LifeTreeMixin:
         except Exception:
             self._boot_upgrade_report = None
 
+    def _record_precursor(self, node_name: str, event_kind: str, chat: str, now: float) -> None:
+        """Record a recent non-wake precursor node firing for causal credit propagation."""
+        clean_node = str(node_name or "").strip()
+        if not clean_node:
+            return
+        buf = getattr(self, "_recent_precursors", None)
+        if not isinstance(buf, list):
+            buf = []
+            self._recent_precursors = buf
+        buf.append((clean_node, str(event_kind or ""), float(now), str(chat or MAIN)))
+        if len(buf) > 24:
+            del buf[:-24]
+
+    def _recent_precursors_for(self, chat: str, now: float, *, window: float = 1800.0) -> list[str]:
+        """Return recent causal precursor node names (most recent first) within `window` seconds."""
+        buf = getattr(self, "_recent_precursors", None)
+        if not isinstance(buf, list) or not buf:
+            return []
+        cutoff = float(now) - max(1.0, float(window))
+        out: list[str] = []
+        for nname, _ek, ts, c in reversed(buf):
+            if ts < cutoff:
+                continue
+            if c not in (chat, MAIN) and chat != MAIN:
+                continue
+            if nname not in out:
+                out.append(nname)
+                if len(out) >= 6:
+                    break
+        return out
+
     def _record_settled_turn_episode(
         self,
         chat: str,
@@ -78,6 +109,15 @@ class _LifeTreeMixin:
                     if ev_k not in verbs:
                         verbs.append(ev_k)
             ctx_nodes = list((getattr(self, "_last_assembled_context_nodes", None) or {}).get(chat) or ())
+            now_ts = float(self.clock())
+            precursors = [p for p in self._recent_precursors_for(chat, now_ts) if p != branch]
+            competing_waiting = sum(
+                len(evs or ())
+                for c, evs in (getattr(self, "waiting", None) or {}).items()
+                if c != chat
+            )
+            budget_ratio = self._world_budget_ratio() if hasattr(self, "_world_budget_ratio") else 1.0
+            crowding_cost = min(0.4, 0.1 * competing_waiting) + (0.2 if budget_ratio < 0.25 else 0.0)
             self.maintenance.record_settled_episode(
                 chat=chat,
                 branch=branch,
@@ -86,8 +126,10 @@ class _LifeTreeMixin:
                 was_silent=bool(ended_silently and not has_substantive_work),
                 has_substantive_work=bool(has_substantive_work),
                 context_nodes=ctx_nodes,
+                precursor_nodes=precursors,
+                crowding_cost=crowding_cost,
                 status="completed",
-                now=float(self.clock()),
+                now=now_ts,
             )
         except Exception:
             pass
@@ -1632,6 +1674,13 @@ class _LifeTreeMixin:
         actor = str(ev.get("actor") or "").strip()
         place = str(ev.get("place") or "").strip() or None
         ev_ver = int(ev.get("version") or ev.get("world_seq") or 0)
+        if kind == "world.rule.room_active":
+            # Room messages already have native etiquette-aware delivery (`commons.message`,
+            # including sidebar bystander suppression). Keep `room_active` in WorldEngine state
+            # and `unread_world_changes` without bypassing room etiquette with a duplicate wake.
+            return
+        if kind == "world.rule.artifact_collided" and actor == aid and not ev.get("multi_author"):
+            return
         if kind == "world.peer_observed":
             # Room messages & ambient member updates already have native ASP delivery
             # (`commons.message`, `commons.presence`, `commons.body`); avoid duplicating them
@@ -1640,7 +1689,7 @@ class _LifeTreeMixin:
             if aid not in targets:
                 return
             src_kind = str(ev.get("source_event_kind") or "")
-            if src_kind in ("world.room_updated", "world.agent_updated"):
+            if src_kind in ("world.room_updated", "world.agent_updated", "world.rule.room_active"):
                 if ev_ver > 0:
                     self.world.advance_watermark(aid, ev_ver)
                 return
