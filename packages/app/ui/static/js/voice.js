@@ -130,7 +130,8 @@ export function voiceBarHtml() {
         + `<div class="vb-wave" aria-hidden="true">${spans}</div>`
         + `<span class="vb-time">0:00</span>`
         + `<button type="button" class="vb-btn vb-cancel" data-act="voice-cancel" aria-label="${tt('取消录音', 'Cancel recording')}" data-tip="${tt('取消 (Esc)', 'Cancel (Esc)')}">${icon('close', 14)}</button>`
-        + `<button type="button" class="vb-btn vb-done" data-act="voice-done" aria-label="${tt('完成并转写', 'Finish and transcribe')}" data-tip="${tt('完成转写', 'Transcribe')}">${icon('check', 14)}</button>`
+        + `<button type="button" class="vb-btn vb-done" data-act="voice-done" aria-label="${tt('转写到输入框', 'Transcribe to composer')}" data-tip="${tt('转写到输入框', 'Insert into composer')}">${icon('check', 14)}</button>`
+        + `<button type="button" class="vb-btn vb-send" data-act="voice-send" aria-label="${tt('转写并直接发送', 'Transcribe and send')}" data-tip="${tt('转写并发送 (Enter)', 'Transcribe & send (Enter)')}">${icon('send', 14)}</button>`
         + `</div>`
 }
 
@@ -147,11 +148,18 @@ function blobToBase64(blob) {
     })
 }
 
+function detectLanguageHint() {
+    const lang = (typeof document !== 'undefined' && document.documentElement && document.documentElement.lang) || ''
+    if (lang.toLowerCase().startsWith('zh')) return 'zh'
+    return ''
+}
+
 export async function transcribeBlob(blob, mime = '') {
     recState.transcribing = true
     emitState()
     try {
         const b64 = await blobToBase64(blob)
+        const language = detectLanguageHint()
         const res = await fetch('/api/app/voice', {
             method: 'POST',
             headers: authHeaders(true),
@@ -159,6 +167,7 @@ export async function transcribeBlob(blob, mime = '') {
                 action: 'transcribe',
                 audio_base64: b64,
                 mime: mime || blob.type || 'audio/webm',
+                ...(language ? { language } : {}),
             }),
         })
         const data = await res.json().catch(() => null)
@@ -204,12 +213,12 @@ export async function startRecording(onTranscript) {
     }
 }
 
-export async function stopRecording({ cancel = false } = {}) {
+export async function stopRecording({ cancel = false, onTranscript: overrideCallback = null } = {}) {
     if (!recState.recording || !recState.recorder) return null
     const recorder = recState.recorder
     const stream = recState.stream
     const mime = recState.mime
-    const onTranscript = recState.onTranscript
+    const onTranscript = typeof overrideCallback === 'function' ? overrideCallback : recState.onTranscript
     recState.recording = false
     recState.recorder = null
     recState.stream = null
@@ -255,6 +264,8 @@ export function syncComposerButtons() {
         if (st) st.textContent = recState.transcribing ? tt('本地转写中…', 'Transcribing…') : tt('正在聆听…', 'Listening…')
         const doneBtn = bar.querySelector('.vb-done')
         if (doneBtn) doneBtn.disabled = recState.transcribing
+        const sendBtn = bar.querySelector('.vb-send')
+        if (sendBtn) sendBtn.disabled = recState.transcribing
     }
     if (micBtn) {
         micBtn.classList.toggle('is-recording', recState.recording)

@@ -581,8 +581,8 @@ dialog.att-lightbox.is-image::backdrop { background: transparent; backdrop-filte
 .pg-voice-bar .vb-time { font: 400 12px var(--ar-mono); color: var(--ar-muted); min-width: 34px; text-align: right; flex: none; }
 .pg-voice-bar .vb-btn { width: 26px; height: 26px; border-radius: 999px; display: grid; place-items: center; flex: none; border: 1px solid var(--ar-line); background: transparent; color: var(--ar-muted); cursor: pointer; }
 .pg-voice-bar .vb-btn:hover:not(:disabled) { background: var(--ar-raise); color: var(--ar-fg); border-color: var(--ar-accent); }
-.pg-voice-bar .vb-done { background: var(--ar-fg); color: var(--ar-bg); border-color: var(--ar-fg); }
-.pg-voice-bar .vb-done:hover:not(:disabled) { opacity: .88; background: var(--ar-fg); color: var(--ar-bg); }
+.pg-voice-bar .vb-send { background: var(--ar-fg); color: var(--ar-bg); border-color: var(--ar-fg); }
+.pg-voice-bar .vb-send:hover:not(:disabled) { opacity: .88; background: var(--ar-fg); color: var(--ar-bg); }
 .pg-voice-bar .vb-btn:disabled { opacity: .4; cursor: progress; }
 .pg-tools .send, .pg-tools .stop, .pg-tools .voice-mic { width: 28px; height: 28px; display: grid; place-items: center; flex: none; border-radius: var(--r-pill, 999px); }
 .pg-tools .voice-mic { border: 1px solid var(--ar-line); color: var(--ar-muted); background: transparent; transition: background .12s ease, border-color .12s ease, color .12s ease, transform .08s ease; }

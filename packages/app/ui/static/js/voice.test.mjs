@@ -23,12 +23,13 @@ globalThis.FileReader = class FakeFileReader {
 
 const voice = await import('./voice.js')
 
-test('voiceBarHtml renders inline dictation waveform bar with cancel and done buttons', () => {
+test('voiceBarHtml renders inline dictation waveform bar with cancel, insert, and direct-send buttons', () => {
     const html = voice.voiceBarHtml()
     assert.ok(html.includes('class="pg-voice-bar"'))
     assert.ok(html.includes('class="vb-wave"'))
     assert.ok(html.includes('data-act="voice-cancel"'))
     assert.ok(html.includes('data-act="voice-done"'))
+    assert.ok(html.includes('data-act="voice-send"'))
 })
 
 test('formatRecTime formats elapsed milliseconds as m:ss', () => {
@@ -37,12 +38,13 @@ test('formatRecTime formats elapsed milliseconds as m:ss', () => {
     assert.equal(voice.formatRecTime(65000), '1:05')
 })
 
-test('transcribeBlob sends audio_base64 to /api/app/voice and returns transcript', async () => {
+test('transcribeBlob sends audio_base64 and language hint to /api/app/voice', async () => {
     const blob = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/webm' })
     const text = await voice.transcribeBlob(blob, 'audio/webm')
     assert.equal(text, '你好 Ghost Bot')
     assert.equal(lastRequest.url, '/api/app/voice')
     assert.equal(lastRequest.body.action, 'transcribe')
     assert.equal(lastRequest.body.audio_base64, 'AQID')
+    assert.equal(lastRequest.body.language, 'zh')
     assert.equal(voice.isTranscribing(), false)
 })

@@ -806,13 +806,20 @@ export function mount(app) {
         if (!text) return
         insertText(text)
     }
+    const sendVoiceText = async (text) => {
+        if (!text) return
+        const existing = area().value.trim()
+        const combined = existing ? `${existing} ${text}` : text
+        await send(app, combined)
+    }
     const toggleDictation = () => {
-        if (voice.isRecording()) voice.stopRecording()
+        if (voice.isRecording()) voice.stopRecording({ onTranscript: insertVoiceText })
         else if (!voice.isTranscribing()) voice.startRecording(insertVoiceText)
     }
     const micBtn = form.querySelector('.voice-mic')
     const cancelBtn = form.querySelector('.vb-cancel')
     const doneBtn = form.querySelector('.vb-done')
+    const sendVoiceBtn = form.querySelector('.vb-send')
     if (micBtn) {
         micBtn.addEventListener('click', (e) => {
             e.preventDefault()
@@ -829,7 +836,13 @@ export function mount(app) {
     if (doneBtn) {
         doneBtn.addEventListener('click', (e) => {
             e.preventDefault()
-            voice.stopRecording()
+            voice.stopRecording({ onTranscript: insertVoiceText })
+        })
+    }
+    if (sendVoiceBtn) {
+        sendVoiceBtn.addEventListener('click', (e) => {
+            e.preventDefault()
+            voice.stopRecording({ onTranscript: sendVoiceText })
         })
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -838,6 +851,11 @@ export function mount(app) {
                 e.preventDefault()
                 voice.stopRecording({ cancel: true })
                 focus()
+                return
+            }
+            if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && voice.isRecording()) {
+                e.preventDefault()
+                voice.stopRecording({ onTranscript: sendVoiceText })
                 return
             }
             if (e.altKey && e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
