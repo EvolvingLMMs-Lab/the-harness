@@ -1017,15 +1017,17 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
         "order": 300.0,
         "kind": "leaf",
         "invariant": "soft",
-        "decorator": {"cooldown": 120.0},
-        "about": "settled episodes or evolution event -> zero-context blank-model maintenance",
+        "decorator": {"cooldown": 300.0},
+        "about": "settled episodes (quiet >= 300s) or evolution event -> zero-context blank-model maintenance",
         "when": {
             "any": [
                 {"event": ["evolution.maintain_settled", "evolution.split_counterexample"]},
                 {
                     "all": [
                         {"fact": "settled_unmaintained_episodes", "gte": 1},
-                        {"fact": "chat_quiet_seconds", "gte": 60},
+                        {"fact": "chat_quiet_seconds", "gte": 300},
+                        {"fact": "asleep", "is": False},
+                        {"fact": "learning_mode", "in": ["on", "review_first", "replay_always"]},
                         {"fact": "busy", "is": False},
                         {"fact": "has_pending_work", "is": False},
                     ],

@@ -768,8 +768,9 @@ def pending_upgrade_remediation(
 
 
 def _is_upgradable_builtin_placeholder(name: str, node: dict[str, Any]) -> bool:
-    """Return True when `node` is a legacy builtin placeholder leaf eligible for lossless in-place upgrade
-    (e.g. `evolution_blank_maintenance` carrying the old placeholder `do.wake` instead of `builtin.evolve_blank`)."""
+    """Return True when `node` is a legacy builtin placeholder or superseded default leaf eligible for
+    lossless in-place upgrade (e.g. `evolution_blank_maintenance` carrying the old placeholder `do.wake`
+    or the earlier 60s quiet / 120s cooldown default instead of the canonical 300s gated definition)."""
     if name != "evolution_blank_maintenance" or not isinstance(node, dict):
         return False
     if node.get("invariant") != "soft" or node.get("kind") != "leaf":
@@ -777,7 +778,17 @@ def _is_upgradable_builtin_placeholder(name: str, node: dict[str, Any]) -> bool:
     if (node.get("origin") or {}).get("by") == "owner":
         return False
     ex_do = node.get("do") if isinstance(node.get("do"), dict) else {}
-    return "wake" in ex_do and "skill" not in ex_do
+    if "wake" in ex_do and "skill" not in ex_do:
+        return True
+    if ex_do.get("skill") == "builtin.evolve_blank":
+        dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
+        when = node.get("when") if isinstance(node.get("when"), dict) else {}
+        any_branches = when.get("any") if isinstance(when.get("any"), list) else []
+        if dec.get("cooldown") == 120.0 and len(any_branches) == 2 and isinstance(any_branches[1], dict):
+            all_clauses = any_branches[1].get("all")
+            if isinstance(all_clauses, list) and {"fact": "chat_quiet_seconds", "gte": 60} in all_clauses:
+                return True
+    return False
 
 
 def _detect_plane_conflicts(nodes: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:

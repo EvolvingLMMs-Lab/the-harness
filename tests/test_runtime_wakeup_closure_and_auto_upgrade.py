@@ -212,9 +212,14 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
         )
         self.assertEqual(life._view(chat=MAIN, now=clock())["facts"]["settled_unmaintained_episodes"], 1)
 
-        # Advance past chat_quiet_seconds >= 60 and run the real Life._tick() main loop
+        # Regression guard: at t=120s (< 300s quiet threshold), evolution_blank_maintenance must NOT fire spuriously
         clock.advance(120.0)
         life.paused = False
+        life._tick()
+        self.assertEqual(len(stub.calls), 0, "120s quiet must not trigger 300s-gated blank maintenance")
+
+        # Advance past chat_quiet_seconds >= 300 and run the real Life._tick() main loop
+        clock.advance(185.0)
         life._tick()
         self.assertEqual(len(stub.calls), 1)
         # Strict zero-context isolation: persona/owner secrets never leak into blank prompt
@@ -241,8 +246,8 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
             has_substantive_work=False,
             ended_silently=True,
         )
-        # Advance past evolution_blank_maintenance cooldown (120s) + quiet window
-        clock.advance(180.0)
+        # Advance past evolution_blank_maintenance cooldown (300s) + quiet window (>= 300s)
+        clock.advance(305.0)
         life.held.clear()
         life._tick()
         self.assertEqual(len(stub.calls), 2)
@@ -274,8 +279,8 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
             [{"event": "action", "verb": "read_file"}],
             has_substantive_work=True,
             ended_silently=False,
-            )
-        clock.advance(180.0)
+        )
+        clock.advance(305.0)
         life.held.clear()
         life._tick()
         self.assertEqual(len(stub.calls), 3)
