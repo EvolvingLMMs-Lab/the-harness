@@ -43,7 +43,6 @@ export function frameHtml() {
         + `<button type="button" class="pick model" data-act="model-pick" data-tip="${tt('模型', 'Model')}"></button><button type="button" class="pick effort" data-act="effort-pick" data-tip="${tt('思考强度', 'Reasoning effort')}" hidden></button>`
         + `<span class="grow"></span>`
         + `<button type="button" class="pick mode" data-act="mode-pick" data-tip="${tt('权限模式', 'Permission mode')}"></button>`
-        + `<button type="button" class="voice-tts" data-act="voice-tts" aria-label="${tt('语音朗读：已关闭（点击开启）', 'Voice read-aloud: OFF (click to enable)')}" data-tip="${tt('语音朗读：已关闭（点击开启）', 'Voice read-aloud: OFF (click to enable)')}" aria-pressed="false">${icon('volumeOff')}</button>`
         + `<button type="button" class="voice-mic" data-act="voice-mic" aria-label="${tt('语音输入（点击开始/结束）', 'Voice dictation (click or ⌥Space)')}" data-tip="${tt('语音输入（点击开始/结束）', 'Voice dictation (click or ⌥Space)')}" data-keys="⌥Space" aria-pressed="false">${icon('mic')}</button>`
         + `<button type="button" class="stop" data-act="turn-stop" aria-label="${tt('停止', 'Stop')}" data-tip="${tt('停止', 'Stop')}" data-keys="Esc" hidden>${icon('stop')}</button>`
         + `<button type="submit" class="send" disabled aria-label="${tt('发送', 'Send')}" data-tip="${tt('发送', 'Send')}" data-keys="${label('enter')}">${icon('send')}</button></div></form>`
@@ -727,7 +726,6 @@ export function mount(app) {
     mountedApp = app
     const a = area(), form = $('.pg-compose')
     a.addEventListener('input', () => {
-        voice.bargeIn('typing')
         inputChanged(); recall = null
         clearTimeout(saving)
         const mine = key(app)
@@ -801,9 +799,9 @@ export function mount(app) {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); queueSave(app) }
     })
 
-    // ── Desktop voice controls (ChatGPT Desktop / Doubao Desktop style):
+    // ── Desktop voice input (ChatGPT Desktop / Doubao Desktop style):
     // Click mic or press Option+Space to toggle inline waveform dictation -> transcribes into composer textarea;
-    // click ✓ or Option+Space to finish, ✕ or Esc to cancel; speaker button optionally enables fast streaming TTS. ──
+    // click ✓ or Option+Space to finish, ✕ or Esc to cancel. ──
     const insertVoiceText = (text) => {
         if (!text) return
         insertText(text)
@@ -813,15 +811,8 @@ export function mount(app) {
         else if (!voice.isTranscribing()) voice.startRecording(insertVoiceText)
     }
     const micBtn = form.querySelector('.voice-mic')
-    const ttsBtn = form.querySelector('.voice-tts')
     const cancelBtn = form.querySelector('.vb-cancel')
     const doneBtn = form.querySelector('.vb-done')
-    if (ttsBtn) {
-        ttsBtn.addEventListener('click', () => {
-            voice.toggleTts()
-            voice.syncComposerButtons()
-        })
-    }
     if (micBtn) {
         micBtn.addEventListener('click', (e) => {
             e.preventDefault()
@@ -843,14 +834,11 @@ export function mount(app) {
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         window.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') {
-                if (voice.isRecording()) {
-                    e.preventDefault()
-                    voice.stopRecording({ cancel: true })
-                    focus()
-                    return
-                }
-                if (voice.isSpeaking()) voice.bargeIn('stop')
+            if (e.key === 'Escape' && voice.isRecording()) {
+                e.preventDefault()
+                voice.stopRecording({ cancel: true })
+                focus()
+                return
             }
             if (e.altKey && e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
                 if (e.repeat) { e.preventDefault(); return }

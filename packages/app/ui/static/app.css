@@ -584,11 +584,9 @@ dialog.att-lightbox.is-image::backdrop { background: transparent; backdrop-filte
 .pg-voice-bar .vb-done { background: var(--ar-fg); color: var(--ar-bg); border-color: var(--ar-fg); }
 .pg-voice-bar .vb-done:hover:not(:disabled) { opacity: .88; background: var(--ar-fg); color: var(--ar-bg); }
 .pg-voice-bar .vb-btn:disabled { opacity: .4; cursor: progress; }
-.pg-tools .send, .pg-tools .stop, .pg-tools .voice-mic, .pg-tools .voice-tts { width: 28px; height: 28px; display: grid; place-items: center; flex: none; border-radius: var(--r-pill, 999px); }
-.pg-tools .voice-mic, .pg-tools .voice-tts { border: 1px solid var(--ar-line); color: var(--ar-muted); background: transparent; transition: background .12s ease, border-color .12s ease, color .12s ease, transform .08s ease; }
-.pg-tools .voice-mic:hover, .pg-tools .voice-tts:hover { border-color: var(--ar-accent); color: var(--ar-fg); background: var(--ar-raise); }
-.pg-tools .voice-tts.is-on { color: var(--ar-fg); border-color: color-mix(in srgb, var(--ar-accent) 55%, var(--ar-line)); }
-.pg-tools .voice-tts.is-speaking { color: var(--ar-accent); border-color: var(--ar-accent); background: color-mix(in srgb, var(--ar-accent) 14%, transparent); animation: voice-pulse 1.2s ease-in-out infinite; }
+.pg-tools .send, .pg-tools .stop, .pg-tools .voice-mic { width: 28px; height: 28px; display: grid; place-items: center; flex: none; border-radius: var(--r-pill, 999px); }
+.pg-tools .voice-mic { border: 1px solid var(--ar-line); color: var(--ar-muted); background: transparent; transition: background .12s ease, border-color .12s ease, color .12s ease, transform .08s ease; }
+.pg-tools .voice-mic:hover { border-color: var(--ar-accent); color: var(--ar-fg); background: var(--ar-raise); }
 .pg-tools .voice-mic.is-recording { color: #fff; border-color: var(--ar-outcome-failed); background: var(--ar-outcome-failed); transform: scale(1.06); animation: voice-pulse 0.9s ease-in-out infinite; }
 .pg-tools .voice-mic.is-transcribing { color: var(--ar-accent); border-color: var(--ar-accent); opacity: .75; cursor: progress; }
 @keyframes voice-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ar-accent) 35%, transparent); } 50% { box-shadow: 0 0 0 5px transparent; } }

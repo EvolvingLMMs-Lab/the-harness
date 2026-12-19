@@ -29,7 +29,6 @@ import * as thread from './thread.js'
 import { reconcilePending, collectPreviewHandoff, mergeChatRecords, inspectErrorTurn, formatErrorCopy } from './chat.js'
 import { attachmentUrl } from './attachments.js'
 import * as composer from './composer.js'
-import * as voice from './voice.js'
 import { chatBarState } from './chat-state.js'
 import * as statusbar from './statusbar.js'
 import * as panel from './panel.js'
@@ -501,7 +500,6 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         || prevCtx.input_tokens !== curCtx.input_tokens
         || prevCtx.window !== curCtx.window
     drawChat()
-    voice.onChatPayload(`${id}/${chat}`, { live: app.live[chat], unseen, initial, nowBusy })
     if (!initial && addedRecords) {
         for (const rec of unseen) {
             if (rec && rec.event === 'preview' && rec.url) {
@@ -1282,8 +1280,7 @@ async function rewindTo(seq, { resend = false } = {}) {
     app.last[chat] = kept.length ? kept[kept.length - 1].seq : 0
     app.live[chat] = null
     closeChatStream()
-    drawChat()
-    voice.onChatPayload(`${id}/${chat}`, { live: app.live[chat], unseen, initial, nowBusy }); sidebar.draw(app); panel.render(app, { force: true })
+    drawChat(); sidebar.draw(app); panel.render(app, { force: true })
     ensureChatStream()
     if (resend && rw.text) {
         await composer.send(app, rw.text)
