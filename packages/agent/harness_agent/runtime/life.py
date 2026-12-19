@@ -1042,6 +1042,11 @@ class Life(
                     self.commons_space.unregister_feed_listener(self.identity.id)
                 except Exception:
                     pass
+                if hasattr(self.commons_space, "unregister_member"):
+                    try:
+                        self.commons_space.unregister_member(self.identity.id)
+                    except Exception:
+                        pass
             try:
                 self.chats.record(MAIN, "life", state="stopped")
             except Exception:
