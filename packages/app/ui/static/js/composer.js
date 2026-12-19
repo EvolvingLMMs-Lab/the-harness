@@ -22,6 +22,7 @@ import { label } from './keys.js'
 import * as models from './models.js'
 import * as onboarding from './onboarding.js'
 import * as plugins from './plugins.js'
+import * as voice from './voice.js'
 
 const drafts = perChat('draft')
 const state = new Map() // "identity/chat" -> {files: [attachment], editing: queued id | null}
@@ -42,6 +43,8 @@ export function frameHtml() {
         + `<button type="button" class="pick model" data-act="model-pick" data-tip="${tt('模型', 'Model')}"></button><button type="button" class="pick effort" data-act="effort-pick" data-tip="${tt('思考强度', 'Reasoning effort')}" hidden></button>`
         + `<span class="grow"></span>`
         + `<button type="button" class="pick mode" data-act="mode-pick" data-tip="${tt('权限模式', 'Permission mode')}"></button>`
+        + `<button type="button" class="voice-tts" data-act="voice-tts" aria-label="${tt('流式语音朗读', 'Streaming voice read-aloud')}" data-tip="${tt('流式语音朗读（开/关）', 'Streaming voice read-aloud (on/off)')}" aria-pressed="true">${icon('volume')}</button>`
+        + `<button type="button" class="voice-mic" data-act="voice-mic" aria-label="${tt('按住说话', 'Hold to talk')}" data-tip="${tt('按住说话，松开发送', 'Hold to talk, release to send')}" data-keys="⌥Space" aria-pressed="false">${icon('mic')}</button>`
         + `<button type="button" class="stop" data-act="turn-stop" aria-label="${tt('停止', 'Stop')}" data-tip="${tt('停止', 'Stop')}" data-keys="Esc" hidden>${icon('stop')}</button>`
         + `<button type="submit" class="send" disabled aria-label="${tt('发送', 'Send')}" data-tip="${tt('发送', 'Send')}" data-keys="${label('enter')}">${icon('send')}</button></div></form>`
 }
@@ -724,6 +727,7 @@ export function mount(app) {
     mountedApp = app
     const a = area(), form = $('.pg-compose')
     a.addEventListener('input', () => {
+        voice.bargeIn('typing')
         inputChanged(); recall = null
         clearTimeout(saving)
         const mine = key(app)
@@ -796,6 +800,67 @@ export function mount(app) {
         if (e.target.tagName !== 'TEXTAREA' || e.isComposing || e.keyCode === 229) return
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); queueSave(app) }
     })
+
+    // ── Desktop voice controls: Push-to-Talk (mic button & Option+Space) + streaming TTS toggle + Barge-in ──
+    const sendVoiceText = async (text) => {
+        if (!text) return
+        await send(app, text)
+    }
+    const micBtn = form.querySelector('.voice-mic')
+    const ttsBtn = form.querySelector('.voice-tts')
+    if (ttsBtn) {
+        ttsBtn.addEventListener('click', () => {
+            voice.toggleTts()
+            voice.syncComposerButtons()
+        })
+    }
+    if (micBtn) {
+        let pointerHeld = false
+        micBtn.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return
+            e.preventDefault()
+            pointerHeld = true
+            try { micBtn.setPointerCapture(e.pointerId) } catch { /* ignore */ }
+            voice.startRecording(sendVoiceText)
+        })
+        const releasePointer = () => {
+            if (!pointerHeld) return
+            pointerHeld = false
+            voice.stopRecording()
+        }
+        micBtn.addEventListener('pointerup', releasePointer)
+        micBtn.addEventListener('pointercancel', releasePointer)
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        let pttHotkeyHeld = false
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && voice.isSpeaking()) {
+                voice.bargeIn('stop')
+            }
+            if (e.altKey && e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                if (e.repeat || pttHotkeyHeld) { e.preventDefault(); return }
+                e.preventDefault()
+                pttHotkeyHeld = true
+                voice.startRecording(sendVoiceText)
+            }
+        })
+        window.addEventListener('keyup', (e) => {
+            if (!pttHotkeyHeld) return
+            if (e.code === 'Space' || e.key === 'Alt') {
+                e.preventDefault()
+                pttHotkeyHeld = false
+                voice.stopRecording()
+            }
+        })
+        window.addEventListener('blur', () => {
+            if (pttHotkeyHeld) {
+                pttHotkeyHeld = false
+                voice.stopRecording({ cancel: true })
+            }
+        })
+    }
+    voice.onVoiceState(() => voice.syncComposerButtons())
+    voice.syncComposerButtons()
 }
 
 // The chat that is open changed: its own draft and attachments.

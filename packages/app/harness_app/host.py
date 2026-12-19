@@ -37,6 +37,7 @@ from .attachments import PDF_MIME, file_response, serve_attachment as attachment
 from .github_star import github_star
 from .overview import overview
 from .update import update
+from .voice import voice
 
 pages = {"/": "index.html"}
 
@@ -1791,4 +1792,4 @@ api = {"elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": ru
        "ssh_hosts": ssh_hosts, "ssh_probe": ssh_probe, "ssh_browse": ssh_browse,
        "artifacts": artifacts, "artifact": artifact, "attachments": attachments,
        "overview": overview, "folders": folders, "about": about, "update": update,
-       "github_star": github_star}
+       "github_star": github_star, "voice": voice}
