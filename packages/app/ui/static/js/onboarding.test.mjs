@@ -311,6 +311,7 @@ test('BDD: Add provider (first=false) defaults checkbox unchecked, sends set_def
         seconds: 0.3,
         efforts: ['low', 'high'],
         is_default: !!body.set_default,
+        default_updated: !!body.set_default,
     })
 
     const d = await modelDialog({}, { first: false })
@@ -361,6 +362,7 @@ test('BDD: Add provider with user checking [data-set-default] sends set_default=
         seconds: 0.2,
         efforts: ['low', 'high'],
         is_default: !!body.set_default,
+        default_updated: !!body.set_default,
     })
 
     const d = await modelDialog({}, { first: false })
@@ -389,6 +391,7 @@ test('BDD: First-run onboarding (first=true) hides checkbox and always sends set
         seconds: 0.2,
         efforts: ['low', 'high'],
         is_default: true,
+        default_updated: true,
     })
 
     const d = await modelDialog({}, { first: true })
@@ -404,7 +407,7 @@ test('BDD: First-run onboarding (first=true) hides checkbox and always sends set
     assert.ok(d.querySelector('[data-ke]'))
 })
 
-test('BDD: Backend auto-fallback (is_default=true when unchecked) unlocks effort control and preserves default on model switch', async () => {
+test('BDD: Backend auto-fallback (default_updated=true when unchecked) unlocks effort control and preserves default on model switch', async () => {
     resetState()
     onboardResponse = (body) => ({
         ok: true,
@@ -413,7 +416,8 @@ test('BDD: Backend auto-fallback (is_default=true when unchecked) unlocks effort
         source: 'OpenAI',
         seconds: 0.2,
         efforts: ['low', 'high'],
-        is_default: true, // Backend auto-promoted because no ready default existed
+        is_default: true,
+        default_updated: true, // Backend auto-promoted because no ready default existed
     })
 
     const d = await modelDialog({}, { first: false })
@@ -449,6 +453,7 @@ test('BDD: Explicit setDefault=true with first=false hides checkbox and sends se
         seconds: 0.2,
         efforts: ['low', 'high'],
         is_default: true,
+        default_updated: true,
     })
 
     const d = await modelDialog({}, { first: false, setDefault: true })
@@ -462,4 +467,44 @@ test('BDD: Explicit setDefault=true with first=false hides checkbox and sends se
     assert.equal(onboardReqs.length, 1)
     assert.equal(onboardReqs[0].body.set_default, true)
     assert.ok(d.querySelector('[data-ke]'))
+})
+
+test('BDD: Existing ready default matched by the tested model (default_updated=false) keeps keptBox non-default and never overwrites global default', async () => {
+    resetState()
+    onboardResponse = (body) => ({
+        ok: true,
+        provider: body.provider,
+        model: body.model,
+        source: 'OpenAI',
+        seconds: 0.2,
+        efforts: ['low', 'high'],
+        is_default: body.model === 'gpt-5', // saved entry happens to equal the pre-existing global default openai/gpt-5
+        default_updated: false,
+    })
+
+    const d = await modelDialog({}, { first: false })
+    await flush()
+
+    await d.querySelector('[data-try]').click()
+    await flush()
+
+    assert.equal(requests.filter((r) => r.url === '/api/app/onboard')[0].body.set_default, false)
+    assert.equal(d.querySelector('[data-ke]'), null, 'Matching the existing default must not unlock global effort control')
+    assert.equal(requests.filter((r) => r.url === '/api/app/settings').length, 0)
+
+    // Picking gpt-5-mini in keptBox stays non-default: set_default=false and no /api/app/settings write.
+    const input = d.querySelector('.mcb-in')
+    assert.ok(input)
+    await input.click()
+    await flush()
+    const miniItem = doc.body.querySelectorAll('.mi').find((el) => el.dataset.mcbId === 'gpt-5-mini')
+    assert.ok(miniItem)
+    await miniItem.click()
+    await flush()
+
+    const onboardReqs = requests.filter((r) => r.url === '/api/app/onboard')
+    assert.equal(onboardReqs.length, 2)
+    assert.equal(onboardReqs[1].body.model, 'gpt-5-mini')
+    assert.equal(onboardReqs[1].body.set_default, false, 'Switching model must keep set_default=false when the default was not updated')
+    assert.equal(requests.filter((r) => r.url === '/api/app/settings').length, 0, 'Switching model must not reset global reasoning_effort')
 })

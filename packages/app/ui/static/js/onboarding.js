@@ -154,7 +154,7 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
             res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
             const r = await post('/api/app/onboard', { provider: entry.provider, model: targetModel, base_url: entry.base_url || null, set_default: activeAsDefault })
             if (r.ok && r.data && r.data.ok) {
-                activeAsDefault = r.data.is_default !== false
+                activeAsDefault = r.data.default_updated !== false
                 res.innerHTML = `<span class="c-done">✓ ${activeAsDefault
                     ? tt(`${models.modelLabel(r.data)} 连接成功 · ${r.data.seconds} 秒 · 已保存`, `${models.modelLabel(r.data)} connected · ${r.data.seconds} s · saved`)
                     : tt(`${models.modelLabel(r.data)} 连接成功 · ${r.data.seconds} 秒 · 已保存（默认模型未更改）`, `${models.modelLabel(r.data)} connected · ${r.data.seconds} s · saved (default model unchanged)`)}</span>`
@@ -470,7 +470,7 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
         res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
         const r = await post('/api/app/onboard', body)
         if (r.ok && r.data && r.data.ok) {
-            const asDefault = r.data.is_default !== false
+            const asDefault = r.data.default_updated !== false
             f.chosenProvider = body.provider
             res.innerHTML = `<span class="c-done">✓ ${asDefault
                 ? tt(`${r.data.source || '模型'} 连接成功 · ${r.data.seconds} 秒 · 已保存`, `${r.data.source || 'Model'} connected · ${r.data.seconds} s · saved`)

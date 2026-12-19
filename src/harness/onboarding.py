@@ -82,6 +82,12 @@ def kept_ready(directory: Path) -> bool:
     return selected is not None and _key_kept(Path(directory), selected)
 
 
+def promotes_default(directory: Path, set_default: bool = True) -> bool:
+    """Whether saving a source now writes the global default: when asked to (`set_default`), or
+    when no ready default exists yet."""
+    return bool(set_default) or not kept_ready(Path(directory))
+
+
 def _selected(directory: Path) -> dict | None:
     from . import model_list
 
@@ -921,7 +927,7 @@ def choose(directory: Path, choice: dict, key: str | None = None, log=None, *, s
     from .settings import Credentials
 
     directory = Path(directory)
-    should_set_default = bool(set_default) or not kept_ready(directory)
+    should_set_default = promotes_default(directory, set_default)
     entry = entry_of(choice)
     provider = providers.PROVIDERS.get(entry["provider"])
     if provider is not None and provider.key_env:

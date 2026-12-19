@@ -315,7 +315,8 @@ class TaskHost:
         model on this computer. It is asked for one word first (onboarding.tryout) and kept
         only when it answers; {"ok": False, "detail", "fix"} says why it did not. When
         `set_default` is False and a ready global default already exists, the source is saved
-        without overwriting the global default."""
+        without overwriting the global default. `default_updated` says whether this request
+        wrote the global default; `is_default` only says the saved entry matches it."""
         from .. import model_list, onboarding
         from ..problems import explain
 
@@ -334,6 +335,7 @@ class TaskHost:
             problem = explain(error)
             return {"ok": False, "detail": problem.reason, "fix": problem.fix, "code": problem.code,
                     **onboarding.sign_in_offer(body.get("provider"), problem)}
+        default_updated = onboarding.promotes_default(self.directory, set_default)
         entry = onboarding.choose(self.directory, body, key, set_default=set_default)
         self.credentials.load()
         try:
@@ -342,7 +344,7 @@ class TaskHost:
         except (ValueError, OSError):
             is_default = False
         return {"ok": True, "detail": f"answered in {tried['seconds']} s", "seconds": tried["seconds"],
-                "is_default": is_default, **self._named(entry)}
+                "is_default": is_default, "default_updated": default_updated, **self._named(entry)}
 
     def config(self, model=None, kind=None, profile=None, *, choice=None, effort=None, model_options=None,
                agents=None, environments: bool = True, resident: bool = False, include_mcp: bool = True,

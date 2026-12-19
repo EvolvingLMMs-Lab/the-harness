@@ -591,6 +591,7 @@ class CatalogTransientCredentialsTests(unittest.TestCase):
             })
             self.assertTrue(r0["ok"])
             self.assertTrue(r0["is_default"])
+            self.assertTrue(r0["default_updated"], "no ready default existed, so the request wrote it")
             self.assertEqual(providers.load(self.directory)["provider"], "openrouter")
 
             # 2. Existing ready default: set_default=False saves key + model_list, preserves default, reports is_default=False.
@@ -602,6 +603,7 @@ class CatalogTransientCredentialsTests(unittest.TestCase):
             })
             self.assertTrue(r1["ok"])
             self.assertFalse(r1["is_default"])
+            self.assertFalse(r1["default_updated"])
             self.assertEqual(providers.load(self.directory)["provider"], "openrouter")
             self.assertEqual(providers.load(self.directory)["model"], "deepseek/deepseek-v4.1-flash")
             self.assertEqual(Credentials(self.directory, ["OPENAI_API_KEY"]).secret("OPENAI_API_KEY"), "sk-openai-1")
@@ -627,6 +629,37 @@ class CatalogTransientCredentialsTests(unittest.TestCase):
             self.assertTrue(r3["is_default"])
             self.assertEqual(providers.load(self.directory)["provider"], "openai")
             self.assertEqual(providers.load(self.directory)["model"], "gpt-5")
+
+    def test_set_model_matching_existing_default_does_not_claim_default_update(self):
+        """Regression: re-testing the pre-existing global default with set_default=False reports
+        is_default=True (the saved entry has the same id) but default_updated=False, so the keptBox
+        stays non-default and a later model switch must not overwrite the global default."""
+        from harness.host.tasks import TaskHost
+
+        app = TaskHost(self.directory)
+        self.addCleanup(app.close)
+
+        with mock.patch.object(onboarding, "tryout", return_value={"seconds": 0.2}), \
+                mock.patch.object(onboarding, "offered", return_value={"models": [], "current": None, "efforts": []}):
+            # Existing ready global default: openai/gpt-5 with reasoning_effort=high.
+            seeded = onboarding.choose(self.directory, {"provider": "openai", "model": "gpt-5", "base_url": None}, "sk-openai-1")
+            settings.change(self.directory, lambda data: data.setdefault("model", {}).update({"reasoning_effort": "high"}))
+            self.assertEqual((seeded["provider"], seeded["model"]), ("openai", "gpt-5"))
+
+            # Add-provider dialog: unchecked set_default, test model happens to equal the global default.
+            r0 = app.set_model({"provider": "openai", "model": "gpt-5", "key": "sk-openai-1", "set_default": False})
+            self.assertTrue(r0["ok"])
+            self.assertTrue(r0["is_default"], "the saved entry matches the existing global default")
+            self.assertFalse(r0["default_updated"], "this request did not write the global default")
+
+            # The user then picks gpt-5-mini in keptBox with set_default=False: global default stays gpt-5.
+            r1 = app.set_model({"provider": "openai", "model": "gpt-5-mini", "set_default": False})
+            self.assertTrue(r1["ok"])
+            self.assertFalse(r1["is_default"])
+            self.assertFalse(r1["default_updated"])
+            self.assertEqual(providers.load(self.directory)["provider"], "openai")
+            self.assertEqual(providers.load(self.directory)["model"], "gpt-5")
+            self.assertEqual((settings.read(self.directory).get("model") or {}).get("reasoning_effort"), "high")
 
 
 if __name__ == "__main__":
