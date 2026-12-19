@@ -478,7 +478,7 @@ class GitHubBtRepoResponderTests(TestCase):
             "acme/app", 77, kind="Issue", title="Local-only issue",
             updated="2026-12-01T10:00:00Z", author="alice",
         )
-        _wait_for(lambda: "reply" in observed)
+        _wait_for(lambda: "reply" in observed and "comment" in observed)
         self.assertEqual(observed["level"], "other")
         self.assertEqual(observed["reply"]["end"], "refused")
         self.assertEqual(observed["comment"]["end"], "refused")
