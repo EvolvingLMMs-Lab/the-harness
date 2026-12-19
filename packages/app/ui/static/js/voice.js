@@ -6,6 +6,7 @@
 import { tt } from './i18n.js'
 import { sessionKey } from './api.js'
 import { $, toast } from './ui.js'
+import { icon } from './icons.js'
 
 const TTS_PREF_KEY = 'harness.voice.tts_enabled'
 
@@ -138,8 +139,8 @@ export function setTtsEnabled(on) {
 export function toggleTts() {
     setTtsEnabled(!ttsEnabled)
     toast(ttsEnabled
-        ? tt('已开启流式语音朗读', 'Streaming voice read-aloud ON')
-        : tt('已关闭语音朗读', 'Voice read-aloud OFF'))
+        ? tt('语音对话已开启（流式朗读）', 'Voice mode ON (streaming read-aloud)')
+        : tt('语音对话已关闭（静音）', 'Voice mode OFF (silent)'))
     return ttsEnabled
 }
 
@@ -458,8 +459,15 @@ export function syncComposerButtons() {
     }
     if (ttsBtn) {
         ttsBtn.classList.toggle('is-on', ttsEnabled)
+        ttsBtn.classList.toggle('is-off', !ttsEnabled)
         ttsBtn.classList.toggle('is-speaking', isSpeaking())
         ttsBtn.setAttribute('aria-pressed', ttsEnabled ? 'true' : 'false')
+        ttsBtn.innerHTML = icon(ttsEnabled ? 'volume' : 'volumeOff')
+        const tip = ttsEnabled
+            ? tt('语音对话：已开启（点击关闭）', 'Voice mode: ON (click to mute)')
+            : tt('语音对话：已关闭（点击开启）', 'Voice mode: OFF (click to enable)')
+        ttsBtn.setAttribute('data-tip', tip)
+        ttsBtn.setAttribute('aria-label', tip)
     }
 }
 

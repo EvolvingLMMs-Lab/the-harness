@@ -30,9 +30,9 @@ DEFAULT_VOICE_ZH = "zh-CN-XiaoyiNeural"
 DEFAULT_VOICE_EN = "en-US-AvaNeural"
 DEFAULT_SIM_VOICE_ZH = "zh-CN-YunxiNeural"
 DEFAULT_SIM_VOICE_EN = "en-US-GuyNeural"
-DEFAULT_TTS_RATE_ZH = "+18%"
+DEFAULT_TTS_RATE_ZH = "+28%"
 DEFAULT_TTS_PITCH_ZH = "+6Hz"
-DEFAULT_TTS_RATE_EN = "+15%"
+DEFAULT_TTS_RATE_EN = "+22%"
 DEFAULT_TTS_PITCH_EN = "+4Hz"
 
 _WARMUP_PHRASES_ZH = ("你好！", "你好呀！", "当然支持！", "好的！", "没问题！")

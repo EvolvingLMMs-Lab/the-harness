@@ -96,4 +96,10 @@ test('onChatPayload streams sentence #1 immediately and bargeIn stops playback +
         nowBusy: true,
     })
     assert.equal(spokenRequests.length, 2)
+
+    // Turning voice mode OFF keeps future turns completely silent
+    voice.setTtsEnabled(false)
+    voice.onChatPayload(chatKey, { unseen: [{ seq: 3, event: 'user', text: '再说一句' }], nowBusy: true })
+    voice.onChatPayload(chatKey, { live: { text: '这条不应该被朗读。' }, nowBusy: true })
+    assert.equal(spokenRequests.length, 2)
 })
