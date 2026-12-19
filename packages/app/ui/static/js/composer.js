@@ -861,6 +861,7 @@ export function mount(app) {
     }
     voice.onVoiceState(() => voice.syncComposerButtons())
     voice.syncComposerButtons()
+    voice.warmUp()
 }
 
 // The chat that is open changed: its own draft and attachments.

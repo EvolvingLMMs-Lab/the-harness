@@ -34,14 +34,14 @@ export function splitSpeakableSentences(rawBuffer, { flush = false, fastFirst = 
     const sentences = []
     let cursor = 0
     if (fastFirst) {
-        const clauseRe = /([。！？!?]+|[，；：]|,\s+|;\s+|\.\s+|\n{2,}|\n(?=[-#*\d]))/g
+        const clauseRe = /([。！？!?]+|[，、；：]|,\s+|;\s+|\.\s+|\n{2,}|\n(?=[-#*\d]))/g
         let cm
         while ((cm = clauseRe.exec(buf)) !== null) {
             const end = cm.index + cm[0].length
             const seg = buf.slice(0, end)
             const visible = seg.replace(/```[\s\S]*?```/g, '').replace(/[*_`#>]/g, '').trim()
             const isSentenceEnd = /[。！？!?]/.test(cm[0])
-            if ((isSentenceEnd && visible.length > 0) || visible.length >= 12) {
+            if ((isSentenceEnd && visible.length > 0) || visible.length >= 6) {
                 if (visible.length > 0) sentences.push(seg.trim())
                 cursor = end
                 break
@@ -49,16 +49,16 @@ export function splitSpeakableSentences(rawBuffer, { flush = false, fastFirst = 
         }
     }
 
-    // Sentence boundary: CJK terminal punctuation, English terminal punctuation followed by space/newline/end, or double newline.
-    const boundaryRe = /([。！？!?]+|\.\s+|\n{2,}|\n(?=[-#*\d]))/g
+    // Clause & sentence boundaries: split on terminal punctuation or long clauses (>= 14 chars) so TTS stays locked to text streaming
+    const boundaryRe = /([。！？!?]+|[，；]|,\s+|\.\s+|\n{2,}|\n(?=[-#*\d]))/g
     boundaryRe.lastIndex = cursor
     let m
     while ((m = boundaryRe.exec(buf)) !== null) {
         const end = m.index + m[0].length
         const seg = buf.slice(cursor, end)
-        // Avoid splitting tiny fragments like "1." or "Dr." when not flushing
         const visible = seg.replace(/```[\s\S]*?```/g, '').replace(/[*_`#>]/g, '').trim()
-        if (visible.length >= 4 || /[。！？!?]/.test(m[0])) {
+        const isTerminal = /[。！？!?]/.test(m[0]) || /^\.\s+$/.test(m[0]) || /\n/.test(m[0])
+        if ((isTerminal && (visible.length >= 4 || /[。！？!?]/.test(m[0]))) || (!isTerminal && visible.length >= 14)) {
             if (visible.length > 0) sentences.push(seg.trim())
             cursor = end
         }
@@ -119,6 +119,13 @@ export function getState() {
         queueLength: queue.length,
         generation,
     }
+}
+
+let warmed = false
+export function warmUp() {
+    if (warmed || typeof fetch !== 'function') return
+    warmed = true
+    fetch('/api/app/voice', { method: 'GET', headers: authHeaders(false) }).catch(() => {})
 }
 
 export function setTtsEnabled(on) {
