@@ -75,10 +75,11 @@ export function splitSpeakableSentences(rawBuffer, { flush = false, fastFirst = 
 }
 
 // ── Streaming TTS queue with instant Barge-in ──
-let ttsEnabled = true
+// Opt-in by default on desktop (like ChatGPT Desktop / Doubao Desktop): user chooses whether to enable read-aloud.
+let ttsEnabled = false
 try {
     const saved = localStorage.getItem(TTS_PREF_KEY)
-    if (saved === '0') ttsEnabled = false
+    if (saved === '1') ttsEnabled = true
 } catch { /* ignore */ }
 
 let generation = 0
@@ -315,15 +316,100 @@ export function onChatPayload(chatKey, { live, unseen = [], initial = false, now
     }
 }
 
-// ── Push-to-Talk recording & transcription ──
+// ── Desktop Dictation (ChatGPT Desktop / Doubao Desktop style) ──
+// Click mic or press Option+Space to toggle inline live-waveform recording inside the composer;
+// click ✓ (or press Option+Space / Enter) to transcribe locally into the textarea, or ✕ / Esc to cancel.
 const recState = {
     recording: false,
     transcribing: false,
     stream: null,
     recorder: null,
+    audioCtx: null,
+    analyser: null,
+    rafId: 0,
+    startedAt: 0,
     chunks: [],
     mime: 'audio/webm',
     onTranscript: null,
+}
+
+const WAVE_BAR_COUNT = 28
+
+function stopMeter() {
+    if (recState.rafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(recState.rafId)
+    }
+    recState.rafId = 0
+    if (recState.audioCtx) {
+        try { recState.audioCtx.close() } catch { /* ignore */ }
+        recState.audioCtx = null
+    }
+    recState.analyser = null
+}
+
+function formatRecTime(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000))
+    const m = Math.floor(totalSec / 60)
+    const s = totalSec % 60
+    return `${m}:${String(s).padStart(2, '0')}`
+}
+
+function startMeter(stream) {
+    stopMeter()
+    const AudioCtx = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)
+    if (AudioCtx && stream) {
+        try {
+            const ctx = new AudioCtx()
+            const src = ctx.createMediaStreamSource(stream)
+            const analyser = ctx.createAnalyser()
+            analyser.fftSize = 64
+            src.connect(analyser)
+            recState.audioCtx = ctx
+            recState.analyser = analyser
+        } catch { /* fallback to synthetic pulse */ }
+    }
+    const bins = recState.analyser ? new Uint8Array(recState.analyser.frequencyBinCount) : null
+    const tick = () => {
+        if (!recState.recording) return
+        const bar = $('.pg-voice-bar')
+        if (bar) {
+            const timerEl = bar.querySelector('.vb-time')
+            if (timerEl) timerEl.textContent = formatRecTime(Date.now() - recState.startedAt)
+            const bars = bar.querySelectorAll('.vb-wave span')
+            if (bins && recState.analyser) {
+                recState.analyser.getByteFrequencyData(bins)
+                for (let i = 0; i < bars.length; i++) {
+                    const v = bins[i % bins.length] / 255
+                    const h = Math.max(4, Math.round(4 + v * 20))
+                    bars[i].style.height = `${h}px`
+                }
+            } else {
+                const t = Date.now() / 160
+                for (let i = 0; i < bars.length; i++) {
+                    const v = 0.25 + 0.55 * Math.abs(Math.sin(t + i * 0.45))
+                    bars[i].style.height = `${Math.max(4, Math.round(4 + v * 16))}px`
+                }
+            }
+        }
+        if (typeof requestAnimationFrame === 'function') {
+            recState.rafId = requestAnimationFrame(tick)
+        }
+    }
+    if (typeof requestAnimationFrame === 'function') {
+        recState.rafId = requestAnimationFrame(tick)
+    }
+}
+
+export function voiceBarHtml() {
+    const spans = Array.from({ length: WAVE_BAR_COUNT }, () => '<span></span>').join('')
+    return `<div class="pg-voice-bar" hidden>`
+        + `<span class="vb-dot" aria-hidden="true"></span>`
+        + `<span class="vb-status">${tt('正在聆听…', 'Listening…')}</span>`
+        + `<div class="vb-wave" aria-hidden="true">${spans}</div>`
+        + `<span class="vb-time">0:00</span>`
+        + `<button type="button" class="vb-btn vb-cancel" data-act="voice-cancel" aria-label="${tt('取消录音', 'Cancel recording')}" data-tip="${tt('取消 (Esc)', 'Cancel (Esc)')}">${icon('close', 14)}</button>`
+        + `<button type="button" class="vb-btn vb-done" data-act="voice-done" aria-label="${tt('完成并转写', 'Finish and transcribe')}" data-tip="${tt('完成转写', 'Transcribe')}">${icon('check', 14)}</button>`
+        + `</div>`
 }
 
 function blobToBase64(blob) {
@@ -384,10 +470,12 @@ export async function startRecording(onTranscript) {
         recState.mime = mime || recorder.mimeType || 'audio/webm'
         recState.onTranscript = onTranscript
         recState.recording = true
+        recState.startedAt = Date.now()
         recorder.ondataavailable = (ev) => {
             if (ev.data && ev.data.size > 0) recState.chunks.push(ev.data)
         }
         recorder.start(100)
+        startMeter(stream)
         emitState()
         return true
     } catch (err) {
@@ -405,6 +493,7 @@ export async function stopRecording({ cancel = false } = {}) {
     recState.recording = false
     recState.recorder = null
     recState.stream = null
+    stopMeter()
     emitState()
 
     const blob = await new Promise((resolve) => {
@@ -448,14 +537,33 @@ export async function simulateVoiceUtterance(utteranceText, onTranscript) {
     return { audioBytes: audioBlob.size, text }
 }
 
-// Draw mic & TTS button states in composer
+// Draw mic, TTS toggle, and inline dictation waveform bar states in composer
 export function syncComposerButtons() {
+    const compose = $('.pg-compose')
+    const bar = $('.pg-voice-bar')
     const micBtn = $('.pg-tools .voice-mic')
     const ttsBtn = $('.pg-tools .voice-tts')
+    const activeDictation = recState.recording || recState.transcribing
+    if (compose) {
+        compose.classList.toggle('is-dictating', activeDictation)
+    }
+    if (bar) {
+        bar.hidden = !activeDictation
+        bar.classList.toggle('is-transcribing', recState.transcribing)
+        const st = bar.querySelector('.vb-status')
+        if (st) st.textContent = recState.transcribing ? tt('本地转写中…', 'Transcribing…') : tt('正在聆听…', 'Listening…')
+        const doneBtn = bar.querySelector('.vb-done')
+        if (doneBtn) doneBtn.disabled = recState.transcribing
+    }
     if (micBtn) {
         micBtn.classList.toggle('is-recording', recState.recording)
         micBtn.classList.toggle('is-transcribing', recState.transcribing)
         micBtn.setAttribute('aria-pressed', recState.recording ? 'true' : 'false')
+        const micTip = recState.recording
+            ? tt('点击完成并转写', 'Click to finish & transcribe')
+            : tt('语音输入（点击开始/结束）', 'Voice dictation (click or ⌥Space)')
+        micBtn.setAttribute('data-tip', micTip)
+        micBtn.setAttribute('aria-label', micTip)
     }
     if (ttsBtn) {
         ttsBtn.classList.toggle('is-on', ttsEnabled)
@@ -464,8 +572,8 @@ export function syncComposerButtons() {
         ttsBtn.setAttribute('aria-pressed', ttsEnabled ? 'true' : 'false')
         ttsBtn.innerHTML = icon(ttsEnabled ? 'volume' : 'volumeOff')
         const tip = ttsEnabled
-            ? tt('语音对话：已开启（点击关闭）', 'Voice mode: ON (click to mute)')
-            : tt('语音对话：已关闭（点击开启）', 'Voice mode: OFF (click to enable)')
+            ? tt('语音朗读：已开启（点击关闭）', 'Voice read-aloud: ON (click to mute)')
+            : tt('语音朗读：已关闭（点击开启）', 'Voice read-aloud: OFF (click to enable)')
         ttsBtn.setAttribute('data-tip', tip)
         ttsBtn.setAttribute('aria-label', tip)
     }

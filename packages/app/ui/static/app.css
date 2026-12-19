@@ -569,6 +569,21 @@ dialog.att-lightbox.is-image::backdrop { background: transparent; backdrop-filte
 .app:has(.pg-layer.open .model-setup) .pg-tools .pick.model.warn { visibility: hidden; }
 .pg-tools .pick.warn { border-color: var(--ar-outcome-failed); color: var(--ar-outcome-failed); }
 .pg-tools button.pick::after { content: ' ▾'; color: var(--ar-dim); }
+.pg-compose.is-dictating textarea { display: none; }
+.pg-voice-bar { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 2px 2px 4px; }
+.pg-voice-bar[hidden] { display: none; }
+.pg-voice-bar .vb-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ar-outcome-failed); flex: none; animation: voice-pulse 0.9s ease-in-out infinite; }
+.pg-voice-bar.is-transcribing .vb-dot { background: var(--ar-accent); }
+.pg-voice-bar .vb-status { font: 500 13px var(--ar-mono); color: var(--ar-fg); white-space: nowrap; flex: none; }
+.pg-voice-bar .vb-wave { flex: 1; display: flex; align-items: center; justify-content: center; gap: 3px; height: 26px; overflow: hidden; }
+.pg-voice-bar .vb-wave span { width: 3px; height: 6px; border-radius: 999px; background: var(--ar-accent); opacity: .85; transition: height 70ms linear; }
+.pg-voice-bar.is-transcribing .vb-wave span { opacity: .45; }
+.pg-voice-bar .vb-time { font: 400 12px var(--ar-mono); color: var(--ar-muted); min-width: 34px; text-align: right; flex: none; }
+.pg-voice-bar .vb-btn { width: 26px; height: 26px; border-radius: 999px; display: grid; place-items: center; flex: none; border: 1px solid var(--ar-line); background: transparent; color: var(--ar-muted); cursor: pointer; }
+.pg-voice-bar .vb-btn:hover:not(:disabled) { background: var(--ar-raise); color: var(--ar-fg); border-color: var(--ar-accent); }
+.pg-voice-bar .vb-done { background: var(--ar-fg); color: var(--ar-bg); border-color: var(--ar-fg); }
+.pg-voice-bar .vb-done:hover:not(:disabled) { opacity: .88; background: var(--ar-fg); color: var(--ar-bg); }
+.pg-voice-bar .vb-btn:disabled { opacity: .4; cursor: progress; }
 .pg-tools .send, .pg-tools .stop, .pg-tools .voice-mic, .pg-tools .voice-tts { width: 28px; height: 28px; display: grid; place-items: center; flex: none; border-radius: var(--r-pill, 999px); }
 .pg-tools .voice-mic, .pg-tools .voice-tts { border: 1px solid var(--ar-line); color: var(--ar-muted); background: transparent; transition: background .12s ease, border-color .12s ease, color .12s ease, transform .08s ease; }
 .pg-tools .voice-mic:hover, .pg-tools .voice-tts:hover { border-color: var(--ar-accent); color: var(--ar-fg); background: var(--ar-raise); }

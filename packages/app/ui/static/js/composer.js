@@ -38,13 +38,13 @@ let sources = { status: null, models: [], found: null, read: false } // what the
 
 export function frameHtml() {
     return `<div class="pg-queue" hidden></div><div class="pg-approval-bar" hidden></div>
-    <form class="pg-compose"><div class="pg-atts" hidden></div><div class="pg-ac" hidden role="listbox"></div><textarea rows="1" placeholder="${tt('输入消息，@ 引用上下文，/ 调起命令…', 'Ask anything, @ to mention, / for actions…')}" aria-label="${tt('消息', 'Message')}"></textarea>
+    <form class="pg-compose"><div class="pg-atts" hidden></div><div class="pg-ac" hidden role="listbox"></div>${voice.voiceBarHtml()}<textarea rows="1" placeholder="${tt('输入消息，@ 引用上下文，/ 调起命令…', 'Ask anything, @ to mention, / for actions…')}" aria-label="${tt('消息', 'Message')}"></textarea>
       <div class="pg-tools">${ic('plus', tt('添加文件', 'Attach files'), { act: 'attach' })}<input type="file" multiple hidden tabindex="-1" aria-hidden="true">`
         + `<button type="button" class="pick model" data-act="model-pick" data-tip="${tt('模型', 'Model')}"></button><button type="button" class="pick effort" data-act="effort-pick" data-tip="${tt('思考强度', 'Reasoning effort')}" hidden></button>`
         + `<span class="grow"></span>`
         + `<button type="button" class="pick mode" data-act="mode-pick" data-tip="${tt('权限模式', 'Permission mode')}"></button>`
-        + `<button type="button" class="voice-tts" data-act="voice-tts" aria-label="${tt('流式语音朗读', 'Streaming voice read-aloud')}" data-tip="${tt('流式语音朗读（开/关）', 'Streaming voice read-aloud (on/off)')}" aria-pressed="true">${icon('volume')}</button>`
-        + `<button type="button" class="voice-mic" data-act="voice-mic" aria-label="${tt('按住说话', 'Hold to talk')}" data-tip="${tt('按住说话，松开发送', 'Hold to talk, release to send')}" data-keys="⌥Space" aria-pressed="false">${icon('mic')}</button>`
+        + `<button type="button" class="voice-tts" data-act="voice-tts" aria-label="${tt('语音朗读：已关闭（点击开启）', 'Voice read-aloud: OFF (click to enable)')}" data-tip="${tt('语音朗读：已关闭（点击开启）', 'Voice read-aloud: OFF (click to enable)')}" aria-pressed="false">${icon('volumeOff')}</button>`
+        + `<button type="button" class="voice-mic" data-act="voice-mic" aria-label="${tt('语音输入（点击开始/结束）', 'Voice dictation (click or ⌥Space)')}" data-tip="${tt('语音输入（点击开始/结束）', 'Voice dictation (click or ⌥Space)')}" data-keys="⌥Space" aria-pressed="false">${icon('mic')}</button>`
         + `<button type="button" class="stop" data-act="turn-stop" aria-label="${tt('停止', 'Stop')}" data-tip="${tt('停止', 'Stop')}" data-keys="Esc" hidden>${icon('stop')}</button>`
         + `<button type="submit" class="send" disabled aria-label="${tt('发送', 'Send')}" data-tip="${tt('发送', 'Send')}" data-keys="${label('enter')}">${icon('send')}</button></div></form>`
 }
@@ -801,13 +801,21 @@ export function mount(app) {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); queueSave(app) }
     })
 
-    // ── Desktop voice controls: Push-to-Talk (mic button & Option+Space) + streaming TTS toggle + Barge-in ──
-    const sendVoiceText = async (text) => {
+    // ── Desktop voice controls (ChatGPT Desktop / Doubao Desktop style):
+    // Click mic or press Option+Space to toggle inline waveform dictation -> transcribes into composer textarea;
+    // click ✓ or Option+Space to finish, ✕ or Esc to cancel; speaker button optionally enables fast streaming TTS. ──
+    const insertVoiceText = (text) => {
         if (!text) return
-        await send(app, text)
+        insertText(text)
+    }
+    const toggleDictation = () => {
+        if (voice.isRecording()) voice.stopRecording()
+        else if (!voice.isTranscribing()) voice.startRecording(insertVoiceText)
     }
     const micBtn = form.querySelector('.voice-mic')
     const ttsBtn = form.querySelector('.voice-tts')
+    const cancelBtn = form.querySelector('.vb-cancel')
+    const doneBtn = form.querySelector('.vb-done')
     if (ttsBtn) {
         ttsBtn.addEventListener('click', () => {
             voice.toggleTts()
@@ -815,47 +823,39 @@ export function mount(app) {
         })
     }
     if (micBtn) {
-        let pointerHeld = false
-        micBtn.addEventListener('pointerdown', (e) => {
-            if (e.button !== 0) return
+        micBtn.addEventListener('click', (e) => {
             e.preventDefault()
-            pointerHeld = true
-            try { micBtn.setPointerCapture(e.pointerId) } catch { /* ignore */ }
-            voice.startRecording(sendVoiceText)
+            toggleDictation()
         })
-        const releasePointer = () => {
-            if (!pointerHeld) return
-            pointerHeld = false
+    }
+    if (cancelBtn) {
+        cancelBtn.addEventListener('click', (e) => {
+            e.preventDefault()
+            voice.stopRecording({ cancel: true })
+            focus()
+        })
+    }
+    if (doneBtn) {
+        doneBtn.addEventListener('click', (e) => {
+            e.preventDefault()
             voice.stopRecording()
-        }
-        micBtn.addEventListener('pointerup', releasePointer)
-        micBtn.addEventListener('pointercancel', releasePointer)
+        })
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-        let pttHotkeyHeld = false
         window.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && voice.isSpeaking()) {
-                voice.bargeIn('stop')
+            if (e.key === 'Escape') {
+                if (voice.isRecording()) {
+                    e.preventDefault()
+                    voice.stopRecording({ cancel: true })
+                    focus()
+                    return
+                }
+                if (voice.isSpeaking()) voice.bargeIn('stop')
             }
             if (e.altKey && e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-                if (e.repeat || pttHotkeyHeld) { e.preventDefault(); return }
+                if (e.repeat) { e.preventDefault(); return }
                 e.preventDefault()
-                pttHotkeyHeld = true
-                voice.startRecording(sendVoiceText)
-            }
-        })
-        window.addEventListener('keyup', (e) => {
-            if (!pttHotkeyHeld) return
-            if (e.code === 'Space' || e.key === 'Alt') {
-                e.preventDefault()
-                pttHotkeyHeld = false
-                voice.stopRecording()
-            }
-        })
-        window.addEventListener('blur', () => {
-            if (pttHotkeyHeld) {
-                pttHotkeyHeld = false
-                voice.stopRecording({ cancel: true })
+                toggleDictation()
             }
         })
     }
