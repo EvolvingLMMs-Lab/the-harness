@@ -624,6 +624,44 @@ def _exact_recovery_drive(
     return rec
 
 
+def _exact_gate_drive(
+    dyn: Any,
+    node: Any,
+    *,
+    now: float,
+    loops: Iterable[Any] | None = None,
+) -> float:
+    """Evaluate competition gate drive `D_b(t) = w_b(t) - gamma_f * f_b(t) + tension_b(t)`
+    (excluding fast afterglow, matching `EquilibriumDynamics.gate_drive(..., precise=True)`)."""
+    loop_tuple = tuple(loops) if loops else ()
+    gd_fn = getattr(dyn, "gate_drive", None)
+    if callable(gd_fn):
+        sig = inspect.signature(gd_fn)
+        params = sig.parameters
+        if "precise" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return float(gd_fn(node, now=now, loops=loop_tuple, precise=True))
+        return float(gd_fn(node, now=now, loops=loop_tuple))
+    if (
+        hasattr(dyn, "_lock")
+        and hasattr(dyn, "_states")
+        and callable(getattr(dyn, "_recovered_weight", None))
+        and callable(getattr(dyn, "_decayed_values", None))
+        and callable(getattr(dyn, "node_loop_drive", None))
+        and hasattr(dyn, "gamma_fatigue")
+    ):
+        name = _node_key_for_drive(node)
+        with dyn._lock:
+            st = dyn._states.get(name)
+            if st is None:
+                w, f = SLOW_WEIGHT_BASELINE, 0.0
+            else:
+                w = float(dyn._recovered_weight(st, now))
+                f = float(dyn._decayed_values(st, now)[1])
+        tension = float(dyn.node_loop_drive(node, now, loop_tuple))
+        return w - float(dyn.gamma_fatigue) * f + tension
+    return _exact_effective_drive(dyn, node, now=now, loops=loop_tuple)
+
+
 def holds(condition: dict, view: dict) -> bool:
     """Evaluate a pure read-only Condition against Blackboard `view` ({event?, action?, facts, now})."""
     if "always" in condition:
@@ -2837,6 +2875,33 @@ def _polish_upward_root(
     return t_cand
 
 
+def _is_due_commitment_wake(node: dict[str, Any]) -> bool:
+    """Scheduled due commitments (`intention.due` / `calendar.due` without `refractory` or
+    explicit `drive_gte`) execute when due instead of being silently starved by high `gamma(t)`."""
+    if _refractory_of(node) is not None:
+        return False
+    when = node.get("when")
+    if _condition_has_drive_gte(when):
+        return False
+    req_ev = _extract_required_events(when)
+    return bool(req_ev and req_ev <= frozenset({"intention.due", "calendar.due"}))
+
+
+def _is_own_budget_wake(wake_cfg: Any, event: dict[str, Any] | None = None) -> bool:
+    """True when a `wake` answer spends autonomous `own` budget rather than `owner` reserve."""
+    data = (event.get("data") or {}) if isinstance(event, dict) else {}
+    if isinstance(wake_cfg, dict):
+        spec = wake_cfg.get("whose", "from_event")
+        if spec == "owner":
+            return False
+        if spec == "own":
+            return True
+        if spec == "from_outcome":
+            return not bool(isinstance(event, dict) and event.get("origin_whose") == "owner")
+        return not bool(data.get("owner"))
+    return not bool(data.get("owner"))
+
+
 class ModulatedTreeDispatcher:
     """Dynamic equilibrium threshold gate, wake-jump accounting, and zero-polling flip-clock
     dispatcher coupling a Standard Behavior Tree (`Tree`) to `CognitiveDynamics` /
@@ -2886,12 +2951,23 @@ class ModulatedTreeDispatcher:
         return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
     def current_gamma(self, now: float) -> float | None:
+        """Pure read-only lookup of pre-jump `gamma(t-)` via `equilibrium_state(now)['gamma']`."""
         if not self.has_equilibrium():
             return None
         eq = self.dynamics.equilibrium_state(float(now))
         if isinstance(eq, dict) and eq.get("gamma") is not None:
             return float(eq["gamma"])
         return None
+
+    def gate_drive(
+        self,
+        node: Any,
+        *,
+        now: float,
+        loops: Iterable[Any] | None = None,
+    ) -> float:
+        """Competition drive compared with `gamma(t)`: `w_b(t) - gamma_f * f_b(t) + tension_b(t)`."""
+        return _exact_gate_drive(self.dynamics, node, now=float(now), loops=loops)
 
     def effective_drive(
         self,
@@ -2919,16 +2995,18 @@ class ModulatedTreeDispatcher:
         loops: Iterable[Any] | None = None,
         gamma: float | None = None,
     ) -> bool:
-        """Enforce `D_b(t) >= gamma(t)` strictly on LLM `wake` candidates inside `modulated`
-        selectors while leaving 0-LLM `nothing` absorbers, `body` posture rests, and `skill` /
-        `stop` / `remind` leaves completely unblocked (`dLambda / dgamma < 0`)."""
+        """Enforce `gate_drive(b, t) >= gamma(t)` on autonomous `wake` candidates inside
+        `modulated` selectors while leaving 0-LLM `nothing` absorbers, `body` posture rests,
+        `skill` / `stop` / `remind` leaves, and due commitments unblocked (`dLambda/dgamma < 0`)."""
         do = node.get("do")
         if not (isinstance(do, dict) and "wake" in do):
+            return True
+        if _is_due_commitment_wake(node):
             return True
         g = self.current_gamma(now) if gamma is None else gamma
         if g is None:
             return True
-        return self.effective_drive(node, now=now, loops=loops) >= float(g) - self.eps
+        return self.gate_drive(node, now=now, loops=loops) >= float(g) - self.eps
 
     def _call_record_wake(
         self,
@@ -2966,12 +3044,13 @@ class ModulatedTreeDispatcher:
         taken: Sequence[dict[str, Any]],
         *,
         now: float,
+        event: dict[str, Any] | None = None,
         persist_wake: bool = True,
         persist_non_wake: bool = False,
     ) -> dict[str, float] | None:
         """Settle one Behavior Tree control dispatch against `dynamics.record_wake`:
-        - `woke=True` (`lambda -> lambda + 1/tau_lambda`) when any selected control leaf wakes the LLM;
-        - `woke=False` (continuous state advance only) for 0-LLM hits or `gamma(t)`-suppressed ticks."""
+        - `woke=True` (`lambda -> lambda + 1/tau_lambda`) when a selected control leaf wakes on `own` budget;
+        - `woke=False` (continuous state advance only) for `owner`-funded turns, 0-LLM hits, or `gamma(t)` suppression."""
         if not self.has_record_wake():
             return None
         wake_item = next(
@@ -2983,11 +3062,13 @@ class ModulatedTreeDispatcher:
         )
         if wake_item is not None:
             node_name = str(wake_item.get("node") or "").strip() or None
+            wake_cfg = (wake_item.get("answer") or {}).get("wake")
+            spends_own = _is_own_budget_wake(wake_cfg, event)
             return self._call_record_wake(
                 now,
-                woke=True,
+                woke=spends_own,
                 node_name=node_name,
-                persist=persist_wake,
+                persist=persist_wake if spends_own else persist_non_wake,
             )
         chosen: str | None = None
         for item in taken:
@@ -3019,6 +3100,7 @@ class ModulatedTreeDispatcher:
         loops: tuple[Any, ...],
         horizon_seconds: float,
         include_activation: bool = True,
+        not_before: float | None = None,
     ) -> float | None:
         fn = getattr(self.dynamics, "next_threshold_crossing", None)
         if not callable(fn):
@@ -3026,15 +3108,24 @@ class ModulatedTreeDispatcher:
         sig = inspect.signature(fn)
         params = sig.parameters
         has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        eff_now = float(now)
+        eff_horizon = float(horizon_seconds)
         kwargs: dict[str, Any] = {}
+        if threshold is None and not_before is not None and float(not_before) > eff_now:
+            if has_varkw or "not_before" in params:
+                kwargs["not_before"] = float(not_before)
+            else:
+                shift = float(not_before) - eff_now
+                eff_now = float(not_before)
+                eff_horizon = max(0.0, eff_horizon - shift)
         if has_varkw or "threshold" in params:
             kwargs["threshold"] = threshold
         if has_varkw or "now" in params:
-            kwargs["now"] = float(now)
+            kwargs["now"] = eff_now
         if has_varkw or "loops" in params:
             kwargs["loops"] = loops
         if has_varkw or "horizon_seconds" in params:
-            kwargs["horizon_seconds"] = float(horizon_seconds)
+            kwargs["horizon_seconds"] = eff_horizon
         if (has_varkw or "include_activation" in params) and (threshold is not None or not include_activation):
             kwargs["include_activation"] = bool(include_activation)
         elif (has_varkw or "include_activation" in params) and not include_activation:
@@ -3053,8 +3144,8 @@ class ModulatedTreeDispatcher:
         """Earliest `t* in (now, now + horizon_seconds]` where a modulated `wake` candidate
         simultaneously satisfies:
           (a) `decorator.refractory` recovery (`R_b(t*) >= REFRACTORY_THRESHOLD`),
-          (b) dynamic equilibrium threshold (`D_b(t*) >= gamma(t*)`), and
-          (c) explicit `drive_gte` threshold (`D_b(t*) >= theta_explicit`), if declared."""
+          (b) dynamic equilibrium threshold (`gate_drive(b, t*) >= gamma(t*)`), and
+          (c) explicit `drive_gte` threshold (`effective_drive(b, t*) >= theta_explicit`), if declared."""
         now_val = float(now)
         horizon = max(0.0, float(horizon_seconds))
         if horizon <= 0.0:
@@ -3067,7 +3158,7 @@ class ModulatedTreeDispatcher:
 
         has_refractory = bool(_refractory_of(node) is not None and node.get("invariant") != "hard")
         theta_explicit = _effective_explicit_drive_threshold(node.get("when"))
-        dyn_eq = self.has_equilibrium()
+        dyn_eq = self.has_equilibrium() and not _is_due_commitment_wake(node)
         dyn_cross = self.supports_dynamic_crossing()
 
         for _ in range(12):
@@ -3097,23 +3188,24 @@ class ModulatedTreeDispatcher:
             if dyn_eq:
                 gamma_t = self.current_gamma(t)
                 if gamma_t is not None:
-                    drv_t = self.effective_drive(node, now=t, loops=loop_tuple)
-                    if drv_t < gamma_t - self.eps:
+                    gdrv_t = self.gate_drive(node, now=t, loops=loop_tuple)
+                    if gdrv_t < gamma_t - self.eps:
                         if not dyn_cross or rem <= 0.0:
                             return None
                         t_g = self._call_next_threshold_crossing(
                             node,
                             threshold=None,
-                            now=t,
+                            now=now_val,
                             loops=loop_tuple,
-                            horizon_seconds=rem,
-                            include_activation=True,
+                            horizon_seconds=horizon,
+                            include_activation=False,
+                            not_before=t if t > now_val else None,
                         )
                         if t_g is None or float(t_g) <= t or float(t_g) > deadline:
                             return None
                         t = _polish_upward_root(
                             lambda tau: (
-                                self.effective_drive(node, now=tau, loops=loop_tuple)
+                                self.gate_drive(node, now=tau, loops=loop_tuple)
                                 - float(self.current_gamma(tau) or 0.0)
                             ),
                             float(t_g),
@@ -3389,10 +3481,12 @@ class ModulatedTreeDispatcher:
             th_exp = _effective_explicit_drive_threshold(node.get("when"))
             do = node.get("do")
             is_wake = isinstance(do, dict) and "wake" in do
-            if is_wake and gamma_now is not None:
-                target = max(gamma_now, th_exp) if th_exp is not None else gamma_now
-                if self.effective_drive(node, now=now, loops=loops) >= target - self.eps:
-                    return True
+            if is_wake and gamma_now is not None and not _is_due_commitment_wake(node):
+                if self.gate_drive(node, now=now, loops=loops) < gamma_now - self.eps:
+                    continue
+                if th_exp is not None and self.effective_drive(node, now=now, loops=loops) < th_exp - self.eps:
+                    continue
+                return True
             elif th_exp is not None:
                 if self.effective_drive(node, now=now, loops=loops) >= th_exp - self.eps:
                     return True
@@ -5077,6 +5171,10 @@ class Tree:
             root = self._by_name.get(target_name)
             if root is None:
                 return res
+            now = float(view.get("now") if view.get("now") is not None else time.time())
+            # Fixed same-timestamp invariant: read pre-jump `gamma(t-)` via `equilibrium_state(now)`
+            # BEFORE evaluating BT competition, and settle `record_wake(now, ...)` LAST.
+            pre_tick_gamma = self.dispatcher.current_gamma(now) if record_use else None
             cooldown_blocked: list[float] = []
             body_frames: list[dict[str, Any]] = []
             dynamics_dirty: list[bool] = []
@@ -5098,6 +5196,7 @@ class Tree:
                 body_frames_out=body_frames,
                 modulated_scores_out=res.modulated_scores,
                 dynamics_dirty_out=dynamics_dirty,
+                modulated_gamma=pre_tick_gamma,
             )
             if cooldown_blocked:
                 res.next_cooldown_at = min(cooldown_blocked)
@@ -5106,11 +5205,12 @@ class Tree:
             if record_use and (res.taken or res.contexts):
                 self._save_stats()
             if record_use:
-                now = float(view.get("now") if view.get("now") is not None else time.time())
                 in_mem = bool(getattr(self, "_in_memory", False))
+                ev_obj = view.get("event") if isinstance(view.get("event"), dict) else None
                 recorded = self.dispatcher.record_dispatch_outcome(
                     res.taken,
                     now=now,
+                    event=ev_obj,
                     persist_wake=not in_mem,
                     persist_non_wake=bool(dynamics_dirty) and not in_mem,
                 )

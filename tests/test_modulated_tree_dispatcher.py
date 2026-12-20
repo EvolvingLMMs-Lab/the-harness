@@ -130,6 +130,7 @@ class ReferenceEquilibriumDynamics(CognitiveDynamics):
         self._eq_gamma = max(self.gamma_min, min(self.gamma_max, float(gamma_init)))
         self._eq_updated_at = float(updated_at)
         self.wake_calls: list[dict[str, object]] = []
+        self.op_trace: list[tuple[object, ...]] = []
         super().__init__(path=path, **kwargs)
 
     def clone_memory(self) -> "ReferenceEquilibriumDynamics":
@@ -243,8 +244,35 @@ class ReferenceEquilibriumDynamics(CognitiveDynamics):
     def _cost_of(self, lam: float) -> float:
         return self.c_min + (self.c_max - self.c_min) * (lam / (lam + self.lambda_star))
 
+    def gate_drive(
+        self,
+        node,
+        *,
+        now: float,
+        loops=None,
+        precise: bool = False,
+    ) -> float:
+        name = node if isinstance(node, str) else (node.get("name") if isinstance(node, dict) else getattr(node, "name", ""))
+        name_s = str(name or "")
+        with self._lock:
+            st = self._states.get(name_s)
+            if st is None:
+                w, f = 1.0, 0.0
+            else:
+                w = float(self._recovered_weight(st, now))
+                f = float(self._decayed_values(st, now)[1])
+        tension = float(self.node_loop_drive(node, now, loops or ()))
+        val = w - self.gamma_fatigue * f + tension
+        self.op_trace.append(("gate_drive", float(now), name_s))
+        return val if precise else round(val, 5)
+
+    def wake_threshold(self, now: float) -> float:
+        return self._evolve_projected(float(now))[1]
+
     def equilibrium_state(self, now: float) -> dict[str, float]:
-        lam, gam = self._evolve_projected(float(now))
+        ts = float(now)
+        lam, gam = self._evolve_projected(ts)
+        self.op_trace.append(("equilibrium_state", ts, gam))
         return {
             "lambda": lam,
             "gamma": gam,
@@ -269,11 +297,13 @@ class ReferenceEquilibriumDynamics(CognitiveDynamics):
     ) -> dict[str, float]:
         ts = float(now)
         with self._lock:
-            lam_minus, gam_now = self._evolve_projected(ts)
+            eff_ts = max(self._eq_updated_at, ts) if self._eq_updated_at > 0.0 else ts
+            lam_minus, gam_now = self._evolve_projected(eff_ts)
             lam_plus = lam_minus + (1.0 / self.tau_lambda if woke else 0.0)
             self._eq_lambda = lam_plus
             self._eq_gamma = gam_now
-            self._eq_updated_at = ts
+            self._eq_updated_at = eff_ts
+            self.op_trace.append(("record_wake", ts, bool(woke), node_name))
             self.wake_calls.append(
                 {
                     "now": ts,
@@ -286,7 +316,7 @@ class ReferenceEquilibriumDynamics(CognitiveDynamics):
                 }
             )
             if persist:
-                self.persist(now=ts)
+                self.persist(now=eff_ts)
             return {
                 "lambda": lam_plus,
                 "gamma": gam_now,
@@ -303,14 +333,29 @@ class ReferenceEquilibriumDynamics(CognitiveDynamics):
         loops=None,
         horizon_seconds: float = DEFAULT_FLIP_HORIZON,
         include_activation: bool = True,
+        not_before: float | None = None,
     ) -> float | None:
         now_val = float(now)
         horizon = max(0.0, float(horizon_seconds))
         if horizon <= 0.0:
             return None
         loop_tuple = tuple(loops) if loops else ()
+        x0 = max(0.0, float(not_before) - now_val) if (threshold is None and not_before is not None) else 0.0
+        if x0 > horizon:
+            return None
+        start_t = now_val + x0
 
         def signal_val(t: float) -> float:
+            if threshold is None:
+                name = node if isinstance(node, str) else (node.get("name") if isinstance(node, dict) else getattr(node, "name", ""))
+                with self._lock:
+                    st = self._states.get(str(name or ""))
+                    if st is None:
+                        w, f = 1.0, 0.0
+                    else:
+                        w = float(self._recovered_weight(st, t))
+                        f = float(self._decayed_values(st, t)[1])
+                return w - self.gamma_fatigue * f + float(self.node_loop_drive(node, t, loop_tuple))
             if include_activation:
                 return _exact_effective_drive(self, node, now=t, loops=loop_tuple)
             return _exact_recovery_drive(self, node, now=t, loops=loop_tuple)
@@ -318,33 +363,33 @@ class ReferenceEquilibriumDynamics(CognitiveDynamics):
         def target_val(t: float) -> float:
             if threshold is not None:
                 return float(threshold)
-            return self.equilibrium_state(t)["gamma"]
+            return self._evolve_projected(t)[1]
 
         def gap(t: float) -> float:
             return signal_val(t) - target_val(t)
 
-        if gap(now_val) >= 0.0:
-            return None
+        if gap(start_t) >= 0.0:
+            return start_t if x0 > 0.0 else None
 
-        # Partition `[now, now + horizon]` across analytical turning points & fine log-linear knots
+        # Partition `[start_t, now + horizon]` across analytical turning points & fine log-linear knots
         end_t = now_val + horizon
-        knots_set: set[float] = {now_val, end_t}
+        knots_set: set[float] = {start_t, end_t}
         with self._lock:
             lam0 = self._eq_lambda
             t0 = self._eq_updated_at
         if lam0 > self.lambda_star and t0 > 0.0:
             t_turn = t0 + self.tau_lambda * math.log(lam0 / self.lambda_star)
-            if now_val < t_turn < end_t:
+            if start_t < t_turn < end_t:
                 knots_set.add(t_turn)
 
-        # Geometric near-now knots + uniform horizon knots catch narrow rebound windows cleanly
+        span = end_t - start_t
         dt = 0.05
-        while dt < min(horizon, 600.0):
-            knots_set.add(now_val + dt)
+        while dt < min(span, 600.0):
+            knots_set.add(start_t + dt)
             dt *= 1.35
-        steps = max(256, min(2048, int(horizon / 10.0) + 1))
+        steps = max(256, min(2048, int(span / 10.0) + 1))
         for i in range(1, steps):
-            knots_set.add(now_val + horizon * (i / steps))
+            knots_set.add(start_t + span * (i / steps))
         knots = sorted(knots_set)
 
         prev_t = knots[0]
@@ -782,14 +827,18 @@ class ModulatedTreeDispatcherTests(unittest.TestCase):
             delta=1e-9,
         )
 
-        # Since `gamma(t*) > 1.15` and `t*` is past refractory recovery, the crossing satisfies
-        # `|D_b(t*) - max(gamma(t*), theta_explicit)| < 1e-7`!
+        # Since `gamma(t*) > 1.15` and `t*` is past refractory recovery, the dynamic crossing
+        # satisfies `|gate_drive(t*) - gamma(t*)| < 1e-7` (and `effective_drive(t*) >= 1.15`)!
+        gdrv_at_star = dispatcher.gate_drive(probe_node, now=t_star, loops=loops)
         d_at_star = dispatcher.effective_drive(probe_node, now=t_star, loops=loops)
         g_at_star = dyn.equilibrium_state(t_star)["gamma"]
         rec_at_star = dispatcher.recovery_drive(probe_node, now=t_star, loops=loops)
         self.assertGreaterEqual(rec_at_star, REFRACTORY_THRESHOLD - 1e-9)
         if rec_at_star > REFRACTORY_THRESHOLD + 1e-5:
-            self.assertLess(abs(d_at_star - max(g_at_star, 1.15)), 1e-7)
+            if g_at_star >= 1.15:
+                self.assertLess(abs(gdrv_at_star - g_at_star), 1e-7)
+            else:
+                self.assertLess(abs(d_at_star - 1.15), 1e-7)
 
         # At `t* - 1e-3`, neither `_tick_drive_flip` nor direct `world.idle` dispatch wakes early!
         t_early = t_star - 1e-3
@@ -1040,13 +1089,15 @@ class ModulatedTreeDispatcherTests(unittest.TestCase):
         self.assertEqual(r_novel.taken, [])
         self.assertFalse(dyn.wake_calls[-1]["woke"])
 
-        # 3) Direct `owner.message` and `@named` events outside modulated selectors are NEVER
-        # blocked by `gamma_max`, and still contribute `woke=True` to passive wake load `lambda(t)`.
+        # 3) Direct `owner.message` (`whose='owner'`) is NEVER blocked by `gamma_max` and does NOT
+        # inflate autonomous `lambda(t)` (`woke=False`), whereas peer `@named` (`whose='from_event'`,
+        # `owner=False` -> `own` budget) and due commitments (`intention.due`) execute unblocked and
+        # count toward `own` wake rate (`woke=True`).
         r_owner = dispatcher.dispatch(
             _view(4003.0, {"kind": "owner.message", "scope": "owner", "addressed": True, "data": {}})
         )
         self.assertEqual(r_owner.primary["node"], "owner_message")
-        self.assertTrue(dyn.wake_calls[-1]["woke"])
+        self.assertFalse(dyn.wake_calls[-1]["woke"])
 
         r_named = dispatcher.dispatch(
             _view(4004.0, {"kind": "commons.message", "scope": "world", "addressed": True, "data": {}})
@@ -1054,13 +1105,20 @@ class ModulatedTreeDispatcherTests(unittest.TestCase):
         self.assertEqual(r_named.primary["node"], "named")
         self.assertTrue(dyn.wake_calls[-1]["woke"])
 
+        dyn.set_slow_weight("intention_due", 0.30, now=4005.0, persist=False)
+        r_due = dispatcher.dispatch(
+            _view(4005.0, {"kind": "intention.due", "scope": "internal", "data": {"id": "due-1"}})
+        )
+        self.assertEqual(r_due.primary["node"], "intention_due")
+        self.assertTrue(dyn.wake_calls[-1]["woke"])
+
     # 8 ─ Adversarial: `theta_explicit > gamma(t*)` and rising-then-falling `gamma(t)` across refractory
     def test_flip_clock_when_explicit_drive_gte_exceeds_gamma_and_non_monotonic_gamma(self) -> None:
         ident = Identity("m1-adv-flip")
         tree = Tree(ident)
         # Start with low gamma_init=0.75, high lambda_init=0.045 >> lambda*=0.005 so gamma(t)
-        # RISES steeply during refractory, peaks, and later decays below `theta_explicit = 1.22`
-        # while fatigued `D_b(t)` climbs back across `max(gamma(t*), 1.22)`.
+        # RISES steeply during refractory, peaks, and later decays below `theta_explicit = 1.30`
+        # while fatigued `D_b(t)` climbs back across `max(gamma(t*), 1.30)`.
         dyn = ReferenceEquilibriumDynamics(
             path=ident.directory / DYNAMICS_FILENAME,
             tau_lambda=150.0,
@@ -1096,6 +1154,102 @@ class ModulatedTreeDispatcherTests(unittest.TestCase):
             [t["node"] for t in dispatcher.dispatch(_view(t_star, idle_ev, idle_settled=True)).taken],
             ["cognitive_world_probe"],
         )
+
+    # 9 ─ Fable seq 307 exact contract: pure-read equilibrium_state, left-limit jump, strict same-now ordering
+    def test_fable_seq307_pure_read_left_limit_jump_and_strict_tick_call_order(self) -> None:
+        ident = Identity("m1-seq307-order")
+        dyn_path = ident.directory / DYNAMICS_FILENAME
+        tree = Tree(ident)
+        dyn = ReferenceEquilibriumDynamics(
+            path=dyn_path,
+            tau_lambda=200.0,
+            lambda_star=0.005,
+            kappa=0.80,
+            gamma_min=0.50,
+            gamma_max=1.60,
+            lambda_init=0.020,
+            gamma_init=0.98,
+            updated_at=1000.0,
+        )
+        dyn.persist(now=1000.0)
+        dispatcher = ModulatedTreeDispatcher(tree, dyn)
+
+        # 1) `equilibrium_state(now)` is strictly pure read-only: internal state & disk bytes stay untouched
+        snap_internal_before = (dyn._eq_lambda, dyn._eq_gamma, dyn._eq_updated_at)
+        disk_bytes_before = dyn_path.read_bytes()
+        eq_probe_1 = dyn.equilibrium_state(1050.0)
+        eq_probe_2 = dyn.equilibrium_state(1250.0)
+        self.assertNotEqual(eq_probe_1["gamma"], eq_probe_2["gamma"])
+        self.assertEqual((dyn._eq_lambda, dyn._eq_gamma, dyn._eq_updated_at), snap_internal_before)
+        self.assertEqual(dyn_path.read_bytes(), disk_bytes_before)
+
+        # 2) `record_wake(now, woke=False)` advances time without jumping `lambda`;
+        #    `record_wake(now, woke=True)` advances to `t-` first, then jumps `+1 / tau_lambda`.
+        left_1040 = dyn.equilibrium_state(1040.0)
+        rec_false = dyn.record_wake(1040.0, woke=False, node_name="noop", persist=False)
+        self.assertAlmostEqual(rec_false["lambda"], left_1040["lambda"], places=12)
+        self.assertAlmostEqual(rec_false["gamma"], left_1040["gamma"], places=12)
+        self.assertEqual(dyn._eq_updated_at, 1040.0)
+
+        left_1080 = dyn.equilibrium_state(1080.0)
+        rec_true = dyn.record_wake(1080.0, woke=True, node_name="probe", persist=False)
+        self.assertAlmostEqual(rec_true["gamma"], left_1080["gamma"], places=12)
+        self.assertAlmostEqual(rec_true["lambda"], left_1080["lambda"] + 1.0 / 200.0, places=12)
+        self.assertEqual(dyn._eq_updated_at, 1080.0)
+
+        # 3) Strict same-timestamp ordering on dispatch at `t_tick = 1100.0`:
+        #    `equilibrium_state(t_tick)` (reads pre-jump gamma(t-)) -> BT `gate_drive` judgment -> `record_wake(t_tick, woke=True)`.
+        t_tick = 1100.0
+        gamma_pre = dyn.equilibrium_state(t_tick)["gamma"]
+        tree.add(
+            "marginal_explore_wake",
+            when={"event": "world.changed"},
+            do={"wake": {"whose": "own", "mode": "wake"}},
+            parent=COMPETITION_SELECTOR,
+            order=245.0,
+            kind="leaf",
+            about="marginal drive wake just above pre-jump gamma(t-)",
+            authority="owner",
+        )
+        # Set `gate_drive` barely above `gamma(t_tick-)` (+0.002) so pre-jump `gamma(t-)` admits it
+        dyn.set_slow_weight("marginal_explore_wake", gamma_pre + 0.002, now=t_tick, persist=False)
+        dyn.op_trace.clear()
+
+        res = dispatcher.dispatch(
+            _view(t_tick, {"kind": "world.changed", "scope": "world", "data": {}})
+        )
+        self.assertIsNotNone(res.primary)
+        self.assertEqual(res.primary["node"], "marginal_explore_wake")
+
+        op_names = [entry[0] for entry in dyn.op_trace]
+        self.assertIn("equilibrium_state", op_names)
+        self.assertIn("gate_drive", op_names)
+        self.assertIn("record_wake", op_names)
+        first_eq_idx = op_names.index("equilibrium_state")
+        first_gate_idx = op_names.index("gate_drive")
+        last_rec_idx = len(op_names) - 1 - list(reversed(op_names)).index("record_wake")
+        self.assertLess(first_eq_idx, first_gate_idx, f"equilibrium_state must precede gate_drive: {dyn.op_trace}")
+        self.assertLess(first_gate_idx, last_rec_idx, f"gate_drive must precede record_wake: {dyn.op_trace}")
+        self.assertEqual(dyn.op_trace[first_eq_idx][1], t_tick)
+        self.assertEqual(dyn.op_trace[last_rec_idx], ("record_wake", t_tick, True, "marginal_explore_wake"))
+
+        # 4) `next_threshold_crossing(threshold=None, not_before=...)` vs numeric `threshold`
+        dyn.record_activation("marginal_explore_wake", now=t_tick, refractory=600.0, persist=False)
+        t_fixed = dyn.next_threshold_crossing(
+            "marginal_explore_wake",
+            threshold=REFRACTORY_THRESHOLD,
+            now=t_tick + 5.0,
+            include_activation=False,
+        )
+        self.assertIsNotNone(t_fixed)
+        t_dyn_nb = dyn.next_threshold_crossing(
+            "marginal_explore_wake",
+            threshold=None,
+            now=t_tick + 5.0,
+            not_before=t_fixed,
+        )
+        self.assertIsNotNone(t_dyn_nb)
+        self.assertGreaterEqual(t_dyn_nb, t_fixed)
 
 
 if __name__ == "__main__":
