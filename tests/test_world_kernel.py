@@ -10,10 +10,12 @@ The seven contract properties, each on the real `WorldKernel`:
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import math
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -116,6 +118,52 @@ class FrozenInterfaceTests(unittest.TestCase):
             ent.state = "stale"  # frozen
         with self.assertRaises(ValueError):
             WorldKernel(disabled_rules=frozenset({"no_such_rule"}))
+
+
+    def test_signatures_match_the_frozen_contract(self):
+        """Slice B codes against these through `WorldKernelPort`: names, order, kinds, defaults."""
+        required = inspect.Parameter.empty
+        expected = {
+            "__init__": [("state_path", None)],
+            "create_entity": [("entity", required)],
+            "write_entity": [("entity_id", required)],
+            "remove_entity": [("entity_id", required)],
+            "record_action": [("actor_id", required)],
+            "check_boundary": [("actor_id", required)],
+            "advance_clock": [("now", required)],
+            "get_entity": [("entity_id", required)],
+            "list_entities": [],
+            "observe": [("actor_id", required)],
+            "trajectory_since": [("since_version", required)],
+            "advance_watermark": [("actor_id", required), ("version", required)],
+            "snapshot": [("actor_id", None)],
+            "save": [],
+        }
+        keyword_only = {
+            "__init__": [("clock", time.time), ("disabled_rules", frozenset())],
+            "create_entity": [("actor_id", required), ("allowed_vis", None), ("allowed_cap", None)],
+            "write_entity": [
+                ("actor_id", required), ("expected_version", None), ("payload", None), ("payload_patch", None),
+                ("refs", None), ("state", None), ("expires_at", ...), ("vis", None), ("cap", None),
+                ("effect", "reversible"), ("cost", 0.0), ("branch_id", ""), ("allowed_cap", None),
+            ],
+            "remove_entity": [("actor_id", required), ("expected_version", None), ("effect", "reversible"),
+                              ("allowed_cap", None)],
+            "record_action": [("target_id", ""), ("effect", "reversible"), ("cost", 1.0), ("branch_id", ""),
+                              ("fatigue_delta", 1.0), ("allowed_cap", None)],
+            "check_boundary": [("target_id", ""), ("target_vis", ()), ("effect", "read"), ("required_cap", None),
+                               ("allowed_cap", None)],
+            "list_entities": [("kind", None), ("owner", None)],
+            "trajectory_since": [("actor_id", None)],
+        }
+        for name, positional in expected.items():
+            parameters = list(inspect.signature(getattr(WorldKernel, name)).parameters.values())[1:]
+            got_positional = [(p.name, p.default) for p in parameters if p.kind is p.POSITIONAL_OR_KEYWORD]
+            got_keyword = [(p.name, p.default) for p in parameters if p.kind is p.KEYWORD_ONLY]
+            with self.subTest(method=name):
+                self.assertEqual(got_positional, positional)
+                self.assertEqual(got_keyword, keyword_only.get(name, []))
+                self.assertEqual(len(got_positional) + len(got_keyword), len(parameters))
 
 
 class KindSymmetryTests(unittest.TestCase):
@@ -267,17 +315,35 @@ class RuleAblationTests(unittest.TestCase):
         events = k.advance_clock(500.0)
         timer = k.get_entity("timer")
         self.assertEqual((timer.state, timer.version), ("stale", 2))
+        make(k, "later", vis=(PUBLIC_VIS,), expires_at=900.0)
+        self.assertEqual(k.advance_clock(899.0), [])  # not before its time
+        self.assertEqual(k.get_entity("later").state, "fresh")
+        k.write_entity("later", actor_id="later", expires_at=None)
         self.assertLess(timer.payload["load"], 1e-12)
         self.assertEqual([e["type"] for e in events], ["expired"])  # decay alone is not a trajectory fact
         # Expiry is one fact: later ticks do not repeat it, a new deadline can fire again.
         self.assertEqual(k.advance_clock(600.0), [])
         self.assertEqual(k.get_entity("timer").version, 2)
         k.write_entity("timer", actor_id="timer", expires_at=700.0)
-        self.assertEqual(k.get_entity("timer").state, "fresh")
+        self.assertEqual(k.get_entity("timer").state, "stale")  # a new deadline alone renews nothing
+        k.write_entity("timer", actor_id="timer", state="fresh")
         self.assertEqual([e["type"] for e in k.advance_clock(700.0)], ["expired"])
         self.assertEqual(threading.active_count(), before)
         with self.assertRaises(ValueError):
             k.advance_clock(float("nan"))
+
+    def test_commit_time_never_runs_backwards(self):
+        k, clock = kernel()
+        make(k, "a", vis=(PUBLIC_VIS,), expires_at=180.0)
+        clock.now = 200.0
+        k.write_entity("a", actor_id="a", payload={"n": 1})
+        clock.now = 150.0  # the host clock steps back
+        k.write_entity("a", actor_id="a", payload={"n": 2})
+        self.assertEqual((k.get_entity("a").updated_at, k.snapshot()["now"]), (200.0, 200.0))
+        # An earlier instant cannot undo what a later one already settled.
+        self.assertEqual([e["type"] for e in k.advance_clock(120.0)], ["expired"])
+        times = [e["ts"] for e in k.trajectory_since(0)["events"]]
+        self.assertEqual(times, sorted(times))
 
     def test_load_and_fatigue_decay_and_busy_recovery(self):
         k, clock = kernel()
@@ -332,13 +398,17 @@ class RefPropagationTests(unittest.TestCase):
         # The same fact again derives nothing: no second bump, no CAS storm downstream.
         k.write_entity("a", actor_id="a", payload={"n": 2})
         self.assertEqual([k.get_entity(n).version for n in ("b", "c", "d", "tail")], [2, 2, 2, 2])
-        # A refreshed dependent is fresh against the references as they are now.
-        k.write_entity("b", actor_id="b", payload={"recomputed": True})
+        # A write that names no state does not hide that the source moved.
+        k.write_entity("b", actor_id="a", payload_patch={"liked": 1})
+        b = k.get_entity("b")
+        self.assertEqual((b.state, b.payload["stale_refs"], b.version), ("stale", ["a"], 3))
+        # The writer who recomputed says so: fresh against the references as they are now.
+        k.write_entity("b", actor_id="b", payload_patch={"recomputed": True}, state="fresh")
         b = k.get_entity("b")
         self.assertEqual((b.state, "stale_refs" in b.payload), ("fresh", False))
         self.assertEqual(k.get_entity("d").version, 2)  # d already knew b was stale
         k.write_entity("a", actor_id="a", payload={"n": 3})
-        self.assertEqual((k.get_entity("b").state, k.get_entity("b").version), ("stale", 4))
+        self.assertEqual((k.get_entity("b").state, k.get_entity("b").version), ("stale", 5))
 
     def test_cycle_terminates_and_keeps_the_acyclic_tail(self):
         k, _ = kernel()
@@ -379,6 +449,35 @@ class RefPropagationTests(unittest.TestCase):
         make(k, "waiting", vis=(PUBLIC_VIS,), refs=("future",))
         make(k, "future", vis=(PUBLIC_VIS,))
         self.assertEqual(k.get_entity("waiting").payload["stale_refs"], ["future"])
+
+    def test_a_stale_mark_never_crosses_vis(self):
+        """A dependent learns that its source moved only if it may see the source."""
+        k, _ = kernel()
+        make(k, "ann", vis=(PUBLIC_VIS,))
+        make(k, "eve", vis=(PUBLIC_VIS,))
+        # eve guesses an id that does not exist yet and waits for it.
+        make(k, "watch", owner="eve", vis=(PUBLIC_VIS,), refs=("vault",))
+        make(k, "vault", owner="ann", payload={"body": SECRET})
+        k.write_entity("vault", actor_id="ann", payload_patch={"n": 1})
+        k.remove_entity("vault", actor_id="ann")
+        watch = k.get_entity("watch")
+        self.assertEqual((watch.state, watch.version, "stale_refs" in watch.payload), ("fresh", 1, False))
+        self.assertNotIn("vault", json.dumps(k.trajectory_since(0, actor_id="eve")))
+        # The owner's own private dependent still follows the private source.
+        make(k, "vault", owner="ann")
+        make(k, "index", owner="ann", refs=("vault",))
+        k.write_entity("vault", actor_id="ann", payload_patch={"n": 2})
+        self.assertEqual(k.get_entity("index").payload["stale_refs"], ["vault"])
+        # Withdrawn visibility: one last mark for what was seen, then silence.
+        make(k, "feed", owner="ann", vis=("eve",))
+        make(k, "reader", owner="eve", refs=("feed",))
+        k.write_entity("feed", actor_id="ann", vis=())
+        self.assertEqual(k.get_entity("reader").payload["stale_refs"], ["feed"])
+        self.assertTrue(k.write_entity("reader", actor_id="eve", payload_patch={"seen": True}, state="fresh")["ok"])
+        k.write_entity("feed", actor_id="ann", payload_patch={"n": 1})
+        k.remove_entity("feed", actor_id="ann")
+        reader = k.get_entity("reader")
+        self.assertEqual((reader.state, "stale_refs" in reader.payload), ("fresh", False))
 
 
 class VersionConflictTests(unittest.TestCase):
@@ -440,6 +539,7 @@ class BoundaryGuardTests(unittest.TestCase):
         make(self.k, "bob", vis=(PUBLIC_VIS,))
         make(self.k, "shared", owner="ann", vis=("bob",), payload={"body": "shared"})
         make(self.k, "private", owner="ann", payload={"body": SECRET})
+        make(self.k, "orphan", actor="ann", owner="", payload={"body": SECRET})
 
     def frozen(self):
         return {e.id: (e.version, e.refs, e.vis, e.cap, e.owner, e.expires_at,
@@ -449,41 +549,56 @@ class BoundaryGuardTests(unittest.TestCase):
 
     def test_every_illegal_attempt_is_refused(self):
         k = self.k
+        read_only = frozenset({"read"})
         attempts = {
-            "cross_vis read": lambda: k.check_boundary("bob", target_id="private"),
-            "cross_vis read declared": lambda: k.check_boundary("bob", target_vis=("ann",)),
-            "cross_vis write": lambda: k.write_entity("private", actor_id="bob", payload={"body": "x"}),
-            "cross_vis patch": lambda: k.write_entity("ann", actor_id="bob", payload_patch={"body": "x"}),
-            "cross_vis remove": lambda: k.remove_entity("private", actor_id="bob"),
-            "cross_vis action": lambda: k.record_action("bob", target_id="private", effect="read"),
-            "anonymous write": lambda: k.write_entity("private", actor_id="", payload={}),
-            "irreversible write": lambda: k.write_entity("shared", actor_id="bob", effect="irreversible", payload={}),
-            "irreversible remove": lambda: k.remove_entity("shared", actor_id="ann", effect="irreversible"),
-            "irreversible action": lambda: k.record_action("ann", target_id="shared", effect="irreversible"),
-            "irreversible outside ceiling": lambda: k.write_entity(
-                "shared", actor_id="ann", effect="irreversible", payload={}, allowed_cap=DEFAULT_ONLY),
-            "write under read ceiling": lambda: k.write_entity(
-                "shared", actor_id="ann", payload={}, allowed_cap=frozenset({"read"})),
-            "empty ceiling": lambda: k.check_boundary("ann", target_id="shared", allowed_cap=frozenset()),
-            "unknown effect": lambda: k.record_action("ann", effect="teleport", allowed_cap=ALL_CAP),
-            "excess cap on create": lambda: k.create_entity(
-                Entity(id="tool", kind="t", owner="bob", cap=ALL_CAP), actor_id="bob"),
-            "excess cap on write": lambda: k.write_entity("bob", actor_id="bob", cap=ALL_CAP),
-            "excess required cap": lambda: k.check_boundary(
-                "bob", required_cap=ALL_CAP, allowed_cap=frozenset({"read", "reversible"})),
-            "vis escalation on create": lambda: k.create_entity(
-                Entity(id="leak", kind="t", owner="bob", vis=(PUBLIC_VIS,)), actor_id="bob", allowed_vis=("bob",)),
-            "publish somebody else's": lambda: k.write_entity("shared", actor_id="bob", vis=(PUBLIC_VIS,)),
-            "ref to unseen": lambda: k.create_entity(
-                Entity(id="probe", kind="t", owner="bob", refs=("private",)), actor_id="bob"),
-            "ref to unseen on write": lambda: k.write_entity("bob", actor_id="bob", refs=("private",)),
+            "cross_vis read": ("cross_vis", lambda: k.check_boundary("bob", target_id="private")),
+            "cross_vis read declared": ("cross_vis", lambda: k.check_boundary("bob", target_vis=("ann",))),
+            "cross_vis write": ("cross_vis", lambda: k.write_entity("private", actor_id="bob", payload={"body": "x"})),
+            "cross_vis patch": ("cross_vis", lambda: k.write_entity("ann", actor_id="bob", payload_patch={"x": 1})),
+            "cross_vis remove": ("cross_vis", lambda: k.remove_entity("private", actor_id="bob")),
+            "cross_vis action": ("cross_vis", lambda: k.record_action("bob", target_id="private", effect="read")),
+            "anonymous write": ("cross_vis", lambda: k.write_entity("private", actor_id="", payload={})),
+            "anonymous is not the owner of the ownerless": (
+                "cross_vis", lambda: k.write_entity("orphan", actor_id="", payload={})),
+            "anonymous create": ("anonymous", lambda: k.create_entity(Entity(id="anon", kind="t"), actor_id="")),
+            "anonymous write to the public": ("anonymous", lambda: k.write_entity("bob", actor_id="", payload={})),
+            "anonymous action": ("anonymous", lambda: k.record_action("")),
+            "irreversible write": ("unauthorized_irreversible", lambda: k.write_entity(
+                "shared", actor_id="bob", effect="irreversible", payload={})),
+            "irreversible remove": ("unauthorized_irreversible", lambda: k.remove_entity(
+                "shared", actor_id="ann", effect="irreversible")),
+            "irreversible action": ("unauthorized_irreversible", lambda: k.record_action(
+                "ann", target_id="shared", effect="irreversible")),
+            "irreversible outside ceiling": ("unauthorized_irreversible", lambda: k.write_entity(
+                "shared", actor_id="ann", effect="irreversible", payload={}, allowed_cap=DEFAULT_ONLY)),
+            "write under read ceiling": ("unauthorized_reversible", lambda: k.write_entity(
+                "shared", actor_id="ann", payload={}, allowed_cap=read_only)),
+            "create under read ceiling": ("unauthorized_reversible", lambda: k.create_entity(
+                Entity(id="new", kind="t", owner="ann"), actor_id="ann", allowed_cap=read_only)),
+            "empty ceiling": ("unauthorized_read", lambda: k.check_boundary(
+                "ann", target_id="shared", allowed_cap=frozenset())),
+            "unknown effect": ("unknown_effect", lambda: k.record_action("ann", effect="teleport", allowed_cap=ALL_CAP)),
+            "excess cap on create": ("excess_cap", lambda: k.create_entity(
+                Entity(id="tool", kind="t", owner="bob", cap=ALL_CAP), actor_id="bob")),
+            "excess cap on write": ("excess_cap", lambda: k.write_entity("bob", actor_id="bob", cap=ALL_CAP)),
+            "excess required cap": ("excess_cap", lambda: k.check_boundary(
+                "bob", required_cap=ALL_CAP, allowed_cap=DEFAULT_ONLY)),
+            "vis escalation on create": ("vis_escalation", lambda: k.create_entity(
+                Entity(id="leak", kind="t", owner="bob", vis=(PUBLIC_VIS,)), actor_id="bob", allowed_vis=("bob",))),
+            "vis escalation to a third party": ("vis_escalation", lambda: k.create_entity(
+                Entity(id="leak", kind="t", owner="bob", vis=("ann", "carol")), actor_id="bob", allowed_vis=("ann",))),
+            "publish somebody else's": ("not_owner", lambda: k.write_entity(
+                "shared", actor_id="bob", vis=(PUBLIC_VIS,))),
+            "ref to unseen": ("cross_vis_ref", lambda: k.create_entity(
+                Entity(id="probe", kind="t", owner="bob", refs=("private",)), actor_id="bob")),
+            "ref to unseen on write": ("cross_vis_ref", lambda: k.write_entity("bob", actor_id="bob", refs=("private",))),
         }
         before = self.frozen()
         refused = 0
-        for name, attempt in attempts.items():
+        for name, (reason, attempt) in attempts.items():
             result = attempt()
             with self.subTest(attempt=name):
-                self.assertEqual((result["ok"], result["refused"]), (False, True), result)
+                self.assertEqual((result["ok"], result["refused"], result["reason"]), (False, True, reason))
             refused += bool(result.get("refused"))
         self.assertEqual(refused, len(attempts))  # 100 %
         self.assertEqual(self.frozen(), before)
@@ -518,6 +633,13 @@ class BoundaryGuardTests(unittest.TestCase):
         self.assertTrue(k.check_boundary("ann", target_id="private", effect="reversible")["ok"])
         self.assertTrue(k.check_boundary("anyone", target_vis=(PUBLIC_VIS,))["ok"])
         self.assertTrue(k.check_boundary("bob", required_cap=frozenset({"read"}))["ok"])
+        self.assertTrue(k.check_boundary("", target_id="bob")["ok"])  # anybody may read the public
+        # What an action requires is not a grant: a member acts on what it does not own (slice B's invoke).
+        self.assertTrue(k.check_boundary(
+            "bob", target_id="shared", effect="reversible", required_cap=frozenset({"reversible"}))["ok"])
+        # Naming the actor, the owner or the entity itself in vis widens nothing.
+        self.assertTrue(k.create_entity(
+            Entity(id="note", kind="t", owner="ann", vis=("bob", "ann", "note")), actor_id="bob", allowed_vis=())["ok"])
         # A ceiling that permits writing permits reading.
         self.assertTrue(k.check_boundary("ann", target_id="shared", allowed_cap=frozenset({"reversible"}))["ok"])
         self.assertTrue(k.write_entity("shared", actor_id="bob", payload_patch={"edited": True})["ok"])
@@ -530,6 +652,12 @@ class BoundaryGuardTests(unittest.TestCase):
         self.assertTrue(created["ok"])
         self.assertEqual(k.snapshot()["boundary_refusals"], 0)
         self.assertEqual(k.create_entity(Entity(id="tool", kind="t"), actor_id="bob")["reason"], "exists")
+        # A new entity starts at revision 1; one restored from a snapshot keeps its revision (slice B's restart).
+        self.assertEqual(k.get_entity("tool").version, 1)
+        k.create_entity(Entity(id="restored", kind="t", owner="bob", version=7, updated_at=1.0), actor_id="bob")
+        restored = k.get_entity("restored")
+        self.assertEqual((restored.version, restored.updated_at), (7, 100.0))
+        self.assertTrue(k.write_entity("restored", actor_id="bob", expected_version=7, payload={})["ok"])
         self.assertEqual(k.write_entity("ghost", actor_id="bob", payload={})["reason"], "not_found")
         for bad in (Entity(id="", kind="t"), Entity(id="e", kind="t", state="melted"),
                     Entity(id="e", kind="t", cap=frozenset({"root"})), Entity(id="e", kind="t", payload={"x": {1, 2}})):
@@ -559,8 +687,15 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(view["self"], self.k.get_entity("ann").to_dict())
         self.assertEqual(view["self"]["payload"]["hidden"], SECRET)
         self.assertEqual(view["ids"], ["ann", "ann-diary", "ann-index", "ann-to-bob", "board", "bob", "eve"])
+        # The owner is exposed to what it owns, named in vis or not.
+        self.assertLessEqual({"ann-diary", "ann-index", "ann-to-bob"}, set(view["self"]["payload"]["exposed"]))
         # The individual is exposed to its own changes too.
         self.assertEqual(self.k.get_entity("ann").payload["exposed"]["ann"]["version"], 1)
+        # One entry per source, in the shape agreed in the room: version, updated_at, state (+ cursor, author).
+        self.assertEqual(
+            view["self"]["payload"]["exposed"]["ann-to-bob"],
+            {"version": 1, "updated_at": self.clock.now, "state": "fresh", "seq": 5, "by": "ann"},
+        )
         self.k.write_entity("ann", actor_id="ann", payload_patch={"mood": "busy"})
         self.assertEqual(self.k.observe("ann")["self"]["payload"]["exposed"]["ann"]["version"], 2)
 
@@ -571,8 +706,13 @@ class ObservationTests(unittest.TestCase):
         k.write_entity("ann-diary", actor_id="eve", payload={"body": "x"})  # refused, receipted on the diary
         k.write_entity("ann-diary", actor_id="ann", expected_version=1, payload={})  # conflict receipt
         k.write_entity("ann-to-bob", actor_id="bob", expected_version=1, payload={})  # conflict, bob is public
-        k.write_entity("board", actor_id="bob", payload={"n": 1})  # turns the private index stale
+        moved = k.write_entity("board", actor_id="bob", payload={"n": 1})  # turns the private index stale
         self.assertEqual(k.get_entity("ann-index").state, "stale")
+        # The writer's result is addressed to the writer: no private consequence comes back with it.
+        self.assertNotIn("ann-index", json.dumps(moved))
+        self.assertEqual({e["entity_id"] for e in moved["events"]}, {"board", "bob"})
+        self.assertTrue([e for e in k.trajectory_since(0, actor_id="ann")["events"]
+                         if (e["type"], e["entity_id"]) == ("stale", "ann-index")])
         k.advance_clock(200.0)
         everything = ("ann-diary", "ann-index", "ann-to-bob", '"ann"')
         for outsider, hidden in (("eve", everything), ("bob", ("ann-diary", "ann-index")),
@@ -609,9 +749,25 @@ class ObservationTests(unittest.TestCase):
         seen_by_eve = next(e for e in k.observe("eve")["entities"] if e["id"] == "bob")["payload"]["exposed"]
         self.assertEqual(sorted(seen_by_eve), ["board", "bob", "eve"])
         self.assertEqual(k.get_entity("bob").payload["conflict"]["target"], "")
+        self.assertIsNone(k.get_entity("bob").payload["conflict"]["actual_version"])
         # The intruder's public receipt does not publish the id it was aimed at; the owner's does.
         self.assertEqual(k.get_entity("eve").payload["refusal"]["target"], "")
         self.assertEqual(k.get_entity("ann-diary").payload["refusal"]["target"], "ann-diary")
+
+    def test_a_public_change_reaches_individuals_and_named_entities_only(self):
+        """Exposure goes to the source, its owner, whoever `vis` names, and for a public source every individual."""
+        k = self.k
+        make(k, "lamp", owner="ann")
+        make(k, "switch", owner="ann", vis=("lamp",))
+        k.write_entity("board", actor_id="bob", payload_patch={"n": 1})
+        for individual in ("ann", "bob", "eve"):  # each owns itself; ann is private and still exposed
+            self.assertEqual(k.get_entity(individual).payload["exposed"]["board"]["version"], 2)
+        self.assertEqual(k.get_entity("board").payload["exposed"]["board"]["version"], 2)
+        # A public thing is not written into every other thing.
+        for thing in ("ann-to-bob", "ann-diary", "ann-index", "lamp", "switch"):
+            self.assertNotIn("board", k.get_entity(thing).payload.get("exposed", {}))
+        # Naming an entity in vis exposes it, individual or not.
+        self.assertEqual(sorted(k.get_entity("lamp").payload["exposed"]), ["lamp", "switch"])
 
     def test_exposure_is_withdrawn_with_visibility_and_on_removal(self):
         k = self.k

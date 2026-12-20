@@ -11,6 +11,8 @@ Model
   committed (memory and disk) at once; any failure leaves memory and disk as they were.
 * The world has one monotonic `version` (the trajectory cursor): it advances by one for
   every committed wave that recorded at least one event.
+* A write that names no `state` keeps the state it finds, except that it ends a `conflict`
+  or `blocked` mark. Staleness ends only when a writer declares another state.
 * `Entity.version` is the entity's own revision and its CAS token. It advances when the
   entity's content changes: a direct write, an expiry, or a stale mark from a changed
   reference. Receipts and meters (`exposed`, `conflict`, `refusal`, load, fatigue, budget)
@@ -25,19 +27,21 @@ Model
 Rules (each can be switched off through `disabled_rules`)
 ---------------------------------------------------------
 * `clock_and_exposure`: `advance_clock` turns entities past `expires_at` stale; every
-  version advance is recorded in `payload["exposed"][source_id]` of each entity the
-  source's `vis` permits (the source itself included), and removed again when the source
-  disappears or stops being visible. Exposure is terminal: it triggers no rule.
+  version advance is recorded in `payload["exposed"][source_id]` of the source itself, its
+  owner, the entities its `vis` names and, for a public source, every individual (an
+  entity that owns itself); the entry is removed again when the source disappears or
+  stops being visible. Exposure is terminal: it triggers no rule.
 * `ref_invalidation`: a version advance or removal marks everything that reaches it over
-  `refs` stale, breadth first, each edge once, to the fixed point.
+  `refs` stale, breadth first, each edge once, to the fixed point. An edge carries the
+  mark only to a dependent that (itself or its owner) may see the source.
 * `version_conflict`: a stale `expected_version` changes nothing and leaves a receipt and
   `state="conflict"` on the target and on the actor.
 * `physical_cost_and_fatigue`: actions add load, spend budget and tire a branch on the
   actor entity; load and fatigue decay exponentially with the clock; an actor whose
   budget is spent is blocked until the budget is rewritten.
-* `egress_boundary_guard`: fail closed on acting across `vis`, on an effect or a granted
-  `cap` outside the ceiling, on changing `vis` or `cap` of somebody else's entity, and on
-  referencing an entity the actor cannot see.
+* `egress_boundary_guard`: fail closed on acting across `vis`, on an effect or a required
+  or granted `cap` outside the ceiling, on a change without an actor, on changing `vis`
+  or `cap` of somebody else's entity, and on referencing an entity the actor cannot see.
 
 Kernel-written payload keys: `exposed`, `stale_refs`, `expired_at`, `conflict`,
 `refusal`, `boundary_refusals`, `load`, `load_at`, `busy`, `budget`, `asleep`,
@@ -281,8 +285,14 @@ class WorldKernel:
 
     # -- wave machinery ----------------------------------------------------------------
 
-    def _run(self, op: Callable[[_Wave], dict[str, Any]], *, now: float | None = None) -> dict[str, Any]:
-        """Stage `op`, close it under the rules, then commit memory and disk together."""
+    def _run(
+        self, op: Callable[[_Wave], dict[str, Any]], *, now: float | None = None, reader: str | None = None,
+    ) -> dict[str, Any]:
+        """Stage `op`, close it under the rules, then commit memory and disk together.
+
+        The result is addressed to `reader`: it carries the events and the entity view
+        that actor may see, and everything when there is no reader (the clock).
+        """
         with self._lock:
             raw_ts = self.clock() if now is None else now
             ts = _num(raw_ts, None)
@@ -318,11 +328,13 @@ class WorldKernel:
                     ) = saved
                     raise
             result["world_version"] = self._version
-            result["events"] = json.loads(json.dumps(wave.events))
+            result["events"] = json.loads(json.dumps(
+                [event for event in wave.events if self._addressed(event, reader)]
+            ))
             subject = result.get("entity_id")
             if subject:
                 ent = self._entities.get(subject)
-                result["entity"] = ent.to_dict() if ent is not None else None
+                result["entity"] = self._view(ent, reader) if ent is not None else None
             return result
 
     def _emit(self, wave: _Wave, rule: str, event: str, ent: Entity, actor: str, **extra: Any) -> None:
@@ -366,11 +378,25 @@ class WorldKernel:
         return bool(actor_id) and (actor_id == ent.id or actor_id == ent.owner or actor_id in ent.vis)
 
     @staticmethod
+    def _addressed(event: dict[str, Any], reader: str | None) -> bool:
+        """Whether a trajectory event may be shown to `reader` (`None` reads everything)."""
+        if reader is None:
+            return True
+        audience = event.get("audience", ())
+        return PUBLIC_VIS in audience or (bool(reader) and reader in audience)
+
+    @staticmethod
     def _audience(ent: Entity, entities: dict[str, Entity]) -> list[str]:
-        """Ids of existing entities that `ent.vis` permits, `ent` itself included."""
+        """Ids of the existing entities a change of `ent` is exposed to.
+
+        Always `ent` itself, its owner and those its `vis` names. A public entity is also
+        exposed to every individual, that is every entity that owns itself. A public thing
+        is not written into every other thing: that would store the square of the world.
+        """
+        named = {ent.id, ent.owner, *ent.vis}
         if PUBLIC_VIS in ent.vis:
-            return list(entities)
-        return [eid for eid in sorted({ent.id, ent.owner, *ent.vis}) if eid in entities]
+            named.update(eid for eid, other in entities.items() if other.owner == eid)
+        return [eid for eid in sorted(named) if eid in entities]
 
     @staticmethod
     def _may_name(holder: Entity, other: Entity | None) -> bool:
@@ -437,7 +463,7 @@ class WorldKernel:
             reached: set[str] = set()
             if after is not None:
                 entry = {
-                    "version": after.version, "state": after.state, "at": wave.ts,
+                    "version": after.version, "updated_at": wave.ts, "state": after.state,
                     "seq": wave.seq, "by": wave.by.get(source_id, ""),
                 }
                 for observer_id in self._audience(after, wave.entities):
@@ -477,11 +503,16 @@ class WorldKernel:
                 if source_id in expanded:
                     continue
                 expanded.add(source_id)
+                faces = [face for face in (wave.before.get(source_id), wave.entities.get(source_id)) if face]
                 for dep_id in dependents.get(source_id, ()):
                     # A direct write decided its own state in this wave.
                     if dep_id == source_id or dep_id in wave.direct:
                         continue
                     dep = wave.entities[dep_id]
+                    # A stale mark tells the dependent that its source moved. It travels only
+                    # to a dependent that may see the source, as it was or as it is now.
+                    if not any(self._can_see(who, face) for face in faces for who in (dep.id, dep.owner)):
+                        continue
                     raw = dep.payload.get("stale_refs")
                     known = {str(item) for item in raw} if isinstance(raw, list) else set()
                     if dep.state == "stale" and source_id in known:
@@ -515,15 +546,17 @@ class WorldKernel:
             ent = wave.entities.get(eid)
             if ent is None:
                 continue
-            named = target.id if self._may_name(ent, target) else ""
+            nameable = self._may_name(ent, target)
+            named = target.id if nameable else ""
+            actual = target.version if nameable else None
             receipt = {
                 "actor": actor_id, "target": named, "expected_version": int(expected_version),
-                "actual_version": target.version, "at": wave.ts, "seq": wave.seq,
+                "actual_version": actual, "at": wave.ts, "seq": wave.seq,
             }
             marked = replace(ent, state="conflict", payload={**ent.payload, "conflict": receipt})
             self._mark(
                 wave, marked, "version_conflict", "conflict", actor_id,
-                target=named, expected_version=int(expected_version), actual_version=target.version,
+                target=named, expected_version=int(expected_version), actual_version=actual,
             )
         return {
             "ok": False, "conflict": True, "refused": False, "reason": "version_conflict",
@@ -642,12 +675,19 @@ class WorldKernel:
         effect: str,
         allowed_cap: frozenset[str] | None,
         target_vis: tuple[str, ...] = (),
+        required: frozenset[str] | None = None,
         grant: frozenset[str] | None = None,
         new_vis: tuple[str, ...] | None = None,
         allowed_vis: tuple[str, ...] | None = None,
         new_refs: tuple[str, ...] | None = None,
+        subject: Entity | None = None,
     ) -> str:
-        """Return the refusal reason, or '' when the action stays inside the boundary."""
+        """Return the refusal reason, or '' when the action stays inside the boundary.
+
+        `required` is what the action needs, `grant` is the `cap` it would leave on an
+        entity; both must fit the ceiling, and only a grant is a change of ownership-held
+        attributes. `subject` is the entity being created, when there is no target yet.
+        """
         if "egress_boundary_guard" in self.disabled_rules:
             return ""
         if effect not in CAP_TOKENS:
@@ -657,18 +697,24 @@ class WorldKernel:
                 return "cross_vis"
         elif target_vis and PUBLIC_VIS not in target_vis and actor_id not in target_vis:
             return "cross_vis"
+        if effect != "read" and not actor_id:
+            return "anonymous"  # a change to the world has somebody to answer for it
         ceiling = (DEFAULT_CAP if allowed_cap is None else frozenset(allowed_cap)) & CAP_TOKENS
         if effect not in ceiling and not (effect == "read" and ceiling):
             return f"unauthorized_{effect}"
-        if grant is not None and not frozenset(grant) <= ceiling:
-            return "excess_cap"
+        for wanted in (required, grant):
+            if wanted is not None and not frozenset(wanted) <= ceiling:
+                return "excess_cap"
         if target is not None and actor_id not in (target.id, target.owner):
             changes_vis = new_vis is not None and set(new_vis) != set(target.vis)
             changes_cap = grant is not None and frozenset(grant) != target.cap
             if changes_vis or changes_cap:
                 return "not_owner"
         if allowed_vis is not None and new_vis is not None and PUBLIC_VIS not in allowed_vis:
-            if not set(new_vis) <= set(allowed_vis):
+            # The actor, the owner and the entity itself see it whatever `vis` says.
+            held = subject if subject is not None else target
+            always = {actor_id} | ({held.id, held.owner} if held is not None else set())
+            if not set(new_vis) - always <= set(allowed_vis):
                 return "vis_escalation"
         if new_refs is not None:
             held = set(target.refs) if target is not None else set()
@@ -731,14 +777,16 @@ class WorldKernel:
                 wave, actor, target=None, effect="reversible", allowed_cap=allowed_cap,
                 grant=new.cap, new_vis=new.vis,
                 allowed_vis=None if allowed_vis is None else _str_tuple(allowed_vis), new_refs=new.refs,
+                subject=new,
             )
             if reason:
                 return self._refuse(wave, actor, None, new.id, reason, "reversible")
-            created = replace(new, version=1, updated_at=wave.ts)
+            # A restored entity keeps the revision it had, so tokens held against it stay valid.
+            created = replace(new, version=max(1, new.version), updated_at=wave.ts)
             self._advance(wave, created, None, "write", "created", actor, direct=True)
             return {"ok": True, "refused": False, "conflict": False, "entity_id": new.id}
 
-        return self._run(op)
+        return self._run(op, reader=actor)
 
     def write_entity(
         self,
@@ -792,9 +840,15 @@ class WorldKernel:
             content = dict(current.payload) if new_payload is None else dict(new_payload)
             if patch is not None:
                 content.update(patch)
-            next_state = "fresh" if state is None else state
+            if state is not None:
+                next_state = state
+            elif current.state in ("conflict", "blocked"):
+                next_state = "fresh"  # a receipt of a failed attempt ends with the next write that lands
+            else:
+                # Anything else is kept: only a write that says so declares a stale entity fresh again.
+                next_state = current.state
             if next_state != "stale":
-                content.pop("stale_refs", None)  # rewritten against its references as they are now
+                content.pop("stale_refs", None)  # declared current against its references as they are now
             written = replace(
                 current,
                 version=current.version + 1,
@@ -810,7 +864,7 @@ class WorldKernel:
             self._rule_cost(wave, actor, price, str(branch_id or ""), price)
             return {"ok": True, "refused": False, "conflict": False, "entity_id": target_id}
 
-        return self._run(op)
+        return self._run(op, reader=actor)
 
     def remove_entity(
         self,
@@ -841,7 +895,7 @@ class WorldKernel:
             self._rule_cost(wave, actor, 0.0, "", 0.0)
             return {"ok": True, "refused": False, "conflict": False, "removed": current.to_dict()}
 
-        return self._run(op)
+        return self._run(op, reader=actor)
 
     def record_action(
         self,
@@ -870,7 +924,7 @@ class WorldKernel:
             self._rule_cost(wave, actor, price, str(branch_id or ""), tire)
             return {"ok": True, "refused": False, "conflict": False, "entity_id": actor}
 
-        return self._run(op)
+        return self._run(op, reader=actor)
 
     def check_boundary(
         self,
@@ -885,19 +939,19 @@ class WorldKernel:
         """Ask the guard without acting. A refusal is recorded exactly like a refused action."""
         actor = str(actor_id or "").strip()
         subject = str(target_id or "")
-        grant = None if required_cap is None else frozenset(_str_tuple(required_cap))
+        required = None if required_cap is None else frozenset(_str_tuple(required_cap))
 
         def op(wave: _Wave) -> dict[str, Any]:
             target = wave.entities.get(subject) if subject else None
             reason = self._rule_guard(
                 wave, actor, target=target, effect=effect, allowed_cap=allowed_cap,
-                target_vis=_str_tuple(target_vis), grant=grant,
+                target_vis=_str_tuple(target_vis), required=required,
             )
             if reason:
                 return self._refuse(wave, actor, target, subject, reason, effect)
             return {"ok": True, "refused": False, "conflict": False, "reason": ""}
 
-        return self._run(op)
+        return self._run(op, reader=actor)
 
     def advance_clock(self, now: float) -> list[dict[str, Any]]:
         """The only way time acts on the world: expiry and decay at an explicit instant."""
@@ -918,6 +972,11 @@ class WorldKernel:
     def version(self) -> int:
         with self._lock:
             return self._version
+
+    @property
+    def boundary_refusals(self) -> int:
+        with self._lock:
+            return self._boundary_refusals
 
     def get_entity(self, entity_id: str) -> Entity | None:
         with self._lock:
@@ -970,8 +1029,7 @@ class WorldKernel:
                 if row["seq"] <= start:
                     continue
                 for event in row["events"]:
-                    audience = event.get("audience", ())
-                    if actor is None or PUBLIC_VIS in audience or (actor and actor in audience):
+                    if self._addressed(event, actor):
                         events.append(json.loads(json.dumps(event)))
             return {
                 "from_version": start,
