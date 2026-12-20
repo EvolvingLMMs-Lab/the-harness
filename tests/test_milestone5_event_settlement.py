@@ -161,6 +161,41 @@ class TestEventSettlement(unittest.TestCase):
         self.assertEqual(self.maint.snapshot()["last_blank_episode_id"], 0)
         self.assertEqual(len(self.maint.state_snapshot()["settler"]["pending"]), 1)
 
+    def test_one_tick_drains_ready_growth_beyond_one_prompt(self):
+        self.life.blank_llm_fn = _no_model
+        for _ in range(9):
+            self._record(was_silent=True)
+        self.life.paused = False
+        self.life._tick()
+        self.assertFalse(self.maint.has_due_settlement(self.clock()))
+        self.assertIsNone(self.maint.next_settlement_deadline())
+        self.assertEqual(self._ready(), 0)
+        snap = self.maint.snapshot()
+        self.assertEqual(snap["last_blank_episode_id"], 9)
+        self.assertEqual(snap["wasted_wakes"], 9)
+        self.assertEqual(snap["blank_maintenance_runs"], 2)
+        self.life._tick()
+        self.assertEqual(self.maint.snapshot()["blank_maintenance_runs"], 2)
+
+    def test_idle_defaults_preserve_both_existing_dispatch_paths(self):
+        tree = self.life.tree.clone_memory()
+        for name, parent, event in (
+            ("custom_quiet", "cognitive_branches", "world.custom"),
+            ("absorbed_change", "awake_own", "world.changed"),
+        ):
+            tree.add(name, when={"event": event}, do={"nothing": True}, parent=parent,
+                     order=90.0, kind="leaf", about="Handle a known change", authority="owner")
+        now = self.clock()
+        for weight in (0.5, 1.8):
+            tree.dynamics.set_slow_weight("cognitive_world_probe", weight, now=now, persist=False)
+            for kind, expected in (("world.custom", "custom_quiet"), ("world.changed", "absorbed_change")):
+                with self.subTest(weight=weight, kind=kind):
+                    event = {"kind": kind, "scope": "world", "place": "ops", "data": {}}
+                    view = self.life._view(event, chat=MAIN, now=now)
+                    view["facts"].update(asleep=False, paused=False, busy=False, chat_busy=False,
+                                         proactive_mode="on", pace_ok=True, idle_backoff_ok=True)
+                    self.assertEqual(tree.judge_tick(view, record_use=False).primary["node"], expected)
+
     def test_seed_gates(self):
         nodes = {n["name"]: n for n in EXT_NEXTGEN_NODES}
         maintenance = nodes["evolution_blank_maintenance"]
@@ -170,3 +205,11 @@ class TestEventSettlement(unittest.TestCase):
             self.assertNotIn("drive_gte", json.dumps(nodes[name]["when"]))
             self.assertNotIn("refractory", nodes[name].get("decorator", {}))
         self.assertEqual(nodes["cognitive_branches"]["selection"], "modulated")
+        self.assertEqual(nodes["body_idle_settle"]["when"], {"event": "world.idle"})
+        self.assertIn({"event": "world.idle"}, nodes["cognitive_world_probe"]["when"]["all"])
+        self.assertEqual(nodes["idle_fallback"]["selection"], "modulated")
+        awake_order = self.life.tree.node("awake_own")["order"]
+        self.assertLess(nodes["cognitive_branches"]["order"], awake_order)
+        self.assertGreater(nodes["idle_fallback"]["order"], awake_order)
+        for name in ("body_idle_settle", "cognitive_world_probe"):
+            self.assertEqual(nodes[name]["parent"], "idle_fallback")

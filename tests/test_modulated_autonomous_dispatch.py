@@ -306,7 +306,8 @@ class ModulatedAutonomousDispatchTests(TestCase):
         for name in ("paced_own", *COMPETITION_MEMBERS):
             write_node_file(tree_dir, legacy[name])
         probe = self._nodes(tree)["cognitive_world_probe"]
-        write_node_file(tree_dir, {**probe, "decorator": {"cooldown": 180.0}})
+        # The legacy probe belonged to cognitive_branches, before idle_fallback existed.
+        write_node_file(tree_dir, {**probe, "parent": "cognitive_branches", "decorator": {"cooldown": 180.0}})
         customs = {
             "project_room_message": {
                 "name": "project_room_message", "parent": "paced_own", "order": 260.0, "kind": "leaf",

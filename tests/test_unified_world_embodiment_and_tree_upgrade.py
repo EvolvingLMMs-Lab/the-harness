@@ -534,7 +534,13 @@ class TestUnifiedWorldEmbodimentAndTreeUpgrade(unittest.TestCase):
 
         bis = upgraded.node("body_idle_settle")
         self.assertIsNotNone(bis)
-        self.assertEqual(bis["parent"], "cognitive_branches")
+        idle = upgraded.node("idle_fallback")
+        self.assertEqual(idle["parent"], "dispatch")
+        self.assertEqual(idle["selection"], "modulated")
+        self.assertLess(cb["order"], upgraded.node("awake_own")["order"])
+        self.assertGreater(idle["order"], upgraded.node("awake_own")["order"])
+        self.assertEqual(bis["parent"], idle["name"])
+        self.assertEqual(upgraded.node("cognitive_world_probe")["parent"], idle["name"])
         self.assertEqual(bis["invariant"], "soft")
 
         ebm = upgraded.node("evolution_blank_maintenance")
@@ -550,7 +556,7 @@ class TestUnifiedWorldEmbodimentAndTreeUpgrade(unittest.TestCase):
             )
             self.assertIn("evolution_blank_maintenance", [t["node"] for t in ev_res.taken])
 
-        # Verify body_idle_settle fires under modulated cognitive_branches when driven
+        # Verify body_idle_settle fires under the modulated idle fallback when driven
         upgraded.dynamics.set_slow_weight("body_idle_settle", 1.35, now=1000.0)
         idle_res = upgraded.judge_tick(
             {"event": {"kind": "world.idle", "scope": "internal", "data": {}}, "facts": {"asleep": False}, "now": 1000.0},

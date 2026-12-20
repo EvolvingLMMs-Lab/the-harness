@@ -974,11 +974,9 @@ COMMONS_ETIQUETTE_NODE: dict[str, Any] = {
 
 EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
     {
-        # Without static gates the generic idle/posture and world probe would
-        # otherwise permanently shadow learned handlers under awake_own.
         "name": "cognitive_branches",
         "parent": "dispatch",
-        "order": 750.0,
+        "order": 650.0,
         "kind": "selector",
         "selection": "modulated",
         "invariant": "soft",
@@ -986,9 +984,22 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
         "when": {"fact": "asleep", "is": False},
         "do": None,
     },
+    # Keep learned cognitive branches in their original slot. Only the two
+    # generic idle responses should yield to specific handlers in awake_own.
+    {
+        "name": "idle_fallback",
+        "parent": "dispatch",
+        "order": 750.0,
+        "kind": "selector",
+        "selection": "modulated",
+        "invariant": "soft",
+        "about": "rest or explore on idle after specific handlers decline",
+        "when": {"fact": "asleep", "is": False},
+        "do": None,
+    },
     {
         "name": "body_idle_settle",
-        "parent": "cognitive_branches",
+        "parent": "idle_fallback",
         "order": 100.0,
         "kind": "leaf",
         "invariant": "soft",
@@ -999,15 +1010,15 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "cognitive_world_probe",
-        "parent": "cognitive_branches",
+        "parent": "idle_fallback",
         "order": 200.0,
         "kind": "leaf",
         "invariant": "soft",
         "tags": ["world", "explore", "probe", "novelty"],
-        "about": "world or idle signal -> wake for novel exploration",
+        "about": "idle signal -> wake for novel exploration",
         "when": {
             "all": [
-                {"event": ["world.idle", "world.changed", "world.collision", "world.rule.*", "world.peer_observed"]},
+                {"event": "world.idle"},
                 {"fact": "proactive_mode", "in": ["on", "active"]},
                 {"fact": "pace_ok", "is": True},
                 {"fact": "busy", "is": False},

@@ -338,6 +338,11 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         self.assertGreater(st_body.fatigue, 0.3)
         self.assertEqual(len(stub.calls), 0)
         self.assertNotIn("body_idle_settle", life._recent_precursors_for(MAIN, now=clock()))
+        # An adjacent tick must not repeat the posture that just fired.
+        clock.advance(10.0)
+        life._tick()
+        self.assertEqual(dyn.state_of("body_idle_settle").fire_count, 1)
+        self.assertEqual(len(stub.calls), 0)
 
         # Now inject real unread world changes so `world_unread_changes` loop lifts cognitive_world_probe!
         commons = CommonsSpace(self.root / "commons-flip")
@@ -405,7 +410,7 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
 
     def test_05_lossless_boot_upgrade_syncs_nextgen_tags_and_preserves_custom_nodes(self) -> None:
         """Existing live 4plane-v2 trees with old untagged `body_idle_settle`/`cognitive_world_probe`
-        and fallback `cognitive_branches` auto-upgrade on boot while preserving all custom nodes."""
+        and order=650 `cognitive_branches` auto-upgrade on boot while preserving all custom nodes."""
         ident = state.create("upgrade-sync-bot")
         tree = Tree(ident)
         # Simulate pre-upgrade live tree state (custom soft node + legacy untagged nextgen nodes)
@@ -437,7 +442,7 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
                 "-C",
                 tree_dir,
                 "-c",
-                "user.name=Test",
+                "user.name=Harness System",
                 "-c",
                 "user.email=test@example.com",
                 "commit",
@@ -454,7 +459,7 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
 
         upgraded = Tree(ident)
         self.assertIsNotNone(upgraded.node("custom_owner_rule"), "Custom soft node must survive upgrade")
-        self.assertGreater(upgraded.node("cognitive_branches")["order"], upgraded.node("awake_own")["order"])
+        self.assertEqual(upgraded.node("cognitive_branches")["order"], 650.0)
         self.assertEqual(upgraded.node("body_idle_settle").get("tags"), ["idle", "body", "rest"])
         self.assertEqual(upgraded.node("body_idle_settle")["when"], {"event": "world.idle"})
         self.assertEqual(upgraded.node("cognitive_world_probe").get("tags"), ["world", "explore", "probe", "novelty"])

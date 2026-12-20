@@ -4595,6 +4595,7 @@ class MaintenanceEngine:
         settled_episodes: list[dict[str, Any]] | None = None,
         since_ts: float = -1.0,
         limit: int = 8,
+        all_recorded: bool = False,
     ) -> list[dict[str, Any]]:
         """Collect successful episodes newest first, after any pending credit is settled."""
         raw_items: list[dict[str, Any]] = []
@@ -4610,6 +4611,8 @@ class MaintenanceEngine:
             ]
             if recorded:
                 raw_items.extend(recorded)
+                if all_recorded:
+                    limit = len(recorded)
             elif not waiting and not st.get("settled_episodes") and hasattr(self.life, "experience"):
                 for row in reversed(self.life.experience.entries()):
                     if not isinstance(row, dict):
@@ -5248,16 +5251,34 @@ class MaintenanceEngine:
             llm_fn=llm_fn if llm_fn is not None else blank_llm_fn,
             chat=chat,
         )
-        res = self._grow_from_settled_episodes(
-            settled_episodes=settled_episodes,
-            since_ts=since_ts,
-            limit=limit,
-            blank_runner=blank_runner,
-            llm_fn=llm_fn,
-            blank_llm_fn=blank_llm_fn,
-            chat=chat,
-            authority=authority,
+        # Settlement removes the last wake deadline. Drain the finite snapshot of
+        # ready records now, in bounded prompts, without waiting for another tick
+        # or chasing new arrivals. Explicit inputs and legacy replay stay capped.
+        size = max(1, int(limit))
+        ready = self._collect_settled_episodes(
+            settled_episodes=settled_episodes, since_ts=since_ts, limit=size,
+            all_recorded=settled_episodes is None,
         )
+        batches = [
+            self._grow_from_settled_episodes(
+                ready[start:start + size],
+                advance_cursor=settled_episodes is None,
+                blank_runner=blank_runner,
+                llm_fn=llm_fn,
+                blank_llm_fn=blank_llm_fn,
+                chat=chat,
+                authority=authority,
+            )
+            for start in range(0, len(ready), size)
+        ]
+        res = batches[0] if batches else {
+            "solidified": False,
+            "action": "none",
+            "reason": "no_settled_episodes",
+            "has_cognitive_context": False,
+        }
+        if len(batches) > 1:
+            res = {**res, "growth_batches": batches}
         pruned = self.prune_dead_soft_leaves(authority=authority, chat=chat)
         if settlements:
             res = {**res, "settlements": settlements}
@@ -5321,10 +5342,9 @@ class MaintenanceEngine:
 
     def _grow_from_settled_episodes(
         self,
+        settled: list[dict[str, Any]],
         *,
-        settled_episodes: list[dict[str, Any]] | None = None,
-        since_ts: float = -1.0,
-        limit: int = 8,
+        advance_cursor: bool,
         blank_runner=None,
         llm_fn=None,
         blank_llm_fn=None,
@@ -5347,19 +5367,6 @@ class MaintenanceEngine:
           4. Position-based preemption sentinel gate (any leaf mounted in a preemptive dispatch slot
              must never swallow direct owner messages, owner room speech, `evolution.*`, or protected events).
           5. Native Git Invariant Gate + deduplication & atomic commit via `Tree.add`."""
-        settled = self._collect_settled_episodes(
-            settled_episodes=settled_episodes,
-            since_ts=since_ts,
-            limit=limit,
-        )
-        if not settled:
-            return {
-                "solidified": False,
-                "action": "none",
-                "reason": "no_settled_episodes",
-                "has_cognitive_context": False,
-            }
-
         nodes = list(self.life.tree.data.get("nodes") or ())
         existing_soft = [
             {
@@ -5477,7 +5484,7 @@ class MaintenanceEngine:
         except Exception:
             reply_text = ""
         finally:
-            if settled_episodes is None:
+            if advance_cursor:
                 self._advance_blank_cursor({ep["episode_id"] for ep in settled if ep["episode_id"]})
 
         if not (reply_text or "").strip():
