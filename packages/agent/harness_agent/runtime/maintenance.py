@@ -48,6 +48,7 @@ from harness_agent.tree.evolution import (
     normalize_branch_decorator,
     normalize_do_for_tree,
     normalize_event_view,
+    plan_counterexample_split,
     replay_predicate_check,
     sanitize_node_name,
     select_prunable_soft_leaves,
@@ -4021,15 +4022,25 @@ class MaintenanceEngine:
                 blank_wake_used=blank_used,
             )
 
-        orig_when = original.get("when")
-        if isinstance(orig_when, dict) and orig_when != {"always": True}:
-            combined_when: dict[str, Any] = {"all": [copy.deepcopy(orig_when), copy.deepcopy(pred_d)]}
-            # The kept leaf answers (phi and not psi) only, so the counterexample region really
-            # leaves the zero-model set: a settled exception wake there is not "coverable".
-            keep_when: dict[str, Any] = {"all": [copy.deepcopy(orig_when), {"not": copy.deepcopy(pred_d)}]}
-        else:
-            combined_when = copy.deepcopy(pred_d)
-            keep_when = {"not": copy.deepcopy(pred_d)}
+        # Object B plans the split: exception = phi and psi, keep = phi and not psi, replayed so
+        # the positive lands only in keep and the counterexample only in exception. The kept leaf
+        # is narrowed to keep, so the counterexample region really leaves the zero-model set and
+        # the tree is right whatever order the two leaves sit in.
+        plan = plan_counterexample_split(
+            original, positive_event, counterexample_event, discriminating_when=pred_d
+        )
+        if not plan.ok or not isinstance(plan.exception_when, dict) or not isinstance(plan.keep_when, dict):
+            return SplitResult(
+                ok=False,
+                wrapper_name="",
+                exception_node_name="",
+                original_node_name=leaf_name,
+                discriminating_when=pred_d,
+                reason=f"split plan rejected: {plan.reason}",
+                blank_wake_used=blank_used,
+            )
+        combined_when: dict[str, Any] = copy.deepcopy(plan.exception_when)
+        keep_when: dict[str, Any] = copy.deepcopy(plan.keep_when)
 
         ok_replay, replay_reason = replay_predicate_check(
             combined_when,

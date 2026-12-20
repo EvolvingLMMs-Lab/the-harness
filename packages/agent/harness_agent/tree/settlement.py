@@ -127,42 +127,59 @@ class EvolutionSettler:
         for node in tree_nodes:
             children[node.get("parent")].append(node)
 
-        def descend(parent, event_matched):
-            return [
-                (child, event_matched)
-                for child in sorted(
-                    children.get(parent, ()), key=_sort_key, reverse=True
-                )
-            ]
+        # Each subtree answers MISS (nothing here takes x), WAKE (a wake takes it) or COVER (a
+        # zero-model leaf takes it). An ordered selector stops at its first child that does not
+        # miss, as dispatch does: a wake seated before a broader zero-model leaf preempts it, so
+        # x is not covered. Modulated selectors and other composites scan every child, a COVER
+        # anywhere winning, as before.
+        miss, wake, cover = (0, ""), (1, ""), 2
 
-        stack = descend(None, not view["event"].get("kind"))
-        while stack:
-            node, event_matched = stack.pop()
+        def visit(node, event_matched):
             name = node["name"]
             if name == "self_maintenance" or not node.get("enabled", True):
-                continue
+                return miss
             if node.get("invariant") != "hard" and str(
                 node.get("stage")
             ).strip().lower() in ("shadow", "proposed"):
-                continue
+                return miss
             when = node.get("when") or {"always": True}
             if not holds(when, view):
-                continue
+                return miss
             if not event_matched and not is_situation(when):
                 event_matched = _matches_event_or_outcome(when, view) or not holds(
                     when, no_event
                 )
-            if _infer_kind(node, bool(children.get(name))) != "leaf":
-                stack.extend(descend(name, event_matched))
-                continue
+            kind = _infer_kind(node, bool(children.get(name)))
+            if kind != "leaf":
+                ordered = kind == "selector" and str(
+                    node.get("selection") or "ordered"
+                ).strip().lower() != "modulated"
+                return scan(children.get(name, ()), event_matched, ordered)
             if not event_matched or not node.get("do"):
-                continue
+                return miss
             answer = normalize_do_for_tree(node["do"])
+            if "wake" in answer:
+                return wake
             if not {"skill", "nothing", "inject"}.intersection(answer):
-                continue
-            if classify_tick_plane({"answer": answer}) != "self_maintenance":
-                return True, name
-        return False, ""
+                return miss
+            if classify_tick_plane({"answer": answer}) == "self_maintenance":
+                return miss
+            return (cover, name)
+
+        def scan(kids, event_matched, ordered):
+            seen_wake = False
+            for child in sorted(kids, key=_sort_key):
+                result = visit(child, event_matched)
+                if result[0] == cover:
+                    return result
+                if result[0] == wake[0]:
+                    if ordered:
+                        return wake
+                    seen_wake = True
+            return wake if seen_wake else miss
+
+        result = scan(children.get(None, ()), not view["event"].get("kind"), False)
+        return (True, result[1]) if result[0] == cover else (False, "")
 
     def collect_due(
         self,

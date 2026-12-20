@@ -360,6 +360,26 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
         self.assertGreater(dyn.state_of(split.exception_node_name).slow_weight, w0)
         res = life.tree.judge_tick(life._view(routine, chat=MAIN, now=self.clock()))
         self.assertEqual(res.primary["node"], "ack_ops_ticket", "the positive case stays zero-model")
+        from harness_agent.tree.evolution import normalize_event_view
+        from harness_agent.tree.reactions import holds
+
+        kept = life.tree.node("ack_ops_ticket")["when"]
+        self.assertFalse(holds(kept, normalize_event_view(urgent)), "the kept leaf is narrowed to phi and not psi")
+        self.assertTrue(holds(kept, normalize_event_view(routine)))
+
+        # Independently of the narrowing: on the pre-narrowing shape (ordered selector
+        # [exception(phi and psi) -> wake, original(phi) -> zero-model]) the exception wake
+        # preempts the original, so the counterexample is still not coverable (astra seq 376).
+        from copy import deepcopy
+
+        from harness_agent.tree.settlement import EvolutionSettler
+
+        old_shape = deepcopy(list(life.tree.data["nodes"]))
+        for node in old_shape:
+            if node["name"] == "ack_ops_ticket":
+                node["when"] = {"event": "world.ticket", "place": "ops"}
+        self.assertEqual(EvolutionSettler.is_coverable(old_shape, urgent), (False, ""))
+        self.assertEqual(EvolutionSettler.is_coverable(old_shape, routine), (True, "ack_ops_ticket"))
 
 
 if __name__ == "__main__":
