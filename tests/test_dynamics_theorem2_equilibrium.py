@@ -479,16 +479,47 @@ class PersistenceAndCompatibilityTests(TestCase):
             dyn = CognitiveDynamics(path=path)
             state = dyn.equilibrium_state(42_000.0)
             self.assertAlmostEqual(state["lambda"], LSTAR, places=15)
-            self.assertAlmostEqual(state["gamma"], REFRACTORY_THRESHOLD, places=15)
+            self.assertAlmostEqual(state["gamma"], G_LO, places=15)
             self.assertAlmostEqual(dyn.state_of("x").slow_weight, 1.2, places=12)
             # never observed before: the clock starts at the first instant it is asked about
             later = dyn.equilibrium_state(42_000.0 + 3_600.0)
-            self.assertLess(later["lambda"], LSTAR)
-            self.assertLess(later["gamma"], REFRACTORY_THRESHOLD)
+            self.assertAlmostEqual(later["lambda"], LSTAR * math.exp(-1.0), places=15)
+            self.assertAlmostEqual(later["gamma"], G_LO, places=15)
+
+    def test_default_state_starts_open_and_tightens_only_on_evidence(self):
+        """Upgrading an existing tree must not shut its branches: the first observed threshold is
+        `gamma_min`, it stays there while the wake rate is at or below target, and it rises only
+        under a sustained rate above target, then comes back."""
+        t0 = 900_000.0
+        dyn = CognitiveDynamics(path=None)
+        self.assertAlmostEqual(dyn.wake_threshold(t0), G_LO, places=15)
+        for name, weight in (("habit", 1.4), ("plain", 1.0), ("worn", 0.816), ("weak", 0.62)):
+            dyn.set_slow_weight(name, weight, now=t0, persist=False)
+            self.assertGreaterEqual(dyn.gate_drive(name, now=t0, precise=True), dyn.wake_threshold(t0), name)
+            self.assertIsNone(dyn.next_threshold_crossing(name, now=t0, threshold=None), name)
+        # a branch that has just fired once is still above the open threshold five minutes later
+        dyn.record_activation("plain", now=t0, persist=False)
+        self.assertGreaterEqual(dyn.gate_drive("plain", now=t0 + 300.0, precise=True), dyn.wake_threshold(t0 + 300.0))
+        # no wakes for a day: nothing moves
+        self.assertAlmostEqual(dyn.wake_threshold(t0 + 86_400.0), G_LO, places=15)
+        # waking exactly at the target rate for six hours barely lifts it
+        at_target = CognitiveDynamics(path=None)
+        for k in range(18):
+            at_target.record_wake(t0 + 1_200.0 * k, woke=True, persist=False)
+        self.assertLess(at_target.wake_threshold(t0 + 6.0 * 3_600.0), G_LO + 0.06)
+        # three times the target rate for six hours tightens it well above a rested default branch
+        busy = CognitiveDynamics(path=None)
+        for k in range(54):
+            busy.record_wake(t0 + 400.0 * k, woke=True, persist=False)
+        peak = busy.wake_threshold(t0 + 6.0 * 3_600.0)
+        self.assertGreater(peak, 1.0)
+        self.assertLessEqual(peak, G_HI)
+        # and a quiet day brings it back down to open
+        self.assertAlmostEqual(busy.wake_threshold(t0 + 30.0 * 3_600.0), G_LO, places=12)
 
     def test_numeric_threshold_calls_keep_their_old_behaviour(self):
         now = 5_000.0
-        dyn = CognitiveDynamics(path=None)
+        dyn = CognitiveDynamics(path=None, threshold_initial=1.1)
         dyn.record_activation("x", now=now, persist=False)
         for _ in range(30):
             dyn.record_wake(now, woke=True, persist=False)

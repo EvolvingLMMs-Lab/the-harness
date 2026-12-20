@@ -41,7 +41,8 @@ timestamp `t` with zero polling timers:
          lambda(t) = lambda0 * exp(-dt / tau_lambda)
          d gamma / dt = kappa * (lambda - lambda_star),   gamma kept inside [gamma_min, gamma_max]
      as a projected dynamics: on a bound `gamma` stays there only while the drift points outward
-     and leaves at the exact instant the drift reverses (`_threshold_segments`). A self-paced wake
+     and leaves at the exact instant the drift reverses (`_threshold_segments`). It starts on
+     `gamma_min` (open) and rises only once the observed rate exceeds the target. A self-paced wake
      branch competes when its gate drive `D_b = w_b - gamma_f * f_b + tension_b` reaches `gamma(t)`;
      `next_threshold_crossing(node, now=..., threshold=None)` solves `D_b(t) = gamma(t)` exactly
      (exponential polynomial plus a linear term, per `gamma` segment). The marginal cost of one
@@ -89,7 +90,10 @@ DEFAULT_TARGET_WAKE_RATE = 3.0 / 3600.0
 DEFAULT_THRESHOLD_GAIN = 0.05
 DEFAULT_THRESHOLD_MIN = 0.6
 DEFAULT_THRESHOLD_MAX = 1.3
-DEFAULT_THRESHOLD_INITIAL = REFRACTORY_THRESHOLD
+# A homeostat that has never observed a wake starts fully open (gamma on its lower bound) and
+# tightens only on evidence of a wake rate above target. Starting higher would shut every
+# branch whose learned weight is below the guess at the instant an existing tree upgrades.
+DEFAULT_THRESHOLD_INITIAL = DEFAULT_THRESHOLD_MIN
 DEFAULT_COST_MIN = 0.15
 DEFAULT_COST_MAX = 0.85
 DEFAULT_RATE_DISPERSION = 0.05
