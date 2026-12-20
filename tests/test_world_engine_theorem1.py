@@ -1,5 +1,7 @@
 """Finite witnesses for the WorldEngine contracts, not a proof of unbounded reachability."""
 
+import json
+import math
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -136,6 +138,21 @@ class WorldEngineTests(unittest.TestCase):
         )
         mid = w.version
         middle = self.data("agent:a")
+        # Keep entity count fixed but evict the reply from the notification
+        # ring. Test against the input sequence, not two equally truncated reads.
+        count = len(w.list_entities())
+        self.now = 2.5
+        for index in range(305):
+            w.step_rules(
+                {
+                    "kind": "world.action",
+                    "actor": "a",
+                    "index": index,
+                    "place": "commons",
+                    "cost": 1,
+                }
+            )
+        self.assertEqual(len(w.list_entities()), count)
         self.now = 3
         w.step_rules(
             {
@@ -154,6 +171,8 @@ class WorldEngineTests(unittest.TestCase):
         self.assertNotIn("conflict", self.data("agent:b"))
         all_rows = w.trajectory_since(start, agent_id="a", place="commons")
         w = self.reload()
+        self.assertTrue(w._state.event_log)
+        self.assertFalse(any(e.get("message_id") == "two" for e in w._state.event_log))
         first = w.trajectory_since(start, agent_id="a", place="commons", until_ts=2)
         self.assertEqual((first["from_version"], first["to_version"]), (start, mid))
         self.assertEqual(first["agent_state"], middle)
@@ -172,6 +191,17 @@ class WorldEngineTests(unittest.TestCase):
         )
         second = w.trajectory_since(first["to_version"], agent_id="a", place="commons")
         self.assertEqual(second["to_version"], end)
+        self.assertEqual(
+            [e["index"] for e in second["events"] if e["kind"] == "world.action"],
+            list(range(305)),
+        )
+        self.assertEqual(
+            [e["actor"] for e in second["events"] if e["kind"] == "world.conflict"],
+            ["c"],
+        )
+        self.assertFalse(
+            any(e["kind"] == "world.room_updated" for e in second["events"])
+        )
         self.assertTrue(
             any(e["kind"] == "world.rule.conflict" for e in second["events"])
         )
@@ -344,21 +374,95 @@ class WorldEngineTests(unittest.TestCase):
             1,
         )
 
+    def assert_wave_rollback(self, action, error=ValueError):
+        w = self.world
+        callbacks = []
+        w.subscribe("b", callbacks.append)
+        before = self.path.read_bytes()
+        state = w.snapshot()
+        entities = w.list_entities()
+        history = w.trajectory_since(0)
+        agent_view = w.trajectory_since(0, agent_id="a")
+        unread = w.pending_for("b")
+        seq = w._event_seq
+        with self.assertRaises(error):
+            action()
+        self.assertEqual(callbacks, [])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(w._event_seq, seq)
+        self.assertEqual(w.snapshot(), state)
+        # Extension registrations are process-local. Compare all persisted
+        # fields against the original bytes, including the notification ring.
+        for engine in (w, WorldEngine(self.path, clock=lambda: self.now)):
+            self.assertEqual(engine._state.to_persisted_dict(), json.loads(before))
+            self.assertEqual(engine.list_entities(), entities)
+            self.assertEqual(engine.trajectory_since(0), history)
+            self.assertEqual(engine.trajectory_since(0, agent_id="a"), agent_view)
+            self.assertEqual(engine.pending_for("b"), unread)
+
     def test_failed_tick_does_not_publish_a_partial_change(self):
         w = self.world
-        w.upsert_entity("agent:a", "agent", data={"load": 2, "load_tau": 1})
-        w.upsert_entity("bad", "object", data={"load": 1, "load_tau": 0})
-        start = w.version
-        before = w.trajectory_since(0, agent_id="a")
-        with self.assertRaises(ValueError):
-            w.advance_clock(5)
-        self.assertEqual(w.version, start)
-        self.assertEqual(self.data("agent:a")["load"], 2)
-        self.assertEqual(w.trajectory_since(0, agent_id="a"), before)
-        self.assertEqual(self.reload().trajectory_since(0, agent_id="a"), before)
-        self.world.remove_entity("bad")
-        self.world.advance_clock(5)
-        self.assertLess(self.data("agent:a")["load"], 1)
+        w.upsert_entity(
+            "agent:a", "agent", data={"load": 1, "load_at": 0, "load_tau": 10}
+        )
+        w.upsert_entity("bad", "job", data={"load": 1, "load_tau": 0})
+        self.assert_wave_rollback(lambda: w.advance_clock(20))
+        self.assertEqual(w.version, 2)
+        w.remove_entity("bad")
+        w.advance_clock(20)
+        self.assertAlmostEqual(self.data("agent:a")["load"], math.exp(-2))
+
+    def test_invalid_cost_is_atomic_even_for_an_unknown_actor(self):
+        w = self.world
+        w.sync_agent("a", emit_rules=False)
+        w.record_room_activity("existing", seq=1, sender="a")
+        self.assertTrue(w.pending_for("b"))
+        for actor in ("a", "unknown"):
+            for cost in (-1, math.inf, math.nan):
+                with self.subTest(actor=actor, cost=cost):
+                    event = {"kind": "world.action", "actor": actor, "cost": cost}
+                    self.assert_wave_rollback(lambda event=event: w.step_rules(event))
+
+    def test_late_failure_discards_staged_notifications_and_revisions(self):
+        w = self.world
+        w.sync_agent("a", emit_rules=False)
+        w.sync_agent("b", emit_rules=False)
+
+        # The room and its first notifications already exist in the staged
+        # wave when the extension fails. No partial writes may survive.
+        def fail(engine, _event):
+            engine.advance_watermark("b", engine.version)
+            engine.upsert_entity("partial", "job", data={"stage": 1})
+            raise ValueError("rejected")
+
+        w.register_rule(LocalRule("fault", ("world.rule.room_active",), fail))
+        self.assert_wave_rollback(
+            lambda: w.record_room_activity("lab", seq=1, sender="a")
+        )
+        w.unregister_rule("fault")
+        callbacks = []
+        w.subscribe("b", callbacks.append)
+        w.record_room_activity("lab", seq=1, sender="a")
+        self.assertEqual(
+            sum(e["kind"] == "world.rule.room_active" for e in callbacks), 1
+        )
+        self.assertEqual(w.watermark_for("b"), 0)
+        self.assertIsNone(w.get_entity("partial"))
+
+    def test_persistence_failure_after_rule_evaluation_discards_wave(self):
+        w = self.world
+        w.sync_agent("a", emit_rules=False)
+        w.sync_agent("b", emit_rules=False)
+
+        # An actual unsupported JSON payload fails during the final save.
+        def invalid(engine, _event):
+            engine.upsert_entity("bad", "job", data={"invalid": {1, 2}})
+            return []
+
+        w.register_rule(LocalRule("invalid", ("world.rule.room_active",), invalid))
+        self.assert_wave_rollback(
+            lambda: w.record_room_activity("lab", seq=1, sender="a"), TypeError
+        )
 
     def test_actor_cycle_does_not_turn_own_action_into_unread(self):
         w = self.world

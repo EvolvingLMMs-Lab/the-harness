@@ -791,6 +791,7 @@ def _atomic(method):
             # Entities are replaced, never mutated. Stage only the mutable
             # indexes so a failed rewrite can't publish half of a time slice.
             before = self._state
+            previous_event_seq = self._event_seq
             self._state = replace(
                 before, entities=before.entities.copy(), watermarks=before.watermarks.copy(),
                 event_log=before.event_log.copy(), recent_collisions=before.recent_collisions.copy(),
@@ -809,6 +810,7 @@ def _atomic(method):
             except BaseException:
                 del history[committed:]
                 self._state = before
+                self._event_seq = previous_event_seq
                 raise
             finally:
                 self._wave = None
@@ -885,8 +887,8 @@ class _AttributeClosure:
         data = ent.data
         elapsed = max(0.0, self.now - float(data.get("load_at", ent.updated_at)))
         tau = float(data.get("load_tau", 60.0))
-        if not math.isfinite(tau) or tau <= 0 or not math.isfinite(cost) or cost < 0:
-            raise ValueError("expected positive load_tau and nonnegative cost")
+        if not math.isfinite(tau) or tau <= 0:
+            raise ValueError("load_tau must be finite and positive")
         load = float(data.get("load", 0)) * math.exp(-elapsed / tau) + cost
         return {"load": load, "load_at": self.now, "busy": load >= float(data.get("busy_threshold", 1))}
 
@@ -926,9 +928,13 @@ class _AttributeClosure:
             return self._patch(actor_id, {"boundary_refusals": count + 1})
         output = []
         if kind in ("world.action", "world.room_updated", "world.shared_file_changed"):
+            # A missing actor must not turn an invalid action into a receipt.
+            cost = float(event.get("cost", 1))
+            if not math.isfinite(cost) or cost < 0:
+                raise ValueError("cost must be finite and nonnegative")
             actor = self.engine._state.entities.get(actor_id)
             if actor and (self.actor or kind == "world.action"):
-                output.extend(self._patch(actor_id, self._load(actor, float(event.get("cost", 1)))))
+                output.extend(self._patch(actor_id, self._load(actor, cost)))
         if kind != "world.write_attempt":
             output.extend(self._propagate(eid))
             if kind == "world.file_changed":
@@ -1900,13 +1906,9 @@ class WorldEngine:
                 if extension and extension_fuel <= 0:
                     truncated = True
                     continue
-                try:
-                    produced = rule.handler(self, current) or []
-                except Exception:
-                    if not extension:
-                        raise
-                    logging.getLogger(__name__).exception("World extension failed: %s", rule.name)
-                    continue
+                # Extensions can mutate the same staged entities as built-ins.
+                # Let either failure abort the wave before any callback runs.
+                produced = rule.handler(self, current) or []
                 for raw in produced:
                     if not isinstance(raw, dict) or not raw.get("kind"):
                         continue
