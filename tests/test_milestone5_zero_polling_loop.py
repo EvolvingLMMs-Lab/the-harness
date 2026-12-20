@@ -360,6 +360,26 @@ class ZeroPollingLoopTests(unittest.TestCase):
                 self.assertIn("asleep" if isinstance(error, SpendingLimit) else "chat", out or {})
                 self.assertEqual([kw for kw in recorded if kw.get("status") == "failed"], [])
 
+    def test_paused_or_asleep_life_does_not_settle_on_its_own(self):
+        for state in ("paused", "asleep"):
+            with self.subTest(state=state):
+                life = self._life(name=f"no-settle-{state}")
+                recorded, settled = self._spy_settlement(life)
+                self._settle_asleep(life, beyond=6.0)
+                if state == "paused":
+                    life.paused = True
+                else:
+                    life.asleep_since = life.clock()
+                recorded.append({"status": "completed"})   # a queued wake whose reply arrived
+                theirs = {"kind": "world.room_updated", "actor": "peer-agent", "version": 3}
+                threading.Thread(target=lambda: life._on_world_rule_event(theirs)).start()
+                life.inbox.put(("feed_items", []))
+                time.sleep(0.4)
+                self.assertEqual(settled, [])
+                life.paused, life.asleep_since = False, None
+                life.inbox.put(("feed_items", []))
+                self.assertTrue(_wait(lambda: bool(settled), timeout=2), "settles once it may act again")
+
     def test_wake_registered_in_another_chat_wakes_the_loop_to_settle(self):
         life = self._life(name="room-wake-settles")
         recorded, settled = self._spy_settlement(life)
