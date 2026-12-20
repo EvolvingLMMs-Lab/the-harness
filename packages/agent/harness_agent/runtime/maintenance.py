@@ -4924,7 +4924,13 @@ class MaintenanceEngine:
         if not (outcome.should_absorb or negative):
             return "skipped: plan does not fit this settlement"
         place = str((pending.trigger_event or {}).get("place") or "").strip()
-        ok, why = check_absorb_plan(plan, places=[place] if place else ())
+        skill_name = str(do.get("skill") or "").strip() if isinstance(do.get("skill"), str) else ""
+        skill_row = None
+        if skill_name and hasattr(self.life, "learning"):
+            skill_row = next((s for s in self.life.learning.skills() if s.get("name") == skill_name), None)
+        ok, why = check_absorb_plan(
+            plan, effects=plan.get("effects"), skill_row=skill_row, places=[place] if place else ()
+        )
         if not ok:
             return f"rejected: {why}"
         covered, leaf = EvolutionSettler.is_coverable(
