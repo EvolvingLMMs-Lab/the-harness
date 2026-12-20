@@ -235,7 +235,7 @@ class WorldKernel:
         self._watermarks: dict[str, int] = {}
         self._boundary_refusals = 0
         self._history: list[dict[str, Any]] = []
-        self._persisted_trajectory_seq = 0
+        self._persisted_history_count = 0
         self._load()
 
     # -- persistence -----------------------------------------------------------------
@@ -250,9 +250,9 @@ class WorldKernel:
             "boundary_refusals": self._boundary_refusals,
         }
 
-    def _load_trajectory_file(self, max_version: int) -> tuple[list[dict[str, Any]], int]:
+    def _load_trajectory_file(self, max_version: int) -> list[dict[str, Any]]:
         if self.trajectory_path is None or not self.trajectory_path.is_file():
-            return [], 0
+            return []
         by_seq: dict[int, dict[str, Any]] = {}
         raw_text = self.trajectory_path.read_text(encoding="utf-8")
         for line_no, raw_line in enumerate(raw_text.splitlines(), start=1):
@@ -268,9 +268,7 @@ class WorldKernel:
                 raise ValueError(f"trajectory line {line_no} has invalid wave record")
             if seq <= max_version:
                 by_seq[seq] = row
-        history = [by_seq[seq] for seq in sorted(by_seq)]
-        persisted_seq = history[-1]["seq"] if history else 0
-        return history, persisted_seq
+        return [by_seq[seq] for seq in sorted(by_seq)]
 
     def _load(self) -> None:
         if self.state_path is None or not self.state_path.is_file():
@@ -288,7 +286,8 @@ class WorldKernel:
             now = _num(raw.get("now"), 0.0)
             refusals = max(0, int(raw.get("boundary_refusals") or 0))
             if self.trajectory_path is not None and self.trajectory_path.is_file():
-                history, persisted_seq = self._load_trajectory_file(version)
+                history = self._load_trajectory_file(version)
+                persisted_count = len(history)
             else:
                 legacy_rows = [
                     row for row in raw.get("history", [])
@@ -299,62 +298,74 @@ class WorldKernel:
                     and isinstance(row.get("events"), list)
                 ]
                 history = sorted(legacy_rows, key=lambda item: item["seq"])
-                persisted_seq = 0
+                persisted_count = 0
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             # Never start empty over a file we cannot read: the next save would destroy it.
             raise WorldKernelStateError(f"unreadable world state at {self.state_path}: {exc}") from exc
         self._entities = entities
         self._watermarks = watermarks
         self._history = history
-        self._persisted_trajectory_seq = persisted_seq
+        self._persisted_history_count = persisted_count
         self._version = version
         self._now = now
         self._boundary_refusals = refusals
 
-    def _save_unlocked(self) -> None:
+    def _save_unlocked(self, *, extra_row: dict[str, Any] | None = None) -> None:
         if self.state_path is None:
             return
         text = json.dumps(self._persisted(), ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
-        pending_rows = [row for row in self._history if row["seq"] > self._persisted_trajectory_seq]
-        chunk = (
+        if self._persisted_history_count < len(self._history):
+            pending_rows = self._history[self._persisted_history_count:]
+            if extra_row is not None:
+                pending_rows.append(extra_row)
+        elif extra_row is not None:
+            pending_rows = [extra_row]
+        else:
+            pending_rows = []
+        chunk_bytes = (
             "".join(
                 json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
                 for row in pending_rows
-            )
+            ).encode("utf-8")
             if pending_rows
-            else ""
+            else b""
         )
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         with file_lock(self.state_path.with_name(self.state_path.name + ".lock")):
             traj_path = self.trajectory_path
             traj_existed = bool(traj_path is not None and traj_path.exists())
             traj_orig_size = traj_path.stat().st_size if (traj_path is not None and traj_existed) else 0
-            appended = False
+            attempted_append = False
             try:
                 if pending_rows and traj_path is not None:
+                    attempted_append = True
                     with open(traj_path, "ab") as out:
-                        out.write(chunk.encode("utf-8"))
+                        out.write(chunk_bytes)
                         out.flush()
                         try:
                             os.fsync(out.fileno())
                         except OSError:
                             pass
-                    appended = True
                 atomic_write(self.state_path, text)
             except BaseException:
-                if appended and traj_path is not None:
+                if attempted_append and traj_path is not None:
                     try:
                         if traj_existed:
-                            with open(traj_path, "r+b") as out:
-                                out.truncate(traj_orig_size)
-                                out.flush()
+                            if traj_path.exists() and traj_path.stat().st_size != traj_orig_size:
+                                with open(traj_path, "r+b") as out:
+                                    out.truncate(traj_orig_size)
+                                    out.flush()
+                                    try:
+                                        os.fsync(out.fileno())
+                                    except OSError:
+                                        pass
                         else:
                             traj_path.unlink(missing_ok=True)
                     except OSError:
                         pass
                 raise
             if pending_rows:
-                self._persisted_trajectory_seq = pending_rows[-1]["seq"]
+                self._persisted_history_count = len(self._history) + (1 if extra_row is not None else 0)
 
     def save(self) -> None:
         with self._lock:
@@ -382,28 +393,29 @@ class WorldKernel:
             self._rule_ref_invalidation(wave)
             self._rule_exposure(wave)
             changed = bool(wave.events) or wave.dirty
-            saved = (
-                self._entities, self._version, self._now, self._boundary_refusals,
-                self._history, self._watermarks, self._persisted_trajectory_seq,
-            )
             if changed:
+                row = {"seq": wave.seq, "ts": ts, "events": wave.events} if wave.events else None
+                saved = (
+                    self._entities, self._version, self._now, self._boundary_refusals,
+                    self._watermarks, self._persisted_history_count,
+                )
                 # The kernel's time is the time of its last committed wave: memory never runs ahead of disk.
                 self._now = ts
                 self._entities = wave.entities
                 self._boundary_refusals += wave.refusals
                 self._watermarks = {k: v for k, v in self._watermarks.items() if k in wave.entities or k not in saved[0]}
-                if wave.events:
+                if row is not None:
                     self._version = wave.seq
-                    row = {"seq": wave.seq, "ts": ts, "events": wave.events}
-                    self._history = self._history + [row]
                 try:
-                    self._save_unlocked()
+                    self._save_unlocked(extra_row=row)
                 except BaseException:
                     (
                         self._entities, self._version, self._now, self._boundary_refusals,
-                        self._history, self._watermarks, self._persisted_trajectory_seq,
+                        self._watermarks, self._persisted_history_count,
                     ) = saved
                     raise
+                if row is not None:
+                    self._history.append(row)
             result["world_version"] = self._version
             result["events"] = json.loads(json.dumps(
                 [event for event in wave.events if self._addressed(event, reader)]

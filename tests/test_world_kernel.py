@@ -10,6 +10,8 @@ The seven contract properties, each on the real `WorldKernel`:
 from __future__ import annotations
 
 import ast
+import builtins
+import errno
 import inspect
 import json
 import math
@@ -977,6 +979,172 @@ class PersistenceTests(unittest.TestCase):
                 k.write_entity("board", actor_id="ann", payload_patch={"n": 9999})
         self.assertEqual(k.trajectory_path.read_bytes(), traj_before)
         self.assertEqual(k.version, final_version)
+
+    def test_mid_append_enospc_rolls_back_partial_trajectory_and_stays_reloadable(self):
+        real_open = builtins.open
+
+        def make_enospc_open(target_path: Path, *, fail_on: str):
+            class _PartialFailWriter:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def write(self, data: bytes) -> int:
+                    half = max(1, len(data) // 2)
+                    written = self._inner.write(data[:half])
+                    self._inner.flush()
+                    if fail_on == "write":
+                        raise OSError(errno.ENOSPC, "No space left on device")
+                    return written
+
+                def flush(self) -> None:
+                    self._inner.flush()
+                    if fail_on == "flush":
+                        raise OSError(errno.ENOSPC, "No space left on device")
+
+                def fileno(self) -> int:
+                    return self._inner.fileno()
+
+                def __enter__(self):
+                    self._inner.__enter__()
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return self._inner.__exit__(exc_type, exc, tb)
+
+            def _wrapped_open(file, mode="r", *args, **kwargs):
+                fh = real_open(file, mode, *args, **kwargs)
+                if Path(file) == target_path and "a" in mode:
+                    return _PartialFailWriter(fh)
+                return fh
+
+            return _wrapped_open
+
+        # 1. Existing trajectory file: mid-append ENOSPC in write() and flush() both truncate cleanly.
+        k, clock = kernel(self.path)
+        self.populate(k, clock)
+        for fail_on in ("write", "flush"):
+            with self.subTest(case="existing_file", fail_on=fail_on):
+                prior_traj = k.trajectory_path.read_bytes()
+                prior_traj_size = len(prior_traj)
+                prior_state = self.path.read_bytes()
+                prior_mem = (k.snapshot(), k.trajectory_since(0))
+                prior_version = k.version
+
+                with mock.patch.object(wk, "open", side_effect=make_enospc_open(k.trajectory_path, fail_on=fail_on), create=True):
+                    with self.assertRaises(OSError) as ctx:
+                        k.write_entity("doc", actor_id="ann", payload={"body": f"partial_{fail_on}"})
+                self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+                self.assertEqual((k.snapshot(), k.trajectory_since(0)), prior_mem)
+                self.assertEqual(k.version, prior_version)
+                self.assertEqual(self.path.read_bytes(), prior_state)
+                self.assertEqual(k.trajectory_path.stat().st_size, prior_traj_size)
+                self.assertEqual(k.trajectory_path.read_bytes(), prior_traj)
+
+                clock.now += 1.0
+                res = k.write_entity("doc", actor_id="ann", payload={"body": f"after_{fail_on}"})
+                self.assertTrue(res["ok"])
+                reloaded = WorldKernel(self.path, clock=clock)
+                self.assertEqual(reloaded.version, prior_version + 1)
+                self.assertEqual(reloaded.get_entity("doc").payload["body"], f"after_{fail_on}")
+                reloaded_traj = reloaded.trajectory_since(0)
+                self.assertFalse(reloaded_traj["truncated"])
+                self.assertEqual(reloaded_traj, k.trajectory_since(0))
+
+        # 2. Newly created trajectory file (did not exist before append): partial file is unlinked cleanly.
+        fresh_path = Path(self.tmp.name) / "fresh_enospc" / "world-v2.json"
+        k_fresh, clock_fresh = kernel(fresh_path)
+        self.assertFalse(k_fresh.trajectory_path.exists())
+        with mock.patch.object(wk, "open", side_effect=make_enospc_open(k_fresh.trajectory_path, fail_on="write"), create=True):
+            with self.assertRaises(OSError) as ctx:
+                make(k_fresh, "ann", vis=(PUBLIC_VIS,))
+        self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+        self.assertEqual(k_fresh.version, 0)
+        self.assertEqual(k_fresh.list_entities(), [])
+        self.assertFalse(k_fresh.trajectory_path.exists())
+        self.assertFalse(fresh_path.exists())
+        self.assertTrue(make(k_fresh, "ann", vis=(PUBLIC_VIS,))["ok"])
+        reloaded_fresh = WorldKernel(fresh_path, clock=clock_fresh)
+        self.assertEqual(reloaded_fresh.version, 1)
+        self.assertFalse(reloaded_fresh.trajectory_since(0)["truncated"])
+        self.assertEqual(reloaded_fresh.trajectory_since(0), k_fresh.trajectory_since(0))
+
+        # 3. Legacy embedded-history snapshot: failed first migration rolls back, retry migrates all rows once.
+        legacy_path = Path(self.tmp.name) / "legacy_enospc" / "world-v2.json"
+        k_seed, clock_seed = kernel(legacy_path)
+        make(k_seed, "ann", vis=(PUBLIC_VIS,))
+        make(k_seed, "doc", owner="ann", vis=(PUBLIC_VIS,), payload={"body": "v1"})
+        k_seed.write_entity("doc", actor_id="ann", payload={"body": "v2"})
+        legacy_doc = json.loads(legacy_path.read_text(encoding="utf-8"))
+        legacy_doc["history"] = [
+            json.loads(line)
+            for line in k_seed.trajectory_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        k_seed.trajectory_path.unlink()
+        legacy_path.write_text(json.dumps(legacy_doc), encoding="utf-8")
+
+        k_legacy = WorldKernel(legacy_path, clock=clock_seed)
+        self.assertEqual(k_legacy.version, 3)
+        self.assertFalse(k_legacy.trajectory_path.exists())
+        with mock.patch.object(wk, "open", side_effect=make_enospc_open(k_legacy.trajectory_path, fail_on="write"), create=True):
+            with self.assertRaises(OSError) as ctx:
+                k_legacy.write_entity("doc", actor_id="ann", payload={"body": "v3_fail"})
+        self.assertEqual(ctx.exception.errno, errno.ENOSPC)
+        self.assertEqual(k_legacy.version, 3)
+        self.assertFalse(k_legacy.trajectory_path.exists())
+
+        res = k_legacy.write_entity("doc", actor_id="ann", payload={"body": "v3_ok"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(k_legacy.version, 4)
+        self.assertNotIn("history", json.loads(legacy_path.read_text(encoding="utf-8")))
+        lines = [json.loads(line) for line in k_legacy.trajectory_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual([row["seq"] for row in lines], [1, 2, 3, 4])
+        reloaded_legacy = WorldKernel(legacy_path, clock=clock_seed)
+        self.assertFalse(reloaded_legacy.trajectory_since(0)["truncated"])
+        self.assertEqual(reloaded_legacy.trajectory_since(0), k_legacy.trajectory_since(0))
+
+    def test_orphan_tail_crash_recovery_overwrites_uncommitted_seq_on_next_wave(self):
+        k, clock = kernel(self.path)
+        make(k, "ann", vis=(PUBLIC_VIS,))  # wave 1
+        make(k, "doc", owner="ann", vis=(PUBLIC_VIS,), payload={"body": "v1"})  # wave 2
+        for idx in (2, 3, 4):
+            clock.now += 1.0
+            res = k.write_entity("doc", actor_id="ann", payload={"body": f"v{idx}"})
+            self.assertTrue(res["ok"])
+        self.assertEqual(k.version, 5)
+        snapshot_v5 = self.path.read_bytes()
+
+        # Write wave 6, then simulate crash between JSONL append+fsync and snapshot atomic_write.
+        clock.now += 1.0
+        self.assertTrue(k.write_entity("doc", actor_id="ann", payload={"body": "crashed_v6"}, cost=0.25, branch_id="crashed")["ok"])
+        self.assertEqual(k.version, 6)
+        self.path.write_bytes(snapshot_v5)
+
+        # Reload drops the uncommitted orphan seq 6 and exposes waves 1..5 cleanly.
+        reloaded = WorldKernel(self.path, clock=clock)
+        self.assertEqual(reloaded.version, 5)
+        self.assertEqual(reloaded.get_entity("doc").payload["body"], "v4")
+        traj5 = reloaded.trajectory_since(0)
+        self.assertFalse(traj5["truncated"])
+        self.assertEqual(traj5["to_version"], 5)
+        self.assertEqual(sorted({e["seq"] for e in traj5["events"]}), [1, 2, 3, 4, 5])
+
+        # Write a new wave 6 with a different payload/branch; latest wave 6 must win on reload.
+        clock.now += 1.0
+        res = reloaded.write_entity("doc", actor_id="ann", payload={"body": "recovered_v6"}, cost=0.5, branch_id="recovered")
+        self.assertTrue(res["ok"])
+        self.assertEqual(reloaded.version, 6)
+
+        reloaded2 = WorldKernel(self.path, clock=clock)
+        self.assertEqual(reloaded2.version, 6)
+        self.assertEqual(reloaded2.get_entity("doc").payload["body"], "recovered_v6")
+        traj6 = reloaded2.trajectory_since(0)
+        self.assertFalse(traj6["truncated"])
+        self.assertEqual(traj6["to_version"], 6)
+        self.assertEqual(sorted({e["seq"] for e in traj6["events"]}), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(traj6, reloaded.trajectory_since(0))
+        wave6_branches = {e.get("branch_id") for e in traj6["events"] if e["seq"] == 6 and e.get("branch_id")}
+        self.assertEqual(wave6_branches, {"recovered"})
 
 
 if __name__ == "__main__":
