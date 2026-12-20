@@ -254,20 +254,42 @@ class WorldKernel:
         if self.trajectory_path is None or not self.trajectory_path.is_file():
             return []
         by_seq: dict[int, dict[str, Any]] = {}
-        raw_text = self.trajectory_path.read_text(encoding="utf-8")
-        for line_no, raw_line in enumerate(raw_text.splitlines(), start=1):
-            stripped = raw_line.strip()
+        raw_bytes = self.trajectory_path.read_bytes()
+        lines = raw_bytes.splitlines(keepends=True)
+        offset = 0
+        valid_prefix = 0
+        last_idx = len(lines) - 1
+        for idx, raw_line in enumerate(lines):
+            next_offset = offset + len(raw_line)
+            if idx == last_idx and not raw_line.endswith(b"\n"):
+                # Unterminated trailing line (power-loss torn write or missing '\n'): heal by truncating tail.
+                break
+            stripped = raw_line.decode("utf-8").strip()
             if not stripped:
+                if valid_prefix == offset:
+                    valid_prefix = next_offset
+                offset = next_offset
                 continue
             row = json.loads(stripped)
             if not isinstance(row, dict):
-                raise ValueError(f"trajectory line {line_no} must be a JSON object")
+                raise ValueError(f"trajectory line {idx + 1} must be a JSON object")
             seq = row.get("seq")
             events = row.get("events")
             if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1 or not isinstance(events, list):
-                raise ValueError(f"trajectory line {line_no} has invalid wave record")
+                raise ValueError(f"trajectory line {idx + 1} has invalid wave record")
             if seq <= max_version:
                 by_seq[seq] = row
+                valid_prefix = next_offset
+            offset = next_offset
+        if valid_prefix < len(raw_bytes) and self.state_path is not None:
+            with file_lock(self.state_path.with_name(self.state_path.name + ".lock")):
+                with open(self.trajectory_path, "r+b") as out:
+                    out.truncate(valid_prefix)
+                    out.flush()
+                    try:
+                        os.fsync(out.fileno())
+                    except OSError:
+                        pass
         return [by_seq[seq] for seq in sorted(by_seq)]
 
     def _load(self) -> None:
@@ -289,15 +311,16 @@ class WorldKernel:
                 history = self._load_trajectory_file(version)
                 persisted_count = len(history)
             else:
-                legacy_rows = [
-                    row for row in raw.get("history", [])
+                legacy_by_seq = {
+                    row["seq"]: row
+                    for row in raw.get("history", [])
                     if isinstance(row, dict)
                     and isinstance(row.get("seq"), int)
                     and not isinstance(row.get("seq"), bool)
                     and 1 <= row["seq"] <= version
                     and isinstance(row.get("events"), list)
-                ]
-                history = sorted(legacy_rows, key=lambda item: item["seq"])
+                }
+                history = [legacy_by_seq[seq] for seq in sorted(legacy_by_seq)]
                 persisted_count = 0
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             # Never start empty over a file we cannot read: the next save would destroy it.
@@ -1112,11 +1135,15 @@ class WorldKernel:
         start = max(0, int(since_version))
         actor = None if actor_id is None else str(actor_id).strip()
         with self._lock:
-            floor = self._history[0]["seq"] - 1 if self._history else self._version
+            expected_waves = max(0, self._version - start)
+            covered_waves = 0
             events = []
             for row in self._history:
-                if row["seq"] <= start:
+                seq = row["seq"]
+                if seq <= start:
                     continue
+                if seq <= self._version:
+                    covered_waves += 1
                 for event in row["events"]:
                     if self._addressed(event, actor):
                         events.append(json.loads(json.dumps(event)))
@@ -1124,7 +1151,7 @@ class WorldKernel:
                 "from_version": start,
                 "to_version": max(start, self._version),
                 "events": events,
-                "truncated": start < floor,
+                "truncated": covered_waves < expected_waves,
             }
 
     def advance_watermark(self, actor_id: str, version: int) -> int:

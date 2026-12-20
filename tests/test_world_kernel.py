@@ -1120,16 +1120,18 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(k.version, 6)
         self.path.write_bytes(snapshot_v5)
 
-        # Reload drops the uncommitted orphan seq 6 and exposes waves 1..5 cleanly.
+        # Reload drops the uncommitted orphan seq 6, self-heals the file tail, and exposes waves 1..5 cleanly.
         reloaded = WorldKernel(self.path, clock=clock)
         self.assertEqual(reloaded.version, 5)
         self.assertEqual(reloaded.get_entity("doc").payload["body"], "v4")
+        healed_lines = [json.loads(line) for line in reloaded.trajectory_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual([row["seq"] for row in healed_lines], [1, 2, 3, 4, 5])
         traj5 = reloaded.trajectory_since(0)
         self.assertFalse(traj5["truncated"])
         self.assertEqual(traj5["to_version"], 5)
         self.assertEqual(sorted({e["seq"] for e in traj5["events"]}), [1, 2, 3, 4, 5])
 
-        # Write a new wave 6 with a different payload/branch; latest wave 6 must win on reload.
+        # Write a new wave 6 with a different payload/branch; latest wave 6 must win on reload with zero orphans.
         clock.now += 1.0
         res = reloaded.write_entity("doc", actor_id="ann", payload={"body": "recovered_v6"}, cost=0.5, branch_id="recovered")
         self.assertTrue(res["ok"])
@@ -1138,6 +1140,8 @@ class PersistenceTests(unittest.TestCase):
         reloaded2 = WorldKernel(self.path, clock=clock)
         self.assertEqual(reloaded2.version, 6)
         self.assertEqual(reloaded2.get_entity("doc").payload["body"], "recovered_v6")
+        lines_v6 = [json.loads(line) for line in reloaded2.trajectory_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual([row["seq"] for row in lines_v6], [1, 2, 3, 4, 5, 6])
         traj6 = reloaded2.trajectory_since(0)
         self.assertFalse(traj6["truncated"])
         self.assertEqual(traj6["to_version"], 6)
@@ -1145,6 +1149,85 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(traj6, reloaded.trajectory_since(0))
         wave6_branches = {e.get("branch_id") for e in traj6["events"] if e["seq"] == 6 and e.get("branch_id")}
         self.assertEqual(wave6_branches, {"recovered"})
+
+    def test_torn_tail_self_heals_on_reload_while_midfile_corruption_fails_closed(self):
+        k, clock = kernel(self.path)
+        make(k, "ann", vis=(PUBLIC_VIS,))
+        make(k, "doc", owner="ann", vis=(PUBLIC_VIS,), payload={"body": "v1"})
+        clock.now += 1.0
+        self.assertTrue(k.write_entity("doc", actor_id="ann", payload={"body": "v2"})["ok"])
+        clean_bytes = k.trajectory_path.read_bytes()
+        base_version = k.version
+
+        # Power-loss torn tails (no trailing newline): partial JSON, broken UTF-8, or unterminated valid JSON.
+        for label, junk in (
+            ("partial_json", b'{"seq":4,"ts":102.0,"events":[{"seq":4'),
+            ("broken_utf8", b'{"seq":4,"ts":102.0,"events":[]}\xe4\xb8'),
+            ("unterminated_valid_json", b'{"seq":4,"ts":102.0,"events":[]}'),
+        ):
+            with self.subTest(torn_tail=label):
+                k.trajectory_path.write_bytes(clean_bytes + junk)
+                healed = WorldKernel(self.path, clock=clock)
+                self.assertEqual(healed.version, base_version)
+                self.assertEqual(healed.trajectory_path.read_bytes(), clean_bytes)
+                traj = healed.trajectory_since(0)
+                self.assertFalse(traj["truncated"])
+                self.assertEqual(traj["to_version"], base_version)
+
+        # After healing, a subsequent write lands cleanly and reloads cleanly.
+        healed = WorldKernel(self.path, clock=clock)
+        clock.now += 1.0
+        self.assertTrue(healed.write_entity("doc", actor_id="ann", payload={"body": "v3"})["ok"])
+        reloaded = WorldKernel(self.path, clock=clock)
+        self.assertEqual(reloaded.version, base_version + 1)
+        self.assertFalse(reloaded.trajectory_since(0)["truncated"])
+        self.assertEqual(reloaded.trajectory_since(0), healed.trajectory_since(0))
+
+        # Mid-file corruption (newline-terminated corrupt line) MUST fail closed and never truncate the file.
+        lines = reloaded.trajectory_path.read_bytes().splitlines(keepends=True)
+        corrupted = lines[0] + b"{not valid json\n" + b"".join(lines[1:])
+        reloaded.trajectory_path.write_bytes(corrupted)
+        with self.assertRaises(WorldKernelStateError):
+            WorldKernel(self.path, clock=clock)
+        self.assertEqual(reloaded.trajectory_path.read_bytes(), corrupted)
+
+    def test_trajectory_since_reports_truncated_on_head_middle_tail_and_deleted_gaps(self):
+        k, clock = kernel(self.path)
+        make(k, "ann", vis=(PUBLIC_VIS,))  # 1
+        make(k, "doc", owner="ann", vis=(PUBLIC_VIS,), payload={"n": 0})  # 2
+        for idx in range(1, 6):  # 3..7
+            clock.now += 1.0
+            self.assertTrue(k.write_entity("doc", actor_id="ann", payload={"n": idx})["ok"])
+        self.assertEqual(k.version, 7)
+        full_lines = k.trajectory_path.read_bytes().splitlines(keepends=True)
+        self.assertEqual(len(full_lines), 7)
+
+        # Tail missing (drop wave 7): truncated from 0 and from 6, not from 7.
+        k.trajectory_path.write_bytes(b"".join(full_lines[:-1]))
+        tail_gap = WorldKernel(self.path, clock=clock)
+        self.assertTrue(tail_gap.trajectory_since(0)["truncated"])
+        self.assertTrue(tail_gap.trajectory_since(6)["truncated"])
+        self.assertFalse(tail_gap.trajectory_since(7)["truncated"])
+
+        # Middle gap (drop waves 3 and 4): truncated from 0 and 2, not from 4.
+        k.trajectory_path.write_bytes(b"".join(full_lines[:2] + full_lines[4:]))
+        mid_gap = WorldKernel(self.path, clock=clock)
+        self.assertTrue(mid_gap.trajectory_since(0)["truncated"])
+        self.assertTrue(mid_gap.trajectory_since(2)["truncated"])
+        self.assertFalse(mid_gap.trajectory_since(4)["truncated"])
+
+        # Head missing (drop wave 1): truncated from 0, not from 1.
+        k.trajectory_path.write_bytes(b"".join(full_lines[1:]))
+        head_gap = WorldKernel(self.path, clock=clock)
+        self.assertTrue(head_gap.trajectory_since(0)["truncated"])
+        self.assertFalse(head_gap.trajectory_since(1)["truncated"])
+
+        # Whole trajectory file deleted: truncated from 0 and 6, not from 7.
+        k.trajectory_path.unlink()
+        no_file = WorldKernel(self.path, clock=clock)
+        self.assertTrue(no_file.trajectory_since(0)["truncated"])
+        self.assertTrue(no_file.trajectory_since(6)["truncated"])
+        self.assertFalse(no_file.trajectory_since(7)["truncated"])
 
 
 if __name__ == "__main__":
