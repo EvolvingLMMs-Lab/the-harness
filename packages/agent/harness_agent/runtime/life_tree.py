@@ -306,6 +306,8 @@ class _LifeTreeMixin:
 
     def _settle_due_now(self) -> None:
         """Settle queued wakes whose consequence already arrived instead of waiting for their deadline."""
+        if getattr(self, "paused", False):
+            return
         settle = getattr(getattr(self, "maintenance", None), "settle_due_wakes", None)
         if callable(settle):
             settle(now=self.clock())
