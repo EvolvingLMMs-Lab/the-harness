@@ -25,7 +25,9 @@ from harness import settings as harness_settings
 from harness.runtime.decision.model import USAGE, ChatReply
 from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
-from harness_agent.runtime.life import LOOP_WAKE_SLACK, Life
+from harness.sdk import SpendingLimit
+from harness_agent.runtime.life import LOOP_WAKE_SLACK, Job, Life
+from harness_agent.runtime.session import Interrupted
 
 # A timed wake may land this much after its instant (thread scheduling on a loaded CI box).
 LATE = 0.35
@@ -36,6 +38,16 @@ class _Done:
 
     def complete(self, system, messages, **_kw):
         return ChatReply(text="<done>ok</done>", usage=dict(USAGE))
+
+
+class _Raises:
+    model = "stub-offline"
+
+    def __init__(self, error):
+        self.error = error
+
+    def complete(self, system, messages, **_kw):
+        raise self.error
 
 
 def _wait(cond, timeout: float = 10.0) -> bool:
@@ -256,6 +268,120 @@ class ZeroPollingLoopTests(unittest.TestCase):
         n = len(life.looks)
         self._assert_looked_at(life, at, after=n)
         self.assertTrue(_wait(lambda: "probe_idle_falls" not in life.held, timeout=2))
+
+    # ── Settlement registration and re-plan signals from outside the loop ──
+
+    def _spy_settlement(self, life: Life) -> tuple[list[dict], list[float]]:
+        """Record `record_settled_episode` calls; a registered wake is due at once."""
+        recorded: list[dict] = []
+        settled: list[float] = []
+        maint = life.maintenance
+        real = maint.record_settled_episode
+
+        def record(**kw):
+            recorded.append(kw)
+            return real(**kw)
+
+        maint.record_settled_episode = record
+        maint.next_settlement_deadline = lambda: None
+        maint.has_due_settlement = lambda now: bool(len(recorded) > len(settled))
+        maint.settle_due_wakes = lambda **kw: settled.append(life.clock()) or []
+        return recorded, settled
+
+    def _raising_life(self, error, name: str) -> Life:
+        ident = Identity(name)
+        ident.set_setting("proactive", "on")
+        life = Life(ident, model=lambda *a, **k: _Raises(error), clock=time.time, orient_on_start=False)
+        self.addCleanup(life.close)
+        return life
+
+    def test_failed_wake_is_registered_once_with_its_dispatch_stamp(self):
+        life = self._raising_life(RuntimeError("model exploded"), "fail-registers")
+        recorded, _settled = self._spy_settlement(life)
+        job = Job("wake", MAIN, why=["probe failure"], whose="own", paced=False)
+        job.started = life.clock()
+        life._stamp_wake_dispatch(job)
+        stamp = job.data["world_version"]
+        with self.assertRaises(RuntimeError):
+            life._run(MAIN, job)
+        failed = [kw for kw in recorded if kw.get("status") == "failed"]
+        self.assertEqual(len(recorded), 1, recorded)
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["world_version"], stamp)
+        self.assertIs(failed[0]["wake_tree"], job.wake_tree_snapshot)
+        self.assertIsNotNone(job.wake_tree_snapshot)
+
+    def test_failure_after_registration_does_not_register_twice(self):
+        life = self._life(name="fail-after-register")
+        recorded, _settled = self._spy_settlement(life)
+        real_persist = life._persist
+
+        def persist(*a, **k):
+            if recorded:   # the episode is in: fail on the way out of the turn
+                raise RuntimeError("after the episode was recorded")
+            return real_persist(*a, **k)
+
+        life._persist = persist
+        self.addCleanup(lambda: setattr(life, "_persist", real_persist))
+        job = Job("wake", MAIN, why=[], whose="own", paced=False)
+        job.started = life.clock()
+        life._stamp_wake_dispatch(job)
+        with self.assertRaises(RuntimeError):
+            life._run(MAIN, job)
+        self.assertEqual([kw.get("status") for kw in recorded], ["completed"])
+
+    def test_budget_sleep_and_interruption_are_not_failures(self):
+        # Raised where the session raises them: the spending check opening the turn, and the stop
+        # check right after it.
+        for error in (SpendingLimit("probe limit"), Interrupted("probe stop")):
+            with self.subTest(error=type(error).__name__):
+                life = self._life(name=f"not-failed-{type(error).__name__.lower()}")
+                recorded, _settled = self._spy_settlement(life)
+                session = life._session(MAIN)
+
+                def refuse(error=error):
+                    raise error
+
+                session._check_spending_before = refuse
+                job = Job("wake", MAIN, why=["probe"], whose="own", paced=False)
+                job.started = life.clock()
+                life._stamp_wake_dispatch(job)
+                out = life._run(MAIN, job)
+                self.assertIn("asleep" if isinstance(error, SpendingLimit) else "chat", out or {})
+                self.assertEqual([kw for kw in recorded if kw.get("status") == "failed"], [])
+
+    def test_wake_registered_in_another_chat_wakes_the_loop_to_settle(self):
+        life = self._life(name="room-wake-settles")
+        recorded, settled = self._spy_settlement(life)
+        self._settle_asleep(life, beyond=6.0)
+        chat = life.chats.new("Probe project")
+        job = Job("wake", chat, why=["probe room wake"], whose="own", paced=False)
+        job.started = life.clock()
+        life._stamp_wake_dispatch(job)
+        worker = threading.Thread(target=lambda: life._run(chat, job))
+        worker.start()
+        worker.join(15)
+        self.assertTrue(recorded, "setup: the wake was not recorded")
+        done_at = life.clock()
+        self.assertTrue(_wait(lambda: bool(settled), timeout=2), "the loop never re-checked settlement")
+        self.assertLess(settled[0] - done_at, 0.3)
+
+    def test_world_event_from_another_actor_rechecks_settlement_without_a_turn(self):
+        life = self._life(name="world-rechecks")
+        recorded, settled = self._spy_settlement(life)
+        self._settle_asleep(life, beyond=6.0)
+        recorded.append({"status": "completed"})   # one queued wake whose reply is now in the world
+        busy_before = set(life.busy)
+        mine = {"kind": "world.room_updated", "actor": life.identity.id, "version": 1}
+        threading.Thread(target=lambda: life._on_world_rule_event(mine)).start()
+        time.sleep(0.3)
+        self.assertEqual(settled, [], "its own write is not a consequence")
+        t0 = life.clock()
+        theirs = {"kind": "world.room_updated", "actor": "peer-agent", "version": 2}
+        threading.Thread(target=lambda: life._on_world_rule_event(theirs)).start()
+        self.assertTrue(_wait(lambda: bool(settled), timeout=2))
+        self.assertLess(settled[0] - t0, 0.2)
+        self.assertEqual(set(life.busy), busy_before)
 
     def test_wake_plan_reads_only_strictly_future_instants(self):
         life = self._life()

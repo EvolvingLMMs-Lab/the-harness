@@ -315,6 +315,7 @@ class Life(
         self.loop_idle_wakeups = 0
         self._loop_planned_wake: float | None = None
         self._loop_thread_ident: int | None = None
+        self._loop_rearm_pending = threading.Event()
         self.channel_kinds = {}                # place -> what its channel declares (channels.py)
         self.logged_in = {}                    # channel account -> whether its login stands
         self.workers = {}
@@ -1543,9 +1544,8 @@ class Life(
             return None
 
     def _loop(self) -> None:
-        """Zero-polling event loop: block until the next inbox item or the earliest instant some
-        time-driven clock comes due (`_next_loop_wake_time`), never on a fixed tick. The wake time
-        is re-planned after every wake, so state changed while asleep cannot leave a stale plan."""
+        """Zero-polling loop: sleep until the next inbox item or the earliest due instant
+        (`_next_loop_wake_time`), re-planned after every wake; never a fixed tick."""
         self._loop_thread_ident = threading.get_ident()
         while not self.closing.is_set():
             planned = self._plan_loop_wake()
@@ -1564,52 +1564,18 @@ class Life(
             self._loop_item(item)
             if item[0] in ("tick", "rearm") or not self.inbox.empty():
                 continue
-            # A drained burst may have made something due right now (a branch above its gates,
-            # a situation leaf, a settlement whose reply arrived): look once before sleeping.
+            # A drained burst may have made something due right now: look once before sleeping.
             try:
                 self._loop_look()
             except Exception:
                 traceback.print_exc()
 
-    def _loop_look(self) -> None:
-        """One look at time: settle wakes already answered or past deadline, then `_tick`."""
-        if self._has_due_settlement(self.clock()):
-            self._settle_due_now()
-        self._tick()
-
-    def _plan_loop_wake(self) -> float | None:
-        try:
-            planned = self._next_loop_wake_time(self.clock())
-        except Exception:
-            traceback.print_exc()
-            planned = None
-        self._loop_planned_wake = planned
-        return planned
-
-    def _rearm_loop(self) -> None:
-        """Re-plan the sleeping loop after state changed off the loop thread (a tool call that
-        added an intention or a calendar block, edited the tree, ...)."""
-        if self.closing.is_set() or threading.get_ident() == self._loop_thread_ident:
-            return
-        self.inbox.put(("rearm",))
-
-    def _rearming(self, fn):
-        def call(*args, **kwargs):
-            try:
-                return fn(*args, **kwargs)
-            finally:
-                self._rearm_loop()
-        return call
-
-    def _settle_due_now(self) -> None:
-        """Settle queued wakes whose consequence already arrived instead of waiting for their deadline."""
-        settle = getattr(getattr(self, "maintenance", None), "settle_due_wakes", None)
-        if callable(settle):
-            settle(now=self.clock())
-
     def _loop_item(self, item) -> None:
         try:
             if item[0] == "rearm":
+                self._loop_rearm_pending.clear()
+                if self._has_due_settlement(self.clock()):
+                    self._settle_due_now()
                 return
             if item[0] == "event":
                 self._event(item[1], item[2])
@@ -3761,8 +3727,7 @@ class Life(
             for name, hook in self.hooks.items():
                 if name.startswith("action:"):
                     session.extras[name[7:]] = (lambda request, chat=chat, hook=hook: hook(chat, request))
-            # A tool call runs on the session's thread; whatever it changed (an intention, a
-            # calendar block, the tree) re-plans the sleeping loop.
+            # A tool call (intention, calendar, tree edit) re-plans the sleeping loop.
             session.extras = {
                 name: (self._rearming(fn) if callable(fn) else fn)
                 for name, fn in session.extras.items()
@@ -5224,6 +5189,16 @@ class Life(
                     self._record_owner_trace(chat, job, None, start_seq, error=exc, facts=turn_facts)
                 elif job.kind == "wake" and not is_review_only:
                     self._record_wake_trace(chat, job, events, None, start_seq, error=exc, facts=turn_facts)
+                    if not getattr(job, "_settlement_registered", False):
+                        # A real failure still settles (budget sleep / interruption exit above).
+                        try:
+                            failed_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
+                        except Exception:
+                            failed_rows = []
+                        self._record_settled_turn_episode(
+                            chat, job, events, failed_rows,
+                            has_substantive_work=False, ended_silently=False, status="failed",
+                        )
             raise
         finally:
             if hasattr(session, "_pending_handoff_action_ids"):

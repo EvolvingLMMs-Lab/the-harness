@@ -6,6 +6,8 @@ import copy
 from datetime import datetime, timezone
 import fnmatch
 import json
+import threading
+import traceback
 
 from harness_agent.memory.state import read, save
 from harness_agent.places import places as places_module
@@ -218,6 +220,46 @@ class _LifeTreeMixin:
     # probes is bisected down to `_SITUATION_CLOCK_RESOLUTION`.
     _SITUATION_CLOCK_PROBES = (1.0, 10.0, 60.0, 600.0, 3600.0, 14400.0, 43200.0, 86400.0)
     _SITUATION_CLOCK_RESOLUTION = 0.05
+
+    def _loop_look(self) -> None:
+        """One look at time: settle wakes already answered or past deadline, then `_tick`."""
+        if self._has_due_settlement(self.clock()):
+            self._settle_due_now()
+        self._tick()
+
+    def _plan_loop_wake(self) -> float | None:
+        try:
+            planned = self._next_loop_wake_time(self.clock())
+        except Exception:
+            traceback.print_exc()
+            planned = None
+        self._loop_planned_wake = planned
+        return planned
+
+    def _rearm_loop(self) -> None:
+        """Re-plan the sleeping loop after state changed off the loop thread (a tool call that
+        added an intention or a calendar block, edited the tree, a wake queued for settlement, a
+        world event from another actor). One pending signal covers a burst."""
+        if self.closing.is_set() or threading.get_ident() == self._loop_thread_ident:
+            return
+        if self._loop_rearm_pending.is_set():
+            return
+        self._loop_rearm_pending.set()
+        self.inbox.put(("rearm",))
+
+    def _rearming(self, fn):
+        def call(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                self._rearm_loop()
+        return call
+
+    def _settle_due_now(self) -> None:
+        """Settle queued wakes whose consequence already arrived instead of waiting for their deadline."""
+        settle = getattr(getattr(self, "maintenance", None), "settle_due_wakes", None)
+        if callable(settle):
+            settle(now=self.clock())
 
     def _next_loop_wake_time(self, now: float) -> float | None:
         """Earliest strictly-future instant any time-driven clock comes due, or `None`."""
@@ -489,14 +531,17 @@ class _LifeTreeMixin:
         *,
         has_substantive_work: bool,
         ended_silently: bool,
+        status: str = "completed",
     ) -> None:
-        """Record an objective settled non-maintenance episode for zero-context blank evaluation."""
+        """Record an objective settled non-maintenance episode for zero-context blank evaluation.
+        `status="failed"` registers a wake whose turn raised; a job is registered at most once."""
         if chat == MAINTENANCE or not hasattr(self, "maintenance"):
             return
         if isinstance(getattr(job, "data", None), dict) and (
             job.data.get("review_only") or job.data.get("dream_only")
         ):
             return
+        is_wake = getattr(job, "kind", "wake") == "wake"
         try:
             primary_ev = next(
                 (e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")),
@@ -524,7 +569,6 @@ class _LifeTreeMixin:
             started = getattr(job, "started", None)
             wake_ts = float(started) if isinstance(started, (int, float)) and started <= now_ts else now_ts
             jdata = job.data if isinstance(getattr(job, "data", None), dict) else {}
-            is_wake = getattr(job, "kind", "wake") == "wake"
             wake_version = jdata.get("world_version") if is_wake else None
             if is_wake and not isinstance(wake_version, int):
                 # Stamp lost (turn resumed after a restart): the version committed at the start
@@ -549,14 +593,20 @@ class _LifeTreeMixin:
                 context_nodes=ctx_nodes,
                 precursor_nodes=precursors,
                 crowding_cost=crowding_cost,
-                status="completed",
+                status=status,
                 now=now_ts,
                 world_version=wake_version,
                 wake_ts=wake_ts,
                 wake_tree=wake_tree,
             )
+            job._settlement_registered = True
         except Exception:
             pass
+        if is_wake:
+            # A settlement deadline may now exist (from any chat, not only MAIN): re-plan the loop.
+            rearm = getattr(self, "_rearm_loop", None)
+            if callable(rearm):
+                rearm()
 
     def _stamp_wake_dispatch(self, job) -> None:
         """Called the instant a job is taken to run: record the world version and the tree as
@@ -2123,6 +2173,13 @@ class _LifeTreeMixin:
         """Deliver objective world-rule collisions and peer co-observations into this Life's event stream."""
         if not isinstance(ev, dict) or self.closing.is_set() or not self.alive:
             return
+        other_actor = str(ev.get("actor") or "").strip()
+        if other_actor and other_actor != self.identity.id:
+            # Possibly a queued wake's consequence, even when filtered out below: the loop only
+            # re-checks settlement readiness and deadlines (no turn is dispatched from here).
+            rearm = getattr(self, "_rearm_loop", None)
+            if callable(rearm):
+                rearm()
         kind = str(ev.get("kind") or "")
         if not (kind.startswith("world.rule.") or kind in ("world.peer_observed", "world.boundary_refused")):
             return
