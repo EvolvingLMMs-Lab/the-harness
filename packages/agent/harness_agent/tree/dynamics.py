@@ -35,6 +35,18 @@ timestamp `t` with zero polling timers:
      tension and the slow weight shift the real re-entry time; the flip clock solves it exactly.
   7. Causal credit only flows through nodes that act: zero-cost posture/silence nodes
      (`passive_nodes`) are excluded from precursor credit in `reinforce_chain`.
+  8. Wake-rate homeostasis (one global pair, evaluated in closed form between events):
+     the wake rate `lambda(t)` is an exponentially weighted count of wakes (each wake adds
+     `1/tau_lambda`, then it decays), and the wake threshold `gamma(t)` integrates the rate error,
+         lambda(t) = lambda0 * exp(-dt / tau_lambda)
+         d gamma / dt = kappa * (lambda - lambda_star),   gamma kept inside [gamma_min, gamma_max]
+     as a projected dynamics: on a bound `gamma` stays there only while the drift points outward
+     and leaves at the exact instant the drift reverses (`_threshold_segments`). A self-paced wake
+     branch competes when its gate drive `D_b = w_b - gamma_f * f_b + tension_b` reaches `gamma(t)`;
+     `next_threshold_crossing(node, now=..., threshold=None)` solves `D_b(t) = gamma(t)` exactly
+     (exponential polynomial plus a linear term, per `gamma` segment). The marginal cost of one
+     more wake is `c(lambda) = c_min + (c_max - c_min) * lambda / (lambda + lambda_star)` and the
+     single reward of a settled wake is `r = y - c(lambda)`.
 
 Runtime state persists strictly OUTSIDE `<identity>/tree/.git/` in
 `<identity>/tree-dynamics.json`, keeping the native Git working tree 100% clean.
@@ -70,6 +82,17 @@ SLOW_WEIGHT_BASELINE = 1.0
 DEFAULT_TAU_WEIGHT_RECOVERY = 21600.0
 REFRACTORY_THRESHOLD = 0.95
 DEFAULT_FLIP_HORIZON = 86400.0
+
+# Wake-rate homeostasis (lambda, gamma). Rates are wakes per second.
+DEFAULT_TAU_WAKE_RATE = 3600.0
+DEFAULT_TARGET_WAKE_RATE = 3.0 / 3600.0
+DEFAULT_THRESHOLD_GAIN = 0.05
+DEFAULT_THRESHOLD_MIN = 0.6
+DEFAULT_THRESHOLD_MAX = 1.3
+DEFAULT_THRESHOLD_INITIAL = REFRACTORY_THRESHOLD
+DEFAULT_COST_MIN = 0.15
+DEFAULT_COST_MAX = 0.85
+DEFAULT_RATE_DISPERSION = 0.05
 
 
 def tau_for_refractory(
@@ -233,8 +256,204 @@ def _all_positive_roots_exp_poly(
     return dedup
 
 
+def _all_positive_roots_exp_poly_linear(
+    terms: list[tuple[float, float]],
+    slope: float,
+    c0: float,
+    *,
+    max_tau: float,
+    tol: float = 1e-11,
+) -> list[float]:
+    """All roots in `(0, max_tau]` of `g(tau) = sum_k c_k * exp(-mu_k * tau) + slope * tau - c0`.
+
+    `g'` is an exponential polynomial minus a constant, so its zeros come from
+    `_all_positive_roots_exp_poly`; `g` is monotone between consecutive critical points and
+    each bracket holds at most one root (Rolle), found by bisection. No polling, no missed
+    narrow window."""
+    if max_tau <= tol:
+        return []
+    if abs(slope) <= 1e-18:
+        return _all_positive_roots_exp_poly(terms, c0, max_tau=max_tau, tol=tol)
+    const = -float(c0)
+    merged: dict[float, float] = {}
+    for c, mu in terms:
+        if abs(c) <= 1e-15 or mu < 0.0:
+            continue
+        if mu == 0.0:
+            const += c
+            continue
+        merged[mu] = merged.get(mu, 0.0) + c
+    clean = [(c, mu) for mu, c in merged.items() if abs(c) > 1e-15]
+
+    def g(tau: float) -> float:
+        val = const + slope * tau
+        for c, mu in clean:
+            val += c * math.exp(-mu * tau)
+        return val
+
+    crit: list[float] = []
+    if clean:
+        # g'(tau) = slope - sum c*mu*exp(-mu*tau) = 0
+        crit = _all_positive_roots_exp_poly(
+            [(c * mu, mu) for c, mu in clean], slope, max_tau=max_tau, tol=tol,
+        )
+    knots = [0.0] + [t for t in crit if tol < t < max_tau] + [max_tau]
+    roots: list[float] = []
+    for left, right in zip(knots, knots[1:]):
+        if right <= left:
+            continue
+        f_l = g(left)
+        f_r = g(right)
+        if abs(f_r) <= tol and right > tol:
+            roots.append(right)
+            continue
+        if abs(f_l) <= tol:
+            eps = min(1e-9, 0.01 * (right - left))
+            left = left + eps
+            f_l = g(left)
+        if f_l * f_r < 0.0:
+            lo, hi = left, right
+            v_lo = f_l
+            for _ in range(200):
+                mid = 0.5 * (lo + hi)
+                v_mid = g(mid)
+                if v_mid == 0.0 or (hi - lo) <= 1e-13 * max(1.0, mid):
+                    lo = hi = mid
+                    break
+                if v_lo * v_mid < 0.0:
+                    hi = mid
+                else:
+                    lo = mid
+                    v_lo = v_mid
+            root = 0.5 * (lo + hi)
+            if tol < root <= max_tau:
+                roots.append(root)
+    roots.sort()
+    dedup: list[float] = []
+    for r in roots:
+        if not dedup or abs(r - dedup[-1]) > 1e-8:
+            dedup.append(r)
+    return dedup
+
+
+@dataclass
+class EquilibriumState:
+    """Global wake-rate homeostat: `wake_rate` = lambda (wakes/s), `threshold` = gamma."""
+
+    wake_rate: float = DEFAULT_TARGET_WAKE_RATE
+    threshold: float = DEFAULT_THRESHOLD_INITIAL
+    updated_at: float = 0.0
+    wake_count: int = 0
+
+
+def wake_cost(
+    wake_rate: float,
+    *,
+    target: float = DEFAULT_TARGET_WAKE_RATE,
+    cost_min: float = DEFAULT_COST_MIN,
+    cost_max: float = DEFAULT_COST_MAX,
+) -> float:
+    """Marginal cost of one more wake at rate `lambda`: strictly increasing, inside `(0, 1)`."""
+    lam = max(0.0, float(wake_rate))
+    tgt = max(1e-12, float(target))
+    return float(cost_min) + (float(cost_max) - float(cost_min)) * lam / (lam + tgt)
+
+
+def _softplus(x: float) -> float:
+    return x + math.log1p(math.exp(-x)) if x > 0.0 else math.log1p(math.exp(x))
+
+
+def expected_wake_rate(
+    threshold: float,
+    branches: Iterable[dict[str, Any]],
+    *,
+    dispersion: float = DEFAULT_RATE_DISPERSION,
+) -> dict[str, float]:
+    """Mean-field wake rate `Lambda(gamma, S)` of a branch population.
+
+    Each branch is `{"rate": opportunities per second, "drive": D_b, "kind": "active" | "passive",
+    "covered": bool}`. An opportunity turns into a wake when the branch drive, blurred by a logistic
+    spread of width `dispersion` (momentary fatigue/tension differences), reaches `gamma`:
+    `P = 1 / (1 + exp(-(D_b - gamma) / dispersion))`. A `covered` branch belongs to the absorbed set
+    `S` (a zero-model leaf answers it) and wakes nothing. `Lambda` is strictly decreasing in `gamma`."""
+    width = max(1e-9, float(dispersion))
+    out = {"total": 0.0, "active": 0.0, "passive": 0.0}
+    for br in branches or ():
+        if not isinstance(br, dict) or br.get("covered"):
+            continue
+        rate = max(0.0, float(br.get("rate") or 0.0))
+        if rate <= 0.0:
+            continue
+        z = (float(br.get("drive", SLOW_WEIGHT_BASELINE)) - float(threshold)) / width
+        p = 1.0 / (1.0 + math.exp(-z)) if z >= 0.0 else math.exp(z) / (1.0 + math.exp(z))
+        kind = "active" if str(br.get("kind") or "passive") == "active" else "passive"
+        out[kind] += rate * p
+        out["total"] += rate * p
+    return out
+
+
+def equilibrium_threshold(
+    branches: Iterable[dict[str, Any]],
+    *,
+    target: float = DEFAULT_TARGET_WAKE_RATE,
+    lo: float = DEFAULT_THRESHOLD_MIN,
+    hi: float = DEFAULT_THRESHOLD_MAX,
+    dispersion: float = DEFAULT_RATE_DISPERSION,
+) -> float:
+    """`gamma*(S)`: the threshold where `Lambda(gamma, S) = lambda_star`, saturated to `[lo, hi]`."""
+    pop = [b for b in (branches or ()) if isinstance(b, dict)]
+    if expected_wake_rate(lo, pop, dispersion=dispersion)["total"] <= target:
+        return float(lo)
+    if expected_wake_rate(hi, pop, dispersion=dispersion)["total"] >= target:
+        return float(hi)
+    a, b = float(lo), float(hi)
+    for _ in range(200):
+        mid = 0.5 * (a + b)
+        if expected_wake_rate(mid, pop, dispersion=dispersion)["total"] > target:
+            a = mid
+        else:
+            b = mid
+        if b - a <= 1e-14:
+            break
+    return 0.5 * (a + b)
+
+
+def lyapunov_value(
+    wake_rate: float,
+    threshold: float,
+    branches: Iterable[dict[str, Any]],
+    *,
+    target: float = DEFAULT_TARGET_WAKE_RATE,
+    tau: float = DEFAULT_TAU_WAKE_RATE,
+    gain: float = DEFAULT_THRESHOLD_GAIN,
+    lo: float = DEFAULT_THRESHOLD_MIN,
+    hi: float = DEFAULT_THRESHOLD_MAX,
+    dispersion: float = DEFAULT_RATE_DISPERSION,
+) -> float:
+    """`V(lambda, gamma) = (lambda - lambda*)^2 / 2 + (1 / (kappa * tau)) * int_{gamma*}^{gamma} (lambda* - Lambda(s)) ds`.
+
+    Along the mean-field flow `d lambda/dt = (Lambda(gamma) - lambda) / tau`,
+    `d gamma/dt = kappa * (lambda - lambda*)` (projected on `[lo, hi]`) one gets
+    `dV/dt = -(lambda - lambda*)^2 / tau <= 0`. The integral is closed-form for the logistic field."""
+    pop = [b for b in (branches or ()) if isinstance(b, dict) and not b.get("covered")]
+    width = max(1e-9, float(dispersion))
+    g_star = equilibrium_threshold(pop, target=target, lo=lo, hi=hi, dispersion=dispersion)
+    g = float(threshold)
+    integral = float(target) * (g - g_star)
+    for br in pop:
+        rate = max(0.0, float(br.get("rate") or 0.0))
+        if rate <= 0.0:
+            continue
+        d = float(br.get("drive", SLOW_WEIGHT_BASELINE))
+        # int_{g*}^{g} rate * sigma((d - s) / width) ds
+        integral -= rate * width * (_softplus((d - g_star) / width) - _softplus((d - g) / width))
+    u = float(wake_rate) - float(target)
+    return 0.5 * u * u + integral / (max(1e-12, float(gain)) * max(1e-9, float(tau)))
+
+
 class CognitiveDynamics:
-    """Two-timescale activation, fatigue, hysteresis, signed lateral coupling, and exact flip solver."""
+    """Two-timescale activation, fatigue, hysteresis, signed lateral coupling, exact flip solver,
+    and the global wake-rate homeostat `(lambda, gamma)`."""
 
     def __init__(
         self,
@@ -246,8 +465,25 @@ class CognitiveDynamics:
         max_out_degree: int = DEFAULT_MAX_OUT_DEGREE,
         hysteresis_margin: float = HYSTERESIS_MARGIN,
         initial_weights: dict[str, float] | None = None,
+        tau_wake_rate: float = DEFAULT_TAU_WAKE_RATE,
+        target_wake_rate: float = DEFAULT_TARGET_WAKE_RATE,
+        threshold_gain: float = DEFAULT_THRESHOLD_GAIN,
+        threshold_min: float = DEFAULT_THRESHOLD_MIN,
+        threshold_max: float = DEFAULT_THRESHOLD_MAX,
+        threshold_initial: float = DEFAULT_THRESHOLD_INITIAL,
+        cost_min: float = DEFAULT_COST_MIN,
+        cost_max: float = DEFAULT_COST_MAX,
     ) -> None:
         self.path: Path | None = Path(path) if path is not None else None
+        self.tau_wake_rate = max(1.0, float(tau_wake_rate))
+        self.target_wake_rate = max(1e-12, float(target_wake_rate))
+        self.threshold_gain = max(0.0, float(threshold_gain))
+        self.threshold_min = float(min(threshold_min, threshold_max))
+        self.threshold_max = float(max(threshold_min, threshold_max))
+        self.threshold_initial = _clamp(threshold_initial, self.threshold_min, self.threshold_max)
+        self.cost_min = _clamp(cost_min, 1e-6, 1.0 - 1e-6)
+        self.cost_max = _clamp(max(cost_min, cost_max), self.cost_min, 1.0 - 1e-6)
+        self._eq = EquilibriumState(wake_rate=self.target_wake_rate, threshold=self.threshold_initial)
         self.beta_activation = float(beta_activation)
         self.gamma_fatigue = float(gamma_fatigue)
         self.spread_alpha = float(spread_alpha)
@@ -279,6 +515,20 @@ class CognitiveDynamics:
                 spread_alpha=self.spread_alpha,
                 max_out_degree=self.max_out_degree,
                 hysteresis_margin=self.hysteresis_margin,
+                tau_wake_rate=self.tau_wake_rate,
+                target_wake_rate=self.target_wake_rate,
+                threshold_gain=self.threshold_gain,
+                threshold_min=self.threshold_min,
+                threshold_max=self.threshold_max,
+                threshold_initial=self.threshold_initial,
+                cost_min=self.cost_min,
+                cost_max=self.cost_max,
+            )
+            clone._eq = EquilibriumState(
+                wake_rate=self._eq.wake_rate,
+                threshold=self._eq.threshold,
+                updated_at=self._eq.updated_at,
+                wake_count=self._eq.wake_count,
             )
             clone._states = deepcopy(self._states)
             clone._edges = deepcopy(self._edges)
@@ -306,6 +556,7 @@ class CognitiveDynamics:
             self._edges = {}
             self._incumbents = {}
             self._recent_fires = []
+            self._eq = EquilibriumState(wake_rate=self.target_wake_rate, threshold=self.threshold_initial)
             if self.path is None or not self.path.is_file():
                 return
             try:
@@ -339,6 +590,21 @@ class CognitiveDynamics:
             for sel, inc in (snap.get("incumbents") or {}).items():
                 if isinstance(sel, str) and isinstance(inc, str) and sel and inc:
                     self._incumbents[sel] = inc
+            eq_raw = snap.get("equilibrium")
+            if isinstance(eq_raw, dict):
+                try:
+                    self._eq = EquilibriumState(
+                        wake_rate=max(0.0, float(eq_raw.get("wake_rate", self.target_wake_rate))),
+                        threshold=_clamp(
+                            eq_raw.get("threshold", self.threshold_initial),
+                            self.threshold_min,
+                            self.threshold_max,
+                        ),
+                        updated_at=max(0.0, float(eq_raw.get("updated_at", 0.0))),
+                        wake_count=max(0, int(eq_raw.get("wake_count", 0))),
+                    )
+                except (TypeError, ValueError):
+                    self._eq = EquilibriumState(wake_rate=self.target_wake_rate, threshold=self.threshold_initial)
 
     def reload_if_changed(self) -> bool:
         """Reload from disk only if another process or rollback modified `tree-dynamics.json`."""
@@ -380,6 +646,13 @@ class CognitiveDynamics:
             }
             if self._incumbents:
                 payload["incumbents"] = dict(sorted(self._incumbents.items()))
+            if self._eq.updated_at > 0.0:
+                payload["equilibrium"] = {
+                    "wake_rate": self._eq.wake_rate,
+                    "threshold": self._eq.threshold,
+                    "updated_at": self._eq.updated_at,
+                    "wake_count": self._eq.wake_count,
+                }
             atomic_write(
                 self.path,
                 json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -545,8 +818,10 @@ class CognitiveDynamics:
         *,
         now: float,
         loops: Iterable[Any] | None = None,
+        precise: bool = False,
     ) -> float:
-        """Compute current continuous drive `score(u, t)` without mutating state."""
+        """Compute current continuous drive `score(u, t)` without mutating state
+        (`precise=True` skips the 5-decimal display rounding)."""
         name = _node_name(node)
         with self._lock:
             st = self._states.get(name)
@@ -556,7 +831,192 @@ class CognitiveDynamics:
                 w = self._recovered_weight(st, now)
                 a, f = self._decayed_values(st, now)
         tension = self.node_loop_drive(node, now, loops or ())
-        return round(w + self.beta_activation * a - self.gamma_fatigue * f + tension, 5)
+        val = w + self.beta_activation * a - self.gamma_fatigue * f + tension
+        return val if precise else round(val, 5)
+
+    def gate_drive(
+        self,
+        node: Any,
+        *,
+        now: float,
+        loops: Iterable[Any] | None = None,
+        precise: bool = False,
+    ) -> float:
+        """Competition drive compared with the wake threshold: `D_b(t) = w_b(t) - gamma_f * f_b(t)
+        + tension_b(t)`. Learned weight and open-loop tension raise it, fatigue lowers it; the fast
+        afterglow is left out so a branch cannot hold its own gate open."""
+        name = _node_name(node)
+        with self._lock:
+            st = self._states.get(name)
+            if st is None:
+                w, f = SLOW_WEIGHT_BASELINE, 0.0
+            else:
+                w = self._recovered_weight(st, now)
+                f = self._decayed_values(st, now)[1]
+        tension = self.node_loop_drive(node, now, loops or ())
+        val = w - self.gamma_fatigue * f + tension
+        return val if precise else round(val, 5)
+
+    # ── Wake-rate homeostat (lambda, gamma) ──────────────────────────────────
+
+    def _free_threshold(self, gamma_s: float, lam_s: float, dt: float) -> float:
+        """Unconstrained `gamma` after `dt` seconds from `(gamma_s, lam_s)` with no wake in between."""
+        tau = self.tau_wake_rate
+        return (
+            gamma_s
+            + self.threshold_gain * tau * lam_s * (1.0 - math.exp(-dt / tau))
+            - self.threshold_gain * self.target_wake_rate * dt
+        )
+
+    def _threshold_segments(
+        self,
+        lam0: float,
+        gamma0: float,
+        horizon: float,
+    ) -> list[tuple[str, float, float, float, float]]:
+        """Projected `gamma` trajectory over `[0, horizon]` with no wake in between, as segments
+        `(kind, start, end, gamma_at_start, lambda_at_start)`:
+
+        - `"free"`: `gamma(x) = _free_threshold(gamma_at_start, lambda_at_start, x - start)`
+        - `"hold"`: `gamma` rests on a bound (`gamma_at_start`).
+
+        `lambda` only decays, so the drift `kappa * (lambda - lambda*)` changes sign at most once
+        (at `t1 = tau * ln(lambda0 / lambda*)`): `gamma` rises, may rest on `gamma_max` until `t1`,
+        then falls and may come to rest on `gamma_min` for good."""
+        tau = self.tau_wake_rate
+        kap = self.threshold_gain
+        ls = self.target_wake_rate
+        lo, hi = self.threshold_min, self.threshold_max
+        horizon = max(0.0, float(horizon))
+        g = _clamp(gamma0, lo, hi)
+        lam = max(0.0, float(lam0))
+        segs: list[tuple[str, float, float, float, float]] = []
+        if kap <= 0.0 or horizon <= 0.0:
+            return [("hold", 0.0, horizon, g, lam)]
+        t = 0.0
+        if lam > ls:
+            t1 = tau * math.log(lam / ls)
+            if g >= hi:
+                end = min(t1, horizon)
+                segs.append(("hold", 0.0, end, hi, lam))
+                if t1 >= horizon:
+                    return segs
+                t, g, lam = t1, hi, ls
+            elif self._free_threshold(g, lam, t1) > hi:
+                a, b = 0.0, t1
+                for _ in range(200):
+                    mid = 0.5 * (a + b)
+                    if self._free_threshold(g, lam, mid) < hi:
+                        a = mid
+                    else:
+                        b = mid
+                    if b - a <= 1e-13 * max(1.0, b):
+                        break
+                t_hit = b
+                segs.append(("free", 0.0, min(t_hit, horizon), g, lam))
+                if t_hit >= horizon:
+                    return segs
+                segs.append(("hold", t_hit, min(t1, horizon), hi, lam * math.exp(-t_hit / tau)))
+                if t1 >= horizon:
+                    return segs
+                t, g, lam = t1, hi, ls
+            # else: the rise never reaches gamma_max; the same free arc continues into the fall.
+        if lam <= ls and g <= lo:
+            segs.append(("hold", t, horizon, lo, lam))
+            return segs
+        # Free arc from (t, g, lam): after its maximum it decreases monotonically to gamma_min.
+        peak_dt = tau * math.log(lam / ls) if lam > ls else 0.0
+        span = horizon - t
+        if self._free_threshold(g, lam, span) > lo or span <= peak_dt:
+            segs.append(("free", t, horizon, g, lam))
+            return segs
+        a, b = peak_dt, span
+        for _ in range(200):
+            mid = 0.5 * (a + b)
+            if self._free_threshold(g, lam, mid) > lo:
+                a = mid
+            else:
+                b = mid
+            if b - a <= 1e-13 * max(1.0, b):
+                break
+        dt_min = b
+        segs.append(("free", t, t + dt_min, g, lam))
+        if t + dt_min < horizon:
+            segs.append(("hold", t + dt_min, horizon, lo, lam * math.exp(-dt_min / tau)))
+        return segs
+
+    def _segment_threshold(self, seg: tuple[str, float, float, float, float], x: float) -> float:
+        kind, start, _end, g_s, lam_s = seg
+        if kind == "hold":
+            return g_s
+        return _clamp(self._free_threshold(g_s, lam_s, max(0.0, x - start)), self.threshold_min, self.threshold_max)
+
+    def _eq_values_unlocked(self, now: float) -> tuple[float, float]:
+        """`(lambda(now), gamma(now))` from the stored anchor, in closed form. A homeostat that
+        has never been observed starts its clock at the first instant it is asked about."""
+        eq = self._eq
+        g0 = _clamp(eq.threshold, self.threshold_min, self.threshold_max)
+        if eq.updated_at <= 0.0:
+            if float(now) > 0.0:
+                eq.updated_at = float(now)
+            return eq.wake_rate, g0
+        dt = float(now) - eq.updated_at
+        if dt <= 0.0:
+            return eq.wake_rate, g0
+        lam = eq.wake_rate * math.exp(-dt / self.tau_wake_rate)
+        segs = self._threshold_segments(eq.wake_rate, g0, dt)
+        return lam, self._segment_threshold(segs[-1], dt)
+
+    def wake_threshold(self, now: float) -> float:
+        """`gamma(now)`: the drive a self-paced wake branch has to reach right now."""
+        with self._lock:
+            return self._eq_values_unlocked(now)[1]
+
+    def marginal_cost(self, now: float) -> float:
+        """`c(lambda(now))`, strictly increasing in the current wake rate, inside `(0, 1)`."""
+        with self._lock:
+            lam = self._eq_values_unlocked(now)[0]
+        return wake_cost(lam, target=self.target_wake_rate, cost_min=self.cost_min, cost_max=self.cost_max)
+
+    def net_reward(self, y_k: int, *, now: float) -> float:
+        """The single reward of a settled wake: `r_k = y_k - c(lambda(now))`.
+        `y_k = 0` is always negative and `y_k = 1` always positive because `c` lies in `(0, 1)`."""
+        return float(bool(y_k)) - self.marginal_cost(now)
+
+    def equilibrium_state(self, now: float) -> dict[str, float]:
+        """`{'lambda', 'gamma', 'lambda_star', 'cost'}` at `now` (read-only, closed form)."""
+        with self._lock:
+            lam, gam = self._eq_values_unlocked(now)
+        return {
+            "lambda": lam,
+            "gamma": gam,
+            "lambda_star": self.target_wake_rate,
+            "cost": wake_cost(lam, target=self.target_wake_rate, cost_min=self.cost_min, cost_max=self.cost_max),
+        }
+
+    def record_wake(
+        self,
+        now: float,
+        *,
+        woke: bool,
+        node_name: str | None = None,
+        persist: bool = True,
+    ) -> dict[str, float]:
+        """Advance `(lambda, gamma)` exactly to `now` (the left limit), then, if a wake happened,
+        apply the jump `lambda += 1 / tau_lambda`. `node_name` is the branch that woke (kept for
+        callers' bookkeeping; the homeostat is global). Returns `equilibrium_state(now)`."""
+        del node_name
+        with self._lock:
+            lam, gam = self._eq_values_unlocked(now)
+            self._eq.wake_rate = lam
+            self._eq.threshold = gam
+            self._eq.updated_at = max(self._eq.updated_at, float(now))
+            if woke:
+                self._eq.wake_rate = lam + 1.0 / self.tau_wake_rate
+                self._eq.wake_count += 1
+            if persist:
+                self.persist(now=now)
+        return self.equilibrium_state(now)
 
     def recovery_drive(
         self,
@@ -679,24 +1139,43 @@ class CognitiveDynamics:
 
     def reinforce_chain(
         self,
-        target_node: str,
+        chain: Sequence[str] | str,
         precursor_nodes: Sequence[str] = (),
         *,
-        net_value: float,
+        reward: float | None = None,
+        net_value: float | None = None,
         now: float,
         learning_rate: float = 0.08,
         precursor_decay: float = 0.6,
         fatigue_delta: float = 0.0,
         persist: bool = True,
     ) -> dict[str, Any]:
-        """Propagate net-value outcome (`net_value`) to `target_node` and causally preceding nodes.
+        """Propagate one settled reward along a causal chain.
 
-        Positive `net_value` (valuable novel wake) strengthens both `target_node` and the
-        precursor zero-LLM/exploration nodes that led into it (with exponential hop decay),
-        relieves their fatigue, and reinforces directed causal edges `precursor -> target`.
-        Negative `net_value` (wasted/ignored wake) weakens them and adds local fatigue.
+        `reinforce_chain(chain, reward=r, now=t)`: `chain[0]` is the branch that woke and
+        `chain[1:]` its precursors, nearest first. Returns `{node_name: new_slow_weight}`.
+
+        Legacy form `reinforce_chain(target, precursors, net_value=r, now=t)` is the same update
+        and returns `{'target_weight', 'net_value', 'precursors', 'edges_updated'}`.
+
+        A positive reward strengthens the target and (with exponential hop decay) the acting
+        precursors, relieves their fatigue and reinforces the directed edges `precursor -> target`;
+        a negative reward weakens them. Posture/silence nodes take no credit and no blame.
         """
-        r = _clamp(net_value, -1.5, 1.5)
+        chain_form = not isinstance(chain, str)
+        if chain_form:
+            seq = [str(x or "").strip() for x in (chain or ())]
+            seq = [x for x in seq if x]
+            if not seq:
+                return {}
+            target_node = seq[0]
+            precursor_nodes = tuple(seq[1:]) + tuple(precursor_nodes or ())
+        else:
+            target_node = chain
+        value = reward if reward is not None else net_value
+        if value is None:
+            raise TypeError("reinforce_chain needs reward= (or the legacy net_value=)")
+        r = _clamp(value, -1.5, 1.5)
         decay = _clamp(precursor_decay, 0.1, 0.95)
         seen: set[str] = {str(target_node or "").strip()}
         chain: list[str] = []
@@ -745,6 +1224,8 @@ class CognitiveDynamics:
 
             if persist:
                 self.persist(now=now)
+        if chain_form:
+            return {target_node: target_weight, **precursor_weights}
         return {
             "target_weight": target_weight,
             "net_value": round(r, 5),
@@ -776,9 +1257,11 @@ class CognitiveDynamics:
         now: float,
         loops: Sequence[Any],
         include_activation: bool = True,
+        weighted: bool = False,
     ) -> tuple[float, list[tuple[float, float]], bool]:
         """Return `(const_offset, [(coeff, rate), ...], has_loops)` for unconstrained drive(now+tau)
-        (or for `recovery_drive` when `include_activation=False`).
+        (for `recovery_drive` when `include_activation=False`, or for `gate_drive` when
+        additionally `weighted=True`).
 
         Every component is an exact exponential in tau: activation and fatigue decay, the
         spontaneous recovery of a sub-baseline slow weight, and open-loop tension scaled by that
@@ -802,7 +1285,7 @@ class CognitiveDynamics:
             terms.append((-self.gamma_fatigue * f0, 1.0 / tau_f))
 
         recovering = w < SLOW_WEIGHT_BASELINE - 1e-12
-        if not include_activation:
+        if not include_activation and not weighted:
             # recovery_drive: neutral baseline instead of the slow weight (tension stays w-scaled)
             const_offset = SLOW_WEIGHT_BASELINE
         elif recovering:
@@ -849,16 +1332,31 @@ class CognitiveDynamics:
         self,
         node: Any,
         *,
-        threshold: float,
         now: float,
+        threshold: float | None = None,
         loops: Iterable[Any] | None = None,
         horizon_seconds: float = DEFAULT_FLIP_HORIZON,
         include_activation: bool = True,
+        not_before: float | None = None,
     ) -> float | None:
         """Exact O(1) earliest `t` in `(now, now + horizon_seconds]` where
         `effective_drive(node, t)` (or `recovery_drive` with `include_activation=False`)
-        crosses upward across `threshold`. Zero polling."""
+        crosses upward across `threshold`. Zero polling.
+
+        With `threshold=None` the moving wake threshold is used: the earliest `t` where the
+        competition drive `D_b(t) = gate_drive(node, t)` reaches `gamma(t)`, assuming no wake in
+        between, solved per `gamma` segment (free arc: exponential polynomial plus a linear term;
+        resting on a bound: exponential polynomial). `not_before` (only with `threshold=None`)
+        asks for the earliest such `t >= not_before` instead, e.g. the end of a refractory period."""
         loop_tuple = tuple(loops) if loops else ()
+        if threshold is None:
+            return self._next_gate_crossing(
+                node,
+                now=float(now),
+                loops=loop_tuple,
+                horizon=float(horizon_seconds),
+                not_before=not_before,
+            )
 
         def signal(t: float) -> float:
             if include_activation:
@@ -893,6 +1391,77 @@ class CognitiveDynamics:
                 else:
                     lo = mid
             return hi
+        return None
+
+    def _next_gate_crossing(
+        self,
+        node: Any,
+        *,
+        now: float,
+        loops: tuple[Any, ...],
+        horizon: float,
+        not_before: float | None = None,
+    ) -> float | None:
+        horizon = max(0.0, horizon)
+        x0 = max(0.0, float(not_before) - now) if not_before is not None else 0.0
+        if x0 > horizon:
+            return None
+        with self._lock:
+            lam0, gam0 = self._eq_values_unlocked(now)
+        segs = self._threshold_segments(lam0, gam0, horizon)
+
+        def gamma_at(x: float) -> float:
+            for seg in segs:
+                if x <= seg[2]:
+                    return self._segment_threshold(seg, x)
+            return self._segment_threshold(segs[-1], x)
+
+        def gap(x: float) -> float:
+            return self.gate_drive(node, now=now + x, loops=loops, precise=True) - gamma_at(x)
+
+        if horizon <= 0.0:
+            return None
+        if gap(x0) >= 0.0:
+            # Already open at the starting instant: nothing to wait for, or wait for `not_before`.
+            return now + x0 if x0 > 0.0 else None
+        const_offset, terms, has_loops = self._exp_poly_for_node(
+            node, now=now, loops=loops, include_activation=False, weighted=True,
+        )
+        tau = self.tau_wake_rate
+        kap = self.threshold_gain
+        for seg in segs:
+            kind, start, end, g_s, lam_s = seg
+            width = end - start
+            if width <= 0.0:
+                continue
+            shifted = [(c * math.exp(-mu * start), mu) for c, mu in terms]
+            if kind == "hold":
+                roots = _all_positive_roots_exp_poly(shifted, g_s - const_offset, max_tau=width) if shifted else []
+            else:
+                # D(x) - gamma(x) = sum c e^{-mu x} + kappa*tau*lam_s e^{-x/tau} + kappa*lambda* x
+                #                   - (g_s + kappa*tau*lam_s - const_offset)
+                roots = _all_positive_roots_exp_poly_linear(
+                    shifted + [(kap * tau * lam_s, 1.0 / tau)],
+                    kap * self.target_wake_rate,
+                    g_s + kap * tau * lam_s - const_offset,
+                    max_tau=width,
+                )
+            for r in roots:
+                x = start + r
+                if x <= x0:
+                    continue
+                if gap(min(horizon, x + 1e-6)) >= -1e-9:
+                    return now + x
+        if has_loops and gap(horizon) >= 0.0:
+            # Tension is capped (`min(1.5, total)`), which the exponential form does not carry.
+            lo_x, hi_x = x0, horizon
+            for _ in range(80):
+                mid = 0.5 * (lo_x + hi_x)
+                if gap(mid) >= 0.0:
+                    hi_x = mid
+                else:
+                    lo_x = mid
+            return now + hi_x
         return None
 
     def next_selector_crossover(
