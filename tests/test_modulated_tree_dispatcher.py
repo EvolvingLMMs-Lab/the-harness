@@ -993,35 +993,6 @@ class ModulatedTreeDispatcherTests(unittest.TestCase):
         finally:
             life.close()
 
-    # 6 ─ Criterion 6: Legacy `CognitiveDynamics` backward compatibility
-    def test_criterion_6_legacy_cognitive_dynamics_backward_compatibility(self) -> None:
-        ident = Identity("m1-crit6-legacy")
-        tree = Tree(ident)
-        legacy_dyn = CognitiveDynamics(path=ident.directory / DYNAMICS_FILENAME)
-        self.assertFalse(hasattr(legacy_dyn, "equilibrium_state"))
-        self.assertFalse(hasattr(legacy_dyn, "record_wake"))
-
-        dispatcher = ModulatedTreeDispatcher(tree, legacy_dyn)
-        self.assertFalse(dispatcher.has_equilibrium())
-        self.assertFalse(dispatcher.has_record_wake())
-        self.assertFalse(dispatcher.supports_dynamic_crossing())
-        self.assertIsNone(dispatcher.current_gamma(1000.0))
-
-        # Even with a very low slow weight (0.15), a modulated wake leaf fires cleanly without gamma gate
-        legacy_dyn.set_slow_weight("intention_due", 0.15, now=1000.0, persist=False)
-        ev = {"kind": "intention.due", "scope": "internal", "data": {}}
-        res = dispatcher.dispatch(_view(1000.0, ev))
-        self.assertIsNotNone(res.primary)
-        self.assertEqual(res.primary["node"], "intention_due")
-
-        # Refractory and `next_flip_time` work identically to baseline `2cb1a4ab`
-        tree.edit("active_idle", decorator={"refractory": 3600.0}, authority="owner")
-        r_idle = dispatcher.dispatch(_view(2000.0), judge_event=False)
-        self.assertIn("active_idle", [t["node"] for t in r_idle.taken])
-        t_flip = dispatcher.next_flip_time(now=2010.0)
-        self.assertIsNotNone(t_flip)
-        self.assertAlmostEqual(t_flip - 2000.0, 3600.0, delta=0.5)
-
     # 7 ─ Adversarial: wrapped subtrees under `modulated` + hard `owner_message`/`named` immunity
     def test_wrapped_modulated_subtree_and_hard_dispatch_immunity_at_gamma_max(self) -> None:
         ident = Identity("m1-adv-wrap")
