@@ -1550,7 +1550,8 @@ class Life(
         while not self.closing.is_set():
             planned = self._plan_loop_wake()
             now = self.clock()
-            wait = None if planned is None else max(0.0, float(planned) - float(now))
+            # The next midnight is always planned, so a wait stays under a day; capped regardless.
+            wait = None if planned is None else min(max(0.0, float(planned) - float(now)), threading.TIMEOUT_MAX)
             try:
                 item = self.inbox.get(timeout=wait)
             except queue.Empty:
