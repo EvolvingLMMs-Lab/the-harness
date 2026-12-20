@@ -445,15 +445,38 @@ def _rule_quality_to_board(engine: WorldEngine, event: dict[str, Any]) -> list[d
 
 # Links can occur in titles, summaries and previews, including Markdown and HTML.
 # Keep visible labels and relative shared-file names such as notes/roadmap.md.
-_TOPIC_URL = re.compile(
-    r"""(?:https?://|www\.|(?<!\w)/|(?:[\w-]+\.)+[a-z]{2,}/)[^\s<>"'()\[\]\uff0c\u3002\uff1b]*""",
+_TOPIC_URL_START = re.compile(
+    r"https?://|www\.|(?<!\w)/|(?<![\w.-])(?:[\w-]+\.)+[a-z]{2,}/",
     re.IGNORECASE,
 )
 
 
+def _without_topic_urls(text: str) -> str:
+    """Keep visible text even when Markdown links are adjacent."""
+    parts = []
+    pos = 0
+    while match := _TOPIC_URL_START.search(text, pos):
+        parts.append(text[pos:match.start()])
+        pos = match.end()
+        # Parentheses in paths and array indices in queries belong to the URL.
+        # An unmatched closer ends the link, e.g. [info](.../Topic_(Blog))[next].
+        closers = []
+        while pos < len(text):
+            ch = text[pos]
+            if ch.isspace() or ch in """<>"'，。；）】、！？：”’""":
+                break
+            if ch in "([":
+                closers.append(")" if ch == "(" else "]")
+            elif ch in ")]" and (not closers or closers.pop() != ch):
+                break
+            pos += 1
+    parts.append(text[pos:])
+    return " ".join(parts)
+
+
 def _extract_topic_tokens(text: str) -> set[str]:
     """Extract lowercase alphanumeric/CJK topic tokens (>= 3 chars) for objective overlap matching."""
-    raw = _TOPIC_URL.sub(" ", str(text or "")).lower()
+    raw = _without_topic_urls(str(text or "")).lower()
     tokens: set[str] = set()
     buf: list[str] = []
     for ch in raw:
