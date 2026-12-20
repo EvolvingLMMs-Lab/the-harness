@@ -316,6 +316,51 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
         self.assertEqual(out["absorbed"], "refused: self-paced wake is not silenced")
         self.assertIsNone(life.tree.node("quiet_active_idle"))
 
+    def test_08_dead_leaf_pruned_after_its_weight_recovers(self) -> None:
+        # Neon's cold probe (ghost-in-the-shell seq 370): a solidified leaf driven below the floor
+        # and left idle past the TTL must be pruned, even though its recovered weight is back up.
+        life = self._life(state.create("closure-eight"))
+        dyn = life.tree.dynamics
+        sol = life.maintenance.solidify_one_shot(
+            node_name="absorb_ops_noise", when={"event": "world.heartbeat", "place": "ops"},
+            do={"nothing": True}, about="ops noise needs no model", parent="awake_own",
+        )
+        self.assertTrue(sol.ok, sol.reason)
+        while dyn.ensure_node("absorb_ops_noise", now=self.clock()).slow_weight >= 0.25:
+            dyn.reinforce_chain(["absorb_ops_noise"], reward=-1.0, now=self.clock())
+        self.clock.advance(90000.0)
+        self.assertGreater(dyn.current_weight("absorb_ops_noise", now=self.clock()),
+                           dyn.state_of("absorb_ops_noise").slow_weight, "the recovered weight is back up")
+        self.assertIn("absorb_ops_noise", life.maintenance.prune_dead_soft_leaves())
+        self.assertIsNone(life.tree.node("absorb_ops_noise"))
+
+    def test_09_exception_wake_after_split_is_not_coverable(self) -> None:
+        # Carbon's cold probe step 4(b) (stage2_cold_acceptance_carbon.md section 5.1): once a leaf
+        # splits, the counterexample region has left the zero-model set, so an answered exception
+        # wake there settles y_k = 1 with a positive reward.
+        life = self._life(state.create("closure-nine"))
+        sol = life.maintenance.solidify_one_shot(
+            node_name="ack_ops_ticket", when={"event": "world.ticket", "place": "ops"},
+            do={"nothing": True}, about="routine ops ticket", parent="awake_own",
+        )
+        self.assertTrue(sol.ok, sol.reason)
+        routine = {"kind": "world.ticket", "place": "ops", "scope": "world", "own": False, "data": {"sev": "p3"}}
+        urgent = {"kind": "world.ticket", "place": "ops", "scope": "world", "own": False, "data": {"sev": "p0"}}
+        split = life.maintenance.split_on_counterexample(
+            leaf_name="ack_ops_ticket", positive_event=routine, counterexample_event=urgent,
+        )
+        self.assertTrue(split.ok, split.reason)
+        dyn = life.tree.dynamics
+        w0 = dyn.ensure_node(split.exception_node_name, now=self.clock()).slow_weight
+        msg = self._wake(life, urgent, branch=split.exception_node_name, post="paging on the p0")
+        self.commons.post_message("lounge", "on it", sender_id="bob", sender_name="Bob", reply_to=msg["id"])
+        (out,) = life.maintenance.settle_due_wakes(blank_runner=_no_model)
+        self.assertEqual((out["gain"], out["coverable"], out["y_k"]), (1, False, 1), out)
+        self.assertGreater(out["net_reward"], 0.0)
+        self.assertGreater(dyn.state_of(split.exception_node_name).slow_weight, w0)
+        res = life.tree.judge_tick(life._view(routine, chat=MAIN, now=self.clock()))
+        self.assertEqual(res.primary["node"], "ack_ops_ticket", "the positive case stays zero-model")
+
 
 if __name__ == "__main__":
     unittest.main()

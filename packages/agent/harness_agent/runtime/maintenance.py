@@ -3637,7 +3637,11 @@ class MaintenanceEngine:
                 decorator=checked_dec,
                 authority=authority,
                 skills=skills_map,
-                origin={"by": "agent" if authority == "own" else authority, "solidified": "one_shot"},
+                origin={
+                    "by": "agent" if authority == "own" else authority,
+                    "solidified": "one_shot",
+                    "at": float(self.life.clock()),
+                },
             )
         except ValueError as exc:
             return SolidifyResult(
@@ -4020,8 +4024,12 @@ class MaintenanceEngine:
         orig_when = original.get("when")
         if isinstance(orig_when, dict) and orig_when != {"always": True}:
             combined_when: dict[str, Any] = {"all": [copy.deepcopy(orig_when), copy.deepcopy(pred_d)]}
+            # The kept leaf answers (phi and not psi) only, so the counterexample region really
+            # leaves the zero-model set: a settled exception wake there is not "coverable".
+            keep_when: dict[str, Any] = {"all": [copy.deepcopy(orig_when), {"not": copy.deepcopy(pred_d)}]}
         else:
             combined_when = copy.deepcopy(pred_d)
+            keep_when = {"not": copy.deepcopy(pred_d)}
 
         ok_replay, replay_reason = replay_predicate_check(
             combined_when,
@@ -4102,6 +4110,7 @@ class MaintenanceEngine:
                     skills=skills_map,
                     origin=node_origin,
                 )
+                self.life.tree.edit(leaf_name, when=keep_when, authority=authority)
                 if not original.get("enabled", True):
                     self.life.tree.enable(leaf_name, True, authority=authority)
         except ValueError as exc:
@@ -5163,8 +5172,9 @@ class MaintenanceEngine:
     def prune_dead_soft_leaves(self, *, now: float | None = None, authority: str = "own", chat: str = MAIN) -> list[str]:
         """Remove soft leaves that are dead by usage and stored weight (`select_prunable_soft_leaves`).
         The stored weight is read, not the recovered one, so a leaf that woke for nothing and went
-        quiet cannot drift back to baseline and stay. Leaves without a creation time get the first
-        time a pass saw them as `created`, so their idle age becomes measurable."""
+        quiet cannot drift back to baseline and stay. Only a leaf with no age evidence at all (no
+        `origin.at`, no dynamics `updated_at`, no recorded `last` hit) gets the first time a pass
+        saw it as `created`; real evidence is never overridden by that later observation."""
         t = float(self.life.clock() if now is None else now)
         tree = self.life.tree
         nodes = list(tree.data.get("nodes") or ())
@@ -5177,10 +5187,20 @@ class MaintenanceEngine:
             st["leaf_first_seen"] = seen
             self._write_state_unlocked(st)
         usage = {str(k): dict(v) for k, v in (getattr(tree, "_stats", None) or {}).items() if isinstance(v, dict)}
-        for name, first in seen.items():
-            usage.setdefault(name, {}).setdefault("created", first)
         dynamics = getattr(tree, "dynamics", None)
         dyn_state = {"states": dict(getattr(dynamics, "_states", None) or {})}
+        by_name = {str(n.get("name")): n for n in nodes if isinstance(n, dict)}
+        for name, first in seen.items():
+            origin = (by_name.get(name) or {}).get("origin")
+            row = dyn_state["states"].get(name)
+            evidence = (
+                (isinstance(origin, dict) and origin.get("at"))
+                or getattr(row, "updated_at", None)
+                or (usage.get(name) or {}).get("last")
+                or (usage.get(name) or {}).get("created")
+            )
+            if not evidence:
+                usage.setdefault(name, {})["created"] = first
         dead = [
             n for n in select_prunable_soft_leaves(nodes, dynamics_state=dyn_state, leaf_usage=usage, now=t)
             if self._is_prunable_soft_leaf(tree.node(n) or {}, target_parents=None)
