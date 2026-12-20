@@ -460,6 +460,7 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         upgraded = Tree(ident)
         self.assertIsNotNone(upgraded.node("custom_owner_rule"), "Custom soft node must survive upgrade")
         self.assertEqual(upgraded.node("cognitive_branches")["order"], 650.0)
+        self.assertEqual(upgraded.node("idle_fallback")["order"], 750.0)
         self.assertEqual(upgraded.node("body_idle_settle").get("tags"), ["idle", "body", "rest"])
         self.assertEqual(upgraded.node("body_idle_settle")["when"], {"event": "world.idle"})
         self.assertEqual(upgraded.node("cognitive_world_probe").get("tags"), ["world", "explore", "probe", "novelty"])
