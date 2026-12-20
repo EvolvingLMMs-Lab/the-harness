@@ -1582,23 +1582,21 @@ class _LifeCommonsMixin:
         denied = self._deny_if_worker(chat, "set_presence") or self._deny_if_maintenance(chat, "set_presence")
         if denied is not None:
             return denied
-        commons_room = self._commons_room_of(chat)
-        is_local_commons = bool(commons_room and self.commons_space is not None)
-        if (self.levels.get(chat) == "other" or self._is_shared_chat(chat)) and not is_local_commons:
+        trust = self._chat_trust(chat)
+        is_local_commons = trust == "local_trusted" and self.commons_space is not None
+        if (self.levels.get(chat) == "other" or trust != "private") and not is_local_commons:
             return {"error": "external shared rooms and other participants cannot change your presence"}
         req = request if isinstance(request, dict) else {"text": request}
         raw_text = str(req.get("text") or "")
         text = " ".join("".join(ch if ch.isprintable() else " " for ch in raw_text).split()).strip()[:120]
         if is_local_commons:
+            room = self._commons_room_of(chat)
+            location = f"Commons #{room}" if room else "Commons"
             denied_gate = self._gate_commons_action(
                 chat,
                 op="set_presence",
                 target="presence",
-                summary=(
-                    f"Update presence in Commons #{commons_room}"
-                    if text
-                    else f"Clear presence in Commons #{commons_room}"
-                ),
+                summary=f"{'Update' if text else 'Clear'} presence in {location}",
                 detail=text,
             )
             if denied_gate:
@@ -1989,12 +1987,12 @@ class _LifeCommonsMixin:
         denied_maint = self._deny_if_maintenance(chat, "commons", op=op)
         if denied_maint is not None:
             return denied_maint
-        current_room_guard = self._commons_room_of(chat)
-        if current_room_guard is None and self._is_shared_chat(chat):
+        # The local Commons hub has no room. Room membership only scopes room actions.
+        if self._chat_trust(chat) == "external":
             return {"error": "external shared rooms cannot access local Commons"}
         if op == "set_presence":
             return self.set_presence(chat, req)
-        room = str(req.get("room") or current_room_guard or COMMONS_DEFAULT_ROOM).strip()
+        room = str(req.get("room") or self._commons_room_of(chat) or COMMONS_DEFAULT_ROOM).strip()
         place_obj = self.places.get("commons")
         presence = getattr(place_obj, "presence", None)
         src = f"presence/{presence}" if presence else None

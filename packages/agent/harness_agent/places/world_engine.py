@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import threading
 import time
@@ -258,6 +259,9 @@ def _rule_file_to_quality(engine: WorldEngine, event: dict[str, Any]) -> list[di
             source=f"rule:file_to_quality:{place}",
             place=place,
             data=q_data,
+            # Another edit of the same shared path may leave the stale payload
+            # unchanged. Its version must still exceed earlier read cursors.
+            force_bump=kind == "world.shared_file_changed",
         )
         if ent is None:
             return []
@@ -439,9 +443,17 @@ def _rule_quality_to_board(engine: WorldEngine, event: dict[str, Any]) -> list[d
     return produced
 
 
+# Links can occur in titles, summaries and previews, including Markdown and HTML.
+# Keep visible labels and relative shared-file names such as notes/roadmap.md.
+_TOPIC_URL = re.compile(
+    r"""(?:https?://|www\.|(?<!\w)/|(?:[\w-]+\.)+[a-z]{2,}/)[^\s<>"'()\[\]\uff0c\u3002\uff1b]*""",
+    re.IGNORECASE,
+)
+
+
 def _extract_topic_tokens(text: str) -> set[str]:
     """Extract lowercase alphanumeric/CJK topic tokens (>= 3 chars) for objective overlap matching."""
-    raw = str(text or "").lower()
+    raw = _TOPIC_URL.sub(" ", str(text or "")).lower()
     tokens: set[str] = set()
     buf: list[str] = []
     for ch in raw:
@@ -529,7 +541,7 @@ def _rule_feed_to_topic(engine: WorldEngine, event: dict[str, Any]) -> list[dict
             for ent in engine.list_entities(kind=cand_kind):
                 cand_text = " ".join(
                     str(ent.data.get(k) or "")
-                    for k in ("path", "item_id", "title", "slug", "last_preview", "board_id")
+                    for k in ("path", "item_id", "title", "room", "slug", "last_preview", "board_id")
                 )
                 if item_tokens & _extract_topic_tokens(cand_text):
                     related.append(ent.entity_id)
@@ -692,6 +704,24 @@ def _rule_boundary_guard(engine: WorldEngine, event: dict[str, Any]) -> list[dic
             "rule_cascade": True,
         }
     ]
+
+
+def _is_commons_echo(agent_id: str, event: dict[str, Any]) -> bool:
+    """Direct consequences of one's own Commons post/edit are already known.
+
+    Keep the log and global read cursor intact: a previous peer event on the
+    same entity can still be unread. Other consequences (e.g. checks) are novel.
+    """
+    return (
+        bool(agent_id)
+        and event.get("place") == "commons"
+        and event.get("actor") == agent_id
+        and event.get("kind") in (
+            "world.rule.room_active",
+            "world.rule.artifact_collided",
+            "world.rule.quality_stale",
+        )
+    )
 
 
 class WorldEngine:
@@ -859,6 +889,8 @@ class WorldEngine:
                 if target_set is not None and aid not in target_set:
                     continue
                 if kind == "world.peer_observed" and target_set is None:
+                    continue
+                if _is_commons_echo(aid, ev):
                     continue
                 try:
                     cb(deepcopy(ev))
@@ -1693,6 +1725,8 @@ class WorldEngine:
                 continue
             targets = raw.get("target_agents")
             if isinstance(targets, (list, tuple, set)) and agent_id and str(agent_id) not in {str(t) for t in targets}:
+                continue
+            if _is_commons_echo(agent_id, raw):
                 continue
             surviving.append(deepcopy(raw))
 
