@@ -4140,6 +4140,8 @@ class Life(
                         self._emit_turn_settled(chat, settled_source)
                     if queued_review and self.alive and done_meta.get("kind") in ("new", "sub"):
                         self.inbox.put(("chat_quiet", chat))
+                if not self.closing.is_set():
+                    self.inbox.put(("tick",))   # what the turn changed (spend, reviews, facts): one look
 
     def _over(self, chat, job, *, notify: bool = True) -> None:
         """The job is done with, whatever came of it."""

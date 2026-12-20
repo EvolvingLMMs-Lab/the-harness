@@ -477,6 +477,7 @@ class TreeTests(TestCase):
         time.sleep(1.5)
         self.assertEqual(len(chat.seen), 2)          # nothing to think about: not woken
         clock.now += 3601
+        life.inbox.put(("tick",))   # the loop sleeps until its next due instant; a jumped test clock says so
         wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "done"])
         woken = [r for r in life.chats.read("main") if r["event"] == "woken"]
         self.assertIn("intention due: look at the PR again", woken[-1]["why"])
