@@ -43,6 +43,11 @@ class _LifeTreeMixin:
         clean_node = str(node_name or "").strip()
         if not clean_node:
             return
+        # Posture/silence leaves (`body` / `nothing`) change nothing outside: they cannot cause a
+        # later wake, so they never enter the causal chain (no credit, no blame by association).
+        dyn = getattr(getattr(self, "tree", None), "dynamics", None)
+        if clean_node in (getattr(dyn, "passive_nodes", None) or ()):
+            return
         buf = getattr(self, "_recent_precursors", None)
         if not isinstance(buf, list):
             buf = []
