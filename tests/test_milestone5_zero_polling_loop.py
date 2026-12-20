@@ -262,10 +262,20 @@ class ZeroPollingLoopTests(unittest.TestCase):
         now = life.clock()
         life._next_world_flip_at = now - 5.0
         life._cooldown_recheck_at["stale"] = now - 1.0
+        # A deadline that passed without settling (the settle step failed) stays in the queue.
+        life.maintenance.next_settlement_deadline = lambda: life.clock() - 2.0
+        life.maintenance.has_due_settlement = lambda _now: False
         clocks = life._loop_wake_clocks(now)
         self.assertTrue(all(t is None or t > now for t in clocks.values()), clocks)
         planned = life._next_loop_wake_time(now)
         self.assertTrue(planned is None or planned > now)
+        # The loop does not spin on the stale instant.
+        self._settle_asleep(life, beyond=3.0)
+        looks0, items0 = len(life.looks), len(life.items)
+        time.sleep(1.0)
+        self.assertEqual(life.looks[looks0:], [])
+        self.assertEqual(life.items[items0:], [])
+        self.assertEqual(life.loop_idle_wakeups, 0)
 
 
 if __name__ == "__main__":
