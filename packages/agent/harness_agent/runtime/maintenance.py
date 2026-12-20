@@ -4390,10 +4390,12 @@ class MaintenanceEngine:
         now: float | None = None,
         world_version: int | None = None,
         wake_ts: float | None = None,
+        wake_tree: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
         """Persist an objective settled non-maintenance episode for zero-context blank evaluation.
-        `world_version` / `wake_ts` mark the world at the wake's start: its consequences are
-        exactly `trajectory_since(world_version)` from there on."""
+        `world_version` / `wake_ts` mark the world at the wake's dispatch: its consequences are
+        exactly `trajectory_since(world_version)` from there on. `wake_tree` is the tree the
+        wake faced, persisted so coverability is judged against it even after a restart."""
         clean_status = str(status or "completed").strip().lower()
         if clean_status in ("failed", "refused", "cancelled", "interrupted", "error"):
             return None
@@ -4452,6 +4454,7 @@ class MaintenanceEngine:
                 "ts": ts,
                 "world_version": int(world_version) if isinstance(world_version, int) else None,
                 "wake_ts": float(wake_ts) if isinstance(wake_ts, (int, float)) else ts,
+                "wake_tree": copy.deepcopy(wake_tree) if isinstance(wake_tree, list) else None,
             }
             eps = list(st.get("settled_episodes") or ())
             eps.append(row)
