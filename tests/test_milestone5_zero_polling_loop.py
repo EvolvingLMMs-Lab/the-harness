@@ -248,7 +248,7 @@ class ZeroPollingLoopTests(unittest.TestCase):
         before = life.day
         self.assertLess(life.clock(), midnight)
         self._assert_looked_at(life, midnight, after=0)
-        self.assertNotEqual(life.day, before)
+        self.assertTrue(_wait(lambda: life.day != before, timeout=1.0), f"day did not roll over from {before}")
         self.assertEqual(life.day, datetime.fromtimestamp(midnight).date().isoformat())
 
     def _situation_leaf(self, life: Life, name: str, op: str, delta: float) -> float:
@@ -479,6 +479,125 @@ class ZeroPollingLoopTests(unittest.TestCase):
         self.assertEqual(life.looks[looks0:], [])
         self.assertEqual(life.items[items0:], [])
         self.assertEqual(life.loop_idle_wakeups, 0)
+
+    def test_resume_and_unpause_own_wake_loop_when_waiting_empty(self):
+        life = self._life(name="resume-empty-waiting")
+        self._settle_asleep(life, beyond=6.0)
+        self.assertEqual(life.waiting, {})
+
+        # 1. Bare resume() with empty waiting wakes the sleeping loop and settles due work.
+        settled: list[float] = []
+        due = False
+        life.maintenance.has_due_settlement = lambda _now: due
+        life.maintenance.settle_due_wakes = lambda now=None, **_kw: (settled.append(life.clock()), [])[1]
+        life.pause()
+        self._settle_asleep(life, beyond=6.0)
+        due = True
+        life.inbox.put(("rearm", None))
+        time.sleep(0.15)
+        self.assertEqual(settled, [], "paused life must not auto-settle")
+
+        t0 = life.clock()
+        life.resume()
+        self.assertTrue(_wait(lambda: len(settled) == 1, timeout=2.0), "bare resume() failed to wake sleeping loop")
+        self.assertLess(settled[0] - t0, 0.3)
+
+        # 2. pause_own(False) with empty waiting also wakes the sleeping loop.
+        due = False
+        life.pause_own(True)
+        self._settle_asleep(life, beyond=6.0)
+        looks0 = len(life.looks)
+        t1 = life.clock()
+        life.pause_own(False)
+        self.assertTrue(_wait(lambda: len(life.looks) > looks0, timeout=2.0), "pause_own(False) failed to wake loop")
+        self.assertLess(life.looks[looks0] - t1, 0.3)
+
+    def test_resume_across_frozen_settlement_deadline_preserves_boundary(self):
+        from harness_agent.places.commons import CommonsSpace
+        from harness_agent.runtime.life import Job, MAIN
+
+        def _run_case(*, reply_offset_from_deadline: float) -> tuple[int, bool]:
+            now_box = [1_700_000_000.0]
+            clock = lambda: now_box[0]
+            root = Path(self._tmp.name)
+            commons = CommonsSpace(root / f"commons-boundary-{reply_offset_from_deadline}", clock=clock)
+            commons.start()
+            self.addCleanup(commons.close)
+            ident = Identity(f"resume-boundary-{int(reply_offset_from_deadline)}")
+            ident.set_setting("proactive", "on")
+            life = Life(ident, model=lambda *a, **k: _Done(), clock=clock, orient_on_start=False)
+            self.addCleanup(lambda: (_wait(lambda: not life.busy, timeout=10), life.close()))
+            life.attach_commons(commons)
+            life.tree.evolve(authority="owner", op="disable", name="active_idle")
+            life.tree.evolve(authority="owner", op="disable", name="idle_fallback")
+
+            seen_prompts: list[str] = []
+
+            def _blank_runner(request):
+                if isinstance(request, dict) and "prompt" in request:
+                    seen_prompts.append(str(request.get("prompt") or ""))
+                return '{"settlements": []}'
+
+            life.blank_llm_fn = _blank_runner
+            life.pause()
+            life.start()
+            self.assertTrue(_wait(lambda: life.places["commons"].online, timeout=2.0))
+            self.assertTrue(_wait(lambda: life._loop_thread_ident is not None and life.inbox.empty() and not life.busy, timeout=2.0))
+            time.sleep(0.15)
+
+            # Record a wake with a posted Commons message while paused so waiting stays empty.
+            job = Job("wake", MAIN, node="cognitive_world_probe")
+            job.started = clock()
+            life._stamp_wake_dispatch(job)
+            m0 = commons.post_message(
+                "lounge",
+                "status update",
+                sender_id=life.identity.id,
+                sender_name=life.identity.name,
+            )
+            life._record_settled_turn_episode(
+                MAIN,
+                job,
+                [{"kind": "world.changed", "place": "commons"}],
+                [{"event": "action", "verb": "life__commons"}],
+                has_substantive_work=True,
+                ended_silently=False,
+            )
+            deadline = life.maintenance.next_settlement_deadline()
+            self.assertIsNotNone(deadline)
+            life.waiting.clear()
+
+            # Advance clock to D + offset and post Bob's reply directly to Commons.
+            now_box[0] = float(deadline) + float(reply_offset_from_deadline)
+            commons.post_message(
+                "lounge",
+                "bob reply",
+                sender_id="bob",
+                sender_name="Bob",
+                reply_to=m0["id"],
+            )
+            # Advance past D+2 and resume with NO extra signal (waiting still empty).
+            now_box[0] = float(deadline) + 2.0
+            life.waiting.clear()
+            settled_rows = lambda: list((life.maintenance.state_snapshot().get("settler") or {}).get("settled") or ())
+            self.assertEqual(len(settled_rows()), 0, "paused life must not settle before resume")
+            life.resume()
+            self.assertTrue(
+                _wait(lambda: len(settled_rows()) == 1, timeout=2.0),
+                f"bare resume() at D+2 did not auto-settle (offset={reply_offset_from_deadline})",
+            )
+            time.sleep(0.15)
+            rows = settled_rows()
+            self.assertEqual(len(rows), 1, "must settle exactly once")
+            has_bob_in_scoring = any("bob" in p.lower() for p in seen_prompts) and int(rows[0].get("gain") or 0) == 1
+            return len(rows), has_bob_in_scoring
+
+        c_before, bob_before = _run_case(reply_offset_from_deadline=-1.0)
+        c_after, bob_after = _run_case(reply_offset_from_deadline=+1.0)
+        self.assertEqual(c_before, 1)
+        self.assertEqual(c_after, 1)
+        self.assertTrue(bob_before, "reply at D-1s must enter the scoring trajectory")
+        self.assertFalse(bob_after, "reply at D+1s must NOT enter the scoring trajectory")
 
 
 if __name__ == "__main__":

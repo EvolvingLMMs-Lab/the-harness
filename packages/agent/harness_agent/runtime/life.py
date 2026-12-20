@@ -1110,6 +1110,7 @@ class Life(
         self.chats.record(MAIN, "life", state="resumed")
         for chat in list(self.waiting):
             self.inbox.put(("route_waiting", chat))
+        self._external_look()
 
     def _persist(self) -> None:
         with self._lock:
@@ -3486,6 +3487,8 @@ class Life(
         self.paused_own = on
         self._persist()
         self.chats.record(MAIN, "life", state="own paused" if on else "own resumed")
+        if not on:
+            self._external_look()
 
     def _mediate_approval(self, chat, row, request: dict) -> tuple[bool, str]:
         """Single canonical approval mediation pipeline shared by ACP sessions, native
