@@ -689,6 +689,323 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertFalse(ok_def)
         self.assertEqual(why_def, "inject_leaf_disallowed_under_dispatch")
 
+    def test_10_gate4_blocks_own_room_handoff_echo_even_ahead_of_named(self) -> None:
+        # Opus live observation (seq 451): blank maintenance solidified
+        # `own_room_handoff_echo_quiet` (`room.handoff`, own=True,
+        # from_private_workspace=True, others=True -> nothing). Gate 4 MUST reject
+        # all room.handoff preemption shapes even if mounted ahead of `named`.
+        opus_when = {
+            "event": "room.handoff",
+            "own": True,
+            "match": {
+                "from_private_workspace": True,
+                "others": True,
+            },
+        }
+        room_scoped_when = {
+            "event": "room.handoff",
+            "own": True,
+            "match": {
+                "room": "ghost-in-the-shell",
+                "from_private_workspace": True,
+            },
+        }
+        implicit_own_when = {
+            "event": "room.handoff",
+            "match": {"from_private_workspace": True},
+        }
+        owner_cal_when = {
+            "event": "calendar.due",
+            "match": {"by": "owner"},
+        }
+
+        # Default sentinels (no observed contexts) must already block general room.handoff & owner calendar.due.
+        default_sentinels = build_negative_sentinel_views((), now=self.clock())
+        for label, cond in (
+            ("opus_exact", opus_when),
+            ("implicit_own", implicit_own_when),
+            ("owner_calendar", owner_cal_when),
+        ):
+            ok_neg, why_neg = replay_predicate_check(
+                cond,
+                positive_examples=(),
+                negative_examples=default_sentinels,
+                now=self.clock(),
+            )
+            self.assertFalse(ok_neg, f"{label} must be rejected by default Gate 4 sentinels")
+
+        # Observed peer context extends room.handoff sentinels to specific room slugs.
+        observed = [{"place": "commons", "room": "ghost-in-the-shell", "mentions": []}]
+        ctx_sentinels = build_negative_sentinel_views(
+            ["commons"],
+            now=self.clock(),
+            observed_peer_contexts=observed,
+        )
+        ok_room, why_room = replay_predicate_check(
+            room_scoped_when,
+            positive_examples=(),
+            negative_examples=ctx_sentinels,
+            now=self.clock(),
+        )
+        self.assertFalse(ok_room, "room-scoped room.handoff must fail Gate 4 sentinels")
+        self.assertIn("sentinel-room-handoff", why_room)
+
+        # Agent-owned calendar.due remains allowed for positive reversible skills.
+        ok_agent_cal, why_agent_cal = replay_predicate_check(
+            {"event": "calendar.due", "match": {"by": "agent", "kind": "plan"}},
+            positive_examples=(),
+            negative_examples=ctx_sentinels,
+            now=self.clock(),
+        )
+        self.assertTrue(ok_agent_cal, f"agent calendar.due should not be blocked, got {why_agent_cal}")
+
+        # check_absorb_plan rejects nothing/skill on room.handoff, allows Plane-2 inject.
+        for bad_do in ({"nothing": True}, {"skill": "dummy_skill"}):
+            ok_bad, why_bad = check_absorb_plan(
+                {
+                    "node_name": "bad_handoff_dispatch",
+                    "parent": "awake_own",
+                    "when": opus_when,
+                    "do": bad_do,
+                },
+                places=["commons"],
+                observed_peer_contexts=observed,
+            )
+            self.assertFalse(ok_bad, f"expected rejection for {bad_do}")
+            self.assertIn("sentinel-room-handoff", why_bad)
+
+        ok_inj, why_inj = check_absorb_plan(
+            {
+                "node_name": "good_handoff_inject",
+                "parent": "context_assembly",
+                "when": room_scoped_when,
+                "do": {"inject": {"text": "Strip local scratch paths when delivering handoffs."}},
+            },
+            places=["commons"],
+            observed_peer_contexts=observed,
+        )
+        self.assertTrue(ok_inj, f"Plane-2 inject on room.handoff must stay allowed, got {why_inj}")
+
+        # Defense-in-depth: direct solidify_one_shot mounted directly under `dispatch` BEFORE `named`
+        # (so `named` cannot shadow it) MUST STILL be rejected by Gate 4 sentinels.
+        handoff_view = normalize_event_view(
+            {
+                "kind": "room.handoff",
+                "place": "commons",
+                "scope": "internal",
+                "own": True,
+                "addressed": True,
+                "others": True,
+                "provenance": "own",
+                "data": {
+                    "room": "ghost-in-the-shell",
+                    "others": True,
+                    "addressed": True,
+                    "from_private_workspace": True,
+                    "text": "Handoff from private workspace",
+                },
+            },
+            now=self.clock(),
+        )
+        head_before = self.life.tree.git.head_sha()
+        sol = self.life.maintenance.solidify_one_shot(
+            node_name="own_room_handoff_echo_quiet",
+            when=opus_when,
+            do={"nothing": True},
+            about="Echo of own private-workspace handoff post into a shared room",
+            parent="dispatch",
+            before="named",
+            positive_examples=[handoff_view],
+            authority="own",
+        )
+        self.assertFalse(sol.ok, f"direct solidify_one_shot ahead of named must reject room.handoff, got {sol}")
+        self.assertIn("sentinel-room-handoff", sol.reason)
+        self.assertIsNone(self.life.tree.node("own_room_handoff_echo_quiet"))
+        self.assertEqual(self.life.tree.git.head_sha(), head_before)
+
+    def test_11_maintain_and_absorb_reject_room_handoff_suppression_and_preserve_plane2_inject(self) -> None:
+        handoff_ev = {
+            "kind": "room.handoff",
+            "place": "commons",
+            "scope": "internal",
+            "own": True,
+            "addressed": True,
+            "others": True,
+            "provenance": "own",
+            "data": {
+                "room": "ghost-in-the-shell",
+                "chat": "room:ghost-in-the-shell",
+                "others": True,
+                "addressed": True,
+                "from_private_workspace": True,
+                "origin_chat": "place-harness-policy",
+                "source_chat": "place-harness-policy",
+                "text": "Delivering finished review summary to room.",
+            },
+        }
+        head_before = self.life.tree.git.head_sha()
+        for target_parent in ("awake_own", "dispatch"):
+            self.life.maintenance.record_settled_episode(
+                chat=MAIN,
+                branch="named",
+                trigger_event=handoff_ev,
+                verbs=[],
+                has_substantive_work=False,
+                was_silent=True,
+                now=self.clock(),
+            )
+            plan = json.dumps({
+                "wake_verdict": "wasted",
+                "target_branch": "named",
+                "action": "solidify_reflex",
+                "node_name": "own_room_handoff_echo_quiet",
+                "parent": target_parent,
+                "when": {
+                    "event": "room.handoff",
+                    "own": True,
+                    "match": {"from_private_workspace": True, "others": True},
+                },
+                "do": {"nothing": True},
+                "about": "Echo of own private-workspace handoff post into a shared room",
+            })
+            res = self.life.maintenance.maintain_from_settled_episodes(
+                llm_fn=(lambda payload: (lambda _p: payload))(plan),
+            )
+            self.assertFalse(res["solidified"], f"expected rejection for parent={target_parent}, got {res}")
+            self.assertIn("sentinel-room-handoff", str(res.get("reason") or ""))
+            self.assertIsNone(self.life.tree.node("own_room_handoff_echo_quiet"))
+        self.assertEqual(self.life.tree.git.head_sha(), head_before)
+
+        # _absorb_settled with gain=0 nothing on room.handoff -> rejected by sentinel-room-handoff.
+        pending = PendingWake(
+            episode_id=111,
+            chat=MAIN,
+            branch="named",
+            trigger_event=handoff_ev,
+            verbs=(),
+            precursor_nodes=(),
+            world_version=4,
+            wake_ts=self.clock(),
+            deadline_ts=self.clock() + 1200.0,
+            terminal=True,
+            has_substantive_work=False,
+            was_silent=True,
+        )
+        outcome_zero = SettlementOutcome(
+            episode_id=111,
+            y_k=0,
+            gain=0,
+            coverable=False,
+            cover_leaf="",
+            net_reward=-0.5,
+            marginal_cost=0.5,
+            branch="named",
+            precursor_nodes=(),
+            chain_result=None,
+            consequences={},
+            should_absorb=False,
+            settled_ts=self.clock(),
+        )
+        st_zero = self.life.maintenance._absorb_settled(
+            pending,
+            outcome_zero,
+            {
+                "node_name": "absorb_handoff_quiet",
+                "parent": "awake_own",
+                "when": {
+                    "event": "room.handoff",
+                    "own": True,
+                    "match": {"from_private_workspace": True, "others": True},
+                },
+                "do": {"nothing": True},
+                "about": "silence handoff",
+            },
+            chat=MAIN,
+        )
+        self.assertIn("sentinel-room-handoff", st_zero)
+        self.assertIsNone(self.life.tree.node("absorb_handoff_quiet"))
+
+        # _absorb_settled with gain=1 Plane-2 inject on room.handoff -> allowed under context_assembly.
+        outcome_one = SettlementOutcome(
+            episode_id=112,
+            y_k=1,
+            gain=1,
+            coverable=False,
+            cover_leaf="",
+            net_reward=0.45,
+            marginal_cost=0.55,
+            branch="named",
+            precursor_nodes=(),
+            chain_result=None,
+            consequences={"events": [{"actor": "opus"}]},
+            should_absorb=True,
+            settled_ts=self.clock(),
+        )
+        st_one = self.life.maintenance._absorb_settled(
+            pending,
+            outcome_one,
+            {
+                "node_name": "absorb_handoff_context",
+                "parent": "context_assembly",
+                "when": {
+                    "event": "room.handoff",
+                    "own": True,
+                    "match": {"room": "ghost-in-the-shell", "from_private_workspace": True},
+                },
+                "do": {"inject": {"text": "Post room handoff concisely without internal paths."}},
+                "about": "room.handoff to ghost-in-the-shell -> inject conciseness rule",
+            },
+            chat=MAIN,
+        )
+        self.assertEqual(st_one, "solidified", f"expected Plane-2 inject on room.handoff to solidify, got {st_one}")
+        self.assertIn("context_assembly", self.life.tree.path_of("absorb_handoff_context"))
+
+        # Prompts explicitly mention room.handoff as non-silenceable.
+        self.assertIn("room.handoff", build_blank_maintenance_prompt([], []))
+        self.assertIn("room.handoff", build_blank_settlement_prompt([], []))
+
+    def test_12_preexisting_disabled_handoff_leaf_stays_valid_and_enabled_dead_leaf_prunes_after_ttl(self) -> None:
+        # Mirrors opus's live tree (seq 451/453):
+        # 1) A pre-existing disabled `own_room_handoff_echo_quiet` soft leaf must NOT break
+        #    subsequent tree commits or get deleted by prune_dead_soft_leaves.
+        # 2) An enabled 0-hit dead soft leaf is automatically pruned after idle_ttl_s (86400s).
+        born_ts = self.clock()
+        self.life.tree.add(
+            "own_room_handoff_echo_quiet",
+            {"event": "room.handoff", "own": True, "match": {"from_private_workspace": True, "others": True}},
+            {"nothing": True},
+            parent="awake_own",
+            about="Legacy pre-guard disabled handoff leaf",
+            authority="own",
+            origin={"by": "agent", "solidified": "one_shot", "at": born_ts},
+        )
+        self.life.tree.enable("own_room_handoff_echo_quiet", False, authority="own")
+
+        self.life.tree.add(
+            "legacy_enabled_dead_leaf",
+            {"event": "world.never_fires", "match": {"tag": "ghost"}},
+            {"nothing": True},
+            parent="awake_own",
+            about="Legacy enabled 0-hit dead leaf",
+            authority="own",
+            origin={"by": "agent", "solidified": "one_shot", "at": born_ts},
+        )
+
+        # Before 24h TTL: neither leaf is pruned.
+        pruned_early = self.life.maintenance.prune_dead_soft_leaves(now=born_ts + 3600.0)
+        self.assertEqual(pruned_early, [])
+        self.assertIsNotNone(self.life.tree.node("legacy_enabled_dead_leaf"))
+        self.assertIsNotNone(self.life.tree.node("own_room_handoff_echo_quiet"))
+
+        # After 24h TTL: enabled 0-hit leaf is auto-pruned; manually disabled leaf is preserved
+        # and does not break the Git commit gate.
+        pruned_due = self.life.maintenance.prune_dead_soft_leaves(now=born_ts + 86401.0)
+        self.assertIn("legacy_enabled_dead_leaf", pruned_due)
+        self.assertNotIn("own_room_handoff_echo_quiet", pruned_due)
+        self.assertIsNone(self.life.tree.node("legacy_enabled_dead_leaf"))
+        self.assertIsNotNone(self.life.tree.node("own_room_handoff_echo_quiet"))
+        self.assertFalse(bool(self.life.tree.node("own_room_handoff_echo_quiet").get("enabled", True)))
+
 
 if __name__ == "__main__":
     unittest.main()

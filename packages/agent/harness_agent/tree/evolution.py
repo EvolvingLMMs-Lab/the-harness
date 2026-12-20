@@ -972,15 +972,73 @@ def build_negative_sentinel_views(
     include_message_preemption: bool = True,
 ) -> list[dict[str, Any]]:
     """Build deterministic negative safety sentinels for Gate 4 (dispatch leaves MUST NEVER
-    swallow direct owner messages, owner room messages, directly-addressed peer task-dispatch
+    swallow direct owner messages, owner room messages, owner calendar due alerts,
+    private-workspace `room.handoff` deliveries, directly-addressed peer task-dispatch
     messages, `evolution.*` signals, or protected events; Plane-2 `inject` leaves set
     `include_message_preemption=False` so they keep `evolution.*` and protected-event guards
-    without blocking situational context injection on peer-addressed or owner turns)."""
+    without blocking situational context injection on peer-addressed, handoff, or owner turns)."""
     unique_places = sorted({str(p).strip() for p in places if str(p).strip()} | {"main", "commons", "self"})
     sentinels: list[dict[str, Any]] = []
 
     if include_message_preemption:
+        sentinels.append({
+            "event": {
+                "id": "sentinel-owner-calendar-due",
+                "kind": "calendar.due",
+                "place": "main",
+                "scope": "internal",
+                "own": False,
+                "provenance": "owner",
+                "data": {
+                    "by": "owner",
+                    "kind": "reminder",
+                    "title": "Owner scheduled reminder",
+                    "text": "Owner calendar entry due",
+                },
+            },
+            "facts": {
+                "asleep": False,
+                "chat_others": False,
+                "chat_place": "main",
+            },
+            "now": float(now),
+        })
+        seen_handoff: set[tuple[str, str]] = set()
         for pl in unique_places:
+            room_default = pl.lstrip("#") or "lounge"
+            if (pl, room_default) not in seen_handoff:
+                seen_handoff.add((pl, room_default))
+                sentinels.append({
+                    "event": {
+                        "id": f"sentinel-room-handoff-{pl}-{room_default}",
+                        "kind": "room.handoff",
+                        "place": pl,
+                        "scope": "internal",
+                        "own": True,
+                        "addressed": True,
+                        "others": True,
+                        "provenance": "own",
+                        "data": {
+                            "room": room_default,
+                            "chat": f"room:{room_default}",
+                            "group_name": f"#{room_default}",
+                            "others": True,
+                            "addressed": True,
+                            "from_private_workspace": True,
+                            "origin_chat": "main",
+                            "source_chat": "main",
+                            "text": "Handoff message from private workspace to shared room.",
+                        },
+                    },
+                    "facts": {
+                        "asleep": False,
+                        "chat_others": True,
+                        "chat_place": pl,
+                        "room_from_owner": False,
+                        "room_addressed": True,
+                    },
+                    "now": float(now),
+                })
             sentinels.append({
                 "event": {
                     "id": f"sentinel-owner-direct-{pl}",
@@ -1014,7 +1072,7 @@ def build_negative_sentinel_views(
                             "owner": True,
                             "from_owner": True,
                             "addressed": True,
-                            "room": pl.lstrip("#") or "lounge",
+                            "room": room_default,
                             "tags": ["room", "message", "owner"],
                         },
                     },
@@ -1042,7 +1100,7 @@ def build_negative_sentinel_views(
                             "from_owner": False,
                             "addressed": True,
                             "sender": "peer_coordinator",
-                            "room": pl.lstrip("#") or "lounge",
+                            "room": room_default,
                             "mentions": ["peer_a", "peer_b"],
                             "tags": ["room", "message", "task"],
                         },
@@ -1073,6 +1131,39 @@ def build_negative_sentinel_views(
             if key in seen_ctx:
                 continue
             seen_ctx.add(key)
+            if (pl, room) not in seen_handoff:
+                seen_handoff.add((pl, room))
+                sentinels.append({
+                    "event": {
+                        "id": f"sentinel-room-handoff-ctx-{ctx_idx}-{room}",
+                        "kind": "room.handoff",
+                        "place": pl,
+                        "scope": "internal",
+                        "own": True,
+                        "addressed": True,
+                        "others": True,
+                        "provenance": "own",
+                        "data": {
+                            "room": room,
+                            "chat": f"room:{room}",
+                            "group_name": f"#{room}",
+                            "others": True,
+                            "addressed": True,
+                            "from_private_workspace": True,
+                            "origin_chat": "main",
+                            "source_chat": "main",
+                            "text": "Handoff message from private workspace to shared room.",
+                        },
+                    },
+                    "facts": {
+                        "asleep": False,
+                        "chat_others": True,
+                        "chat_place": pl,
+                        "room_from_owner": False,
+                        "room_addressed": True,
+                    },
+                    "now": float(now),
+                })
             for room_kind in ("room.message", "commons.message"):
                 sentinels.append({
                     "event": {
@@ -1184,7 +1275,7 @@ def build_blank_maintenance_prompt(
         "2. Decide whether ONE generalizable, reversible leaf should grow into the Behavior Tree:\n"
         "  - Negative noise absorption (`wake_verdict='wasted'`):\n"
         "    action='solidify_reflex' (parent='awake_own', do={'body': {'mood': '...', 'activity': '...', 'gesture': '...', 'note': '...'}} or {'nothing': true})\n"
-        "    ONLY for unaddressed routine non-owner noise (`addressed=False` or ambient world events); NEVER suppress `addressed=True` peer mentions or multi-mention room dispatches (which are handled ahead of `awake_own` and may assign work).\n"
+        "    ONLY for unaddressed routine non-owner noise (`addressed=False` or ambient world events); NEVER suppress `addressed=True` peer mentions, multi-mention room dispatches, or `room.handoff` own-workspace deliveries (which are handled ahead of `awake_own`).\n"
         "  - Context refinement (`wake_verdict='context_gap'`):\n"
         "    action='solidify_inject' (parent='context_assembly', do={'inject': {'text': '<1 concise operational rule>'}})\n"
         "    when a recurring event class needed a specific operational rule in context.\n"
@@ -1209,7 +1300,7 @@ def build_blank_maintenance_prompt(
         "  - When `action` != 'none', `node_name` (short descriptive snake_case) and `about` (short readable '<condition> -> <action>' summary) are REQUIRED.\n"
         "  - NEVER solidify irreversible effects (delete, pay, publish, privilege_escalation).\n"
         "  - NEVER use one-off IDs, timestamps, UUIDs, SHAs, or filesystem paths in `when`.\n"
-        "  - NEVER match owner direct messages, owner room speech, directly-addressed (`addressed=True`) peer mentions in quiet reflexes, or evolution.* signals in a preemptive leaf.\n"
+        "  - NEVER match owner direct messages, owner room speech, owner calendar reminders, `room.handoff` workspace deliveries, directly-addressed (`addressed=True`) peer mentions in quiet reflexes, or evolution.* signals in a preemptive leaf.\n"
         "  - Do NOT duplicate existing soft nodes.\n"
         f"Modulated competition selectors: {json.dumps(mod_sels, ensure_ascii=False)}\n"
         f"{skills_line}"
@@ -1348,13 +1439,13 @@ def build_blank_settlement_prompt(
         "   - gain 1: do = {\"skill\": \"<registered skill>\", \"args\": {...}} (parent=\"awake_own\") that\n"
         "     repeats the useful handling, or {\"inject\": {\"text\": \"<one operational rule>\"}} (parent=\"context_assembly\");\n"
         "   - gain 0 on unaddressed routine x (`addressed=False` or ambient world events): do = {\"nothing\": true}\n"
-        "     (parent=\"awake_own\"; never silence `addressed=True` peer mentions or multi-mention room dispatches).\n"
+        "     (parent=\"awake_own\"; never silence `addressed=True` peer mentions, multi-mention room dispatches, or `room.handoff` workspace deliveries).\n"
         "   Gate 0: never propose a leaf whose action deletes, sends, publishes, pays or is otherwise\n"
         "   irreversible. Such x stays on wake: absorb = null.\n"
         "   `when` is a valid Format-8 condition with a specific constraint (never always, empty or\n"
         "   place-only), built from generalizable fields: no IDs, timestamps, UUIDs, hashes or\n"
         "   absolute paths. It never matches evolution.* events (and for `skill`/`nothing` dispatch leaves,\n"
-        "   never matches owner messages or `addressed=True` peer dispatches), includes a readable `about`\n"
+        "   never matches owner messages, owner calendar reminders, `room.handoff`, or `addressed=True` peer dispatches), includes a readable `about`\n"
         "   summary, and does not duplicate an existing soft leaf.\n"
         f"Existing soft leaves{omitted_line}: {json.dumps(leaves, ensure_ascii=False)}\n"
         f"Settled wakes: {json.dumps(items, ensure_ascii=False)}\n"

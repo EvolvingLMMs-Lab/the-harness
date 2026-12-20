@@ -3705,11 +3705,27 @@ class MaintenanceEngine:
                 )
 
         now = float(self.life.clock())
-        if positive_examples or negative_examples:
+        effective_negatives: list[dict[str, Any]] = list(negative_examples or ())
+        if authority == "own" and self._mount_requires_preemption_sentinels(eff_parent, clean_do, order=order):
+            pos_places: set[str] = set()
+            for pv in positive_examples or ():
+                if isinstance(pv, dict):
+                    ev_obj = pv.get("event") if isinstance(pv.get("event"), dict) else pv
+                    pl = str(ev_obj.get("place") or "").strip() if isinstance(ev_obj, dict) else ""
+                    if pl:
+                        pos_places.add(pl)
+            effective_negatives.extend(
+                build_negative_sentinel_views(
+                    pos_places,
+                    now=now,
+                    observed_peer_contexts=extract_peer_contexts_from_views(positive_examples or ()),
+                )
+            )
+        if positive_examples or effective_negatives:
             ok_replay, replay_reason = replay_predicate_check(
                 checked_when,
                 positive_examples=positive_examples or (),
-                negative_examples=negative_examples or (),
+                negative_examples=effective_negatives,
                 now=now,
             )
             if not ok_replay:
