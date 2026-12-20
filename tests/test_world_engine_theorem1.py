@@ -5,6 +5,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from harness_agent.places.commons import CommonsFileConflict, CommonsSpace
 from harness_agent.places.world_engine import LocalRule, WorldEngine
 
 
@@ -125,7 +126,14 @@ class WorldEngineTests(unittest.TestCase):
         w.record_room_activity("lab", seq=1, sender="a", message_id="one")
         start = w.version
         self.now = 2
-        w.record_room_activity("lab", seq=2, sender="b", message_id="two")
+        w.record_room_activity(
+            "lab",
+            seq=2,
+            sender="b",
+            message_id="two",
+            reply_to="one",
+            reply_to_actor="a",
+        )
         mid = w.version
         middle = self.data("agent:a")
         self.now = 3
@@ -152,7 +160,11 @@ class WorldEngineTests(unittest.TestCase):
         self.assertNotIn("conflict", first["agent_state"])
         replies = [e for e in first["events"] if e["kind"] == "world.room_updated"]
         self.assertEqual(
-            [(e["actor"], e["message_id"]) for e in replies], [("b", "two")]
+            [
+                (e["actor"], e["message_id"], e["reply_to"], e["reply_to_actor"])
+                for e in replies
+            ],
+            [("b", "two", "one", "a")],
         )
         self.assertTrue(any(e["entity_id"] == "agent:a" for e in first["events"]))
         self.assertTrue(
@@ -311,9 +323,13 @@ class WorldEngineTests(unittest.TestCase):
         w = self.world
         for aid in "abc":
             w.sync_agent(aid, emit_rules=False)
-        w.record_room_activity("lab", seq=1, sender="a", members=list("abc"))
+        w.record_room_activity(
+            "lab", seq=1, sender="a", members=list("abc"), message_id="q"
+        )
         start = w.version
-        w.record_room_activity("lab", seq=2, sender="b")
+        w.record_room_activity(
+            "lab", seq=2, sender="b", message_id="r", reply_to="q", reply_to_actor="a"
+        )
         self.assertTrue(w.pending_for("c"))
         self.assertEqual(w.watermark_for("c"), 0)
         self.assertEqual(w.trajectory_since(start, agent_id="c")["events"], [])
@@ -447,3 +463,219 @@ class WorldEngineTests(unittest.TestCase):
         result = w.step_rules({"kind": "ping", "index": 0})
         self.assertEqual([e["index"] for e in result], [1, 2, 3, 4])
         self.assertEqual(w._state.cascade_truncations, 1)
+
+    def commons(self):
+        space = CommonsSpace(self.path.parent / "commons", clock=lambda: self.now)
+        self.addCleanup(space.close)
+        return space
+
+    def test_real_reply_is_not_notification_fanout_or_same_room_chatter(self):
+        space = self.commons()
+        w = space.world_engine
+        for aid in "abc":
+            space.register_member(aid, aid)
+        # C has spoken here too. Neither past activity nor fan-out is a reply.
+        space.post_message("lounge", "unrelated-C", sender_id="c", sender_name="c")
+        question = space.post_message(
+            "lounge", "private-question", sender_id="a", sender_name="a"
+        )
+        start = w.version
+        self.now = 1
+        reply = space.post_message(
+            "lounge",
+            "private-answer",
+            sender_id="b",
+            sender_name="b",
+            reply_to=question["id"],
+        )
+        mid = w.version
+        self.now = 2
+        space.post_message("lounge", "unrelated-B", sender_id="b", sender_name="b")
+        raw = w.trajectory_since(start)["events"]
+        self.assertEqual(
+            [e["kind"] for e in raw if e.get("reply_to_actor") == "a"],
+            ["world.room_updated"],
+        )
+        self.assertTrue(
+            any(
+                e["kind"] == "world.peer_observed"
+                and e["actor"] == "b"
+                and {"a", "c"}.issubset(e["target_agents"])
+                for e in raw
+            )
+        )
+
+        def messages(aid):
+            return [
+                e
+                for e in w.trajectory_since(start, agent_id=aid, place="commons")[
+                    "events"
+                ]
+                if e["kind"] == "world.room_updated"
+            ]
+
+        self.assertEqual(messages("c"), [])
+        self.assertEqual([e["message_id"] for e in messages("a")], [reply["id"]])
+        (actual,) = messages("a")
+        self.assertEqual(
+            (actual["actor"], actual["reply_to"], actual["reply_to_actor"]),
+            ("b", question["id"], "a"),
+        )
+        self.assertEqual(len(messages("b")), 2)
+        self.assertNotIn("reply_to", messages("b")[-1])
+        self.assertNotIn("reply_to_actor", messages("b")[-1])
+        self.assertEqual(
+            w.trajectory_since(start, agent_id="a", until_ts=1)["to_version"], mid
+        )
+        saved = w.state_path.read_text(encoding="utf8")
+        for secret in (
+            "private-question",
+            "private-answer",
+            "unrelated-B",
+            "reply_preview",
+            "excerpt",
+        ):
+            self.assertNotIn(secret, saved)
+
+    def test_real_overwrite_and_failed_cas_have_distinct_receipts(self):
+        space = self.commons()
+        w = space.world_engine
+        for aid in "abc":
+            space.register_member(aid, aid)
+        first = space.write_file("plan.md", "alpha", sender_id="a", sender_name="a")
+        start = w.version
+        self.now = 1
+        second = space.write_file(
+            "plan.md",
+            "charlie",
+            sender_id="c",
+            sender_name="c",
+            expected_sha=first["sha256"],
+        )
+        end = w.version
+        self.now = 2
+        with self.assertRaises(CommonsFileConflict):
+            space.write_file(
+                "plan.md",
+                "failed",
+                sender_id="b",
+                sender_name="b",
+                expected_sha=first["sha256"],
+            )
+        self.assertEqual(w.version, end)
+        self.assertEqual(w.trajectory_since(end)["events"], [])
+        self.assertEqual(w.trajectory_since(start, agent_id="b")["events"], [])
+        for aid in "ac":
+            events = w.trajectory_since(start, agent_id=aid, place="commons")["events"]
+            (collision,) = [
+                e for e in events if e["kind"] == "world.rule.artifact_collided"
+            ]
+            self.assertEqual(
+                (collision["actor"], collision["authors"], collision["edit_count"]),
+                ("c", ["a", "c"], 2),
+            )
+            self.assertTrue(collision["multi_author"])
+            self.assertFalse(any(e["kind"] == "world.conflict" for e in events))
+        self.assertEqual(
+            w.get_entity("shared_file:plan.md").content_hash, second["sha256"]
+        )
+        self.assertEqual(w.get_entity("artifact:plan.md").data["last_actor"], "c")
+
+    def test_silent_hydration_and_later_watermark_preserve_prior_snapshot(self):
+        space = self.commons()
+        w = space.world_engine
+        for aid in "ab":
+            space.register_member(aid, aid)
+        question = space.post_message(
+            "lounge", "question", sender_id="a", sender_name="a"
+        )
+        space.write_file("x.md", "sample", sender_id="a", sender_name="a")
+        start = w.version
+        self.now = 2
+        answer = space.post_message(
+            "lounge", "answer", sender_id="b", sender_name="b", reply_to=question["id"]
+        )
+        before = w.trajectory_since(start, agent_id="a", until_ts=2)
+        self.assertEqual(before["agent_state"]["observed_version"], 0)
+        self.assertEqual(
+            [e["reply_to"] for e in before["events"] if e.get("reply_to_actor") == "a"],
+            [question["id"]],
+        )
+        mid = w.version
+        self.now = 3
+        w.advance_watermark("a", mid)
+        after = w.get_entity("agent:a").data
+        self.assertEqual(after["observed_version"], mid)
+        room, file = [
+            w.get_entity(eid).data for eid in ("room:lounge", "shared_file:x.md")
+        ]
+        self.assertEqual(room["last_message_id"], answer["id"])
+        self.assertEqual(room["last_sender"], "b")
+        space.close()
+        self.now = 4
+        restarted = self.commons().world_engine
+        self.assertEqual(restarted.get_entity("room:lounge").data, room)
+        self.assertEqual(restarted.get_entity("shared_file:x.md").data, file)
+        self.assertEqual(restarted.get_entity("agent:a").data, after)
+        self.assertEqual(
+            restarted.trajectory_since(start, agent_id="a", until_ts=2), before
+        )
+        self.assertEqual(
+            restarted.trajectory_since(mid, agent_id="a")["agent_state"], after
+        )
+        self.assertEqual(restarted.trajectory_since(mid)["events"], [])
+        self.assertEqual(restarted.pending_for("a"), [])
+
+    def test_bound_message_lookup_rejects_mismatched_receipts(self):
+        space = self.commons()
+        q = space.post_message("lounge", "question", sender_id="a", sender_name="a")
+        r = space.post_message(
+            "lounge", "answer", sender_id="b", sender_name="b", reply_to=q["id"]
+        )
+        for mid, seq, sender in (
+            (r["id"], r["seq"] + 1, "b"),
+            (r["id"], r["seq"], "c"),
+            ("missing", r["seq"], "b"),
+        ):
+            w = WorldEngine(commons_space=space)
+            w.record_room_activity(
+                "lounge",
+                seq=seq,
+                sender=sender,
+                message_id=mid,
+                reply_to=q["id"],
+                reply_to_actor="a",
+            )
+            self.assertEqual(w.trajectory_since(0, agent_id="a")["events"], [])
+            self.assertFalse(
+                any("reply_to" in e for e in w.trajectory_since(0)["events"])
+            )
+
+    def test_metadata_only_refresh_does_not_erase_or_reassign_attribution(self):
+        w = self.world
+        w.record_room_activity("lab", seq=5, sender="a", message_id="five")
+        w.record_shared_file("x.md", sha256="abc", size=3, sender="a")
+        for key in ("room:lab", "shared_file:x.md"):
+            ent = w.get_entity(key)
+            w.upsert_entity(
+                key,
+                ent.kind,
+                source=ent.source,
+                place=ent.place,
+                # A file keeps its byte digest. Structured room data gets a new hash.
+                content_hash=ent.data.get("sha256", ""),
+                data={**ent.data, "depends_on": ["test"], "priority": 2},
+            )
+        start = w.version
+        w.record_room_activity("lab", seq=5, emit_rules=False)
+        w.record_shared_file("x.md", sha256="abc", size=3, emit_rules=False)
+        self.assertEqual(w.version, start)
+        self.assertEqual(self.data("room:lab")["priority"], 2)
+        self.assertEqual(self.data("shared_file:x.md")["author"], "a")
+        w.record_room_activity("lab", seq=6, emit_rules=False)
+        w.record_shared_file("x.md", sha256="def", size=3, emit_rules=False)
+        self.assertFalse(self.data("room:lab")["last_message_id"])
+        self.assertFalse(self.data("room:lab")["last_sender"])
+        self.assertFalse(self.data("shared_file:x.md")["author"])
+        self.assertEqual(self.data("shared_file:x.md")["depends_on"], ["test"])
+        self.assertEqual(self.reload().trajectory_since(start)["events"], [])

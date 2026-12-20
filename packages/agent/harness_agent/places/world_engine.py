@@ -1511,7 +1511,6 @@ class WorldEngine:
             "version": self.version,
         }
 
-    @_atomic
     def record_room_activity(
         self,
         room: str,
@@ -1521,29 +1520,81 @@ class WorldEngine:
         sender: str = "",
         members: list[str] | None = None,
         message_id: str = "",
+        reply_to: str | None = None,
+        reply_to_actor: str | None = None,
         emit_rules: bool = True,
     ) -> dict[str, Any]:
+        """Record a post. Only standalone engines accept caller-supplied reply IDs."""
         slug = str(room or "lounge").strip() or "lounge"
+        seq = max(0, int(seq or 0))
+        sender = str(sender or "")
+        message_id = str(message_id or "")
+        if self.commons_space is not None:
+            # Commons can call back into the engine under its own lock. Resolve
+            # attribution before taking the world lock, never from fan-out.
+            reply_to = reply_to_actor = None
+            lookup = getattr(self.commons_space, "get_message", None)
+            if emit_rules and message_id and sender and callable(lookup):
+                try:
+                    row = lookup(message_id, room=slug)
+                except (KeyError, ValueError, OSError):
+                    row = None
+                if (
+                    isinstance(row, dict) and row.get("id") == message_id
+                    and row.get("room") == slug and row.get("seq") == seq
+                    and row.get("sender") == sender
+                ):
+                    preview = row.get("reply_preview")
+                    if isinstance(preview, dict) and preview.get("id") == row.get("reply_to"):
+                        reply_to = row.get("reply_to")
+                        reply_to_actor = preview.get("sender")
+        # Never pass the message or preview (which contains an excerpt) into
+        # a rule, snapshot or the trajectory journal.
+        reply = {}
+        if (
+            isinstance(reply_to, str) and reply_to.strip()
+            and isinstance(reply_to_actor, str) and reply_to_actor.strip()
+        ):
+            reply = {"reply_to": reply_to.strip(), "reply_to_actor": reply_to_actor.strip()}
+        return self._record_room_activity(
+            slug, seq=seq, title=title, sender=sender, members=members,
+            message_id=message_id, reply=reply, emit_rules=emit_rules,
+        )
+
+    @_atomic
+    def _record_room_activity(
+        self, slug: str, *, seq: int, title: str, sender: str, members: list[str] | None,
+        message_id: str, reply: dict[str, str], emit_rules: bool,
+    ) -> dict[str, Any]:
         eid = f"room:{slug}"
         existing = self.get_entity(eid)
-        prev_members = list(existing.data.get("members") or ()) if existing is not None else []
-        speakers = set(existing.data.get("speakers", ())) if existing else set()
+        previous = existing.data if existing else {}
+        # Hydration supplies the high sequence and title without a message.
+        # Never transplant a previous author's identity to a different post.
+        same_post = (
+            not emit_rules and seq == previous.get("seq")
+            and (not message_id or message_id == previous.get("last_message_id"))
+            and (not sender or sender == previous.get("last_sender"))
+        )
+        if same_post:
+            sender = previous.get("last_sender") or sender
+            message_id = previous.get("last_message_id") or message_id
+        merged_members = set(members if members is not None else previous.get("members") or ())
         if sender:
-            speakers.add(str(sender))
-        merged_members = sorted(set(members if members is not None else prev_members) | ({str(sender)} if sender else set()))
+            merged_members.add(sender)
         ent, meta = self._ingest_entity(
             eid,
             "room",
             source=f"commons:room:{slug}",
             place="commons",
             data={
+                **(previous if same_post else {}),
                 "room": slug,
-                "speakers": sorted(speakers),
-                "title": str(title or (existing.data.get("title") if existing else slug)),
-                "seq": max(0, int(seq or 0)),
-                "last_sender": str(sender or ""),
-                "last_message_id": str(message_id or ""),
-                "members": merged_members,
+                "title": str(title or previous.get("title") or slug),
+                "seq": seq,
+                "last_sender": sender,
+                "last_message_id": message_id,
+                "members": sorted(merged_members),
             },
         )
         emitted: list[dict[str, Any]] = []
@@ -1554,9 +1605,10 @@ class WorldEngine:
                     "place": "commons",
                     "room": slug,
                     "entity_id": eid,
-                    "seq": int(seq or 0),
-                    "message_id": str(message_id or ""),
-                    "actor": str(sender or ""),
+                    "seq": seq,
+                    "message_id": message_id,
+                    "actor": sender,
+                    **reply,
                     "version": ent.version,
                     "world_state_hash": ent.content_hash,
                 }
@@ -1675,6 +1727,10 @@ class WorldEngine:
                 byte_size = len(raw)
             except OSError:
                 pass
+        previous = existing.data if existing else {}
+        same_file = not emit_rules and digest and previous.get("sha256") == digest
+        if same_file and not sender:
+            sender = previous.get("author") or ""
         ent, meta = self._ingest_entity(
             eid,
             "shared_file",
@@ -1682,6 +1738,7 @@ class WorldEngine:
             content_hash=digest or canonical_entity_hash({"path": clean_or_err, "size": byte_size}),
             place="commons",
             data={
+                **(previous if same_file else {}),
                 "path": clean_or_err,
                 "sha256": digest,
                 "size": byte_size,
@@ -1819,10 +1876,6 @@ class WorldEngine:
         for key in ("actor", "other_actor", "reply_to_actor", "agent_id"):
             if seed.get(key):
                 wave.participants.add(str(seed[key]))
-        if seed["kind"] == "world.room_updated":
-            room = self._state.entities.get(seed.get("entity_id"))
-            if room:
-                wave.participants.update(room.data.get("speakers", ()))
 
         closure = _AttributeClosure(self, seed)
         attribute_rule = LocalRule("attribute_closure", ("*",), closure.apply)
@@ -1906,9 +1959,9 @@ class WorldEngine:
     ) -> dict[str, Any]:
         """Read committed waves, independently of notification delivery and ACKs.
 
-        The cursor is global. Resume with the same filters. A peer's post in a
-        room the agent participated in is observable, not evidence of a read.
-        Notification fan-out alone does not confer participation in a wave.
+        The cursor is global. Resume with the same filters. Only the original
+        room event carries reply_to and reply_to_actor. Broadcast delivery,
+        prior participation and derived room activity do not identify a reply.
         """
         start = max(0, int(since_version))
         cutoff = math.inf if until_ts is None else float(until_ts)
