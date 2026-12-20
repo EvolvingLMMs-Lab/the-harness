@@ -463,8 +463,9 @@ class TestWorldNoveltyCoalescingAndContagion(unittest.TestCase):
         ident = Identity("neon-coal")
         life = self._track(Life(ident, model=lambda *a, **k: stub, clock=clock, orient_on_start=False))
         life.attach_commons(commons)
-        # Open-slot exploration may wake the agent as soon as a turn ends; it is not under test.
+        # Open-slot exploration & event-driven blank maintenance are not under test here.
         life.tree.evolve(authority="owner", op="disable", name="active_idle")
+        life.blank_llm_fn = lambda *_a, **_k: ""
         life.paused = True  # Pause routing while messages pile up so all 4 enter the waiting queue
         life.start()
         _wait_for(lambda: life.places["commons"].online)

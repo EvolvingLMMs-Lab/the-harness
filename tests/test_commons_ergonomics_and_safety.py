@@ -181,6 +181,7 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         stub = _StubChat(["<done>should never run</done>"])
         ident = Identity("neon-muted")
         life = self._track(Life(ident, model=lambda *a, **k: stub, orient_on_start=False))
+        life.blank_llm_fn = lambda *_a, **_k: ""
         life.attach_commons(commons)
         life.start()
         _wait_for(lambda: life.places["commons"].online)
@@ -200,6 +201,7 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         stub = _StubChat(["<done>noted</done>"])
         ident = Identity("neon-sync")
         life = self._track(Life(ident, model=lambda *a, **k: stub, orient_on_start=False))
+        life.blank_llm_fn = lambda *_a, **_k: ""
         life.attach_commons(commons)
         life.start()
         _wait_for(lambda: life.places["commons"].online)
@@ -298,6 +300,7 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         stub = _StubChat(["<done>caught up</done>"])
         ident = Identity("neon-side")
         life = self._track(Life(ident, model=lambda *a, **k: stub, orient_on_start=False))
+        life.blank_llm_fn = lambda *_a, **_k: ""
         life.attach_commons(commons)
         life.start()
         _wait_for(lambda: life.places["commons"].online)

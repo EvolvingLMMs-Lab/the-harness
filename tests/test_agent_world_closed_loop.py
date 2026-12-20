@@ -248,7 +248,6 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         clock = _ManualClock()
         stub = _StubModel()
         life = Life(ident, model=lambda *_a, **_k: stub, clock=clock, orient_on_start=False)
-        life.start()
         life.paused = False
         self._closables.append(life)
         world = life.world
@@ -317,7 +316,6 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         clock = _ManualClock()
         stub = _StubModel()
         life = Life(ident, model=lambda *_a, **_k: stub, clock=clock, orient_on_start=False)
-        life.start()
         life.paused = False
         self._closables.append(life)
 

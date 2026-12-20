@@ -1917,6 +1917,8 @@ def audit_nodes_topology(
             continue
         if _infer_kind(p_node, True) != "selector":
             continue
+        if str(p_node.get("selection") or "").strip().lower() == "modulated":
+            continue
         active_kids = [
             c for c in kids
             if c.get("enabled", True)
