@@ -4927,17 +4927,21 @@ class MaintenanceEngine:
                 blank_runner=blank_runner,
                 llm_fn=llm_fn,
             )
+            parsed = extract_json_object(reply or "") or {}
         except Exception:
-            reply = ""
-        parsed = extract_json_object(reply or "") or {}
-        for row in parsed.get("settlements") or ():
+            return verdicts
+        rows = parsed.get("settlements")
+        if not isinstance(rows, list):
+            return verdicts
+        for row in rows:
             if not isinstance(row, dict):
                 continue
-            try:
-                ep_id = int(row.get("episode_id"))
-            except (TypeError, ValueError):
+            # Only an echoed JSON integer can replace the objective verdict.
+            # Coercion would alias true and fractional IDs to unrelated wakes.
+            ep_id = row.get("episode_id")
+            if type(ep_id) is not int or ep_id not in asked_ids:
                 continue
-            if ep_id in asked_ids and row.get("gain") in (0, 1, True, False):
+            if row.get("gain") in (0, 1, True, False):
                 verdicts[ep_id] = {
                     "gain": int(bool(row["gain"])),
                     "absorb": row.get("absorb") if isinstance(row.get("absorb"), dict) else None,
@@ -5278,7 +5282,9 @@ class MaintenanceEngine:
             "has_cognitive_context": False,
         }
         if len(batches) > 1:
-            res = {**res, "growth_batches": batches}
+            # Keep the ledger's action, reason and commit from the same success.
+            summary = next((batch for batch in batches if batch["solidified"]), res)
+            res = {**summary, "growth_batches": batches}
         pruned = self.prune_dead_soft_leaves(authority=authority, chat=chat)
         if settlements:
             res = {**res, "settlements": settlements}

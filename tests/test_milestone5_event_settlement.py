@@ -74,6 +74,44 @@ class TestEventSettlement(unittest.TestCase):
         self.assertFalse(self.maint.has_due_settlement(self.clock()))
         self.assertEqual(self.maint.settle_due_wakes(blank_runner=_no_model), [])
 
+    def test_non_list_verdict_settles_real_reply_once(self):
+        msg = self._post()
+        self.commons.post_message("lounge", "answer", sender_id="bob", sender_name="Bob", reply_to=msg)
+        self.assertTrue(self.maint.has_due_settlement(self.clock()))
+        dyn = self.life.tree.dynamics
+        branch = "cognitive_world_probe"
+        before = dyn.ensure_node(branch, now=self.clock()).slow_weight
+
+        def runner(request):
+            return '{"settlements":1}' if "event" not in request else ""
+
+        result = self.maint.maintain_from_settled_episodes(blank_runner=runner)
+        (row,) = result["settlements"]
+        self.assertEqual((row["episode_id"], row["gain"], row["y_k"]), (1, 1, 1))
+        after = dyn.state_of(branch).slow_weight
+        self.assertGreater(after, before)
+        self.assertFalse(self.maint.has_due_settlement(self.clock()))
+        self.assertIsNone(self.maint.next_settlement_deadline())
+        self.assertEqual(self._ready(), 0)
+        retry = self.maint.maintain_from_settled_episodes(blank_runner=runner)
+        self.assertNotIn("settlements", retry)
+        self.assertEqual(dyn.state_of(branch).slow_weight, after)
+        self.assertEqual(len(self.maint.state_snapshot()["settler"]["settled"]), 1)
+
+    def test_invalid_ids_do_not_alias_or_abort_valid_verdicts(self):
+        msg = self._post()
+        self.commons.post_message("lounge", "answer", sender_id="bob", sender_name="Bob", reply_to=msg)
+        second = self._post()
+        self.commons.post_message("lounge", "second answer", sender_id="bob", sender_name="Bob", reply_to=second)
+        reply = """{"settlements":[
+            {"episode_id":true,"gain":0}, {"episode_id":1.5,"gain":0},
+            {"episode_id":1e309,"gain":0}, {"episode_id":[1],"gain":0},
+            {"episode_id":2,"gain":0}
+        ]}"""
+        rows = self.maint.settle_due_wakes(blank_runner=lambda req: reply)
+        self.assertEqual([(r["episode_id"], r["gain"]) for r in rows], [(1, 1), (2, 0)])
+        self.assertFalse(self.maint.has_due_settlement(self.clock()))
+
     def test_frozen_deadlines_restart_and_inclusive_timeout(self):
         dyn = self.life.tree.dynamics
         dyn.target_wake_rate = 1 / 80
@@ -176,6 +214,30 @@ class TestEventSettlement(unittest.TestCase):
         self.assertEqual(snap["blank_maintenance_runs"], 2)
         self.life._tick()
         self.assertEqual(self.maint.snapshot()["blank_maintenance_runs"], 2)
+
+    def test_growth_reports_the_successful_tail_batch(self):
+        for _ in range(9):
+            self._record(was_silent=True)
+
+        def runner(request):
+            if len(request["event"]["data"]["settled_episodes"]) > 1:
+                return '{"action":"none"}'
+            return json.dumps({
+                "action": "solidify_reflex", "node_name": "quiet_heartbeat",
+                "when": {"event": "world.heartbeat"}, "do": {"nothing": True},
+                "about": "Ignore routine heartbeats",
+            })
+
+        result = self.maint.run_evolve_blank(MAIN, args={"blank_runner": runner})
+        first, tail = result["growth_batches"]
+        self.assertFalse(first["solidified"])
+        self.assertTrue(tail["solidified"], tail["reason"])
+        self.assertIsNotNone(self.life.tree.node("quiet_heartbeat"))
+        self.assertTrue(result["solidified"])
+        for field in ("node_name", "action", "reason", "commit_sha"):
+            self.assertEqual(result[field], tail[field])
+        self.assertEqual(len(result["settlements"]), 9)
+        self.assertEqual(self._ready(), 0)
 
     def test_idle_defaults_preserve_both_existing_dispatch_paths(self):
         tree = self.life.tree.clone_memory()
