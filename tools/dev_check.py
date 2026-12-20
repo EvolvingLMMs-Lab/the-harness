@@ -109,6 +109,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_world_engine_and_space_emergence",
     "test_runtime_wakeup_closure_and_auto_upgrade",
     "test_agent_world_closed_loop",
+    "test_modulated_autonomous_dispatch",
     "test_cooldown_scope_and_waiting_release",
     "test_departure_suspension",
     "test_tree_evolve_target_alias",
