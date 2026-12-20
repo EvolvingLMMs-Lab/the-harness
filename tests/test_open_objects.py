@@ -612,7 +612,12 @@ class OpenObjectsProtocolTests(unittest.TestCase):
         serialized["payload"]["nested"]["k"] = 999
         self.assertEqual(ent.payload["nested"]["k"], 1)
 
-        # Dynamic resolution picks up harness_agent.places.world_kernel.Entity when integrated.
+        # Integrated resolution binds real world_kernel.Entity; fallback dynamic resolution
+        # picks up harness_agent.places.world_kernel.Entity when _ImportedKernelEntity is None.
+        from harness_agent.places import world_kernel as real_wk
+
+        self.assertIs(open_objects._resolve_entity_cls(), real_wk.Entity)
+
         fake_mod = types.ModuleType("harness_agent.places.world_kernel")
 
         class _FakeIntegratedEntity(open_objects._LocalEntity):
@@ -620,10 +625,13 @@ class OpenObjectsProtocolTests(unittest.TestCase):
 
         fake_mod.Entity = _FakeIntegratedEntity  # type: ignore[attr-defined]
         prev = sys.modules.get("harness_agent.places.world_kernel")
+        prev_imported = open_objects._ImportedKernelEntity
         sys.modules["harness_agent.places.world_kernel"] = fake_mod
+        open_objects._ImportedKernelEntity = None
         try:
             self.assertIs(open_objects._resolve_entity_cls(), _FakeIntegratedEntity)
         finally:
+            open_objects._ImportedKernelEntity = prev_imported
             if prev is None:
                 sys.modules.pop("harness_agent.places.world_kernel", None)
             else:

@@ -922,6 +922,62 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(k.get_entity("e").payload["list"], [1, 2])
         self.assertEqual(set(k.get_entity("e").payload), {"list", "exposed"})
 
+    def test_unbounded_trajectory_exceeds_600_waves_and_replays_after_restart(self):
+        k, clock = kernel(self.path)
+        make(k, "ann", vis=(PUBLIC_VIS,))
+        make(k, "bob", vis=(PUBLIC_VIS,))
+        make(k, "board", owner="ann", vis=(PUBLIC_VIS,), payload={"n": 0})
+        make(k, "secret", owner="ann", vis=("ann",), payload={"n": 0})
+
+        total_writes = 620
+        for idx in range(1, total_writes + 1):
+            clock.now += 1.0
+            target = "board" if idx % 2 == 1 else "secret"
+            res = k.write_entity(target, actor_id="ann", payload_patch={"n": idx})
+            self.assertTrue(res["ok"])
+
+        final_version = k.version
+        self.assertGreater(final_version, 600)
+        self.assertIsNotNone(k.trajectory_path)
+        self.assertTrue(k.trajectory_path.is_file())
+
+        # Main state snapshot stays light (no embedded unbounded history list).
+        raw_state = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertNotIn("history", raw_state)
+
+        # Full replay in memory has zero truncation and covers every wave 1..final_version.
+        full_mem = k.trajectory_since(0)
+        self.assertFalse(full_mem["truncated"])
+        self.assertEqual(full_mem["to_version"], final_version)
+        self.assertEqual(sorted({e["seq"] for e in full_mem["events"]}), list(range(1, final_version + 1)))
+
+        # Restart reload from disk reproduces every wave with truncated=False and exact watermark replay.
+        reloaded = WorldKernel(self.path, clock=clock)
+        self.assertEqual(reloaded.version, final_version)
+        full_disk = reloaded.trajectory_since(0)
+        self.assertFalse(full_disk["truncated"])
+        self.assertEqual(full_disk, full_mem)
+
+        # Bob watermark replay across >600 waves sees zero private waves and no gaps/repeats.
+        mid = final_version // 2
+        part1 = reloaded.trajectory_since(0, actor_id="bob")
+        first_half = [e for e in part1["events"] if e["seq"] <= mid]
+        reloaded.advance_watermark("bob", mid)
+        part2 = reloaded.trajectory_since(mid, actor_id="bob")
+        self.assertFalse(part1["truncated"])
+        self.assertFalse(part2["truncated"])
+        self.assertEqual(part2["to_version"], final_version)
+        self.assertEqual(first_half + part2["events"], part1["events"])
+        self.assertTrue(all(e["entity_id"] != "secret" for e in part1["events"]))
+
+        # Companion JSONL trajectory file is also rolled back cleanly if atomic_write fails.
+        traj_before = k.trajectory_path.read_bytes()
+        with mock.patch.object(wk, "atomic_write", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                k.write_entity("board", actor_id="ann", payload_patch={"n": 9999})
+        self.assertEqual(k.trajectory_path.read_bytes(), traj_before)
+        self.assertEqual(k.version, final_version)
+
 
 if __name__ == "__main__":
     unittest.main()

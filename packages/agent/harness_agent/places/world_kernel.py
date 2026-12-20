@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -69,7 +70,6 @@ PUBLIC_VIS = "*"
 DEFAULT_CAP = frozenset({"read", "reversible"})
 DEFAULT_LOAD_TAU = 60.0
 DEFAULT_BUSY_THRESHOLD = 1.0
-MAX_HISTORY_WAVES = 512
 
 _ENTITY_FIELDS = (
     "id", "kind", "version", "owner", "vis", "cap", "refs", "payload", "state", "updated_at", "expires_at",
@@ -221,6 +221,11 @@ class WorldKernel:
         if unknown:
             raise ValueError(f"unknown rules: {sorted(unknown)}")
         self.state_path: Path | None = Path(state_path) if state_path is not None else None
+        self.trajectory_path: Path | None = (
+            self.state_path.with_name(f"{self.state_path.stem}.trajectory.jsonl")
+            if self.state_path is not None
+            else None
+        )
         self.clock = clock
         self.disabled_rules = disabled
         self._lock = threading.RLock()
@@ -230,6 +235,7 @@ class WorldKernel:
         self._watermarks: dict[str, int] = {}
         self._boundary_refusals = 0
         self._history: list[dict[str, Any]] = []
+        self._persisted_trajectory_seq = 0
         self._load()
 
     # -- persistence -----------------------------------------------------------------
@@ -242,8 +248,29 @@ class WorldKernel:
             "entities": {eid: ent._row() for eid, ent in sorted(self._entities.items())},
             "watermarks": dict(sorted(self._watermarks.items())),
             "boundary_refusals": self._boundary_refusals,
-            "history": self._history,
         }
+
+    def _load_trajectory_file(self, max_version: int) -> tuple[list[dict[str, Any]], int]:
+        if self.trajectory_path is None or not self.trajectory_path.is_file():
+            return [], 0
+        by_seq: dict[int, dict[str, Any]] = {}
+        raw_text = self.trajectory_path.read_text(encoding="utf-8")
+        for line_no, raw_line in enumerate(raw_text.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            row = json.loads(stripped)
+            if not isinstance(row, dict):
+                raise ValueError(f"trajectory line {line_no} must be a JSON object")
+            seq = row.get("seq")
+            events = row.get("events")
+            if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1 or not isinstance(events, list):
+                raise ValueError(f"trajectory line {line_no} has invalid wave record")
+            if seq <= max_version:
+                by_seq[seq] = row
+        history = [by_seq[seq] for seq in sorted(by_seq)]
+        persisted_seq = history[-1]["seq"] if history else 0
+        return history, persisted_seq
 
     def _load(self) -> None:
         if self.state_path is None or not self.state_path.is_file():
@@ -257,16 +284,29 @@ class WorldKernel:
                 ent = self._validated(Entity.from_dict(row))
                 entities[ent.id] = ent
             watermarks = {str(k): max(0, int(v)) for k, v in raw.get("watermarks", {}).items()}
-            history = [row for row in raw.get("history", []) if isinstance(row, dict)]
             version = max(0, int(raw.get("version") or 0))
             now = _num(raw.get("now"), 0.0)
             refusals = max(0, int(raw.get("boundary_refusals") or 0))
+            if self.trajectory_path is not None and self.trajectory_path.is_file():
+                history, persisted_seq = self._load_trajectory_file(version)
+            else:
+                legacy_rows = [
+                    row for row in raw.get("history", [])
+                    if isinstance(row, dict)
+                    and isinstance(row.get("seq"), int)
+                    and not isinstance(row.get("seq"), bool)
+                    and 1 <= row["seq"] <= version
+                    and isinstance(row.get("events"), list)
+                ]
+                history = sorted(legacy_rows, key=lambda item: item["seq"])
+                persisted_seq = 0
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             # Never start empty over a file we cannot read: the next save would destroy it.
             raise WorldKernelStateError(f"unreadable world state at {self.state_path}: {exc}") from exc
         self._entities = entities
         self._watermarks = watermarks
-        self._history = history[-MAX_HISTORY_WAVES:]
+        self._history = history
+        self._persisted_trajectory_seq = persisted_seq
         self._version = version
         self._now = now
         self._boundary_refusals = refusals
@@ -275,9 +315,46 @@ class WorldKernel:
         if self.state_path is None:
             return
         text = json.dumps(self._persisted(), ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
+        pending_rows = [row for row in self._history if row["seq"] > self._persisted_trajectory_seq]
+        chunk = (
+            "".join(
+                json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
+                for row in pending_rows
+            )
+            if pending_rows
+            else ""
+        )
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         with file_lock(self.state_path.with_name(self.state_path.name + ".lock")):
-            atomic_write(self.state_path, text)
+            traj_path = self.trajectory_path
+            traj_existed = bool(traj_path is not None and traj_path.exists())
+            traj_orig_size = traj_path.stat().st_size if (traj_path is not None and traj_existed) else 0
+            appended = False
+            try:
+                if pending_rows and traj_path is not None:
+                    with open(traj_path, "ab") as out:
+                        out.write(chunk.encode("utf-8"))
+                        out.flush()
+                        try:
+                            os.fsync(out.fileno())
+                        except OSError:
+                            pass
+                    appended = True
+                atomic_write(self.state_path, text)
+            except BaseException:
+                if appended and traj_path is not None:
+                    try:
+                        if traj_existed:
+                            with open(traj_path, "r+b") as out:
+                                out.truncate(traj_orig_size)
+                                out.flush()
+                        else:
+                            traj_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
+            if pending_rows:
+                self._persisted_trajectory_seq = pending_rows[-1]["seq"]
 
     def save(self) -> None:
         with self._lock:
@@ -307,7 +384,7 @@ class WorldKernel:
             changed = bool(wave.events) or wave.dirty
             saved = (
                 self._entities, self._version, self._now, self._boundary_refusals,
-                self._history, self._watermarks,
+                self._history, self._watermarks, self._persisted_trajectory_seq,
             )
             if changed:
                 # The kernel's time is the time of its last committed wave: memory never runs ahead of disk.
@@ -318,13 +395,13 @@ class WorldKernel:
                 if wave.events:
                     self._version = wave.seq
                     row = {"seq": wave.seq, "ts": ts, "events": wave.events}
-                    self._history = (self._history + [row])[-MAX_HISTORY_WAVES:]
+                    self._history = self._history + [row]
                 try:
                     self._save_unlocked()
                 except BaseException:
                     (
                         self._entities, self._version, self._now, self._boundary_refusals,
-                        self._history, self._watermarks,
+                        self._history, self._watermarks, self._persisted_trajectory_seq,
                     ) = saved
                     raise
             result["world_version"] = self._version

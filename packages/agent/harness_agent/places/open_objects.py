@@ -1424,7 +1424,7 @@ class OpenObjectRegistry:
                     rec.entity_snapshot = existing
                 else:
                     restored = self._instantiate_entity(rec)
-                    restore_cap = frozenset(rec.spec.cap) | CAP_TOKENS
+                    restore_cap = frozenset(rec.spec.cap) | frozenset({"read", "reversible"})
                     c_res = self._kernel.create_entity(
                         restored,
                         actor_id=rec.spec.owner,
