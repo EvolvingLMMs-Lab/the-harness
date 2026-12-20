@@ -266,6 +266,56 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
         self.assertGreater(rate, 0.5 * lam_star_per_h, f"wake rate {rate:.2f}/h vs lambda* {lam_star_per_h:.2f}/h")
         self.assertLess(rate, 2.0 * lam_star_per_h, f"wake rate {rate:.2f}/h vs lambda* {lam_star_per_h:.2f}/h")
 
+    # Regressions from the stage-2 review (ghost-in-the-shell seq 361) -----------------------
+    def test_06_own_post_does_not_close_the_window(self) -> None:
+        life = self._life(state.create("closure-six"))
+        dyn = life.tree.dynamics
+        ev = {"kind": "world.changed", "place": "commons", "scope": "world", "own": False, "data": {"topic": "plan"}}
+        msg = self._wake(life, ev, post="plan draft is up")
+        w0 = dyn.ensure_node("cognitive_world_probe", now=self.clock()).slow_weight
+        self.assertEqual(life.maintenance.settle_due_wakes(blank_runner=_no_model), [],
+                         "the wake's own post is its action, not a consequence")
+        self.assertEqual(len(life.maintenance._read_state_unlocked()["settler"]["pending"]), 1)
+        self.assertEqual(dyn.state_of("cognitive_world_probe").slow_weight, w0)
+        self.clock.advance(5.0)
+        self.commons.post_message("lounge", "looks good", sender_id="bob", sender_name="Bob", reply_to=msg["id"])
+        (out,) = life.maintenance.settle_due_wakes(blank_runner=_no_model)
+        self.assertEqual((out["gain"], out["y_k"]), (1, 1))
+        self.assertEqual(life.maintenance.settle_due_wakes(blank_runner=_no_model), [])
+
+    def test_07_self_paced_wakes_are_never_silenced(self) -> None:
+        life = self._life(state.create("closure-seven"))
+        idle = {"kind": "world.idle", "scope": "internal", "place": "main", "own": True, "data": {"idle_seconds": 900}}
+        # Growth pass: an unanswered exploration wake on world.idle must not become a quiet leaf,
+        # whether the model seats it in the exploration selector or under awake_own.
+        for name, parent in (("quiet_idle_probe", "cognitive_branches"), ("quiet_idle_own", "awake_own")):
+            life._record_settled_turn_episode(
+                MAIN, SimpleNamespace(kind="wake", data={"node": "cognitive_world_probe"}), [idle], [],
+                has_substantive_work=False, ended_silently=True,
+            )
+            self.clock.advance(400.0)
+            reply = json.dumps({"wake_verdict": "wasted", "target_branch": "cognitive_world_probe",
+                                "action": "solidify_reflex", "node_name": name, "parent": parent,
+                                "when": {"event": "world.idle"}, "do": {"nothing": True}, "about": "idle"})
+            def runner(*_args, _reply=reply, **_kw) -> str:
+                return _reply
+
+            res = life.maintenance.maintain_from_settled_episodes(blank_runner=runner)
+            self.assertFalse(res.get("solidified"), res.get("reason"))
+            self.assertEqual(res.get("reason"), "self_paced_wake_not_silenced")
+            self.assertIsNone(life.tree.node(name))
+        # Settlement: a gain-0 quiet plan seated inside the self-paced competition is refused too.
+        ev = {"kind": "world.changed", "place": "commons", "scope": "world", "own": False, "data": {"topic": "x"}}
+        self._wake(life, ev, branch="active_idle", post="looked around")
+        plan = {"node_name": "quiet_active_idle", "parent": "paced_own",
+                "when": {"event": "world.changed", "match": {"topic": "x"}}, "do": {"nothing": True}, "about": "x"}
+        self.clock.advance(life.maintenance.SETTLEMENT_DELAY_S + 1.0)
+        (out,) = life.maintenance.settle_due_wakes(blank_runner=lambda req: json.dumps({"settlements": [
+            {"episode_id": json.loads(req["prompt"].split("Settled wakes: ", 1)[1].split("\n", 1)[0])[0]["episode_id"],
+             "gain": 0, "absorb": plan}]}))
+        self.assertEqual(out["absorbed"], "refused: self-paced wake is not silenced")
+        self.assertIsNone(life.tree.node("quiet_active_idle"))
+
 
 if __name__ == "__main__":
     unittest.main()

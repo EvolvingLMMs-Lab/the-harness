@@ -53,7 +53,7 @@ from harness_agent.tree.evolution import (
     select_prunable_soft_leaves,
     validate_generalizable_predicate,
 )
-from harness_agent.tree.reactions import check_condition, is_executable_skill_row
+from harness_agent.tree.reactions import check_condition, holds, is_executable_skill_row
 from harness_agent.tree.settlement import EvolutionSettler, PendingWake
 from harness_agent.tree.tree_git import SEED_NODE_NAMES, T_MIN_HARD_NODES, _canonical_node_payload
 
@@ -4869,12 +4869,25 @@ class MaintenanceEngine:
         with self._lock, file_lock(self._lock_path):
             st = self._read_state_unlocked()
             settler = EvolutionSettler.from_state(st.get("settler") or {}, default_delay_s=self.SETTLEMENT_DELAY_S)
-        due = settler.collect_due(t, read_consequences=lambda v, _chat: self._read_wake_consequences(v))
+        me = str(getattr(getattr(self.life, "identity", None), "id", "") or "")
+
+        def arrival_view(version: int, _chat: str) -> dict[str, Any]:
+            # A wake's own posts are its action a_k, not its consequence tau_k: only an event
+            # with an actor other than this agent means the world answered. Derived events
+            # without an actor do not count either.
+            traj = self._read_wake_consequences(version)
+            external = [
+                ev for ev in traj.get("events") or ()
+                if isinstance(ev, dict) and ev.get("actor") and ev.get("actor") != me
+            ]
+            return {**traj, "events": external}
+
+        due = settler.collect_due(t, read_consequences=arrival_view)
         if not due:
             return []
         items = [
-            (p, self._read_wake_consequences(p.world_version, p.deadline_ts) if t > p.deadline_ts else traj)
-            for p, traj in due
+            (p, self._read_wake_consequences(p.world_version, p.deadline_ts if t > p.deadline_ts else None))
+            for p, _view in due
         ]
         verdicts = self._judge_settlements(items, blank_runner=blank_runner, llm_fn=llm_fn)
         dynamics = getattr(self.life.tree, "dynamics", None)
@@ -4915,6 +4928,22 @@ class MaintenanceEngine:
             })
         return report
 
+    _IDLE_EVENT = {"kind": "world.idle", "scope": "internal", "place": "main", "data": {}}
+
+    def _quiet_rule_silences_self_paced(self, branch: str, when: Any, parent: str = "") -> bool:
+        """True when a quiet (`nothing` / `body`) rule would learn away self-paced waking: it
+        matches the endogenous `world.idle` tick, or it would sit inside a modulated selector
+        where it competes with the self-paced branches themselves. Those wakes are paced by the
+        equilibrium gate and an unanswered one is priced by settlement (r = -c(lambda)); growth
+        never silences them. A quiet rule for a specific external event stays allowed whichever
+        branch woke for it (`branch` is accepted for the caller's record only)."""
+        if parent and self._is_modulated_selector_parent(str(parent)):
+            return True
+        try:
+            return bool(holds(when, normalize_event_view(self._IDLE_EVENT)))
+        except Exception:
+            return False
+
     def _absorb_settled(self, pending: PendingWake, outcome: Any, plan: dict[str, Any] | None, *, chat: str) -> str:
         """Grow one reversible leaf for a settled wake, or return why not."""
         if not isinstance(plan, dict):
@@ -4923,6 +4952,10 @@ class MaintenanceEngine:
         negative = outcome.gain == 0 and set(do) == {"nothing"}
         if not (outcome.should_absorb or negative):
             return "skipped: plan does not fit this settlement"
+        if negative and self._quiet_rule_silences_self_paced(
+            pending.branch, plan.get("when") or {}, str(plan.get("parent") or "")
+        ):
+            return "refused: self-paced wake is not silenced"
         place = str((pending.trigger_event or {}).get("place") or "").strip()
         skill_name = str(do.get("skill") or "").strip() if isinstance(do.get("skill"), str) else ""
         skill_row = None
@@ -5550,6 +5583,14 @@ class MaintenanceEngine:
                     "solidified": False,
                     "action": action,
                     "reason": f"reflex_do_must_be_nothing_or_body:got={sorted(clean_do.keys())}",
+                    "has_cognitive_context": has_cog,
+                    **verdict_meta,
+                }
+            if self._quiet_rule_silences_self_paced(str(latest_ep.get("branch") or ""), checked_when, parent):
+                return {
+                    "solidified": False,
+                    "action": action,
+                    "reason": "self_paced_wake_not_silenced",
                     "has_cognitive_context": has_cog,
                     **verdict_meta,
                 }
