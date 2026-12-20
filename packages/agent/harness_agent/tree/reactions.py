@@ -41,8 +41,10 @@ from typing import Any, Callable, Iterable
 from harness.sdk import Reflexes, atomic_write
 from harness_agent.memory.state import read
 from harness_agent.tree.dynamics import (
+    DEFAULT_FLIP_HORIZON,
     DYNAMICS_FILENAME,
     HYSTERESIS_MARGIN,
+    REFRACTORY_THRESHOLD,
     CognitiveDynamics,
 )
 from harness_agent.tree.tree_git import (
@@ -258,8 +260,8 @@ def check_decorator(decorator: Any) -> dict | None:
     if decorator is None:
         return None
     if not isinstance(decorator, dict) or not decorator:
-        raise ValueError("decorator must be a nonempty object: inverter, cooldown, retry, force_success, or subtree")
-    allowed = {"inverter", "cooldown", "retry", "force_success", "subtree"}
+        raise ValueError("decorator must be a nonempty object: inverter, cooldown, refractory, retry, force_success, or subtree")
+    allowed = {"inverter", "cooldown", "refractory", "retry", "force_success", "subtree"}
     unknown = set(decorator) - allowed
     if unknown:
         raise ValueError(f"unknown decorator key(s): {', '.join(sorted(unknown))}")
@@ -273,6 +275,12 @@ def check_decorator(decorator: Any) -> dict | None:
         if cd < 0:
             raise ValueError("cooldown must be >= 0 seconds")
         out["cooldown"] = cd
+    if "refractory" in decorator:
+        # Soft pacing: the node's fatigue recovers on this timescale and real drives shift it.
+        rf = float(decorator["refractory"])
+        if rf <= 0 or rf > 7 * 86400:
+            raise ValueError("refractory must be > 0 and <= 604800 seconds")
+        out["refractory"] = rf
     if "retry" in decorator:
         attempts = int(decorator["retry"])
         if attempts < 1 or attempts > 10:
@@ -1809,7 +1817,7 @@ def audit_nodes_topology(
             if not isinstance(e_do, dict) or "inject" in e_do:
                 continue
             e_dec = earlier.get("decorator") if isinstance(earlier.get("decorator"), dict) else {}
-            if e_dec.get("cooldown") or e_dec.get("inverter"):
+            if e_dec.get("cooldown") or e_dec.get("refractory") or e_dec.get("inverter"):
                 continue
             for later in active_kids[idx + 1:]:
                 l_name = later["name"]
@@ -2325,6 +2333,48 @@ def _extract_required_events(cond: Any) -> frozenset[str] | None:
     return None
 
 
+def _names_event(cond: Any, kind: str) -> bool:
+    """True when `cond` explicitly names event `kind` (exactly or by a non-`*` pattern) outside a `not`.
+
+    Used for specificity in modulated competition: a branch written for this very event outranks
+    a generic branch that merely tolerates any event, before drive orders branches within a tier."""
+    if not kind or not isinstance(cond, dict) or not cond:
+        return False
+    if "event" in cond:
+        raw = cond["event"]
+        kinds = [raw] if isinstance(raw, str) else (raw if isinstance(raw, list) else [])
+        for k in kinds:
+            k = str(k)
+            if k == "*" or not k:
+                continue
+            if k == kind or (any(ch in k for ch in "*?[") and fnmatch.fnmatchcase(kind, k)):
+                return True
+        return False
+    if "outcome" in cond:
+        return kind == "asp.outcome"
+    for key in ("all", "any"):
+        if isinstance(cond.get(key), list):
+            return any(_names_event(sub, kind) for sub in cond[key])
+    return False
+
+
+def _refractory_of(node: dict[str, Any]) -> float | None:
+    dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
+    rf = dec.get("refractory")
+    return float(rf) if isinstance(rf, (int, float)) and not isinstance(rf, bool) and rf > 0 else None
+
+
+def _is_silence_absorber(answer: Any) -> bool:
+    return isinstance(answer, dict) and set(answer) == {"nothing"} and bool(answer.get("nothing"))
+
+
+def _is_passive_answer(answer: Any) -> bool:
+    """Zero-cost posture or silence leaves (`body` / `nothing`): they act on nothing outside."""
+    if not isinstance(answer, dict) or not answer:
+        return False
+    return set(answer) <= {"body", "nothing"}
+
+
 def _extract_required_places(cond: Any) -> frozenset[str] | None:
     """Return exact set of `event.place` values required by `cond`, or None if unconstrained."""
     if not isinstance(cond, dict) or not cond:
@@ -2405,7 +2455,10 @@ class _SignalIndex:
         self.req_actions: dict[str, frozenset[str]] = {}
         self.has_drive_gte: dict[str, bool] = {}
         self.threshold_nodes: list[tuple[dict[str, Any], tuple[float, ...]]] = []
+        self.refractory_nodes: list[dict[str, Any]] = []
+        self.passive_nodes: frozenset[str] = frozenset()
         self.modulated_selectors: list[dict[str, Any]] = []
+        passive: set[str] = set()
 
         for name, node in by_name.items():
             when = node.get("when")
@@ -2416,11 +2469,16 @@ class _SignalIndex:
                 node.get("invariant") == "hard"
                 or str(node.get("stage") or "active").strip().lower() not in ("proposed", "shadow")
             )
+            if _is_passive_answer(node.get("do")):
+                passive.add(name)
             if enabled and stage_active:
                 if has_dg:
                     ths = _extract_drive_thresholds(when)
                     if ths:
                         self.threshold_nodes.append((node, ths))
+                ndec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
+                if ndec.get("refractory") and node.get("invariant") != "hard":
+                    self.refractory_nodes.append(node)
                 kind = _infer_kind(node, bool(children_map.get(name)))
                 if (
                     kind == "selector"
@@ -2428,6 +2486,7 @@ class _SignalIndex:
                     and str(node.get("selection") or "ordered").strip().lower() == "modulated"
                 ):
                     self.modulated_selectors.append(node)
+        self.passive_nodes = frozenset(passive)
 
         for parent, kids in children_map.items():
             if parent is None:
@@ -3461,6 +3520,7 @@ class Tree:
         self._by_name = by_name
         self._children = children
         self._signal_index = _SignalIndex(children, by_name)
+        self.dynamics.passive_nodes = self._signal_index.passive_nodes
 
         ordered = self._in_order()
         self.data["nodes"] = ordered
@@ -3717,11 +3777,12 @@ class Tree:
         self,
         *,
         now: float | None = None,
-        horizon_seconds: float = 7200.0,
+        horizon_seconds: float = DEFAULT_FLIP_HORIZON,
         loops: Iterable[Any] | None = None,
     ) -> float | None:
         """Unified zero-polling flip clock aggregating active cooldown expiries, exact
-        `drive_gte` threshold crossings, and modulated selector incumbent crossovers."""
+        `drive_gte` threshold crossings, refractory re-entries, and modulated selector
+        incumbent crossovers."""
         with self._lock:
             now_val = float(now) if now is not None else time.time()
             horizon = max(0.0, float(horizon_seconds))
@@ -3756,6 +3817,19 @@ class Tree:
                     )
                     if t_cross is not None and now_val < t_cross <= deadline:
                         candidates.append(t_cross)
+
+            # 2b. Exact refractory re-entry (recovery climbing back to REFRACTORY_THRESHOLD)
+            for node in self._signal_index.refractory_nodes:
+                t_back = self.dynamics.next_threshold_crossing(
+                    node,
+                    threshold=REFRACTORY_THRESHOLD,
+                    now=now_val,
+                    loops=loop_tuple,
+                    horizon_seconds=horizon,
+                    include_activation=False,
+                )
+                if t_back is not None and now_val < t_back <= deadline:
+                    candidates.append(t_back)
 
             # 3. Exact Rolle crossovers for enabled modulated soft selectors
             for sel in self._signal_index.modulated_selectors:
@@ -3841,6 +3915,21 @@ class Tree:
                     cond_ok = _check_when()
                     if cond_ok and (accept is None or node.get("do") is None or accept(node)):
                         cooldown_blocked_out.append(last_at + float(dec["cooldown"]))
+                return FAILURE
+
+        # Soft refractory gate: fatigue (not a wall clock) decides when the node may act again.
+        if dec.get("refractory") and node.get("invariant") != "hard":
+            loops_rf = view.get("loops") if isinstance(view.get("loops"), (list, tuple)) else ()
+            if self.dynamics.recovery_drive(node, now=now, loops=loops_rf) < REFRACTORY_THRESHOLD:
+                if cooldown_blocked_out is not None:
+                    cond_ok = _check_when()
+                    if cond_ok and (accept is None or node.get("do") is None or accept(node)):
+                        t_back = self.dynamics.next_threshold_crossing(
+                            node, threshold=REFRACTORY_THRESHOLD, now=now, loops=loops_rf,
+                            include_activation=False,
+                        )
+                        if t_back is not None:
+                            cooldown_blocked_out.append(t_back)
                 return FAILURE
 
         # Guard (`when`) condition evaluation
@@ -3946,7 +4035,22 @@ class Tree:
                 )
                 if is_modulated and cand_kids:
                     loops = view.get("loops") if isinstance(view.get("loops"), (list, tuple)) else ()
-                    cand_kids, scores = self.dynamics.rank_children(name, cand_kids, now=now, loops=loops)
+                    ranked, scores = self.dynamics.rank_children(name, cand_kids, now=now, loops=loops)
+                    # Conflict resolution: specificity first (a branch written for this very event
+                    # outranks one that accepts any moment), then silence absorbers (`nothing`: a
+                    # learned "this is noise" judgement filters before anything acts on it), then
+                    # drive. A `body` posture (rest) is an alternative way to spend the moment and
+                    # competes with wakes on drive, so rest and exploration still rotate.
+                    ev = view.get("event") if isinstance(view.get("event"), dict) else None
+                    ev_kind = str(ev.get("kind") or "") if ev else ""
+                    ranked = sorted(
+                        ranked,
+                        key=lambda c: (
+                            0 if (ev_kind and _names_event(c.get("when"), ev_kind)) else 1,
+                            0 if _is_silence_absorber(c.get("do")) else 1,
+                        ),
+                    )
+                    cand_kids = ranked
                     if modulated_scores_out is not None:
                         modulated_scores_out.update(scores)
                 for idx, ch in enumerate(cand_kids):
@@ -4067,7 +4171,9 @@ class Tree:
                 node["last"] = now
                 self.lit = list(path)
                 if node.get("invariant") != "hard":
-                    self.dynamics.record_activation(node["name"], now=now, persist=False)
+                    self.dynamics.record_activation(
+                        node["name"], now=now, refractory=_refractory_of(node), persist=False,
+                    )
                     if dynamics_dirty_out is not None:
                         dynamics_dirty_out.append(True)
             if "body" in answer and body_frames_out is not None:
@@ -4691,7 +4797,9 @@ class Tree:
                     node["uses"] = st["uses"]
                     node["last"] = now
                     if node.get("invariant") != "hard":
-                        self.dynamics.record_activation(nname, now=now, persist=False)
+                        self.dynamics.record_activation(
+                            nname, now=now, refractory=_refractory_of(node), persist=False,
+                        )
                         dynamics_dirty = True
                 self.lit = list(item["path"])
             if newly:
