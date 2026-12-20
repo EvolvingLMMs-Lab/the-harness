@@ -1,5 +1,5 @@
 ---
-harness: minor
+core: minor
 agent: patch
 ---
 Export `ProcessTree` through `harness.sdk`, unify `SpacePlace` subprocess lifecycle management (Win32 Job Object / POSIX process-group cleanup, `stdin` EOF graceful shutdown, `stderr` handle closure, and `_enter()`/`close()` cancel-race fix), and handle `stdin` EOF wakeup plus broken-pipe (`Errno 22` / `EPIPE`) teardown cleanly in `harness.space.serve`.
