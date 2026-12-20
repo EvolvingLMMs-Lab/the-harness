@@ -974,9 +974,11 @@ COMMONS_ETIQUETTE_NODE: dict[str, Any] = {
 
 EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
     {
+        # Without static gates the generic idle/posture and world probe would
+        # otherwise permanently shadow learned handlers under awake_own.
         "name": "cognitive_branches",
         "parent": "dispatch",
-        "order": 650.0,
+        "order": 750.0,
         "kind": "selector",
         "selection": "modulated",
         "invariant": "soft",
@@ -991,8 +993,8 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
         "kind": "leaf",
         "invariant": "soft",
         "tags": ["idle", "body", "rest"],
-        "about": "high-drive idle moment -> settle embodied posture at zero model cost",
-        "when": {"all": [{"event": "world.idle"}, {"drive_gte": 1.12}]},
+        "about": "idle moment -> settle embodied posture at zero model cost",
+        "when": {"event": "world.idle"},
         "do": {"body": {"mood": "calm", "activity": "idle", "gesture": "rest"}},
     },
     {
@@ -1002,8 +1004,7 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
         "kind": "leaf",
         "invariant": "soft",
         "tags": ["world", "explore", "probe", "novelty"],
-        "decorator": {"refractory": 180.0},
-        "about": "high-drive world or idle signal -> wake for novel exploration",
+        "about": "world or idle signal -> wake for novel exploration",
         "when": {
             "all": [
                 {"event": ["world.idle", "world.changed", "world.collision", "world.rule.*", "world.peer_observed"]},
@@ -1011,7 +1012,6 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
                 {"fact": "pace_ok", "is": True},
                 {"fact": "busy", "is": False},
                 {"fact": "idle_backoff_ok", "is": True},
-                {"drive_gte": 1.15},
             ],
         },
         "do": {"wake": {"whose": "own", "mode": "wake", "settle_on_quiet": True}},
@@ -1022,15 +1022,13 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
         "order": 300.0,
         "kind": "leaf",
         "invariant": "soft",
-        "decorator": {"cooldown": 300.0},
-        "about": "settled episodes (quiet >= 300s) or evolution event -> zero-context blank-model maintenance",
+        "about": "ready settlements or evolution event -> zero-context blank-model maintenance",
         "when": {
             "any": [
                 {"event": ["evolution.maintain_settled", "evolution.split_counterexample"]},
                 {
                     "all": [
                         {"fact": "settled_unmaintained_episodes", "gte": 1},
-                        {"fact": "chat_quiet_seconds", "gte": 300},
                         {"fact": "asleep", "is": False},
                         {"fact": "learning_mode", "in": ["on", "review_first", "replay_always"]},
                         {"fact": "busy", "is": False},

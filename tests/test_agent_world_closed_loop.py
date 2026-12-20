@@ -1,7 +1,7 @@
 """End-to-end contract tests for the coupled Agent x World closed loop:
   1. ACP `blank_complete` extension hook parity (zero-context, zero-tool, fail-closed permissions).
   2. Causal precursor credit propagation (`reinforce_chain`) + novelty/crowding net-value accounting.
-  3. Analytic flip-clock (`next_flip_time`) -> reachable `drive_gte` -> 0-LLM `body_idle_settle`
+  3. Analytic flip-clock (`next_flip_time`) and 0-LLM `body_idle_settle`
      and modulated `cognitive_world_probe` without polling loops.
   4. Multi-space `WorldEngine` local collisions (`shared_file_to_artifact`, `feed_to_topic`,
      `room_activity_to_presence`, `peer_co_observation`) preserving private-place L4 authority.
@@ -273,7 +273,7 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         wake(["world_digest_skill"])
         world.record_room_activity("lounge", seq=1, sender="peer", members=["peer", ident.id],
                                    message_id="m2", reply_to="m1", reply_to_actor=ident.id)
-        clock.advance(maint.SETTLEMENT_DELAY_S + 1.0)
+        self.assertTrue(maint.has_due_settlement(clock()))
         (s1,) = maint.settle_due_wakes(**no_model)
         self.assertEqual((s1["gain"], s1["coverable"], s1["y_k"]), (1, False, 1))
         self.assertGreater(s1["net_reward"], 0.0)
@@ -295,7 +295,7 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
 
         # 3) No consequence by the deadline: r_k = -c(lambda) in (-1, 0), both nodes weaken.
         wake(["world_digest_skill"])
-        clock.advance(maint.SETTLEMENT_DELAY_S + 1.0)
+        clock.advance(maint.next_settlement_deadline() - clock())
         (s2,) = maint.settle_due_wakes(**no_model)
         self.assertEqual((s2["gain"], s2["y_k"]), (0, 0))
         self.assertLess(s2["net_reward"], 0.0)
@@ -306,14 +306,13 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         # 4) A zero-cost posture precursor is not blamed by association.
         w_body = dyn.ensure_node("body_idle_settle", now=clock()).slow_weight
         wake(["body_idle_settle"])
-        clock.advance(maint.SETTLEMENT_DELAY_S + 1.0)
+        clock.advance(maint.next_settlement_deadline() - clock())
         maint.settle_due_wakes(**no_model)
         self.assertEqual(dyn.state_of("body_idle_settle").slow_weight, w_body)
 
     def test_03_analytic_flip_clock_and_reachable_drive_triggers_body_and_world_probe(self) -> None:
-        """Quiet time naturally pushes `body_idle_settle` over `drive_gte=1.12` at 0 LLM cost via
-        analytic flip clock (with post-fire fatigue preventing spin), and unread world changes push
-        `cognitive_world_probe` over `drive_gte=1.15` to wake the agent."""
+        """The flip clock follows the dynamic wake boundary. An idle event can select a
+        zero-cost posture while the probe is below it, and world tension lifts probe drive."""
         ident = state.create("flip-clock-bot")
         clock = _ManualClock()
         stub = _StubModel()
@@ -322,25 +321,23 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         life.paused = False
         self._closables.append(life)
 
-        # Right after start (idle_seconds == 0): drive is 1.0 < 1.12 -> zero fires
         life._last_activity_at = clock()
+        life._idle_settled = False
+        dyn = life.tree.dynamics
+        dyn.record_activation("active_idle", now=clock())
+        dyn.set_slow_weight("cognitive_world_probe", 0.5, now=clock())
         life._tick()
-        self.assertEqual(life.tree.dynamics.state_of("body_idle_settle"), None)
-        self.assertIsNotNone(life._next_world_flip_at, "Analytic flip clock must schedule next crossing")
-
-        # Advance 350s of real quiet time -> ambient quiet tension pushes body_idle_settle >= 1.12!
-        clock.advance(350.0)
+        self.assertIsNone(dyn.state_of("body_idle_settle"))
+        crossing = life._next_world_flip_at
+        self.assertIsNotNone(crossing)
+        self.assertGreater(crossing, clock())
+        clock.advance(crossing - clock())
         life._tick()
-        st_body = life.tree.dynamics.state_of("body_idle_settle")
-        self.assertIsNotNone(st_body)
-        self.assertEqual(st_body.fire_count, 1, "body_idle_settle must fire once at 0 LLM cost")
-        self.assertGreater(st_body.fatigue, 0.3, "Post-fire fatigue must rise to prevent immediate re-fire")
-        self.assertEqual(len(stub.calls), 0, "body_idle_settle must consume 0 LLM calls")
-
-        # Immediate next tick must NOT re-fire body_idle_settle while fatigued
-        clock.advance(10.0)
-        life._tick()
-        self.assertEqual(life.tree.dynamics.state_of("body_idle_settle").fire_count, 1)
+        st_body = dyn.state_of("body_idle_settle")
+        self.assertEqual(st_body.fire_count, 1)
+        self.assertGreater(st_body.fatigue, 0.3)
+        self.assertEqual(len(stub.calls), 0)
+        self.assertNotIn("body_idle_settle", life._recent_precursors_for(MAIN, now=clock()))
 
         # Now inject real unread world changes so `world_unread_changes` loop lifts cognitive_world_probe!
         commons = CommonsSpace(self.root / "commons-flip")
@@ -356,11 +353,8 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         probe_node = life.tree.node("cognitive_world_probe")
         self.assertIsNotNone(probe_node)
         probe_drive = life.tree.dynamics.effective_drive(probe_node, now=clock(), loops=view["loops"])
-        self.assertGreaterEqual(
-            probe_drive,
-            1.15,
-            f"Unread world changes + quiet tension must lift cognitive_world_probe >= 1.15 (got {probe_drive})",
-        )
+        self.assertGreater(probe_drive, dyn.effective_drive(probe_node, now=clock(), loops=[]))
+        self.assertGreaterEqual(probe_drive, dyn.wake_threshold(clock()))
 
     def test_04_multi_space_world_engine_collisions_shared_files_feeds_and_rooms(self) -> None:
         """WorldEngine fires local collision rules across shared files, external feeds, and rooms
@@ -411,7 +405,7 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
 
     def test_05_lossless_boot_upgrade_syncs_nextgen_tags_and_preserves_custom_nodes(self) -> None:
         """Existing live 4plane-v2 trees with old untagged `body_idle_settle`/`cognitive_world_probe`
-        and order=650 `cognitive_branches` auto-upgrade on boot while preserving all custom nodes."""
+        and fallback `cognitive_branches` auto-upgrade on boot while preserving all custom nodes."""
         ident = state.create("upgrade-sync-bot")
         tree = Tree(ident)
         # Simulate pre-upgrade live tree state (custom soft node + legacy untagged nextgen nodes)
@@ -460,15 +454,15 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
 
         upgraded = Tree(ident)
         self.assertIsNotNone(upgraded.node("custom_owner_rule"), "Custom soft node must survive upgrade")
-        self.assertEqual(upgraded.node("cognitive_branches")["order"], 650.0)
+        self.assertGreater(upgraded.node("cognitive_branches")["order"], upgraded.node("awake_own")["order"])
         self.assertEqual(upgraded.node("body_idle_settle").get("tags"), ["idle", "body", "rest"])
-        self.assertEqual(upgraded.node("body_idle_settle")["when"]["all"][1]["drive_gte"], 1.12)
+        self.assertEqual(upgraded.node("body_idle_settle")["when"], {"event": "world.idle"})
         self.assertEqual(upgraded.node("cognitive_world_probe").get("tags"), ["world", "explore", "probe", "novelty"])
 
     def test_06_full_agent_x_world_closed_loop_with_precursor_chain_and_zero_llm_takeover(self) -> None:
         """Two real Life residents sharing a live CommonsSpace + WorldEngine close the full loop:
         (1) Multi-space collision (`shared_file_to_artifact` + `feed_to_topic` + `peer_co_observation`),
-        (2) Analytic flip-clock fires zero-LLM `body_idle_settle` and records it as a causal precursor,
+        (2) An idle event fires zero-LLM `body_idle_settle` without adding a passive precursor,
         (3) Subsequent wake settles, blank ACP verdict propagates credit back to the precursor and
             1-shot solidifies a deterministic repeat pattern into native Git BT,
         (4) Repeating the solidified world event executes at 0 LLM cost."""
@@ -502,13 +496,14 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         )
         self.assertTrue(any(ev["kind"] == "world.rule.world_signal" for ev in feed_res["events"]))
 
-        # (2) Bob sits quiet until analytic flip-clock crosses body_idle_settle (0 LLM). A posture
-        # change acts on nothing outside, so it is not recorded as a causal precursor.
-        life_b._last_activity_at = clock()
-        life_b._tick()
-        self.assertIsNotNone(life_b._next_world_flip_at)
-        clock.advance(350.0)
-        life_b._tick()
+        # (2) A resting posture can win an idle event without a timer or a model.
+        life_b._idle_settled = True
+        life_b.tree.dynamics.set_slow_weight("body_idle_settle", 1.8, now=clock())
+        idle = {"kind": "world.idle", "scope": "internal", "time": clock(), "data": {}}
+        view = life_b._view(idle, chat=MAIN, now=clock())
+        taken = life_b.tree.judge_tick(view).primary
+        self.assertEqual(taken["node"], "body_idle_settle")
+        life_b._answer(MAIN, taken, idle, view=view)
         self.assertEqual(life_b.tree.dynamics.state_of("body_idle_settle").fire_count, 1)
         self.assertNotIn("body_idle_settle", life_b._recent_precursors_for(MAIN, now=clock()))
         life_b._record_precursor("world_digest_skill", "world.rule.world_signal", MAIN, clock())

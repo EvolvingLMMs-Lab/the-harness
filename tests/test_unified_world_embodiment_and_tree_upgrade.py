@@ -154,14 +154,14 @@ class TestUnifiedWorldEmbodimentAndTreeUpgrade(unittest.TestCase):
             {"chat": chat, "frame": dict(frame), "node": taken.get("node")}
         )
 
-        # At resting baseline drive (1.0 < 1.15), `body_idle_settle` must NOT preempt normal world.idle.
+        # An idle event can now select a resting posture at baseline drive.
         idle_ev = {"kind": "world.idle", "scope": "internal", "time": clock(), "data": {}}
         resting_view = life._view(idle_ev, chat=MAIN, now=clock())
         resting_res = life.tree.judge_tick(resting_view, record_use=False)
         resting_nodes = [t["node"] for t in resting_res.taken]
-        self.assertNotIn("body_idle_settle", resting_nodes)
+        self.assertIn("body_idle_settle", resting_nodes)
 
-        # Boost drive of `body_idle_settle` above threshold so the modulated cognitive_branches leaf fires.
+        # A higher drive still routes the posture through the same runtime hook.
         life.tree.dynamics.set_slow_weight("body_idle_settle", 1.35, now=clock())
         driven_view = life._view(idle_ev, chat=MAIN, now=clock())
         driven_res = life.tree.judge_tick(driven_view, record_use=True)

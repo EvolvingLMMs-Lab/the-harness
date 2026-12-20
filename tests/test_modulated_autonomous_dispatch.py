@@ -116,7 +116,7 @@ class ModulatedAutonomousDispatchTests(TestCase):
             if n.get("parent") == COMPETITION_SELECTOR:
                 self.assertNotIn("cooldown", n.get("decorator") or {}, n["name"])
         self.assertEqual(nodes["active_idle"]["decorator"], {"refractory": 1200.0})
-        self.assertEqual(nodes["cognitive_world_probe"]["decorator"], {"refractory": 180.0})
+        self.assertNotIn("refractory", nodes["cognitive_world_probe"].get("decorator", {}))
         # Owner-direct and hard safety stay outside the competition, ahead of the budget gate.
         self.assertEqual(nodes["owner_message"]["parent"], "dispatch")
         self.assertLess(nodes["owner_message"]["order"], nodes["awake_own"]["order"])
