@@ -59,6 +59,8 @@ class CalendarTests(TestCase):
 
             with mock.patch.object(life, "wake", wraps=life.wake) as wake:
                 now[0] = resume
+                # The loop sleeps until its next due instant; a jumped test clock has to say so.
+                life.inbox.put(("tick",))
                 wait_for(lambda: entry.get("completed_at"))
                 # Poll again for the same occurrence, including dispatches coalesced in the queue.
                 life._calendar_due(resume)
@@ -69,6 +71,36 @@ class CalendarTests(TestCase):
             self.assertEqual([r["text"] for r in rows if r["event"] == "reply"].count(reminder), 1)
         finally:
             life.close()
+
+    def test_default_week_ends_at_local_midnight_across_clock_changes(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from harness_agent.places.calendar import Calendar
+
+        if not hasattr(time, "tzset"):
+            self.skipTest("requires time.tzset")
+        self.addCleanup(time.tzset)
+        with mock.patch.dict(os.environ, {"TZ": "EST5EDT,M3.2.0,M11.1.0"}):
+            time.tzset()
+            for monday in (datetime(2026, 3, 2), datetime(2026, 10, 26)):
+                with self.subTest(monday=monday), tempfile.TemporaryDirectory() as folder:
+                    life = SimpleNamespace(identity=SimpleNamespace(directory=Path(folder)), chats=mock.Mock(),
+                                           clock=monday.timestamp, paused_own=False)
+                    calendar = Calendar(life)
+                    following = monday + timedelta(days=7)
+                    calendar.add("Sunday", following - timedelta(minutes=30))
+                    calendar.add("Monday", following)
+                    week = calendar.week()
+                    self.assertEqual(week["start"], monday.timestamp())
+                    self.assertEqual(week["end"], following.timestamp())
+                    self.assertEqual([row["title"] for row in week["entries"]], ["Sunday"])
+                    before = calendar.slot_snapshot((following - timedelta(minutes=45)).timestamp())
+                    self.assertEqual(before["upcoming_blocks_today"], 1)
+                    self.assertEqual(before["free_slot_minutes"], 15)
+                    after = calendar.slot_snapshot((following - timedelta(minutes=15)).timestamp())
+                    self.assertEqual(after["upcoming_blocks_today"], 0)
+                    self.assertEqual(after["free_slot_minutes"], 15)
 
     def test_the_week_shows_who_did_what_and_its_outcome(self):
         chat = Recorder(["hello"])
@@ -211,7 +243,12 @@ class CalendarTests(TestCase):
                 release.wait(5)
                 return super().complete(system, messages, **options)
 
-        life = self.life(BlockingChat(["finished autonomous run"]), lambda: now[0])
+        # A plain-text wrap-up is private and would leave no completed calendar entry.
+        chat = BlockingChat([
+            '<python>\nlife.send(text="Finished the folder check.")\n</python>',
+            "finished autonomous run",
+        ])
+        life = self.life(chat, lambda: now[0])
         try:
             chat_id = "place-sihan-machine"
             life.chats.ensure(chat_id, kind="place", title="sihan-machine", place="sihan-machine")
@@ -242,6 +279,8 @@ class CalendarTests(TestCase):
             # Release the turn: once finished, the live entry is replaced by the completed log entry.
             release.set()
             wait_for(lambda: job.done.is_set())
+            replies = [row["text"] for row in life.chats.read(chat_id) if row["event"] == "reply"]
+            self.assertEqual(replies, ["Finished the folder check."])
             after = life.calendar.week()
             self.assertFalse(any(e.get("live") for e in after["entries"]))
             completed = [e for e in after["entries"] if e["kind"] == "turn" and e["chat"] == chat_id]

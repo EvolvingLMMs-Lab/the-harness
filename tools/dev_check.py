@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # direct imports in `agent` and `app` are migrated to `harness.sdk`.
 CLEAN_PACKAGES: tuple[str, ...] = (
     "acp",
+    "avatar",
     "browser",
     "computer",
     "dingtalk",
@@ -70,6 +71,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_host_path",
     "test_user_env",
     "test_repo_package_ranges",
+    "test_community_locales",
     "test_sse_dataless_events_and_annotations",
     "test_model_transient_retry",
     "test_openai_responses",
@@ -79,8 +81,10 @@ CORE_TESTS: tuple[str, ...] = (
     "test_host_tool_validation",
     "test_registry_sync",
     "test_output_token_defaults_and_truncation",
+    "test_catalog_reasoning_effort",
     "test_ui_plugin_hooks",
     "test_error_traceback_and_none_content",
+    "test_avatar_package",
 )
 
 AGENT_CONTRACT_TESTS: tuple[str, ...] = (
@@ -91,12 +95,33 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_approval_place_scope",
     "test_initial_orientation_isolation",
     "test_commons_ergonomics_and_safety",
+    "test_commons_reaction_state",
+    "test_commons_member_cleanup",
     "test_memory_usage_stats",
     "test_memory_full_consolidation_deadlock",
     "test_memory_blackboard_phase1a",
     "test_memory_blackboard_phase1b",
     "test_memory_blackboard_phase2",
     "test_bt_behavior_skill_guard",
+    "test_bt_dynamics_and_modulated_selection",
+    "test_world_novelty_coalescing_and_contagion",
+    "test_oneshot_solidify_and_blank_maintenance",
+    "test_unified_world_embodiment_and_tree_upgrade",
+    "test_world_engine_and_space_emergence",
+    "test_runtime_wakeup_closure_and_auto_upgrade",
+    "test_agent_world_closed_loop",
+    "test_world_engine_theorem1",
+    "test_dynamics_theorem2_equilibrium",
+    "test_modulated_tree_dispatcher",
+    "test_modulated_autonomous_dispatch",
+    "test_skill_direct_dispatch_authority",
+    "test_evolution_settlement",
+    "test_evolution_operators",
+    "test_evolution_closure_invariants",
+    "test_milestone5_event_settlement",
+    "test_milestone5_zero_polling_loop",
+    "test_milestone5_contract_migration",
+    "test_solidify_reflex_guards",
     "test_cooldown_scope_and_waiting_release",
     "test_departure_suspension",
     "test_tree_evolve_target_alias",
@@ -107,6 +132,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_cdl_codec",
     "test_cdl_soundness_hardening",
     "test_cdl_declarative_self_awareness",
+    "test_before_stop_bt_hook",
     "test_agent_automaton_tier1",
     "test_agent_automaton_providers_and_caps",
     "test_agent_automaton_acp_tier2",
@@ -116,6 +142,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_folder_watcher_windows_parity",
     "test_agent_window_spawning",
     "test_commons_room_read_position",
+    "test_commons_reaction_bursts",
     "test_handoff_silent_delivery_receipt",
     "test_context_lightening_experience_and_taskboard",
     "test_feeds_html_cleanup_and_discovery",
@@ -125,13 +152,16 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_commons_unicode_room_creation",
     "test_commons_room_and_message_mgmt",
     "test_calendar_summary_pending_and_spend",
+    "test_calendar_repeat_local_time",
     "test_tree_restore_stats_and_match_value",
     "test_maintenance_scoped_eviction_readback_and_preview",
     "test_scope_readonly_shell_hardening",
     "test_l4_approval_spoof_and_shell_classification",
     "test_app_host_path_and_symlink_safety",
     "test_app_terminal_shell",
+    "test_host_persistent_preview",
     "test_tree_git_option_injection",
+    "test_skill_tree_share_import",
     "test_windows_isolation_and_codex_mcp_approval",
     "test_acp_codex_binary_and_update",
     "test_auto_title_fixes",
@@ -144,6 +174,11 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_github_bt_repo_responder",
     "test_antigravity_acp_host_bridge",
     "test_consolidation_anti_bloat",
+    "test_multi_project_rules",
+    "test_per_bot_access_policy",
+    "test_persist_tool_commentary",
+    "test_channel_owner_commands",
+    "test_space_processtree_lifecycle",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
@@ -172,6 +207,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_acp_codex_binary_and_update",
     "test_app_host_path_and_symlink_safety",
     "test_app_terminal_shell",
+    "test_host_persistent_preview",
     "test_l4_approval_spoof_and_shell_classification",
     "test_tree_git_option_injection",
     "test_maintenance_scoped_eviction_readback_and_preview",
@@ -184,6 +220,8 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_ui_plugin_hooks",
     "test_error_traceback_and_none_content",
     "test_antigravity_acp_host_bridge",
+    "test_avatar_package",
+    "test_space_processtree_lifecycle",
 )
 
 AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (
@@ -210,6 +248,7 @@ def build_pythonpath(root: Path = ROOT, existing: str | None = None, sep: str = 
 def js_test_files(root: Path = ROOT) -> list[str]:
     """Return sorted relative JS test file paths for `node --test`."""
     found = sorted(glob.glob(str(root / "packages/app/ui/static/js/*.test.mjs")))
+    found.extend(sorted(glob.glob(str(root / "packages/avatar/tests/*.test.mjs"))))
     found.extend(sorted(glob.glob(str(root / "plugins/*/tests/*.test.mjs"))))
     md_test = root / "tests/markdown.test.mjs"
     if md_test.is_file():

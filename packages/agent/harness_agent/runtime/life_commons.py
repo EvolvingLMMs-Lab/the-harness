@@ -22,16 +22,52 @@ from harness_agent.places.commons import (
     CommonsSpace,
     CommonsStaleConflict,
     DEFAULT_ROOM as COMMONS_DEFAULT_ROOM,
+    normalize_body_frame,
     parse_bool_flag,
     slugify_room,
+)
+from harness_agent.safety.novelty import (
+    coalesce_waiting_batch,
+    event_coalesce_key,
+    event_delivery_seq,
 )
 
 # Minimum seconds between self-initiated gentle wakes from a local-Commons room seat to MAIN.
 ROOM_TO_PERSONAL_WAKE_COOLDOWN_SECONDS = 90.0
+# Per-identity resume point for reading world consequences (frozen `trajectory_since` contract).
+WORLD_CONSEQUENCE_CURSOR_FILENAME = "world-consequence-cursor.json"
 
 
 class _LifeCommonsMixin:
     """Commons actions, room messaging/handoffs, departure suspension, feeds, and showcase."""
+
+    def _apply_body_frame(self, chat, body_frame: dict, event=None, taken=None) -> dict:
+        """Apply a 0-LLM Behavior Tree `body` frame to resident state, optional `body` hook,
+        and attached `CommonsSpace` member embodiment without waking any model."""
+        now_ts = float(self.clock())
+        raw_frame = dict(body_frame or {})
+        normalized = normalize_body_frame(raw_frame, now=now_ts)
+        with self._lock:
+            self._last_body_frame = dict(normalized)
+        body_hook = self.hooks.get("body")
+        if body_hook is not None:
+            try:
+                body_hook(chat, dict(raw_frame), event, taken)
+            except Exception:
+                pass
+        if self.commons_space is not None:
+            room = self._commons_room_of(chat)
+            try:
+                self.commons_space.update_resident_body(
+                    self.identity.id,
+                    normalized,
+                    sender_name=self.identity.name,
+                    room=room,
+                )
+            except Exception:
+                pass
+        self._sync_world_agent(chat=chat, body=normalized, emit_rules=False)
+        return dict(normalized)
 
     def _maybe_gentle_wake_personal_from_room(
         self,
@@ -418,6 +454,8 @@ class _LifeCommonsMixin:
         )
         new_seen = max(prev, seq_val)
         self._commons_seen_seq[chat] = new_seen
+        if hasattr(self, "_observed_seq"):
+            self._observed_seq[chat] = max(int(self._observed_seq.get(chat, 0) or 0), new_seen)
         if session is not None:
             session._last_seen_commons_seq = new_seen
             if getattr(session, "_turn_commons_seq", None) is not None:
@@ -435,6 +473,8 @@ class _LifeCommonsMixin:
                 )
             ]
             if len(kept) != len(rows):
+                if hasattr(self, "contagion"):
+                    self.contagion.record_coalesced(len(rows) - len(kept))
                 if kept:
                     self.waiting[chat] = kept
                 else:
@@ -473,6 +513,137 @@ class _LifeCommonsMixin:
         if pruned or cancelled_job or new_seen != prev:
             self._persist()
         return new_seen
+
+    def _observed_seq_for(self, chat: str) -> int:
+        obs_map = getattr(self, "_observed_seq", None)
+        obs = int(obs_map.get(chat, 0) or 0) if isinstance(obs_map, dict) else 0
+        seen = int(self._commons_seen_seq.get(chat, 0) or 0)
+        return max(obs, seen)
+
+    def _mark_observed_seq(self, chat: str, up_to_seq: int) -> int:
+        """Advance observed delivery watermark for `chat` and prune older coalescible waiting events."""
+        seq_val = int(up_to_seq or 0)
+        if seq_val <= 0:
+            return self._observed_seq_for(chat)
+        with self._lock:
+            prev = self._observed_seq_for(chat)
+            new_obs = max(prev, seq_val)
+            self._observed_seq[chat] = new_obs
+            if self._commons_room_of(chat) is not None:
+                self._commons_seen_seq[chat] = max(int(self._commons_seen_seq.get(chat, 0) or 0), new_obs)
+        self._coalesce_waiting_for(chat)
+        return new_obs
+
+    def _advance_observed_seq_from_events(self, chat: str, events: list) -> int:
+        max_seq = 0
+        for ev in events or ():
+            dseq = event_delivery_seq(ev)
+            if dseq > max_seq:
+                max_seq = dseq
+        if max_seq > 0:
+            return self._mark_observed_seq(chat, max_seq)
+        return self._observed_seq_for(chat)
+
+    def _coalesce_waiting_for(self, chat: str) -> int:
+        """Apply observed-seq watermark skipping and same-room/kind batch coalescing to `self.waiting[chat]`."""
+        dropped = 0
+        changed = False
+        with self._lock:
+            rows = self.waiting.get(chat)
+            if not rows:
+                return 0
+            merged, dropped = coalesce_waiting_batch(list(rows), observed_seq=self._observed_seq_for(chat))
+            if dropped > 0 or len(merged) != len(rows):
+                changed = True
+                if merged:
+                    self.waiting[chat] = merged
+                else:
+                    self.waiting.pop(chat, None)
+                    self._cooldown_recheck_at.pop(chat, None)
+                    self._bt_cooldown_at.pop(chat, None)
+        if dropped > 0 and hasattr(self, "contagion"):
+            self.contagion.record_coalesced(dropped)
+        if changed:
+            self._persist()
+        return dropped
+
+    def _check_room_outreach_cooldown(
+        self,
+        chat: str,
+        slug: str,
+        req: dict,
+        session=None,
+        *,
+        explicit_hid=None,
+    ) -> tuple[dict | None, bool, bool]:
+        """Enforce strictly convex cooldown on autonomous unreciprocated room outreach.
+
+        Returns `(error_dict_or_none, is_autonomous, is_reciprocating)`.
+        Owner-initiated turns, explicit handoffs/task receipts, and replies reciprocating
+        another participant's message pass cleanly without throttling.
+        """
+        is_owner = (
+            self.levels.get(chat) == "owner"
+            or (session is not None and getattr(session, "whose", None) == "owner")
+            or bool(req.get("from_owner"))
+        )
+        has_exempt = bool(
+            explicit_hid
+            or req.get("handoff_id")
+            or req.get("action_id")
+            or req.get("task_id")
+            or req.get("force")
+            or (session is not None and getattr(session, "_pending_handoff_action_ids", None))
+        )
+        if is_owner or has_exempt:
+            return None, False, False
+
+        target = f"room:{slug}"
+        is_reciprocating = False
+        if self.commons_space is not None:
+            try:
+                latest_msgs = (self.commons_space.read_room(slug, limit=1) or {}).get("messages") or []
+            except Exception:
+                latest_msgs = []
+            if latest_msgs:
+                last_sender = str(latest_msgs[-1].get("sender") or "").strip()
+                if last_sender and last_sender != self.identity.id:
+                    is_reciprocating = True
+                    if hasattr(self, "novelty"):
+                        self.novelty.record_reciprocation(target)
+
+        if not is_reciprocating and hasattr(self, "novelty"):
+            dec = self.novelty.check_outreach(target, now=float(self.clock()))
+            if not dec.allowed:
+                if hasattr(self, "contagion"):
+                    self.contagion.record_outreach_throttled(1)
+                return (
+                    {
+                        "ok": False,
+                        "error": dec.reason,
+                        "reason_code": dec.reason_code,
+                        "wait_seconds": dec.wait_seconds,
+                    },
+                    True,
+                    False,
+                )
+        return None, True, is_reciprocating
+
+    def _record_room_send_telemetry(
+        self,
+        slug: str,
+        *,
+        is_autonomous: bool,
+        is_reciprocating: bool,
+    ) -> None:
+        if not is_autonomous:
+            return
+        now = float(self.clock())
+        target = f"room:{slug}"
+        if not is_reciprocating and hasattr(self, "novelty"):
+            self.novelty.record_outreach(target, now=now)
+        if hasattr(self, "contagion"):
+            self.contagion.record_outbound(target, now=now, autonomous=True)
 
     def _commons_room_position(self, room: str, seen_seq: int, latest_seq: int, events) -> dict:
         """Where a Commons room session stood when a wake began: the seq it had read (0 when
@@ -718,7 +889,14 @@ class _LifeCommonsMixin:
                 self.commons_space.unregister_feed_listener(self.identity.id)
             except Exception:
                 pass
+            if hasattr(self.commons_space, "unregister_member"):
+                try:
+                    self.commons_space.unregister_member(self.identity.id)
+                except Exception:
+                    pass
         self.commons_space = commons_space
+        self._bind_shared_world_engine(commons_space)
+        self._ensure_world_consequence_cursor()
         commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
         pres = self.identity.presence() or {}
         commons_space.register_member(
@@ -737,6 +915,80 @@ class _LifeCommonsMixin:
                 "proactive": "off" if pol == "off" else "do",
             }
             self._open_place(row)
+
+    # ── World consequences (frozen `WorldEngine.trajectory_since`) ──
+
+    def _world_consequence_cursor_path(self):
+        return self.identity.directory / WORLD_CONSEQUENCE_CURSOR_FILENAME
+
+    def _read_world_consequence_cursors(self) -> dict:
+        from harness_agent.memory.state import read as read_state
+
+        raw = read_state(self._world_consequence_cursor_path(), {})
+        cursors = raw.get("cursors") if isinstance(raw, dict) else None
+        out: dict[str, int] = {}
+        for key, val in (cursors or {}).items():
+            try:
+                out[str(key)] = max(0, int(val))
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def _write_world_consequence_cursors(self, cursors: dict) -> None:
+        from harness_agent.memory.state import save as save_state
+
+        save_state(self._world_consequence_cursor_path(), {"cursors": dict(sorted(cursors.items()))})
+
+    def _ensure_world_consequence_cursor(self) -> None:
+        """First binding to a shared world starts reading consequences from now, not from history."""
+        world = getattr(self, "world", None)
+        if world is None:
+            return
+        try:
+            with self._lock:
+                cursors = self._read_world_consequence_cursors()
+                if "*" not in cursors:
+                    cursors["*"] = int(world.version)
+                    self._write_world_consequence_cursors(cursors)
+        except Exception:
+            pass
+
+    def world_consequences(
+        self,
+        *,
+        until_ts: float | None = None,
+        place: str | None = None,
+        since_version: int | None = None,
+    ) -> dict:
+        """What the shared world did after this agent's actions, read through the frozen
+        `trajectory_since(since_version, agent_id=..., place=..., until_ts=...)` contract.
+
+        Without `since_version` the read resumes from this identity's persisted cursor (one per
+        `place`, `*` for all) and advances it to the returned `to_version`, which the engine stops
+        at the last rule wave completed by `until_ts`. Two consecutive reads therefore neither
+        miss nor repeat an event, across restarts. An explicit `since_version` is a pure look-up."""
+        world = getattr(self, "world", None)
+        empty = {"from_version": 0, "to_version": 0, "events": [], "agent_state": None}
+        if world is None or not hasattr(world, "trajectory_since"):
+            return {**empty, "available": False}
+        key = str(place) if place else "*"
+        with self._lock:
+            cursors = self._read_world_consequence_cursors()
+            start = int(since_version) if since_version is not None else cursors.get(key, cursors.get("*", 0))
+            result = world.trajectory_since(
+                start,
+                agent_id=self.identity.id,
+                place=place,
+                until_ts=until_ts,
+            )
+            if not isinstance(result, dict):
+                return {**empty, "from_version": start, "available": True}
+            if since_version is None:
+                to_version = int(result.get("to_version") or start)
+                if to_version > cursors.get(key, -1):
+                    cursors[key] = to_version
+                    self._write_world_consequence_cursors(cursors)
+        return {**result, "available": True}
 
     def _on_shared_feed_items(self, deltas: list[dict]) -> None:
         """Receive deduplicated shared Commons feed deltas into this identity's private MAIN event bus."""
@@ -775,6 +1027,21 @@ class _LifeCommonsMixin:
         if self.closing.is_set() or not deltas:
             return
         for item in deltas:
+            world = getattr(self, "world", None)
+            if world is not None and isinstance(item, dict):
+                try:
+                    world.record_feed_item(
+                        str(item.get("feed_id") or item.get("feed") or "feed"),
+                        str(item.get("item_id") or item.get("id") or ""),
+                        title=str(item.get("title") or ""),
+                        url=str(item.get("url") or item.get("link") or ""),
+                        summary=str(item.get("summary") or item.get("text") or ""),
+                        feed_title=str(item.get("feed_title") or ""),
+                        actor="feed",
+                        place="commons",
+                    )
+                except Exception:
+                    pass
             row = self.chats.record(
                 MAIN,
                 "event",
@@ -1215,10 +1482,17 @@ class _LifeCommonsMixin:
                     already_committed = self.commons_space.find_by_idempotency_key(commons_room, idem_key)
                 except ValueError as err:
                     return {"error": str(err)}
+            outreach_auto = False
+            outreach_recip = False
             if already_committed is None:
                 stale = self._check_commons_freshness(chat, commons_room, force=force)
                 if stale is not None:
                     return stale
+                outreach_err, outreach_auto, outreach_recip = self._check_room_outreach_cooldown(
+                    chat, commons_room, req, session, explicit_hid=explicit_hid
+                )
+                if outreach_err is not None:
+                    return outreach_err
             place_obj = self.places.get("commons")
             presence = getattr(place_obj, "presence", None)
             src = f"presence/{presence}" if presence else None
@@ -1253,6 +1527,9 @@ class _LifeCommonsMixin:
                     "time": _format_clock(msg.get("time")),
                     **({"completed_handoffs": completed_handoffs} if completed_handoffs else {}),
                 }
+            self._record_room_send_telemetry(
+                commons_room, is_autonomous=outreach_auto, is_reciprocating=outreach_recip
+            )
             row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True, commons_id=msg["id"])
             try:
                 self.experience.append(
@@ -1336,11 +1613,13 @@ class _LifeCommonsMixin:
             presence = getattr(place_obj, "presence", None)
             src = f"presence/{presence}" if presence else None
             try:
-                rec = self.commons_space.add_reaction(
+                rec = self.commons_space.set_reaction(
                     commons_room,
                     reaction,
                     message_id=req.get("message_id"),
                     target_seq=target_seq,
+                    active=req.get("active", True),
+                    expected_reaction_rev=req.get("expected_reaction_rev"),
                     sender_id="owner" if from_owner else self.identity.id,
                     sender_name=sender,
                     from_owner=from_owner,
@@ -1354,9 +1633,14 @@ class _LifeCommonsMixin:
                 "message_id": rec["message_id"],
                 "target_seq": rec.get("target_seq"),
                 "reaction": rec["reaction"],
+                "active": rec["active"],
+                "changed": rec["changed"],
+                "reaction_rev": rec["reaction_rev"],
                 "sender": rec["name"],
                 "time": _format_clock(rec.get("time")),
             }
+        if req.get("active", True) is not True or req.get("expected_reaction_rev") is not None:
+            return {"error": "reaction removal and revisions are only available in Commons rooms"}
         try:
             row = self.chats.react(chat, reaction, target_seq=target_seq, sender=sender, from_owner=from_owner)
         except ValueError as err:
@@ -1375,23 +1659,21 @@ class _LifeCommonsMixin:
         denied = self._deny_if_worker(chat, "set_presence") or self._deny_if_maintenance(chat, "set_presence")
         if denied is not None:
             return denied
-        commons_room = self._commons_room_of(chat)
-        is_local_commons = bool(commons_room and self.commons_space is not None)
-        if (self.levels.get(chat) == "other" or self._is_shared_chat(chat)) and not is_local_commons:
+        trust = self._chat_trust(chat)
+        is_local_commons = trust == "local_trusted" and self.commons_space is not None
+        if (self.levels.get(chat) == "other" or trust != "private") and not is_local_commons:
             return {"error": "external shared rooms and other participants cannot change your presence"}
         req = request if isinstance(request, dict) else {"text": request}
         raw_text = str(req.get("text") or "")
         text = " ".join("".join(ch if ch.isprintable() else " " for ch in raw_text).split()).strip()[:120]
         if is_local_commons:
+            room = self._commons_room_of(chat)
+            location = f"Commons #{room}" if room else "Commons"
             denied_gate = self._gate_commons_action(
                 chat,
                 op="set_presence",
                 target="presence",
-                summary=(
-                    f"Update presence in Commons #{commons_room}"
-                    if text
-                    else f"Clear presence in Commons #{commons_room}"
-                ),
+                summary=f"{'Update' if text else 'Clear'} presence in {location}",
                 detail=text,
             )
             if denied_gate:
@@ -1402,6 +1684,7 @@ class _LifeCommonsMixin:
             presence = getattr(place_obj, "presence", None)
             src = f"presence/{presence}" if presence else None
             self.commons_space.set_presence(self.identity.id, self.identity.name, text, source=src)
+        self._sync_world_agent(chat=chat, presence=text, emit_rules=self.commons_space is None)
         return {"ok": True, "presence": pres}
 
     _HANDOFF_EN_STOPWORDS = frozenset({
@@ -1781,12 +2064,12 @@ class _LifeCommonsMixin:
         denied_maint = self._deny_if_maintenance(chat, "commons", op=op)
         if denied_maint is not None:
             return denied_maint
-        current_room_guard = self._commons_room_of(chat)
-        if current_room_guard is None and self._is_shared_chat(chat):
+        # The local Commons hub has no room. Room membership only scopes room actions.
+        if self._chat_trust(chat) == "external":
             return {"error": "external shared rooms cannot access local Commons"}
         if op == "set_presence":
             return self.set_presence(chat, req)
-        room = str(req.get("room") or current_room_guard or COMMONS_DEFAULT_ROOM).strip()
+        room = str(req.get("room") or self._commons_room_of(chat) or COMMONS_DEFAULT_ROOM).strip()
         place_obj = self.places.get("commons")
         presence = getattr(place_obj, "presence", None)
         src = f"presence/{presence}" if presence else None
@@ -2009,10 +2292,17 @@ class _LifeCommonsMixin:
                         already_committed = self.commons_space.find_by_idempotency_key(slug, idem_key)
                     except ValueError as err:
                         return {"error": str(err)}
+                outreach_auto = False
+                outreach_recip = False
                 if already_committed is None:
                     stale = self._check_commons_freshness(chat, slug, force=force)
                     if stale is not None:
                         return stale
+                    outreach_err, outreach_auto, outreach_recip = self._check_room_outreach_cooldown(
+                        chat, slug, req, session, explicit_hid=explicit_hid
+                    )
+                    if outreach_err is not None:
+                        return outreach_err
                 try:
                     msg = self.commons_space.post_message(
                         slug,
@@ -2042,6 +2332,9 @@ class _LifeCommonsMixin:
                         "message": msg,
                         **({"completed_handoffs": completed_handoffs} if completed_handoffs else {}),
                     }
+                self._record_room_send_telemetry(
+                    slug, is_autonomous=outreach_auto, is_reciprocating=outreach_recip
+                )
                 try:
                     self.experience.append(
                         chat=chat,
@@ -2248,11 +2541,13 @@ class _LifeCommonsMixin:
             if denied:
                 return {"error": denied}
             try:
-                rec = self.commons_space.add_reaction(
+                rec = self.commons_space.set_reaction(
                     slug,
                     tok,
                     message_id=req.get("message_id"),
                     target_seq=req.get("target_seq"),
+                    active=req.get("active", True),
+                    expected_reaction_rev=req.get("expected_reaction_rev"),
                     sender_id=self.identity.id,
                     sender_name=self.identity.name,
                     source=src,

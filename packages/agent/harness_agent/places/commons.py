@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+from copy import deepcopy
 import hashlib
 import json
 import mimetypes
@@ -42,6 +43,8 @@ REACTION_MAX_LEN = 16
 MESSAGE_MAX_LEN = 4000
 SHARED_FILE_MAX_BYTES = 512 * 1024
 SHARED_DIR_MAX_BYTES = 16 * 1024 * 1024
+DEFAULT_MAX_CASCADE_EVENTS = 16
+BODY_FRAME_FIELDS = ("mood", "activity", "gesture", "note")
 _SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 _MENTION_RE = re.compile(r"(?:^|(?<=[\s(\[「（，、。！？:：]))@([A-Za-z0-9_\-\u4e00-\u9fff]{1,48})")
 _EXT_KINDS: dict[str, str] = {
@@ -84,7 +87,7 @@ VOCABULARY: dict[str, Any] = {
     "types": {
         "commons.room": {"line": "A shared room identified by slug (`id`), `title`, and recent messages."},
         "commons.message": {"line": "A message in a room: `id`, `room`, `sender`, `name`, `text`, `time`, `reactions`."},
-        "commons.member": {"line": "A participant present in Commons with optional ambient `presence`."},
+        "commons.member": {"line": "A participant present in Commons with optional ambient `presence` and embodied `body`."},
     },
     "verbs": {
         "commons.send": {
@@ -97,8 +100,6 @@ VOCABULARY: dict[str, Any] = {
                     "reply_to": {"type": "string"},
                     "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 128},
                     "expected_seq": {"type": "integer", "minimum": 0},
-                    "sender_id": {"type": "string"},
-                    "sender_name": {"type": "string"},
                 },
                 "required": ["text"],
                 "additionalProperties": False,
@@ -115,8 +116,8 @@ VOCABULARY: dict[str, Any] = {
                     "room": {"type": "string", "minLength": 1, "maxLength": 64},
                     "message_id": {"type": "string"},
                     "reaction": {"type": "string", "minLength": 1, "maxLength": REACTION_MAX_LEN},
-                    "sender_id": {"type": "string"},
-                    "sender_name": {"type": "string"},
+                    "active": {"type": "boolean"},
+                    "expected_reaction_rev": {"type": "integer", "minimum": 0},
                 },
                 "required": ["reaction"],
                 "additionalProperties": False,
@@ -258,12 +259,14 @@ VOCABULARY: dict[str, Any] = {
     },
     "events": {
         "commons.message": {"line": "A message was posted in a Commons room.", "perceived": "all"},
-        "commons.reaction": {"line": "A reaction was added to a message in a Commons room.", "perceived": "all"},
+        "commons.reaction": {"line": "A reaction was added to or removed from a Commons message.", "perceived": "all"},
         "commons.room_created": {"line": "A new room was created in Commons.", "perceived": "all"},
         "commons.room_renamed": {"line": "A Commons room title was updated.", "perceived": "all"},
         "commons.room_deleted": {"line": "A Commons room was deleted.", "perceived": "all"},
         "commons.message_deleted": {"line": "A message was deleted from a Commons room.", "perceived": "all"},
         "commons.presence": {"line": "A participant updated their ambient presence in Commons.", "perceived": "all"},
+        "commons.body": {"line": "A participant updated their embodied body state in Commons.", "perceived": "all"},
+        "commons.board_updated": {"line": "A shared coordination board in Commons was updated.", "perceived": "all"},
         "commons.file_updated": {"line": "A shared file in Commons was created, updated, or removed.", "perceived": "all"},
     },
     "forms": {"text": {"media": "text/plain", "line": "Recent room messages, one per line."}},
@@ -398,20 +401,116 @@ def normalize_idempotency_key(raw: Any) -> str | None:
     return clean
 
 
+class StaleReaction(ValueError):
+    """This sender's reaction changed after the caller's snapshot."""
+
+
+class _ReactionRevisions:
+    """Last write per (sender, token), in the message's snapshot sequence.
+
+    Keep removals here too. The index is private to storage so reads don't expose
+    removed reactions. Old compacted messages only have a sequence, not an index.
+    """
+
+    def __init__(self):
+        self.floor = 0
+        self.last: dict[tuple[str, str], int] = {}
+
+    @classmethod
+    def restore(cls, message: dict):
+        clock = cls()
+        current = message.get("reaction_rev", 0)
+        floor = message.pop("reaction_floor", current)
+        entries = message.pop("reaction_versions", [])
+        # An older compacted log has no per-vote history. Require a snapshot
+        # at least as recent as that compaction, then track writes separately.
+        if type(current) is not int or current < 0:
+            return clock
+        clock.floor = current
+        if type(floor) is not int or not 0 <= floor <= current or not isinstance(entries, list):
+            return clock
+        latest = {}
+        for item in entries:
+            if not isinstance(item, list) or len(item) != 3:
+                return clock
+            sender, token, rev = item
+            if not (isinstance(sender, str) and isinstance(token, str) and type(rev) is int and floor < rev <= current):
+                return clock
+            latest[sender, token] = rev
+        if max(latest.values(), default=floor) == current:
+            clock.last = latest
+            clock.floor = floor
+        return clock
+
+    def save(self, row: dict) -> None:
+        row["reaction_floor"] = self.floor
+        row["reaction_versions"] = [[sender, token, rev] for (sender, token), rev in self.last.items()]
+
+
+def _replay_reaction(state: dict, row: dict) -> None:
+    """Old reaction records are adds, even if a client sent the same add repeatedly."""
+    sender, token = str(row.get("sender") or ""), str(row.get("reaction") or "")
+    key = (sender, token)
+    if row.get("record") == "reaction_removed":
+        state.pop(key, None)
+        return
+    previous = state.get(key)
+    ts = row.get("time")
+    if previous and isinstance(previous["time"], (int, float)):
+        if not isinstance(ts, (int, float)) or ts < previous["time"]:
+            return
+    state[key] = {"reaction": token, "sender": sender, "name": row.get("name") or sender, "time": ts}
+
+
+def normalize_body_frame(body_frame: dict[str, Any] | None, *, now: float) -> dict[str, Any]:
+    """Normalize a 0-LLM embodied body frame aligned with `packages/avatar` (`mood`, `activity`, `gesture`, `note`)."""
+    if not isinstance(body_frame, dict):
+        raise ValueError("body_frame must be a dict")
+    mood = " ".join(str(body_frame.get("mood") or "neutral").split()).strip()[:64] or "neutral"
+    activity = " ".join(str(body_frame.get("activity") or "idle").split()).strip()[:64] or "idle"
+    gesture = " ".join(str(body_frame.get("gesture") or "none").split()).strip()[:64] or "none"
+    note = " ".join(str(body_frame.get("note") or "").split()).strip()[:160]
+    return {
+        "mood": mood,
+        "activity": activity,
+        "gesture": gesture,
+        "note": note,
+        "updated": float(now),
+    }
+
+
+def _raw_file_sha256(path: Path) -> tuple[bytes, str]:
+    """Read raw file bytes and compute SHA-256 directly (immune to Windows CRLF/LF text translation)."""
+    raw = path.read_bytes()
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
 class CommonsSpace:
     """Persistent zero-config local multi-agent Commons server speaking ASP v0."""
 
-    def __init__(self, root: Path, *, clock=time.time, feed_fetcher=None, article_fetcher=None):
+    def __init__(
+        self,
+        root: Path,
+        *,
+        clock=time.time,
+        feed_fetcher=None,
+        article_fetcher=None,
+        max_cascade_events: int = DEFAULT_MAX_CASCADE_EVENTS,
+    ):
         self.root = Path(root)
         self.rooms_dir = self.root / "rooms"
         self.rooms_dir.mkdir(parents=True, exist_ok=True)
         self.files_dir = self.root / "files"
         self.files_dir.mkdir(parents=True, exist_ok=True)
+        self.boards_dir = self.root / "boards"
+        self.boards_dir.mkdir(parents=True, exist_ok=True)
         self._locks_dir = self.root / ".locks"
         self._locks_dir.mkdir(parents=True, exist_ok=True)
         self.meta_path = self.root / "rooms.json"
         self.files_meta_path = self.root / "files.json"
         self.clock = clock
+        self.max_cascade_events = max(1, int(max_cascade_events))
+        self.cascade_truncations = 0
         self._lock = threading.RLock()
         self.feeds = FeedWatch(
             self.root,
@@ -425,16 +524,19 @@ class CommonsSpace:
         self._feeds_polling = False
         self._rooms: dict[str, dict[str, Any]] = {}
         self._messages: dict[str, list[dict[str, Any]]] = {}
+        self._reaction_revs: dict[str, dict[str, _ReactionRevisions]] = {}
         self._idempotency_index: dict[str, dict[str, dict[str, Any]]] = {}
         self._room_file_sizes: dict[str, int] = {}
         self._files_meta: dict[str, dict[str, Any]] = {}
-        self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated}
+        self._boards: dict[str, dict[str, Any]] = {}
+        self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated, body?}
         self._room_presence: dict[str, dict[str, str]] = {}  # room_slug -> {sender_id: coarse presence override}
         self._presence_map: dict[str, tuple[str, str]] = {}  # asp presence -> (sender_id, sender_name)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._listener = None
         self.address: str | None = None
+        self._world_engine = None
         self._load()
         self.ensure_room(DEFAULT_ROOM, DEFAULT_ROOM_TITLE)
 
@@ -497,42 +599,8 @@ class CommonsSpace:
             slug = slugify_room(path.stem)
             if slug not in self._rooms:
                 self._rooms[slug] = {"id": slug, "title": slug.capitalize(), "created": self.clock()}
-            msgs: list[dict[str, Any]] = []
-            by_id: dict[str, dict[str, Any]] = {}
-            by_idem: dict[str, dict[str, Any]] = {}
-            try:
-                for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                    if not line.strip():
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(row, dict):
-                        continue
-                    rec_type = row.get("record") or "message"
-                    if rec_type == "message" and row.get("id"):
-                        row.setdefault("reactions", [])
-                        msgs.append(row)
-                        by_id[str(row["id"])] = row
-                        ik = str(row.get("idempotency_key") or "").strip()
-                        if ik and ik not in by_idem:
-                            by_idem[ik] = row
-                    elif rec_type == "reaction" and row.get("message_id") in by_id:
-                        by_id[str(row["message_id"])].setdefault("reactions", []).append({
-                            "reaction": row.get("reaction") or "",
-                            "sender": row.get("sender") or "",
-                            "name": row.get("name") or row.get("sender") or "",
-                            "time": row.get("time"),
-                        })
-            except OSError:
-                pass
-            self._messages[slug] = msgs
-            self._idempotency_index[slug] = by_idem
-            try:
-                self._room_file_sizes[slug] = path.stat().st_size
-            except OSError:
-                self._room_file_sizes[slug] = 0
+            with self._lock, self._room_lock(slug):
+                self._sync_room_from_disk_unlocked(slug)
         if self.files_meta_path.is_file():
             try:
                 raw_f = json.loads(self.files_meta_path.read_text(encoding="utf-8"))
@@ -568,7 +636,8 @@ class CommonsSpace:
         if disk_size == known_size:
             return
         msgs: list[dict[str, Any]] = []
-        by_id: dict[str, dict[str, Any]] = {}
+        reactions: dict[str, dict] = {}
+        revisions: dict[str, _ReactionRevisions] = {}
         by_idem: dict[str, dict[str, Any]] = {}
         try:
             raw_text = path.read_text(encoding="utf-8", errors="replace")
@@ -585,19 +654,31 @@ class CommonsSpace:
                 continue
             rec_type = row.get("record") or "message"
             if rec_type == "message" and row.get("id"):
-                row.setdefault("reactions", [])
+                state = reactions[str(row["id"])] = {}
+                if "reaction_rev" in row or "reaction_versions" in row or "reaction_floor" in row:
+                    revisions[str(row["id"])] = _ReactionRevisions.restore(row)
+                for tap in row.get("reactions") or ():
+                    if isinstance(tap, dict):
+                        _replay_reaction(state, tap)
                 msgs.append(row)
-                by_id[str(row["id"])] = row
                 ik = str(row.get("idempotency_key") or "").strip()
                 if ik and ik not in by_idem:
                     by_idem[ik] = row
-            elif rec_type == "reaction" and row.get("message_id") in by_id:
-                by_id[str(row["message_id"])].setdefault("reactions", []).append({
-                    "reaction": row.get("reaction") or "",
-                    "sender": row.get("sender") or "",
-                    "name": row.get("name") or row.get("sender") or "",
-                    "time": row.get("time"),
-                })
+            elif rec_type in ("reaction", "reaction_removed") and row.get("message_id") in reactions:
+                mid = row["message_id"]
+                _replay_reaction(reactions[mid], row)
+                if type(row.get("reaction_rev")) is int and row["reaction_rev"] > 0:
+                    if mid not in revisions:
+                        revisions[mid] = _ReactionRevisions()
+                    versions = revisions[mid]
+                    versions.last[str(row.get("sender") or ""), str(row.get("reaction") or "")] = row["reaction_rev"]
+        for msg in msgs:
+            mid = str(msg["id"])
+            msg["reactions"] = list(reactions[mid].values())
+            if mid in revisions:
+                versions = revisions[mid]
+                msg["reaction_rev"] = max(versions.last.values(), default=versions.floor)
+        self._reaction_revs[slug] = revisions
         self._messages[slug] = msgs
         self._idempotency_index[slug] = by_idem
         self._room_file_sizes[slug] = disk_size
@@ -617,6 +698,366 @@ class CommonsSpace:
         lock_key = hashlib.sha256(str(slug).encode("utf-8")).hexdigest()[:24]
         with file_lock(self._locks_dir / f"room-{lock_key}.lock"):
             yield
+
+    @contextlib.contextmanager
+    def _board_lock(self, slug: str):
+        """Per-board cross-process lock serializing CAS updates and atomic claims."""
+        self._locks_dir.mkdir(parents=True, exist_ok=True)
+        lock_key = hashlib.sha256(str(slug).encode("utf-8")).hexdigest()[:24]
+        with file_lock(self._locks_dir / f"board-{lock_key}.lock"):
+            yield
+
+    @staticmethod
+    def _board_slug(board_id: str) -> str:
+        norm = str(board_id or "default").strip()
+        if norm.startswith("board:"):
+            norm = norm.split(":", 1)[1].strip()
+        if not norm:
+            return "default"
+        return slugify_room(norm)
+
+    def _load_board_unlocked(self, slug: str) -> dict[str, Any]:
+        path = self.boards_dir / f"{slug}.json"
+        if path.is_file():
+            try:
+                raw = path.read_bytes()
+                parsed = json.loads(raw.decode("utf-8", errors="replace"))
+                if isinstance(parsed, dict):
+                    entries = parsed.get("entries")
+                    return {
+                        "board_id": slug,
+                        "version": max(0, int(parsed.get("version") or 0)),
+                        "claimed_by": str(parsed.get("claimed_by") or "").strip(),
+                        "entries": dict(entries) if isinstance(entries, dict) else {},
+                        "updated": float(parsed.get("updated") or 0.0),
+                    }
+            except (OSError, ValueError):
+                pass
+        cached = self._boards.get(slug)
+        if isinstance(cached, dict):
+            return deepcopy(cached)
+        return {
+            "board_id": slug,
+            "version": 0,
+            "claimed_by": "",
+            "entries": {},
+            "updated": 0.0,
+        }
+
+    def _save_board_unlocked(self, slug: str, board: dict[str, Any]) -> None:
+        self.boards_dir.mkdir(parents=True, exist_ok=True)
+        target = self.boards_dir / f"{slug}.json"
+        encoded = (json.dumps(board, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        try:
+            tmp.write_bytes(encoded)
+            tmp.replace(target)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        self._boards[slug] = deepcopy(board)
+
+    def emit_bounded_cascade(
+        self,
+        events: list[tuple[str, dict[str, Any]]],
+        *,
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        """Emit up to `self.max_cascade_events` ASP events in one propagation wave."""
+        total = len(events)
+        limit = self.max_cascade_events
+        to_emit = events[:limit]
+        truncated = max(0, total - len(to_emit))
+        if truncated > 0:
+            with self._lock:
+                self.cascade_truncations += 1
+        for ev_type, payload in to_emit:
+            self._emit_asp(ev_type, payload, source=source)
+        return {
+            "emitted": len(to_emit),
+            "truncated": truncated,
+            "capped": truncated > 0,
+            "limit": limit,
+        }
+
+    def read_board(self, board_id: str = "default") -> dict[str, Any]:
+        """Read a shared coordination board with its current optimistic-CAS `version` and `entries`."""
+        slug = self._board_slug(board_id)
+        with self._lock, self._board_lock(slug):
+            board = self._load_board_unlocked(slug)
+            self._boards[slug] = deepcopy(board)
+            return {
+                "board_id": slug,
+                "version": int(board["version"]),
+                "claimed_by": str(board.get("claimed_by") or ""),
+                "entries": deepcopy(board["entries"]),
+                "entry_count": len(board["entries"]),
+                "updated": float(board.get("updated") or 0.0),
+            }
+
+    @property
+    def world_engine(self):
+        """Shared unified `WorldEngine` for all residents co-inhabiting this Commons space."""
+        if self._world_engine is None:
+            from harness_agent.places.world_engine import WORLD_STATE_FILENAME, WorldEngine
+
+            with self._lock:
+                if self._world_engine is None:
+                    engine = WorldEngine(
+                        state_path=self.root / WORLD_STATE_FILENAME,
+                        clock=self.clock,
+                        max_cascade_events=self.max_cascade_events,
+                        commons_space=self,
+                    )
+                    self._world_engine = engine
+            self._hydrate_world_engine(self._world_engine)
+        return self._world_engine
+
+    def _hydrate_world_engine(self, engine) -> None:
+        """Populate `engine` with persisted rooms, members, shared files, and boards without emitting storms."""
+        try:
+            for room_row in self.list_rooms():
+                slug = str(room_row.get("id") or DEFAULT_ROOM)
+                msgs = self._messages.get(slug) or []
+                latest_seq = int(msgs[-1]["seq"]) if msgs else int(room_row.get("high_seq") or 0)
+                engine.record_room_activity(
+                    slug,
+                    seq=latest_seq,
+                    title=str(room_row.get("title") or slug),
+                    emit_rules=False,
+                )
+            for member in self.members():
+                engine.sync_agent(
+                    str(member["id"]),
+                    name=str(member.get("name") or member["id"]),
+                    presence=str(member.get("presence") or ""),
+                    body=member.get("body") if isinstance(member.get("body"), dict) else None,
+                    emit_rules=False,
+                )
+            for frow in self.list_files():
+                engine.record_shared_file(
+                    str(frow["path"]),
+                    root_dir=self.files_dir,
+                    size=int(frow.get("size") or 0),
+                    sender=str(frow.get("author") or ""),
+                    emit_rules=False,
+                )
+            for bpath in sorted(self.boards_dir.glob("*.json")):
+                slug = bpath.stem
+                bsnap = self.read_board(slug)
+                engine.record_board_state(
+                    slug,
+                    bsnap.get("entries") or {},
+                    board_version=int(bsnap.get("version") or 0),
+                    claimed_by=str(bsnap.get("claimed_by") or ""),
+                    emit_rules=False,
+                )
+        except Exception:
+            pass
+
+    def update_board(
+        self,
+        board_id: str = "default",
+        *,
+        actor_id: str,
+        updates: dict[str, Any] | None = None,
+        expected_version: int | None = None,
+        claim_key: str | None = None,
+        claim_if_unclaimed: bool = False,
+        actor_name: str | None = None,
+        cascade_events: list[dict[str, Any]] | None = None,
+        source: str | None = None,
+        _from_world_rule: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically update a shared Commons board with optimistic CAS (`expected_version`),
+        atomic `claim_if_unclaimed` ownership locking, and a bounded cascade per update
+        (`max_cascade_events`). Boards hold any number of entries: the world never refuses a
+        write for size."""
+        actor = str(actor_id or "").strip()
+        if not actor:
+            raise ValueError("actor_id is required")
+        if updates is not None and not isinstance(updates, dict):
+            raise ValueError("updates must be a dict or None")
+        exp_ver: int | None = None
+        if expected_version is not None:
+            if isinstance(expected_version, bool):
+                raise ValueError("expected_version must be a non-negative integer")
+            try:
+                exp_ver = int(expected_version)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid expected_version {expected_version!r}") from exc
+            if exp_ver < 0:
+                raise ValueError("expected_version must be >= 0")
+        ckey = str(claim_key or "").strip() or None
+        claim_flag = parse_bool_flag(claim_if_unclaimed, name="claim_if_unclaimed", default=False)
+        slug = self._board_slug(board_id)
+        now = float(self.clock())
+        clean_updates = dict(updates or {})
+
+        with self._lock, self._board_lock(slug):
+            board = self._load_board_unlocked(slug)
+            cur_ver = int(board["version"])
+            if exp_ver is not None and cur_ver != exp_ver:
+                return {
+                    "ok": False,
+                    "error": "conflict",
+                    "reason": "version_mismatch",
+                    "board_id": slug,
+                    "expected_version": exp_ver,
+                    "current_version": cur_ver,
+                }
+
+            entries: dict[str, Any] = deepcopy(board["entries"])
+            board_claimed_by = str(board.get("claimed_by") or "").strip()
+
+            if claim_flag:
+                if ckey is not None:
+                    cur_entry = entries.get(ckey)
+                    cur_owner = str(cur_entry.get("claimed_by") or "").strip() if isinstance(cur_entry, dict) else ""
+                    if cur_owner and cur_owner != actor:
+                        return {
+                            "ok": False,
+                            "error": "conflict",
+                            "reason": "already_claimed",
+                            "board_id": slug,
+                            "claim_key": ckey,
+                            "claimed_by": cur_owner,
+                            "current_version": cur_ver,
+                        }
+                else:
+                    if board_claimed_by and board_claimed_by != actor:
+                        return {
+                            "ok": False,
+                            "error": "conflict",
+                            "reason": "already_claimed",
+                            "board_id": slug,
+                            "claim_key": None,
+                            "claimed_by": board_claimed_by,
+                            "current_version": cur_ver,
+                        }
+
+            changed_keys: list[str] = []
+            for raw_k, val in clean_updates.items():
+                key = str(raw_k).strip()
+                if not key:
+                    continue
+                if val is None:
+                    if key in entries:
+                        entries.pop(key, None)
+                        changed_keys.append(key)
+                elif isinstance(val, dict) and isinstance(entries.get(key), dict):
+                    merged = {**entries[key], **deepcopy(val)}
+                    entries[key] = merged
+                    changed_keys.append(key)
+                else:
+                    entries[key] = deepcopy(val)
+                    changed_keys.append(key)
+
+            if ckey is not None:
+                cur_entry = entries.get(ckey)
+                if isinstance(cur_entry, dict):
+                    entry_dict = dict(cur_entry)
+                elif cur_entry is not None:
+                    entry_dict = {"value": cur_entry}
+                else:
+                    entry_dict = {}
+                if claim_flag or "claimed_by" not in entry_dict:
+                    entry_dict["claimed_by"] = actor
+                    entry_dict["claimed_at"] = now
+                entries[ckey] = entry_dict
+                if ckey not in changed_keys:
+                    changed_keys.append(ckey)
+            elif claim_flag:
+                board_claimed_by = actor
+
+            new_ver = cur_ver + 1
+            new_board = {
+                "board_id": slug,
+                "version": new_ver,
+                "claimed_by": board_claimed_by,
+                "entries": entries,
+                "updated": now,
+            }
+            self._save_board_unlocked(slug, new_board)
+            sname = str(actor_name or (self._members.get(actor) or {}).get("name") or actor)
+
+        to_broadcast: list[tuple[str, dict[str, Any]]] = []
+        if cascade_events is not None:
+            for item in cascade_events:
+                if isinstance(item, dict):
+                    ev_kind = str(item.get("type") or "commons.board_updated")
+                    ev_data = dict(item.get("data") if isinstance(item.get("data"), dict) else item)
+                    ev_data.setdefault("board_id", slug)
+                    ev_data.setdefault("version", new_ver)
+                    ev_data.setdefault("sender", actor)
+                    ev_data.setdefault("name", sname)
+                    ev_data.setdefault("mediated", False)
+                    ev_data.setdefault("others", True)
+                    ev_data.setdefault("time", now)
+                    to_broadcast.append((ev_kind, ev_data))
+        elif changed_keys:
+            for key in changed_keys:
+                to_broadcast.append((
+                    "commons.board_updated",
+                    {
+                        "board_id": slug,
+                        "key": key,
+                        "version": new_ver,
+                        "sender": actor,
+                        "name": sname,
+                        "mediated": False,
+                        "others": True,
+                        "time": now,
+                    },
+                ))
+        else:
+            to_broadcast.append((
+                "commons.board_updated",
+                {
+                    "board_id": slug,
+                    "version": new_ver,
+                    "claimed_by": board_claimed_by,
+                    "sender": actor,
+                    "name": sname,
+                    "mediated": False,
+                    "others": True,
+                    "time": now,
+                },
+            ))
+
+        cascade_report = self.emit_bounded_cascade(to_broadcast, source=source)
+        effective_claimed = (
+            str(entries[ckey].get("claimed_by") or "")
+            if (ckey is not None and isinstance(entries.get(ckey), dict))
+            else board_claimed_by
+        )
+        if self._world_engine is not None and not _from_world_rule:
+            try:
+                self._world_engine.record_board_state(
+                    slug,
+                    entries,
+                    board_version=new_ver,
+                    claimed_by=effective_claimed,
+                    actor=actor,
+                )
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "board_id": slug,
+            "version": new_ver,
+            "claimed_by": effective_claimed,
+            "entries": deepcopy(entries),
+            "entry_count": len(entries),
+            "updated": now,
+            "emitted_events": cascade_report["emitted"],
+            "cascade_truncated": cascade_report["capped"],
+            "truncated_events": cascade_report["truncated"],
+            "max_cascade_events": self.max_cascade_events,
+        }
 
     def _append_room_row(self, room: str, row: dict[str, Any]) -> None:
         path = self.rooms_dir / f"{room}.jsonl"
@@ -782,18 +1223,157 @@ class CommonsSpace:
 
     # -- public synchronous domain API (SSOT for Host HTTP, TUI, CLI, Life) --------------
 
-    def register_member(self, member_id: str, name: str, *, presence: str | None = None, online: bool = True) -> dict[str, Any]:
+    def register_member(
+        self,
+        member_id: str,
+        name: str,
+        *,
+        presence: str | None = None,
+        online: bool = True,
+        body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
-            existing = self._members.get(member_id) or {}
-            row = {
-                "id": str(member_id),
-                "name": str(name or member_id),
+            sid = str(member_id)
+            existing = self._members.get(sid) or {}
+            now = self.clock()
+            row: dict[str, Any] = {
+                "id": sid,
+                "name": str(name or sid),
                 "presence": str(presence if presence is not None else existing.get("presence") or "").strip()[:160],
                 "online": bool(online),
-                "updated": self.clock(),
+                "updated": now,
             }
-            self._members[str(member_id)] = row
-            return dict(row)
+            if body is not None:
+                row["body"] = normalize_body_frame(body, now=now)
+            elif isinstance(existing.get("body"), dict):
+                row["body"] = dict(existing["body"])
+            self._members[sid] = row
+            out = dict(row)
+            if isinstance(out.get("body"), dict):
+                out["body"] = dict(out["body"])
+        if self._world_engine is not None:
+            try:
+                self._world_engine.sync_agent(
+                    sid,
+                    name=out["name"],
+                    presence=out["presence"],
+                    body=out.get("body") if isinstance(out.get("body"), dict) else None,
+                    emit_rules=False,
+                )
+            except Exception:
+                pass
+        return out
+
+    def update_resident_body(
+        self,
+        sender_id: str,
+        body_frame: dict[str, Any],
+        *,
+        sender_name: str | None = None,
+        room: str | None = None,
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        """Update a resident's structured 0-LLM embodied body state (`mood`, `activity`, `gesture`, `note`).
+
+        Only emits a lightweight, non-waking (`mediated=False`, `warrants_wake=False`) `commons.body`
+        event when the embodied state actually changes, preventing self-wake storms.
+        """
+        sid = str(sender_id or "").strip()
+        if not sid:
+            raise ValueError("sender_id is required")
+        slug = self._resolve_room_slug(room) if room else None
+        now = float(self.clock())
+        frame = normalize_body_frame(body_frame, now=now)
+        changed = False
+        with self._lock:
+            existing = self._members.get(sid) or {}
+            sname = str(sender_name or existing.get("name") or sid)
+            prev_body = existing.get("body") if isinstance(existing.get("body"), dict) else None
+            if prev_body is None or any(prev_body.get(k) != frame.get(k) for k in BODY_FRAME_FIELDS):
+                changed = True
+            stored_body = dict(frame) if changed else dict(prev_body)
+            row: dict[str, Any] = {
+                "id": sid,
+                "name": sname,
+                "presence": str(existing.get("presence") or "").strip()[:160],
+                "online": bool(existing.get("online", True)),
+                "updated": now if changed else float(existing.get("updated") or now),
+                "body": stored_body,
+            }
+            self._members[sid] = row
+            out = dict(row)
+            out["body"] = dict(stored_body)
+            out["changed"] = changed
+            if slug:
+                out["room"] = slug
+        if changed:
+            self._emit_asp(
+                "commons.body",
+                {
+                    "sender": sid,
+                    "name": sname,
+                    **({"room": slug} if slug else {}),
+                    "body": dict(stored_body),
+                    "mediated": False,
+                    "warrants_wake": False,
+                    "others": True,
+                    "time": now,
+                },
+                source=source,
+            )
+            if self._world_engine is not None:
+                try:
+                    self._world_engine.sync_agent(
+                        sid,
+                        name=sname,
+                        body=dict(stored_body),
+                        place=f"room:{slug}" if slug else None,
+                        emit_rules=True,
+                    )
+                except Exception:
+                    pass
+        return out
+
+    def get_resident_body(self, sender_id: str) -> dict[str, Any] | None:
+        """Return a copy of `sender_id`'s latest embodied body state, or `None` if unset."""
+        sid = str(sender_id or "").strip()
+        if not sid:
+            return None
+        with self._lock:
+            member = self._members.get(sid)
+            if not isinstance(member, dict):
+                return None
+            body = member.get("body")
+            return dict(body) if isinstance(body, dict) else None
+
+    def list_resident_bodies(self) -> dict[str, dict[str, Any]]:
+        """Return a snapshot mapping `resident_id -> body_frame` for all embodied residents."""
+        with self._lock:
+            return {
+                str(mid): dict(m["body"])
+                for mid, m in self._members.items()
+                if isinstance(m, dict) and isinstance(m.get("body"), dict)
+            }
+
+    def unregister_member(self, member_id: str) -> bool:
+        """Remove a member and its room-presence overrides and ASP presence bindings."""
+        sid = str(member_id or "").strip()
+        if not sid:
+            return False
+        with self._lock:
+            removed = self._members.pop(sid, None) is not None
+            for slug in list(self._room_presence):
+                bucket = self._room_presence.get(slug)
+                if bucket is not None and sid in bucket:
+                    bucket.pop(sid, None)
+                    removed = True
+                    if not bucket:
+                        self._room_presence.pop(slug, None)
+            for pid, mapped in list(self._presence_map.items()):
+                if mapped and str(mapped[0]) == sid:
+                    self._presence_map.pop(pid, None)
+                    removed = True
+        return removed
 
     def _resolve_room_slug(self, room: str) -> str:
         norm = str(room or "").strip()
@@ -879,6 +1459,9 @@ class CommonsSpace:
         for msg in msgs:
             reactions = list(msg.get("reactions") or ())
             base_row = {**msg, "reactions": []}
+            versions = self._reaction_revs.get(slug, {}).get(str(msg["id"]))
+            if versions is not None:
+                versions.save(base_row)
             lines.append(json.dumps(base_row, ensure_ascii=False))
             for r in reactions:
                 lines.append(
@@ -932,6 +1515,7 @@ class CommonsSpace:
             with self._room_lock(slug):
                 self._rooms.pop(slug, None)
                 self._messages.pop(slug, None)
+                self._reaction_revs.pop(slug, None)
                 self._idempotency_index.pop(slug, None)
                 self._room_file_sizes.pop(slug, None)
                 self._room_presence.pop(slug, None)
@@ -975,6 +1559,7 @@ class CommonsSpace:
                     self._rooms[slug]["high_seq"] = deleted_seq
                     self._save_meta()
                 self._rewrite_room_log_unlocked(slug, remaining)
+                self._reaction_revs.get(slug, {}).pop(target_id, None)
         self._emit_asp(
             "commons.message_deleted",
             {"room": slug, "message_id": target_id, "chat": f"room:{slug}"},
@@ -1088,6 +1673,8 @@ class CommonsSpace:
             rows = []
             for m in self._members.values():
                 row = dict(m)
+                if isinstance(row.get("body"), dict):
+                    row["body"] = dict(row["body"])
                 if overrides and row["id"] in overrides:
                     row["presence"] = overrides[row["id"]]
                 rows.append(row)
@@ -1096,10 +1683,11 @@ class CommonsSpace:
 
     def read_room(self, room: str = DEFAULT_ROOM, *, limit: int = 50, after_seq: int = 0) -> dict[str, Any]:
         slug = self._resolve_room_slug(room)
-        with self._lock:
+        with self._lock, self._room_lock(slug):
             info = self._rooms.get(slug)
             if info is None:
                 raise ValueError(f"unknown room {slug!r}")
+            self._sync_room_from_disk_unlocked(slug)
             msgs = [m for m in (self._messages.get(slug) or []) if int(m.get("seq") or 0) > int(after_seq or 0)]
             if limit and limit > 0:
                 msgs = msgs[-int(limit) :]
@@ -1321,6 +1909,17 @@ class CommonsSpace:
             **({"reply_to": reply_id, "reply_preview": reply_preview} if reply_id and reply_preview else {}),
         }
         self._emit_asp("commons.message", ev_data, source=source)
+        if self._world_engine is not None:
+            try:
+                self._world_engine.record_room_activity(
+                    slug,
+                    seq=seq,
+                    title=str(self._rooms.get(slug, {}).get("title") or slug),
+                    sender=str(sender_id),
+                    message_id=msg_id,
+                )
+            except Exception:
+                pass
         return dict(row)
 
     def add_reaction(
@@ -1335,11 +1934,31 @@ class CommonsSpace:
         from_owner: bool = False,
         source: str | None = None,
     ) -> dict[str, Any]:
+        return self.set_reaction(
+            room, reaction, active=True, message_id=message_id, target_seq=target_seq,
+            sender_id=sender_id, sender_name=sender_name, from_owner=from_owner, source=source,
+        )
+
+    def set_reaction(
+        self, room: str, reaction: str, *, active: bool, sender_id: str, sender_name: str,
+        message_id: str | None = None, target_seq: int | None = None,
+        expected_reaction_rev: int | None = None, from_owner: bool = False, source: str | None = None,
+    ) -> dict[str, Any]:
+        """Set membership. Only a write to this vote can invalidate a snapshot."""
+        if not isinstance(active, bool):
+            raise ValueError("active must be a boolean")
+        if not active and not message_id and target_seq is None:
+            raise ValueError("removing a reaction requires message_id or target_seq")
+        if expected_reaction_rev is not None and (
+            type(expected_reaction_rev) is not int or expected_reaction_rev < 0
+        ):
+            raise ValueError("expected_reaction_rev must be a nonnegative integer")
         slug = self._resolve_room_slug(room)
         token = " ".join(str(reaction or "").split()).strip()
         if not token or len(token) > REACTION_MAX_LEN:
             raise ValueError(f"reaction must be 1..{REACTION_MAX_LEN} characters")
-        with self._lock:
+        with self._lock, self._room_lock(slug):
+            self._sync_room_from_disk_unlocked(slug)
             msgs = self._messages.get(slug) or []
             if not msgs:
                 raise ValueError(f"no messages in room {slug!r}")
@@ -1357,8 +1976,18 @@ class CommonsSpace:
                     raise ValueError(f"no message seq {wanted_seq} in room {slug!r}")
             else:
                 target = msgs[-1]
+            state = {(r["sender"], r["reaction"]): r for r in target["reactions"]}
+            rev = target.get("reaction_rev", 0)
+            key = (str(sender_id), token)
+            changed = (key in state) != active
+            versions = self._reaction_revs.get(slug, {}).get(str(target["id"]))
+            last = versions.last.get(key, versions.floor) if versions else 0
+            if changed and expected_reaction_rev is not None and not last <= expected_reaction_rev <= rev:
+                raise StaleReaction("stale reaction revision")
             rec = {
-                "record": "reaction",
+                "record": "reaction" if active else "reaction_removed",
+                "active": active,
+                "reaction_rev": rev + int(changed),
                 "room": slug,
                 "message_id": str(target["id"]),
                 "target_seq": int(target.get("seq") or 0),
@@ -1368,29 +1997,39 @@ class CommonsSpace:
                 "from_owner": bool(from_owner),
                 "time": self.clock(),
             }
-            target.setdefault("reactions", []).append({
-                "reaction": token,
-                "sender": str(sender_id),
-                "name": str(sender_name or sender_id),
-                "time": rec["time"],
-            })
+            if not changed:
+                return {**rec, "changed": False}
             self._append_room_row(slug, rec)
+            if versions is None:
+                versions = _ReactionRevisions()
+                self._reaction_revs.setdefault(slug, {})[rec["message_id"]] = versions
+            versions.last[key] = rec["reaction_rev"]
+            _replay_reaction(state, rec)
+            target["reactions"] = list(state.values())
+            target["reaction_rev"] = rec["reaction_rev"]
+            try:
+                self._room_file_sizes[slug] = (self.rooms_dir / f"{slug}.jsonl").stat().st_size
+            except OSError:
+                self._room_file_sizes.pop(slug, None)
+            group_name = f"#{self._rooms[slug]['title']}"
         self._emit_asp(
             "commons.reaction",
             {
                 "chat": f"room:{slug}",
-                "group_name": f"#{self._rooms[slug]['title']}",
+                "group_name": group_name,
                 "room": slug,
                 "message_id": rec["message_id"],
                 "reaction": token,
-                "sender": str(sender_id),
-                "name": str(sender_name or sender_id),
+                "active": active,
+                "reaction_rev": rec["reaction_rev"],
+                "sender": rec["sender"],
+                "name": rec["name"],
                 "others": True,
                 "time": rec["time"],
             },
             source=source,
         )
-        return dict(rec)
+        return {**rec, "changed": True}
 
     def set_presence(
         self,
@@ -1413,6 +2052,16 @@ class CommonsSpace:
             },
             source=source,
         )
+        if self._world_engine is not None:
+            try:
+                self._world_engine.sync_agent(
+                    str(sender_id),
+                    name=str(sender_name),
+                    presence=clean,
+                    emit_rules=True,
+                )
+            except Exception:
+                pass
         return member
 
     def set_room_presence(
@@ -1454,6 +2103,17 @@ class CommonsSpace:
             },
             source=source,
         )
+        if self._world_engine is not None:
+            try:
+                self._world_engine.sync_agent(
+                    sid,
+                    name=str(sender_name),
+                    place=f"room:{slug}",
+                    presence=effective,
+                    emit_rules=True,
+                )
+            except Exception:
+                pass
         return out
 
     # -- shared directory API (sandboxed `<root>/files/`, zero path traversal) -----------
@@ -1536,8 +2196,7 @@ class CommonsSpace:
                 raise ValueError(f"shared file exceeds {SHARED_FILE_MAX_BYTES} bytes limit")
             kind, mime = self._file_kind_and_mime(target)
             meta = self._files_meta.get(rel) or {}
-            raw = target.read_bytes()
-            digest = hashlib.sha256(raw).hexdigest()
+            raw, digest = _raw_file_sha256(target)
             row: dict[str, Any] = {
                 "path": rel,
                 "name": target.name,
@@ -1576,9 +2235,11 @@ class CommonsSpace:
         chunk = text.encode("utf-8")
         with self._lock, self._file_lock(rel):
             existed = target.is_file()
-            prev_raw = target.read_bytes() if existed else b""
+            if existed:
+                prev_raw, current_sha = _raw_file_sha256(target)
+            else:
+                prev_raw, current_sha = b"", ""
             prev_size = len(prev_raw)
-            current_sha = hashlib.sha256(prev_raw).hexdigest() if existed else ""
             if not is_append and existed and not exp_sha:
                 raise CommonsFileConflict(
                     rel,
@@ -1653,6 +2314,18 @@ class CommonsSpace:
             },
             source=source,
         )
+        if self._world_engine is not None:
+            try:
+                self._world_engine.record_shared_file(
+                    rel,
+                    root_dir=self.files_dir,
+                    sha256=row["sha256"],
+                    size=row["size"],
+                    op="write",
+                    sender=str(sender_id),
+                )
+            except Exception:
+                pass
         return row
 
     def delete_file(
@@ -1693,6 +2366,16 @@ class CommonsSpace:
             },
             source=source,
         )
+        if self._world_engine is not None:
+            try:
+                self._world_engine.record_shared_file(
+                    rel,
+                    root_dir=self.files_dir,
+                    op="delete",
+                    sender=str(sender_id),
+                )
+            except Exception:
+                pass
         return {"removed": rel, "time": now}
 
     # -- ASP verb handlers ---------------------------------------------------------------
@@ -1714,6 +2397,16 @@ class CommonsSpace:
         src = f"presence/{pid}" if pid else None
         return sid, sname, src
 
+    def _message_actor(self, ctx) -> tuple[str, str, str]:
+        """Messages and reactions share an actor, never an id supplied in verb arguments."""
+        presence = getattr(ctx, "presence", None)
+        pid = str(getattr(presence, "id", None) or presence or "").strip()
+        if not pid:
+            raise Refused("commons.missing_presence", "missing presence")
+        src = f"presence/{pid}"
+        sid, name = self._presence_map.get(pid, (src, pid))
+        return sid, name, src
+
     async def _verb_send(self, ctx):
         args = getattr(ctx, "args", None) or {}
         obj = getattr(ctx, "object", None)
@@ -1723,7 +2416,7 @@ class CommonsSpace:
         text = str(args.get("text") or "").strip()
         if not text:
             raise Refused("commons.empty", "message text is required")
-        sid, sname, src = self._caller_identity(ctx, args)
+        sid, sname, src = self._message_actor(ctx)
         try:
             msg = self.post_message(
                 room,
@@ -1758,16 +2451,20 @@ class CommonsSpace:
         room = str(args.get("room") or obj or DEFAULT_ROOM)
         if room.startswith("room:"):
             room = room.split(":", 1)[1]
-        sid, sname, src = self._caller_identity(ctx, args)
+        sid, sname, src = self._message_actor(ctx)
         try:
-            rec = self.add_reaction(
+            rec = self.set_reaction(
                 room,
                 str(args.get("reaction") or ""),
                 message_id=args.get("message_id"),
+                active=args.get("active", True),
+                expected_reaction_rev=args.get("expected_reaction_rev"),
                 sender_id=sid,
                 sender_name=sname,
                 source=src,
             )
+        except StaleReaction as exc:
+            raise Refused("commons.stale_reaction", str(exc)) from None
         except ValueError as exc:
             raise Refused("commons.bad_reaction", str(exc)) from None
         return {"result": {"ok": True, **rec}}

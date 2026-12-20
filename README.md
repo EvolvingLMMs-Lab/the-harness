@@ -50,7 +50,6 @@ the-harness                       # launch terminal chat (or: the-harness app)
 
 > **No API key required to start:** Already signed in to **Claude Code**, **Codex**, or **Gemini CLI**? First launch detects them automatically and runs under your existing plan, or connect OpenRouter, OpenAI, Anthropic, DeepSeek, Qwen, or local **Ollama**.
 
-<!-- To embed native GitHub inline video autoplay, drag design/site-preview/web/ghost/demo/stronger.dark.en.mp4 into GitHub's web editor here -->
 <p align="center">
   <a href="https://agent.lmms-lab.com">
     <picture>
@@ -144,6 +143,7 @@ Capabilities outside the lightweight core ship as packages that install automati
 | [acp](https://harness.lmms-lab.com/packages/acp/) | The Harness as an Agent Client Protocol agent for editors such as Zed |
 | [agent](https://harness.lmms-lab.com/packages/agent/) | Ghost Bot: persistent identity, multi-turn dialogue and private memory over the Harness task engine |
 | [app](https://harness.lmms-lab.com/packages/app/) | The Harness app: the chats, the calendar and the settings of every identity, in a page of the session host |
+| [avatar](https://harness.lmms-lab.com/packages/avatar/) | Character & embodiment protocol, .charpack asset bundle schema, and cross-target body-language runtime |
 | [browser](https://harness.lmms-lab.com/packages/browser/) | Search and browse the web in a background browser |
 | [computer](https://harness.lmms-lab.com/packages/computer/) | Control a computer: its desktop, its applications in the background, displays of its own |
 | [dingtalk](https://harness.lmms-lab.com/packages/dingtalk/) | A DingTalk bot channel for private messages and group mentions in Stream Mode |

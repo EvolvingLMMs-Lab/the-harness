@@ -28,6 +28,7 @@ session of Claude Code or Codex is opened on a project: its work is then done th
 project folder that is a git repository it can be an isolated copy instead (copy): a git
 worktree on a branch of the chat's own, so that nothing changes in the project itself until
 that branch is merged."""
+import contextlib
 import ctypes
 import fnmatch
 import json
@@ -52,6 +53,7 @@ DEFAULT_PROACTIVE = {"folder": "do", "ssh": "do", "browser": "off", "desktop": "
 LOOK_SECONDS, QUIET_SECONDS = 3.0, 2.0
 # A space's action outcome is waited for ACT; a space not there is tried again after RETRY, doubling up to RETRY_MAX.
 ACT_SECONDS, RETRY_SECONDS, RETRY_MAX = 90.0, 10.0, 300.0
+DEFAULT_MAX_CASCADE_EVENTS = 16
 IGNORED = frozenset({
     ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
     "node_modules", ".venv", "venv", ".tox", ".nox", ".harness",
@@ -696,6 +698,22 @@ class Place:
     def __init__(self, row, tell):
         self.row, self.id, self.kind, self.tell = row, row["id"], row["kind"], tell
         self.online = False
+        self.max_cascade_events = max(1, int(row.get("max_cascade_events") or DEFAULT_MAX_CASCADE_EVENTS))
+        self.cascade_truncations = 0
+        self.world_engine = None
+
+    def bind_world(self, world_engine) -> None:
+        """Bind this place to a `WorldEngine` instance for ontology-consistent state tracking."""
+        self.world_engine = world_engine
+
+    def bound_cascade_events(self, events) -> tuple[list, int]:
+        """Enforce `max_cascade_events` conservation cap on a single propagation batch."""
+        items = list(events or ())
+        if len(items) <= self.max_cascade_events:
+            return items, 0
+        truncated = len(items) - self.max_cascade_events
+        self.cascade_truncations += 1
+        return items[: self.max_cascade_events], truncated
 
     def start(self) -> None:
         self.online = True
@@ -718,6 +736,8 @@ class SpacePlace(Place):
     the place had been up for a while, else after `retry` seconds, doubling up to RETRY_MAX. Either
     way the life hears every entry after the last one it heard."""
 
+    _CHILD_GRACE_SECONDS = 3.0
+
     def __init__(self, row, tell, *, key=None, folder=None, act_timeout=ACT_SECONDS, reconnect_for=None,
                  retry=RETRY_SECONDS):
         super().__init__(row, tell)
@@ -728,6 +748,9 @@ class SpacePlace(Place):
         self.environment = None
         self.presence = None
         self.child = None
+        self._child_tree = None
+        self._child_grace = self._CHILD_GRACE_SECONDS
+        self._child_cleanup_lock = threading.Lock()
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._entering = None    # the token of the thread that is entering
@@ -741,7 +764,7 @@ class SpacePlace(Place):
         if self.key is not None and "--owner" not in args:
             # The identity this account belongs to may take the owner role there.
             args += ["--owner", self.key.identity]
-        from harness.sdk import python_path
+        from harness.sdk import ProcessTree, hidden_window_kwargs, python_path
 
         log = Path(self.folder or ".") / "logs" / f"place-{self.id}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -751,15 +774,47 @@ class SpacePlace(Place):
 
             kept = Credentials(data())
             secrets = {name: kept.secret(key) for name, key in self.row["secrets"].items() if kept.secret(key)}
-        from harness.sdk import hidden_window_kwargs
 
-        self.child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=log.open("ab"), cwd=self.folder,
-                                      env={**os.environ, **secrets,
-                                           "PYTHONPATH": python_path(os.environ.get("PYTHONPATH"))},
-                                      **hidden_window_kwargs())
-        line = self.child.stdout.readline()
+        spawn_kwargs = hidden_window_kwargs() if os.name == "nt" else {"start_new_session": True}
+        env = {
+            **os.environ,
+            **secrets,
+            "PYTHONPATH": python_path(os.environ.get("PYTHONPATH")),
+            "HARNESS_SPACE_WATCH_STDIN": "1",
+        }
+        with log.open("ab") as stderr_log:
+            child = subprocess.Popen(
+                args,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=stderr_log,
+                cwd=self.folder,
+                env=env,
+                **spawn_kwargs,
+            )
+        try:
+            tree = ProcessTree(child)
+        except Exception:
+            self._terminate_child(child, None)
+            raise
+        with self._lock:
+            if self._stop.is_set():
+                stopped_early = True
+            else:
+                stopped_early = False
+                self.child = child
+                self._child_tree = tree
+        if stopped_early:
+            self._terminate_child(child, tree)
+            raise RuntimeError(f"the space of {self.id} was closed while starting")
+        # Keep child.stdout open after reading the ready line until _watch()/_stop_child()
+        # closes it so the child never hits a premature broken pipe during normal operation.
+        try:
+            line = child.stdout.readline()
+        except (OSError, ValueError):
+            line = b""
         if not line:
-            raise RuntimeError(f"the space of {self.id} did not start (exit {self.child.poll()})")
+            raise RuntimeError(f"the space of {self.id} did not start (exit {child.poll()})")
         return json.loads(line)["space"]
 
     def start(self) -> None:
@@ -800,14 +855,16 @@ class SpacePlace(Place):
                         "source": f"presence/{self.presence}"}))
                     with self._lock:
                         stopped = self._stop.is_set()
+                        child = self.child
                         if not stopped:   # entered: losing it from now on enters again
                             self.environment, self.presence = environment, environment.presence
                             self._entered, self._entering = time.monotonic(), None
                     if stopped:
                         environment.close()
+                        self._stop_child()
                         return
                     self._set_online(True, environment)
-                    self._watch(self.child, environment)
+                    self._watch(child, environment)
                     return
                 except Exception as error:  # an environment that is not there yet: tried again, less often
                     if environment is not None:
@@ -873,25 +930,68 @@ class SpacePlace(Place):
 
         def wait():
             code = child.wait()
-            if child.stdout is not None:
-                child.stdout.close()
+            with self._child_cleanup_lock:
+                with self._lock:
+                    tree = self._child_tree if self.child is child else None
+                    if self.child is child:
+                        self._child_tree = None
+                if tree is not None:
+                    tree.terminate(force=False, grace=0.5)
+                stdin = getattr(child, "stdin", None)
+                if stdin is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        stdin.close()
+                stdout = getattr(child, "stdout", None)
+                if stdout is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        stdout.close()
             self._lose(environment, f"the process serving the space ended (exit {code})")
 
         threading.Thread(target=wait, name=f"place-{self.id}-serve", daemon=True).start()
 
-    def _stop_child(self) -> None:
-        child = self.child
-        if child is None:
-            return
-        if child.poll() is None:
-            child.terminate()
+    def _terminate_child_locked(self, child, tree) -> None:
+        """Gracefully signal stdin EOF, wait briefly, then terminate the process tree.
+        Caller must hold `self._child_cleanup_lock`."""
+        stdin = getattr(child, "stdin", None) if child is not None else None
+        if stdin is not None:
+            with contextlib.suppress(OSError, ValueError):
+                stdin.close()
+        if child is not None and child.poll() is None and stdin is not None:
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                child.wait(timeout=self._child_grace)
+        if tree is not None:
+            if child is None or child.poll() is None:
+                tree.terminate(force=True)
+            else:
+                tree.terminate(force=False, grace=0.5)
+        elif child is not None and child.poll() is None:
+            with contextlib.suppress(OSError):
+                child.terminate()
             try:
                 child.wait(10)
             except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(5)
-        if child.stdout is not None:
-            child.stdout.close()
+                with contextlib.suppress(OSError):
+                    child.kill()
+                with contextlib.suppress(OSError):
+                    child.wait(5)
+        if child is not None:
+            stdout = getattr(child, "stdout", None)
+            if stdout is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    stdout.close()
+
+    def _terminate_child(self, child, tree) -> None:
+        with self._child_cleanup_lock:
+            self._terminate_child_locked(child, tree)
+
+    def _stop_child(self) -> None:
+        with self._child_cleanup_lock:
+            with self._lock:
+                child = self.child
+                tree, self._child_tree = self._child_tree, None
+            if child is None and tree is None:
+                return
+            self._terminate_child_locked(child, tree)
 
     def _set_online(self, online, environment=None, *, reason=None) -> None:
         """Online (with `environment`, while it is the place's and connected with its presence)
@@ -1104,10 +1204,31 @@ class FolderPlace(Place):
         except (OSError, subprocess.SubprocessError):
             return None
 
+    def _raw_file_hashes(self, files: list[str]) -> dict[str, str]:
+        """Compute strict raw-byte SHA-256 digests for existing regular files under `self.folder`."""
+        from harness_agent.places.world_engine import raw_bytes_sha256, validate_relative_path
+
+        out: dict[str, str] = {}
+        for rel in files:
+            ok, clean, target = validate_relative_path(rel, root=self.folder)
+            if not ok or target is None or not target.is_file():
+                continue
+            try:
+                _raw, digest = raw_bytes_sha256(target)
+                out[clean] = digest
+            except OSError:
+                continue
+        return out
+
     def _emit_changes(self, pending: set[str]) -> None:
         files = sorted(pending)[:50]
         git_info = self._git_snapshot()
-        payload = {"files": files, **({"git": git_info} if git_info else {})}
+        file_hashes = self._raw_file_hashes(files)
+        payload = {
+            "files": files,
+            **({"file_hashes": file_hashes} if file_hashes else {}),
+            **({"git": git_info} if git_info else {}),
+        }
         self.tell(self.id, {"type": "folder.changed", "data": payload, "source": "outside"})
         if self.row.get("check") and not all(fnmatch.fnmatch(f, "*.md") for f in files):
             self.check()

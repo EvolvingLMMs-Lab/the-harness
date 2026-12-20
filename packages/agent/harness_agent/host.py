@@ -19,7 +19,7 @@ from harness_agent.memory import state
 from harness_agent.cli import model
 from harness_agent.sdk import Agent, Ghost  # noqa: F401  (harness.sdk.Ghost / harness.sdk.Agent)
 from harness_agent.memory.state import Identity
-from harness_agent.places.chats import INTERNAL_CHATS, MAIN
+from harness_agent.places.chats import INTERNAL_CHATS, MAIN, compact_commons_reactions, commons_reaction_segment
 from harness_agent.runtime.session import Session
 
 # Transparent HTTP/SSE API prefix alias: /api/ghost/* routes to the exact same handlers as /api/agent/*.
@@ -121,6 +121,19 @@ def _close_life(server, ident_id: str) -> None:
         live.close()
 
 
+def _detach_commons(server, ident_id: str) -> None:
+    service = (getattr(server, "background", None) or {}).get("agent")
+    if service is None:
+        return
+    space = getattr(service, "_commons", None)
+    if space is None:
+        return
+    if hasattr(space, "unregister_feed_listener"):
+        space.unregister_feed_listener(ident_id)
+    if hasattr(space, "unregister_member"):
+        space.unregister_member(ident_id)
+
+
 def _is_untouched_default(ident_id: str) -> bool:
     from harness_agent.places.chats import Chats
 
@@ -214,17 +227,117 @@ def avatar(server, body):
 def presets(server, body):
     """GET: SSOT presets catalog (8 cute ghost avatars, proactivity modes, base styles,
     3-way characteristics, trait tags, defaults, global owner_name).
-    POST {action: 'synthesize', spec, name?, lang?}: synthesize a SOUL.md draft."""
+    POST actions:
+    - `synthesize`: synthesize a SOUL.md draft from `{spec, name?, lang?, custom_text?, custom_lines?}`.
+    - `inspect`: detect whether an identity's (or raw text's) SOUL.md uses standard generated lines.
+    - `apply`: update an existing identity's SOUL.md and `agent.proactive` (enforcing explicit
+      `confirm_overwrite=True` whenever custom lines would be replaced)."""
     from harness_agent.identity import presets as presets_mod
 
-    if body.get("action") == "synthesize":
+    action = _one(body.get("action"))
+    if action == "synthesize":
         spec = body.get("spec") if isinstance(body.get("spec"), dict) else {}
+        extra_text = str(body.get("custom_text") or "")
+        extra_lines = body.get("custom_lines") if isinstance(body.get("custom_lines"), list) else None
         return {
             "soul": presets_mod.synthesize_soul(
                 spec,
                 name=str(body.get("name") or ""),
                 lang=str(body.get("lang") or "zh"),
+                extra_text=extra_text,
+                extra_lines=extra_lines,
             )
+        }
+    if action == "inspect":
+        lang = str(_one(body.get("lang")) or "zh")
+        if body.get("text") is not None and not _one(body.get("identity")):
+            raw_text = str(body.get("text") or "")
+            proactive = str(_one(body.get("proactive")) or "").strip() or None
+            parsed = presets_mod.parse_soul(raw_text, current_proactive=proactive, lang=lang)
+            return {**parsed, "raw_text": raw_text, "proactive": proactive or "on"}
+        target = _identity(body, allow_retired=True)
+        soul_path = target.directory / "SOUL.md"
+        raw_text = soul_path.read_text(encoding="utf-8") if soul_path.is_file() else ""
+        current_proactive = str(target.settings().get("proactive") or "on")
+        parsed = presets_mod.parse_soul(raw_text, current_proactive=current_proactive, lang=lang)
+        return {
+            **parsed,
+            "identity": target.id,
+            "name": target.name,
+            "raw_text": raw_text,
+            "proactive": current_proactive,
+        }
+    if action == "apply":
+        from harness.sdk import atomic_write
+
+        target = _identity(body, allow_retired=True)
+        req_lang = _one(body.get("lang"))
+        soul_path = target.directory / "SOUL.md"
+        raw_before = soul_path.read_text(encoding="utf-8") if soul_path.is_file() else ""
+        current_proactive = str(target.settings().get("proactive") or "on")
+        before = presets_mod.parse_soul(
+            raw_before,
+            current_proactive=current_proactive,
+            lang=str(req_lang or "zh"),
+        )
+        normalize = bool(body.get("normalize"))
+        keep_custom = bool(body.get("keep_custom", not normalize))
+        confirm_overwrite = bool(body.get("confirm_overwrite"))
+        if before["status"] == "custom" and not confirm_overwrite:
+            raise Problem(
+                "Custom SOUL.md requires confirmation before normalizing",
+                "Review the replacement and confirm before saving.",
+                code="confirm_required",
+            )
+        if before["status"] == "mixed" and not keep_custom and not confirm_overwrite:
+            raise Problem(
+                "Replacing custom lines in SOUL.md requires confirmation",
+                "Keep custom lines or confirm normalization before saving.",
+                code="confirm_required",
+            )
+
+        spec = body.get("spec") if isinstance(body.get("spec"), dict) else None
+        effective_lang = str(
+            req_lang if req_lang else (before["lang"] if before["status"] in ("standard", "mixed") else "zh")
+        )
+        soul_override = body.get("soul")
+        if isinstance(soul_override, str):
+            final_soul = soul_override
+        else:
+            if body.get("name") is not None:
+                name_val = str(body.get("name") or "")
+            elif before["status"] in ("standard", "mixed"):
+                name_val = before["detected_name"]
+            else:
+                name_val = "" if (target.name == "default" and target.id == "default") else target.name
+            extra_text = before["custom_text"] if (keep_custom and before["has_custom_lines"]) else ""
+            final_soul = presets_mod.synthesize_soul(
+                spec or before["spec"],
+                name=name_val,
+                lang=effective_lang,
+                extra_text=extra_text,
+            )
+
+        if final_soul.strip():
+            state.write_persona_md(target.directory, "SOUL.md", final_soul)
+        else:
+            atomic_write(soul_path, state.TEMPLATES["SOUL.md"])
+
+        proactive_mode = (spec or {}).get("proactive_mode") or _one(body.get("proactive_mode"))
+        if proactive_mode:
+            target.set_setting("proactive", presets_mod.proactive_setting_for(str(proactive_mode)), "agent")
+        elif _one(body.get("proactive")) in ("on", "learn_only", "off"):
+            target.set_setting("proactive", str(_one(body.get("proactive"))), "agent")
+
+        written = soul_path.read_text(encoding="utf-8") if soul_path.is_file() else ""
+        updated_proactive = str(target.settings().get("proactive") or "on")
+        return {
+            "ok": True,
+            "identity": target.id,
+            "name": target.name,
+            "proactive": updated_proactive,
+            "soul": written,
+            "parsed": presets_mod.parse_soul(written, current_proactive=updated_proactive, lang=effective_lang),
         }
     return presets_mod.catalog_payload()
 
@@ -315,6 +428,7 @@ def identity_change(server, body):
             user=combined_user or None,
             avatar_preset=avatar_preset,
             avatar_bytes=avatar_bytes,
+            access_mode=body.get("access_mode"),
         )
         if body.get("name") or body.get("soul") or combined_user:
             state.save(created.directory / "named.json", {"at": _time.time(), "source": "new"})
@@ -328,6 +442,7 @@ def identity_change(server, body):
     elif action == "delete":
         _close_life(server, name)
         state.delete(name)
+        _detach_commons(server, name)
     elif action == "setup":
         cur_id = str(name or state.resolve()).strip()
         display = str(body.get("name") or "").strip()
@@ -351,6 +466,7 @@ def identity_change(server, body):
             if _is_untouched_default(cur_id):
                 _close_life(server, cur_id)
                 state.delete(cur_id)
+                _detach_commons(server, cur_id)
         else:
             target = Identity(cur_id, create=False)
             if display:
@@ -430,6 +546,19 @@ def usage(server, body):
 def life(server, body):
     """The identity's life: alive, paused, busy chats, places."""
     return _life(server, body).status()
+
+
+def agent_state(server, body):
+    """GET /api/agent/state: SSOT live resident Life snapshot (including unified `world`)."""
+    found = _life(server, body)
+    chat_id = str(_one(body.get("chat")) or MAIN).strip() or MAIN
+    return found.state_snapshot(chat=chat_id)
+
+
+def world(server, body):
+    """GET /api/agent/world: SSOT read-only unified WorldEngine snapshot."""
+    found = _life(server, body)
+    return found.world.snapshot(agent_id=found.identity.id)
 
 
 def _flag(value) -> bool:
@@ -570,7 +699,15 @@ def _merge_commons_room_history(found, name: str, records: list[dict], *, limit:
     if j < len(records):
         merged.extend(records[j:])
     if limit is not None and len(merged) > limit:
-        merged = merged[-limit:]
+        # Synthetic history must not evict a real message whose cursor was already consumed.
+        merged = compact_commons_reactions(merged)
+        excess = len(merged) - limit
+        if excess > 0:
+            # Discard reaction extras, then the oldest synthetic rows. Real cursor rows stay put.
+            extras = [i for i, row in enumerate(merged) if commons_reaction_segment(row) is not None]
+            extras.extend(i for i, row in enumerate(merged) if row.get("commons_history"))
+            victims = set(extras[:excess])
+            merged = [row for i, row in enumerate(merged) if i not in victims]
     return merged
 
 
@@ -578,7 +715,8 @@ def chat(server, body):
     """GET {chat, after?, before?, all?, limit?, slim?}: cursor-paginated chat transcript and
     live reply state.
     - `before=<seq>`: fetch up to `limit` records strictly older than `before` (scroll-up history).
-    - `after=<seq>`: fetch records strictly newer than `after` (incremental catch-up).
+    - `after=<seq>`: fetch records strictly newer than `after`. Bounded Commons reads with
+      background included take the first page after the cursor. Other reads keep the tail.
     - `all=1` (or `limit=0`): unbounded read (e.g. full export).
     Returns `has_more` and `oldest_seq` for standard cursor pagination; `complete` is true when
     no older records remain."""
@@ -602,18 +740,22 @@ def chat(server, body):
             limit = None
     else:
         limit = 500
-    with found.chats.together():
-        # Together: a reply is either still being written or in the records, never both or neither.
+    room_of = getattr(found, "_commons_room_of", None)
+    room_page = limit is not None and callable(room_of) and bool(room_of(name))
+    options = dict(after=after, before=before, limit=limit, slim=slim, include_background=include_background)
+    if room_page:
+        # Capture the live reply with the SQLite snapshot, not after a long room scan.
         page = found.chats.read_page(
-            name,
-            after=after,
-            before=before,
-            limit=limit,
-            slim=slim,
-            include_background=include_background,
+            name, **options, commons_timeline=True, capture_live=lambda: _live_copy(found.live.get(name)),
         )
-        live = _live_copy(found.live.get(name))
+        live = page["live"]
+    else:
+        with found.chats.together():
+            page = found.chats.read_page(name, **options)
+            live = _live_copy(found.live.get(name))
     records = page["records"]
+    if room_page:
+        records = compact_commons_reactions(records)
     has_more = bool(page["has_more"])
     oldest_seq = page["oldest_seq"]
     newest_seq = page["newest_seq"]
@@ -1044,10 +1186,101 @@ def tree(server, body):
         found.tree.git_revert(str(body.get("ref") or name or ""))
     elif action == "git_cherry_pick":
         found.tree.git_cherry_pick(str(body.get("ref") or name or ""))
+    elif action in ("export_bundle", "share_gist", "merge_preview", "merge_apply"):
+        from harness_agent.tree import share as tree_share
+
+        if action == "export_bundle":
+            root_node = body.get("root_node") or None
+            include_skills = body.get("include_skills", True) is not False
+            try:
+                return tree_share.export_subtree(
+                    found.identity,
+                    tree=found.tree,
+                    root_node=str(root_node) if root_node else None,
+                    include_skills=include_skills,
+                )
+            except ValueError as exc:
+                raise Problem(
+                    str(exc),
+                    "check the subtree name or remove credentials before exporting",
+                    code="bad_request",
+                ) from exc
+        if action == "share_gist":
+            root_node = body.get("root_node") or None
+            include_skills = body.get("include_skills", True) is not False
+            confirmed = bool(body.get("confirm"))
+            try:
+                return tree_share.share_gist(
+                    found.identity,
+                    tree=found.tree,
+                    root_node=str(root_node) if root_node else None,
+                    include_skills=include_skills,
+                    public=bool(body.get("public")),
+                    confirm=(lambda _preview: True) if confirmed else None,
+                )
+            except (ValueError, OSError) as exc:
+                raise Problem(
+                    str(exc),
+                    "sign in with `gh auth login`, or copy the st1: share code / export JSON",
+                    code="bad_request",
+                ) from exc
+        for key, expected, msg, hint in (
+            ("exclude_nodes", list, "exclude_nodes must be a list of node names", "pass a JSON array of strings"),
+            (
+                "node_strategies",
+                dict,
+                "node_strategies must be an object",
+                "pass a JSON map of node name to strategy",
+            ),
+            (
+                "skill_strategies",
+                dict,
+                "skill_strategies must be an object",
+                "pass a JSON map of skill name to strategy",
+            ),
+            ("bundle", dict, "bundle must be a JSON object", "pass a valid .skilltree.json bundle object"),
+        ):
+            if body.get(key) is not None and not isinstance(body.get(key), expected):
+                raise Problem(msg, hint, code="bad_request")
+        src_id_raw = body.get("source_identity")
+        src_life = _life(server, {"identity": str(src_id_raw)}) if src_id_raw else None
+        excl_raw = body.get("exclude_nodes")
+        kwargs = {
+            "target_tree": found.tree,
+            "source_identity": src_life.identity if src_life else None,
+            "source_tree": src_life.tree if src_life else None,
+            "source_url": str(body.get("source_url") or "").strip() or None,
+            "bundle": body.get("bundle"),
+            "source_root": str(body.get("source_root") or "").strip() or None,
+            "target_parent": str(body.get("target_parent") or "").strip() or None,
+            "exclude_nodes": [str(x) for x in excl_raw if isinstance(x, str)] if excl_raw is not None else None,
+            "default_strategy": str(body.get("default_strategy") or "skip"),
+            "node_strategies": body.get("node_strategies"),
+            "skill_strategies": body.get("skill_strategies"),
+            "include_skills": body.get("include_skills", True) is not False,
+        }
+        try:
+            if action == "merge_preview":
+                out = tree_share.preview_import(found.identity, **kwargs)
+                out.pop("_plan", None)
+                return out
+            applied = tree_share.apply_import(
+                found.identity,
+                enable_imported=body.get("enable_imported", True) is not False,
+                **kwargs,
+            )
+        except (ValueError, OSError) as exc:
+            raise Problem(
+                str(exc),
+                "check the import source, bundle format, and conflict strategies",
+                code="bad_request",
+            ) from exc
+        return {**found.tree.full(), **applied}
     elif action:
         raise Problem(
             f"no action {action!r} for the tree",
-            "the actions are add, edit, move, wrap, enable, disable, remove, simulate, and git_*",
+            "the actions are add, edit, move, wrap, enable, disable, remove, simulate, "
+            "export_bundle, share_gist, merge_preview, merge_apply, and git_*",
             code="no_action",
         )
     if body.get("all") is True or _flag(body.get("all")):
@@ -1230,6 +1463,39 @@ def settings(server, body):
                         live_place.row.pop("proactive", None)
                     else:
                         live_place.row["proactive"] = value
+        elif section == "access":
+            from harness.sdk import access as access_mod, connectors as connectors_mod, data as harness_data
+
+            data_dir = getattr(getattr(server, "app", None), "directory", None) or harness_data()
+            with _access_policy_lock(identity):
+                cur = identity.access_policy()
+                try:
+                    if key == "mode":
+                        known_mcp = [r["name"] for r in connectors_mod.mcp_servers(data_dir) if r.get("name")]
+                        app_obj = getattr(server, "app", None)
+                        known_skills = [
+                            r["name"]
+                            for r in ((app_obj.skills().get("skills") or ()) if app_obj is not None and hasattr(app_obj, "skills") else ())
+                            if r.get("name") and not r.get("locked")
+                        ]
+                        nxt = access_mod.set_mode(cur, str(value or "all"), known_mcp=known_mcp, known_skills=known_skills)
+                    elif key.startswith("capability."):
+                        cap = key.removeprefix("capability.")
+                        nxt = access_mod.set_capability(cur, cap, _require_access_bool(value, "value"))
+                    elif key.startswith("mcp."):
+                        sname = key.removeprefix("mcp.")
+                        nxt = access_mod.set_item_access(cur, "mcp", sname, _require_access_bool(value, "value"))
+                    elif key.startswith("skill."):
+                        sname = key.removeprefix("skill.")
+                        nxt = access_mod.set_item_access(cur, "skills", sname, _require_access_bool(value, "value"))
+                    else:
+                        raise ValueError(f"no access setting {section}.{key}")
+                except ValueError as error:
+                    raise Problem(str(error), "use access.mode, access.capability.<name>, access.mcp.<name>, or access.skill.<name>",
+                                  code="setting_value") from None
+                identity.set_access_policy(nxt)
+            if hasattr(found, "invalidate_sessions_for_access"):
+                found.invalidate_sessions_for_access()
         else:
             from harness.sdk import check_setting, data as harness_data, model_list
 
@@ -1438,6 +1704,7 @@ def take(server, body):
         identity = _identity(body, allow_retired=True)
         result = taking.retire(identity, notify_host=False)
         _close_life(server, identity.id)
+        _detach_commons(server, identity.id)
         return {**result, "paused_in_host": True}
     if action == "unretire":
         identity = _identity(body, allow_retired=True)
@@ -1559,7 +1826,9 @@ def react(server, body):
     name = _one(body.get("chat")) or "main"
     res = found.react_message(
         name,
-        {"reaction": body.get("reaction"), "target_seq": body.get("target_seq")},
+        {"reaction": body.get("reaction"), "target_seq": body.get("target_seq"),
+         "message_id": body.get("message_id"), "active": body.get("active", True),
+         "expected_reaction_rev": body.get("expected_reaction_rev")},
         from_owner=True,
     )
     if res.get("error"):
@@ -1604,7 +1873,7 @@ def commons(server, body):
         return {
             "rooms": rooms,
             "room": detail["room"],
-            "messages": detail["messages"],
+            "messages": [{"reaction_rev": 0, **msg} for msg in detail["messages"]],
             "members": detail["members"],
             "files": space.list_files(),
             "files_dir": str(space.files_dir),
@@ -1666,16 +1935,23 @@ def commons(server, body):
             "message": msg,
         }
     if action == "react":
+        from harness_agent.places.commons import StaleReaction
+
         owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
         try:
-            rec = space.add_reaction(
+            rec = space.set_reaction(
                 room,
                 str(body.get("reaction") or ""),
                 message_id=body.get("message_id"),
+                target_seq=body.get("target_seq"),
+                active=body.get("active", True),
+                expected_reaction_rev=body.get("expected_reaction_rev"),
                 sender_id="owner",
                 sender_name=owner_name,
                 from_owner=True,
             )
+        except StaleReaction as err:
+            raise Problem(str(err), "refresh the message and check your reaction", code="stale_reaction") from None
         except ValueError as err:
             raise Problem(str(err), "provide a short reaction and valid message", code="bad_reaction") from None
         return {"ok": True, "reaction": rec}
@@ -1839,8 +2115,234 @@ def feeds(server, body):
     raise Problem(f"unknown feeds action {action!r}", "use subscribe, unsubscribe, or poll", code="no_action")
 
 
-api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "showcase": showcase, "feeds": feeds, "opened": opened,
+def _all_global_skills(server, data_dir):
+    app_obj = getattr(server, "app", None)
+    if app_obj is not None and hasattr(app_obj, "skills"):
+        got = app_obj.skills() or {}
+        return list(got.get("skills") or ()), list(got.get("shared_libraries") or ())
+    return [], []
+
+
+def _capabilities_status(server, data_dir) -> dict:
+    from pathlib import Path
+    from harness.sdk import Settings, access as access_mod
+
+    values = Settings(Path(data_dir)).get()
+    search_provider = str((values.get("search") or {}).get("provider") or "auto").strip().lower()
+    agent_depth = int((values.get("limits") or {}).get("agent_depth") or 0)
+    app_obj = getattr(server, "app", None)
+    installed_pkgs = set()
+    if app_obj is not None and hasattr(app_obj, "packages"):
+        try:
+            installed_pkgs = {row["name"] for row in app_obj.packages.installed() if row.get("enabled", True)}
+        except Exception:
+            installed_pkgs = set()
+    has_browser = (
+        bool(app_obj._has_browser_provider())
+        if (app_obj is not None and hasattr(app_obj, "_has_browser_provider"))
+        else ("browser" in installed_pkgs or not installed_pkgs)
+    )
+    has_desktop = (
+        any(access_mod.is_desktop_kind(e.get("value")) for e in (app_obj.workspaces.environments() or ()))
+        if (app_obj is not None and hasattr(app_obj, "workspaces"))
+        else ("computer" in installed_pkgs or not installed_pkgs)
+    )
+    return {
+        "web_search": {"global_on": search_provider != "off", "provider": search_provider},
+        "browser": {"global_on": has_browser},
+        "desktop": {"global_on": has_desktop},
+        "subagents": {"global_on": agent_depth > 0, "depth": agent_depth},
+    }
+
+
+def _require_access_bool(raw, field: str = "allowed") -> bool:
+    if not isinstance(raw, bool):
+        raise ValueError(f"{field} must be a boolean")
+    return raw
+
+
+def _access_policy_lock(ident):
+    return state.access_policy_lock(ident)
+
+
+def _invalidate_live_access(server, identity_id: str) -> None:
+    service = (getattr(server, "background", None) or {}).get("agent")
+    if service is None:
+        return
+    try:
+        live = None
+        if hasattr(service, "lives") and isinstance(service.lives, dict):
+            live = service.lives.get(identity_id)
+        elif hasattr(service, "life"):
+            live = service.life(identity_id)
+        if live is not None and hasattr(live, "invalidate_sessions_for_access"):
+            live.invalidate_sessions_for_access()
+    except Exception:
+        pass
+
+
+def access(server, body):
+    """GET/POST /api/agent/access: per-bot access policy & SSOT capability catalog."""
+    from pathlib import Path
+    from harness.sdk import access as access_mod, connectors as connectors_mod, data as harness_data
+    from harness_agent.memory.learning import Learning
+
+    app_dir = getattr(getattr(server, "app", None), "directory", None)
+    data_dir = Path(app_dir) if app_dir else Path(harness_data())
+    ag_root = state.agents_root()
+
+    action = str(_one(body.get("action")) or "").strip().lower()
+    raw_id = _one(body.get("identity"))
+
+    def _load_identity(ident_id: str):
+        return Identity(ident_id, root=ag_root, create=False)
+
+    mcp_rows = connectors_mod.mcp_servers(data_dir)
+    global_skills, shared_libs = _all_global_skills(server, data_dir)
+    known_mcp = [r["name"] for r in mcp_rows if r.get("name")]
+    known_skills = [r["name"] for r in global_skills if r.get("name") and not r.get("locked")]
+
+    result = None
+    if action:
+        try:
+            if action == "set_mode":
+                if not raw_id:
+                    raise ValueError("identity is required")
+                ident = _load_identity(raw_id)
+                with _access_policy_lock(ident):
+                    nxt = access_mod.set_mode(
+                        ident.access_policy(),
+                        str(body.get("mode") or "all"),
+                        known_mcp=known_mcp,
+                        known_skills=known_skills,
+                    )
+                    ident.set_access_policy(nxt)
+                _invalidate_live_access(server, ident.id)
+                result = {"identity": ident.id, "access": nxt}
+            elif action == "set_item":
+                if not raw_id:
+                    raise ValueError("identity is required")
+                ident = _load_identity(raw_id)
+                domain = str(body.get("domain") or "").strip().lower()
+                name = str(body.get("name") or "").strip()
+                allowed = _require_access_bool(body.get("allowed"), "allowed")
+                with _access_policy_lock(ident):
+                    nxt = access_mod.set_item_access(ident.access_policy(), domain, name, allowed)
+                    ident.set_access_policy(nxt)
+                _invalidate_live_access(server, ident.id)
+                result = {"identity": ident.id, "access": nxt}
+            elif action == "set_item_bots":
+                domain = str(body.get("domain") or "").strip().lower()
+                name = str(body.get("name") or "").strip()
+                bots_raw = body.get("bots")
+                if not isinstance(bots_raw, list):
+                    raise ValueError("bots must be a list of identity ids")
+                wanted = {str(b).strip() for b in bots_raw if str(b).strip()}
+                updated_ids = []
+                for bid in state.identities(ag_root):
+                    ident = _load_identity(bid)
+                    if (ident.directory / state.RETIRED).exists():
+                        continue
+                    with _access_policy_lock(ident):
+                        nxt = access_mod.set_item_access(ident.access_policy(), domain, name, bid in wanted)
+                        ident.set_access_policy(nxt)
+                    _invalidate_live_access(server, bid)
+                    updated_ids.append(bid)
+                result = {"domain": domain, "name": name, "bots": sorted(wanted), "updated": updated_ids}
+            elif action == "set_capability":
+                if not raw_id:
+                    raise ValueError("identity is required")
+                ident = _load_identity(raw_id)
+                cap = str(body.get("capability") or "").strip().lower()
+                allowed = _require_access_bool(body.get("allowed"), "allowed")
+                with _access_policy_lock(ident):
+                    nxt = access_mod.set_capability(ident.access_policy(), cap, allowed)
+                    ident.set_access_policy(nxt)
+                _invalidate_live_access(server, ident.id)
+                result = {"identity": ident.id, "access": nxt}
+            else:
+                raise Problem(
+                    f"no action {action!r} for access",
+                    "the actions are set_mode, set_item, set_item_bots and set_capability",
+                    code="no_action",
+                )
+        except Problem:
+            raise
+        except ValueError as error:
+            raise Problem(str(error), "check identity, domain, item name, and mode", code="bad_access") from None
+
+    current_id = None
+    try:
+        current_id = state.current(ag_root)
+    except Exception:
+        current_id = None
+    all_ids = state.identities(ag_root)
+    identities_rows = []
+    target_ident = None
+
+    def _learned_for(ident_obj):
+        from types import SimpleNamespace
+
+        service = (getattr(server, "background", None) or {}).get("agent")
+        live = None
+        if service is not None:
+            if hasattr(service, "lives") and isinstance(service.lives, dict):
+                live = service.lives.get(ident_obj.id)
+            elif hasattr(service, "life"):
+                try:
+                    live = service.life(ident_obj.id)
+                except Exception:
+                    live = None
+        if live is not None and hasattr(live, "learning"):
+            rows = live.learning.skills()
+            for r in rows:
+                src = r.get("source") or {}
+                if src.get("chat") and src.get("time"):
+                    src["expired"] = live.chats.expired(src["chat"], src["time"])
+            return rows
+        return Learning(SimpleNamespace(identity=ident_obj, clock=time.time)).skills()
+
+    for bid in all_ids:
+        ident = _load_identity(bid)
+        is_retired = (ident.directory / state.RETIRED).exists()
+        pol = ident.access_policy()
+        identities_rows.append({
+            "id": ident.id,
+            "name": ident.name,
+            "moved": is_retired,
+            "current": ident.id == current_id,
+            **ident.avatar_info(),
+            "access": pol,
+        })
+        if raw_id and ident.id == raw_id:
+            target_ident = ident
+
+    if target_ident is None and raw_id:
+        raise Problem(f"no identity {raw_id!r}", "choose an existing Ghost Bot", code="no_identity")
+    if target_ident is None and identities_rows:
+        chosen_row = next((r for r in identities_rows if r.get("current") and not r.get("moved")), identities_rows[0])
+        target_ident = _load_identity(chosen_row["id"])
+
+    target_access = target_ident.access_policy() if target_ident is not None else access_mod.normalize_access(None)
+    learned_skills = _learned_for(target_ident) if target_ident is not None else []
+    caps = _capabilities_status(server, data_dir)
+
+    return {
+        "identity": target_ident.id if target_ident is not None else None,
+        "access": target_access,
+        "catalog": access_mod.describe_catalog(),
+        "identities": identities_rows,
+        "mcp_servers": mcp_rows,
+        "global_skills": global_skills,
+        "shared_libraries": shared_libs,
+        "learned_skills": learned_skills,
+        "capabilities": caps,
+        **({"result": result} if result is not None else {}),
+    }
+
+
+api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "access": access, "take": take, "calendar": calendar, "summary": summary,
+       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "world": world, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "showcase": showcase, "feeds": feeds, "opened": opened,
        "queue": queue, "stop": stop, "background/stop": background_stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}

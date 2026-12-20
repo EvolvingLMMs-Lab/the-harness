@@ -75,7 +75,8 @@ COMMANDS = {
     "memory": Command(words="[N]", aliases=("instructions",),
                       note="The instruction files (AGENTS.md) and what it remembers; N: open that file"),
     "rules": Command(words="[name]", note="View global, project, and persona rules"),
-    "customizations": Command(note="Library, skills, memory, rules, and MCP"),
+    "access": Command(note="Configure this identity's Tools & Access"),
+    "customizations": Command(note="Library, skills, memory, rules, MCP, and Tools & Access"),
     "skills": Command(words="[sources]", note="The skills it has: each is also a command, /name; sources: where "
                                              "skills come from"),
     "library": Command(note="What it learned: an identity's skills, its tree of reactions and its memory; this "
@@ -91,7 +92,7 @@ COMMANDS = {
     "version": Command(note="The version of The Harness and where it runs"),
     "calendar": Command(note="The identity's calendar by day, week and month: what it did, who (tree, on its own, "
                              "you), outcomes, refusals, when it slept; add, edit, remove, undo; pause its own work"),
-    "commons": Command(words="[room | send <room> <text> | react <room> <id> <reaction> | new <room>]",
+    "commons": Command(words="[room | send <room> <text> | react/unreact <room> <id> <reaction> | new <room>]",
                        note="Local multi-agent Commons rooms: list rooms, read messages, send, react, create room"),
     "showcase": Command(words="[list | view <id> | remove <id>]",
                         note="Passive Showcase of works published by this identity"),

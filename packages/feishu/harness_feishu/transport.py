@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import os
+import subprocess
 import sys
 import time
 import uuid
@@ -18,6 +20,47 @@ from agent_space.space import Failed, Refused, Uncertain
 DOMAINS = {"feishu": "https://open.feishu.cn", "lark": "https://open.larksuite.com"}
 TOKEN_ERRORS = {99991661, 99991663, 99991664, 99991665, 99991668}
 TIMEOUT = 20
+DEFAULT_STREAM_ELEMENT_ID = "md_body"
+CARD_HEADER_TEMPLATES = (
+    "blue", "wathet", "turquoise", "green", "yellow", "orange", "red",
+    "carmine", "violet", "purple", "indigo", "grey", "default",
+)
+
+
+def build_markdown_card(
+    markdown: str,
+    *,
+    title: str | None = None,
+    template: str = "blue",
+    streaming: bool = False,
+    element_id: str = DEFAULT_STREAM_ELEMENT_ID,
+    summary: str | None = None,
+) -> dict:
+    """Build a Feishu Card JSON 2.0 payload with a markdown body element."""
+    config: dict[str, object] = {"update_multi": True, "wide_screen_mode": True}
+    if streaming:
+        config["streaming_mode"] = True
+        config["streaming_config"] = {
+            "print_frequency_ms": {"default": 50},
+            "print_step": {"default": 2},
+            "print_strategy": "fast",
+        }
+    if summary is not None:
+        config["summary"] = {"content": summary}
+    element: dict[str, object] = {"tag": "markdown", "content": markdown}
+    if element_id:
+        element["element_id"] = element_id
+    card: dict[str, object] = {
+        "schema": "2.0",
+        "config": config,
+        "body": {"elements": [element]},
+    }
+    if title:
+        card["header"] = {
+            "title": {"tag": "plain_text", "content": title},
+            "template": template or "blue",
+        }
+    return card
 
 
 class FeishuAPI:
@@ -102,6 +145,9 @@ class FeishuAPI:
                 if method == "POST" and path.startswith("/open-apis/im/v1/messages"):
                     raise Uncertain("feishu.delivery_unknown", "no valid receipt from Feishu",
                                     known={"handed_to_http": True}, unconfirmed=["delivered"]) from None
+                if method == "PATCH" and path.startswith("/open-apis/cardkit/v1/cards/") and path.endswith("/settings"):
+                    raise Uncertain("feishu.delivery_unknown", "no valid receipt from Feishu",
+                                    known={"handed_to_http": True}, unconfirmed=["streaming_stopped"]) from None
                 raise Failed("feishu.transport", "no valid receipt from Feishu") from None
             if payload["code"] == 0:
                 return payload
@@ -121,8 +167,8 @@ class FeishuAPI:
             raise Failed("feishu.api_error", "bot info receipt has no open_id")
         return bot
 
-    async def send_text(self, chat, text, *, reply_to=None, in_thread=False):
-        body = {"msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False), "uuid": str(uuid.uuid4())}
+    async def _send_message(self, chat, msg_type, content, *, reply_to=None, in_thread=False):
+        body = {"msg_type": msg_type, "content": json.dumps(content, ensure_ascii=False), "uuid": str(uuid.uuid4())}
         if reply_to:
             path = f"/open-apis/im/v1/messages/{quote(reply_to, safe='')}/reply"
             body["reply_in_thread"] = bool(in_thread)
@@ -137,6 +183,48 @@ class FeishuAPI:
             raise Uncertain("feishu.delivery_unknown", "Feishu accepted the request without a message ID",
                             known={"accepted": True}, unconfirmed=["delivered"])
         return data
+
+    async def send_text(self, chat, text, *, reply_to=None, in_thread=False):
+        return await self._send_message(chat, "text", {"text": text}, reply_to=reply_to, in_thread=in_thread)
+
+    async def send_card(self, chat, card, *, reply_to=None, in_thread=False):
+        return await self._send_message(chat, "interactive", card, reply_to=reply_to, in_thread=in_thread)
+
+    async def add_reaction(self, message_id, emoji):
+        path = f"/open-apis/im/v1/messages/{quote(message_id, safe='')}/reactions"
+        payload = await self.request("POST", path, {"reaction_type": {"emoji_type": emoji}})
+        data = payload.get("data") or {}
+        reaction_id = data.get("reaction_id")
+        if not isinstance(reaction_id, str) or not reaction_id:
+            raise Uncertain("feishu.delivery_unknown", "Feishu accepted the reaction without a reaction_id",
+                            known={"accepted": True}, unconfirmed=["reaction_id"])
+        return data
+
+    async def delete_reaction(self, message_id, reaction_id):
+        path = f"/open-apis/im/v1/messages/{quote(message_id, safe='')}/reactions/{quote(reaction_id, safe='')}"
+        payload = await self.request("DELETE", path)
+        return payload.get("data") or {}
+
+    async def create_card(self, card):
+        payload = await self.request("POST", "/open-apis/cardkit/v1/cards",
+                                     {"type": "card_json", "data": json.dumps(card, ensure_ascii=False)})
+        data = payload.get("data") or {}
+        if not data.get("card_id"):
+            raise Failed("feishu.api_error", "card creation receipt has no card_id")
+        return data
+
+    async def update_card_content(self, card_id, element_id, content, *, sequence, uuid_str=None):
+        path = f"/open-apis/cardkit/v1/cards/{quote(card_id, safe='')}/elements/{quote(element_id, safe='')}/content"
+        body = {"content": content, "sequence": int(sequence), "uuid": uuid_str or str(uuid.uuid4())}
+        payload = await self.request("PUT", path, body)
+        return payload.get("data") or {}
+
+    async def update_card_settings(self, card_id, settings, *, sequence, uuid_str=None):
+        path = f"/open-apis/cardkit/v1/cards/{quote(card_id, safe='')}/settings"
+        body = {"settings": json.dumps(settings, ensure_ascii=False),
+                "sequence": int(sequence), "uuid": uuid_str or str(uuid.uuid4())}
+        payload = await self.request("PATCH", path, body)
+        return payload.get("data") or {}
 
     async def groups(self):
         groups, page_token = [], ""
@@ -167,17 +255,31 @@ class WebSocketEvents:
             raise ValueError("domain must be feishu or lark")
         self.app_id, self.app_secret, self.domain = app_id, app_secret, domain
         self.process = None
+        self._atexit_registered = False
+
+    def _register_atexit(self):
+        if not self._atexit_registered:
+            atexit.register(self.close_sync)
+            self._atexit_registered = True
+
+    def _unregister_atexit(self):
+        if self._atexit_registered:
+            atexit.unregister(self.close_sync)
+            self._atexit_registered = False
 
     async def run(self, on_event, on_online):
         env = {**os.environ, "HARNESS_FEISHU_APP_SECRET": self.app_secret}
         # Installed Harness packages are activated on sys.path, not necessarily
         # PYTHONPATH. Carry that activation into the SDK child process.
         env["PYTHONPATH"] = os.pathsep.join(str(p) for p in sys.path if p)
-        self.process = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "harness_feishu.gateway", "--app-id", self.app_id, "--domain", self.domain,
-            env=env, stdout=asyncio.subprocess.PIPE, limit=4 * 1024 * 1024)
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "harness_feishu.gateway", "--app-id", self.app_id,
+            "--domain", self.domain, "--watch-stdin",
+            env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=4 * 1024 * 1024)
+        self.process = process
+        self._register_atexit()
         try:
-            while line := await self.process.stdout.readline():
+            while line := await process.stdout.readline():
                 item = json.loads(line)
                 if item.get("type") == "event":
                     on_event(item["data"])
@@ -185,7 +287,7 @@ class WebSocketEvents:
                     on_online(bool(item["online"]))
                 elif item.get("type") == "error":
                     raise RuntimeError(item["message"])
-            code = await self.process.wait()
+            code = await process.wait()
             raise RuntimeError(f"Feishu WebSocket worker exited ({code})")
         finally:
             on_online(False)
@@ -193,13 +295,66 @@ class WebSocketEvents:
 
     async def close(self):
         process = self.process
-        if process is not None and process.returncode is None:
+        if process is None:
+            self._unregister_atexit()
+            return
+        if process.stdin is not None:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+        if process.returncode is None:
             try:
                 process.terminate()
             except ProcessLookupError:
-                return
+                pass
+            else:
+                try:
+                    await asyncio.wait_for(process.wait(), 5)
+                except asyncio.TimeoutError:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                    await process.wait()
+        self.process = None
+        self._unregister_atexit()
+
+    def close_sync(self, timeout=2.0):
+        """Synchronously terminate and reap the gateway worker during process exit."""
+        process = self.process
+        self.process = None
+        self._unregister_atexit()
+        if process is None:
+            return
+        if process.stdin is not None:
             try:
-                await asyncio.wait_for(process.wait(), 5)
-            except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
+                process.stdin.close()
+            except OSError:
+                pass
+        if process.returncode is not None:
+            return
+        transport = getattr(process, "_transport", None)
+        popen = transport.get_extra_info("subprocess") if transport is not None else None
+        if popen is not None and hasattr(popen, "poll") and hasattr(popen, "wait"):
+            if popen.poll() is None:
+                try:
+                    popen.terminate()
+                except OSError:
+                    pass
+                try:
+                    popen.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    try:
+                        popen.kill()
+                    except OSError:
+                        pass
+                    try:
+                        popen.wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        pass
+            return
+        try:
+            process.terminate()
+        except (ProcessLookupError, OSError):
+            pass

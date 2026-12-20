@@ -2,14 +2,38 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import copy
+from datetime import date as Date, datetime, timezone
 import fnmatch
 import json
+from pathlib import Path
+import re
+import threading
+import traceback
 
 from harness_agent.memory.state import read, save
 from harness_agent.places import places as places_module
 from harness_agent.places.chats import MAIN, MAINTENANCE
-from harness_agent.tree.reactions import FACTS, SEED_NODE_NAMES, is_executable_skill_row
+from harness_agent.tree.reactions import (
+    FACTS,
+    SEED_NODE_NAMES,
+    ModulatedTreeDispatcher,
+    TickResult,
+    is_executable_skill_row,
+)
+
+
+def _dispatcher_of(obj_or_tree) -> ModulatedTreeDispatcher | None:
+    """Resolve or bind the `ModulatedTreeDispatcher` for a `Life`, `_LifeTreeMixin`, or `Tree`."""
+    tree = getattr(obj_or_tree, "tree", obj_or_tree)
+    if tree is None:
+        return None
+    disp = getattr(tree, "dispatcher", None)
+    if isinstance(disp, ModulatedTreeDispatcher):
+        return disp
+    if hasattr(tree, "next_flip_time") and hasattr(tree, "dynamics"):
+        return ModulatedTreeDispatcher(tree)
+    return None
 
 
 def _node_source(node: dict) -> str:
@@ -29,9 +53,870 @@ def _node_source(node: dict) -> str:
 class _LifeTreeMixin:
     """Behavior Tree evolution, memory echo, consolidation rollback, state snapshot, and quiet review."""
 
+    def _auto_upgrade_tree_on_boot(self) -> None:
+        """Automatically apply lossless tree migration at startup when eligible (zero manual CLI chore)."""
+        try:
+            from harness_agent.tree.migration import auto_upgrade_if_eligible
+
+            self._boot_upgrade_report = auto_upgrade_if_eligible(self.identity)
+        except Exception:
+            self._boot_upgrade_report = None
+
+    def _record_precursor(self, node_name: str, event_kind: str, chat: str, now: float) -> None:
+        """Record a recent non-wake precursor node firing for causal credit propagation."""
+        clean_node = str(node_name or "").strip()
+        if not clean_node:
+            return
+        # Posture/silence leaves (`body` / `nothing`) change nothing outside: they cannot cause a
+        # later wake, so they never enter the causal chain (no credit, no blame by association).
+        dyn = getattr(getattr(self, "tree", None), "dynamics", None)
+        if clean_node in (getattr(dyn, "passive_nodes", None) or ()):
+            return
+        buf = getattr(self, "_recent_precursors", None)
+        if not isinstance(buf, list):
+            buf = []
+            self._recent_precursors = buf
+        buf.append((clean_node, str(event_kind or ""), float(now), str(chat or MAIN)))
+        if len(buf) > 24:
+            del buf[:-24]
+
+    def _recent_precursors_for(self, chat: str, now: float, *, window: float = 1800.0) -> list[str]:
+        """Return recent causal precursor node names (most recent first) within `window` seconds."""
+        buf = getattr(self, "_recent_precursors", None)
+        if not isinstance(buf, list) or not buf:
+            return []
+        cutoff = float(now) - max(1.0, float(window))
+        out: list[str] = []
+        for nname, _ek, ts, c in reversed(buf):
+            if ts < cutoff:
+                continue
+            if c not in (chat, MAIN) and chat != MAIN:
+                continue
+            if nname not in out:
+                out.append(nname)
+                if len(out) >= 6:
+                    break
+        return out
+
+    def _build_drive_loops(
+        self,
+        *,
+        now: float,
+        last_act: float,
+        has_pending_work: bool,
+    ) -> tuple[int, list[dict]]:
+        """Build objective open loops for continuous cognitive dynamics & analytic flip-clock crossings."""
+        unread_world_changes = 0
+        oldest_pending_ts: float | None = None
+        world = getattr(self, "world", None)
+        if world is not None:
+            try:
+                pending_world = world.pending_for(self.identity.id)
+                unread_world_changes = len(pending_world)
+                for pev in pending_world:
+                    pts = pev.get("time") if isinstance(pev, dict) else None
+                    if isinstance(pts, (int, float)) and pts > 0:
+                        if oldest_pending_ts is None or float(pts) < oldest_pending_ts:
+                            oldest_pending_ts = float(pts)
+            except Exception:
+                unread_world_changes = 0
+        loops: list[dict] = []
+        try:
+            for item in self.intentions.all() if hasattr(self, "intentions") else ():
+                if not isinstance(item, dict):
+                    continue
+                st = str(item.get("status") or "").strip().lower()
+                if st not in ("active", "incubating"):
+                    continue
+                created = float(item.get("created") or item.get("touched_at") or last_act or now)
+                itags = {"world", "explore", "probe"}
+                for k in ("kind", "place"):
+                    v = str(item.get(k) or "").strip().lower()
+                    if v:
+                        itags.add(v)
+                loops.append({
+                    "id": str(item.get("id") or ""),
+                    "status": st,
+                    "created_at": created,
+                    "salience": 0.45 if st == "active" else 0.28,
+                    "tau_seconds": 3600.0,
+                    "tags": sorted(itags),
+                })
+        except Exception:
+            pass
+        if unread_world_changes > 0:
+            loops.append({
+                "id": "world_unread_changes",
+                "status": "active",
+                "created_at": oldest_pending_ts if oldest_pending_ts is not None else max(0.0, now - 60.0),
+                "salience": round(min(0.65, 0.28 + 0.10 * unread_world_changes), 4),
+                "tau_seconds": 240.0,
+                "tags": ["world", "explore", "probe", "novelty"],
+            })
+        if not has_pending_work:
+            loops.append({
+                "id": "ambient_quiet_tension",
+                "status": "incubating",
+                "created_at": float(last_act),
+                "salience": 0.42,
+                "tau_seconds": 600.0,
+                "tags": ["idle", "body", "rest", "world", "explore"],
+            })
+        return unread_world_changes, loops
+
+    @property
+    def modulated_dispatcher(self) -> ModulatedTreeDispatcher | None:
+        """Return the `ModulatedTreeDispatcher` bound to `self.tree`."""
+        return _dispatcher_of(getattr(self, "tree", None))
+
+    def dispatch_modulated(
+        self,
+        chat: str = MAIN,
+        event: dict | None = None,
+        *,
+        view: dict | None = None,
+        now: float | None = None,
+    ) -> TickResult:
+        """Dispatch an event or situational Blackboard view through `ModulatedTreeDispatcher`
+        and forward matched control leaves to `self._answer` once (zero double `record_wake`)."""
+        disp = _dispatcher_of(getattr(self, "tree", None))
+        if disp is None:
+            return TickResult()
+        if view is not None:
+            eff_view = {**view, **({"event": event} if event is not None else {}), **({"now": float(now)} if now is not None else {})}
+        elif callable(getattr(self, "_view", None)):
+            eff_view = self._view(event, chat=chat, **({"now": float(now)} if now is not None else {}))
+        else:
+            ts = float(now) if now is not None else (float(self.clock()) if callable(getattr(self, "clock", None)) else 0.0)
+            eff_view = {"event": event, "facts": {}, "now": ts}
+        res = disp.dispatch(eff_view, judge_event=(eff_view.get("event") is not None), record_use=True)
+        answer_fn = getattr(self, "_answer", None)
+        if callable(answer_fn):
+            for taken in res.taken:
+                path = taken.get("path") or ()
+                if len(path) >= 2 and path[1] == "self_maintenance":
+                    continue
+                answer_fn(chat, taken, eff_view.get("event"), view=eff_view)
+                break
+        return res
+
+    def _tick_drive_flip(self, sit_view: dict, *, now: float) -> None:
+        """Analytic flip-clock evaluation for every modulated competition selector (`paced_own`,
+        `cognitive_branches`, or any grown one): zero polling timers — dispatches `world.idle` ONLY
+        when an enabled competition child crosses all `(refractory, gamma(t), drive_gte)` gates
+        or at `next_flip_time`."""
+        if getattr(self, "busy", None) or getattr(self, "asleep_since", None) or getattr(self, "paused", False):
+            return
+        disp = _dispatcher_of(getattr(self, "tree", None))
+        if disp is None:
+            return
+        disp.tick_drive_flip(self, sit_view, now=now, default_chat=MAIN)
+
+    # ── Zero-polling loop wake clock ──
+    #
+    # `Life._loop()` sleeps until the earliest instant at which some piece of state can change
+    # by the passage of time alone. Everything else (a new event, a settled turn, a tool call that
+    # adds an intention or edits the tree) arrives through the inbox and makes the loop re-plan.
+
+    # Probe offsets (seconds) for the situation-condition clock; a change between two adjacent
+    # probes is bisected down to `_SITUATION_CLOCK_RESOLUTION`.
+    _SITUATION_CLOCK_PROBES = (1.0, 10.0, 60.0, 600.0, 3600.0, 14400.0, 43200.0, 86400.0)
+    # Asleep on budget, the loop re-reads the budget this often: a raise written by another
+    # process (`the-harness usage --raise-today`) or a clock that slept with the machine has no
+    # in-process write to hear. Awake, nothing is re-read on a timer.
+    _BUDGET_SLEEP_RECHECK_SECONDS = 60.0
+    _SITUATION_CLOCK_RESOLUTION = 0.05
+
+    def _loop_look(self) -> None:
+        """One look at time: settle wakes already answered or past deadline, then `_tick`."""
+        self._loop_external_pending.clear()
+        if self._has_due_settlement(self.clock()):
+            self._settle_due_now()
+        self._tick()
+
+    def _watch_external_writes(self) -> None:
+        """Hear this identity's settings writes and spending charges made elsewhere in the
+        process (a settings page, a turn's model call): each one queues a single look."""
+        if getattr(self, "_external_watchers", None):
+            return
+        import weakref
+
+        from harness.sdk import spending
+        from harness_agent.memory import state as state_module
+
+        me = weakref.ref(self)
+        home = Path(self.identity.directory).resolve()
+        targets = {home, (home / "usage").resolve()}
+
+        def heard(directory, unsubscribe):
+            life = me()
+            if life is None or life.closing.is_set():
+                unsubscribe()
+                return
+            try:
+                if Path(directory).resolve() in targets:
+                    life._external_look()
+            except Exception:
+                pass
+
+        def on_settings(directory):
+            heard(directory, lambda: state_module.remove_settings_listener(on_settings))
+
+        def on_charge(directory):
+            heard(directory, lambda: spending.remove_charge_listener(on_charge))
+
+        state_module.add_settings_listener(on_settings)
+        spending.add_charge_listener(on_charge)
+        self._external_watchers = (on_settings, on_charge)
+
+    def _external_look(self) -> None:
+        """One coalesced look after state changed outside the loop (budget, modes, spending)."""
+        if self.closing.is_set() or self._loop_external_pending.is_set():
+            return
+        self._loop_external_pending.set()
+        self.inbox.put(("tick",))
+
+    def _plan_loop_wake(self) -> float | None:
+        self._watch_external_writes()
+        try:
+            planned = self._next_loop_wake_time(self.clock())
+        except Exception:
+            traceback.print_exc()
+            planned = None
+        self._loop_planned_wake = planned
+        return planned
+
+    def _rearm_loop(self) -> None:
+        """Re-plan the sleeping loop after state changed off the loop thread (a tool call that
+        added an intention or a calendar block, edited the tree, a wake queued for settlement, a
+        world event from another actor). One pending signal covers a burst."""
+        if self.closing.is_set() or threading.get_ident() == self._loop_thread_ident:
+            return
+        if self._loop_rearm_pending.is_set():
+            return
+        self._loop_rearm_pending.set()
+        self.inbox.put(("rearm",))
+
+    def _rearming(self, fn):
+        def call(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                self._rearm_loop()
+        return call
+
+    def _settle_due_now(self) -> None:
+        """Settle queued wakes whose consequence already arrived instead of waiting for their deadline.
+        Paused or asleep on budget, nothing runs on its own (settling may ask the model)."""
+        if getattr(self, "paused", False) or getattr(self, "asleep_since", None):
+            return
+        settle = getattr(getattr(self, "maintenance", None), "settle_due_wakes", None)
+        if callable(settle):
+            settle(now=self.clock())
+
+    def _next_loop_wake_time(self, now: float) -> float | None:
+        """Earliest strictly-future instant any time-driven clock comes due, or `None`."""
+        due = [t for t in self._loop_wake_clocks(now).values() if t is not None and t > now]
+        return min(due) if due else None
+
+    @staticmethod
+    def _extract_retry_after_seconds(error: BaseException | str | None) -> float | None:
+        """Extract an explicit provider retry/reset interval (seconds) when present."""
+        if isinstance(error, BaseException):
+            raw_attr = getattr(error, "retry_after", None)
+            if isinstance(raw_attr, (int, float)) and float(raw_attr) > 0.0:
+                return float(raw_attr)
+        text = str(error or "")
+        if not text:
+            return None
+        m = re.search(r"retry[-_ ]?after\s*[:=]\s*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
+        if m:
+            val = float(m.group(1))
+            return val if val > 0.0 else None
+        m = re.search(
+            r"(?:try again|retry|wait|reset)\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds|m|min|mins|minutes|h|hr|hrs|hours)\b",
+            text,
+            re.IGNORECASE,
+        )
+        if m:
+            val = float(m.group(1))
+            unit = m.group(2).lower()
+            mult = 3600.0 if unit.startswith("h") else (60.0 if unit.startswith("m") else 1.0)
+            return val * mult if val > 0.0 else None
+        return None
+
+    def _budget_snapshot(
+        self,
+        now: float | None = None,
+        *,
+        settings: dict | None = None,
+        read_only: bool = False,
+    ) -> dict:
+        """Compute pure objective budget & pacing telemetry in a single account read so the
+        Behavior Tree can govern pacing directly from Blackboard measurements."""
+        empty = {
+            "pace_ok": True,
+            "daily_budget": 0.0,
+            "own_left_usd": None,
+            "own_budget_ratio": None,
+            "own_spent_1h_usd": 0.0,
+            "own_hourly_allowance_usd": None,
+            "own_calls_1h": 0,
+            "own_hourly_calls_allowance": None,
+        }
+        budget_ok = self.identity.budget_available() if read_only else self._budget_available()
+        try:
+            if settings is not None or read_only:
+                from harness.sdk import spending
+                if settings is None:
+                    settings = self.identity.settings()
+                account = spending.Account(self.identity.directory / "usage")
+                account.set_limits(
+                    settings.get("daily_budget", spending.DAILY_BUDGET),
+                    settings.get("daily_calls", spending.DAILY_CALLS),
+                    settings.get("reserve", 0.0),
+                    persist=not read_only,
+                )
+            else:
+                account = self.identity.account()
+            spent = account.day()
+        except (ValueError, OSError):
+            return empty
+        t = self.clock() if now is None else float(now)
+        midnight = datetime.combine(Date.fromtimestamp(t), datetime.min.time()).timestamp() + 86400
+        hours_left = max(1.0, (midnight - t) / 3600.0)
+        pace_ok = True
+        daily_budget = float(spent.get("daily_budget") or 0.0) if budget_ok else 0.0
+        own_left: float | None = None
+        ratio: float | None = None
+        own_hourly_allowance: float | None = None
+        own_hourly_calls_allowance: float | None = None
+        calls_cache = account.calls()
+        cutoff_1h = t - 3600
+        own_rows_1h = [
+            row for row in calls_cache
+            if row.get("time", 0) >= cutoff_1h and (row.get("source") or {}).get("whose") == "own"
+        ]
+        own_calls_1h = len(own_rows_1h)
+        own_unpriced_calls_1h = sum(1 for row in own_rows_1h if not row.get("priced"))
+        own_spent_1h = round(sum(float(row.get("cost_usd") or 0) for row in own_rows_1h), 6)
+        if budget_ok and daily_budget > 0:
+            left = daily_budget - float(spent.get("reserve") or 0.0) - float(spent.get("cost_usd") or 0.0)
+            own_left = round(max(0.0, left), 6)
+            ratio = round(own_left / daily_budget, 4)
+            own_hourly_allowance = round(max(0.0, left) / hours_left, 6)
+            if left <= 0 or own_spent_1h >= own_hourly_allowance:
+                pace_ok = False
+        daily_calls = int(spent.get("daily_calls") or 0)
+        if daily_calls > 0:
+            calls_left = daily_calls - int(spent.get("unpriced_calls") or 0)
+            own_hourly_calls_allowance = round(max(0.0, calls_left / hours_left), 4)
+            if calls_left <= 0:
+                pace_ok = False
+            else:
+                calls_pace = max(1.0, calls_left / hours_left)
+                if own_unpriced_calls_1h >= calls_pace:
+                    pace_ok = False
+        if not read_only:
+            self._sync_dynamics_capacity(
+                t,
+                spent,
+                calls_cache,
+                daily_budget=daily_budget,
+                daily_calls=daily_calls,
+                seconds_left_today=max(3600.0, midnight - t),
+            )
+        return {
+            "pace_ok": pace_ok,
+            "daily_budget": daily_budget,
+            "own_left_usd": own_left,
+            "own_budget_ratio": ratio,
+            "own_spent_1h_usd": own_spent_1h,
+            "own_hourly_allowance_usd": own_hourly_allowance,
+            "own_calls_1h": own_calls_1h,
+            "own_hourly_calls_allowance": own_hourly_calls_allowance,
+        }
+
+    def _sync_dynamics_capacity(
+        self,
+        now: float,
+        spent: dict,
+        calls_cache: list,
+        *,
+        daily_budget: float,
+        daily_calls: int,
+        seconds_left_today: float,
+    ) -> None:
+        dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
+        sync_fn = getattr(dynamics, "sync_capacity", None)
+        if not callable(sync_fn):
+            return
+        recent_costs = [
+            float(row.get("cost_usd") or 0.0)
+            for row in calls_cache
+            if row.get("priced") and float(row.get("cost_usd") or 0.0) > 0.0
+        ]
+        recent_turns = [
+            float(row.get("seconds") or 0.0)
+            for row in calls_cache
+            if float(row.get("seconds") or 0.0) > 0.0
+        ]
+        try:
+            sync_fn(
+                now,
+                daily_budget=daily_budget,
+                reserve=float(spent.get("reserve") or 0.0),
+                spent_usd=float(spent.get("cost_usd") or 0.0),
+                daily_calls=daily_calls,
+                unpriced_calls=int(spent.get("unpriced_calls") or 0),
+                seconds_left_today=seconds_left_today,
+                recent_costs_usd=recent_costs,
+                recent_turn_seconds=recent_turns,
+                persist=False,
+            )
+        except Exception:
+            pass
+
+    def _record_capacity_turn_metrics(self, started: float, res_dict: dict) -> None:
+        dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
+        fn = getattr(dynamics, "record_turn_metrics", None)
+        if not callable(fn):
+            return
+        now_ts = float(self.clock())
+        duration_s = max(1.0, now_ts - float(started))
+        usage = res_dict.get("usage") if isinstance(res_dict.get("usage"), dict) else {}
+        raw_cost = usage.get("cost_usd") if usage.get("cost_usd") is not None else res_dict.get("cost_usd")
+        cost_usd = float(raw_cost) if isinstance(raw_cost, (int, float)) and float(raw_cost) > 0.0 else None
+        try:
+            fn(now_ts, duration_seconds=duration_s, cost_usd=cost_usd, persist=True)
+        except Exception:
+            pass
+
+    def _record_capacity_congestion(self, error: BaseException | str | None, *, now: float | None = None) -> None:
+        dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
+        fn = getattr(dynamics, "record_congestion", None)
+        if not callable(fn):
+            return
+        ts = float(self.clock()) if now is None else float(now)
+        try:
+            fn(ts, retry_after=self._extract_retry_after_seconds(error), persist=True)
+        except Exception:
+            pass
+
+    def _loop_wake_clocks(self, now: float) -> dict[str, float | None]:
+        """Every time-driven clock of the life loop at `now` (strictly-future instants only)."""
+        now = float(now)
+        clocks: dict[str, float | None] = {}
+        view = None
+        try:
+            view = self._view(now=now, read_only=True, probe=True)
+        except Exception:
+            view = None
+        sources = (
+            ("flip", lambda: self._next_flip_due(now, view)),
+            ("settlement", lambda: self._next_settlement_due(now)),
+            ("intention", lambda: self._next_intention_due(now)),
+            ("calendar", lambda: self._next_calendar_due(now)),
+            ("cooldown", lambda: self._next_cooldown_due(now)),
+            ("day_rollover", lambda: self._next_day_rollover(now)),
+            ("feeds", lambda: self._next_feed_due(now)),
+            ("situation", lambda: self._next_situation_change(now, view)),
+            ("budget_sleep", lambda: self._next_budget_sleep_recheck(now)),
+        )
+        for name, fn in sources:
+            try:
+                t = fn()
+            except Exception:
+                t = None
+            clocks[name] = float(t) if t is not None and float(t) > now else None
+        return clocks
+
+    def _next_budget_sleep_recheck(self, now: float) -> float | None:
+        """While asleep on budget only: the next re-read of the budget."""
+        if not getattr(self, "asleep_since", None):
+            return None
+        return float(now) + self._BUDGET_SLEEP_RECHECK_SECONDS
+
+    def _next_flip_due(self, now: float, view: dict | None) -> float | None:
+        """The analytic flip clock: cached world-idle crossing plus a fresh full scan."""
+        found: list[float] = []
+        cached = getattr(self, "_next_world_flip_at", None)
+        if cached is not None:
+            found.append(float(cached))
+        disp = _dispatcher_of(getattr(self, "tree", None))
+        if disp is not None:
+            loops = tuple((view or {}).get("loops") or ())
+            for for_world_idle in (True, False):
+                t = disp.next_flip_time(now=now, loops=loops, view=view, for_world_idle=for_world_idle)
+                if t is not None:
+                    found.append(float(t))
+        future = [t for t in found if t > now]
+        return min(future) if future else None
+
+    def _next_settlement_due(self, now: float) -> float | None:
+        """Earliest settlement deadline (`maintenance.next_settlement_deadline`, when present)."""
+        fn = getattr(getattr(self, "maintenance", None), "next_settlement_deadline", None)
+        if not callable(fn):
+            return None
+        t = fn()
+        return float(t) if t is not None else None
+
+    def _has_due_settlement(self, now: float) -> bool:
+        """Read-only: a queued wake already has its consequence or passed its deadline."""
+        fn = getattr(getattr(self, "maintenance", None), "has_due_settlement", None)
+        return bool(fn(float(now))) if callable(fn) else False
+
+    def _next_intention_due(self, now: float) -> float | None:
+        ats = []
+        for row in list(getattr(self, "intentions", None) or ()):
+            at = row.get("at") if isinstance(row, dict) else None
+            if at is None:
+                continue
+            try:
+                at = float(at)
+            except (TypeError, ValueError):
+                continue
+            if at > now:
+                ats.append(at)
+        return min(ats) if ats else None
+
+    def _next_calendar_due(self, now: float) -> float | None:
+        """Next planned-entry start (repeats included) after `now`."""
+        from harness_agent.places import calendar as calendar_module
+
+        cal = getattr(self, "calendar", None)
+        if cal is None:
+            return None
+        lock = getattr(cal, "_lock", None)
+        if lock is not None:
+            with lock:
+                entries = [dict(r) for r in getattr(cal, "entries", ()) or ()]
+        else:
+            entries = [dict(r) for r in getattr(cal, "entries", ()) or ()]
+        found: list[float] = []
+        for row in entries:
+            try:
+                at = float(row["at"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            step = calendar_module._REPEAT_SECONDS.get(row.get("repeat"))
+            if not step:
+                if at > now and not row.get("done"):
+                    found.append(at)
+                continue
+            for _k, occ in calendar_module._occurrences(row, now, now + 2 * step + 86400.0):
+                if occ > now:
+                    found.append(float(occ))
+                    break
+        return min(found) if found else None
+
+    def _next_cooldown_due(self, now: float) -> float | None:
+        """BT-cooldown releases of suppressed waiting events and tree decorator cooldown expiries."""
+        found: list[float] = []
+        for t in list((getattr(self, "_cooldown_recheck_at", None) or {}).values()):
+            if t is not None and float(t) > now:
+                found.append(float(t))
+        tree = getattr(self, "tree", None)
+        by_name = getattr(tree, "_by_name", None) or {}
+        for (nname, _scope), last_at in list((getattr(tree, "_cooldowns", None) or {}).items()):
+            node = by_name.get(nname)
+            if not isinstance(node, dict) or not node.get("enabled", True):
+                continue
+            dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
+            cd = dec.get("cooldown")
+            if not cd:
+                continue
+            exp = float(last_at) + float(cd)
+            if exp > now:
+                found.append(exp)
+        return min(found) if found else None
+
+    @staticmethod
+    def _next_day_rollover(now: float) -> float:
+        """Next local midnight (the day-accounting reset in `_tick`)."""
+        base = datetime.fromtimestamp(float(now)).replace(hour=0, minute=0, second=0, microsecond=0)
+        from datetime import timedelta
+
+        return (base + timedelta(days=1)).timestamp()
+
+    def _next_feed_due(self, now: float) -> float | None:
+        """Next subscription check of this life's feeds and of the shared Commons feeds."""
+        found: list[float] = []
+        stores = [getattr(self, "feeds", None)]
+        space = getattr(self, "commons_space", None)
+        if space is not None:
+            stores.append(getattr(space, "feeds", None))
+        for store in stores:
+            data = getattr(store, "_data", None)
+            if not isinstance(data, dict):
+                continue
+            lock = getattr(store, "_lock", None)
+            if lock is not None:
+                with lock:
+                    feeds = [dict(f) for f in data.get("feeds") or ()]
+            else:
+                feeds = [dict(f) for f in data.get("feeds") or ()]
+            from harness_agent.places.feeds import DEFAULT_INTERVAL_SECONDS
+
+            for f in feeds:
+                last = f.get("last_checked")
+                if last is None:
+                    continue   # due now: polled by the tick that follows; never a past instant
+                iv = float(f.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS)
+                found.append(float(last) + iv)
+        future = [t for t in found if t > now]
+        return min(future) if future else None
+
+    def _situation_conditions(self) -> list[tuple[str, dict]]:
+        """(leaf, combined `when`) of every enabled event-free situation leaf.
+
+        These are the leaves `judge_situations` evaluates on the bare Blackboard; their truth can
+        change with time alone (an idle counter crossing a threshold, a backoff expiring)."""
+        tree = getattr(self, "tree", None)
+        by_name = getattr(tree, "_by_name", None)
+        if not isinstance(by_name, dict):
+            return []
+        lock = getattr(tree, "_lock", None)
+
+        def _has_trigger(cond) -> bool:
+            if isinstance(cond, dict):
+                if "event" in cond or "action" in cond:
+                    return True
+                return any(_has_trigger(v) for v in cond.values())
+            if isinstance(cond, list):
+                return any(_has_trigger(v) for v in cond)
+            return False
+
+        def _collect() -> list[tuple[str, dict]]:
+            out: list[tuple[str, dict]] = []
+            for name, node in list(by_name.items()):
+                if not isinstance(node, dict) or node.get("kind") not in (None, "leaf"):
+                    continue
+                if node.get("kind") is None and node.get("do") is None:
+                    continue
+                do = node.get("do")
+                if isinstance(do, dict) and "inject" in do:
+                    continue
+                parts: list[dict] = []
+                usable = True
+                for anc_name in tree.path_of(name) or (name,):
+                    anc = by_name.get(anc_name)
+                    if not isinstance(anc, dict):
+                        continue
+                    if not anc.get("enabled", True):
+                        usable = False
+                        break
+                    if (
+                        anc.get("invariant") != "hard"
+                        and str(anc.get("stage") or "active").strip().lower() in ("proposed", "shadow")
+                    ):
+                        usable = False
+                        break
+                    when = anc.get("when")
+                    if isinstance(when, dict) and when:
+                        if _has_trigger(when):
+                            usable = False
+                            break
+                        parts.append(when)
+                if usable and parts:
+                    out.append((str(name), {"all": parts}))
+            return out
+
+        if lock is not None:
+            with lock:
+                return _collect()
+        return _collect()
+
+    def _situation_truths(self, conds: list[tuple[str, dict]], at: float) -> tuple[bool, ...]:
+        from harness_agent.tree.reactions import holds
+
+        view = self._view(now=float(at), read_only=True, probe=True)
+        view = {**view, "event": None}
+        out = []
+        for _name, cond in conds:
+            try:
+                out.append(bool(holds(cond, view)))
+            except Exception:
+                out.append(False)
+        return tuple(out)
+
+    def _next_situation_change(self, now: float, view: dict | None = None) -> float | None:
+        """First instant after `now` at which some event-free situation condition changes truth
+        by time alone (either edge: a rising edge fires, a falling edge re-arms a held leaf).
+
+        Generic over facts: the Blackboard itself is evaluated at probe offsets and a change is
+        bisected, so no fact name or threshold is known here."""
+        conds = self._situation_conditions()
+        if not conds:
+            return None
+        base = self._situation_truths(conds, now)
+        prev_t, prev = float(now), base
+        for off in self._SITUATION_CLOCK_PROBES:
+            t = float(now) + off
+            cur = self._situation_truths(conds, t)
+            if cur != prev:
+                lo, hi = prev_t, t
+                while hi - lo > self._SITUATION_CLOCK_RESOLUTION:
+                    mid = (lo + hi) / 2.0
+                    if self._situation_truths(conds, mid) != prev:
+                        hi = mid
+                    else:
+                        lo = mid
+                return hi
+            prev_t, prev = t, cur
+        return None
+
+    def _record_settled_turn_episode(
+        self,
+        chat: str,
+        job,
+        events: list,
+        turn_rows: list,
+        *,
+        has_substantive_work: bool,
+        ended_silently: bool,
+        status: str = "completed",
+    ) -> None:
+        """Record an objective settled non-maintenance episode for zero-context blank evaluation.
+        `status="failed"` registers a wake whose turn raised; a job is registered at most once."""
+        if chat == MAINTENANCE or not hasattr(self, "maintenance"):
+            return
+        if isinstance(getattr(job, "data", None), dict) and (
+            job.data.get("review_only") or job.data.get("dream_only")
+        ):
+            return
+        is_wake = getattr(job, "kind", "wake") == "wake"
+        try:
+            primary_ev = next(
+                (e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")),
+                None,
+            )
+            branch = ""
+            if isinstance(getattr(job, "data", None), dict):
+                branch = str(job.data.get("node") or "").strip()
+            if not branch:
+                branch = str((getattr(self, "_last_matched_leaf", None) or {}).get(chat) or "").strip()
+            verbs: list[str] = []
+            for row in turn_rows or ():
+                if not isinstance(row, dict):
+                    continue
+                if row.get("event") == "action":
+                    v = str(row.get("verb") or row.get("tool") or "").strip()
+                    if v and v not in verbs:
+                        verbs.append(v)
+                elif row.get("event") in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase"):
+                    ev_k = str(row.get("event"))
+                    if ev_k not in verbs:
+                        verbs.append(ev_k)
+            ctx_nodes = list((getattr(self, "_last_assembled_context_nodes", None) or {}).get(chat) or ())
+            now_ts = float(self.clock())
+            started = getattr(job, "started", None)
+            wake_ts = float(started) if isinstance(started, (int, float)) and started <= now_ts else now_ts
+            jdata = job.data if isinstance(getattr(job, "data", None), dict) else {}
+            wake_version = jdata.get("world_version") if is_wake else None
+            if is_wake and not isinstance(wake_version, int):
+                # Stamp lost (turn resumed after a restart): the version committed at the start
+                # time. A tie on a frozen clock can only make this later, never earlier.
+                wake_version = self._world_version_at(wake_ts)
+            wake_tree = getattr(job, "wake_tree_snapshot", None)
+            precursors = [p for p in self._recent_precursors_for(chat, now_ts) if p != branch]
+            competing_waiting = sum(
+                len(evs or ())
+                for c, evs in (getattr(self, "waiting", None) or {}).items()
+                if c != chat
+            )
+            budget_ratio = self._world_budget_ratio() if hasattr(self, "_world_budget_ratio") else 1.0
+            crowding_cost = min(0.4, 0.1 * competing_waiting) + (0.2 if budget_ratio < 0.25 else 0.0)
+            self.maintenance.record_settled_episode(
+                chat=chat,
+                branch=branch,
+                trigger_event=primary_ev,
+                verbs=verbs,
+                was_silent=bool(ended_silently and not has_substantive_work),
+                has_substantive_work=bool(has_substantive_work),
+                context_nodes=ctx_nodes,
+                precursor_nodes=precursors,
+                crowding_cost=crowding_cost,
+                status=status,
+                now=now_ts,
+                world_version=wake_version,
+                wake_ts=wake_ts,
+                wake_tree=wake_tree,
+            )
+            job._settlement_registered = True
+        except Exception:
+            pass
+        if is_wake:
+            # A settlement deadline may now exist (from any chat, not only MAIN): re-plan the loop.
+            rearm = getattr(self, "_rearm_loop", None)
+            if callable(rearm):
+                rearm()
+
+    def _stamp_wake_dispatch(self, job) -> None:
+        """Called the instant a job is taken to run: record the world version and the tree as
+        they are now. Settlement reads this wake's consequences with
+        `trajectory_since(world_version)` (each wake from its own version, never a shared cursor
+        that one settlement could advance past events another has not read) and judges
+        coverability against the tree the wake actually faced, not one grown or pruned later."""
+        data = getattr(job, "data", None)
+        if getattr(job, "kind", None) != "wake" or not isinstance(data, dict) or "world_version" in data:
+            return
+        world = getattr(self, "world", None)
+        try:
+            data["world_version"] = int(world.version) if world is not None else None
+        except Exception:
+            data["world_version"] = None
+        try:
+            # Kept off `job.data` so persisted queues stay small; the settled episode keeps it.
+            job.wake_tree_snapshot = copy.deepcopy(list(self.tree.data.get("nodes") or ()))
+        except Exception:
+            job.wake_tree_snapshot = None
+
+    def _world_version_at(self, ts: float) -> int | None:
+        """Fallback for a wake whose dispatch stamp was lost: the world version committed at
+        `ts`. The place filter matches no event, so the scan copies nothing."""
+        world = getattr(self, "world", None)
+        reader = getattr(world, "trajectory_since", None)
+        if not callable(reader):
+            return None
+        try:
+            return int(reader(0, place=chr(0), until_ts=float(ts))["to_version"])
+        except Exception:
+            return None
+
+    def _handle_soft_leaf_execution(
+        self,
+        chat: str,
+        taken: dict | None,
+        event: dict | None,
+        ok: bool,
+    ) -> None:
+        """Track positive soft-leaf executions and auto-split misfiring solidified leaves on counterexample."""
+        if not isinstance(taken, dict) or not isinstance(event, dict) or not hasattr(self, "maintenance"):
+            return
+        node_name = str(taken.get("node") or "").strip()
+        if not node_name or node_name in SEED_NODE_NAMES:
+            return
+        try:
+            if ok:
+                self.maintenance.record_leaf_positive(node_name, event)
+            else:
+                self.maintenance.maybe_auto_split_on_counterexample(
+                    leaf_name=node_name,
+                    counterexample_event=event,
+                    chat=chat,
+                )
+        except Exception:
+            pass
+
     def state_snapshot(self, chat: str = MAIN) -> dict:
         """Single source of truth read-only snapshot of live resident Life state,
         consumed identically by API (`life.state`, `facts`, `reflexes()`) and ACP (`life_state`)."""
+        if hasattr(self.tree, "reload_if_changed"):
+            try:
+                self.tree.reload_if_changed()
+            except Exception:
+                pass
         if self._pending_checks:
             try:
                 self.reconcile_pending_checks()
@@ -170,6 +1055,11 @@ class _LifeTreeMixin:
                 else {}
             ),
             "presence": self.identity.presence(),
+            "body": (
+                dict(self._last_body_frame)
+                if isinstance(getattr(self, "_last_body_frame", None), dict)
+                else None
+            ),
             "facts": view_facts,
             "places": [
                 {
@@ -214,7 +1104,118 @@ class _LifeTreeMixin:
                 if not s.get("archived")
             ],
             "budget": budget,
+            **(
+                {
+                    "health": {
+                        **self.contagion.snapshot(now=float(self.clock())),
+                        **(
+                            {
+                                k: maint_summary[k]
+                                for k in (
+                                    "valuable_wakes",
+                                    "wasted_wakes",
+                                    "context_gap_wakes",
+                                    "wake_value_ratio",
+                                    "blank_maintenance_runs",
+                                    "oneshot_solidified",
+                                    "counterexample_splits",
+                                )
+                                if k in maint_summary
+                            }
+                            if isinstance(maint_summary, dict)
+                            else {}
+                        ),
+                    }
+                }
+                if hasattr(self, "contagion")
+                else {}
+            ),
+            **(
+                {"world": self.world.snapshot(agent_id=self.identity.id)}
+                if hasattr(self, "world") and self.world is not None
+                else {}
+            ),
         }
+
+    def _is_self_origin_event(self, event: dict) -> bool:
+        if not isinstance(event, dict):
+            return False
+        if bool(event.get("own")):
+            return True
+        prov = str(event.get("provenance") or "").strip().lower()
+        if prov in ("self", "own"):
+            return True
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        if str(data.get("provenance") or "").strip().lower() in ("self", "own"):
+            return True
+        origin_actor = str(data.get("origin_actor") or "").strip()
+        if origin_actor and origin_actor in (self.identity.id, f"resident:{self.identity.id}"):
+            return True
+        return False
+
+    def _event_is_mediated(self, event_or_data: dict) -> bool:
+        if not isinstance(event_or_data, dict):
+            return False
+        data = event_or_data.get("data") if isinstance(event_or_data.get("data"), dict) else event_or_data
+        try:
+            depth = int(data.get("mediation_depth") or event_or_data.get("mediation_depth") or 0)
+        except (TypeError, ValueError):
+            depth = 0
+        if depth >= 1:
+            return True
+        return bool(
+            data.get("rule_cascade")
+            or data.get("mediated")
+            or event_or_data.get("rule_cascade")
+            or event_or_data.get("mediated")
+        )
+
+    def _check_and_record_self_wake_novelty(
+        self,
+        chat: str,
+        event: dict,
+        *,
+        record_on_allow: bool = True,
+    ) -> tuple[bool, bool]:
+        """Enforce mediated canonical-motif novelty for self-triggered events.
+
+        Returns `(allowed, is_mediated_self)`. Suppressed self-echoes are absorbed
+        at 0-LLM and recorded in `self.contagion`.
+        """
+        if not isinstance(event, dict) or not hasattr(self, "novelty"):
+            return True, False
+        if event.get("_novelty_checked"):
+            return True, bool(event.get("_novelty_mediated"))
+        if not self._is_self_origin_event(event):
+            return True, False
+        kind = str(event.get("kind") or "")
+        is_mediated = self._event_is_mediated(event)
+        # Preserve legacy unmediated `folder.changed` own-echo handling for explicit `own: true` skills.
+        if kind == "folder.changed" and not is_mediated:
+            return True, False
+        decision = self.novelty.check_self_wake_novelty(event)
+        if not decision.allowed:
+            if hasattr(self, "contagion"):
+                self.contagion.record_self_wake_suppressed(1)
+            return False, False
+        mediated_novel = decision.reason_code == "novel_mediated"
+        if record_on_allow:
+            event["_novelty_checked"] = True
+            event["_novelty_mediated"] = mediated_novel
+            if mediated_novel:
+                data = event.get("data") if isinstance(event.get("data"), dict) else {}
+                state_hash = str(
+                    data.get("world_state_hash")
+                    or data.get("state_hash")
+                    or event.get("world_state_hash")
+                    or ""
+                ).strip()
+                self.novelty.record_self_state(
+                    str(event.get("place") or ""),
+                    state_hash,
+                    structural_motif=decision.motif,
+                )
+        return True, mediated_novel
 
     def _local_commons_reflex_introspection(
         self,
@@ -978,6 +1979,8 @@ class _LifeTreeMixin:
                 about=str(request.get("about") or "") if request.get("about") is not None else None,
                 kind=request.get("kind"),
                 policy=request.get("policy"),
+                selection=request.get("selection"),
+                tags=request.get("tags"),
                 decorator=request.get("decorator"),
                 stage=request.get("stage"),
                 ops=request.get("ops"),
@@ -1076,6 +2079,351 @@ class _LifeTreeMixin:
         if sess is not None and hasattr(sess, "_turn_injected_nodes"):
             sess._turn_injected_nodes.update(assembled.get("nodes") or ())
         return None, assembled
+
+    def _begin_turn_contract_tracking(self, chat: str) -> None:
+        """Reset per-turn host-checked contract & follow-up tracking for `chat`."""
+        now_ts = float(self.clock()) if callable(getattr(self, "clock", None)) else time.time()
+        with self._lock:
+            store = getattr(self, "_turn_contract_state", None)
+            if not isinstance(store, dict):
+                store = {}
+                self._turn_contract_state = store
+            store[chat] = {
+                "started_ts": now_ts,
+                "invoked_skills": [],
+                "unachieved": {},
+                "holes_touched": set(),
+                "pending_receipts": [],
+                "followup_scheduled": False,
+            }
+
+    def _record_turn_followup_scheduled(self, chat: str) -> None:
+        """Mark that the current turn in `chat` scheduled an async follow-up (intention or calendar)."""
+        with self._lock:
+            store = getattr(self, "_turn_contract_state", None)
+            if isinstance(store, dict) and chat in store:
+                store[chat]["followup_scheduled"] = True
+
+    def _record_turn_skill_outcome(self, chat: str, skill: str, op: str, outcome: Any) -> None:
+        """Record host-verified skill/CDL contract status changes within the active turn of `chat`."""
+        if not isinstance(outcome, dict):
+            return
+        with self._lock:
+            store = getattr(self, "_turn_contract_state", None)
+            if not isinstance(store, dict) or chat not in store:
+                return
+            tstate = store[chat]
+            sname = str(skill or "").strip()
+            if sname and sname not in tstate["invoked_skills"]:
+                tstate["invoked_skills"].append(sname)
+            hole_id = str(outcome.get("hole_id") or "").strip()
+            if hole_id:
+                tstate["holes_touched"].add(hole_id)
+            end = str(outcome.get("end") or "").strip().lower()
+            chk = str(outcome.get("check_status") or outcome.get("status") or "").strip().lower()
+            if end == "done" and chk in ("achieved", "ok", "disputed", ""):
+                tstate["unachieved"].pop(sname, None)
+            elif op == "dispute_check" and outcome.get("ok"):
+                tstate["unachieved"].pop(sname, None)
+            elif chk == "pending" or end == "pending":
+                tstate["unachieved"].pop(sname, None)
+                tstate["pending_receipts"].append({
+                    "skill": sname,
+                    "check_id": outcome.get("check_id"),
+                    "hole_id": hole_id or None,
+                })
+            elif end == "unachieved" or chk in ("unachieved", "failed"):
+                # Do not treat an already-exhausted hole as an open unclosed contract (avoid retry loop).
+                if outcome.get("status") == "exhausted" or outcome.get("reason") == "achieve_hole_exhausted":
+                    tstate["unachieved"].pop(sname, None)
+                else:
+                    tstate["unachieved"][sname] = {
+                        "kind": "skill_check",
+                        "skill": sname,
+                        "achieves": outcome.get("achieves"),
+                        "check_status": chk or end,
+                        "check_output": str(outcome.get("check_output") or outcome.get("reason") or "")[:500],
+                        **({"hole_id": hole_id} if hole_id else {}),
+                    }
+
+    def _check_before_stop(self, chat: str, stop_ctx: dict[str, Any]) -> dict[str, Any] | None:
+        """Evaluate the Behavior Tree `before_stop` subtree right before a turn emits its final reply.
+
+        Zero-noise guarantee: returns `None` immediately (zero LLM calls, zero interruption) when
+        no guard leaf under `before_stop` blocks the close. Returns
+        `{"blocked": True, "node": ..., "reason": ..., "max_blocks": ...}` when a `block_stop`
+        leaf or deterministic verifier `skill` leaf blocks turn close."""
+        from harness_agent.tree.reactions import (
+            DEFAULT_BEFORE_STOP_MAX_BLOCKS,
+            FAILURE,
+            MAX_BEFORE_STOP_BLOCKS,
+            SUCCESS,
+        )
+
+        if self.tree.node("before_stop") is None:
+            return None
+
+        ctx = stop_ctx if isinstance(stop_ctx, dict) else {}
+        with self._lock:
+            store = getattr(self, "_turn_contract_state", None)
+            raw_tstate = store.get(chat) if isinstance(store, dict) else None
+            tstate = {
+                "started_ts": float((raw_tstate or {}).get("started_ts") or ctx.get("turn_started_ts") or 0.0),
+                "invoked_skills": list((raw_tstate or {}).get("invoked_skills") or ()),
+                "unachieved": dict((raw_tstate or {}).get("unachieved") or {}),
+                "holes_touched": set((raw_tstate or {}).get("holes_touched") or ()),
+                "pending_receipts": list((raw_tstate or {}).get("pending_receipts") or ()),
+                "followup_scheduled": bool((raw_tstate or {}).get("followup_scheduled")),
+            }
+            active_holes_snap = [
+                dict(h) for h in (getattr(self, "_active_holes", None) or {}).values()
+                if isinstance(h, dict) and h.get("chat") == chat
+            ]
+            pending_checks_snap = [
+                dict(p) for p in (getattr(self, "_pending_checks", None) or ())
+                if isinstance(p, dict) and p.get("chat") == chat
+            ]
+
+        started_ts = tstate["started_ts"]
+        touched_holes = tstate["holes_touched"]
+        open_holes: list[dict[str, Any]] = []
+        unclosed: list[dict[str, Any]] = []
+        pending_receipts: list[dict[str, Any]] = list(tstate["pending_receipts"])
+        seen_unclosed_keys: set[tuple[str, str]] = set()
+
+        for h in active_holes_snap:
+            hid = str(h.get("hole_id") or "")
+            created = float(h.get("created_at") or 0.0)
+            in_turn = (hid in touched_holes) or (started_ts > 0.0 and created >= started_ts - 0.5)
+            if not in_turn:
+                continue
+            status = str(h.get("status") or "open").strip().lower()
+            if status == "open":
+                rec = {
+                    "kind": "achieve_hole",
+                    "hole_id": hid,
+                    "skill": str(h.get("parent_skill") or ""),
+                    "goal": str(h.get("goal") or ""),
+                    "achieves": h.get("parent_achieves"),
+                    "attempts": int(h.get("attempts") or 0),
+                    "max_attempts": int(h.get("max_attempts") or 3),
+                    "last_check_output": str(h.get("last_check_output") or "")[:500],
+                }
+                open_holes.append(rec)
+                key = (rec["skill"], hid)
+                if key not in seen_unclosed_keys:
+                    seen_unclosed_keys.add(key)
+                    unclosed.append(rec)
+            elif status == "pending_receipt":
+                pending_receipts.append({
+                    "skill": str(h.get("parent_skill") or ""),
+                    "hole_id": hid,
+                    "check_id": h.get("pending_check_id"),
+                })
+
+        for rec in tstate["unachieved"].values():
+            key = (str(rec.get("skill") or ""), str(rec.get("hole_id") or ""))
+            if key not in seen_unclosed_keys:
+                seen_unclosed_keys.add(key)
+                unclosed.append(dict(rec))
+
+        for p in pending_checks_snap:
+            created = float(p.get("created_at") or 0.0)
+            if started_ts > 0.0 and created >= started_ts - 0.5:
+                cid = p.get("check_id")
+                if not any(pr.get("check_id") == cid for pr in pending_receipts):
+                    pending_receipts.append({
+                        "skill": str(p.get("skill") or ""),
+                        "check_id": cid,
+                        "hole_id": p.get("hole_id"),
+                    })
+
+        stop_block_count = int(ctx.get("stop_block_count") or 0)
+        tool_calls = list(ctx.get("tool_calls_in_turn") or ())
+        skills_invoked = list(dict.fromkeys([*tstate["invoked_skills"], *(ctx.get("skills_invoked_in_turn") or ())]))
+        followup_scheduled = bool(tstate["followup_scheduled"] or ctx.get("followup_scheduled_in_turn"))
+        last_msg = str(ctx.get("last_assistant_message") or "")
+        turn_level = str(ctx.get("turn_level") or self.levels.get(chat, "own"))
+        turn_whose = str(ctx.get("turn_whose") or turn_level)
+        job_kind = str(ctx.get("job_kind") or "owner")
+
+        meta = self.chats.meta(chat) if hasattr(self, "chats") else {}
+        bound_place = meta.get("place") if isinstance(meta, dict) else None
+        action_desc = {
+            "name": "before_stop",
+            "verb": "before_stop",
+            "chat": chat,
+            "place": bound_place,
+            "others": self._is_shared_chat(chat),
+            "args": {
+                "stop_block_count": stop_block_count,
+                "turn_level": turn_level,
+                "job_kind": job_kind,
+            },
+        }
+        base_view = self._view(chat=chat, action=action_desc)
+        facts = dict(base_view.get("facts") or {})
+        facts.update({
+            "last_assistant_message": last_msg,
+            "stop_block_count": stop_block_count,
+            "stop_hook_active": stop_block_count > 0,
+            "turn_level": turn_level,
+            "turn_whose": turn_whose,
+            "job_kind": job_kind,
+            "tool_calls_in_turn": tool_calls,
+            "tool_calls_count": len(tool_calls),
+            "skills_invoked_in_turn": skills_invoked,
+            "unclosed_contracts": unclosed,
+            "unclosed_contract_count": len(unclosed),
+            "turn_has_unclosed_contract": len(unclosed) > 0,
+            "open_active_holes": open_holes,
+            "open_active_holes_count": len(open_holes),
+            "pending_receipts_in_turn": pending_receipts,
+            "turn_has_pending_receipt": len(pending_receipts) > 0,
+            "turn_has_scheduled_followup": followup_scheduled,
+        })
+        view = {**base_view, "facts": facts, "action": action_desc}
+
+        block_hit: dict[str, Any] = {}
+
+        def _accept_guard(node: dict[str, Any]) -> bool:
+            do = node.get("do")
+            return isinstance(do, dict) and any(k in do for k in ("block_stop", "skill", "nothing"))
+
+        def _format_unclosed_details() -> str:
+            lines: list[str] = []
+            for item in unclosed[:5]:
+                sk = str(item.get("skill") or "skill")
+                goal = str(item.get("goal") or item.get("achieves") or "").strip()
+                hid = str(item.get("hole_id") or "").strip()
+                out = str(item.get("last_check_output") or item.get("check_output") or "").strip()
+                head = f"- {sk}" + (f" ({goal})" if goal else "") + (f" [hole_id={hid}]" if hid else "")
+                if out:
+                    head += f": {out[:240]}"
+                lines.append(head)
+            return "\n".join(lines)
+
+        def _exec_guard(node: dict[str, Any], tick_view: dict[str, Any]) -> str:
+            do = node.get("do") if isinstance(node.get("do"), dict) else {}
+            if "nothing" in do:
+                return SUCCESS
+            if "block_stop" in do:
+                bs = do["block_stop"]
+                raw_reason = ""
+                raw_detail = ""
+                max_b = DEFAULT_BEFORE_STOP_MAX_BLOCKS
+                if isinstance(bs, dict):
+                    raw_reason = str(bs.get("reason") or "").strip()
+                    raw_detail = str(bs.get("detail") or "").strip()
+                    if bs.get("max_blocks") is not None:
+                        try:
+                            max_b = min(MAX_BEFORE_STOP_BLOCKS, max(1, int(bs["max_blocks"])))
+                        except (TypeError, ValueError):
+                            max_b = DEFAULT_BEFORE_STOP_MAX_BLOCKS
+                elif isinstance(bs, str):
+                    raw_reason = bs.strip()
+                reason_text = raw_reason or str(node.get("about") or node.get("name") or "turn closing check failed")
+                if raw_detail:
+                    reason_text = f"{reason_text}\n{raw_detail}"
+                if unclosed and (node.get("name") == "unclosed_contract_guard" or "unclosed" in reason_text.lower()):
+                    details = _format_unclosed_details()
+                    if details:
+                        reason_text = f"{reason_text}\n{details}"
+                block_hit.clear()
+                block_hit.update({
+                    "blocked": True,
+                    "node": str(node.get("name") or "before_stop"),
+                    "reason": reason_text,
+                    "max_blocks": max_b,
+                })
+                return SUCCESS
+            if "skill" in do:
+                skill_name = str(do.get("skill") or "").strip()
+                if not skill_name:
+                    return FAILURE
+                leaf_args = dict(do.get("args") or {}) if isinstance(do.get("args"), dict) else {}
+                skill_args = {
+                    **leaf_args,
+                    "last_assistant_message": last_msg,
+                    "stop_block_count": stop_block_count,
+                    "turn_level": turn_level,
+                    "job_kind": job_kind,
+                    "tool_calls_in_turn": tool_calls,
+                    "unclosed_contracts": unclosed,
+                    "turn_has_scheduled_followup": followup_scheduled,
+                }
+                skill_event = {
+                    "kind": "turn.before_stop",
+                    "scope": "internal",
+                    "chat": chat,
+                    "place": bound_place,
+                    "own": True,
+                    "data": {
+                        "stop_block_count": stop_block_count,
+                        "turn_level": turn_level,
+                        "last_assistant_message": last_msg[:2000],
+                    },
+                }
+                res = self.run_skill(
+                    chat,
+                    skill_name,
+                    skill_args,
+                    skill_event,
+                    {"node": node["name"], "manual": False, "_suppress_fail_wake": True, "_before_stop": True},
+                )
+                if not isinstance(res, dict):
+                    return FAILURE
+                parsed: dict[str, Any] | None = None
+                raw_res = res.get("result")
+                if isinstance(raw_res, dict):
+                    parsed = raw_res
+                elif isinstance(raw_res, str) and raw_res.strip().startswith("{"):
+                    try:
+                        cand = json.loads(raw_res.strip())
+                        if isinstance(cand, dict):
+                            parsed = cand
+                    except Exception:
+                        parsed = None
+                should_block = bool(
+                    res.get("block_stop") is True
+                    or (parsed is not None and parsed.get("block_stop") is True)
+                    or res.get("end") in ("unachieved", "failed")
+                    or res.get("check_status") in ("unachieved", "failed")
+                )
+                if not should_block:
+                    return FAILURE
+                diag = (
+                    str((parsed or {}).get("reason") or "").strip()
+                    or str(res.get("reason") or "").strip()
+                    or str(res.get("check_output") or "").strip()
+                    or str(node.get("about") or f"before_stop skill {skill_name} blocked turn close")
+                )
+                max_b = DEFAULT_BEFORE_STOP_MAX_BLOCKS
+                raw_mb = (parsed or {}).get("max_blocks") if parsed is not None else res.get("max_blocks")
+                if raw_mb is not None:
+                    try:
+                        max_b = min(MAX_BEFORE_STOP_BLOCKS, max(1, int(raw_mb)))
+                    except (TypeError, ValueError):
+                        max_b = DEFAULT_BEFORE_STOP_MAX_BLOCKS
+                block_hit.clear()
+                block_hit.update({
+                    "blocked": True,
+                    "node": str(node.get("name") or skill_name),
+                    "skill": skill_name,
+                    "reason": diag,
+                    "max_blocks": max_b,
+                })
+                return SUCCESS
+            return FAILURE
+
+        self.tree.tick(
+            view,
+            root_name="before_stop",
+            executor=_exec_guard,
+            accept=_accept_guard,
+            record_use=True,
+        )
+        return dict(block_hit) if block_hit.get("blocked") else None
 
     def rollback_consolidation_batch(
         self,
@@ -1309,3 +2657,269 @@ class _LifeTreeMixin:
         )
         self._submit(job, persist=False)
         return True
+
+    # -- Unified WorldEngine lifecycle, embodiment sync, and collision ingestion ----------
+
+    def _init_world_engine(self) -> None:
+        """Mount unified `WorldEngine` (shared across residents when attached to `commons_space`)."""
+        from harness_agent.places.world_engine import WORLD_STATE_FILENAME, WorldEngine
+
+        if self.commons_space is not None:
+            self.world = self.commons_space.world_engine
+        else:
+            self.world = WorldEngine(
+                state_path=self.identity.directory / WORLD_STATE_FILENAME,
+                clock=self.clock,
+            )
+        self.world.subscribe(self.identity.id, self._on_world_rule_event)
+        self._sync_world_agent(emit_rules=False)
+
+    def _bind_shared_world_engine(self, commons_space) -> None:
+        """Switch or bind this `Life` onto `commons_space.world_engine` so co-located agents share one world."""
+        shared = commons_space.world_engine
+        prev = getattr(self, "world", None)
+        if prev is not None and prev is not shared:
+            try:
+                prev.unsubscribe(self.identity.id)
+            except Exception:
+                pass
+            try:
+                shared.merge_from(prev)
+            except Exception:
+                pass
+        self.world = shared
+        self.world.subscribe(self.identity.id, self._on_world_rule_event)
+        for place_obj in list(self.places.values()):
+            if hasattr(place_obj, "bind_world"):
+                place_obj.bind_world(self.world)
+        self._sync_world_agent(emit_rules=False)
+
+    def _world_budget_ratio(self) -> float:
+        try:
+            day = self.identity.account().day()
+            limit = float(day.get("daily_budget") or 0.0)
+            spent = float(day.get("cost_usd") or 0.0)
+            if limit > 0.0:
+                return max(0.0, min(1.0, (limit - spent) / limit))
+        except Exception:
+            pass
+        return 1.0
+
+    def _world_active_place(self, chat: str | None = None) -> str | None:
+        if chat:
+            room = self._commons_room_of(chat)
+            if room:
+                return f"room:{room}"
+            meta = self.chats.meta(chat)
+            if meta.get("place"):
+                return str(meta["place"])
+        return None
+
+    def _sync_world_agent(
+        self,
+        *,
+        chat: str | None = None,
+        place: str | None = None,
+        presence: str | None = None,
+        body: dict | None = None,
+        busy: bool | None = None,
+        asleep: bool | None = None,
+        emit_rules: bool = True,
+    ) -> None:
+        world = getattr(self, "world", None)
+        if world is None:
+            return
+        try:
+            pres_text = presence
+            if pres_text is None:
+                raw_pres = self.identity.presence() or {}
+                pres_text = str(raw_pres.get("text") or "")
+            eff_place = place if place is not None else self._world_active_place(chat)
+            eff_body = body if body is not None else (
+                dict(self._last_body_frame)
+                if isinstance(getattr(self, "_last_body_frame", None), dict)
+                else None
+            )
+            eff_busy = bool(busy) if busy is not None else bool(any(c != MAINTENANCE for c in self.busy))
+            eff_asleep = bool(asleep) if asleep is not None else bool(self.asleep_since)
+            world.sync_agent(
+                self.identity.id,
+                name=self.identity.name,
+                place=eff_place,
+                presence=pres_text,
+                body=eff_body,
+                busy=eff_busy,
+                asleep=eff_asleep,
+                budget_ratio=self._world_budget_ratio(),
+                emit_rules=emit_rules,
+            )
+            if world.watermark_for(self.identity.id) == 0 and world.version > 0:
+                world.advance_watermark(self.identity.id, world.version)
+        except Exception:
+            pass
+
+    def _on_world_rule_event(self, ev: dict) -> None:
+        """Deliver objective world-rule collisions and peer co-observations into this Life's event stream."""
+        if not isinstance(ev, dict) or self.closing.is_set() or not self.alive:
+            return
+        other_actor = str(ev.get("actor") or "").strip()
+        if other_actor and other_actor != self.identity.id:
+            # Possibly a queued wake's consequence, even when filtered out below: the loop only
+            # re-checks settlement readiness and deadlines (no turn is dispatched from here).
+            rearm = getattr(self, "_rearm_loop", None)
+            if callable(rearm):
+                rearm()
+        kind = str(ev.get("kind") or "")
+        if not (kind.startswith("world.rule.") or kind in ("world.peer_observed", "world.boundary_refused")):
+            return
+        aid = self.identity.id
+        actor = str(ev.get("actor") or "").strip()
+        place = str(ev.get("place") or "").strip() or None
+        ev_ver = int(ev.get("version") or ev.get("world_seq") or 0)
+        if kind == "world.rule.room_active":
+            # Room messages already have native etiquette-aware delivery (`commons.message`,
+            # including sidebar bystander suppression). Keep `room_active` in WorldEngine state
+            # and `unread_world_changes` without bypassing room etiquette with a duplicate wake.
+            return
+        if kind == "world.rule.artifact_collided" and actor == aid and not ev.get("multi_author"):
+            return
+        if kind == "world.peer_observed":
+            # Room messages & ambient member updates already have native ASP delivery
+            # (`commons.message`, `commons.presence`, `commons.body`); avoid duplicating them
+            # into room waiting queues while still keeping them in `WorldEngine.pending_for()`.
+            targets = {str(t) for t in (ev.get("target_agents") or ())}
+            if aid not in targets:
+                return
+            src_kind = str(ev.get("source_event_kind") or "")
+            if src_kind in ("world.room_updated", "world.agent_updated", "world.rule.room_active"):
+                if ev_ver > 0:
+                    self.world.advance_watermark(aid, ev_ver)
+                return
+            if place and place != "commons" and place not in self.places and not ev.get("room"):
+                if ev_ver > 0:
+                    self.world.advance_watermark(aid, ev_ver)
+                return
+        else:
+            if actor and actor != aid and (place is None or place not in self.places):
+                return
+        if ev_ver > 0 and self.world.watermark_for(aid) > ev_ver:
+            return
+        if ev.get("room") and "commons" in self.places:
+            target_place = "commons"
+        else:
+            target_place = (
+                place
+                if (place and place in self.places)
+                else ("commons" if "commons" in self.places and place == "commons" else None)
+            )
+        target_place_obj = self.places.get(target_place) if target_place else None
+        is_shared_target = bool(
+            ev.get("room")
+            or target_place == "commons"
+            or (
+                target_place_obj is not None
+                and str(getattr(target_place_obj, "kind", "") or "").strip().lower() in ("commons", "space")
+            )
+        )
+        payload = {k: v for k, v in ev.items() if k != "kind"}
+        payload["mediated"] = True
+        payload["rule_cascade"] = True
+        if actor:
+            payload.setdefault("origin_actor", actor)
+        if kind == "world.peer_observed":
+            if is_shared_target:
+                payload["others"] = True
+            if ev.get("room"):
+                payload.setdefault("chat", f"room:{ev['room']}")
+        self.tell(
+            target_place,
+            {
+                "type": kind,
+                "source": "world_engine",
+                "data": payload,
+            },
+        )
+
+    def _ingest_world_event(self, place, kind: str, entry: dict, data: dict, *, own: bool) -> None:
+        """Feed real personal-space file/check events into `self.world` and run local collision rules."""
+        world = getattr(self, "world", None)
+        if world is None:
+            return
+        if kind.startswith("world.rule.") or kind in ("world.peer_observed", "world.boundary_refused"):
+            ev_ver = int(data.get("version") or data.get("world_seq") or 0)
+            if ev_ver > 0:
+                world.advance_watermark(self.identity.id, ev_ver)
+            return
+        actor = self.identity.id if own else str(data.get("sender") or data.get("origin_actor") or "")
+        try:
+            if kind == "folder.changed" and place:
+                place_obj = self.places.get(place)
+                folder = getattr(place_obj, "folder", None)
+                files = data.get("files") if isinstance(data.get("files"), list) else []
+                if folder is not None and files:
+                    res = world.record_folder_files(
+                        place,
+                        folder,
+                        [str(f) for f in files],
+                        git_info=data.get("git") if isinstance(data.get("git"), dict) else None,
+                        actor=actor or self.identity.id,
+                    )
+                    if isinstance(res, dict) and res.get("ok"):
+                        ver = int(res.get("world_version") or res.get("version") or world.version or 0)
+                        if ver > 0:
+                            world.advance_watermark(self.identity.id, ver)
+            elif kind == "asp.outcome" and entry.get("verb") == "folder.check" and place:
+                end = str(entry.get("end") or "")
+                res = world.record_quality_check(
+                    place,
+                    status="pass" if end == "done" else "fail",
+                    summary=str(data.get("output") or end or "")[-240:],
+                    command=str(data.get("command") or ""),
+                    exit_code=data.get("exit"),
+                    actor=actor or self.identity.id,
+                    board_id=data.get("board_id"),
+                    target_item=data.get("target_item"),
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    ver = int(res.get("world_version") or res.get("version") or world.version or 0)
+                    if ver > 0:
+                        world.advance_watermark(self.identity.id, ver)
+            elif kind in ("action.done", "action.failed") and place:
+                is_check_like = bool(
+                    data.get("check")
+                    or data.get("status")
+                    or data.get("verb") == "folder.check"
+                    or data.get("exit") is not None
+                    or data.get("exit_code") is not None
+                )
+                if is_check_like:
+                    res = world.record_quality_check(
+                        place,
+                        status=str(data.get("status") or ("pass" if kind == "action.done" else "fail")),
+                        summary=str(data.get("summary") or data.get("output") or "")[-240:],
+                        command=str(data.get("command") or ""),
+                        exit_code=data.get("exit") if data.get("exit") is not None else data.get("exit_code"),
+                        actor=actor or self.identity.id,
+                        board_id=data.get("board_id"),
+                        target_item=data.get("target_item"),
+                    )
+                    if isinstance(res, dict) and res.get("ok"):
+                        ver = int(res.get("world_version") or res.get("version") or world.version or 0)
+                        if ver > 0:
+                            world.advance_watermark(self.identity.id, ver)
+            elif kind == "place.connected" and place and data.get("kind") == "folder":
+                git_info = data.get("git") if isinstance(data.get("git"), dict) else None
+                world.upsert_entity(
+                    f"quality:{place}",
+                    "quality",
+                    source=str(data.get("folder") or place),
+                    place=place,
+                    data={
+                        "place": place,
+                        "status": "unknown",
+                        "summary": "",
+                        **({"git": dict(git_info)} if git_info else {}),
+                    },
+                )
+        except Exception:
+            pass
