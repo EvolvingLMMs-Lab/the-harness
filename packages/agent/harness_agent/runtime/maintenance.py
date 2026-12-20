@@ -50,6 +50,7 @@ from harness_agent.tree.evolution import (
     normalize_event_view,
     replay_predicate_check,
     sanitize_node_name,
+    select_prunable_soft_leaves,
     validate_generalizable_predicate,
 )
 from harness_agent.tree.reactions import check_condition, is_executable_skill_row
@@ -418,6 +419,7 @@ def _default_state() -> dict[str, Any]:
         "settled_episodes": [],
         "settler": {},
         "settlement_trees": {},
+        "leaf_first_seen": {},
         "next_episode_id": 1,
         "last_blank_episode_id": 0,
         "context_gap_branches": [],
@@ -683,6 +685,11 @@ class MaintenanceEngine:
             "settlement_trees": (
                 dict(raw.get("settlement_trees") or {}) if isinstance(raw.get("settlement_trees"), dict) else {}
             ),
+            "leaf_first_seen": {
+                str(k): float(v)
+                for k, v in (raw.get("leaf_first_seen") or {}).items()
+                if isinstance(raw.get("leaf_first_seen"), dict) and isinstance(v, (int, float))
+            },
             "next_episode_id": next_ep_id,
             "last_blank_episode_id": last_blank_id,
             "context_gap_branches": ctx_gaps,
@@ -5107,9 +5114,55 @@ class MaintenanceEngine:
             chat=chat,
             authority=authority,
         )
+        pruned = self.prune_dead_soft_leaves(authority=authority, chat=chat)
         if settlements:
             res = {**res, "settlements": settlements}
+        if pruned:
+            res = {**res, "pruned_dead_leaves": pruned}
         return res
+
+    def prune_dead_soft_leaves(self, *, now: float | None = None, authority: str = "own", chat: str = MAIN) -> list[str]:
+        """Remove soft leaves that are dead by usage and stored weight (`select_prunable_soft_leaves`).
+        The stored weight is read, not the recovered one, so a leaf that woke for nothing and went
+        quiet cannot drift back to baseline and stay. Leaves without a creation time get the first
+        time a pass saw them as `created`, so their idle age becomes measurable."""
+        t = float(self.life.clock() if now is None else now)
+        tree = self.life.tree
+        nodes = list(tree.data.get("nodes") or ())
+        soft = [str(n["name"]) for n in nodes if isinstance(n, dict) and n.get("invariant") == "soft" and n.get("name")]
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            seen = {k: v for k, v in (st.get("leaf_first_seen") or {}).items() if k in soft}
+            for name in soft:
+                seen.setdefault(name, t)
+            st["leaf_first_seen"] = seen
+            self._write_state_unlocked(st)
+        usage = {str(k): dict(v) for k, v in (getattr(tree, "_stats", None) or {}).items() if isinstance(v, dict)}
+        for name, first in seen.items():
+            usage.setdefault(name, {}).setdefault("created", first)
+        dynamics = getattr(tree, "dynamics", None)
+        dyn_state = {"states": dict(getattr(dynamics, "_states", None) or {})}
+        dead = [
+            n for n in select_prunable_soft_leaves(nodes, dynamics_state=dyn_state, leaf_usage=usage, now=t)
+            if self._is_prunable_soft_leaf(tree.node(n) or {}, target_parents=None)
+        ]
+        if not dead:
+            return []
+        removed: list[str] = []
+        with tree.batch(f"prune: {len(dead)} dead soft leaf(s)", author=authority):
+            for name in dead:
+                if tree.node(name) is not None:
+                    tree.remove(name, authority=authority)
+                    removed.append(name)
+        for name in removed:
+            self._clear_contested(name)
+        if removed:
+            self._bump_evolution_stat("pruned_nodes", len(removed))
+            self._record_maintenance_ledger(
+                chat=chat, skill="builtin.evolve_blank", status="completed",
+                outcome=f"prune_dead_soft_leaves: {', '.join(removed)}", branch="evolution_blank_maintenance",
+            )
+        return removed
 
     def _grow_from_settled_episodes(
         self,
