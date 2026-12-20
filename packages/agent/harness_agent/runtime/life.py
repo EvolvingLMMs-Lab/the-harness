@@ -315,7 +315,7 @@ class Life(
         self.loop_idle_wakeups = 0
         self._loop_planned_wake: float | None = None
         self._loop_thread_ident: int | None = None
-        self._loop_rearm_pending = threading.Event()
+        self._loop_rearm_pending, self._loop_external_pending = threading.Event(), threading.Event()
         self.channel_kinds = {}                # place -> what its channel declares (channels.py)
         self.logged_in = {}                    # channel account -> whether its login stands
         self.workers = {}

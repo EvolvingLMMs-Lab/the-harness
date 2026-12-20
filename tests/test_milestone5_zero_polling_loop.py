@@ -393,6 +393,53 @@ class ZeroPollingLoopTests(unittest.TestCase):
         self.assertLess(settled[0] - t0, 0.2)
         self.assertEqual(set(life.busy), busy_before)
 
+    # ── Writes made outside the loop ──
+
+    def _charge(self, identity) -> None:
+        model = type("M", (), {"prices": {"input": 1.0, "output": 0}, "model": "m"})()
+        identity.account().charge(model, {"input_tokens": 1, "output_tokens": 0}, {"kind": "chat", "id": "x", "whose": "own"})
+
+    def test_settings_write_elsewhere_gets_one_look(self):
+        life = self._life(name="settings-look")
+        self._settle_asleep(life, beyond=6.0)
+        n = len(life.looks)
+        t0 = life.clock()
+        threading.Thread(target=lambda: Identity(life.identity.id).set_setting("proactive", "off")).start()
+        self.assertTrue(_wait(lambda: len(life.looks) > n, timeout=2), "a settings write went unheard")
+        self.assertLess(life.looks[n] - t0, 0.3)
+        self.assertEqual(life.loop_idle_wakeups, 0)
+
+    def test_spending_charge_elsewhere_gets_one_look(self):
+        life = self._life(name="charge-look")
+        self._settle_asleep(life, beyond=6.0)
+        n = len(life.looks)
+        t0 = life.clock()
+        threading.Thread(target=lambda: self._charge(Identity(life.identity.id))).start()
+        self.assertTrue(_wait(lambda: len(life.looks) > n, timeout=2), "a charge went unheard")
+        self.assertLess(life.looks[n] - t0, 0.3)
+
+    def test_another_identitys_writes_are_not_heard(self):
+        life = self._life(name="hears-only-itself")
+        self._settle_asleep(life, beyond=6.0)
+        n = len(life.looks)
+        other = Identity("someone-else")
+        other.set_setting("proactive", "off")
+        self._charge(other)
+        time.sleep(0.5)
+        self.assertEqual(life.looks[n:], [])
+
+    def test_budget_sleep_rechecks_within_a_minute_and_awake_does_not(self):
+        life = self._life(name="budget-recheck")
+        now = life.clock()
+        self.assertIsNone(life._loop_wake_clocks(now)["budget_sleep"])
+        life.asleep_since = now
+        recheck = life._loop_wake_clocks(now)["budget_sleep"]
+        self.assertIsNotNone(recheck)
+        self.assertLessEqual(recheck - now, 60.0)
+        self.assertLessEqual(life._next_loop_wake_time(now) - now, 60.0)
+        life.asleep_since = None
+        self.assertIsNone(life._loop_wake_clocks(now)["budget_sleep"])
+
     def test_wake_plan_reads_only_strictly_future_instants(self):
         life = self._life()
         now = life.clock()

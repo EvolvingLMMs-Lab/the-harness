@@ -6,6 +6,7 @@ import copy
 from datetime import datetime, timezone
 import fnmatch
 import json
+from pathlib import Path
 import threading
 import traceback
 
@@ -219,15 +220,63 @@ class _LifeTreeMixin:
     # Probe offsets (seconds) for the situation-condition clock; a change between two adjacent
     # probes is bisected down to `_SITUATION_CLOCK_RESOLUTION`.
     _SITUATION_CLOCK_PROBES = (1.0, 10.0, 60.0, 600.0, 3600.0, 14400.0, 43200.0, 86400.0)
+    # Asleep on budget, the loop re-reads the budget this often: a raise written by another
+    # process (`the-harness usage --raise-today`) or a clock that slept with the machine has no
+    # in-process write to hear. Awake, nothing is re-read on a timer.
+    _BUDGET_SLEEP_RECHECK_SECONDS = 60.0
     _SITUATION_CLOCK_RESOLUTION = 0.05
 
     def _loop_look(self) -> None:
         """One look at time: settle wakes already answered or past deadline, then `_tick`."""
+        self._loop_external_pending.clear()
         if self._has_due_settlement(self.clock()):
             self._settle_due_now()
         self._tick()
 
+    def _watch_external_writes(self) -> None:
+        """Hear this identity's settings writes and spending charges made elsewhere in the
+        process (a settings page, a turn's model call): each one queues a single look."""
+        if getattr(self, "_external_watchers", None):
+            return
+        import weakref
+
+        from harness.sdk import spending
+        from harness_agent.memory import state as state_module
+
+        me = weakref.ref(self)
+        home = Path(self.identity.directory).resolve()
+        targets = {home, (home / "usage").resolve()}
+
+        def heard(directory, unsubscribe):
+            life = me()
+            if life is None or life.closing.is_set():
+                unsubscribe()
+                return
+            try:
+                if Path(directory).resolve() in targets:
+                    life._external_look()
+            except Exception:
+                pass
+
+        def on_settings(directory):
+            heard(directory, lambda: state_module.remove_settings_listener(on_settings))
+
+        def on_charge(directory):
+            heard(directory, lambda: spending.remove_charge_listener(on_charge))
+
+        state_module.add_settings_listener(on_settings)
+        spending.add_charge_listener(on_charge)
+        self._external_watchers = (on_settings, on_charge)
+
+    def _external_look(self) -> None:
+        """One coalesced look after state changed outside the loop (budget, modes, spending)."""
+        if self.closing.is_set() or self._loop_external_pending.is_set():
+            return
+        self._loop_external_pending.set()
+        self.inbox.put(("tick",))
+
     def _plan_loop_wake(self) -> float | None:
+        self._watch_external_writes()
         try:
             planned = self._next_loop_wake_time(self.clock())
         except Exception:
@@ -284,6 +333,7 @@ class _LifeTreeMixin:
             ("day_rollover", lambda: self._next_day_rollover(now)),
             ("feeds", lambda: self._next_feed_due(now)),
             ("situation", lambda: self._next_situation_change(now, view)),
+            ("budget_sleep", lambda: self._next_budget_sleep_recheck(now)),
         )
         for name, fn in sources:
             try:
@@ -292,6 +342,12 @@ class _LifeTreeMixin:
                 t = None
             clocks[name] = float(t) if t is not None and float(t) > now else None
         return clocks
+
+    def _next_budget_sleep_recheck(self, now: float) -> float | None:
+        """While asleep on budget only: the next re-read of the budget."""
+        if not getattr(self, "asleep_since", None):
+            return None
+        return float(now) + self._BUDGET_SLEEP_RECHECK_SECONDS
 
     def _next_flip_due(self, now: float, view: dict | None) -> float | None:
         """The analytic flip clock: cached world-idle crossing plus a fresh full scan."""
