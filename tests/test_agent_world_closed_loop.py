@@ -248,6 +248,7 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         clock = _ManualClock()
         stub = _StubModel()
         life = Life(ident, model=lambda *_a, **_k: stub, clock=clock, orient_on_start=False)
+        life.start()
         life.paused = False
         self._closables.append(life)
         world = life.world
@@ -316,6 +317,7 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         clock = _ManualClock()
         stub = _StubModel()
         life = Life(ident, model=lambda *_a, **_k: stub, clock=clock, orient_on_start=False)
+        life.start()
         life.paused = False
         self._closables.append(life)
 
@@ -733,6 +735,107 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         self.assertEqual([e["actor"] for e in fresh.world_consequences()["events"]], ["erin"])
         self.assertEqual(fresh.world_consequences()["events"], [])
         self.assertFalse(_Reader(d, SimpleNamespace(version=0)).world_consequences()["available"])
+
+
+class TestIdlePostureAppliedOnce(unittest.TestCase):
+    """A zero-cost posture applied on an idle dispatch is excluded from selection until its
+    gate drive drops below the wake boundary: a sustained crossing applies it once, an eligible
+    sibling (the world probe) can win the next selection, and a fresh crossing re-arms it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        patcher = mock.patch.dict(os.environ, {"HARNESS_HOME": self._tmp.name, "HARNESS_DATA": self._tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _life(self, name: str, *, active_idle_weight: float | None):
+        clock = _ManualClock()
+        stub = _StubModel()
+        life = Life(state.create(name), model=lambda *_a, **_k: stub, clock=clock, orient_on_start=False)
+        with mock.patch.object(life, "_loop", return_value=None):   # ticks only from this test
+            life.start()
+        self.addCleanup(life.close)
+        life.paused = False
+        life._last_activity_at = clock()
+        life._idle_settled = False
+        dyn = life.tree.dynamics
+        dyn.record_activation("active_idle", now=clock())
+        if active_idle_weight is not None:
+            dyn.set_slow_weight("active_idle", active_idle_weight, now=clock())
+        dyn.set_slow_weight("cognitive_world_probe", 0.5, now=clock())
+        taken: list[str] = []
+        answer = life._answer
+
+        def record(chat, item, *a, **k):
+            taken.append(str((item or {}).get("node") or ""))
+            return answer(chat, item, *a, **k)
+
+        life._answer = record
+        return life, clock, dyn, taken
+
+    def _to_crossing(self, life, clock) -> None:
+        life._tick()
+        crossing = life._next_world_flip_at
+        self.assertIsNotNone(crossing)
+        clock.advance(crossing - clock())
+
+    def test_sustained_crossing_applies_the_posture_once_and_the_probe_wins_next(self) -> None:
+        life, clock, dyn, taken = self._life("posture-once", active_idle_weight=0.1)
+        self._to_crossing(life, clock)
+        life._tick()
+        self.assertEqual(dyn.state_of("body_idle_settle").fire_count, 1)
+        disp = life.tree.dispatcher
+        body = life.tree.node("body_idle_settle")
+        view = life._view(now=clock())
+        # Precondition: the posture is still above the boundary (no re-arm by itself).
+        self.assertGreaterEqual(disp.gate_drive(body, now=clock(), loops=tuple(view["loops"])),
+                                disp.current_gamma(clock()))
+        clock.advance(10.0)
+        life._tick()
+        self.assertEqual(dyn.state_of("body_idle_settle").fire_count, 1, "the posture applied twice")
+        self.assertEqual(taken.count("body_idle_settle"), 1)
+        self.assertIn("cognitive_world_probe", taken, "the eligible probe did not win once the posture was applied")
+
+    def test_posture_re_arms_after_its_drive_drops_below_the_boundary(self) -> None:
+        life, clock, dyn, taken = self._life("posture-rearm", active_idle_weight=0.1)
+        self._to_crossing(life, clock)
+        life._tick()
+        disp = life.tree.dispatcher
+        self.assertIn("body_idle_settle", disp._applied_postures)
+        dyn.set_slow_weight("body_idle_settle", 0.01, now=clock())   # its drive falls below
+        disp._rearm_applied_postures(now=clock(), loops=tuple(life._view(now=clock())["loops"]))
+        self.assertNotIn("body_idle_settle", disp._applied_postures)
+        dyn.set_slow_weight("body_idle_settle", 1.0, now=clock())    # and crosses again
+        dyn.set_slow_weight("cognitive_world_probe", 0.01, now=clock())
+        with mock.patch.object(type(disp), "should_probe_idle", return_value=True):
+            life._tick()
+        self.assertEqual(dyn.state_of("body_idle_settle").fire_count, 2)
+        self.assertEqual(taken.count("body_idle_settle"), 2)
+
+    def test_concurrent_ticks_at_one_crossing_apply_the_posture_once(self) -> None:
+        life, clock, dyn, taken = self._life("posture-race", active_idle_weight=None)
+        self._to_crossing(life, clock)
+        barrier = threading.Barrier(2)
+        disp = life.tree.dispatcher
+        real = type(disp).should_probe_idle
+
+        def gate(self_, *a, **k):
+            out = real(self_, *a, **k)
+            try:
+                barrier.wait(timeout=0.5)   # both callers pass the readiness check together
+            except threading.BrokenBarrierError:
+                pass
+            return out
+
+        with mock.patch.object(type(disp), "should_probe_idle", gate):
+            threads = [threading.Thread(target=life._tick) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        self.assertEqual(dyn.state_of("body_idle_settle").fire_count, 1)
+        self.assertEqual(taken.count("body_idle_settle"), 1)
 
 
 if __name__ == "__main__":
