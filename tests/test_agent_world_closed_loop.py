@@ -616,17 +616,19 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         return names
 
     def test_07_world_consequences_resume_without_gap_or_repeat_over_real_commons(self) -> None:
-        """Alice posts and writes a shared plan; Bob answers before the deadline; Carol collides on
-        the plan after it. Alice's first read (until the deadline) sees Bob's answer and her state at
-        the deadline but not Carol; the second read resumes at `to_version` and sees Carol only; a
-        restarted Alice reads nothing new. Unbounded engine: 300 extra entities never refuse a write."""
+        """Alice posts and writes a shared plan; Bob replies to her post before the deadline while
+        Dave says something unrelated in the same room; Carol collides on the plan after it. Alice's
+        first read (until the deadline) sees Bob's reply and her state at the deadline, not Dave and
+        not Carol; the second read resumes at `to_version` and sees Carol only; a restarted Alice
+        resumes without a gap. Unbounded engine: 300 extra entities never refuse a write.
+        One manual clock drives Life, CommonsSpace and the world engine."""
         if not hasattr(WorldEngine, "trajectory_since"):
             self.skipTest("needs WorldEngine.trajectory_since (milestone 1 object one)")
         clock = _ManualClock()
-        commons = CommonsSpace(self.root / "commons-consequences")
+        commons = CommonsSpace(self.root / "commons-consequences", clock=clock)
         self._closables.append(commons)
         engine: WorldEngine = commons.world_engine
-        for peer in ("bob", "carol"):
+        for peer in ("bob", "carol", "dave"):
             engine.sync_agent(peer, name=peer.title(), place="room:lounge", presence="active")
         for i in range(300):
             engine.upsert_entity(f"bulk:{i}", "note", source="bulk", content_hash=f"{i:064x}")
@@ -641,13 +643,17 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         self._closables.append(life_a)
 
         start = engine.version  # Alice reads consequences from the moment she joined the world
-        commons.post_message("lounge", "plan draft is up", sender_id=ident_a.id, sender_name=ident_a.name)
+        clock.advance(5.0)
+        m1 = commons.post_message("lounge", "plan draft is up", sender_id=ident_a.id, sender_name=ident_a.name)
         v1 = commons.write_file("notes/plan.md", "# plan v1\n", sender_id=ident_a.id, sender_name=ident_a.name)
-        time.sleep(0.05)
-        commons.post_message("lounge", "looks good, one question", sender_id="bob", sender_name="Bob")
-        time.sleep(0.05)
-        deadline = time.time()
-        time.sleep(0.05)
+        clock.advance(5.0)
+        commons.post_message("lounge", "looks good, one question", sender_id="bob", sender_name="Bob",
+                             reply_to=m1["id"])
+        clock.advance(5.0)
+        commons.post_message("lounge", "anyone seen the build logs?", sender_id="dave", sender_name="Dave")
+        clock.advance(5.0)
+        deadline = clock()
+        clock.advance(5.0)
         commons.write_file(
             "notes/plan.md", "# plan v2 by carol\n", sender_id="carol", sender_name="Carol",
             expected_sha=str(v1["sha256"]),
@@ -656,8 +662,11 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         first = life_a.world_consequences(until_ts=deadline)
         self.assertTrue(first["available"])
         self.assertEqual(first["from_version"], start)
-        self.assertTrue(any(ev.get("kind") == "world.rule.room_active" and "bob" in self._who(ev)
-                            for ev in first["events"]), first["events"])
+        replies = [ev for ev in first["events"] if ev.get("reply_to") == m1["id"]]
+        self.assertTrue(replies and "bob" in self._who(replies[0]), first["events"])
+        self.assertEqual(replies[0].get("reply_to_actor"), ident_a.id)
+        self.assertFalse(any("dave" in self._who(ev) for ev in first["events"]),
+                         "sharing a room is not a reply: Dave's unrelated message is not Alice's consequence")
         self.assertFalse(any("carol" in self._who(ev) for ev in first["events"]), first["events"])
         self.assertIsNotNone(first["agent_state"])
         self.assertLess(first["to_version"], engine.version)
@@ -668,8 +677,8 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
                     if ev.get("kind") == "world.rule.artifact_collided" and "carol" in self._who(ev)]
         self.assertTrue(collided, second["events"])
         self.assertIn(ident_a.id, collided[0].get("authors") or [])
-        self.assertFalse(any("bob" in self._who(ev) and ev.get("kind") == "world.rule.room_active"
-                             for ev in second["events"]), "Bob's answer is not delivered twice")
+        self.assertFalse(any(ev.get("reply_to") == m1["id"] for ev in second["events"]),
+                         "Bob's reply is not delivered twice")
         first_ids = {ev.get("event_id") or (ev.get("kind"), ev.get("version")) for ev in first["events"]}
         self.assertFalse(first_ids & {ev.get("event_id") or (ev.get("kind"), ev.get("version"))
                                       for ev in second["events"]})
