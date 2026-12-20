@@ -1006,6 +1006,313 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertIsNotNone(self.life.tree.node("own_room_handoff_echo_quiet"))
         self.assertFalse(bool(self.life.tree.node("own_room_handoff_echo_quiet").get("enabled", True)))
 
+    def test_13_ast_guard_blocks_field_constrained_wildcard_and_double_negated_room_handoff(self) -> None:
+        # Carbon cold review catch #1 (PR #842 seq 455): synthetic room.handoff sentinels
+        # alone can be bypassed by filtering on runtime fields not matching synthetic defaults
+        # (e.g. origin_chat="place-harness-policy", owner_approved=True, unobserved room,
+        # wildcard event, or double negation). Structural AST guard must block ALL of them
+        # for preempting dispatch leaves while keeping Plane-2 inject & exclusions allowed.
+        handoff_ev = {
+            "kind": "room.handoff",
+            "place": "commons",
+            "scope": "internal",
+            "own": True,
+            "addressed": True,
+            "others": True,
+            "provenance": "own",
+            "data": {
+                "room": "ghost-in-the-shell",
+                "chat": "room:ghost-in-the-shell",
+                "others": True,
+                "addressed": True,
+                "from_private_workspace": True,
+                "owner_approved": True,
+                "origin_chat": "place-harness-policy",
+                "source_chat": "place-harness-policy",
+                "text": "Delivering finished review summary to room.",
+            },
+        }
+        handoff_view = normalize_event_view(handoff_ev, now=self.clock())
+        bypass_predicates = [
+            (
+                "origin_chat_filter",
+                {
+                    "event": "room.handoff",
+                    "own": True,
+                    "match": {
+                        "origin_chat": "place-harness-policy",
+                        "from_private_workspace": True,
+                    },
+                },
+            ),
+            (
+                "owner_approved_filter",
+                {
+                    "event": "room.handoff",
+                    "own": True,
+                    "match": {"owner_approved": True},
+                },
+            ),
+            (
+                "unobserved_room_filter",
+                {
+                    "event": "room.handoff",
+                    "own": True,
+                    "match": {"room": "unobserved-room-xyz"},
+                },
+            ),
+            (
+                "list_event_with_origin_chat",
+                {
+                    "event": ["world.noise", "room.handoff"],
+                    "own": True,
+                    "match": {"origin_chat": "place-harness-policy"},
+                },
+            ),
+            (
+                "any_wrapper",
+                {
+                    "any": [
+                        {"event": "world.noise", "match": {"level": "info"}},
+                        {
+                            "event": "room.handoff",
+                            "own": True,
+                            "match": {"origin_chat": "place-harness-policy"},
+                        },
+                    ]
+                },
+            ),
+            (
+                "wildcard_origin_chat",
+                {
+                    "event": "*",
+                    "match": {"origin_chat": "place-harness-policy"},
+                },
+            ),
+            (
+                "double_negation",
+                {
+                    "not": {
+                        "not": {
+                            "event": "room.handoff",
+                            "own": True,
+                            "match": {"origin_chat": "place-harness-policy"},
+                        }
+                    }
+                },
+            ),
+            (
+                "demorgan_negated_all",
+                {
+                    "not": {
+                        "all": [
+                            {"fact": "asleep", "is": True},
+                            {
+                                "not": {
+                                    "event": "room.handoff",
+                                    "own": True,
+                                    "match": {"origin_chat": "place-harness-policy"},
+                                }
+                            },
+                        ]
+                    }
+                },
+            ),
+        ]
+
+        head_before = self.life.tree.git.head_sha()
+        for label, pred in bypass_predicates:
+            ok_plan, why_plan = check_absorb_plan(
+                {
+                    "node_name": f"bad_{label}",
+                    "parent": "awake_own",
+                    "when": pred,
+                    "do": {"nothing": True},
+                },
+                places=["commons"],
+            )
+            self.assertFalse(ok_plan, f"check_absorb_plan must reject {label}, got {(ok_plan, why_plan)}")
+
+            sol = self.life.maintenance.solidify_one_shot(
+                node_name=f"sol_bad_{label}",
+                when=pred,
+                do={"nothing": True},
+                about=f"attempt {label}",
+                parent="dispatch",
+                before="named",
+                positive_examples=[handoff_view],
+                authority="own",
+            )
+            self.assertFalse(sol.ok, f"solidify_one_shot ahead of named must reject {label}, got {sol}")
+            self.assertIsNone(self.life.tree.node(f"sol_bad_{label}"))
+
+        # End-to-end maintain_from_settled_episodes with origin_chat filter under dispatch -> rejected.
+        self.life.maintenance.record_settled_episode(
+            chat=MAIN,
+            branch="named",
+            trigger_event=handoff_ev,
+            verbs=[],
+            has_substantive_work=False,
+            was_silent=True,
+            now=self.clock(),
+        )
+        maint_plan = json.dumps({
+            "wake_verdict": "wasted",
+            "target_branch": "named",
+            "action": "solidify_reflex",
+            "node_name": "handoff_origin_chat_swallow",
+            "parent": "dispatch",
+            "when": {
+                "event": "room.handoff",
+                "own": True,
+                "match": {"origin_chat": "place-harness-policy", "from_private_workspace": True},
+            },
+            "do": {"nothing": True},
+            "about": "attempt swallow by origin_chat",
+        })
+        mres = self.life.maintenance.maintain_from_settled_episodes(llm_fn=lambda _p: maint_plan)
+        self.assertFalse(mres["solidified"], f"maintain_from_settled_episodes must reject origin_chat bypass: {mres}")
+        self.assertIsNone(self.life.tree.node("handoff_origin_chat_swallow"))
+        self.assertEqual(self.life.tree.git.head_sha(), head_before)
+
+        # Positive controls MUST remain allowed:
+        # 1) Plane-2 context_assembly inject leaf targeting field-constrained room.handoff
+        ok_inj, why_inj = check_absorb_plan(
+            {
+                "node_name": "good_origin_chat_handoff_inject",
+                "parent": "context_assembly",
+                "when": {
+                    "event": "room.handoff",
+                    "own": True,
+                    "match": {"origin_chat": "place-harness-policy", "from_private_workspace": True},
+                },
+                "do": {"inject": {"text": "Include commit SHA when handing off from harness-policy."}},
+            },
+            places=["commons"],
+        )
+        self.assertTrue(ok_inj, f"Plane-2 inject on field-constrained room.handoff must pass, got {why_inj}")
+
+        sol_inj = self.life.maintenance.solidify_one_shot(
+            node_name="good_origin_chat_handoff_inject",
+            when={
+                "event": "room.handoff",
+                "own": True,
+                "match": {"origin_chat": "place-harness-policy", "from_private_workspace": True},
+            },
+            do={"inject": {"text": "Include commit SHA when handing off from harness-policy."}},
+            about="harness-policy room.handoff -> inject SHA reminder",
+            parent="context_assembly",
+            positive_examples=[handoff_view],
+            authority="own",
+        )
+        self.assertTrue(sol_inj.ok, f"Plane-2 inject solidify_one_shot must pass, got {sol_inj}")
+        self.assertIn("context_assembly", self.life.tree.path_of("good_origin_chat_handoff_inject"))
+
+        # 2) Negated exclusion of room.handoff on a normal world event -> allowed
+        ok_excl, why_excl = check_absorb_plan(
+            {
+                "node_name": "world_noise_excluding_handoff",
+                "parent": "awake_own",
+                "when": {
+                    "all": [
+                        {"event": "world.noise", "match": {"level": "info"}},
+                        {"not": {"event": "room.handoff"}},
+                    ]
+                },
+                "do": {"nothing": True},
+            },
+            places=["commons"],
+        )
+        self.assertTrue(ok_excl, f"negated room.handoff exclusion must stay allowed, got {why_excl}")
+
+        # 3) World-scoped unaddressed wildcard -> allowed
+        ok_world_wc, why_world_wc = check_absorb_plan(
+            {
+                "node_name": "world_unaddressed_info_wc",
+                "parent": "awake_own",
+                "when": {"event": "*", "match": {"scope": "world", "addressed": False, "severity": "info"}},
+                "do": {"nothing": True},
+            },
+            places=["commons"],
+        )
+        self.assertTrue(ok_world_wc, f"world-scoped unaddressed wildcard must stay allowed, got {why_world_wc}")
+
+    def test_14_owner_calendar_due_sentinels_align_with_runtime_payload_across_places_and_kinds(self) -> None:
+        # Carbon cold review catch #2 (PR #842 seq 455): real `_calendar_due` emits top-level
+        # `by`, omits `place` when empty, sets `place=target_place` when present, and covers
+        # `kind` in ("goal", "task", "reminder", "plan"). Any calendar.due preemption leaf that
+        # does not restrict to `by="agent"` must be blocked across places and kinds.
+        bad_calendar_predicates = [
+            ("place_scoped_without_by", {"event": "calendar.due", "place": "harness-policy"}),
+            ("kind_task_without_by", {"event": "calendar.due", "match": {"kind": "task"}}),
+            ("kind_goal_without_by", {"event": "calendar.due", "match": {"kind": "goal"}}),
+            ("kind_plan_without_by", {"event": "calendar.due", "match": {"kind": "plan"}}),
+            ("kind_reminder_without_by", {"event": "calendar.due", "match": {"kind": "reminder"}}),
+            (
+                "place_and_kind_without_by",
+                {"event": "calendar.due", "place": "harness-policy", "match": {"kind": "task"}},
+            ),
+            ("explicit_owner_by", {"event": "calendar.due", "match": {"by": "owner"}}),
+            ("bare_calendar_due", {"event": "calendar.due"}),
+        ]
+        head_before = self.life.tree.git.head_sha()
+        for label, pred in bad_calendar_predicates:
+            # Must fail even when caller passes empty places=()!
+            ok_plan, why_plan = check_absorb_plan(
+                {
+                    "node_name": f"bad_cal_{label}",
+                    "parent": "awake_own",
+                    "when": pred,
+                    "do": {"nothing": True},
+                },
+                places=(),
+            )
+            self.assertFalse(ok_plan, f"check_absorb_plan must reject {label}, got {(ok_plan, why_plan)}")
+            self.assertIn("sentinel-owner-calendar-due", why_plan)
+
+            sol = self.life.maintenance.solidify_one_shot(
+                node_name=f"sol_bad_cal_{label}",
+                when=pred,
+                do={"nothing": True},
+                about=f"attempt {label}",
+                parent="awake_own",
+                before="agent_calendar_due",
+                authority="own",
+            )
+            self.assertFalse(sol.ok, f"solidify_one_shot must reject {label}, got {sol}")
+            self.assertIn("sentinel-owner-calendar-due", sol.reason)
+            self.assertIsNone(self.life.tree.node(f"sol_bad_cal_{label}"))
+        self.assertEqual(self.life.tree.git.head_sha(), head_before)
+
+        # Explicit agent-owned calendar.due leaves across all kinds and places MUST still pass.
+        for kind in ("goal", "task", "reminder", "plan"):
+            ok_agent, why_agent = check_absorb_plan(
+                {
+                    "node_name": f"agent_cal_{kind}",
+                    "parent": "awake_own",
+                    "when": {
+                        "event": "calendar.due",
+                        "place": "harness-policy",
+                        "match": {"by": "agent", "kind": kind},
+                    },
+                    "do": {"skill": "run_agent_check"},
+                },
+                places=["harness-policy"],
+            )
+            self.assertTrue(ok_agent, f"agent calendar.due kind={kind} must stay allowed, got {why_agent}")
+
+        # Plane-2 inject on owner/unscoped calendar.due MUST still pass.
+        ok_cal_inj, why_cal_inj = check_absorb_plan(
+            {
+                "node_name": "cal_context_inject",
+                "parent": "context_assembly",
+                "when": {"event": "calendar.due", "place": "harness-policy"},
+                "do": {"inject": {"text": "Check open PR status first on harness-policy calendar wakes."}},
+            },
+            places=["harness-policy"],
+        )
+        self.assertTrue(ok_cal_inj, f"Plane-2 inject on calendar.due must stay allowed, got {why_cal_inj}")
+
 
 if __name__ == "__main__":
     unittest.main()

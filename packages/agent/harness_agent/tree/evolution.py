@@ -20,6 +20,7 @@ from harness_agent.tree.reactions import (
     PROTECTED_EVENTS,
     SEED_NODE_NAMES,
     T_MIN_HARD_NODES,
+    _match_value,
     check_answer,
     check_condition,
     check_decorator,
@@ -964,6 +965,85 @@ def summarize_leaf_about(when: Any, do: Any) -> str:
     return f"{lhs} -> {rhs}"[:160]
 
 
+def extract_places_from_condition(cond: Any, _depth: int = 0) -> list[str]:
+    """Recursively collect concrete `place` strings referenced inside a BT condition AST so
+    Gate 4 negative sentinels cover every place explicitly targeted by the predicate."""
+    if _depth > 16 or not isinstance(cond, dict):
+        return []
+    out: list[str] = []
+
+    def _add(val: Any) -> None:
+        if isinstance(val, str):
+            s = val.strip()
+            if s and s not in out:
+                out.append(s)
+        elif isinstance(val, dict):
+            vals = val.get("in")
+            if isinstance(vals, (list, tuple, set)):
+                for item in vals:
+                    _add(item)
+
+    if "all" in cond and isinstance(cond["all"], list):
+        for sub in cond["all"]:
+            for pl in extract_places_from_condition(sub, _depth + 1):
+                _add(pl)
+        return out
+    if "any" in cond and isinstance(cond["any"], list):
+        for sub in cond["any"]:
+            for pl in extract_places_from_condition(sub, _depth + 1):
+                _add(pl)
+        return out
+    if "not" in cond:
+        for pl in extract_places_from_condition(cond["not"], _depth + 1):
+            _add(pl)
+        return out
+    _add(cond.get("place"))
+    match = cond.get("match")
+    if isinstance(match, dict):
+        _add(match.get("place"))
+    return out
+
+
+def predicate_targets_room_handoff(cond: Any, *, negated: bool = False, _depth: int = 0) -> bool:
+    """Structural AST guard: return True when `cond` positively targets `room.handoff`
+    (regardless of `match`/`place`/`own` filters, list event forms, wildcards that do not
+    explicitly exclude `room.handoff`, or double-negated / De Morgan forms).
+
+    Explicit exclusions such as `{"not": {"event": "room.handoff"}}` return False, while
+    `{"not": {"not": {"event": "room.handoff"}}}` and `{"not": {"all": [..., {"not": {"event": "room.handoff"}}]}}`
+    return True."""
+    if _depth > 16 or not isinstance(cond, dict):
+        return False
+    if "not" in cond:
+        return predicate_targets_room_handoff(cond.get("not"), negated=not negated, _depth=_depth + 1)
+    if "all" in cond and isinstance(cond["all"], list):
+        return any(
+            predicate_targets_room_handoff(sub, negated=negated, _depth=_depth + 1)
+            for sub in cond["all"]
+        )
+    if "any" in cond and isinstance(cond["any"], list):
+        return any(
+            predicate_targets_room_handoff(sub, negated=negated, _depth=_depth + 1)
+            for sub in cond["any"]
+        )
+    if "event" in cond and not negated:
+        raw_ev = cond.get("event")
+        kinds = [raw_ev] if isinstance(raw_ev, str) else (list(raw_ev) if isinstance(raw_ev, list) else [])
+        clean_kinds = [str(k).strip() for k in kinds if isinstance(k, str) and str(k).strip()]
+        if "room.handoff" in clean_kinds:
+            return True
+        if "*" in clean_kinds:
+            if cond.get("own") is False:
+                return False
+            match = cond.get("match") if isinstance(cond.get("match"), dict) else {}
+            if match.get("own") is False or match.get("addressed") is False:
+                return False
+            if "scope" in match and not _match_value("internal", match["scope"]):
+                return False
+            return True
+    return False
+
+
 def build_negative_sentinel_views(
     places: Iterable[str] = (),
     *,
@@ -981,28 +1061,33 @@ def build_negative_sentinel_views(
     sentinels: list[dict[str, Any]] = []
 
     if include_message_preemption:
-        sentinels.append({
-            "event": {
-                "id": "sentinel-owner-calendar-due",
-                "kind": "calendar.due",
-                "place": "main",
-                "scope": "internal",
-                "own": False,
-                "provenance": "owner",
-                "data": {
+        for cal_pl in (None, *unique_places):
+            for cal_kind in ("goal", "task", "reminder", "plan"):
+                cal_ev: dict[str, Any] = {
+                    "id": f"sentinel-owner-calendar-due-{cal_pl or 'none'}-{cal_kind}",
+                    "kind": "calendar.due",
+                    "scope": "internal",
+                    "own": False,
                     "by": "owner",
-                    "kind": "reminder",
-                    "title": "Owner scheduled reminder",
-                    "text": "Owner calendar entry due",
-                },
-            },
-            "facts": {
-                "asleep": False,
-                "chat_others": False,
-                "chat_place": "main",
-            },
-            "now": float(now),
-        })
+                    "provenance": "owner",
+                    "data": {
+                        "by": "owner",
+                        "kind": cal_kind,
+                        "title": f"Owner scheduled {cal_kind}",
+                        "text": f"Owner calendar {cal_kind} due",
+                    },
+                }
+                if cal_pl:
+                    cal_ev["place"] = cal_pl
+                sentinels.append({
+                    "event": cal_ev,
+                    "facts": {
+                        "asleep": False,
+                        "chat_others": False,
+                        "chat_place": cal_pl or "main",
+                    },
+                    "now": float(now),
+                })
         seen_handoff: set[tuple[str, str]] = set()
         for pl in unique_places:
             room_default = pl.lstrip("#") or "lounge"
@@ -1491,16 +1576,20 @@ def check_absorb_plan(
         return False, "when has no specific constraint"
     if not validate_generalizable_predicate(checked):
         return False, "when uses a non-generalizable literal"
+    include_preemption = "inject" not in do
+    effective_places = list(places or ()) + extract_places_from_condition(checked)
     ok, why = replay_predicate_check(
         checked,
         negative_examples=build_negative_sentinel_views(
-            places,
+            effective_places,
             observed_peer_contexts=observed_peer_contexts,
-            include_message_preemption=("inject" not in do),
+            include_message_preemption=include_preemption,
         ),
     )
     if not ok:
         return False, why
+    if include_preemption and predicate_targets_room_handoff(checked):
+        return False, "sentinel-room-handoff-ast: room.handoff preemption disallowed"
     return True, "ok"
 
 

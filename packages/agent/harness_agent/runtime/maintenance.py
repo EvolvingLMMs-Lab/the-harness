@@ -41,6 +41,7 @@ from harness_agent.tree.evolution import (
     ensure_modulated_branch_when,
     extract_json_object,
     extract_peer_contexts_from_views,
+    extract_places_from_condition,
     extract_wake_hint,
     has_specific_constraint,
     infer_discriminating_predicate,
@@ -51,6 +52,7 @@ from harness_agent.tree.evolution import (
     normalize_do_for_tree,
     normalize_event_view,
     plan_counterexample_split,
+    predicate_targets_room_handoff,
     replay_predicate_check,
     sanitize_node_name,
     select_prunable_soft_leaves,
@@ -3706,8 +3708,11 @@ class MaintenanceEngine:
 
         now = float(self.life.clock())
         effective_negatives: list[dict[str, Any]] = list(negative_examples or ())
-        if authority == "own" and self._mount_requires_preemption_sentinels(eff_parent, clean_do, order=order):
-            pos_places: set[str] = set()
+        requires_preemption_guard = (
+            authority == "own" and self._mount_requires_preemption_sentinels(eff_parent, clean_do, order=order)
+        )
+        if requires_preemption_guard:
+            pos_places: set[str] = set(extract_places_from_condition(checked_when))
             for pv in positive_examples or ():
                 if isinstance(pv, dict):
                     ev_obj = pv.get("event") if isinstance(pv.get("event"), dict) else pv
@@ -3735,6 +3740,13 @@ class MaintenanceEngine:
                     skill_name=skill_name,
                     reason=f"replay_gate_rejected: {replay_reason}",
                 )
+        if requires_preemption_guard and predicate_targets_room_handoff(checked_when):
+            return SolidifyResult(
+                ok=False,
+                node_name=clean_name,
+                skill_name=skill_name,
+                reason="replay_gate_rejected: sentinel-room-handoff-ast: room.handoff preemption disallowed",
+            )
 
         clean_tags = [str(t).strip() for t in (tags or ()) if str(t).strip()]
         eff_about = str(about or "").strip()
@@ -6182,11 +6194,12 @@ class MaintenanceEngine:
                 **verdict_meta,
             }
 
-        # Gate 4: Position-Based Negative Preemption Sentinel Replay Gate.
+        # Gate 4: Position-Based Negative Preemption Sentinel Replay Gate + AST Structural Guard.
         if self._mount_requires_preemption_sentinels(parent, clean_do, order=eff_order):
             observed_peer_contexts = extract_peer_contexts_from_views(matched_positive_views)
+            sentinel_places = set(observed_places) | set(extract_places_from_condition(checked_when))
             negative_sentinels = build_negative_sentinel_views(
-                observed_places,
+                sentinel_places,
                 now=now,
                 observed_peer_contexts=observed_peer_contexts,
             )
@@ -6201,6 +6214,14 @@ class MaintenanceEngine:
                     "solidified": False,
                     "action": action,
                     "reason": f"safety_sentinel_rejected:{neg_reason}",
+                    "has_cognitive_context": has_cog,
+                    **verdict_meta,
+                }
+            if predicate_targets_room_handoff(checked_when):
+                return {
+                    "solidified": False,
+                    "action": action,
+                    "reason": "safety_sentinel_rejected:sentinel-room-handoff-ast:room.handoff_preemption_disallowed",
                     "has_cognitive_context": has_cog,
                     **verdict_meta,
                 }
