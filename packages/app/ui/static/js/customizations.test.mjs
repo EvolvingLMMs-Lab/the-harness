@@ -79,6 +79,13 @@ globalThis.fetch = async (url, init = {}) => {
         payload = body?.action === 'simulate'
             ? { zero_llm: true, wakes_llm: false, duration_ms: 1.25, primary: reflex, contexts: [context], lit_paths: [reflexPath, contextPath] }
             : { nodes: treeNodes }
+    } else if (String(url).startsWith('/api/agent/state')) {
+        payload = {
+            health: { wake_value_ratio: 0.75, valuable_wakes: 3, wasted_wakes: 1, zero_llm_ratio: 0.5 },
+            maintenance: { blank_maintenance_runs: 2, oneshot_solidified: 1, counterexample_splits: 0 },
+            body: { mood: 'calm', activity: 'idle' },
+            world: { version: 3, entity_count: 2, recent_collisions: [] },
+        }
     }
     return {
         ok: true,
@@ -199,10 +206,16 @@ test('Behavior Tree dry run renders single header, posts the probe, expands and 
     const click = (selector, dataset = {}) => hostEl.onclick({ target: { closest: (key) => key === selector ? { dataset } : null } })
 
     await customizations.open(makeApp(), 'tree')
-    assert.equal(requests[0].url, '/api/agent/tree?identity=gemini&all=1')
+    assert.deepEqual(
+        requests.map((r) => `${r.method} ${r.url}`),
+        ['GET /api/agent/tree?identity=gemini&all=1', 'GET /api/agent/state?identity=gemini'],
+    )
     assert.match(hostEl.innerHTML, /class="cu-head bt-head"/)
     assert.doesNotMatch(hostEl.innerHTML, /class="cu-tabs"|class="bt-toolbar"/)
     assert.match(hostEl.innerHTML, /class="bt-shell mode-canvas"/)
+    assert.match(hostEl.innerHTML, /75% \(3\/4\)/)
+    assert.match(hostEl.innerHTML, /50%/)
+    assert.match(hostEl.innerHTML, /v3/)
     assert.match(hostEl.innerHTML, /data-bt-view="canvas"/)
     assert.match(hostEl.innerHTML, /data-bt-view="list"/)
     assert.match(canvas.innerHTML, /<svg class="st-svg"/)
@@ -217,12 +230,12 @@ test('Behavior Tree dry run renders single header, posts the probe, expands and 
     form.elements.sim_preset.onchange()
     form.elements.sim_facts.value = '[15]'
     await form.onsubmit({ preventDefault() {} })
-    assert.equal(requests.length, 1)
+    assert.equal(requests.length, 2)
     assert.ok(form.elements.sim_facts.validationMessage)
     form.elements.sim_facts.value = '{"battery": 15}'
     form.oninput()
     await form.onsubmit({ preventDefault() {} })
-    assert.deepEqual(requests[1], { url: '/api/agent/tree', method: 'POST', body: {
+    assert.deepEqual(requests[2], { url: '/api/agent/tree', method: 'POST', body: {
         identity: 'gemini', action: 'simulate', event: { kind: 'folder.changed', place: 'repo', addressed: false },
         facts: { battery: 15 },
     } })

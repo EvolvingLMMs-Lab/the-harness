@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from harness.sdk import authority as safety
 from harness_agent.memory.state import read, save
 from harness_agent.places import places as places_module
-from harness_agent.places.chats import MAIN, _format_elapsed
+from harness_agent.places.chats import MAIN, MAINTENANCE, _format_elapsed
 from harness_agent.places.commons import DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from harness_agent.runtime.scope import ActionTarget, Space, SpaceTable, can_read_scope
 from harness_agent.runtime.session import (
@@ -219,12 +219,32 @@ class _LifeContextMixin:
         sys_tools_tokens = 1800
         mcp_items: list[dict] = []
         try:
-            from harness.sdk import Settings as _Settings
-            mcp_cfg = (_Settings().read().get("mcp") or {}).get("servers") or {}
+            from harness.sdk import Settings as _Settings, access as _access, data as _data
+
+            policy = self.identity.access_policy() if hasattr(self.identity, "access_policy") else None
+            cfg_dir = _data()
+            saved = _Settings(cfg_dir).get()
+            seen_mcp: set[str] = set()
+            for rec in saved.get("connectors") or ():
+                if not isinstance(rec, dict) or not rec.get("enabled", True):
+                    continue
+                sname = str(rec.get("id") or "").strip()
+                if not sname or sname in seen_mcp:
+                    continue
+                if policy is not None and not _access.allows_item(policy, "mcp", sname):
+                    continue
+                seen_mcp.add(sname)
+                mcp_items.append({"name": sname, "tokens": 450})
+            mcp_cfg = (saved.get("mcp") or {}).get("servers") or {}
             if isinstance(mcp_cfg, dict):
                 for sname, scfg in mcp_cfg.items():
-                    if isinstance(scfg, dict) and scfg.get("enabled", True):
-                        mcp_items.append({"name": str(sname), "tokens": 450})
+                    key = str(sname)
+                    if key in seen_mcp or not (isinstance(scfg, dict) and scfg.get("enabled", True)):
+                        continue
+                    if policy is not None and not _access.allows_item(policy, "mcp", key):
+                        continue
+                    seen_mcp.add(key)
+                    mcp_items.append({"name": key, "tokens": 450})
         except Exception:
             pass
         mcp_tokens = sum(i["tokens"] for i in mcp_items)
@@ -389,6 +409,24 @@ class _LifeContextMixin:
             names.discard("set_presence")
         return names
 
+    _MAINTENANCE_EXCLUDED_PROVIDERS = frozenset({
+        "wake_envelope",
+        "budget",
+        "calendar",
+        "intentions",
+        "spaces_overview",
+        "places",
+        "norms",
+        "plan_contract",
+        "open_commitments",
+        "open_commitments_shared",
+        "shadow_habits",
+        "action_ledger",
+        "experience",
+        "curated_experience_shared",
+        "hot_memory",
+    })
+
     def _resolve_context_provider(
         self,
         provider: str,
@@ -398,9 +436,16 @@ class _LifeContextMixin:
         job_kind: str = "owner",
     ) -> str:
         """Stateless read-only context provider resolver (P_ctx). Enforces L4 private-slice
-        isolation unconditionally when `chat_others == True` (Theorem 3.1)."""
+        isolation unconditionally when `chat_others == True` (Theorem 3.1) and naturally
+        omits interactive chat/persona providers in background maintenance scope."""
         is_shared = self._is_shared_chat(chat)
         if is_shared and provider in PRIVATE_CONTEXT_PROVIDERS:
+            return ""
+        is_maintenance = (
+            chat == MAINTENANCE
+            or str(job_kind or "").strip().lower() in ("blank_evolution", "maintenance")
+        )
+        if is_maintenance and provider in self._MAINTENANCE_EXCLUDED_PROVIDERS:
             return ""
         meta = self.chats.meta(chat)
         now = self.clock()
@@ -1270,6 +1315,200 @@ class _LifeContextMixin:
         base["memory_ledger"] = self.tree_memory_ledger(chat=chat)
         return base
 
+    def _build_evolution_maintenance_slices(
+        self,
+        *,
+        event: dict | None = None,
+        settled_episodes: list[dict] | None = None,
+        task_prompt: str = "",
+        limit: int = 8,
+    ) -> list[dict]:
+        """Build objective maintenance context slices (soft Behavior Tree & modulated-selector
+        topology outline, settled episodes, and task prompt) merged into unified BT `assemble_context`."""
+        ev = event if isinstance(event, dict) else {}
+        ev_data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        slices: list[dict] = []
+
+        prompt_text = str(task_prompt or ev_data.get("task_prompt") or ev.get("text") or "").strip()
+        if prompt_text:
+            # Self-contained stateless maintenance/split prompts already embed the clipped soft
+            # nodes and episode payloads. Avoid prepending a redundant 4.8 KB raw `[tree_outline]`
+            # JSON wall ahead of task instructions (which causes coding-agent ACP backends to
+            # misclassify the message as prompt injection) and never truncate settled episodes or
+            # trailing JSON examples at 3,600 chars.
+            slices.append({
+                "source": "evolution",
+                "label": "maintenance_task",
+                "content": prompt_text[:24000],
+            })
+            return slices
+
+        all_nodes = [n for n in (self.tree.data.get("nodes") or ()) if isinstance(n, dict)]
+        modulated_selectors: list[dict] = []
+        for n in all_nodes:
+            if (
+                bool(n.get("enabled", True))
+                and n.get("invariant") != "hard"
+                and str(n.get("kind") or "") == "selector"
+                and str(n.get("selection") or "ordered").strip().lower() == "modulated"
+            ):
+                sname = str(n.get("name") or "")
+                if hasattr(self.tree, "path_of") and "dispatch" not in self.tree.path_of(sname):
+                    continue
+                kids = [
+                    {
+                        "name": c.get("name"),
+                        "order": c.get("order"),
+                        "enabled": bool(c.get("enabled", True)),
+                        **({"tags": c.get("tags")} if c.get("tags") else {}),
+                        **({"decorator": c.get("decorator")} if c.get("decorator") else {}),
+                        "when": c.get("when"),
+                        "do": c.get("do"),
+                    }
+                    for c in all_nodes
+                    if c.get("parent") == sname
+                ]
+                modulated_selectors.append({
+                    "name": sname,
+                    "parent": n.get("parent"),
+                    "order": n.get("order"),
+                    "enabled": bool(n.get("enabled", True)),
+                    "when": n.get("when"),
+                    "children": kids,
+                })
+        modulated_selectors.sort(
+            key=lambda s: (
+                0 if s.get("name") == "paced_own" else (1 if s.get("name") != "cognitive_branches" else 2),
+                float(s.get("order") or 100.0),
+                str(s.get("name") or ""),
+            )
+        )
+
+        soft_nodes = [
+            {
+                "name": n.get("name"),
+                "kind": n.get("kind"),
+                "parent": n.get("parent"),
+                "order": n.get("order"),
+                "enabled": bool(n.get("enabled", True)),
+                **({"selection": n.get("selection")} if n.get("selection") else {}),
+                **({"tags": n.get("tags")} if n.get("tags") else {}),
+                **({"decorator": n.get("decorator")} if n.get("decorator") else {}),
+                "when": n.get("when"),
+                "do": n.get("do"),
+                "about": n.get("about", ""),
+            }
+            for n in all_nodes
+            if n.get("invariant") == "soft"
+        ]
+        max_outline_chars = 4800
+        trimmed_soft = list(soft_nodes)
+        while True:
+            outline_payload = (
+                {"modulated_selectors": modulated_selectors, "soft_nodes": trimmed_soft}
+                if modulated_selectors
+                else trimmed_soft
+            )
+            outline_json = json.dumps(outline_payload, ensure_ascii=False)
+            if len(outline_json) <= max_outline_chars or not trimmed_soft:
+                break
+            trimmed_soft.pop()
+        slices.append({
+            "source": "evolution",
+            "label": "tree_outline",
+            "content": outline_json[:max_outline_chars],
+        })
+
+        ep_rows: list[dict] = []
+        raw_eps = settled_episodes
+        if raw_eps is None and isinstance(ev_data.get("settled_episodes"), list):
+            raw_eps = ev_data["settled_episodes"]
+        if raw_eps is None and hasattr(self, "experience"):
+            try:
+                for row in reversed(self.experience.entries()):
+                    if not isinstance(row, dict) or row.get("kind") != "self_action":
+                        continue
+                    if str(row.get("status") or "") not in ("completed", "handled"):
+                        continue
+                    trig_ev = row.get("trigger_event") if isinstance(row.get("trigger_event"), dict) else {}
+                    ep_rows.append({
+                        "trigger_kind": str(trig_ev.get("kind") or row.get("trigger") or ""),
+                        "trigger_place": str(trig_ev.get("place") or row.get("place") or ""),
+                        "trigger_provenance": str(trig_ev.get("provenance") or row.get("trigger_provenance") or ""),
+                        "outcome": str(row.get("outcome") or "")[:160],
+                        "status": str(row.get("status") or ""),
+                    })
+                    if len(ep_rows) >= max(1, int(limit)):
+                        break
+            except Exception:
+                ep_rows = []
+        elif isinstance(raw_eps, list):
+            ep_rows = [dict(r) for r in raw_eps[: max(1, int(limit))] if isinstance(r, dict)]
+
+        if ep_rows:
+            slices.append({
+                "source": "evolution",
+                "label": "objective_episodes",
+                "content": json.dumps(ep_rows, ensure_ascii=False)[:2200],
+            })
+
+        return slices
+
+    def build_blank_maintenance_context(
+        self,
+        *,
+        event: dict | None = None,
+        settled_episodes: list[dict] | None = None,
+        task_prompt: str = "",
+        limit: int = 8,
+    ) -> dict:
+        """Compatibility wrapper delegating `evolution.*` maintenance context assembly through
+        the unified Behavior Tree `assemble_context` pipeline (`MAINTENANCE` scope)."""
+        base_ev = dict(event) if isinstance(event, dict) else {}
+        ev_kind = str(base_ev.get("kind") or "evolution.maintain_settled").strip() or "evolution.maintain_settled"
+        ev_data = dict(base_ev.get("data")) if isinstance(base_ev.get("data"), dict) else {}
+        if settled_episodes is not None:
+            ev_data["settled_episodes"] = [
+                dict(r) for r in settled_episodes[: max(1, int(limit))] if isinstance(r, dict)
+            ]
+        if task_prompt:
+            ev_data["task_prompt"] = task_prompt
+        evo_ev = {
+            **base_ev,
+            "kind": ev_kind,
+            "scope": str(base_ev.get("scope") or "internal"),
+            "place": str(base_ev.get("place") or "self"),
+            "data": ev_data,
+        }
+        return self.assemble_context(
+            MAINTENANCE,
+            {"name": ev_kind, "verb": ev_kind},
+            event=evo_ev,
+            job_kind="maintenance",
+        )
+
+    @staticmethod
+    def _is_blank_evolution_request(
+        action: dict | None,
+        cand_events: list[dict],
+        *,
+        job_kind: str = "owner",
+    ) -> dict | None:
+        if str(job_kind or "").strip().lower() in ("blank_evolution", "maintenance"):
+            for ev in cand_events:
+                if isinstance(ev, dict):
+                    return ev
+            return {"kind": "evolution.maintain_settled", "scope": "internal", "place": "self", "data": {}}
+        for ev in cand_events:
+            if isinstance(ev, dict) and str(ev.get("kind") or "").startswith("evolution."):
+                return ev
+        if isinstance(action, dict):
+            for k in ("name", "verb", "tool"):
+                val = str(action.get(k) or "")
+                if val.startswith("evolution."):
+                    return {"kind": val, "scope": "internal", "place": "self", "data": {}}
+        return None
+
     def assemble_context(
         self,
         chat: str,
@@ -1284,8 +1523,10 @@ class _LifeContextMixin:
         hot_memory_addresses: set[str] | frozenset[str] | None = None,
     ) -> dict:
         """Evaluate the Behavior Tree's `inject` subtrees (Parallel merge + Selector
-        override + Sequence) for any cognitive entry or action, returning stateless provider
-        blocks plus ephemeral working context (micro-prompts, scoped/hot memories, skills)."""
+        override + Sequence) across all settings—private chats, shared rooms, and
+        `evolution.*` maintenance passes—returning situated provider blocks, tree-injected
+        rules/memories/skills, and (for maintenance passes) objective topology & episode slices.
+        """
         if event is not None or events is not None:
             explicit_raw: list[dict] = []
             if isinstance(event, dict):
@@ -1295,6 +1536,20 @@ class _LifeContextMixin:
             cand_events = self._filter_context_events(chat, explicit_raw)
         else:
             cand_events = self._current_events_for_chat(chat)
+
+        evo_event = self._is_blank_evolution_request(action, cand_events, job_kind=job_kind)
+        if chat == MAINTENANCE and evo_event is None:
+            evo_event = (
+                cand_events[0]
+                if cand_events
+                else {"kind": "evolution.maintain_settled", "scope": "internal", "place": "self", "data": {}}
+            )
+        is_evolution = evo_event is not None or chat == MAINTENANCE
+        if is_evolution:
+            chat = MAINTENANCE
+            job_kind = "maintenance"
+            if not cand_events and evo_event is not None:
+                cand_events = [evo_event]
 
         if not cand_events:
             bb = self._view(chat=chat, action=action)
@@ -1732,13 +1987,33 @@ class _LifeContextMixin:
                 if ffp is not None:
                     first_fire_provenance.append(ffp)
                     blocks.append(f"- [first_fire:{fired_node} | {ffp['tag']}]")
-        rendered = "\n".join(blocks) if blocks else ""
-        full_parts = [*provider_blocks, *([rendered] if rendered else [])]
+        bt_rendered = "\n".join(blocks) if blocks else ""
+        evo_slices = self._build_evolution_maintenance_slices(event=evo_event) if is_evolution else []
+        evo_rendered = "\n\n".join(f"[{s['label']}]\n{s['content']}" for s in evo_slices if s.get("content"))
+        if bt_rendered and evo_rendered:
+            rendered = f"{bt_rendered}\n\n{evo_rendered}"
+        else:
+            rendered = bt_rendered or evo_rendered
+        full_parts = [
+            *provider_blocks,
+            *([bt_rendered] if bt_rendered else []),
+            *([evo_rendered] if evo_rendered else []),
+        ]
+        has_cog = bool(
+            provider_blocks
+            or blocks
+            or ("hot_memory" in (assembled.get("providers") or ()) and not is_evolution)
+        )
         return {
             **assembled,
             "provider_blocks": provider_blocks,
+            "bt_rendered": bt_rendered,
+            "slices": evo_slices,
             "rendered": rendered,
             "full_rendered": "\n\n".join(full_parts),
+            "blank_mode": False,
+            "has_cognitive_context": has_cog,
+            **({"event_kind": str((evo_event or {}).get("kind") or "evolution.maintain_settled")} if is_evolution else {}),
             **({"first_fire_provenance": first_fire_provenance} if first_fire_provenance else {}),
             **({"inject_errors": inject_errors} if inject_errors else {}),
             **({"archived_skips": archived_skips} if archived_skips else {}),
@@ -1765,6 +2040,8 @@ class _LifeContextMixin:
     def _active_experience_providers(self, chat: str, *, job_kind: str = "owner") -> set[str] | None:
         """Evaluate Plane 2 (`context_assembly`) to obtain active experience/ledger providers
         for `chat`, enforcing L4 `PRIVATE_CONTEXT_PROVIDERS` isolation unconditionally."""
+        if chat == MAINTENANCE or str(job_kind or "").strip().lower() in ("blank_evolution", "maintenance"):
+            return set()
         if not self._tree_manages_experience_providers():
             return None
         verb = "wake" if job_kind == "wake" else "respond"
@@ -1796,9 +2073,10 @@ class _LifeContextMixin:
         """Evaluate Plane 2 (`context_assembly`) to decide whether the bounded hot memory slice
         should be mounted for `chat`. L4 private/shared/sealed isolation is enforced downstream
         by `Identity.memory_context(..., private=not is_shared)`."""
+        is_maint = chat == MAINTENANCE or str(job_kind or "").strip().lower() in ("blank_evolution", "maintenance")
         if not self._tree_manages_hot_memory_provider():
-            return True
-        verb = "wake" if job_kind == "wake" else "respond"
+            return not is_maint
+        verb = "evolution.maintain_settled" if is_maint else ("wake" if job_kind == "wake" else "respond")
         bb = self._view(chat=chat, action={"name": verb, "verb": verb, "job_kind": job_kind})
         assembled = self.tree.assemble_context(bb, record_use=False)
         return "hot_memory" in (assembled.get("providers") or ())
@@ -2211,7 +2489,7 @@ class _LifeContextMixin:
         if (
             chat != MAIN
             and (others or self._is_shared_chat(chat))
-            and kind not in ("commons.reaction", "commons.presence", "place.online", "place.offline", "asp.outcome", "room.handoff")
+            and kind not in ("commons.reaction", "commons.presence", "commons.body", "place.online", "place.offline", "asp.outcome", "room.handoff")
         ):
             is_owner = bool(data.get("owner") or data.get("from_owner"))
             place_label, trust = self._experience_place_and_trust(chat, authority="owner" if is_owner else "other")
@@ -2303,6 +2581,7 @@ class _LifeContextMixin:
                             and kind not in (
                                 "commons.reaction",
                                 "commons.presence",
+                                "commons.body",
                                 "place.online",
                                 "place.offline",
                                 "asp.outcome",

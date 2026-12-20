@@ -45,7 +45,7 @@ stands, and the record says "interrupted". Stopped with `hold`, the owner's mess
 wait stay where they are until the queue is resumed. While the model writes a reply, what
 it has written so far is in `live` for the frontends to show."""
 
-from datetime import date as Date, datetime
+from datetime import date as Date
 import inspect
 import json
 from pathlib import Path
@@ -104,6 +104,13 @@ from harness_agent.runtime.scope import Scope, resolve_action_targets, scope_of
 from harness_agent.runtime.session import Interrupted, Session
 from harness_agent.runtime.worker import WorkerRegistry
 from harness_agent.safety.approvals import Approvals, parse as parse_code
+from harness_agent.safety.novelty import (
+    ContagionMonitor,
+    NOVELTY_STATE_FILENAME,
+    SelfWakeNoveltyGuard,
+    event_coalesce_key,
+    event_delivery_seq,
+)
 from harness_agent.tree.policy_compiler import (
     PolicyCompiler,
     classify_error,
@@ -113,8 +120,8 @@ from harness_agent.tree.policy_compiler import (
 )
 from harness_agent.tree.reactions import Tree
 
-# Seconds between the life's looks at time (what comes due, timeouts).
-TICK_SECONDS = 1.0
+# Clock slack (seconds) within which a timed-out sleep counts as having reached its planned wake.
+LOOP_WAKE_SLACK = 0.05
 # Crash-loop cap: stop auto-resuming a chat after this many consecutive restart-resume cycles without completing.
 MAX_AUTO_RESUME_ATTEMPTS = 2
 # Cap unaddressed reactive-space context buffered in `self.waiting[chat]` while idle.
@@ -301,11 +308,20 @@ class Life(
         self.paused = bool(saved.get("paused"))
         self.inbox = queue.Queue()
         self.places = {}
+        self._recent_precursors: list[tuple[str, str, float, str]] = []
+        self._next_world_flip_at: float | None = None
+        # Zero-polling loop: wakes that found nothing due (a polling loop would count one per
+        # tick), the instant the loop is sleeping toward, and the loop thread (for re-planning).
+        self.loop_idle_wakeups = 0
+        self._loop_planned_wake: float | None = None
+        self._loop_thread_ident: int | None = None
+        self._loop_rearm_pending, self._loop_external_pending = threading.Event(), threading.Event()
         self.channel_kinds = {}                # place -> what its channel declares (channels.py)
         self.logged_in = {}                    # channel account -> whether its login stands
         self.workers = {}
         self.sessions = {}
         self.busy = set()
+        self._stale_access_sessions: set[str] = set()
         self.bodies = {}                       # single-body place -> lock
         self.closing = threading.Event()
         self.alive = False
@@ -343,6 +359,7 @@ class Life(
         self._settling: set[str] = set()
         self._waiting_for_chat: dict[str, set[str]] = {}
         self.reply_to = {}
+        self._auto_upgrade_tree_on_boot()
         self.tree = Tree(identity)
         if hasattr(self.identity, "__dict__"):
             # A weak reference so the identity (which outlives any one Life, e.g. across
@@ -443,6 +460,10 @@ class Life(
                     self._commons_seen_seq[str(seen_chat)] = int(seen_value)
             except (TypeError, ValueError):
                 continue
+        self._observed_seq: dict[str, int] = dict(self._commons_seen_seq)
+        self.novelty = SelfWakeNoveltyGuard(identity.directory / NOVELTY_STATE_FILENAME, clock=clock)
+        self.contagion = ContagionMonitor(clock=clock)
+        self._last_body_frame: dict | None = None
         self._last_room_to_personal_wake_at: float | None = None
         self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
         self.showcase_store = Showcase(identity, clock=clock)
@@ -454,6 +475,7 @@ class Life(
         self.hooks["action:showcase"] = self.showcase_action
         if self.commons_space is not None:
             self.commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
+        self._init_world_engine()
 
     def start(self) -> None:
         self.identity.live()
@@ -811,6 +833,8 @@ class Life(
         except Exception:
             key = None
         place = places_module.open_place(row, self.tell, key=key, folder=str(self.identity.directory))
+        if hasattr(place, "bind_world") and hasattr(self, "world"):
+            place.bind_world(self.world)
         self.places[row["id"]] = place
         if row.get("channel"):
             # The verbs and events of its channel, as the package that provides it declares them.
@@ -1030,6 +1054,17 @@ class Life(
                     self.commons_space.unregister_feed_listener(self.identity.id)
                 except Exception:
                     pass
+                if hasattr(self.commons_space, "unregister_member"):
+                    try:
+                        self.commons_space.unregister_member(self.identity.id)
+                    except Exception:
+                        pass
+            if getattr(self, "world", None) is not None:
+                try:
+                    self._sync_world_agent(busy=False, emit_rules=False)
+                    self.world.unsubscribe(self.identity.id)
+                except Exception:
+                    pass
             try:
                 self.chats.record(MAIN, "life", state="stopped")
             except Exception:
@@ -1075,6 +1110,7 @@ class Life(
         self.chats.record(MAIN, "life", state="resumed")
         for chat in list(self.waiting):
             self.inbox.put(("route_waiting", chat))
+        self._external_look()
 
     def _persist(self) -> None:
         with self._lock:
@@ -1509,36 +1545,61 @@ class Life(
             return None
 
     def _loop(self) -> None:
+        """Zero-polling loop: sleep until the next inbox item or the earliest due instant
+        (`_next_loop_wake_time`), re-planned after every wake; never a fixed tick."""
+        self._loop_thread_ident = threading.get_ident()
         while not self.closing.is_set():
+            planned = self._plan_loop_wake()
+            now = self.clock()
+            # The next midnight is always planned, so a wait stays under a day; capped regardless.
+            wait = None if planned is None else min(max(0.0, float(planned) - float(now)), threading.TIMEOUT_MAX)
             try:
-                item = self.inbox.get(timeout=TICK_SECONDS)
+                item = self.inbox.get(timeout=wait)
             except queue.Empty:
+                if planned is not None and self.clock() < float(planned) - LOOP_WAKE_SLACK:
+                    self.loop_idle_wakeups += 1   # woke before anything was due
+                    continue
                 item = ("tick",)
             if self.closing.is_set() or item is None:
                 break
+            self._loop_item(item)
+            if item[0] in ("tick", "rearm") or not self.inbox.empty():
+                continue
+            # A drained burst may have made something due right now: look once before sleeping.
             try:
-                if item[0] == "event":
-                    self._event(item[1], item[2])
-                elif item[0] == "route_waiting":
-                    self._route_waiting(item[1])
-                elif item[0] == "orient":
-                    self._maybe_orient()
-                elif item[0] == "turn_settled":
-                    self._handle_turn_settled(item[1], item[2])
-                elif item[0] == "internal_event":
-                    self._handle_internal_event(item[1], item[2])
-                elif item[0] == "chat_quiet":
-                    q_chat = item[1]
-                    if self.chats.meta(q_chat).get("archived"):
-                        self._clear_pending_review(q_chat)
-                    elif not self.paused and q_chat in self.learning.reviews and q_chat not in self.busy:
-                        self._route(q_chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": q_chat}})
-                elif item[0] == "feed_items":
-                    self._handle_feed_items(item[1])
-                else:
-                    self._tick()
+                self._loop_look()
             except Exception:
                 traceback.print_exc()
+
+    def _loop_item(self, item) -> None:
+        try:
+            if item[0] == "rearm":
+                self._loop_rearm_pending.clear()
+                if self._has_due_settlement(self.clock()):
+                    self._settle_due_now()
+                return
+            if item[0] == "event":
+                self._event(item[1], item[2])
+            elif item[0] == "route_waiting":
+                self._route_waiting(item[1])
+            elif item[0] == "orient":
+                self._maybe_orient()
+            elif item[0] == "turn_settled":
+                self._handle_turn_settled(item[1], item[2])
+            elif item[0] == "internal_event":
+                self._handle_internal_event(item[1], item[2])
+            elif item[0] == "chat_quiet":
+                q_chat = item[1]
+                if self.chats.meta(q_chat).get("archived"):
+                    self._clear_pending_review(q_chat)
+                elif not self.paused and q_chat in self.learning.reviews and q_chat not in self.busy:
+                    self._route(q_chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": q_chat}})
+            elif item[0] == "feed_items":
+                self._handle_feed_items(item[1])
+            else:
+                self._loop_look()
+        except Exception:
+            traceback.print_exc()
 
     def _chat_of(self, place, entry):
         """The chat an event of `place` belongs to: its place chat, the chat of the thing
@@ -1741,7 +1802,7 @@ class Life(
             if pres_id:
                 self.commons_space.bind_presence(pres_id, self.identity.id, self.identity.name)
         own = self._own(place, entry)
-        if not own and kind in ("commons.message", "commons.reaction", "commons.presence"):
+        if not own and kind in ("commons.message", "commons.reaction", "commons.presence", "commons.body", "commons.board_updated"):
             sender_tag = str(data.get("sender") or data.get("from") or "").strip()
             if sender_tag and sender_tag == self.identity.id:
                 own = True
@@ -1799,7 +1860,13 @@ class Life(
             row = self.chats.record(chat, "event", quiet=quiet_ws, kind=kind, place=place, data=data,
                                     source=entry.get("source"), addressed=bool(data.get("addressed")),
                                     **({"own": True} if own else {}))
-        if own and kind not in ("asp.outcome", "folder.changed"):
+        if kind == "commons.message" and not own:
+            self.novelty.record_reciprocation(f"room:{str(data.get('room') or COMMONS_DEFAULT_ROOM).strip()}")
+        self._ingest_world_event(place, kind, entry, data, own=own)
+        is_mediated_ev = self._event_is_mediated(data)
+        if own and kind not in ("asp.outcome", "folder.changed") and not is_mediated_ev:
+            if kind not in self._INTERNAL_KINDS and kind != "commons.message":
+                self.contagion.record_self_wake_suppressed(1)
             return
         if own and kind == "folder.changed" and from_skill:
             return
@@ -1837,25 +1904,37 @@ class Life(
                 others=bool(how.get("others")),
                 timestamp=row.get("time") if isinstance(row, dict) else None,
             )
-        if kind == "commons.message" and not own:
-            msg_seq = int(data.get("seq") or 0)
-            delivered_seq = int(self._commons_seen_seq.get(chat, 0) or 0)
-            if msg_seq > 0 and delivered_seq > 0 and msg_seq <= delivered_seq:
-                # Already delivered to this room session via pre-send freshness guard or
-                # `commons(op='read')`; chat history recorded it above, so skip re-queue/re-wake.
-                return
+        ev_is_self = bool(
+            own
+            or str(data.get("provenance") or "").strip().lower() in ("self", "own")
+            or str(data.get("origin_actor") or "").strip() in (self.identity.id, f"resident:{self.identity.id}")
+        )
         ev_provenance = (
             "own"
             if own
             else (
-                "owner"
-                if bool(data.get("owner") or data.get("from_owner"))
-                else ("peer" if kind.startswith("commons.") else "external")
+                "self"
+                if ev_is_self
+                else (
+                    "owner"
+                    if bool(data.get("owner") or data.get("from_owner"))
+                    else ("peer" if kind.startswith("commons.") else "external")
+                )
             )
         )
         event = {"seq": row["seq"], "time": float(self.clock()), "kind": kind, "scope": scope, "place": place, "data": data,
                  "addressed": bool(data.get("addressed")), "end": entry.get("end"), "verb": entry.get("verb"),
-                 "own": own, "provenance": ev_provenance, "others": how.get("others")}
+                 "own": (False if (ev_is_self and is_mediated_ev) else own), "provenance": ev_provenance, "others": how.get("others")}
+        if event_coalesce_key(event) is not None and not own:
+            dseq = event_delivery_seq(event)
+            obs_seq = self._observed_seq_for(chat)
+            if dseq > 0 and obs_seq > 0 and dseq <= obs_seq:
+                self.contagion.record_coalesced(1)
+                return
+        if ev_is_self and not (kind == "folder.changed" and not is_mediated_ev):
+            allowed_nov, _ = self._check_and_record_self_wake_novelty(chat, event, record_on_allow=False)
+            if not allowed_nov:
+                return
         # Zero-hidden-timer event-driven CDL receipt check closure & lazy expiration.
         if self._pending_checks:
             try:
@@ -1869,6 +1948,9 @@ class Life(
         )
         if queued_waiting:
             self.waiting.setdefault(chat, []).append(event)
+            if event_coalesce_key(event) is not None and len(self.waiting.get(chat) or ()) > 1:
+                self._coalesce_waiting_for(chat)
+                event = (self.waiting.get(chat) or [event])[-1]
         if departed:
             # Departure-Scoped Suspension: while departed from `chat`, persist events into
             # history & `self.waiting[chat]` without waking `chat`, advancing `_commons_seen_seq`,
@@ -1929,11 +2011,18 @@ class Life(
         "turn.settled",
         "commons.reaction",
         "commons.presence",
+        "commons.body",
+        "commons.board_updated",
         "commons.room_created",
         "commons.room_renamed",
         "commons.room_deleted",
         "commons.message_deleted",
         "commons.file_updated",
+        "world.rule.quality_stale",
+        "world.rule.quality_changed",
+        "world.rule.board_collided",
+        "world.peer_observed",
+        "world.boundary_refused",
         "room.handoff",
         "skill.escalated",
         "skill.completed",
@@ -2187,7 +2276,7 @@ class Life(
         return False
 
     def _view(self, event=None, *, chat: str | None = None, action: dict | None = None,
-              now: float | None = None, read_only: bool = False) -> dict:
+              now: float | None = None, read_only: bool = False, probe: bool = False) -> dict:
         """Build the unified objective Blackboard snapshot read by the Standard Behavior Tree.
         Contains pure objective measurements only (zero hidden threshold logic)."""
         t = self.clock() if now is None else float(now)
@@ -2235,7 +2324,8 @@ class Life(
         own_left_usd = budget_snap["own_left_usd"]
         own_budget_ratio = budget_snap["own_budget_ratio"]
         try:
-            ws_snap = self.identity.workspace_snapshot(settings=own_settings, cache=not read_only)
+            # A wake-clock probe reads the cached usage: it asks what time alone changes.
+            ws_snap = self.identity.workspace_snapshot(settings=own_settings, cache=(not read_only) or probe)
         except (OSError, ValueError):
             ws_snap = {"used_mb": 0.0, "quota_mb": 0, "usage_ratio": 0.0}
         try:
@@ -2334,7 +2424,13 @@ class Life(
                 facts["room_from_owner"] = True
         if isinstance(action, dict):
             facts["action"] = action
-        return {"event": event, "action": action, "facts": facts, "now": t}
+        unread_world_changes, loops = self._build_drive_loops(
+            now=t,
+            last_act=last_act,
+            has_pending_work=has_pending_work,
+        )
+        facts["unread_world_changes"] = unread_world_changes
+        return {"event": event, "action": action, "facts": facts, "now": t, "loops": loops}
 
     @staticmethod
     def _valid_seqs(raw) -> list[int]:
@@ -2389,7 +2485,15 @@ class Life(
         """Evaluate the Behavior Tree from its root on `event`. Supports multi-step `Sequence`
         skill subtrees (halting on first skill failure) and `Selector` fallbacks (advancing to
         the next fallback sibling or model wake when a skill leaf fails at runtime)."""
-        if event.get("own") and event.get("kind") not in ("room.handoff", "folder.changed"):
+        allowed_nov, mediated_self = self._check_and_record_self_wake_novelty(chat, event, record_on_allow=True)
+        if not allowed_nov:
+            drop_seqs = set(self._valid_seqs(event.get("coalesced_seqs"))) if isinstance(event, dict) else set()
+            if isinstance(event, dict) and event.get("seq") is not None:
+                drop_seqs.add(event["seq"])
+            if drop_seqs:
+                self._pop_waiting_seqs(chat, drop_seqs)
+            return None
+        if event.get("own") and event.get("kind") not in ("room.handoff", "folder.changed") and not mediated_self:
             return None
         if event.get("scope") == "muted":
             return None
@@ -2702,6 +2806,10 @@ class Life(
             if isinstance(event, dict) and (
                 event.get("kind") in (
                     "world.ready",
+                    "world.idle",
+                    "world.changed",
+                    "world.collision",
+                    "world.peer_observed",
                     "turn.settled",
                     "skill.escalated",
                     "skill.unachieved",
@@ -2711,6 +2819,7 @@ class Life(
                     "session.model_changed",
                     "session.compacted",
                 )
+                or str(event.get("kind") or "").startswith("world.rule.")
                 or (event.get("own") and event.get("kind") == "folder.changed")
             ):
                 extra["trigger_events"] = [event]
@@ -2729,6 +2838,7 @@ class Life(
                 self.remind(answer["remind"], chat=chat, node=taken["node"])
             self._maybe_notify(answer, chat, event)
             self.tree.counted(taken["node"], True)
+            self.contagion.record_zero_llm(1)
             return True
         elif "remind" in answer:
             self.remind(answer["remind"], chat=chat, node=taken["node"])
@@ -2736,6 +2846,13 @@ class Life(
             if isinstance(tick_ctx, dict) and tick_ctx.get("consume_seqs"):
                 self._pop_waiting_seqs(chat, set(tick_ctx["consume_seqs"]))
             self.tree.counted(taken["node"], True)
+            self.contagion.record_zero_llm(1)
+            self._record_precursor(
+                taken["node"],
+                str((event or {}).get("kind") or "remind"),
+                chat,
+                float(view.get("now") if isinstance(view, dict) and view.get("now") is not None else self.clock()),
+            )
             return True
         elif "skill" in answer:
             runner = self.hooks.get("skill")
@@ -2765,20 +2882,56 @@ class Life(
                     if out_cseqs and isinstance(tick_ctx, dict) and taken.get("_has_next_step"):
                         tick_ctx["consume_seqs"] = out_cseqs
                     elif not (ctx_cseqs and not out_cseqs and taken.get("_has_next_step")):
-                        pop_seqs = out_cseqs or ctx_cseqs or ([event["seq"]] if isinstance(event, dict) and event.get("seq") is not None else [])
+                        ev_seqs = self._valid_seqs(event.get("coalesced_seqs")) if isinstance(event, dict) else []
+                        if isinstance(event, dict) and event.get("seq") is not None and event["seq"] not in ev_seqs:
+                            ev_seqs.append(event["seq"])
+                        pop_seqs = out_cseqs or ctx_cseqs or ev_seqs
                         if pop_seqs:
                             self._pop_waiting_seqs(chat, set(pop_seqs))
+                self.contagion.record_zero_llm(1)
+                if not is_builtin_lifecycle_skill:
+                    self._record_precursor(
+                        taken["node"],
+                        str((event or {}).get("kind") or "skill"),
+                        chat,
+                        now_ts,
+                    )
             demoted = self.tree.counted(taken["node"], ok, force_demote=force_demote)
             if demoted:
                 self.chats.record(chat, "learned", kind="reaction", name=taken["node"], evidence="demoted")
+            self._handle_soft_leaf_execution(chat, taken, event, ok)
             return ok
+        elif "body" in answer:
+            self._apply_body_frame(chat, dict(answer["body"]), event, taken)
+            ctx_cseqs = tick_ctx.get("consume_seqs") if isinstance(tick_ctx, dict) else None
+            ev_seqs = self._valid_seqs(event.get("coalesced_seqs")) if isinstance(event, dict) else []
+            if isinstance(event, dict) and event.get("seq") is not None and event["seq"] not in ev_seqs:
+                ev_seqs.append(event["seq"])
+            pop_seqs = ctx_cseqs or ev_seqs
+            if pop_seqs:
+                self._pop_waiting_seqs(chat, set(pop_seqs))
+            self.tree.counted(taken["node"], True)
+            self.contagion.record_zero_llm(1)
+            self._record_precursor(
+                taken["node"],
+                str((event or {}).get("kind") or "body"),
+                chat,
+                float(view.get("now") if isinstance(view, dict) and view.get("now") is not None else self.clock()),
+            )
+            self._handle_soft_leaf_execution(chat, taken, event, True)
+            return True
         else:
             if answer.get("nothing"):
                 ctx_cseqs = tick_ctx.get("consume_seqs") if isinstance(tick_ctx, dict) else None
-                pop_seqs = ctx_cseqs or ([event["seq"]] if isinstance(event, dict) and event.get("seq") is not None else [])
+                ev_seqs = self._valid_seqs(event.get("coalesced_seqs")) if isinstance(event, dict) else []
+                if isinstance(event, dict) and event.get("seq") is not None and event["seq"] not in ev_seqs:
+                    ev_seqs.append(event["seq"])
+                pop_seqs = ctx_cseqs or ev_seqs
                 if pop_seqs:
                     self._pop_waiting_seqs(chat, set(pop_seqs))
             self.tree.counted(taken["node"], True)
+            self.contagion.record_zero_llm(1)
+            self._handle_soft_leaf_execution(chat, taken, event, True)
             return True
 
     def remind(self, text, *, chat=None, node=None, kind="reminder") -> None:
@@ -2794,6 +2947,7 @@ class Life(
             route_lock = self._route_waiting_locks.setdefault(chat, threading.RLock())
         with route_lock:
             try:
+                self._coalesce_waiting_for(chat)
                 events = list(self.waiting.get(chat) or ())
                 if (
                     chat == MAIN
@@ -2860,6 +3014,30 @@ class Life(
             except Exception:
                 pass
         return self._route(chat, event)
+
+    def invalidate_sessions_for_access(self) -> None:
+        """Close idle warm sessions under `self._ready` and mark busy sessions stale so they
+        are closed and rebuilt as soon as their current turn settles."""
+        to_close = []
+        with self._ready:
+            stale = getattr(self, "_stale_access_sessions", None)
+            if stale is None:
+                stale = set()
+                self._stale_access_sessions = stale
+            settling = getattr(self, "_settling", ())
+            for cid in list(self.sessions.keys()):
+                if cid in self.busy or cid in settling:
+                    stale.add(cid)
+                    continue
+                stale.discard(cid)
+                sess = self.sessions.pop(cid, None)
+                if sess is not None:
+                    to_close.append(sess)
+        for sess in to_close:
+            try:
+                sess.close()
+            except Exception:
+                pass
 
     def notify_model_changed(
         self,
@@ -3075,6 +3253,7 @@ class Life(
                 if (taken.get("answer") or {}).get("notify") == "limit":
                     self._sleep_notified = True
                 self._answer(MAIN, taken, view=sit_view)
+        self._tick_drive_flip(sit_view, now=now)
 
     def _release_cooldown_waiting(self, now: float) -> None:
         """Re-route chats whose waiting events were suppressed solely by a BT cooldown
@@ -3112,6 +3291,7 @@ class Life(
         since = self.asleep_since
         self.asleep_since = None
         self._sleep_notified = False
+        self._sync_world_agent(asleep=False, emit_rules=False)
         for n in list(self.held):
             node_obj = self.tree.node(n)
             if node_obj is None or (node_obj.get("do") or {}).get("notify") == "limit":
@@ -3168,6 +3348,7 @@ class Life(
                 reason = (f"{spent['unpriced_calls']} of {spent['daily_calls']} daily unpriced calls used; "
                           "only the tree runs until the call limit resets, and you can still wake it")
             self.chats.record(MAIN, "asleep", reason=reason)
+            self._sync_world_agent(asleep=True, emit_rules=False)
             self._persist()
         elif not gone and self.asleep_since:
             self._wake_from_sleep("own budget replenished")
@@ -3181,89 +3362,6 @@ class Life(
         avail = bool(self.identity.budget_available())
         self._budget_avail_cache = (now_m, avail)
         return avail
-
-    def _budget_snapshot(
-        self,
-        now: float | None = None,
-        *,
-        settings: dict | None = None,
-        read_only: bool = False,
-    ) -> dict:
-        """Compute pure objective budget & pacing telemetry in a single account read so the
-        Behavior Tree can govern pacing directly from Blackboard measurements."""
-        empty = {
-            "pace_ok": True,
-            "daily_budget": 0.0,
-            "own_left_usd": None,
-            "own_budget_ratio": None,
-            "own_spent_1h_usd": 0.0,
-            "own_hourly_allowance_usd": None,
-            "own_calls_1h": 0,
-            "own_hourly_calls_allowance": None,
-        }
-        budget_ok = self.identity.budget_available() if read_only else self._budget_available()
-        try:
-            if settings is not None or read_only:
-                from harness.sdk import spending
-                if settings is None:
-                    settings = self.identity.settings()
-                account = spending.Account(self.identity.directory / "usage")
-                account.set_limits(
-                    settings.get("daily_budget", spending.DAILY_BUDGET),
-                    settings.get("daily_calls", spending.DAILY_CALLS),
-                    settings.get("reserve", 0.0),
-                    persist=not read_only,
-                )
-            else:
-                account = self.identity.account()
-            spent = account.day()
-        except (ValueError, OSError):
-            return empty
-        t = self.clock() if now is None else float(now)
-        midnight = datetime.combine(Date.fromtimestamp(t), datetime.min.time()).timestamp() + 86400
-        hours_left = max(1.0, (midnight - t) / 3600.0)
-        pace_ok = True
-        daily_budget = float(spent.get("daily_budget") or 0.0) if budget_ok else 0.0
-        own_left: float | None = None
-        ratio: float | None = None
-        own_hourly_allowance: float | None = None
-        own_hourly_calls_allowance: float | None = None
-        calls_cache = account.calls()
-        cutoff_1h = t - 3600
-        own_rows_1h = [
-            row for row in calls_cache
-            if row.get("time", 0) >= cutoff_1h and (row.get("source") or {}).get("whose") == "own"
-        ]
-        own_calls_1h = len(own_rows_1h)
-        own_unpriced_calls_1h = sum(1 for row in own_rows_1h if not row.get("priced"))
-        own_spent_1h = round(sum(float(row.get("cost_usd") or 0) for row in own_rows_1h), 6)
-        if budget_ok and daily_budget > 0:
-            left = daily_budget - float(spent.get("reserve") or 0.0) - float(spent.get("cost_usd") or 0.0)
-            own_left = round(max(0.0, left), 6)
-            ratio = round(own_left / daily_budget, 4)
-            own_hourly_allowance = round(max(0.0, left) / hours_left, 6)
-            if left <= 0 or own_spent_1h >= own_hourly_allowance:
-                pace_ok = False
-        daily_calls = int(spent.get("daily_calls") or 0)
-        if daily_calls > 0:
-            calls_left = daily_calls - int(spent.get("unpriced_calls") or 0)
-            own_hourly_calls_allowance = round(max(0.0, calls_left / hours_left), 4)
-            if calls_left <= 0:
-                pace_ok = False
-            else:
-                calls_pace = max(1.0, calls_left / hours_left)
-                if own_unpriced_calls_1h >= calls_pace:
-                    pace_ok = False
-        return {
-            "pace_ok": pace_ok,
-            "daily_budget": daily_budget,
-            "own_left_usd": own_left,
-            "own_budget_ratio": ratio,
-            "own_spent_1h_usd": own_spent_1h,
-            "own_hourly_allowance_usd": own_hourly_allowance,
-            "own_calls_1h": own_calls_1h,
-            "own_hourly_calls_allowance": own_hourly_calls_allowance,
-        }
 
     def _pace_ok(self) -> bool:
         """Whether hourly own-budget / call pacing allows another own wake right now."""
@@ -3306,6 +3404,8 @@ class Life(
         self.paused_own = on
         self._persist()
         self.chats.record(MAIN, "life", state="own paused" if on else "own resumed")
+        if not on:
+            self._external_look()
 
     def _mediate_approval(self, chat, row, request: dict) -> tuple[bool, str]:
         """Single canonical approval mediation pipeline shared by ACP sessions, native
@@ -3430,7 +3530,18 @@ class Life(
         return lambda request: self._mediate_approval(chat, row, request)
 
     def _session(self, chat):
-        session = self.sessions.get(chat)
+        stale_sess = None
+        with self._ready:
+            stale = getattr(self, "_stale_access_sessions", None)
+            if stale and chat in stale and chat not in self.busy:
+                stale.discard(chat)
+                stale_sess = self.sessions.pop(chat, None)
+            session = self.sessions.get(chat)
+        if stale_sess is not None:
+            try:
+                stale_sess.close()
+            except Exception:
+                pass
         if session is None:
             meta = self.chats.meta(chat)
             row = self.places.get(meta.get("place")).row if meta.get("place") in self.places else None
@@ -3490,6 +3601,8 @@ class Life(
             session.assemble_context = lambda action, chat=chat, **kw: self.assemble_context(chat, action, **kw)
             session.action_reflex = lambda act_desc, chat=chat: self._assemble_action_reflex(chat, act_desc)
             session.action_stop = lambda act_desc, chat=chat: self._check_action_stop(chat, act_desc)
+            session.on_turn_start = lambda chat=chat: self._begin_turn_contract_tracking(chat)
+            session.before_stop = lambda stop_ctx, chat=chat: self._check_before_stop(chat, stop_ctx)
             session.experience_providers = lambda job_kind="owner", chat=chat: self._active_experience_providers(chat, job_kind=job_kind)
             session.hot_memory_enabled = lambda job_kind="owner", chat=chat: self._hot_memory_enabled_by_tree(chat, job_kind=job_kind)
             session.memory_mount_index = lambda: self.tree.memory_mount_index()
@@ -3536,6 +3649,11 @@ class Life(
             for name, hook in self.hooks.items():
                 if name.startswith("action:"):
                     session.extras[name[7:]] = (lambda request, chat=chat, hook=hook: hook(chat, request))
+            # A tool call (intention, calendar, tree edit) re-plans the sleeping loop.
+            session.extras = {
+                name: (self._rearming(fn) if callable(fn) else fn)
+                for name, fn in session.extras.items()
+            }
             self.sessions[chat] = session
         else:
             session.mode = self._chat_mode(chat)
@@ -3626,6 +3744,7 @@ class Life(
                     # Taken and running are one step: a job is never in neither list while it lives.
                     waiting.remove(job)
                     job.started = self.clock()
+                    self._stamp_wake_dispatch(job)
                     self.current[chat] = job
                     self.chats.notify(None if chat == MAINTENANCE else chat)
                     return job
@@ -3740,6 +3859,7 @@ class Life(
                     job.result = self._record_interrupted(chat, job, reason)
                 else:
                     self.busy.add(chat)
+                    self._sync_world_agent(chat=chat, busy=True, emit_rules=False)
                     target_model_info = self._resolve_target_model_info(chat)
                     session = self._session(chat)
                     if job.stopped or self.closing.is_set():
@@ -3809,6 +3929,9 @@ class Life(
                                     self._clear_fault_backoff(chat)
                             elif not res_dict.get("error") and not res_dict.get("interrupted") and not res_dict.get("asleep"):
                                 self._clear_fault_backoff(chat, force=(job.kind == "owner"))
+                                self._record_capacity_turn_metrics(started, res_dict)
+                            elif res_dict.get("error") and classify_error(res_dict.get("error"))[0] == "rate_limit":
+                                self._record_capacity_congestion(res_dict.get("error"))
                             if not res_dict.get("asleep") and job.kind != "compact":
                                 if not res_dict.get("review_only"):
                                     self._logged(chat, job, started, job.result)
@@ -3852,6 +3975,8 @@ class Life(
                         "error_kind": err_kind,
                         "error_recoverable": err_recoverable,
                     }
+                    if err_kind == "rate_limit":
+                        self._record_capacity_congestion(error)
                     if job.kind == "wake":
                         now_ts = self.clock()
                         self._fault_backoff_chat = chat
@@ -3895,8 +4020,19 @@ class Life(
                 try:
                     self._live(chat, None, None)
                     self._forget(job)
+                    stale_sess = None
                     with self._ready:
                         self.busy.discard(chat)
+                        stale = getattr(self, "_stale_access_sessions", None)
+                        if stale and chat in stale:
+                            stale.discard(chat)
+                            stale_sess = self.sessions.pop(chat, None)
+                    self._sync_world_agent(chat=chat, emit_rules=False)
+                    if stale_sess is not None:
+                        try:
+                            stale_sess.close()
+                        except Exception:
+                            pass
                     if acquired_body:
                         body.release()
                     self._over(chat, job, notify=False)
@@ -3931,6 +4067,7 @@ class Life(
                         self._emit_turn_settled(chat, settled_source)
                     if queued_review and self.alive and done_meta.get("kind") in ("new", "sub"):
                         self.inbox.put(("chat_quiet", chat))
+                    self.inbox.put(("tick",))   # what the turn changed (spend, reviews, facts): one look
 
     def _over(self, chat, job, *, notify: bool = True) -> None:
         """The job is done with, whatever came of it."""
@@ -4765,6 +4902,7 @@ class Life(
                     and not job.data.get("intention")
                 ):
                     return {"answer": None, "chat": chat, "skipped": "already_seen"}
+            self._advance_observed_seq_from_events(chat, events)
             recent, summary = self._split(events)
             wake_meta = {}
             if job.data.get("reflex_miss"):
@@ -4830,6 +4968,13 @@ class Life(
                 self._mark_handoff_task_running(str(job.data["intention"]))
             due_entries = job.data.get("calendar_occurrences") or ()
             job.calendar_due = {entry["id"]: entry.get("due_at") for entry in due_entries}
+            wake_target = f"room:{commons_room}" if commons_room else chat
+            self.contagion.record_llm_wake(
+                target=wake_target,
+                now=float(self.clock()),
+                autonomous=(session.whose != "owner"),
+                resident_id=self.identity.id,
+            )
             answer = session.wake(job.data.get("why") or [], recent, summary=summary, extra_context=wake_meta or None)
             if answer and not getattr(session, "_wake_delivered_texts", None):
                 self._deliver(chat, answer, events=events)
@@ -4894,6 +5039,10 @@ class Life(
                     turn_rows,
                     has_substantive_work=has_substantive_work,
                 )
+            self._record_settled_turn_episode(
+                chat, job, events, turn_rows,
+                has_substantive_work=has_substantive_work, ended_silently=ended_silently,
+            )
             idle_quiet = bool(
                 (
                     job.data.get("settle_on_quiet")
@@ -4968,6 +5117,16 @@ class Life(
                     self._record_owner_trace(chat, job, None, start_seq, error=exc, facts=turn_facts)
                 elif job.kind == "wake" and not is_review_only:
                     self._record_wake_trace(chat, job, events, None, start_seq, error=exc, facts=turn_facts)
+                    if not getattr(job, "_settlement_registered", False):
+                        # A real failure still settles (budget sleep / interruption exit above).
+                        try:
+                            failed_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
+                        except Exception:
+                            failed_rows = []
+                        self._record_settled_turn_episode(
+                            chat, job, events, failed_rows,
+                            has_substantive_work=False, ended_silently=False, status="failed",
+                        )
             raise
         finally:
             if hasattr(session, "_pending_handoff_action_ids"):
@@ -5350,9 +5509,10 @@ class Life(
             return ""
         return (effect or "").lower()
 
-    def check(self, chat, verb, *, place=None, obj=None, effect=None, place_kind=None) -> tuple:
+    def check(self, chat, verb, *, place=None, obj=None, effect=None, place_kind=None, level=None) -> tuple:
         """The safety layer's verdict on one action of the turn running in `chat`, honoring
-        both the fixed safety rules and the chat's execution mode (plan | ask | auto | full)."""
+        both the fixed safety rules and the chat's execution mode (plan | ask | auto | full).
+        `level` overrides the chat's turn level (e.g. `own` for a tree-dispatched program)."""
         meta = self.chats.meta(chat)
         place = place or self.places.get(meta.get("place"))
         if effect is None:
@@ -5397,7 +5557,7 @@ class Life(
             else None
         )
         return safety.evaluate_policy(
-            level=self.levels.get(chat, "own"),
+            level=level or self.levels.get(chat, "own"),
             effect=(effect or "change").lower(),
             place_kind=resolved_kind,
             proactive=proactive,
@@ -5606,6 +5766,14 @@ class Service:
                     extra_rt["granted"] = ["*"]
                 allow_envs = (mode != "plan")
                 allow_agents = (mode != "plan")
+            from harness.sdk import access as access_mod
+
+            access_pol = identity.access_policy() if hasattr(identity, "access_policy") else access_mod.normalize_access(None)
+            if not access_mod.allows_environment_kind(access_pol, workspace):
+                workspace, folder, ssh_spec = "none", None, None
+                extra_rt.pop("physical", None)
+                extra_rt.pop("privacy", None)
+            allow_agents = bool(allow_agents and access_mod.allows_capability(access_pol, "subagents"))
             lmode = str((identity.effective() or {}).get("learning.mode")
                         or (identity.settings_section("learning") or {}).get("mode", "on"))
             library = None if lmode == "off" else {
@@ -5620,7 +5788,7 @@ class Service:
                 model_entry=eff_model,
                 reasoning_effort=eff_effort,
                 model_options=eff_options or None,
-                runtime={"identity": identity.id, "lazy_kernel": True, **extra_rt},
+                runtime={"identity": identity.id, "lazy_kernel": True, "access": access_pol, **extra_rt},
                 library=library, restore=restore, chat=chat, account=account,
                 allow_environments=allow_envs, allow_agents=allow_agents,
                 authority=authority, mode=mode,

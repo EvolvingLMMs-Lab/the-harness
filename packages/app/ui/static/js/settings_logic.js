@@ -11,10 +11,12 @@ export const PAGE_ALIASES = {
     personalization: 'profile',
     data: 'profile',
     memory: 'learned',
+    capabilities: 'access',
+    tools: 'access',
 }
 
 export const GLOBAL_PAGES = ['general', 'model', 'safety', 'rules', 'skills', 'mcp', 'packages', 'about']
-export const IDENTITY_PAGES = ['profile', 'learned', 'channels', 'budget', 'usage']
+export const IDENTITY_PAGES = ['profile', 'access', 'learned', 'channels', 'budget', 'usage']
 export const ALL_PAGE_IDS = [...GLOBAL_PAGES, ...IDENTITY_PAGES]
 
 export function resolveSection(id) {

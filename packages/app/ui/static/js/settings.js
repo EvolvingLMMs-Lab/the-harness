@@ -25,6 +25,7 @@ import * as connectors from './pages/connectors.js'
 import * as packages from './pages/packages.js'
 import * as about from './pages/about.js'
 import * as profile from './pages/profile.js'
+import * as access from './pages/access.js'
 import * as learned from './pages/learned.js'
 import * as channels from './pages/channels.js'
 import * as budget from './pages/budget.js'
@@ -32,7 +33,7 @@ import * as usage from './pages/usage.js'
 
 const PAGES = {
     general, model, safety, rules, skills, mcp: connectors, packages, about,
-    profile, learned, channels, budget, usage,
+    profile, access, learned, channels, budget, usage,
 }
 
 // What the pages read, by request; kept while the window is open.

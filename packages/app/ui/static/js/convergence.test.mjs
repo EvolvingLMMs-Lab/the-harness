@@ -48,6 +48,7 @@ globalThis.localStorage = {
     removeItem: (k) => { store.delete(k) },
 }
 globalThis.document = {
+    documentElement: { lang: 'en' },
     body: new MockEl('body'),
     createElement: (t) => new MockEl(t),
     querySelector: (sel) => (sel === '.pg-custom' ? hostEl : null),
@@ -126,6 +127,8 @@ globalThis.fetch = async (url) => {
     }
 }
 
+const { setLanguage } = await import('./i18n.js')
+setLanguage('en')
 const ui = await import('./ui.js')
 const customizations = await import('./customizations.js')
 const rules = await import('./pages/rules.js')

@@ -78,6 +78,7 @@ export const GLOBAL_SECTIONS = [
 ]
 export const IDENTITY_SECTIONS = [
     ['profile', '概览与人设', 'Profile & Persona'],
+    ['access', '工具与权限', 'Tools & Access'],
     ['learned', '记忆与学习', 'Memory & Learning'],
     ['channels', '渠道', 'Channels'],
     ['budget', '额度与自主', 'Budget & Autonomy'],
@@ -95,6 +96,8 @@ const ALL_SECTIONS = [
     ['personalization', '概览与人设', 'Profile & Persona'],
     ['data', '概览与人设', 'Profile & Persona'],
     ['memory', '记忆与学习', 'Memory & Learning'],
+    ['capabilities', '工具与权限', 'Tools & Access'],
+    ['tools', '工具与权限', 'Tools & Access'],
 ]
 export const sectionName = (id) => { const s = ALL_SECTIONS.find((x) => x[0] === id); return s ? tt(s[1], s[2]) : id }
 

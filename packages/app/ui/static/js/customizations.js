@@ -31,6 +31,7 @@ import {
     computeTreeLayout,
     computeAnchoredViewport,
     computeTreeSummary,
+    formatAgentStateChips,
     ancestorSetOf,
     defaultCollapsedSet,
     projectSkillTree,
@@ -514,7 +515,10 @@ async function renderTree(app, body) {
         canvasCollapsed = null
     }
     treeOpIdentity = app.identity.id
-    const got = await get('/api/agent/tree', { identity: app.identity.id, all: 1 })
+    const [got, agentState] = await Promise.all([
+        get('/api/agent/tree', { identity: app.identity.id, all: 1 }),
+        get('/api/agent/state', { identity: app.identity.id }).catch(() => null),
+    ])
     if (!got) {
         body.innerHTML = `<header class="cu-head bt-head">${headerBaseHtml()}</header><div class="cu-body">${problem(failed.get('/api/agent/tree'), { retry: 'tree' })}</div>`
         return
@@ -581,6 +585,7 @@ async function renderTree(app, body) {
         summary.custom ? tt(`${summary.custom} 成长`, `${summary.custom} learned`) : '',
         summary.total_uses ? tt(`${summary.total_uses} 次触发`, `${summary.total_uses} triggers`) : '',
         summary.commits ? tt(`${summary.commits} 次提交`, `${summary.commits} commits`) : '',
+        ...formatAgentStateChips(agentState),
     ].filter(Boolean)
 
     body.innerHTML = `<header class="cu-head bt-head">

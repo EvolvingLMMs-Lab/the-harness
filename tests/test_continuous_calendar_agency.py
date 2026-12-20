@@ -340,7 +340,7 @@ class TestContinuousCalendarAgency(unittest.TestCase):
 
         chat = LateReply([])
         # Only advance the calendar when this test explicitly ticks it.
-        with patch("harness_agent.runtime.life.TICK_SECONDS", 3600):
+        with patch("harness_agent.runtime.life.Life._loop_look", lambda self: None):
             life = self._make_life(chat, now_ref=now)
             try:
                 row = life.calendar.add("Weekly report", start, until=start + 1800, repeat="weekly", by="agent")
@@ -422,9 +422,11 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             lf.close()
 
     def test_wake_prompts_decouple_silence_from_inaction_without_guidance(self):
-        for blob in (WAKE, WAKE_NATIVE):
+        for blob, send in ((WAKE, "life.send("), (WAKE_NATIVE, "life__send(")):
             self.assertNotIn("not a mandatory command", blob)
-            self.assertIn("without messaging this conversation", blob)
+            self.assertIn("sends nothing to this conversation", blob)
+            self.assertIn("end_turn_silent", blob)
+            self.assertIn(send, blob)
         for blob in (CALENDAR, CALENDAR_NATIVE):
             self.assertIn('op="update"', blob)
             self.assertIn("outcome", blob)

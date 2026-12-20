@@ -18,6 +18,7 @@ version. Its names, by what they are for:
     Workers        WORKER_METHODS, create_server, BenchWorker (what a benchmark's worker
                    shares), Action, Observation, Transition, EpisodeCursor, OutcomeToken,
                    pid_alive, responsible_process_path, file_lock, hidden_window_kwargs, start_detached,
+                   ProcessTree,
                    data_url, image_data_url, decode_data_url, encode_png, fit_into,
                    finite_bounds, validate_vector, validate_position,
                    ShieldResult, PASS, REJECTED, finite, in_screen, bounded, reject,
@@ -48,6 +49,7 @@ version. Its names, by what they are for:
                    hosts, chat_commands (installed package host extensions);
                    TaskHost, TaskServer (the server a package's API handlers are given, and its tests')
     Settings       data, Settings, check_setting (a value of section.key as kept, or ValueError),
+                   access (per-identity capability access policy SSOT),
                    settings_schema ({section: {key: Setting}}, with each setting's scope),
                    describe_setting (a setting as a frontend draws it: title, description, choices),
                    SETTINGS_FILE (the user's configuration file),
@@ -156,6 +158,7 @@ _NAMES = {
     "SHARED_LOCK_DIR": "harness.core.procs:SHARED_LOCK_DIR",
     "hidden_window_kwargs": "harness.core.procs:hidden_window_kwargs",
     "start_detached": "harness.core.procs:start_detached",
+    "ProcessTree": "harness.core.procs:ProcessTree",
     "service_environment": "harness.core.procs:service_environment",
     "NONINTERACTIVE_SUBPROCESS_ENV": "harness.core.procs:NONINTERACTIVE_SUBPROCESS_ENV",
     "noninteractive_environment": "harness.core.procs:noninteractive_environment",
@@ -244,6 +247,7 @@ _NAMES = {
     # Settings: the user's configuration.
     "data": "harness.paths:data",
     "Settings": "harness.settings:Settings",
+    "access": "harness.access",
     "read": "harness.settings:read",
     "change": "harness.settings:change",
     "check_setting": "harness.settings:check",

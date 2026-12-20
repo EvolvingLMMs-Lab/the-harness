@@ -23,7 +23,7 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
         self.assertEqual([p["id"] for p in pages if p["scope"] == "global"],
                          ["general", "model", "safety", "rules", "skills", "mcp", "packages", "about"])
         self.assertEqual([p["id"] for p in pages if p["scope"] == "identity"],
-                         ["profile", "learned", "channels", "budget", "usage"])
+                         ["profile", "access", "learned", "channels", "budget", "usage"])
 
         desc = core_settings.described()
         for section, keys in desc.items():

@@ -36,6 +36,7 @@ from typing import Any, Callable, cast
 from harness.sdk import atomic_write, file_lock, hidden_window_kwargs
 
 FORMAT = 8
+SELECTOR_SELECTIONS = ("ordered", "modulated")
 
 # A sentinel distinguishes normal discovery from explicit test overrides.
 _UNSET = object()
@@ -214,6 +215,16 @@ def _canonical_node_payload(node: dict[str, Any]) -> dict[str, Any]:
     }
     if out["kind"] == "parallel":
         out["policy"] = str(node.get("policy") or "collect")
+    if node.get("selection") is not None:
+        sel = str(node.get("selection")).strip().lower()
+        if sel != "ordered":
+            out["selection"] = sel
+    if node.get("tags"):
+        raw_tags = node.get("tags")
+        if isinstance(raw_tags, (list, tuple)):
+            clean_tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+            if clean_tags:
+                out["tags"] = clean_tags
     if node.get("decorator"):
         out["decorator"] = deepcopy(node["decorator"])
     if node.get("origin"):
@@ -788,8 +799,9 @@ RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
         "parent": "awake_own",
         "order": 500.0,
         "kind": "selector",
+        "selection": "modulated",
         "invariant": "soft",
-        "about": "autonomous acting within hourly pace (proactive == on & pace_ok)",
+        "about": "autonomous acting within hourly pace (proactive == on & pace_ok), modulated competition",
         "when": {"all": [
             {"fact": "proactive_mode", "is": "on"},
             {"fact": "pace_ok", "is": True},
@@ -812,6 +824,8 @@ RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
         "order": 400.0,
         "kind": "leaf",
         "invariant": "soft",
+        "tags": ["idle", "explore", "world"],
+        "decorator": {"refractory": 1200.0},
         "about": "open free time within my waking pace -> endogenous wandering thought",
         "when": {"all": [
             {"fact": "busy", "is": False},
@@ -958,6 +972,182 @@ COMMONS_ETIQUETTE_NODE: dict[str, Any] = {
     },
 }
 
+EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "cognitive_branches",
+        "parent": "dispatch",
+        "order": 650.0,
+        "kind": "selector",
+        "selection": "modulated",
+        "invariant": "soft",
+        "about": "dynamic modulated competition selector for emerging soft branches",
+        "when": {"fact": "asleep", "is": False},
+        "do": None,
+    },
+    # Keep learned cognitive branches in their original slot. Only the two
+    # generic idle responses should yield to specific handlers in awake_own.
+    {
+        "name": "idle_fallback",
+        "parent": "dispatch",
+        "order": 750.0,
+        "kind": "selector",
+        "selection": "modulated",
+        "invariant": "soft",
+        "about": "rest or explore on idle after specific handlers decline",
+        "when": {"fact": "asleep", "is": False},
+        "do": None,
+    },
+    {
+        "name": "body_idle_settle",
+        "parent": "idle_fallback",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "tags": ["idle", "body", "rest"],
+        "about": "idle moment -> settle embodied posture at zero model cost",
+        "when": {"event": "world.idle"},
+        "do": {"body": {"mood": "calm", "activity": "idle", "gesture": "rest"}},
+    },
+    {
+        "name": "cognitive_world_probe",
+        "parent": "idle_fallback",
+        "order": 200.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "tags": ["world", "explore", "probe", "novelty"],
+        "about": "idle signal -> wake for novel exploration",
+        "when": {
+            "all": [
+                {"event": "world.idle"},
+                {"fact": "proactive_mode", "in": ["on", "active"]},
+                {"fact": "pace_ok", "is": True},
+                {"fact": "busy", "is": False},
+                {"fact": "idle_backoff_ok", "is": True},
+            ],
+        },
+        "do": {"wake": {"whose": "own", "mode": "wake", "settle_on_quiet": True}},
+    },
+    {
+        "name": "evolution_blank_maintenance",
+        "parent": "self_maintenance",
+        "order": 300.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "ready settlements or evolution event -> zero-context blank-model maintenance",
+        "when": {
+            "any": [
+                {"event": ["evolution.maintain_settled", "evolution.split_counterexample"]},
+                {
+                    "all": [
+                        {"fact": "settled_unmaintained_episodes", "gte": 1},
+                        {"fact": "asleep", "is": False},
+                        {"fact": "learning_mode", "in": ["on", "review_first", "replay_always"]},
+                        {"fact": "busy", "is": False},
+                        {"fact": "has_pending_work", "is": False},
+                    ],
+                },
+            ],
+        },
+        "do": {"skill": "builtin.evolve_blank"},
+    },
+)
+
+EXT_BEFORE_STOP_NODES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "before_stop",
+        "parent": "root",
+        "order": 350.0,
+        "kind": "selector",
+        "invariant": "soft",
+        "about": "turn closing gate -> verify active contracts before emitting final reply",
+        "when": {"action": "before_stop"},
+        "do": None,
+    },
+    {
+        "name": "unclosed_contract_guard",
+        "parent": "before_stop",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "unclosed host-checked skill contract in this turn with no scheduled follow-up -> block stop and continue",
+        "when": {
+            "all": [
+                {"fact": "turn_has_unclosed_contract", "is": True},
+                {"fact": "turn_has_pending_receipt", "is": False},
+                {"fact": "turn_has_scheduled_followup", "is": False},
+            ],
+        },
+        "do": {
+            "block_stop": {
+                "reason": "active host-checked skill contract is still unclosed in this turn",
+            },
+        },
+    },
+)
+
+# ── Modulated autonomous dispatch ──
+# `paced_own` is the single competition selector for autonomous wakes. Its guard stays the budget
+# red line (proactive on & pace_ok); owner-direct and hard safety live before it in `dispatch`.
+# Inside it, children compete by specificity (a branch written for this very event first), then
+# zero-cost absorbers ahead of wakes, then drive (slow weight + fast activation - fatigue + open-loop
+# tension) with hysteresis; declared order only breaks exact ties. Declared pacing on builtin wakes
+# is a soft `refractory` (fatigue time constant solved by the flip clock), not a wall-clock wall.
+COMPETITION_SELECTOR = "paced_own"
+COMPETITION_MEMBERS: tuple[str, ...] = ("intention_due", "thought_momentum", "unhandled_world", "active_idle")
+_REFRACTORY_SEED_CHILDREN: dict[str, frozenset[str]] = {
+    "paced_own": frozenset(COMPETITION_MEMBERS),
+    "cognitive_branches": frozenset(("body_idle_settle", "cognitive_world_probe")),
+}
+_SEED_COMPETITION_TAGS: dict[str, list[str]] = {"active_idle": ["idle", "explore", "world"]}
+MODULATED_LAYOUT_VERSION = 2
+
+
+def modulated_dispatch_layout(nodes: dict[str, dict[str, Any]]) -> list[str]:
+    """One-time switch (in place) of a live tree's `paced_own` from fixed order to modulated competition.
+
+    Single source of truth for fresh-seed parity and lossless migration:
+    - `paced_own` gets `selection = "modulated"`; membership and declared order are untouched, so
+      every custom/learned child stays exactly where it was (and still breaks ties);
+    - a wall-clock `cooldown` on a builtin competitor (here or in `cognitive_branches`) becomes the
+      same-length `refractory`, and `active_idle` gains its drive tags.
+    Runs only while `paced_own` is still ordered, so a later explicit cooldown is the agent's own
+    choice and is never rewritten again. Custom and owner-authored nodes are never touched."""
+    gate = nodes.get(COMPETITION_SELECTOR)
+    if not isinstance(gate, dict) or gate.get("kind") != "selector" or gate.get("invariant") == "hard":
+        return []
+    if (gate.get("origin") or {}).get("by") == "owner":
+        return []
+    if str(gate.get("selection") or "ordered").strip().lower() == "modulated":
+        return []
+    gate["selection"] = "modulated"
+    changed: list[str] = [COMPETITION_SELECTOR]
+    for parent, seed_children in _REFRACTORY_SEED_CHILDREN.items():
+        for name in sorted(seed_children):
+            node = nodes.get(name)
+            if not isinstance(node, dict) or node.get("parent") != parent:
+                continue
+            if node.get("invariant") == "hard" or (node.get("origin") or {}).get("by") == "owner":
+                continue
+            touched = False
+            dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else None
+            if dec and dec.get("cooldown") and not dec.get("refractory"):
+                new_dec = {k: v for k, v in dec.items() if k != "cooldown"}
+                new_dec["refractory"] = float(dec["cooldown"])
+                node["decorator"] = new_dec
+                touched = True
+            if name in _SEED_COMPETITION_TAGS and not node.get("tags"):
+                node["tags"] = list(_SEED_COMPETITION_TAGS[name])
+                touched = True
+            if touched:
+                changed.append(name)
+    return changed
+
+
+def needs_modulated_dispatch_layout(nodes: dict[str, dict[str, Any]]) -> bool:
+    probe = {k: deepcopy(v) for k, v in nodes.items() if isinstance(v, dict)}
+    return bool(modulated_dispatch_layout(probe))
+
+
 T_MIN_HARD_NODES: dict[str, dict[str, Any]] = {
     n["name"]: _canonical_node_payload(n)
     for n in T_MIN_NODES
@@ -972,6 +1162,8 @@ _ALL_SEED_NODES: tuple[dict[str, Any], ...] = (
     *EXT_PLAN_MODE_NODES,
     *EXT_LEARNING_NODES,
     *RULE_AUTONOMOUS_NODES,
+    *EXT_NEXTGEN_NODES,
+    *EXT_BEFORE_STOP_NODES,
     THOUGHT_MOMENTUM_NODE,
     PRACTICE_DUE_NODE,
     NATURAL_VOICE_NODE,
@@ -995,7 +1187,10 @@ BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
     "safety": {"zh": "安全门控", "en": "Safety guardrails"},
     "context_assembly": {"zh": "上下文装配", "en": "Context assembly"},
     "dispatch": {"zh": "事件调度", "en": "Event dispatch"},
+    "before_stop": {"zh": "收尾验收门控", "en": "Before-stop verification gate"},
     "self_maintenance": {"zh": "自主维护", "en": "Self-maintenance"},
+    # Before-stop verification gate
+    "unclosed_contract_guard": {"zh": "未闭环技能契约守卫", "en": "Unclosed skill contract guard"},
     # Safety guardrails
     "desktop_yield": {"zh": "用户操作桌面时让出", "en": "Yield desktop to owner"},
     "approval_waiting": {"zh": "待审批提醒", "en": "Pending approval reminder"},
@@ -1022,6 +1217,9 @@ BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
     "owner_calendar_due": {"zh": "主人日程到期唤醒", "en": "Owner calendar due"},
     "named": {"zh": "被点名或提及唤醒", "en": "Wake when addressed"},
     "action_failed": {"zh": "动作失败通知与复盘", "en": "Failed action review"},
+    "cognitive_branches": {"zh": "动态竞争分支", "en": "Modulated cognitive branches"},
+    "body_idle_settle": {"zh": "空闲具身舒展", "en": "Idle posture settle"},
+    "cognitive_world_probe": {"zh": "高驱动世界探索", "en": "Driven world exploration"},
     "awake_own": {"zh": "自主额度可用", "en": "Awake with own budget"},
     "deferred_wakeup": {"zh": "额度恢复后处理积压", "en": "Catch up deferred events"},
     "skill_escalated": {"zh": "技能求助模型唤醒", "en": "Skill escalation wake"},
@@ -1045,6 +1243,7 @@ BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
     "experience_curation": {"zh": "经历摘要归整", "en": "Experience curation"},
     "memory_consolidation": {"zh": "静默后记忆整合", "en": "Memory consolidation"},
     "tree_evolution": {"zh": "空闲候选习惯演化", "en": "Tree habit evolution"},
+    "evolution_blank_maintenance": {"zh": "白模独立维护入口", "en": "Blank-model maintenance entry"},
     # Legacy aliases
     "sleep_notice": {"zh": "自主额度用尽通知", "en": "Asleep budget notice"},
     "failed": {"zh": "动作失败通知与复盘", "en": "Failed action review"},
@@ -1120,6 +1319,8 @@ def _seed_signature() -> str:
             "ext_plan_mode": EXT_PLAN_MODE_NODES,
             "ext_learning": EXT_LEARNING_NODES,
             "rule_autonomous": RULE_AUTONOMOUS_NODES,
+            "ext_nextgen": EXT_NEXTGEN_NODES,
+            "ext_before_stop": EXT_BEFORE_STOP_NODES,
             "thought_momentum": THOUGHT_MOMENTUM_NODE,
             "practice_due": PRACTICE_DUE_NODE,
             "natural_voice": NATURAL_VOICE_NODE,
@@ -1127,6 +1328,7 @@ def _seed_signature() -> str:
             "action_before_reply": ACTION_BEFORE_REPLY_NODE,
             "commons_sidebar_quiet": COMMONS_SIDEBAR_QUIET_NODE,
             "commons_etiquette": COMMONS_ETIQUETTE_NODE,
+            "modulated_layout": MODULATED_LAYOUT_VERSION,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -1212,6 +1414,10 @@ def _build_seed_template() -> Path:
             write_node_file(tmp, ACTION_BEFORE_REPLY_NODE)
             write_node_file(tmp, COMMONS_SIDEBAR_QUIET_NODE)
             write_node_file(tmp, COMMONS_ETIQUETTE_NODE)
+            for node in EXT_NEXTGEN_NODES:
+                write_node_file(tmp, node)
+            for node in EXT_BEFORE_STOP_NODES:
+                write_node_file(tmp, node)
             _run_git(tmp, "add", "nodes")
             _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include thought_momentum, practice_due, natural_voice, conversational_presence, action_before_reply, and commons ergonomics")
 
@@ -1274,6 +1480,10 @@ def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
     all_nodes[ACTION_BEFORE_REPLY_NODE["name"]] = deepcopy(ACTION_BEFORE_REPLY_NODE)
     all_nodes[COMMONS_SIDEBAR_QUIET_NODE["name"]] = deepcopy(COMMONS_SIDEBAR_QUIET_NODE)
     all_nodes[COMMONS_ETIQUETTE_NODE["name"]] = deepcopy(COMMONS_ETIQUETTE_NODE)
+    for n in EXT_NEXTGEN_NODES:
+        all_nodes[n["name"]] = deepcopy(n)
+    for n in EXT_BEFORE_STOP_NODES:
+        all_nodes[n["name"]] = deepcopy(n)
     for n in all_nodes.values():
         write_node_file(repo_dir, n)
 
