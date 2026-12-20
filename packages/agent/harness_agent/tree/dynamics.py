@@ -19,6 +19,22 @@ timestamp `t` with zero polling timers:
   4. Exact O(1) flip clock (`next_threshold_crossing`, `next_selector_crossover`):
      Recursive Rolle bracketing + bisection over finite real exponential polynomials,
      catching arbitrarily narrow rebound windows with zero polling.
+  5. Spontaneous recovery: a slow weight pushed below the neutral baseline by negative
+     outcomes relaxes back analytically, `w(t) = 1 - (1 - w0) * exp(-dt / tau_w)`, so one noisy
+     verdict cannot starve a generic branch forever while repeated evidence still holds it down.
+     Weights above baseline (earned habits) do not decay.
+  6. Soft refractory period: a node declaring `decorator.refractory = R` gets a fatigue time
+     constant chosen so that, from rest, its recovery `1 + tension - gamma*f` climbs back to
+     `REFRACTORY_THRESHOLD` after `R` seconds (`tau_for_refractory`). Recovery is measured
+     against the neutral baseline, not the slow weight: a strong habit must not fire back-to-back
+     and a weak one is not silenced by the gate (weight ranks siblings and feeds `drive_gte`). A refractory only ever
+     lengthens recovery: below the natural fatigue recovery (~37 min at the defaults) the node
+     keeps its natural fatigue time constant, so a short debounce never makes it more eager. Fast activation is
+     deliberately excluded from this gate: it ranks siblings, but a node's own afterglow or a
+     partner's lateral excitation must not cut its recovery short (that loop runs away). Open-loop
+     tension and the slow weight shift the real re-entry time; the flip clock solves it exactly.
+  7. Causal credit only flows through nodes that act: zero-cost posture/silence nodes
+     (`passive_nodes`) are excluded from precursor credit in `reinforce_chain`.
 
 Runtime state persists strictly OUTSIDE `<identity>/tree/.git/` in
 `<identity>/tree-dynamics.json`, keeping the native Git working tree 100% clean.
@@ -50,6 +66,29 @@ DEFAULT_SPREAD_ALPHA = 0.35
 DEFAULT_TAU_ACTIVATION = 900.0
 DEFAULT_TAU_FATIGUE = 1200.0
 DEFAULT_MAX_OUT_DEGREE = 16
+SLOW_WEIGHT_BASELINE = 1.0
+DEFAULT_TAU_WEIGHT_RECOVERY = 21600.0
+REFRACTORY_THRESHOLD = 0.95
+DEFAULT_FLIP_HORIZON = 86400.0
+
+
+def tau_for_refractory(
+    refractory_seconds: float,
+    *,
+    threshold: float = REFRACTORY_THRESHOLD,
+    gamma_fatigue: float = DEFAULT_GAMMA_FATIGUE,
+    fatigue_gain: float = DEFAULT_FATIGUE_GAIN,
+) -> float:
+    """Fatigue time constant `tau_f` such that a node fired once from rest (w = baseline,
+    f = fatigue_gain, no tension) recovers exactly to `threshold` after `refractory_seconds`.
+
+    Solves `w - gamma*gain*exp(-R/tau_f) = threshold` in closed form."""
+    r = max(1.0, float(refractory_seconds))
+    dip = gamma_fatigue * fatigue_gain
+    rhs = SLOW_WEIGHT_BASELINE - float(threshold)
+    if rhs <= 0.0 or rhs >= dip:
+        return max(1.0, r)
+    return max(1.0, r / math.log(dip / rhs))
 
 
 @dataclass
@@ -220,6 +259,9 @@ class CognitiveDynamics:
         self._incumbents: dict[str, str] = {}
         self._recent_fires: list[tuple[str, float]] = []
         self._disk_fingerprint: tuple[bool, int, int, str] | None = None
+        self.tau_weight_recovery = DEFAULT_TAU_WEIGHT_RECOVERY
+        # Zero-cost posture/silence nodes: never on a causal path into a wake (set by the Tree).
+        self.passive_nodes: frozenset[str] = frozenset()
         if self.path is not None:
             self.reload()
         if initial_weights:
@@ -242,6 +284,8 @@ class CognitiveDynamics:
             clone._edges = deepcopy(self._edges)
             clone._incumbents = dict(self._incumbents)
             clone._recent_fires = list(self._recent_fires)
+            clone.passive_nodes = self.passive_nodes
+            clone.tau_weight_recovery = self.tau_weight_recovery
             return clone
 
     def _compute_disk_fingerprint(self) -> tuple[bool, int, int, str]:
@@ -431,6 +475,21 @@ class CognitiveDynamics:
         f = st.fatigue * math.exp(-dt / st.tau_fatigue) if dt > 0 else st.fatigue
         return a, f
 
+    def _recovered_weight(self, st: NodeDynamicsState, now: float) -> float:
+        """Slow weight at `now`, with spontaneous recovery toward baseline from below only."""
+        w = st.slow_weight
+        if w >= SLOW_WEIGHT_BASELINE or st.updated_at <= 0:
+            return w
+        dt = max(0.0, float(now) - st.updated_at)
+        if dt <= 0.0:
+            return w
+        return SLOW_WEIGHT_BASELINE - (SLOW_WEIGHT_BASELINE - w) * math.exp(-dt / self.tau_weight_recovery)
+
+    def current_weight(self, node_name: str, *, now: float) -> float:
+        with self._lock:
+            st = self._states.get(node_name)
+            return SLOW_WEIGHT_BASELINE if st is None else round(self._recovered_weight(st, now), 5)
+
     def _materialize_unlocked(self, node_name: str, now: float) -> NodeDynamicsState:
         st = self._states.get(node_name)
         if st is None:
@@ -438,6 +497,7 @@ class CognitiveDynamics:
             self._states[node_name] = st
             return st
         a, f = self._decayed_values(st, now)
+        st.slow_weight = self._recovered_weight(st, now)
         st.fast_activation = a
         st.fatigue = f
         st.updated_at = float(now)
@@ -463,7 +523,7 @@ class CognitiveDynamics:
         name = _node_name(node)
         with self._lock:
             st = self._states.get(name)
-            slow_w = st.slow_weight if st is not None else 1.0
+            slow_w = self._recovered_weight(st, now) if st is not None else 1.0
         total = 0.0
         for lp in loop_list:
             if _loop_field(lp, "status", "") not in ("active", "incubating"):
@@ -493,10 +553,25 @@ class CognitiveDynamics:
             if st is None:
                 w, a, f = 1.0, 0.0, 0.0
             else:
-                w = st.slow_weight
+                w = self._recovered_weight(st, now)
                 a, f = self._decayed_values(st, now)
         tension = self.node_loop_drive(node, now, loops or ())
         return round(w + self.beta_activation * a - self.gamma_fatigue * f + tension, 5)
+
+    def recovery_drive(
+        self,
+        node: Any,
+        *,
+        now: float,
+        loops: Iterable[Any] | None = None,
+    ) -> float:
+        """Refractory gate signal: `1 + tension(t) - gamma * f(t)` (no weight, no fast activation)."""
+        name = _node_name(node)
+        with self._lock:
+            st = self._states.get(name)
+            f = 0.0 if st is None else self._decayed_values(st, now)[1]
+        tension = self.node_loop_drive(node, now, loops or ())
+        return round(SLOW_WEIGHT_BASELINE - self.gamma_fatigue * f + tension, 5)
 
     def rank_children(
         self,
@@ -531,12 +606,23 @@ class CognitiveDynamics:
         activation_boost: float = DEFAULT_ACTIVATION_BOOST,
         fatigue_gain: float = DEFAULT_FATIGUE_GAIN,
         coactivation_window: float = 600.0,
+        refractory: float | None = None,
         persist: bool = True,
     ) -> dict[str, float]:
         """Record that `node_name` fired: add calibrated afterglow + refractory fatigue dip
-        and propagate bounded signed 1-hop lateral impulses."""
+        and propagate bounded signed 1-hop lateral impulses. `refractory` (seconds) sets the
+        node's fatigue time constant via `tau_for_refractory` so the declared pacing is soft."""
         with self._lock:
             st = self._materialize_unlocked(node_name, now)
+            if refractory is not None and float(refractory) > 0.0:
+                st.tau_fatigue = max(
+                    DEFAULT_TAU_FATIGUE,
+                    tau_for_refractory(
+                        float(refractory),
+                        gamma_fatigue=self.gamma_fatigue,
+                        fatigue_gain=fatigue_gain,
+                    ),
+                )
             st.fast_activation = _clamp(st.fast_activation + activation_boost, -1.0, 1.0)
             st.fatigue = _clamp(st.fatigue + fatigue_gain, 0.0, 1.5)
             st.fire_count += 1
@@ -614,8 +700,15 @@ class CognitiveDynamics:
         decay = _clamp(precursor_decay, 0.1, 0.95)
         seen: set[str] = {str(target_node or "").strip()}
         chain: list[str] = []
+        passive = self.passive_nodes
+        skipped_passive: list[str] = []
         for raw in precursor_nodes or ():
             cname = str(raw or "").strip()
+            if cname and cname in passive:
+                # A posture/silence node cannot have caused the wake: no credit, no blame.
+                if cname not in skipped_passive:
+                    skipped_passive.append(cname)
+                continue
             if cname and cname not in seen:
                 seen.add(cname)
                 chain.append(cname)
@@ -657,6 +750,7 @@ class CognitiveDynamics:
             "net_value": round(r, 5),
             "precursors": precursor_weights,
             "edges_updated": edges_updated,
+            **({"skipped_passive": skipped_passive} if skipped_passive else {}),
         }
 
     def inject_impulse(
@@ -681,30 +775,44 @@ class CognitiveDynamics:
         *,
         now: float,
         loops: Sequence[Any],
+        include_activation: bool = True,
     ) -> tuple[float, list[tuple[float, float]], bool]:
-        """Return `(const_offset, [(coeff, rate), ...], has_loops)` for unconstrained drive(now+tau)."""
+        """Return `(const_offset, [(coeff, rate), ...], has_loops)` for unconstrained drive(now+tau)
+        (or for `recovery_drive` when `include_activation=False`).
+
+        Every component is an exact exponential in tau: activation and fatigue decay, the
+        spontaneous recovery of a sub-baseline slow weight, and open-loop tension scaled by that
+        (recovering) weight — products of exponentials are exponentials with summed rates."""
         name = _node_name(node)
         with self._lock:
             st = self._states.get(name)
             if st is None:
                 w, a0, f0, tau_a, tau_f = 1.0, 0.0, 0.0, DEFAULT_TAU_ACTIVATION, DEFAULT_TAU_FATIGUE
             else:
-                w = st.slow_weight
+                w = self._recovered_weight(st, now)
                 a0, f0 = self._decayed_values(st, now)
                 tau_a = max(0.05, st.tau_activation)
                 tau_f = max(0.05, st.tau_fatigue)
+            mu_w = 1.0 / max(1.0, float(self.tau_weight_recovery))
 
         terms: list[tuple[float, float]] = []
-        if abs(a0) > 1e-12:
+        if include_activation and abs(a0) > 1e-12:
             terms.append((self.beta_activation * a0, 1.0 / tau_a))
         if abs(f0) > 1e-12:
             terms.append((-self.gamma_fatigue * f0, 1.0 / tau_f))
 
-        const_offset = w
+        recovering = w < SLOW_WEIGHT_BASELINE - 1e-12
+        if not include_activation:
+            # recovery_drive: neutral baseline instead of the slow weight (tension stays w-scaled)
+            const_offset = SLOW_WEIGHT_BASELINE
+        elif recovering:
+            const_offset = SLOW_WEIGHT_BASELINE
+            terms.append((-(SLOW_WEIGHT_BASELINE - w), mu_w))
+        else:
+            const_offset = w
         has_loops = False
         node_tags = set(_node_tags(node))
         if node_tags and loops:
-            scale = 0.4 + 0.6 * w
             for lp in loops:
                 if _loop_field(lp, "status", "") not in ("active", "incubating"):
                     continue
@@ -718,12 +826,23 @@ class CognitiveDynamics:
                 has_loops = True
                 ratio = overlap / max(1, len(node_tags))
                 tau_lp = max(1.0, float(_loop_field(lp, "tau_seconds", 3600.0) or 3600.0))
+                mu_lp = 1.0 / tau_lp
                 created_at = float(_loop_field(lp, "created_at", 0.0) or 0.0)
                 salience = float(_loop_field(lp, "salience", 0.0) or 0.0)
                 age0 = max(0.0, float(now) - created_at)
-                amp = scale * salience * ratio
-                const_offset += amp
-                terms.append((-amp * math.exp(-age0 / tau_lp), 1.0 / tau_lp))
+                base = salience * ratio
+                e_lp = math.exp(-age0 / tau_lp)
+                if recovering:
+                    # base * (1 - D e^{-mu_w t}) * (1 - E e^{-mu_lp t}), D = 0.6 (1 - w0)
+                    d_w = 0.6 * (SLOW_WEIGHT_BASELINE - w)
+                    const_offset += base
+                    terms.append((-base * e_lp, mu_lp))
+                    terms.append((-base * d_w, mu_w))
+                    terms.append((base * d_w * e_lp, mu_lp + mu_w))
+                else:
+                    amp = (0.4 + 0.6 * w) * base
+                    const_offset += amp
+                    terms.append((-amp * e_lp, mu_lp))
         return const_offset, terms, has_loops
 
     def next_threshold_crossing(
@@ -733,16 +852,26 @@ class CognitiveDynamics:
         threshold: float,
         now: float,
         loops: Iterable[Any] | None = None,
-        horizon_seconds: float = 7200.0,
+        horizon_seconds: float = DEFAULT_FLIP_HORIZON,
+        include_activation: bool = True,
     ) -> float | None:
         """Exact O(1) earliest `t` in `(now, now + horizon_seconds]` where
-        `effective_drive(node, t)` crosses upward across `threshold`. Zero polling."""
+        `effective_drive(node, t)` (or `recovery_drive` with `include_activation=False`)
+        crosses upward across `threshold`. Zero polling."""
         loop_tuple = tuple(loops) if loops else ()
-        cur = self.effective_drive(node, now=now, loops=loop_tuple)
+
+        def signal(t: float) -> float:
+            if include_activation:
+                return self.effective_drive(node, now=t, loops=loop_tuple)
+            return self.recovery_drive(node, now=t, loops=loop_tuple)
+
+        cur = signal(now)
         if cur >= threshold:
             return None
 
-        const_offset, terms, has_loops = self._exp_poly_for_node(node, now=now, loops=loop_tuple)
+        const_offset, terms, has_loops = self._exp_poly_for_node(
+            node, now=now, loops=loop_tuple, include_activation=include_activation,
+        )
 
         if terms:
             roots = _all_positive_roots_exp_poly(
@@ -752,14 +881,14 @@ class CognitiveDynamics:
             )
             for dt in roots:
                 t_cand = float(now) + dt
-                if self.effective_drive(node, now=t_cand + 1e-6, loops=loop_tuple) >= threshold - 1e-5:
+                if signal(t_cand + 1e-6) >= threshold - 1e-5:
                     return t_cand
 
-        if has_loops and self.effective_drive(node, now=float(now) + float(horizon_seconds), loops=loop_tuple) >= threshold:
+        if has_loops and signal(float(now) + float(horizon_seconds)) >= threshold:
             lo, hi = float(now), float(now) + float(horizon_seconds)
             for _ in range(40):
                 mid = 0.5 * (lo + hi)
-                if self.effective_drive(node, now=mid, loops=loop_tuple) >= threshold:
+                if signal(mid) >= threshold:
                     hi = mid
                 else:
                     lo = mid
@@ -774,7 +903,7 @@ class CognitiveDynamics:
         now: float,
         loops: Iterable[Any] | None = None,
         hysteresis_margin: float | None = None,
-        horizon_seconds: float = 7200.0,
+        horizon_seconds: float = DEFAULT_FLIP_HORIZON,
     ) -> float | None:
         """Exact O(1) earliest `t` in `(now, now + horizon_seconds]` where `challenger` overtakes
         `incumbent` across `hysteresis_margin` (`drive(challenger, t) - drive(incumbent, t) >= margin`)."""
