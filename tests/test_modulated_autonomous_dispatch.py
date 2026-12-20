@@ -181,6 +181,24 @@ class ModulatedAutonomousDispatchTests(TestCase):
         second = [n for n in _taken(tree, _view(1005.0, ev)) if n.startswith("grown_")]
         self.assertEqual(second, ["grown_digest_b"])
 
+    def test_flip_clock_answers_a_grown_drive_branch_under_paced_own(self):
+        tree = Tree(Identity("flip-grown"))
+        tree.add(
+            "grown_idle_reader",
+            when={"all": [{"event": "world.idle"}, {"drive_gte": 1.05}]},
+            do={"wake": {"whose": "own", "mode": "wake"}},
+            parent=COMPETITION_SELECTOR, order=450.0, kind="leaf",
+            tags=["world", "explore"], about="grown idle reader", authority="owner",
+        )
+        tree.dynamics.set_slow_weight("grown_idle_reader", 1.2, now=100.0, persist=False)
+        answered: list[str] = []
+        life = SimpleNamespace(
+            tree=tree, busy=set(), asleep_since=None, paused=False, _next_world_flip_at=None,
+            _answer=lambda chat, taken, ev, view=None: answered.append(taken["node"]),
+        )
+        _LifeTreeMixin._tick_drive_flip(life, _view(100.0, idle_settled=True), now=100.0)
+        self.assertEqual(answered, ["grown_idle_reader"])
+
     # 3 ─ refractory instead of cooldown, solved by the flip clock ───────────────
     def test_refractory_is_soft_pacing_solved_exactly_by_the_flip_clock(self):
         tree = Tree(Identity("refractory"))

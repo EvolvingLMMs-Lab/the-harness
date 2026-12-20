@@ -141,21 +141,27 @@ class _LifeTreeMixin:
         return unread_world_changes, loops
 
     def _tick_drive_flip(self, sit_view: dict, *, now: float) -> None:
-        """Analytic flip-clock evaluation for continuous-drive branches (`body_idle_settle` /
-        `cognitive_world_probe`): zero polling timers — dispatches `world.idle` ONLY when an
-        enabled `drive_gte` node actually crosses its threshold at `now` or `next_flip_time`."""
+        """Analytic flip-clock evaluation for every modulated competition selector (`paced_own`,
+        `cognitive_branches`, or any grown one): zero polling timers — dispatches `world.idle` ONLY
+        when an enabled `drive_gte` child actually crosses its threshold, or at `next_flip_time`
+        (threshold crossings, refractory re-entries, cooldown expiries, incumbent crossovers)."""
         if self.busy or self.asleep_since or self.paused:
             return
         if not hasattr(self.tree, "next_flip_time") or not hasattr(self.tree, "dynamics"):
             return
         loops = tuple(sit_view.get("loops") or ())
         dyn = self.tree.dynamics
+        index = getattr(self.tree, "_signal_index", None)
+        competitions = {
+            str(sel.get("name") or "")
+            for sel in (getattr(index, "modulated_selectors", None) or ())
+        } or {"cognitive_branches"}
         should_probe = bool(self._next_world_flip_at is not None and now >= self._next_world_flip_at)
         if not should_probe:
             for node in self.tree.data.get("nodes") or ():
                 if not isinstance(node, dict) or not node.get("enabled", True):
                     continue
-                if node.get("parent") != "cognitive_branches":
+                if node.get("parent") not in competitions:
                     continue
                 when = node.get("when")
                 if not isinstance(when, dict):
@@ -186,7 +192,7 @@ class _LifeTreeMixin:
             res = self.tree.judge_tick(idle_view)
             for taken in res.taken:
                 path = taken.get("path") or ()
-                if "cognitive_branches" in path or str(taken.get("node") or "") in ("body_idle_settle", "cognitive_world_probe"):
+                if competitions.intersection(path):
                     self._answer(MAIN, taken, idle_ev, view=idle_view)
                     break
         try:
