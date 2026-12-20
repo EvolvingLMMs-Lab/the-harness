@@ -766,6 +766,23 @@ class _Wave:
     participants: set[str] = field(default_factory=set)
     notifications: list[dict] = field(default_factory=list)
 
+    def seal(self, state: WorldState) -> None:
+        """Publish one ACK cursor after all rewrites, even for nested rules."""
+        # Notifications and method results reference the same staged events.
+        # Preserve the fact's revision separately from the resumable cursor.
+        for event in self.events:
+            event.update(source_version=event["version"], version=state.version, world_seq=state.version)
+        state.event_log.extend(deepcopy(self.notifications))
+        for ev in self.notifications:
+            if ev["kind"].startswith("world.rule.") or ev["kind"] == "world.boundary_refused":
+                state.recent_collisions.append({
+                    k: ev[k] for k in ("event_id", "kind", "rule", "place", "entity_id",
+                                       "version", "world_seq", "source_version", "time",
+                                       "status", "verification", "reason") if k in ev
+                })
+        del state.event_log[:-MAX_EVENT_LOG]
+        del state.recent_collisions[:-MAX_RECENT_COLLISIONS]
+
 
 def _atomic(method):
     """Commit a public mutation once, then deliver callbacks outside the lock."""
@@ -799,12 +816,18 @@ def _atomic(method):
             self._wave = wave
             try:
                 result = method(self, *args, **kwargs)
-                if self._state.version != wave.start:
+                changed = self._state.version != wave.start
+                if changed:
+                    wave.seal(self._state)
+                # ACKs may add a timestamped agent snapshot at the same cursor.
+                # Replay applies snapshots in append order, even below its lower bound.
+                if changed or wave.agents:
                     history.append({
                         "ts": wave.ts, "version": self._state.version,
-                        "events": wave.events, "agents": wave.agents,
+                        "events": deepcopy(wave.events), "agents": wave.agents,
                         "participants": sorted(wave.participants),
                     })
+                if changed or self._state.watermarks != before.watermarks:
                     self._wave = None
                     self._save_unlocked()
             except BaseException:
@@ -1933,26 +1956,23 @@ class WorldEngine:
                     self._event_seq += 1
                     ev.setdefault("event_id", f"wev-{self._event_seq}-{secrets.token_hex(3)}")
                     ev.setdefault("rule", rule.name)
-                    ev.update(time=wave.ts, ts=wave.ts, version=self.version,
-                              world_seq=self.version, cascade_depth=depth)
+                    # Built-ins may produce several distinct entity revisions
+                    # in one call. Extensions cannot supply arbitrary cursors.
+                    revision = self.version if extension else raw.get("version", self.version)
+                    ev.update(time=wave.ts, ts=wave.ts, version=revision,
+                              world_seq=revision, cascade_depth=depth)
                     ev.setdefault("mediated", True)
                     ev.setdefault("rule_cascade", True)
                     if ev["kind"] == "world.peer_observed":
                         ev["notification_only"] = True
                     emitted.append(ev)
-                    pending.append(ev)
-                    wave.events.append(deepcopy(ev))
-                    self._state.event_log.append(deepcopy(ev))
-                    if ev["kind"].startswith("world.rule.") or ev["kind"] == "world.boundary_refused":
-                        self._state.recent_collisions.append({
-                            k: ev[k] for k in ("event_id", "kind", "rule", "place", "entity_id",
-                                               "version", "time", "status", "verification", "reason") if k in ev
-                        })
-        del self._state.event_log[:-MAX_EVENT_LOG]
-        del self._state.recent_collisions[:-MAX_RECENT_COLLISIONS]
+                    # Rule handlers get a separate input so they cannot rewrite
+                    # an earlier receipt while the cascade is still running.
+                    pending.append(deepcopy(ev))
+                    wave.events.append(ev)
+                    wave.notifications.append(ev)
         if truncated:
             self._state.cascade_truncations += 1
-        wave.notifications.extend(emitted)
         return emitted
 
     def trajectory_since(
@@ -1961,7 +1981,9 @@ class WorldEngine:
     ) -> dict[str, Any]:
         """Read committed waves, independently of notification delivery and ACKs.
 
-        The cursor is global. Resume with the same filters. Only the original
+        The cursor is global. Resume with the same filters. New events carry
+        the wave's final version and world_seq plus the individual source_version.
+        ACKs update agent_state without changing that cursor. Only the original
         room event carries reply_to and reply_to_actor. Broadcast delivery,
         prior participation and derived room activity do not identify a reply.
         """
@@ -2029,12 +2051,13 @@ class WorldEngine:
             self._state.watermarks[aid] = nxt
             ent = self._state.entities.get(f"agent:{aid}")
             if ent is not None:
-                self.upsert_entity(
-                    ent.entity_id, ent.kind, source=ent.source, place=ent.place,
-                    data={**ent.data, "observed_version": nxt}, force_bump=True,
+                # Observation metadata must not invalidate an entity CAS,
+                # restart its load clock, or generate another unread change.
+                data = {**ent.data, "observed_version": nxt}
+                self._state.entities[ent.entity_id] = replace(
+                    ent, data=data, content_hash=canonical_entity_hash(data),
                 )
-            else:
-                self._state.version += 1
+                self._wave.agents[aid] = deepcopy(data)
             return nxt
 
     def coalesce_superseded(

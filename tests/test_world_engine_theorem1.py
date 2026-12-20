@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from harness_agent.places.commons import CommonsFileConflict, CommonsSpace
 from harness_agent.places.world_engine import LocalRule, WorldEngine
@@ -348,6 +349,142 @@ class WorldEngineTests(unittest.TestCase):
             ),
             3,
         )
+
+    def test_room_notifications_ack_the_whole_wave_even_at_equal_times(self):
+        w = self.world
+        for aid in "ab":
+            w.sync_agent(aid, emit_rules=False)
+        w.upsert_entity("index", "node", data={"depends_on": ["room:lab"]})
+        w.upsert_entity("tail", "node", data={"depends_on": ["index"]})
+        start = w.version
+        delivered = []
+        w.subscribe("b", delivered.append)
+        self.now = 1
+        waves = []
+        for seq in (1, 2):
+            result = w.record_room_activity("lab", seq=seq, sender="a")
+            end = w.version
+            source = result["entity"]["version"]
+            self.assertLess(source, end)
+            self.assertEqual(w.get_entity("tail").version, end)
+            waves.append((end, result["events"]))
+            (peer,) = [
+                e for e in result["events"] if e["kind"] == "world.peer_observed"
+            ]
+            self.assertEqual(peer["version"], end)
+            self.assertEqual(peer["source_version"], source)
+            self.assertIn(peer, delivered)
+            for event in result["events"]:
+                self.assertEqual((event["version"], event["world_seq"]), (end, end))
+                # One invocation rewrites both the actor and the index. Each
+                # receipt still identifies its own revision, not the last one.
+                self.assertEqual(
+                    event["source_version"], w.get_entity(event["entity_id"]).version
+                )
+
+        (mid, first), (end, second) = waves
+        self.assertLess(mid, end)
+        self.assertEqual([e["version"] for e in delivered], [mid, mid, end, end])
+        pending = w.pending_for("b")
+        self.assertEqual(len(pending), 2)
+        self.assertTrue(
+            all(e["version"] == end and e["coalesced_count"] == 1 for e in pending)
+        )
+        self.assertEqual(w.pending_for("a"), [])
+        self.assertEqual(w._state.event_log, first + second)
+        self.assertEqual(
+            [c["version"] for c in w.snapshot()["recent_collisions"]],
+            [
+                e["version"]
+                for e in first + second
+                if e["kind"].startswith("world.rule.")
+            ],
+        )
+        # Caller-owned results must not alias durable history or the unread ring.
+        second[0]["version"] = -1
+        for engine in (w, self.reload()):
+            self.assertEqual(engine.pending_for("b"), pending)
+            self.assertEqual(engine.trajectory_since(start, until_ts=0)["events"], [])
+            full = engine.trajectory_since(start, until_ts=1)
+            tail = engine.trajectory_since(mid)
+            self.assertEqual(full["to_version"], end)
+            self.assertEqual(
+                [e["version"] for e in full["events"]],
+                [mid] * (1 + len(first)) + [end] * (1 + len(second)),
+            )
+            self.assertEqual(tail["events"], full["events"][1 + len(first) :])
+            self.assertEqual(tail["events"][0]["seq"], 2)
+            self.assertEqual(tail["events"][1:], engine._state.event_log[len(first) :])
+        w = self.world
+        w.advance_watermark("b", mid)
+        self.assertTrue(w.pending_for("b"))
+        w.advance_watermark("b", end)
+        self.assertEqual(w.pending_for("b"), [])
+
+    def test_ack_history_at_one_version_survives_restart_without_new_events(self):
+        w = self.world
+        w.sync_agent("a", emit_rules=False)
+        w.sync_agent("b", emit_rules=False)
+        self.now = 1
+        w.record_room_activity("lab", seq=1, sender="b")
+        end = w.version
+        entity = w.get_entity("agent:a")
+        history = w.trajectory_since(0)
+        callbacks = []
+        w.subscribe("b", callbacks.append)
+        self.now = 2
+        w.advance_watermark("a", entity.version)
+        self.now = 3
+        w.advance_watermark("a", end)
+        w.advance_watermark("b", end)
+        self.now = 4
+        before = self.path.read_bytes()
+        for ack in (end, end - 1):
+            self.assertEqual(w.advance_watermark("a", ack), end)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(callbacks, [])
+        for engine in (w, self.reload()):
+            self.assertEqual(engine.version, end)
+            self.assertEqual(engine.trajectory_since(0), history)
+            self.assertEqual(engine.watermark_for("b"), end)
+            current = engine.get_entity("agent:a")
+            self.assertEqual(current.version, entity.version)
+            self.assertEqual(current.updated_at, entity.updated_at)
+            self.assertEqual(current.data["observed_version"], end)
+            self.assertEqual(engine.pending_for("a"), [])
+            for cutoff, expected in [(1, 0), (2, entity.version), (3, end)]:
+                view = engine.trajectory_since(end, agent_id="a", until_ts=cutoff)
+                self.assertEqual(view["agent_state"]["observed_version"], expected)
+                self.assertEqual(view["to_version"], end)
+                self.assertEqual(view["events"], [])
+            self.assertFalse(engine.sync_agent("a")["changed"])
+
+    def test_ack_before_registration_persists_without_creating_an_entity(self):
+        w = self.world
+        w.record_room_activity("lab", seq=1, sender="b")
+        end = w.version
+        w.advance_watermark("a", end)
+        w = self.reload()
+        self.assertEqual(w.version, end)
+        self.assertEqual(w.watermark_for("a"), end)
+        self.assertIsNone(w.get_entity("agent:a"))
+        self.assertIsNone(w.trajectory_since(end, agent_id="a")["agent_state"])
+        self.assertEqual(w.sync_agent("a")["entity"]["data"]["observed_version"], end)
+
+    def test_ack_save_failure_restores_state_and_unread(self):
+        w = self.world
+        w.sync_agent("a", emit_rules=False)
+        w.record_room_activity("lab", seq=1, sender="b")
+        unread = w.pending_for("a")
+        self.assertTrue(unread)
+        self.now = 2
+        with patch(
+            "harness_agent.places.world_engine.atomic_write", side_effect=OSError
+        ):
+            self.assert_wave_rollback(
+                lambda: w.advance_watermark("a", w.version), OSError
+            )
+        self.assertEqual(w.pending_for("a"), unread)
 
     def test_delivery_to_observer_is_not_a_reply(self):
         w = self.world
