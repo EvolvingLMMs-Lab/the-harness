@@ -25,7 +25,7 @@ import time
 from typing import Any
 
 from harness.sdk import atomic_read_text, atomic_write, file_lock, sha256
-from harness_agent.places.chats import MAIN
+from harness_agent.places.chats import MAIN, MAINTENANCE
 from harness_agent.memory.experience import classify_action_signal
 from harness_agent.memory.state import read as read_json_file, save as save_json_file
 from harness_agent.tree.evolution import (
@@ -35,16 +35,22 @@ from harness_agent.tree.evolution import (
     build_negative_sentinel_views,
     build_split_counterexample_prompt,
     check_irreversible_effects,
+    ensure_modulated_branch_when,
     extract_json_object,
+    extract_wake_hint,
     has_specific_constraint,
     infer_discriminating_predicate,
+    is_non_generalizable_kv,
+    is_world_idle_only_when,
+    modulated_selector_priority,
+    normalize_branch_decorator,
     normalize_do_for_tree,
     normalize_event_view,
     replay_predicate_check,
     sanitize_node_name,
     validate_generalizable_predicate,
 )
-from harness_agent.tree.reactions import check_condition
+from harness_agent.tree.reactions import check_condition, is_executable_skill_row
 from harness_agent.tree.tree_git import SEED_NODE_NAMES, T_MIN_HARD_NODES, _canonical_node_payload
 
 _LOG = logging.getLogger(__name__)
@@ -3283,16 +3289,139 @@ class MaintenanceEngine:
             return True
         return False
 
+    def _discover_modulated_selectors(self) -> list[dict[str, Any]]:
+        """Discover enabled soft `selection == 'modulated'` selectors under `dispatch`,
+        prioritizing `paced_own` (budget-gated autonomous competition) ahead of custom
+        modulated selectors and `cognitive_branches` (0-cost posture/probes)."""
+        found: list[tuple[int, int, float, str, dict[str, Any]]] = []
+        for node in (self.life.tree.data.get("nodes") or ()):
+            if not isinstance(node, dict) or not node.get("enabled", True):
+                continue
+            if node.get("invariant") == "hard":
+                continue
+            if str(node.get("kind") or "") != "selector":
+                continue
+            if str(node.get("selection") or "ordered").strip().lower() != "modulated":
+                continue
+            nname = str(node.get("name") or "").strip()
+            if not nname:
+                continue
+            path = self.life.tree.path_of(nname)
+            if "dispatch" not in path:
+                continue
+            found.append((
+                modulated_selector_priority(nname),
+                len(path),
+                float(node.get("order") or 100.0),
+                nname,
+                node,
+            ))
+        found.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        return [item[4] for item in found]
+
+    def _resolve_modulated_selector(
+        self,
+        preferred: str | None = None,
+        *,
+        for_wake: bool = False,
+    ) -> str:
+        """Resolve the target `selection == 'modulated'` competition selector dynamically.
+
+        - `preferred` is adopted ONLY if it is an enabled soft `kind == 'selector'` with
+          `selection == 'modulated'` inside the `dispatch` subtree.
+        - When `paced_own` has been upgraded to `selection == 'modulated'` (Slice B), `paced_own`
+          is preferred over `cognitive_branches` so grown autonomous wake branches inherit the
+          `proactive_mode == 'on' & pace_ok` budget gate and learned silence filters.
+        - Returns `""` when zero enabled `modulated` selectors exist in `dispatch` so callers
+          reject pure `world.idle` branches cleanly instead of dropping dead nodes into `awake_own`."""
+        mod_sels = self._discover_modulated_selectors()
+        mod_names = {str(s.get("name") or "") for s in mod_sels}
+        pref = str(preferred or "").strip()
+        if pref and pref not in ("modulated", "auto", "auto_modulated"):
+            if for_wake and pref == "cognitive_branches" and "paced_own" in mod_names:
+                return "paced_own"
+            if pref in mod_names:
+                return pref
+        if mod_sels:
+            return str(mod_sels[0]["name"])
+        return ""
+
+    def _is_modulated_selector_parent(self, parent_name: str) -> bool:
+        path = self.life.tree.path_of(parent_name) if parent_name else []
+        for anc_name in path:
+            anc = self.life.tree.node(anc_name)
+            if (
+                isinstance(anc, dict)
+                and anc.get("invariant") != "hard"
+                and str(anc.get("kind") or "") == "selector"
+                and str(anc.get("selection") or "ordered").strip().lower() == "modulated"
+            ):
+                return True
+        return False
+
+    def _mount_requires_preemption_sentinels(
+        self,
+        parent_name: str,
+        clean_do: dict[str, Any],
+        *,
+        order: float | None = None,
+    ) -> bool:
+        """Determine by mount topology whether Gate 4 preemption sentinels must run.
+
+        - `context_assembly` (`inject`) never preempts `dispatch` -> False.
+        - A `wake` branch inside a post-`named` `selection == 'modulated'` selector (`paced_own`
+          or `cognitive_branches`) only competes in autonomous slots after direct owner messages
+          (`owner_message`), `@mentions` (`named`), and protected system/skill branches -> False.
+        - Any 0-LLM `nothing`/`body`/`skill` leaf anywhere in `dispatch`, or any leaf mounted in
+          `awake_own` / `dispatch` slots ahead of `paced_own` -> True."""
+        if "inject" in clean_do:
+            return False
+        path = self.life.tree.path_of(parent_name) if parent_name else []
+        if "context_assembly" in path:
+            return False
+        if "safety" in path:
+            return True
+        if "dispatch" in path:
+            named_node = self.life.tree.node("named")
+            named_order = float(named_node.get("order") or 500.0) if isinstance(named_node, dict) else 500.0
+            if self._is_modulated_selector_parent(parent_name):
+                top_name = path[2] if len(path) >= 3 else parent_name
+                top_node = self.life.tree.node(top_name)
+                top_order = float((top_node or {}).get("order") or 650.0)
+                if top_order > named_order and set(clean_do.keys()) <= {"wake", "notify"}:
+                    if top_name == "awake_own" and len(path) >= 4:
+                        awake_child = self.life.tree.node(path[3])
+                        awake_child_order = float((awake_child or {}).get("order") or 500.0)
+                        if awake_child_order < 490.0:
+                            return True
+                    return False
+                return True
+            if parent_name == "dispatch" and order is not None and float(order) > named_order and set(clean_do.keys()) <= {"wake", "notify"}:
+                awake_node = self.life.tree.node("awake_own")
+                awake_order = float(awake_node.get("order") or 700.0) if isinstance(awake_node, dict) else 700.0
+                if float(order) > awake_order:
+                    return False
+            return True
+        return True
+
     def _resolve_solidify_parent_and_before(
         self,
         parent: str | None,
         before: str | None,
         after: str | None,
         order: float | None,
+        *,
+        for_wake: bool = False,
     ) -> tuple[str, str | None]:
         eff_parent = str(parent or "awake_own").strip() or "awake_own"
         if eff_parent == "reflex_branches" and self.life.tree.node("reflex_branches") is None:
             eff_parent = "awake_own"
+        elif (
+            eff_parent in ("modulated", "auto_modulated")
+            or (eff_parent == "cognitive_branches" and (for_wake or self.life.tree.node("cognitive_branches") is None))
+            or (eff_parent == "paced_own" and self.life.tree.node("paced_own") is None)
+        ):
+            eff_parent = self._resolve_modulated_selector(eff_parent, for_wake=for_wake)
         eff_before = before
         if eff_parent == "awake_own" and eff_before is None and after is None and order is None:
             for anchor_name in ("unhandled_world", "paced_own"):
@@ -3314,6 +3443,7 @@ class MaintenanceEngine:
         after: str | None = None,
         order: float | None = None,
         tags: tuple[str, ...] | list[str] = (),
+        decorator: dict[str, Any] | None = None,
         effects: list[str] | tuple[str, ...] | set[str] | str | None = None,
         action_settled: bool = True,
         action_outcome: dict[str, Any] | None = None,
@@ -3324,7 +3454,7 @@ class MaintenanceEngine:
         require_specific: bool = True,
         chat: str = MAIN,
     ) -> SolidifyResult:
-        """Solidify a single verified reversible insight directly into an active 0-LLM BT leaf
+        """Solidify a single verified reversible insight directly into an active BT leaf
         (threshold = 1, zero N-trial gate), strictly enforcing:
           - Objective `action_settled` success check (failed/refused actions skip solidification).
           - Gate 0 hard prohibition on irreversible effects (`irreversible`, `delete`, `pay`, `publish`, etc.).
@@ -3335,6 +3465,8 @@ class MaintenanceEngine:
         skill_name = ""
         if isinstance(do, dict) and isinstance(do.get("skill"), str):
             skill_name = str(do["skill"]).strip()
+        elif isinstance(do, dict) and str(do.get("type") or "").strip().lower() == "skill" and isinstance(do.get("skill"), str):
+            skill_name = str(do["skill"]).strip()
 
         if not action_settled or self._action_outcome_failed(action_outcome):
             return SolidifyResult(
@@ -3344,8 +3476,23 @@ class MaintenanceEngine:
                 reason="action_not_settled_or_failed: solidification only allowed after objective action success",
             )
 
+        if skill_name and authority == "own" and skill_name.startswith("builtin."):
+            return SolidifyResult(
+                ok=False,
+                node_name=clean_name,
+                skill_name=skill_name,
+                reason=f"builtin_lifecycle_skill_rejected: {skill_name}",
+            )
+
         skills_map = {s["name"]: s for s in self.life.learning.skills()} if hasattr(self.life, "learning") else {}
         skill_row = skills_map.get(skill_name) if skill_name else None
+        if skill_row is not None and (skill_row.get("archived") or not is_executable_skill_row(skill_row)):
+            return SolidifyResult(
+                ok=False,
+                node_name=clean_name,
+                skill_name=skill_name,
+                reason=f"non_executable_or_archived_skill: {skill_name}",
+            )
 
         # Gate 0: Irreversible-action safety law — NEVER 1-shot solidify irreversible effects.
         is_irrev, blocked_effects = check_irreversible_effects(do, effects=effects, skill_row=skill_row)
@@ -3385,6 +3532,7 @@ class MaintenanceEngine:
                 reason="predicate_failed_specificity_gate",
             )
 
+        wake_hint = extract_wake_hint(do)
         try:
             clean_do = normalize_do_for_tree(do)
         except ValueError as exc:
@@ -3396,6 +3544,43 @@ class MaintenanceEngine:
             )
         if isinstance(clean_do, dict) and isinstance(clean_do.get("skill"), str):
             skill_name = str(clean_do["skill"]).strip()
+
+        eff_parent, eff_before = self._resolve_solidify_parent_and_before(
+            parent,
+            before,
+            after,
+            order,
+            for_wake=bool(isinstance(clean_do, dict) and "wake" in clean_do),
+        )
+        if not eff_parent:
+            if is_world_idle_only_when(checked_when):
+                return SolidifyResult(
+                    ok=False,
+                    node_name=clean_name,
+                    skill_name=skill_name,
+                    reason="no_enabled_modulated_selector_for_world_idle",
+                )
+            eff_parent, eff_before = self._resolve_solidify_parent_and_before(
+                "awake_own",
+                before,
+                after,
+                order,
+                for_wake=False,
+            )
+        checked_dec = None
+        if decorator is not None:
+            try:
+                checked_dec = normalize_branch_decorator(
+                    decorator,
+                    modulated=self._is_modulated_selector_parent(eff_parent),
+                )
+            except ValueError as exc:
+                return SolidifyResult(
+                    ok=False,
+                    node_name=clean_name,
+                    skill_name=skill_name,
+                    reason=f"invalid_decorator: {exc}",
+                )
 
         now = float(self.life.clock())
         if positive_examples or negative_examples:
@@ -3413,8 +3598,15 @@ class MaintenanceEngine:
                     reason=f"replay_gate_rejected: {replay_reason}",
                 )
 
-        eff_parent, eff_before = self._resolve_solidify_parent_and_before(parent, before, after, order)
         clean_tags = [str(t).strip() for t in (tags or ()) if str(t).strip()]
+        eff_about = str(about or "").strip()
+        if wake_hint:
+            if not eff_about or eff_about == clean_name or eff_about.startswith("Blank-maintained") or eff_about.startswith("Maintained "):
+                eff_about = wake_hint
+            elif wake_hint not in eff_about:
+                eff_about = f"{eff_about} — {wake_hint}"
+        if not eff_about:
+            eff_about = clean_name
         try:
             self.life.tree.add(
                 clean_name,
@@ -3424,8 +3616,9 @@ class MaintenanceEngine:
                 before=eff_before,
                 after=after,
                 order=order,
-                about=str(about or clean_name)[:200],
+                about=eff_about[:200],
                 tags=clean_tags or None,
+                decorator=checked_dec,
                 authority=authority,
                 skills=skills_map,
                 origin={"by": "agent" if authority == "own" else authority, "solidified": "one_shot"},
@@ -3496,13 +3689,48 @@ class MaintenanceEngine:
         request: dict[str, Any],
         *,
         blank_runner=None,
+        llm_fn=None,
     ) -> str:
-        """Invoke the unified model in strict zero-context blank mode (zero separate judge species)."""
-        if blank_runner is not None:
+        """Invoke the unified model with Behavior Tree-assembled maintenance context."""
+        sys_prompt = str(request.get("system_prompt") or "")
+        user_prompt = str(request.get("prompt") or "")
+        runner = (
+            blank_runner
+            if blank_runner is not None
+            else (
+                llm_fn
+                if llm_fn is not None
+                else (getattr(self.life, "blank_llm_fn", None) or getattr(self.life, "llm_fn", None))
+            )
+        )
+        if callable(runner):
             try:
-                reply = blank_runner(request)
+                call_mode = "request"
+                try:
+                    sig = inspect.signature(runner)
+                    params = [
+                        p for p in sig.parameters.values()
+                        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                    ]
+                    has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+                    if (
+                        not has_varargs
+                        and len(params) >= 2
+                        and params[0].name not in ("req", "request", "payload", "messages")
+                    ):
+                        call_mode = "pair"
+                except (TypeError, ValueError):
+                    call_mode = "request"
+                if call_mode == "pair":
+                    reply = runner(sys_prompt, user_prompt)
+                else:
+                    reply = runner(request)
+                reply = getattr(reply, "text", reply)
+                if isinstance(reply, dict):
+                    reply = reply.get("text") or reply.get("content") or ""
                 return str(reply or "")
-            except Exception:
+            except Exception as exc:
+                _LOG.debug("evolution runner callback failed: %s", exc)
                 return ""
         chat_model = None
         owned_handle = False
@@ -3541,9 +3769,7 @@ class MaintenanceEngine:
                     chat_model = None
                     owned_handle = False
 
-        if chat_model is None:
-            if not callable(model_factory):
-                return ""
+        if chat_model is None and callable(model_factory):
             if getattr(self.life, "model_factory", None) is not None and callable(getattr(self.life, "_model", None)):
                 try:
                     chat_model = self.life._model(MAIN)
@@ -3551,22 +3777,24 @@ class MaintenanceEngine:
                 except Exception:
                     chat_model = None
             if chat_model is None:
+                accepts_arg = True
                 try:
-                    chat_model = model_factory("blank_evolution")
+                    mf_sig = inspect.signature(model_factory)
+                    mf_pos = [
+                        p for p in mf_sig.parameters.values()
+                        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                    ]
+                    mf_var = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in mf_sig.parameters.values())
+                    accepts_arg = bool(mf_pos or mf_var)
+                except (TypeError, ValueError):
+                    accepts_arg = True
+                try:
+                    chat_model = model_factory("blank_evolution") if accepts_arg else model_factory()
                     owned_handle = True
-                except TypeError:
-                    try:
-                        chat_model = model_factory()
-                        owned_handle = True
-                    except Exception:
-                        chat_model = None
-                        owned_handle = False
                 except Exception:
                     chat_model = None
                     owned_handle = False
 
-        sys_prompt = str(request.get("system_prompt") or "")
-        user_prompt = str(request.get("prompt") or "")
         if chat_model is None:
             return ""
         if self._is_acp_model(chat_model):
@@ -3583,7 +3811,7 @@ class MaintenanceEngine:
                             "model": getattr(chat_model, "model", None),
                             "reasoning_effort": getattr(chat_model, "reasoning_effort", None),
                         }
-                        timeout = float(request.get("timeout") or 45.0)
+                        timeout = float(request.get("timeout") or 90.0)
                         reply = blank_hook(
                             acp_cfg,
                             system_prompt=sys_prompt,
@@ -3592,8 +3820,8 @@ class MaintenanceEngine:
                         )
                         if isinstance(reply, str) and reply.strip():
                             return reply.strip()
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("ACP completion for evolution failed: %s", exc)
             finally:
                 if owned_handle and hasattr(chat_model, "close") and callable(chat_model.close):
                     try:
@@ -3650,6 +3878,7 @@ class MaintenanceEngine:
         discriminating_when: dict[str, Any] | None = None,
         use_blank_wake: bool = False,
         blank_runner=None,
+        llm_fn=None,
         wrapper_name: str | None = None,
         exception_node_name: str | None = None,
         authority: str = "own",
@@ -3714,7 +3943,7 @@ class MaintenanceEngine:
                     discriminating_when=discriminating_when,
                     reason=f"invalid_discriminating_when: {exc}",
                 )
-        elif use_blank_wake:
+        elif use_blank_wake or blank_runner is not None or llm_fn is not None:
             blank_used = True
             task_prompt = build_split_counterexample_prompt(original, positive_event, counterexample_event)
             evo_event = {
@@ -3725,24 +3954,25 @@ class MaintenanceEngine:
                 "provenance": "evolution",
                 "data": {"task_prompt": task_prompt},
             }
-            blank_ctx = self.life.assemble_context(
-                chat,
+            evo_ctx = self.life.assemble_context(
+                MAINTENANCE,
                 {"name": "evolution.split_counterexample", "verb": "evolution.split_counterexample"},
                 event=evo_event,
-                job_kind="blank_evolution",
+                job_kind="maintenance",
             )
             req = {
                 "event": evo_event,
-                "has_cognitive_context": bool(blank_ctx.get("has_cognitive_context", False)),
-                "blank_mode": bool(blank_ctx.get("blank_mode", True)),
-                "slices": blank_ctx.get("slices") or [],
+                "has_cognitive_context": bool(evo_ctx.get("has_cognitive_context", False)),
+                "blank_mode": bool(evo_ctx.get("blank_mode", False)),
+                "context_nodes": list(evo_ctx.get("nodes") or ()),
+                "slices": evo_ctx.get("slices") or [],
                 "system_prompt": (
-                    "You are an objective, persona-free Behavior Tree maintenance engine. "
+                    "You are an objective Behavior Tree evolution engine. "
                     "Return ONLY one compact JSON object."
                 ),
-                "prompt": blank_ctx.get("full_rendered") or task_prompt,
+                "prompt": evo_ctx.get("full_rendered") or task_prompt,
             }
-            reply = self._invoke_blank_model(req, blank_runner=blank_runner)
+            reply = self._invoke_blank_model(req, blank_runner=blank_runner, llm_fn=llm_fn)
             parsed = extract_json_object(reply)
             cand_d = parsed.get("discriminating_when") if isinstance(parsed, dict) else None
             if isinstance(cand_d, dict) and validate_generalizable_predicate(cand_d):
@@ -4020,8 +4250,14 @@ class MaintenanceEngine:
                     continue
                 nname = str(node["name"])
                 st = dynamics.state_of(nname)
-                if st is not None and float(st.slow_weight) < float(weak_weight_threshold):
-                    candidates_to_prune.append(nname)
+                if st is not None:
+                    cur_w = (
+                        float(dynamics.current_weight(nname, now=now))
+                        if callable(getattr(dynamics, "current_weight", None))
+                        else float(st.slow_weight)
+                    )
+                    if cur_w < float(weak_weight_threshold):
+                        candidates_to_prune.append(nname)
             if candidates_to_prune:
                 with self.life.tree.batch(
                     f"prune: {len(candidates_to_prune)} weak soft leaf(s)",
@@ -4050,7 +4286,19 @@ class MaintenanceEngine:
                 if not isinstance(when, dict) or not when or when == {"always": True} or not isinstance(do, dict):
                     continue
                 parent = str(node.get("parent") or "")
-                do_key = json.dumps(do, sort_keys=True, ensure_ascii=False)
+                if "wake" in do or self._is_modulated_selector_parent(parent):
+                    # Preserve differentiated exploration branches under modulated selectors.
+                    do_key = json.dumps(
+                        {
+                            "do": do,
+                            "about": str(node.get("about") or ""),
+                            "tags": sorted(str(t) for t in (node.get("tags") or ()) if str(t).strip()),
+                        },
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    )
+                else:
+                    do_key = json.dumps(do, sort_keys=True, ensure_ascii=False)
                 groups.setdefault((parent, do_key), []).append(node)
 
             merge_plans: list[tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any], list[str], str]] = []
@@ -4140,8 +4388,12 @@ class MaintenanceEngine:
         crowding_cost: float = 0.0,
         status: str = "completed",
         now: float | None = None,
+        world_version: int | None = None,
+        wake_ts: float | None = None,
     ) -> dict[str, Any] | None:
-        """Persist an objective settled non-maintenance episode for zero-context blank evaluation."""
+        """Persist an objective settled non-maintenance episode for zero-context blank evaluation.
+        `world_version` / `wake_ts` mark the world at the wake's start: its consequences are
+        exactly `trajectory_since(world_version)` from there on."""
         clean_status = str(status or "completed").strip().lower()
         if clean_status in ("failed", "refused", "cancelled", "interrupted", "error"):
             return None
@@ -4198,6 +4450,8 @@ class MaintenanceEngine:
                 "all_done": True,
                 "status": clean_status,
                 "ts": ts,
+                "world_version": int(world_version) if isinstance(world_version, int) else None,
+                "wake_ts": float(wake_ts) if isinstance(wake_ts, (int, float)) else ts,
             }
             eps = list(st.get("settled_episodes") or ())
             eps.append(row)
@@ -4388,6 +4642,40 @@ class MaintenanceEngine:
         "world.peer_observed",
     })
 
+    def _is_passive_or_container_node(self, node_name: str) -> bool:
+        """True when `node_name` is a 0-LLM posture/silence leaf (`body` / `nothing`) or a
+        non-leaf container (`selector` / `sequence` / `parallel`) that must never receive
+        causal credit or blame-by-association."""
+        clean = str(node_name or "").strip()
+        if not clean:
+            return False
+        dyn = getattr(self.life.tree, "dynamics", None)
+        if clean in (getattr(dyn, "passive_nodes", None) or ()):
+            return True
+        node = self.life.tree.node(clean)
+        if not isinstance(node, dict):
+            return False
+        if str(node.get("kind") or "") in ("selector", "sequence", "parallel") and not node.get("do"):
+            return True
+        do = node.get("do")
+        return bool(isinstance(do, dict) and do and set(do.keys()) <= {"body", "nothing"})
+
+    def _node_has_refractory(self, node_name: str) -> bool:
+        node = self.life.tree.node(str(node_name or "").strip())
+        dec = node.get("decorator") if isinstance(node, dict) and isinstance(node.get("decorator"), dict) else {}
+        rf = dec.get("refractory")
+        return bool(isinstance(rf, (int, float)) and not isinstance(rf, bool) and float(rf) > 0.0)
+
+    def _resolve_feedback_target_branch(self, parsed_target: Any, episode_branch: Any) -> str:
+        """Prefer an acting leaf branch over a container selector or passive node name."""
+        cand = str(parsed_target or "").strip()
+        ep_br = str(episode_branch or "").strip()
+        if cand and not self._is_passive_or_container_node(cand):
+            return cand
+        if ep_br and not self._is_passive_or_container_node(ep_br):
+            return ep_br
+        return ep_br or cand
+
     def _apply_wake_verdict_feedback(
         self,
         *,
@@ -4400,7 +4688,13 @@ class MaintenanceEngine:
         trigger_kind: str = "",
         crowding_cost: float = 0.0,
     ) -> dict[str, Any]:
-        """Apply objective wake_verdict attribution, novelty/crowding net-value, and causal chain modulation."""
+        """Apply objective wake_verdict attribution, novelty/crowding net-value, and causal chain modulation.
+
+        - Posture/silence leaves (`body` / `nothing`) and container selectors never receive credit
+          or blame, either as `target_branch` or in `precursor_nodes`.
+        - Wasted autonomous `world.idle` / exploration wakes receive the same single `-1.0 - crowding_cost`
+          causal signal as any other wasted wake (no extra `world.idle` surcharge or double fatigue
+          on `decorator.refractory` branches)."""
         clean_verdict = str(verdict or "").strip().lower()
         if clean_verdict not in ("valuable", "wasted", "context_gap"):
             return {"verdict": "", "target_branch": target_branch, "dynamics_updated": False}
@@ -4416,13 +4710,19 @@ class MaintenanceEngine:
         clean_sig = str(trigger_signature or "").strip()
         clean_kind = str(trigger_kind or "").strip()
         crowd = max(0.0, min(0.75, float(crowding_cost or 0.0)))
+        active_precursors = [
+            str(p).strip()
+            for p in (precursor_nodes or ())
+            if str(p).strip() and not self._is_passive_or_container_node(str(p).strip())
+        ]
+        target_is_passive = self._is_passive_or_container_node(clean_branch)
         new_weight: float | None = None
         net_val: float | None = None
         is_novel: bool | None = None
         precursor_weights: dict[str, float] = {}
         edges_updated: list[str] = []
         dynamics_updated = False
-        if clean_verdict == "valuable" and clean_branch and dynamics is not None:
+        if clean_verdict == "valuable" and clean_branch and not target_is_passive and dynamics is not None:
             if clean_kind in self._OPEN_SOCIAL_TRIGGERS or not clean_sig:
                 is_novel = True
                 novelty_credit = 1.0
@@ -4442,7 +4742,7 @@ class MaintenanceEngine:
             net_val = round(max(-0.5, novelty_credit - crowd), 5)
             chain_res = dynamics.reinforce_chain(
                 clean_branch,
-                precursor_nodes,
+                active_precursors,
                 net_value=net_val,
                 now=now,
             )
@@ -4450,14 +4750,14 @@ class MaintenanceEngine:
             precursor_weights = dict(chain_res.get("precursors") or {})
             edges_updated = list(chain_res.get("edges_updated") or ())
             dynamics_updated = True
-        elif clean_verdict == "wasted" and clean_branch and dynamics is not None:
-            disturbance = 0.25 if clean_kind in ("world.idle", "active_idle", "cognitive_world_probe") else 0.0
-            net_val = round(-(1.0 + crowd + disturbance), 5)
+        elif clean_verdict == "wasted" and clean_branch and not target_is_passive and dynamics is not None:
+            net_val = round(-(1.0 + crowd), 5)
+            extra_fatigue = 0.0 if self._node_has_refractory(clean_branch) else 0.25
             chain_res = dynamics.reinforce_chain(
                 clean_branch,
-                precursor_nodes,
+                active_precursors,
                 net_value=net_val,
-                fatigue_delta=0.25,
+                fatigue_delta=extra_fatigue,
                 now=now,
             )
             new_weight = chain_res["target_weight"]
@@ -4490,21 +4790,94 @@ class MaintenanceEngine:
             **({"edges_updated": edges_updated} if edges_updated else {}),
         }
 
-    @staticmethod
-    def _resolve_wake_verdict(parsed: dict[str, Any], latest_ep: dict[str, Any]) -> str:
+    _POSITIVE_GROWTH_ACTIONS = frozenset({
+        "solidify_skill",
+        "grow_skill",
+        "solidify_branch",
+        "grow_branch",
+        "solidify_exploration",
+        "grow_exploration",
+    })
+
+    @classmethod
+    def _canonicalize_evolution_action(cls, raw_action: str, raw_do: Any, raw_parent: Any = None) -> str:
+        act = str(raw_action or "none").strip().lower()
+        if act in ("solidify_reflex", "solidify_inject"):
+            return act
+        if act in ("solidify_skill", "grow_skill"):
+            return "solidify_skill"
+        if act in ("solidify_branch", "grow_branch", "solidify_exploration", "grow_exploration"):
+            return "solidify_branch"
+        if act == "solidify" and isinstance(raw_do, dict):
+            dtype = str(raw_do.get("type") or "").strip().lower()
+            if "inject" in raw_do or dtype == "inject":
+                return "solidify_inject"
+            if "wake" in raw_do or dtype == "wake":
+                return "solidify_branch"
+            if "skill" in raw_do or dtype == "skill":
+                p = str(raw_parent or "").strip()
+                if p in ("paced_own", "cognitive_branches", "modulated", "auto_modulated"):
+                    return "solidify_branch"
+                return "solidify_skill"
+            if "nothing" in raw_do or "body" in raw_do or dtype in ("nothing", "body"):
+                return "solidify_reflex"
+        return "none"
+
+    @classmethod
+    def _resolve_wake_verdict(cls, parsed: dict[str, Any], latest_ep: dict[str, Any]) -> str:
         raw = str(parsed.get("wake_verdict") or "").strip().lower()
         if raw in ("valuable", "wasted", "context_gap"):
             return raw
-        action = str(parsed.get("action") or "none").strip().lower()
+        action = cls._canonicalize_evolution_action(
+            str(parsed.get("action") or "none"),
+            parsed.get("do"),
+            parsed.get("parent"),
+        )
         if action == "solidify_reflex":
             return "wasted"
         if action == "solidify_inject":
             return "context_gap"
+        if action in ("solidify_skill", "solidify_branch"):
+            return "valuable"
         if latest_ep.get("has_substantive_work"):
             return "valuable"
         if latest_ep.get("was_silent"):
             return "wasted"
         return ""
+
+    @staticmethod
+    def _derive_branch_tags(parsed: dict[str, Any], latest_ep: dict[str, Any]) -> list[str]:
+        raw_tags = parsed.get("tags")
+        out: list[str] = []
+        if isinstance(raw_tags, str):
+            for tok in raw_tags.replace(";", ",").split(","):
+                clean = tok.strip().lower()
+                if clean and not is_non_generalizable_kv("tag", clean) and clean not in out:
+                    out.append(clean)
+        elif isinstance(raw_tags, (list, tuple, set)):
+            for item in raw_tags:
+                clean = str(item or "").strip().lower()
+                if clean and not is_non_generalizable_kv("tag", clean) and clean not in out:
+                    out.append(clean)
+        if not out:
+            for et in (latest_ep.get("trigger_tags") or ()):
+                clean = str(et or "").strip().lower()
+                if clean and not is_non_generalizable_kv("tag", clean) and clean not in out:
+                    out.append(clean)
+                    if len(out) >= 3:
+                        break
+            pl = str(latest_ep.get("trigger_place") or "").strip().lstrip("#").lower()
+            if pl and pl not in ("main", "self") and not is_non_generalizable_kv("tag", pl) and pl not in out:
+                out.append(pl)
+            tk = str(latest_ep.get("trigger_kind") or "").strip().lower()
+            if "." in tk:
+                seg = tk.split(".", 1)[-1].strip()
+                if seg and seg not in ("idle", "settled", "message", "changed") and not is_non_generalizable_kv("tag", seg) and seg not in out:
+                    out.append(seg)
+        for anchor_tag in ("explore", "world"):
+            if anchor_tag not in out:
+                out.append(anchor_tag)
+        return out[:8]
 
     def run_evolve_blank(
         self,
@@ -4514,9 +4887,10 @@ class MaintenanceEngine:
         branch: str | None = None,
         now: float | None = None,
     ) -> dict[str, Any]:
-        """`builtin.evolve_blank`: main-loop entry for zero-context blank-model maintenance,
-        wake-verdict causal dynamics modulation, 1-shot solidification, and counterexample splitting."""
+        """`builtin.evolve_blank`: main-loop entry for Behavior Tree-assembled evolution maintenance,
+        wake-verdict causal dynamics modulation, bidirectional 1-shot growth, and counterexample splitting."""
         kw = dict(args or {})
+        eff_llm_fn = kw.get("llm_fn") or kw.get("blank_llm_fn")
         if kw.get("leaf_name") and isinstance(kw.get("positive_event"), dict) and isinstance(kw.get("counterexample_event"), dict):
             split = self.split_on_counterexample(
                 leaf_name=str(kw["leaf_name"]),
@@ -4526,6 +4900,7 @@ class MaintenanceEngine:
                 discriminating_when=kw.get("discriminating_when"),
                 use_blank_wake=bool(kw.get("use_blank_wake", False)),
                 blank_runner=kw.get("blank_runner"),
+                llm_fn=eff_llm_fn,
                 chat=chat,
             )
             return {
@@ -4539,6 +4914,7 @@ class MaintenanceEngine:
             since_ts=float(kw.get("since_ts", -1.0)),
             limit=int(kw.get("limit", 8)),
             blank_runner=kw.get("blank_runner"),
+            llm_fn=eff_llm_fn,
             chat=chat,
             authority=str(kw.get("authority") or "own"),
         )
@@ -4562,19 +4938,26 @@ class MaintenanceEngine:
         since_ts: float = -1.0,
         limit: int = 8,
         blank_runner=None,
+        llm_fn=None,
+        blank_llm_fn=None,
         chat: str = MAIN,
         authority: str = "own",
     ) -> dict[str, Any]:
-        """Run an independent zero-context blank-model maintenance pass over settled episodes.
+        """Run a unified Behavior Tree-assembled evolution maintenance pass over settled episodes.
 
-        Enforces strict zero-context isolation (`has_cognitive_context == False`) plus 5
-        deterministic gates before committing anything to native Git:
+        Supports full bidirectional Behavior Tree growth while enforcing deterministic safety gates:
+          - Negative noise absorption (`solidify_reflex`: `nothing` / `body`)
+          - Situated context refinement (`solidify_inject`: `inject` under `context_assembly`)
+          - Positive reversible skill dispatch (`solidify_skill`: verified reversible executable `skill`)
+          - Positive differentiated exploration/proactive branch (`solidify_branch`: `wake` or reversible
+            `skill` under a dynamically discovered `selection='modulated'` competition selector)
+        Gates:
+          0. Hard prohibition on irreversible effects (`delete`, `pay`, `publish`, `irreversible`, etc.).
           1. Generality gate (rejects IDs, timestamps, UUIDs, SHAs, absolute paths).
           2. Specificity gate (rejects `always`, empty, wildcard `*`, or bare place-only predicates).
-          3. Positive grounding replay gate (predicate MUST match >= 1 real settled episode).
-          4. Negative sentinel safety replay gate (for `solidify_reflex`: NEVER swallows owner direct
-             messages, owner room speech, `evolution.*`, or protected core events; restricts `do`
-             to `nothing`/`body`).
+          3. Grounding replay gate against observed episodes (plus `world.idle` for modulated branches).
+          4. Position-based preemption sentinel gate (any leaf mounted in a preemptive dispatch slot
+             must never swallow direct owner messages, owner room speech, `evolution.*`, or protected events).
           5. Native Git Invariant Gate + deduplication & atomic commit via `Tree.add`."""
         settled, max_ep_id = self._collect_settled_episodes(
             settled_episodes=settled_episodes,
@@ -4593,7 +4976,11 @@ class MaintenanceEngine:
         existing_soft = [
             {
                 "name": n.get("name"),
+                "kind": n.get("kind"),
                 "parent": n.get("parent"),
+                **({"selection": n.get("selection")} if n.get("selection") else {}),
+                **({"tags": n.get("tags")} if n.get("tags") else {}),
+                **({"decorator": n.get("decorator")} if n.get("decorator") else {}),
                 "when": n.get("when"),
                 "do": n.get("do"),
                 "about": n.get("about", ""),
@@ -4601,6 +4988,40 @@ class MaintenanceEngine:
             for n in nodes
             if isinstance(n, dict) and n.get("invariant") == "soft"
         ]
+        mod_selectors_info = []
+        for sel in self._discover_modulated_selectors():
+            sname = str(sel.get("name") or "")
+            mod_selectors_info.append({
+                "name": sname,
+                "parent": sel.get("parent"),
+                "order": sel.get("order"),
+                "when": sel.get("when"),
+                "children": [
+                    {
+                        "name": c.get("name"),
+                        "tags": c.get("tags") or [],
+                        "when": c.get("when"),
+                        "do": c.get("do"),
+                    }
+                    for c in nodes
+                    if isinstance(c, dict) and c.get("parent") == sname and c.get("enabled", True)
+                ],
+            })
+        skills_map = {s["name"]: s for s in self.life.learning.skills()} if hasattr(self.life, "learning") else {}
+        available_skills = []
+        for sname, srow in sorted(skills_map.items()):
+            if sname.startswith("builtin.") or not is_executable_skill_row(srow):
+                continue
+            is_irrev_sk, _ = check_irreversible_effects({}, skill_row=srow)
+            if is_irrev_sk:
+                continue
+            available_skills.append({
+                "name": sname,
+                "description": str(srow.get("description") or "")[:140],
+                **({"effects": list(srow["effects"])} if srow.get("effects") else {}),
+                **({"params": srow["params"]} if isinstance(srow.get("params"), dict) and srow["params"] else {}),
+            })
+
         settled_summary = [
             {
                 "branch": ep["branch"],
@@ -4622,7 +5043,12 @@ class MaintenanceEngine:
             for ep in settled
         ]
 
-        prompt = build_blank_maintenance_prompt(settled_summary, existing_soft)
+        prompt = build_blank_maintenance_prompt(
+            settled_summary,
+            existing_soft,
+            modulated_selectors=mod_selectors_info,
+            available_skills=available_skills,
+        )
         evo_event = {
             "kind": "evolution.maintain_settled",
             "scope": "internal",
@@ -4634,36 +5060,32 @@ class MaintenanceEngine:
                 "settled_episodes": settled_summary,
             },
         }
-        blank_ctx = self.life.assemble_context(
-            chat,
+        evo_ctx = self.life.assemble_context(
+            MAINTENANCE,
             {"name": "evolution.maintain_settled", "verb": "evolution.maintain_settled"},
             event=evo_event,
-            job_kind="blank_evolution",
+            job_kind="maintenance",
         )
-        # Hard verification of zero-context isolation.
-        if blank_ctx.get("has_cognitive_context") is not False or blank_ctx.get("blank_mode") is not True:
-            return {
-                "solidified": False,
-                "action": "none",
-                "reason": "blank_context_isolation_violated",
-                "has_cognitive_context": bool(blank_ctx.get("has_cognitive_context")),
-            }
+        has_cog = bool(evo_ctx.get("has_cognitive_context", False))
+        assembled_ctx_nodes = list(evo_ctx.get("nodes") or ())
 
         self._bump_evolution_stat("blank_maintenance_runs", 1)
-        blank_request = {
+        evo_request = {
             "event": evo_event,
-            "has_cognitive_context": False,
-            "blank_mode": True,
-            "slices": blank_ctx.get("slices") or [],
+            "has_cognitive_context": has_cog,
+            "blank_mode": bool(evo_ctx.get("blank_mode", False)),
+            "context_nodes": assembled_ctx_nodes,
+            "slices": evo_ctx.get("slices") or [],
             "system_prompt": (
-                "You are an objective, persona-free Behavior Tree maintenance engine. "
+                "You are an objective Behavior Tree evolution engine. "
                 "Return ONLY one compact JSON object."
             ),
-            "prompt": blank_ctx.get("full_rendered") or prompt,
+            "prompt": evo_ctx.get("full_rendered") or prompt,
         }
         reply_text = ""
+        eff_llm = llm_fn if llm_fn is not None else blank_llm_fn
         try:
-            reply_text = self._invoke_blank_model(blank_request, blank_runner=blank_runner)
+            reply_text = self._invoke_blank_model(evo_request, blank_runner=blank_runner, llm_fn=eff_llm)
         except Exception:
             reply_text = ""
         finally:
@@ -4704,7 +5126,7 @@ class MaintenanceEngine:
                 "solidified": False,
                 "action": "none",
                 "reason": "deterministic_verdict_no_blank_model",
-                "has_cognitive_context": False,
+                "has_cognitive_context": has_cog,
                 **det_verdict_meta,
             }
 
@@ -4715,13 +5137,16 @@ class MaintenanceEngine:
                 "action": "none",
                 "reason": "unparseable_blank_reply",
                 "raw_preview": (reply_text or "")[:200],
-                "has_cognitive_context": False,
+                "has_cognitive_context": has_cog,
             }
 
         now = float(self.life.clock())
         latest_ep = settled[0]
         verdict = self._resolve_wake_verdict(parsed, latest_ep)
-        target_branch = str(parsed.get("target_branch") or latest_ep.get("branch") or "").strip()
+        target_branch = self._resolve_feedback_target_branch(
+            parsed.get("target_branch"),
+            latest_ep.get("branch"),
+        )
         raw_ctx_branch = parsed.get("context_branch") or parsed.get("context_branches")
         ctx_nodes: list[str] = []
         if isinstance(raw_ctx_branch, str) and raw_ctx_branch.strip():
@@ -4750,26 +5175,59 @@ class MaintenanceEngine:
             **({"precursor_weights": fb["precursor_weights"]} if "precursor_weights" in fb else {}),
         }
 
-        action = str(parsed.get("action") or "none").strip().lower()
-        if action not in ("solidify_reflex", "solidify_inject"):
+        raw_action = str(parsed.get("action") or "none").strip().lower()
+        action = self._canonicalize_evolution_action(raw_action, parsed.get("do"), parsed.get("parent"))
+        if action not in ("solidify_reflex", "solidify_inject", "solidify_skill", "solidify_branch"):
             return {
                 "solidified": False,
                 "action": "none",
                 "reason": str(parsed.get("reason") or "no_solidification_needed"),
-                "has_cognitive_context": False,
+                "has_cognitive_context": has_cog,
                 **verdict_meta,
             }
 
         raw_when = parsed.get("when")
         raw_do = parsed.get("do")
+        if raw_when is None and action == "solidify_branch":
+            raw_when = {}
         if not isinstance(raw_when, dict) or not isinstance(raw_do, dict):
             return {
                 "solidified": False,
                 "action": action,
                 "reason": "invalid_when_or_do",
-                "has_cognitive_context": False,
+                "has_cognitive_context": has_cog,
                 **verdict_meta,
             }
+
+        raw_dg = parsed.get("drive_gte") if parsed.get("drive_gte") is not None else parsed.get("drive_threshold")
+        explicit_dg: float | None = None
+        if isinstance(raw_dg, (int, float)) and not isinstance(raw_dg, bool) and float(raw_dg) > 0.0:
+            explicit_dg = float(raw_dg)
+
+        if action == "solidify_branch":
+            if raw_when and not validate_generalizable_predicate(raw_when):
+                return {
+                    "solidified": False,
+                    "action": action,
+                    "reason": "predicate_failed_generality_gate",
+                    "has_cognitive_context": has_cog,
+                    **verdict_meta,
+                }
+            try:
+                raw_when = ensure_modulated_branch_when(
+                    raw_when,
+                    default_drive_gte=1.05,
+                    explicit_drive_gte=explicit_dg,
+                    now=now,
+                )
+            except ValueError as exc:
+                return {
+                    "solidified": False,
+                    "action": action,
+                    "reason": f"invalid_modulated_when:{exc}",
+                    "has_cognitive_context": has_cog,
+                    **verdict_meta,
+                }
 
         # Gate 1 (Generality) & Gate 2 (Specificity)
         if not validate_generalizable_predicate(raw_when):
@@ -4777,7 +5235,7 @@ class MaintenanceEngine:
                 "solidified": False,
                 "action": action,
                 "reason": "predicate_failed_generality_gate",
-                "has_cognitive_context": False,
+                "has_cognitive_context": has_cog,
                 **verdict_meta,
             }
         try:
@@ -4787,7 +5245,7 @@ class MaintenanceEngine:
                 "solidified": False,
                 "action": action,
                 "reason": f"invalid_when:{exc}",
-                "has_cognitive_context": False,
+                "has_cognitive_context": has_cog,
                 **verdict_meta,
             }
         if not has_specific_constraint(checked_when):
@@ -4795,20 +5253,32 @@ class MaintenanceEngine:
                 "solidified": False,
                 "action": action,
                 "reason": "predicate_failed_specificity_gate",
-                "has_cognitive_context": False,
+                "has_cognitive_context": has_cog,
                 **verdict_meta,
             }
 
-        # Action-type restriction + Gate 0
-        is_irrev, blocked_eff = check_irreversible_effects(raw_do)
+        # Resolve candidate skill metadata BEFORE Gate 0 so skill-declared irreversible effects are caught.
+        cand_skill_name = ""
+        if isinstance(raw_do.get("skill"), str):
+            cand_skill_name = str(raw_do["skill"]).strip()
+        cand_skill_row = skills_map.get(cand_skill_name) if cand_skill_name else None
+
+        # Gate 0: Irreversible-action safety law (blocks only genuine irreversible effects).
+        is_irrev, blocked_eff = check_irreversible_effects(
+            raw_do,
+            effects=parsed.get("effects"),
+            skill_row=cand_skill_row,
+        )
         if is_irrev:
             return {
                 "solidified": False,
                 "action": action,
                 "reason": f"irreversible_effect_rejected:{','.join(blocked_eff)}",
-                "has_cognitive_context": False,
+                "has_cognitive_context": has_cog,
                 **verdict_meta,
             }
+
+        wake_hint = extract_wake_hint(raw_do)
         try:
             clean_do = normalize_do_for_tree(raw_do)
         except ValueError as exc:
@@ -4816,39 +5286,193 @@ class MaintenanceEngine:
                 "solidified": False,
                 "action": action,
                 "reason": f"invalid_do:{exc}",
-                "has_cognitive_context": False,
+                "has_cognitive_context": has_cog,
                 **verdict_meta,
             }
+        if isinstance(clean_do.get("skill"), str):
+            cand_skill_name = str(clean_do["skill"]).strip()
+            cand_skill_row = skills_map.get(cand_skill_name) if cand_skill_name else None
 
+        req_parent = str(parsed.get("parent") or "").strip()
+        node_tags: list[str] | tuple[str, ...]
         if action == "solidify_reflex":
             parent = "awake_own"
+            if req_parent and req_parent != "reflex_branches":
+                pnode = self.life.tree.node(req_parent)
+                if (
+                    isinstance(pnode, dict)
+                    and pnode.get("invariant") != "hard"
+                    and str(pnode.get("kind") or "") == "selector"
+                    and "dispatch" in self.life.tree.path_of(req_parent)
+                ):
+                    parent = req_parent
             if not (set(clean_do.keys()) == {"nothing"} or set(clean_do.keys()) == {"body"}):
                 return {
                     "solidified": False,
                     "action": action,
                     "reason": f"reflex_do_must_be_nothing_or_body:got={sorted(clean_do.keys())}",
-                    "has_cognitive_context": False,
+                    "has_cognitive_context": has_cog,
                     **verdict_meta,
                 }
-        else:
+            node_tags = ("blank_maintained", action)
+        elif action == "solidify_inject":
             parent = "context_assembly"
+            if req_parent and req_parent != "context_assembly":
+                pnode = self.life.tree.node(req_parent)
+                if (
+                    isinstance(pnode, dict)
+                    and pnode.get("invariant") != "hard"
+                    and str(pnode.get("kind") or "") in ("selector", "sequence", "parallel")
+                    and "context_assembly" in self.life.tree.path_of(req_parent)
+                ):
+                    parent = req_parent
             if set(clean_do.keys()) != {"inject"}:
                 return {
                     "solidified": False,
                     "action": action,
                     "reason": f"inject_do_must_be_inject:got={sorted(clean_do.keys())}",
-                    "has_cognitive_context": False,
+                    "has_cognitive_context": has_cog,
                     **verdict_meta,
                 }
             inj = clean_do.get("inject") if isinstance(clean_do.get("inject"), dict) else {}
-            if not inj.get("text") and not inj.get("memory"):
+            if not inj.get("text") and not inj.get("memory") and not inj.get("skills"):
                 return {
                     "solidified": False,
                     "action": action,
                     "reason": "empty_inject_content",
-                    "has_cognitive_context": False,
+                    "has_cognitive_context": has_cog,
                     **verdict_meta,
                 }
+            node_tags = ("blank_maintained", action)
+        elif action == "solidify_skill":
+            if "skill" not in clean_do or not cand_skill_name:
+                return {
+                    "solidified": False,
+                    "action": action,
+                    "reason": f"skill_do_must_be_skill:got={sorted(clean_do.keys())}",
+                    "has_cognitive_context": has_cog,
+                    **verdict_meta,
+                }
+            if cand_skill_name.startswith("builtin.") or cand_skill_row is None or not is_executable_skill_row(cand_skill_row):
+                return {
+                    "solidified": False,
+                    "action": action,
+                    "reason": f"unknown_or_non_executable_skill:{cand_skill_name}",
+                    "has_cognitive_context": has_cog,
+                    **verdict_meta,
+                }
+            if req_parent in ("paced_own", "cognitive_branches", "modulated", "auto_modulated"):
+                if req_parent == "paced_own" and not self._is_modulated_selector_parent("paced_own"):
+                    pnode = self.life.tree.node("paced_own")
+                    parent = (
+                        "paced_own"
+                        if isinstance(pnode, dict) and bool(pnode.get("enabled", True)) and pnode.get("invariant") != "hard"
+                        else "awake_own"
+                    )
+                else:
+                    parent = self._resolve_modulated_selector(req_parent)
+                    if not parent:
+                        if is_world_idle_only_when(checked_when):
+                            return {
+                                "solidified": False,
+                                "action": action,
+                                "reason": "no_enabled_modulated_selector_for_world_idle",
+                                "has_cognitive_context": has_cog,
+                                **verdict_meta,
+                            }
+                        parent = "awake_own"
+            elif req_parent:
+                pnode = self.life.tree.node(req_parent)
+                if (
+                    isinstance(pnode, dict)
+                    and bool(pnode.get("enabled", True))
+                    and pnode.get("invariant") != "hard"
+                    and str(pnode.get("kind") or "") in ("selector", "sequence")
+                    and "dispatch" in self.life.tree.path_of(req_parent)
+                ):
+                    parent = req_parent
+                else:
+                    parent = "awake_own"
+            else:
+                parent = "awake_own"
+            if self._is_modulated_selector_parent(parent):
+                node_tags = self._derive_branch_tags(parsed, latest_ep)
+            else:
+                raw_t = parsed.get("tags")
+                if isinstance(raw_t, (list, tuple)) and raw_t:
+                    node_tags = [str(t).strip() for t in raw_t if str(t).strip()]
+                else:
+                    node_tags = ("maintained", action, cand_skill_name)
+        else:  # action == "solidify_branch"
+            if "skill" in clean_do:
+                if not cand_skill_name or cand_skill_name.startswith("builtin.") or cand_skill_row is None or not is_executable_skill_row(cand_skill_row):
+                    return {
+                        "solidified": False,
+                        "action": action,
+                        "reason": f"unknown_or_non_executable_skill:{cand_skill_name}",
+                        "has_cognitive_context": has_cog,
+                        **verdict_meta,
+                    }
+            elif "wake" not in clean_do:
+                return {
+                    "solidified": False,
+                    "action": action,
+                    "reason": f"branch_do_must_be_wake_or_skill:got={sorted(clean_do.keys())}",
+                    "has_cognitive_context": has_cog,
+                    **verdict_meta,
+                }
+            parent = self._resolve_modulated_selector(
+                req_parent or None,
+                for_wake=("wake" in clean_do),
+            )
+            if not parent:
+                return {
+                    "solidified": False,
+                    "action": action,
+                    "reason": (
+                        "no_enabled_modulated_selector_for_world_idle"
+                        if is_world_idle_only_when(checked_when)
+                        else "no_enabled_modulated_selector"
+                    ),
+                    "has_cognitive_context": has_cog,
+                    **verdict_meta,
+                }
+            node_tags = self._derive_branch_tags(parsed, latest_ep)
+
+        is_mod_parent = self._is_modulated_selector_parent(parent)
+        raw_dec = parsed.get("decorator")
+        checked_dec = None
+        if raw_dec is not None or parsed.get("refractory") is not None or parsed.get("cooldown") is not None:
+            try:
+                checked_dec = normalize_branch_decorator(
+                    raw_dec,
+                    modulated=is_mod_parent,
+                    raw_refractory=parsed.get("refractory"),
+                    raw_cooldown=parsed.get("cooldown"),
+                )
+            except ValueError as exc:
+                return {
+                    "solidified": False,
+                    "action": action,
+                    "reason": f"invalid_decorator:{exc}",
+                    "has_cognitive_context": has_cog,
+                    **verdict_meta,
+                }
+        raw_order = parsed.get("order")
+        eff_order = (
+            float(raw_order)
+            if isinstance(raw_order, (int, float)) and not isinstance(raw_order, bool)
+            else None
+        )
+
+        eff_about = str(parsed.get("about") or "").strip()
+        if wake_hint:
+            if not eff_about:
+                eff_about = wake_hint
+            elif wake_hint not in eff_about:
+                eff_about = f"{eff_about} — {wake_hint}"
+        if not eff_about:
+            eff_about = f"Maintained {action}"
 
         when_canon = json.dumps(checked_when, sort_keys=True, ensure_ascii=False)
         raw_node_name = str(parsed.get("node_name") or "").strip()
@@ -4859,39 +5483,66 @@ class MaintenanceEngine:
                     "solidified": False,
                     "action": action,
                     "reason": f"duplicate_node_name:{node_name}",
-                    "has_cognitive_context": False,
+                    "has_cognitive_context": has_cog,
                     **verdict_meta,
                 }
         else:
-            prefix = "reflex" if action == "solidify_reflex" else "inject"
+            prefix_map = {
+                "solidify_reflex": "reflex",
+                "solidify_inject": "inject",
+                "solidify_skill": "skill",
+                "solidify_branch": "explore",
+            }
+            prefix = prefix_map.get(action, "learned")
             kind_slug = str(latest_ep.get("trigger_kind") or "event").strip()
             base_name = sanitize_node_name(f"{prefix}_{kind_slug}")
             node_name = base_name
             if self.life.tree.node(node_name) is not None:
-                suffix = sha256(f"{parent}|{when_canon}")[:6]
+                suffix = sha256(f"{parent}|{when_canon}|{eff_about}")[:6]
                 node_name = sanitize_node_name(f"{base_name[:57]}_{suffix}")
                 seq_idx = 2
                 while self.life.tree.node(node_name) is not None:
                     node_name = sanitize_node_name(f"{base_name[:54]}_{suffix}_{seq_idx}")
                     seq_idx += 1
 
-        # Deduplicate identical (parent, when) among existing soft nodes.
+        # Deduplicate identical soft nodes: under modulated competition selectors, distinct
+        # branches may share an idle/world trigger while differing in tags, direction, or skill.
+        is_mod_parent = self._is_modulated_selector_parent(parent)
+        do_canon = json.dumps(clean_do, sort_keys=True, ensure_ascii=False)
+        tags_canon = sorted(str(t).strip().lower() for t in node_tags if str(t).strip())
         for existing in nodes:
-            if (
+            if not (
                 isinstance(existing, dict)
                 and existing.get("parent") == parent
                 and existing.get("invariant") == "soft"
                 and json.dumps(existing.get("when") or {}, sort_keys=True, ensure_ascii=False) == when_canon
             ):
-                return {
-                    "solidified": False,
-                    "action": action,
-                    "reason": f"duplicate_predicate_with:{existing.get('name')}",
-                    "has_cognitive_context": False,
-                    **verdict_meta,
-                }
+                continue
+            if is_mod_parent:
+                ex_do = json.dumps(existing.get("do") or {}, sort_keys=True, ensure_ascii=False)
+                ex_tags = sorted(str(t).strip().lower() for t in (existing.get("tags") or ()) if str(t).strip())
+                ex_about = str(existing.get("about") or "").strip().lower()
+                if ex_do != do_canon or (ex_tags != tags_canon and ex_about != eff_about.lower()):
+                    continue
+            return {
+                "solidified": False,
+                "action": action,
+                "reason": f"duplicate_predicate_with:{existing.get('name')}",
+                "has_cognitive_context": has_cog,
+                **verdict_meta,
+            }
 
-        # Gate 3: Positive Grounding Replay Gate — predicate MUST match >= 1 real settled episode.
+        # Gate 3: Positive Grounding Replay Gate — predicate MUST match >= 1 real settled episode
+        # (or a `world.idle` continuous-drive tick for modulated exploration branches).
+        grounding_default_facts = {
+            "asleep": False,
+            "drive": 2.0,
+            "proactive_mode": "on",
+            "pace_ok": True,
+            "busy": False,
+            "has_pending_work": False,
+            "idle_backoff_ok": True,
+        }
         positive_views: list[dict[str, Any]] = []
         observed_places: set[str] = set()
         for idx, ep in enumerate(settled):
@@ -4916,6 +5567,24 @@ class MaintenanceEngine:
                         "ts": ep["ts"] or now,
                     },
                     now=now,
+                    default_facts=grounding_default_facts,
+                )
+            )
+        if action == "solidify_branch" and is_mod_parent:
+            positive_views.append(
+                normalize_event_view(
+                    {
+                        "id": "modulated-idle-grounding",
+                        "kind": "world.idle",
+                        "place": latest_ep.get("trigger_place") or "main",
+                        "scope": "internal",
+                        "own": False,
+                        "provenance": "internal",
+                        "data": {"idle_seconds": 600.0, "unread_world_changes": 1},
+                        "ts": now,
+                    },
+                    now=now,
+                    default_facts=grounding_default_facts,
                 )
             )
 
@@ -4928,12 +5597,12 @@ class MaintenanceEngine:
                 "solidified": False,
                 "action": action,
                 "reason": "predicate_did_not_match_any_settled_episode",
-                "has_cognitive_context": False,
+                "has_cognitive_context": has_cog,
                 **verdict_meta,
             }
 
-        # Gate 4: Negative Sentinel Safety Replay Gate (reflex_branches / awake_own only).
-        if action == "solidify_reflex":
+        # Gate 4: Position-Based Negative Preemption Sentinel Replay Gate.
+        if self._mount_requires_preemption_sentinels(parent, clean_do, order=eff_order):
             negative_sentinels = build_negative_sentinel_views(observed_places, now=now)
             ok_neg, neg_reason = replay_predicate_check(
                 checked_when,
@@ -4946,7 +5615,7 @@ class MaintenanceEngine:
                     "solidified": False,
                     "action": action,
                     "reason": f"safety_sentinel_rejected:{neg_reason}",
-                    "has_cognitive_context": False,
+                    "has_cognitive_context": has_cog,
                     **verdict_meta,
                 }
 
@@ -4955,22 +5624,33 @@ class MaintenanceEngine:
             node_name=node_name,
             when=checked_when,
             do=clean_do,
-            about=str(parsed.get("about") or f"Blank-maintained {action}")[:160],
+            about=eff_about[:160],
             parent=parent,
-            tags=("blank_maintained", action),
+            order=eff_order,
+            tags=node_tags,
+            decorator=checked_dec,
+            effects=parsed.get("effects"),
             action_settled=True,
             authority=authority,
             chat=chat,
         )
+        if sol.ok and action == "solidify_branch" and verdict == "valuable":
+            dynamics = getattr(self.life.tree, "dynamics", None)
+            if dynamics is not None:
+                cur_st = dynamics.state_of(sol.node_name)
+                cur_w = cur_st.slow_weight if cur_st is not None else 1.0
+                if cur_w < 1.08:
+                    dynamics.set_slow_weight(sol.node_name, 1.08, now=now, persist=True)
         return {
             "solidified": sol.ok,
             "action": action,
             "node_name": sol.node_name,
             "parent": parent,
+            "tags": list(node_tags),
             "when": checked_when,
             "do": clean_do,
             "commit_sha": sol.commit_sha,
             "reason": sol.reason,
-            "has_cognitive_context": False,
+            "has_cognitive_context": has_cog,
             **verdict_meta,
         }

@@ -248,6 +248,9 @@ class _LifeTreeMixin:
                         verbs.append(ev_k)
             ctx_nodes = list((getattr(self, "_last_assembled_context_nodes", None) or {}).get(chat) or ())
             now_ts = float(self.clock())
+            started = getattr(job, "started", None)
+            wake_ts = float(started) if isinstance(started, (int, float)) and started <= now_ts else now_ts
+            wake_version = self._world_version_at(wake_ts)
             precursors = [p for p in self._recent_precursors_for(chat, now_ts) if p != branch]
             competing_waiting = sum(
                 len(evs or ())
@@ -268,9 +271,26 @@ class _LifeTreeMixin:
                 crowding_cost=crowding_cost,
                 status="completed",
                 now=now_ts,
+                world_version=wake_version,
+                wake_ts=wake_ts,
             )
         except Exception:
             pass
+
+    def _world_version_at(self, ts: float) -> int | None:
+        """World version committed at `ts` (the wake's start), so a settlement can read exactly
+        the consequences that followed this wake via `trajectory_since(version)`. Settling reads
+        from each wake's own version rather than a shared cursor, which would let one settlement
+        consume events another wake has not read yet. The place filter matches no event, so the
+        scan copies nothing."""
+        world = getattr(self, "world", None)
+        reader = getattr(world, "trajectory_since", None)
+        if not callable(reader):
+            return None
+        try:
+            return int(reader(0, place=chr(0), until_ts=float(ts))["to_version"])
+        except Exception:
+            return None
 
     def _handle_soft_leaf_execution(
         self,
