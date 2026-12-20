@@ -576,6 +576,13 @@ class ZeroPollingLoopTests(unittest.TestCase):
                 sender_name="Bob",
                 reply_to=m0["id"],
             )
+            # Drain Bob's async room delivery while STILL paused, then clear waiting so
+            # bare resume() sees waiting == {} and cannot start a second room turn.
+            self.assertTrue(
+                _wait(lambda: any(life.waiting.values()) and life.inbox.empty(), timeout=2.0),
+                "expected paused life to queue Bob's room message before clearing waiting",
+            )
+            time.sleep(0.05)
             # Advance past D+2 and resume with NO extra signal (waiting still empty).
             now_box[0] = float(deadline) + 2.0
             life.waiting.clear()
