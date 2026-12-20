@@ -41,7 +41,9 @@ timestamp `t` with zero polling timers:
          lambda(t) = lambda0 * exp(-dt / tau_lambda)
          d gamma / dt = kappa * (lambda - lambda_star),   gamma kept inside [gamma_min, gamma_max]
      as a projected dynamics: on a bound `gamma` stays there only while the drift points outward
-     and leaves at the exact instant the drift reverses (`_threshold_segments`). It starts on
+     and leaves at the exact instant the drift reverses (`_threshold_segments`). `gamma_max` is
+     `GATE_DRIVE_SUPREMUM` plus a margin, so a threshold on its upper bound shuts every gated
+     branch whatever its weight and tension. It starts on
      `gamma_min` (open) and rises only once the observed rate exceeds the target. A self-paced wake
      branch competes when its gate drive `D_b = w_b - gamma_f * f_b + tension_b` reaches `gamma(t)`;
      `next_threshold_crossing(node, now=..., threshold=None)` solves `D_b(t) = gamma(t)` exactly
@@ -80,6 +82,17 @@ DEFAULT_TAU_ACTIVATION = 900.0
 DEFAULT_TAU_FATIGUE = 1200.0
 DEFAULT_MAX_OUT_DEGREE = 16
 SLOW_WEIGHT_BASELINE = 1.0
+SLOW_WEIGHT_MIN = 0.1
+SLOW_WEIGHT_MAX = 2.0
+# Open-loop tension on a node is `min(LOOP_TENSION_CAP, sum) * (FLOOR + SLOPE * w)`.
+LOOP_TENSION_CAP = 1.5
+LOOP_TENSION_WEIGHT_FLOOR = 0.4
+LOOP_TENSION_WEIGHT_SLOPE = 0.6
+# Least upper bound of the gate drive `D_b = w - gamma_f * f + tension` over every state the
+# dynamics can hold: weight on its upper clip, no fatigue, tension on its cap.
+GATE_DRIVE_SUPREMUM = SLOW_WEIGHT_MAX + LOOP_TENSION_CAP * (
+    LOOP_TENSION_WEIGHT_FLOOR + LOOP_TENSION_WEIGHT_SLOPE * SLOW_WEIGHT_MAX
+)
 DEFAULT_TAU_WEIGHT_RECOVERY = 21600.0
 REFRACTORY_THRESHOLD = 0.95
 DEFAULT_FLIP_HORIZON = 86400.0
@@ -87,9 +100,15 @@ DEFAULT_FLIP_HORIZON = 86400.0
 # Wake-rate homeostasis (lambda, gamma). Rates are wakes per second.
 DEFAULT_TAU_WAKE_RATE = 3600.0
 DEFAULT_TARGET_WAKE_RATE = 3.0 / 3600.0
-DEFAULT_THRESHOLD_GAIN = 0.05
+# kappa: a silent agent lowers gamma by kappa * lambda_star = 0.3 per hour, and one sustained
+# wake per hour above target raises it by 0.1 per hour.
+DEFAULT_THRESHOLD_GAIN = 0.1
 DEFAULT_THRESHOLD_MIN = 0.6
-DEFAULT_THRESHOLD_MAX = 1.3
+# gamma_max sits above every reachable gate drive, so on the upper bound no gated branch can
+# pass: the gated wake rate there is zero by construction and the equilibrium threshold is
+# interior whenever the wakes that bypass the gate stay below the target rate. A bound below
+# the reachable drive (it was 1.3) lets tension-lifted branches walk through a saturated gate.
+DEFAULT_THRESHOLD_MAX = round(GATE_DRIVE_SUPREMUM + 0.1, 6)
 # A homeostat that has never observed a wake starts fully open (gamma on its lower bound) and
 # tightens only on evidence of a wake rate above target. Starting higher would shut every
 # branch whose learned weight is below the guess at the instant an existing tree upgrades.
@@ -507,7 +526,7 @@ class CognitiveDynamics:
         if initial_weights:
             for name, w in initial_weights.items():
                 if name not in self._states:
-                    self._states[name] = NodeDynamicsState(slow_weight=_clamp(w, 0.1, 2.0))
+                    self._states[name] = NodeDynamicsState(slow_weight=_clamp(w, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX))
 
     def clone_memory(self) -> "CognitiveDynamics":
         """Return an independent in-memory copy that never writes to disk."""
@@ -573,7 +592,7 @@ class CognitiveDynamics:
                 if not isinstance(raw, dict):
                     continue
                 self._states[str(name)] = NodeDynamicsState(
-                    slow_weight=_clamp(raw.get("slow_weight", 1.0), 0.1, 2.0),
+                    slow_weight=_clamp(raw.get("slow_weight", 1.0), SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX),
                     fast_activation=_clamp(raw.get("fast_activation", 0.0), -1.0, 1.0),
                     fatigue=_clamp(raw.get("fatigue", 0.0), 0.0, 1.5),
                     updated_at=float(raw.get("updated_at", 0.0)),
@@ -674,7 +693,7 @@ class CognitiveDynamics:
             st = self._states.get(node_name)
             if st is None:
                 st = NodeDynamicsState(
-                    slow_weight=_clamp(default_weight, 0.1, 2.0),
+                    slow_weight=_clamp(default_weight, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX),
                     updated_at=float(now),
                 )
                 self._states[node_name] = st
@@ -694,7 +713,7 @@ class CognitiveDynamics:
     ) -> float:
         with self._lock:
             st = self.ensure_node(node_name, default_weight=weight, now=now)
-            st.slow_weight = _clamp(weight, 0.1, 2.0)
+            st.slow_weight = _clamp(weight, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX)
             if now > 0.0 and st.updated_at <= 0.0:
                 st.updated_at = float(now)
             if persist:
@@ -814,7 +833,7 @@ class CognitiveDynamics:
                 continue
             ratio = overlap / max(1, len(node_tags))
             total += self.loop_tension(lp, now) * ratio
-        return min(1.5, total) * (0.4 + 0.6 * slow_w)
+        return min(LOOP_TENSION_CAP, total) * (LOOP_TENSION_WEIGHT_FLOOR + LOOP_TENSION_WEIGHT_SLOPE * slow_w)
 
     def effective_drive(
         self,
@@ -1130,7 +1149,7 @@ class CognitiveDynamics:
         with self._lock:
             st = self._materialize_unlocked(node_name, now)
             r = _clamp(reward, -1.0, 1.0)
-            st.slow_weight = _clamp(st.slow_weight + learning_rate * r, 0.1, 2.0)
+            st.slow_weight = _clamp(st.slow_weight + learning_rate * r, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX)
             if r > 0.0:
                 st.fatigue = _clamp(st.fatigue - 0.10 * r, 0.0, 1.5)
             elif r < 0.0:
@@ -1201,7 +1220,7 @@ class CognitiveDynamics:
         edges_updated: list[str] = []
         with self._lock:
             t_st = self._materialize_unlocked(target_node, now)
-            t_st.slow_weight = _clamp(t_st.slow_weight + learning_rate * r, 0.1, 2.0)
+            t_st.slow_weight = _clamp(t_st.slow_weight + learning_rate * r, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX)
             if r > 0.0:
                 t_st.fatigue = _clamp(t_st.fatigue - 0.10 * r, 0.0, 1.5)
             elif r < 0.0:
@@ -1213,7 +1232,7 @@ class CognitiveDynamics:
             for hop, pname in enumerate(chain):
                 hop_r = r * (decay ** (hop + 1))
                 p_st = self._materialize_unlocked(pname, now)
-                p_st.slow_weight = _clamp(p_st.slow_weight + learning_rate * hop_r, 0.1, 2.0)
+                p_st.slow_weight = _clamp(p_st.slow_weight + learning_rate * hop_r, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX)
                 if hop_r > 0.0:
                     p_st.fatigue = _clamp(p_st.fatigue - 0.08 * hop_r, 0.0, 1.5)
                 elif hop_r < 0.0:
@@ -1321,13 +1340,13 @@ class CognitiveDynamics:
                 e_lp = math.exp(-age0 / tau_lp)
                 if recovering:
                     # base * (1 - D e^{-mu_w t}) * (1 - E e^{-mu_lp t}), D = 0.6 (1 - w0)
-                    d_w = 0.6 * (SLOW_WEIGHT_BASELINE - w)
+                    d_w = LOOP_TENSION_WEIGHT_SLOPE * (SLOW_WEIGHT_BASELINE - w)
                     const_offset += base
                     terms.append((-base * e_lp, mu_lp))
                     terms.append((-base * d_w, mu_w))
                     terms.append((base * d_w * e_lp, mu_lp + mu_w))
                 else:
-                    amp = (0.4 + 0.6 * w) * base
+                    amp = (LOOP_TENSION_WEIGHT_FLOOR + LOOP_TENSION_WEIGHT_SLOPE * w) * base
                     const_offset += amp
                     terms.append((-amp * e_lp, mu_lp))
         return const_offset, terms, has_loops
@@ -1457,7 +1476,7 @@ class CognitiveDynamics:
                 if gap(min(horizon, x + 1e-6)) >= -1e-9:
                     return now + x
         if has_loops and gap(horizon) >= 0.0:
-            # Tension is capped (`min(1.5, total)`), which the exponential form does not carry.
+            # Tension is capped (`min(LOOP_TENSION_CAP, total)`), which the exponential form does not carry.
             lo_x, hi_x = x0, horizon
             for _ in range(80):
                 mid = 0.5 * (lo_x + hi_x)
