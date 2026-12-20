@@ -3424,7 +3424,24 @@ class MaintenanceEngine:
         order: float | None,
         *,
         for_wake: bool = False,
+        for_inject: bool = False,
     ) -> tuple[str, str | None]:
+        if for_inject:
+            req = str(parent or "").strip()
+            if req and req != "context_assembly":
+                pnode = self.life.tree.node(req)
+                if (
+                    isinstance(pnode, dict)
+                    and pnode.get("invariant") != "hard"
+                    and str(pnode.get("kind") or "") in ("selector", "sequence", "parallel")
+                    and "context_assembly" in self.life.tree.path_of(req)
+                ):
+                    return req, before
+            if req == "context_assembly":
+                return "context_assembly", before
+            # Never mount Plane-2 `inject` leaves inside `dispatch` (where returning SUCCESS
+            # would short-circuit event dispatch and drop downstream wake branches).
+            return "context_assembly", None
         eff_parent = str(parent or "awake_own").strip() or "awake_own"
         if eff_parent == "reflex_branches" and self.life.tree.node("reflex_branches") is None:
             eff_parent = "awake_own"
@@ -3477,7 +3494,11 @@ class MaintenanceEngine:
         Behavior Tree (`clone_memory`, zero disk/Git/stats side effects) and replays motivating
         positive event views through the real `dispatch` root. Rejects dead leaves that are
         100% shadowed by an earlier selector sibling across all motivating examples."""
-        if not positive_examples or "inject" in clean_do:
+        if "inject" in clean_do:
+            if "dispatch" in self.life.tree.path_of(parent):
+                return False, "inject_leaf_disallowed_under_dispatch"
+            return True, "ok"
+        if not positive_examples:
             return True, "ok"
         if "dispatch" not in self.life.tree.path_of(parent):
             return True, "ok"
@@ -3641,13 +3662,18 @@ class MaintenanceEngine:
         if isinstance(clean_do, dict) and isinstance(clean_do.get("skill"), str):
             skill_name = str(clean_do["skill"]).strip()
 
+        is_inject_do = bool(isinstance(clean_do, dict) and "inject" in clean_do)
         eff_parent, eff_before = self._resolve_solidify_parent_and_before(
             parent,
             before,
             after,
             order,
             for_wake=bool(isinstance(clean_do, dict) and "wake" in clean_do),
+            for_inject=is_inject_do,
         )
+        eff_after = after
+        if is_inject_do and eff_parent == "context_assembly" and str(parent or "").strip() not in ("", "context_assembly"):
+            eff_after = None
         if not eff_parent:
             if is_world_idle_only_when(checked_when):
                 return SolidifyResult(
@@ -3704,21 +3730,21 @@ class MaintenanceEngine:
         if self._is_generic_about(eff_about, clean_name):
             eff_about = summarize_leaf_about(checked_when, clean_do)
 
-        if positive_examples:
+        if positive_examples or is_inject_do:
             ok_reach, reach_reason = self._check_dispatch_reachability(
                 node_name=clean_name,
                 checked_when=checked_when,
                 clean_do=clean_do,
                 parent=eff_parent,
                 before=eff_before,
-                after=after,
+                after=eff_after,
                 order=order,
                 about=eff_about,
                 tags=clean_tags,
                 decorator=checked_dec,
                 authority=authority,
                 skills_map=skills_map,
-                positive_examples=positive_examples,
+                positive_examples=positive_examples or [],
                 now=now,
             )
             if not ok_reach:
@@ -3735,7 +3761,7 @@ class MaintenanceEngine:
                 clean_do,
                 parent=eff_parent,
                 before=eff_before,
-                after=after,
+                after=eff_after,
                 order=order,
                 about=eff_about[:200],
                 tags=clean_tags or None,
@@ -5179,23 +5205,33 @@ class MaintenanceEngine:
         if covered:
             return f"duplicate: {leaf}"
         kind = str((pending.trigger_event or {}).get("kind") or "event").replace(".", "_")
-        eff_parent = str(plan.get("parent") or "awake_own")
-        eff_before = str(plan.get("before") or "").strip() or None
-        if eff_before is None and pending.branch:
-            # Seat the absorbed zero-LLM leaf ahead of the wake branch that fired so ordered
-            # selectors dispatch the new leaf instead of shadowing it behind the wake branch.
-            cur = self.life.tree.node(pending.branch)
-            seen_walk: set[str] = set()
-            while isinstance(cur, dict):
-                cname = str(cur.get("name") or "")
-                cparent = str(cur.get("parent") or "")
-                if not cname or cname in seen_walk:
-                    break
-                seen_walk.add(cname)
-                if cparent == eff_parent:
-                    eff_before = cname
-                    break
-                cur = self.life.tree.node(cparent) if cparent else None
+        if "inject" in do:
+            raw_parent = str(plan.get("parent") or "").strip() or None
+            eff_parent, eff_before = self._resolve_solidify_parent_and_before(
+                raw_parent,
+                str(plan.get("before") or "").strip() or None,
+                None,
+                None,
+                for_inject=True,
+            )
+        else:
+            eff_parent = str(plan.get("parent") or "awake_own")
+            eff_before = str(plan.get("before") or "").strip() or None
+            if eff_before is None and pending.branch:
+                # Seat the absorbed zero-LLM leaf ahead of the wake branch that fired so ordered
+                # selectors dispatch the new leaf instead of shadowing it behind the wake branch.
+                cur = self.life.tree.node(pending.branch)
+                seen_walk: set[str] = set()
+                while isinstance(cur, dict):
+                    cname = str(cur.get("name") or "")
+                    cparent = str(cur.get("parent") or "")
+                    if not cname or cname in seen_walk:
+                        break
+                    seen_walk.add(cname)
+                    if cparent == eff_parent:
+                        eff_before = cname
+                        break
+                    cur = self.life.tree.node(cparent) if cparent else None
         raw_about = str(plan.get("about") or "").strip()
         eff_about = raw_about if not self._is_generic_about(raw_about) else summarize_leaf_about(plan.get("when") or {}, do)
         res = self.solidify_one_shot(

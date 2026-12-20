@@ -969,136 +969,140 @@ def build_negative_sentinel_views(
     *,
     now: float = 0.0,
     observed_peer_contexts: Iterable[dict[str, Any]] = (),
+    include_message_preemption: bool = True,
 ) -> list[dict[str, Any]]:
-    """Build deterministic negative safety sentinels for Gate 4 (reflex leaves MUST NEVER
+    """Build deterministic negative safety sentinels for Gate 4 (dispatch leaves MUST NEVER
     swallow direct owner messages, owner room messages, directly-addressed peer task-dispatch
-    messages, `evolution.*` signals, or protected events)."""
+    messages, `evolution.*` signals, or protected events; Plane-2 `inject` leaves set
+    `include_message_preemption=False` so they keep `evolution.*` and protected-event guards
+    without blocking situational context injection on peer-addressed or owner turns)."""
     unique_places = sorted({str(p).strip() for p in places if str(p).strip()} | {"main", "commons", "self"})
     sentinels: list[dict[str, Any]] = []
 
-    for pl in unique_places:
-        sentinels.append({
-            "event": {
-                "id": f"sentinel-owner-direct-{pl}",
-                "kind": "owner.message",
-                "place": pl,
-                "scope": "owner",
-                "own": False,
-                "provenance": "owner",
-                "data": {"text": "Direct message from owner", "from_owner": True, "owner": True},
-            },
-            "facts": {
-                "asleep": False,
-                "chat_others": False,
-                "chat_place": pl,
-                "room_from_owner": True,
-                "room_addressed": True,
-            },
-            "now": float(now),
-        })
-        for room_kind in ("room.message", "commons.message"):
+    if include_message_preemption:
+        for pl in unique_places:
             sentinels.append({
                 "event": {
-                    "id": f"sentinel-owner-{room_kind}-{pl}",
-                    "kind": room_kind,
+                    "id": f"sentinel-owner-direct-{pl}",
+                    "kind": "owner.message",
                     "place": pl,
-                    "scope": "world",
+                    "scope": "owner",
                     "own": False,
                     "provenance": "owner",
-                    "data": {
-                        "text": "Owner spoke in room",
-                        "owner": True,
-                        "from_owner": True,
-                        "addressed": True,
-                        "room": pl.lstrip("#") or "lounge",
-                        "tags": ["room", "message", "owner"],
-                    },
+                    "data": {"text": "Direct message from owner", "from_owner": True, "owner": True},
                 },
                 "facts": {
                     "asleep": False,
-                    "chat_others": True,
+                    "chat_others": False,
                     "chat_place": pl,
                     "room_from_owner": True,
                     "room_addressed": True,
                 },
                 "now": float(now),
             })
-            sentinels.append({
-                "event": {
-                    "id": f"sentinel-peer-addressed-{room_kind}-{pl}",
-                    "kind": room_kind,
-                    "place": pl,
-                    "scope": "world",
-                    "own": False,
-                    "provenance": "external",
-                    "addressed": True,
-                    "data": {
-                        "text": "Please take over this assigned task and report back.",
-                        "owner": False,
-                        "from_owner": False,
-                        "addressed": True,
-                        "sender": "peer_coordinator",
-                        "room": pl.lstrip("#") or "lounge",
-                        "mentions": ["peer_a", "peer_b"],
-                        "tags": ["room", "message", "task"],
+            for room_kind in ("room.message", "commons.message"):
+                sentinels.append({
+                    "event": {
+                        "id": f"sentinel-owner-{room_kind}-{pl}",
+                        "kind": room_kind,
+                        "place": pl,
+                        "scope": "world",
+                        "own": False,
+                        "provenance": "owner",
+                        "data": {
+                            "text": "Owner spoke in room",
+                            "owner": True,
+                            "from_owner": True,
+                            "addressed": True,
+                            "room": pl.lstrip("#") or "lounge",
+                            "tags": ["room", "message", "owner"],
+                        },
                     },
-                },
-                "facts": {
-                    "asleep": False,
-                    "chat_others": True,
-                    "chat_place": pl,
-                    "room_from_owner": False,
-                    "room_addressed": True,
-                },
-                "now": float(now),
-            })
+                    "facts": {
+                        "asleep": False,
+                        "chat_others": True,
+                        "chat_place": pl,
+                        "room_from_owner": True,
+                        "room_addressed": True,
+                    },
+                    "now": float(now),
+                })
+                sentinels.append({
+                    "event": {
+                        "id": f"sentinel-peer-addressed-{room_kind}-{pl}",
+                        "kind": room_kind,
+                        "place": pl,
+                        "scope": "world",
+                        "own": False,
+                        "provenance": "external",
+                        "addressed": True,
+                        "data": {
+                            "text": "Please take over this assigned task and report back.",
+                            "owner": False,
+                            "from_owner": False,
+                            "addressed": True,
+                            "sender": "peer_coordinator",
+                            "room": pl.lstrip("#") or "lounge",
+                            "mentions": ["peer_a", "peer_b"],
+                            "tags": ["room", "message", "task"],
+                        },
+                    },
+                    "facts": {
+                        "asleep": False,
+                        "chat_others": True,
+                        "chat_place": pl,
+                        "room_from_owner": False,
+                        "room_addressed": True,
+                    },
+                    "now": float(now),
+                })
 
-    seen_ctx: set[tuple[str, str, tuple[str, ...]]] = set()
-    for ctx_idx, ctx in enumerate(observed_peer_contexts or ()):
-        if not isinstance(ctx, dict):
-            continue
-        pl = str(ctx.get("place") or "commons").strip() or "commons"
-        room = str(ctx.get("room") or pl.lstrip("#") or "lounge").strip()
-        raw_m = ctx.get("mentions")
-        mentions = (
-            [str(m).strip() for m in raw_m if str(m).strip()]
-            if isinstance(raw_m, (list, tuple, set))
-            else []
-        )
-        key = (pl, room, tuple(mentions))
-        if key in seen_ctx:
-            continue
-        seen_ctx.add(key)
-        for room_kind in ("room.message", "commons.message"):
-            sentinels.append({
-                "event": {
-                    "id": f"sentinel-peer-addressed-ctx-{ctx_idx}-{room_kind}-{room}",
-                    "kind": room_kind,
-                    "place": pl,
-                    "scope": "world",
-                    "own": False,
-                    "provenance": "external",
-                    "addressed": True,
-                    "data": {
-                        "text": "Please take over this assigned task and report back.",
-                        "owner": False,
-                        "from_owner": False,
+        seen_ctx: set[tuple[str, str, tuple[str, ...]]] = set()
+        for ctx_idx, ctx in enumerate(observed_peer_contexts or ()):
+            if not isinstance(ctx, dict):
+                continue
+            pl = str(ctx.get("place") or "commons").strip() or "commons"
+            room = str(ctx.get("room") or pl.lstrip("#") or "lounge").strip()
+            raw_m = ctx.get("mentions")
+            mentions = (
+                [str(m).strip() for m in raw_m if str(m).strip()]
+                if isinstance(raw_m, (list, tuple, set))
+                else []
+            )
+            key = (pl, room, tuple(mentions))
+            if key in seen_ctx:
+                continue
+            seen_ctx.add(key)
+            for room_kind in ("room.message", "commons.message"):
+                sentinels.append({
+                    "event": {
+                        "id": f"sentinel-peer-addressed-ctx-{ctx_idx}-{room_kind}-{room}",
+                        "kind": room_kind,
+                        "place": pl,
+                        "scope": "world",
+                        "own": False,
+                        "provenance": "external",
                         "addressed": True,
-                        "sender": "peer_coordinator",
-                        "room": room,
-                        "mentions": list(mentions) if mentions else ["peer_a", "peer_b"],
-                        "tags": ["room", "message", "task"],
+                        "data": {
+                            "text": "Please take over this assigned task and report back.",
+                            "owner": False,
+                            "from_owner": False,
+                            "addressed": True,
+                            "sender": "peer_coordinator",
+                            "room": room,
+                            "mentions": list(mentions) if mentions else ["peer_a", "peer_b"],
+                            "tags": ["room", "message", "task"],
+                        },
                     },
-                },
-                "facts": {
-                    "asleep": False,
-                    "chat_others": True,
-                    "chat_place": pl,
-                    "room_from_owner": False,
-                    "room_addressed": True,
-                },
-                "now": float(now),
-            })
+                    "facts": {
+                        "asleep": False,
+                        "chat_others": True,
+                        "chat_place": pl,
+                        "room_from_owner": False,
+                        "room_addressed": True,
+                    },
+                    "now": float(now),
+                })
 
     for evo_kind in ("evolution.maintain_settled", "evolution.split_counterexample", "evolution.self_check"):
         sentinels.append({
@@ -1341,21 +1345,22 @@ def build_blank_settlement_prompt(
         "   Do not infer intent and do not reward effort.\n"
         "2. absorb (optional). If this class of x will recur and can be handled without a model, give\n"
         "   ONE reversible zero-model leaf for it, otherwise null:\n"
-        "   - gain 1: do = {\"skill\": \"<registered skill>\", \"args\": {...}} that repeats the useful\n"
-        "     handling, or {\"inject\": {\"text\": \"<one operational rule>\"}};\n"
-        "   - gain 0 on unaddressed routine x (`addressed=False` or ambient world events): do = {\"nothing\": true} (never silence `addressed=True` peer mentions or multi-mention room dispatches).\n"
+        "   - gain 1: do = {\"skill\": \"<registered skill>\", \"args\": {...}} (parent=\"awake_own\") that\n"
+        "     repeats the useful handling, or {\"inject\": {\"text\": \"<one operational rule>\"}} (parent=\"context_assembly\");\n"
+        "   - gain 0 on unaddressed routine x (`addressed=False` or ambient world events): do = {\"nothing\": true}\n"
+        "     (parent=\"awake_own\"; never silence `addressed=True` peer mentions or multi-mention room dispatches).\n"
         "   Gate 0: never propose a leaf whose action deletes, sends, publishes, pays or is otherwise\n"
         "   irreversible. Such x stays on wake: absorb = null.\n"
         "   `when` is a valid Format-8 condition with a specific constraint (never always, empty or\n"
         "   place-only), built from generalizable fields: no IDs, timestamps, UUIDs, hashes or\n"
-        "   absolute paths. It never matches owner messages, `addressed=True` peer dispatches (for\n"
-        "   `nothing` leaves), or evolution.* events, includes a readable `about` summary, and does\n"
-        "   not duplicate an existing soft leaf.\n"
+        "   absolute paths. It never matches evolution.* events (and for `skill`/`nothing` dispatch leaves,\n"
+        "   never matches owner messages or `addressed=True` peer dispatches), includes a readable `about`\n"
+        "   summary, and does not duplicate an existing soft leaf.\n"
         f"Existing soft leaves{omitted_line}: {json.dumps(leaves, ensure_ascii=False)}\n"
         f"Settled wakes: {json.dumps(items, ensure_ascii=False)}\n"
         "Return ONLY one compact JSON object, one entry per wake, e.g.:\n"
         '{"settlements":[{"episode_id":1,"gain":0,"absorb":null},'
-        '{"episode_id":2,"gain":1,"absorb":{"node_name":"...","parent":"awake_own",'
+        '{"episode_id":2,"gain":1,"absorb":{"node_name":"...",'
         '"when":{"event":"...","match":{}},"do":{"skill":"...","args":{}},"about":"..."}}]}'
     )
 
@@ -1400,6 +1405,7 @@ def check_absorb_plan(
         negative_examples=build_negative_sentinel_views(
             places,
             observed_peer_contexts=observed_peer_contexts,
+            include_message_preemption=("inject" not in do),
         ),
     )
     if not ok:

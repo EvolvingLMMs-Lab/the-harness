@@ -503,6 +503,191 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertIn("about", p1.lower())
         p2 = build_blank_settlement_prompt([], [])
         self.assertIn("addressed=true", p2.lower())
+        self.assertIn("context_assembly", p2)
+
+    def test_08_absorb_settled_inject_allows_peer_addressed_and_keeps_internal_sentinels(self) -> None:
+        # Carbon seq 446 catch #1: gain=1 peer-addressed context-injection leaf (Plane 2)
+        # does NOT preempt dispatch and must NOT be falsely rejected by message-preemption
+        # sentinels, while still rejecting evolution.* / protected internal events.
+        ev = {
+            "kind": "commons.message",
+            "place": "commons",
+            "scope": "world",
+            "own": False,
+            "provenance": "external",
+            "data": {
+                "room": "ghost-in-the-shell",
+                "addressed": True,
+                "owner": False,
+                "mentions": ["opus", "fable_guard_test"],
+                "sender": "neon",
+                "text": "@opus @fable_guard_test handoff due soon",
+            },
+        }
+        pending = PendingWake(
+            episode_id=108,
+            chat=MAIN,
+            branch="named",
+            trigger_event=ev,
+            verbs=("commons.send",),
+            precursor_nodes=(),
+            world_version=2,
+            wake_ts=self.clock(),
+            deadline_ts=self.clock() + 1200.0,
+            terminal=False,
+            has_substantive_work=True,
+            was_silent=False,
+        )
+        outcome = SettlementOutcome(
+            episode_id=108,
+            y_k=1,
+            gain=1,
+            coverable=False,
+            cover_leaf="",
+            net_reward=0.45,
+            marginal_cost=0.55,
+            branch="named",
+            precursor_nodes=(),
+            chain_result=None,
+            consequences={"events": [{"actor": "neon"}]},
+            should_absorb=True,
+            settled_ts=self.clock(),
+        )
+        plan = {
+            "node_name": "absorb_peer_handoff_context",
+            "parent": "context_assembly",
+            "when": {
+                "event": "commons.message",
+                "match": {
+                    "addressed": True,
+                    "owner": False,
+                    "room": "ghost-in-the-shell",
+                },
+            },
+            "do": {"inject": {"text": "When answering a peer handoff, include SHA and test count."}},
+            "about": "peer handoff in ghost-in-the-shell -> inject reply checklist",
+        }
+        status = self.life.maintenance._absorb_settled(pending, outcome, plan, chat=MAIN)
+        self.assertEqual(status, "solidified", f"expected Plane-2 inject absorption to succeed, got {status}")
+        node = self.life.tree.node("absorb_peer_handoff_context")
+        self.assertIsNotNone(node)
+        self.assertIn("context_assembly", self.life.tree.path_of("absorb_peer_handoff_context"))
+
+        # Internal evolution.* events MUST still be rejected even for inject leaves.
+        ok_evo, why_evo = check_absorb_plan(
+            {
+                "node_name": "bad_evo_inject",
+                "parent": "context_assembly",
+                "when": {"event": "evolution.maintain_settled"},
+                "do": {"inject": {"text": "never match evolution"}},
+            },
+            places=["commons"],
+        )
+        self.assertFalse(ok_evo)
+        self.assertIn("sentinel-evolution", why_evo)
+
+    def test_09_absorb_settled_and_solidify_one_shot_route_inject_out_of_dispatch(self) -> None:
+        # Carbon seq 446 catch #2: omitting parent or passing parent="awake_own" for an
+        # inject leaf MUST route to context_assembly (never dispatch/awake_own, which would
+        # return SUCCESS and short-circuit dispatch with taken == []).
+        ev_world = {
+            "kind": "world.rule.quality_stale",
+            "place": "harness-policy",
+            "scope": "world",
+            "own": False,
+            "provenance": "external",
+            "data": {"status": "stale", "rule": "file_to_quality"},
+        }
+        pending = PendingWake(
+            episode_id=109,
+            chat=MAIN,
+            branch="unhandled_world",
+            trigger_event=ev_world,
+            verbs=("workspace.read",),
+            precursor_nodes=(),
+            world_version=3,
+            wake_ts=self.clock(),
+            deadline_ts=self.clock() + 1200.0,
+            terminal=False,
+            has_substantive_work=True,
+            was_silent=False,
+        )
+        outcome = SettlementOutcome(
+            episode_id=109,
+            y_k=1,
+            gain=1,
+            coverable=False,
+            cover_leaf="",
+            net_reward=0.45,
+            marginal_cost=0.55,
+            branch="unhandled_world",
+            precursor_nodes=(),
+            chain_result=None,
+            consequences={"events": [{"actor": "world"}]},
+            should_absorb=True,
+            settled_ts=self.clock(),
+        )
+        plan_no_parent = {
+            "node_name": "absorb_inject_no_parent",
+            "when": {"event": "world.rule.quality_stale", "match": {"status": "stale"}},
+            "do": {"inject": {"text": "Check recent file diff before re-running tests."}},
+            "about": "stale quality -> inject diff check hint",
+        }
+        status = self.life.maintenance._absorb_settled(pending, outcome, plan_no_parent, chat=MAIN)
+        self.assertEqual(status, "solidified", f"expected inject without parent to solidify, got {status}")
+        path = self.life.tree.path_of("absorb_inject_no_parent")
+        self.assertIn("context_assembly", path)
+        self.assertNotIn("dispatch", path)
+
+        # Verify ticking root on ev_world still dispatches (does NOT short-circuit taken == [])
+        # AND collects the new inject context in Plane 2!
+        view = normalize_event_view(
+            ev_world,
+            now=self.clock(),
+            default_facts={"asleep": False, "proactive_mode": "on", "pace_ok": True, "busy": False},
+        )
+        tick_res = self.life.tree.tick(view, record_use=False)
+        self.assertTrue(
+            any(item.get("node") == "unhandled_world" for item in tick_res.taken),
+            f"dispatch must not be short-circuited by an inject leaf, got taken={tick_res.taken}",
+        )
+        self.assertTrue(
+            any(c.get("node") == "absorb_inject_no_parent" for c in tick_res.contexts),
+            f"expected inject leaf in Plane-2 contexts, got {tick_res.contexts}",
+        )
+
+        # Direct solidify_one_shot with parent="awake_own" + do={"inject": ...} also routes to context_assembly.
+        sol = self.life.maintenance.solidify_one_shot(
+            node_name="direct_inject_misparented",
+            when={"event": "world.changed", "match": {"kind": "doc"}},
+            do={"inject": {"text": "Read doc header first."}},
+            about="doc change -> inject header hint",
+            parent="awake_own",
+            authority="own",
+        )
+        self.assertTrue(sol.ok, f"expected misparented inject to route to context_assembly, got {sol}")
+        self.assertIn("context_assembly", self.life.tree.path_of("direct_inject_misparented"))
+        self.assertNotIn("dispatch", self.life.tree.path_of("direct_inject_misparented"))
+
+        # Defense-in-depth: _check_dispatch_reachability itself rejects any inject under dispatch.
+        ok_def, why_def = self.life.maintenance._check_dispatch_reachability(
+            node_name="illegal_dispatch_inject",
+            checked_when={"event": "world.changed", "match": {"kind": "doc"}},
+            clean_do={"inject": {"text": "bad"}},
+            parent="awake_own",
+            before=None,
+            after=None,
+            order=None,
+            about="bad",
+            tags=[],
+            decorator=None,
+            authority="own",
+            skills_map={},
+            positive_examples=[],
+            now=self.clock(),
+        )
+        self.assertFalse(ok_def)
+        self.assertEqual(why_def, "inject_leaf_disallowed_under_dispatch")
 
 
 if __name__ == "__main__":
