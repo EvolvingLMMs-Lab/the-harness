@@ -252,8 +252,9 @@ class _LifeTreeMixin:
             started = getattr(job, "started", None)
             wake_ts = float(started) if isinstance(started, (int, float)) and started <= now_ts else now_ts
             jdata = job.data if isinstance(getattr(job, "data", None), dict) else {}
-            wake_version = jdata.get("world_version")
-            if not isinstance(wake_version, int):
+            is_wake = getattr(job, "kind", "wake") == "wake"
+            wake_version = jdata.get("world_version") if is_wake else None
+            if is_wake and not isinstance(wake_version, int):
                 # Stamp lost (turn resumed after a restart): the version committed at the start
                 # time. A tie on a frozen clock can only make this later, never earlier.
                 wake_version = self._world_version_at(wake_ts)
