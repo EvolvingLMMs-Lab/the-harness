@@ -604,6 +604,141 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         self.assertEqual(taken["node"], "absorb_world_loop_signal")
         self.assertTrue(taken["answer"].get("nothing"))
 
+    # ── Milestone 1 object four: agent-side consequence reads over a real CommonsSpace ──
+
+    @staticmethod
+    def _who(ev: dict) -> set[str]:
+        names = {str(ev.get(k) or "") for k in ("actor", "sender", "agent", "from")}
+        for k in ("authors", "agents", "observers"):
+            if isinstance(ev.get(k), (list, tuple)):
+                names.update(str(x) for x in ev[k])
+        names.discard("")
+        return names
+
+    def test_07_world_consequences_resume_without_gap_or_repeat_over_real_commons(self) -> None:
+        """Alice posts and writes a shared plan; Bob answers before the deadline; Carol collides on
+        the plan after it. Alice's first read (until the deadline) sees Bob's answer and her state at
+        the deadline but not Carol; the second read resumes at `to_version` and sees Carol only; a
+        restarted Alice reads nothing new. Unbounded engine: 300 extra entities never refuse a write."""
+        if not hasattr(WorldEngine, "trajectory_since"):
+            self.skipTest("needs WorldEngine.trajectory_since (milestone 1 object one)")
+        clock = _ManualClock()
+        commons = CommonsSpace(self.root / "commons-consequences")
+        self._closables.append(commons)
+        engine: WorldEngine = commons.world_engine
+        for peer in ("bob", "carol"):
+            engine.sync_agent(peer, name=peer.title(), place="room:lounge", presence="active")
+        for i in range(300):
+            engine.upsert_entity(f"bulk:{i}", "note", source="bulk", content_hash=f"{i:064x}")
+        self.assertIsNotNone(engine.get_entity("bulk:299"), "an unbounded world never refuses a write")
+        self.assertNotIn("capacity_rejections", engine.snapshot())
+
+        ident_a = state.create("conseq-alice")
+        life_a = Life(ident_a, model=lambda *_a, **_k: _StubModel(), clock=clock, orient_on_start=False)
+        life_a.start()
+        life_a.paused = False
+        life_a.attach_commons(commons, connect_place=False)
+        self._closables.append(life_a)
+
+        start = engine.version  # Alice reads consequences from the moment she joined the world
+        commons.post_message("lounge", "plan draft is up", sender_id=ident_a.id, sender_name=ident_a.name)
+        v1 = commons.write_file("notes/plan.md", "# plan v1\n", sender_id=ident_a.id, sender_name=ident_a.name)
+        time.sleep(0.05)
+        commons.post_message("lounge", "looks good, one question", sender_id="bob", sender_name="Bob")
+        time.sleep(0.05)
+        deadline = time.time()
+        time.sleep(0.05)
+        commons.write_file(
+            "notes/plan.md", "# plan v2 by carol\n", sender_id="carol", sender_name="Carol",
+            expected_sha=str(v1["sha256"]),
+        )
+
+        first = life_a.world_consequences(until_ts=deadline)
+        self.assertTrue(first["available"])
+        self.assertEqual(first["from_version"], start)
+        self.assertTrue(any(ev.get("kind") == "world.rule.room_active" and "bob" in self._who(ev)
+                            for ev in first["events"]), first["events"])
+        self.assertFalse(any("carol" in self._who(ev) for ev in first["events"]), first["events"])
+        self.assertIsNotNone(first["agent_state"])
+        self.assertLess(first["to_version"], engine.version)
+
+        second = life_a.world_consequences()
+        self.assertEqual(second["from_version"], first["to_version"])
+        collided = [ev for ev in second["events"]
+                    if ev.get("kind") == "world.rule.artifact_collided" and "carol" in self._who(ev)]
+        self.assertTrue(collided, second["events"])
+        self.assertIn(ident_a.id, collided[0].get("authors") or [])
+        self.assertFalse(any("bob" in self._who(ev) and ev.get("kind") == "world.rule.room_active"
+                             for ev in second["events"]), "Bob's answer is not delivered twice")
+        first_ids = {ev.get("event_id") or (ev.get("kind"), ev.get("version")) for ev in first["events"]}
+        self.assertFalse(first_ids & {ev.get("event_id") or (ev.get("kind"), ev.get("version"))
+                                      for ev in second["events"]})
+
+        life_a.close()
+        life_a2 = Life(ident_a, model=lambda *_a, **_k: _StubModel(), clock=clock, orient_on_start=False)
+        self._closables.append(life_a2)
+        life_a2.attach_commons(commons, connect_place=False)
+        third = life_a2.world_consequences()
+        self.assertEqual(third["from_version"], second["to_version"], "a restart resumes without a gap")
+        self.assertTrue(all(int(ev.get("version") or 0) > second["to_version"] for ev in third["events"]))
+
+    def test_08_world_consequence_cursor_follows_the_frozen_trajectory_contract(self) -> None:
+        """Cursor semantics against a protocol-faithful engine (version > since, ts <= until_ts,
+        to_version stops at the last wave by until_ts): resume, look-up, per-place, persistence."""
+        from harness_agent.runtime.life_commons import _LifeCommonsMixin
+
+        class _ProtocolEngine:
+            def __init__(self) -> None:
+                self.log: list[dict] = []
+                self.version = 0
+
+            def emit(self, ts: float, place: str, actor: str) -> None:
+                self.version += 1
+                self.log.append({"version": self.version, "ts": ts, "place": place, "actor": actor, "kind": "x"})
+
+            def trajectory_since(self, since_version, *, agent_id=None, place=None, until_ts=None):
+                evs = [e for e in self.log if e["version"] > since_version
+                       and (until_ts is None or e["ts"] <= until_ts)
+                       and (place is None or e["place"] == place)]
+                to_v = max([since_version] + [e["version"] for e in self.log
+                                              if until_ts is None or e["ts"] <= until_ts])
+                return {"from_version": since_version, "to_version": to_v, "events": evs,
+                        "agent_state": {"id": agent_id, "at": until_ts}}
+
+        class _Reader(_LifeCommonsMixin):
+            def __init__(self, directory: Path, world) -> None:
+                self.identity = SimpleNamespace(id="alice", directory=directory)
+                self.world = world
+                self._lock = threading.RLock()
+
+        engine = _ProtocolEngine()
+        engine.emit(1.0, "room:lounge", "old")
+        d = self.root / "cursor-identity"
+        d.mkdir()
+        reader = _Reader(d, engine)
+        reader._ensure_world_consequence_cursor()
+        self.assertEqual(reader.world_consequences()["events"], [], "history before binding is not a consequence")
+        engine.emit(2.0, "room:lounge", "bob")
+        engine.emit(3.0, "room:dev", "dave")
+        engine.emit(5.0, "room:lounge", "carol")
+
+        r1 = reader.world_consequences(until_ts=4.0)
+        self.assertEqual([e["actor"] for e in r1["events"]], ["bob", "dave"])
+        self.assertEqual(r1["to_version"], 3)
+        self.assertEqual(r1["agent_state"], {"id": "alice", "at": 4.0})
+        peek = reader.world_consequences(since_version=0)
+        self.assertEqual(len(peek["events"]), 4)
+        r2 = reader.world_consequences()
+        self.assertEqual([e["actor"] for e in r2["events"]], ["carol"])
+        lounge = reader.world_consequences(place="room:lounge")
+        self.assertEqual(lounge["events"], [], "a place cursor starts where the global one was")
+        engine.emit(6.0, "room:lounge", "erin")
+        self.assertEqual([e["actor"] for e in reader.world_consequences(place="room:lounge")["events"]], ["erin"])
+        fresh = _Reader(d, engine)
+        self.assertEqual([e["actor"] for e in fresh.world_consequences()["events"]], ["erin"])
+        self.assertEqual(fresh.world_consequences()["events"], [])
+        self.assertFalse(_Reader(d, SimpleNamespace(version=0)).world_consequences()["available"])
+
 
 if __name__ == "__main__":
     unittest.main()
