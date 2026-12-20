@@ -146,6 +146,16 @@ class ZeroPollingLoopTests(unittest.TestCase):
         self.assertLess(life.items[n][0] - t0, 0.05)
         self.assertEqual(life.loop_idle_wakeups, 0)
 
+    def test_close_wakes_a_sleeping_loop_at_once(self):
+        life = self._life()
+        self._settle_asleep(life, beyond=6.0)
+        thread = life._loop_thread
+        t0 = time.monotonic()
+        life.close()
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertLess(time.monotonic() - t0, 0.5)
+
     def test_flip_clock_instant_wakes_the_loop(self):
         life = self._life()
         self._settle_asleep(life, beyond=6.0)
