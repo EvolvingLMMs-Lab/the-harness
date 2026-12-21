@@ -934,6 +934,63 @@ class Milestone3CrossSliceColdAcceptanceTests(unittest.TestCase):
         for idx, asset_id, z_val in over_eye_assets:
             self.assertGreater(idx, last_eye_pos, f"foreground asset {asset_id} (z={z_val}) must render above eyes")
 
+    def test_08_right_eye_ice_lens_clip_hit_test_boundary_py_node_parity(self) -> None:
+        # Cross-slice regression for #644/#649: M3A default skeleton + M3A create_contact_lens_asset(eye_targets=(1,))
+        # projected at 128px on projected_2d must restrict lens hits strictly to the inset clip capsule in both
+        # Python and Node: x=0.30 -> IceLens, x=0.33 -> eye 1 rim, x=0.35 -> None, x=-0.33 -> bare eye 0.
+        sk = _deterministic_seed(102)
+        skin = create_iris_skin(sk)
+        lens = create_contact_lens_asset(sk, asset_id="IceLens", eye_targets=(1,))
+        state = mount_asset(SkinMountState(skin=skin), lens)
+
+        probes = [(0.30, 0.0), (0.33, 0.0), (0.35, 0.0), (-0.33, 0.0)]
+        events = [
+            {"kind": "pointer_contact", "x": x, "y": y, "timestamp": float(i + 1)}
+            for i, (x, y) in enumerate(probes)
+        ]
+        outputs = self._assert_py_node_parity(
+            [
+                {
+                    "name": "lens-clip-boundary-128-light",
+                    "state": state.to_dict(),
+                    "phys": {"target": "projected_2d", "viewport_px": 128, "theme": "light"},
+                    "pts": probes,
+                    "events": events,
+                },
+                {
+                    "name": "lens-clip-boundary-128-dark",
+                    "state": state.to_dict(),
+                    "phys": {"target": "projected_2d", "viewport_px": 128, "theme": "dark"},
+                    "pts": probes,
+                    "events": events,
+                },
+            ]
+        )
+        for out in outputs:
+            hits = out["hits"]
+            self.assertEqual(
+                [h and (h["part"], h["asset_id"], h["eye_index"]) for h in hits],
+                [
+                    ("optical_asset", "IceLens", 1),
+                    ("eye", None, 1),
+                    None,
+                    ("eye", None, 0),
+                ],
+                out["name"],
+            )
+            obs = out["obs"]
+            self.assertEqual(obs["lens_eyes"], [1])
+            self.assertEqual(
+                [item["hit"] and (item["hit"]["part"], item["hit"]["asset_id"], item["hit"]["eye_index"]) for item in obs["recent_interactions"]],
+                [
+                    ("optical_asset", "IceLens", 1),
+                    ("eye", None, 1),
+                    None,
+                    ("eye", None, 0),
+                ],
+                out["name"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
