@@ -197,6 +197,28 @@ class IrisProjectionContractTests(unittest.TestCase):
         self.assertEqual(len(hashes), len(P.IRIS_TARGETS) * len(SIZES) * len(THEMES))
         self.assertEqual(st, before)
 
+    def test_slice_a_witness_ext_is_accepted_and_never_projected(self):
+        # Slice A (iris.py, iris-skin-v2) writes witness_ext only when used; B accepts it and ignores it.
+        plain = state(REGULAR, [mount(LENS)])
+        witnessed = copy.deepcopy(plain)
+        witnessed["skin"]["witness_ext"] = {"seen_by": ["k1", "k2"], "weight": 0.5, "nested": {"ok": [1, None, True]}}
+        for target in P.IRIS_TARGETS:
+            self.assertEqual(project(witnessed, target=target, viewport_px=34)["projection_hash"],
+                             project(plain, target=target, viewport_px=34)["projection_hash"])
+        bound = copy.deepcopy(plain)
+        bound["skin"]["bound_asset_opt"] = {"render": {"mime": "image/png", "sha256": "ab" * 32, "uri": "a/eye.png"}}
+        self.assertEqual(project(bound, target="iris_disc", viewport_px=34)["tier"], "bound_asset")
+        for label, change in (("unknown skin key", ("extra", 1)), ("witness_ext not an object", ("witness_ext", [1])),
+                              ("witness_ext string", ("witness_ext", "x"))):
+            bad = copy.deepcopy(plain)
+            bad["skin"][change[0]] = change[1]
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                project(bad, target="iris_disc", viewport_px=34)
+        inline = copy.deepcopy(bound)
+        inline["skin"]["bound_asset_opt"]["render"]["inline"] = "x"  # slice A takes digests only, never inline bytes
+        with self.assertRaises(ValueError):
+            project(inline, target="iris_disc", viewport_px=34)
+
     def test_iris_disc_keeps_the_true_rare_pupil_and_has_no_light(self):
         f = project(state(HEART), target="iris_disc", viewport_px=256)
         gem = f["eyes"][0]["gem"]

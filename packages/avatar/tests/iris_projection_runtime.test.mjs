@@ -200,6 +200,30 @@ test("contact lens is reversible and targets its eyes", () => {
   assert.equal(obs.schema, IRIS_SELF_OBS_SCHEMA);
 });
 
+test("slice A witness_ext is accepted and never projected; unknown skin keys and inline media still fail", () => {
+  const plain = state(REGULAR, [mount(LENS)]);
+  const witnessed = clone(plain);
+  witnessed.skin.witness_ext = { seen_by: ["k1", "k2"], weight: 0.5, nested: { ok: [1, null, true] } };
+  for (const target of ["iris_disc", "hardware_round_oled", "projected_2d", "descriptor_3d"]) {
+    assert.equal(project(witnessed, { target, viewport_px: 34 }).projection_hash, project(plain, { target, viewport_px: 34 }).projection_hash);
+  }
+  const bound = clone(plain);
+  bound.skin.bound_asset_opt = { render: { mime: "image/png", sha256: "ab".repeat(32), uri: "a/eye.png" } };
+  assert.equal(project(bound, { target: "iris_disc", viewport_px: 34 }).tier, "bound_asset");
+  for (const [k, v] of [["extra", 1], ["witness_ext", [1]], ["witness_ext", "x"]]) {
+    const bad = clone(plain);
+    bad.skin[k] = v;
+    assert.throws(() => project(bad, { target: "iris_disc", viewport_px: 34 }));
+  }
+  const accessor = clone(plain);
+  accessor.skin.witness_ext = {};
+  Object.defineProperty(accessor.skin.witness_ext, "w", { enumerable: true, get: () => 1 });
+  assert.throws(() => project(accessor, { target: "iris_disc", viewport_px: 34 }));
+  const inline = clone(bound);
+  inline.skin.bound_asset_opt.render.inline = "x";
+  assert.throws(() => project(inline, { target: "iris_disc", viewport_px: 34 }));
+});
+
 test("rejections fail closed: markup, unknown keys, prototypes, accessors, sparse arrays, budgets, forbidden fields", () => {
   const layer = (extra = {}) => ({ z: 0, shapes: [ellipse(0, 0, 1, 1)], ...extra });
   const badLayers = [

@@ -1304,8 +1304,10 @@ function normalize(state) {
   if (get(raw, "schema", SKIN_MOUNT_SCHEMA) !== SKIN_MOUNT_SCHEMA) throw new Error(`state.schema: expected '${SKIN_MOUNT_SCHEMA}'`);
   const skin = asMapping(get(raw, "skin", null));
   if (!isPlainObject(skin)) throw new Error("state.skin: expected a mapping");
-  rejectUnknown(skin, ["schema", "pubkey_hex", "seed_hex", "iris_genome", "skeleton_3d", "bound_asset_opt", "witness_ext", "skin_hash", "signature_hex"], "state.skin");
-  if (has(skin, "witness_ext")) sanitize(get(skin, "witness_ext", null), "state.skin.witness_ext");
+  rejectUnknown(skin, ["schema", "pubkey_hex", "seed_hex", "iris_genome", "skeleton_3d", "bound_asset_opt", "witness_ext",
+    "skin_hash", "signature_hex"], "state.skin");
+  const witness = get(skin, "witness_ext", null);
+  if (witness !== null) plain(witness, "state.skin.witness_ext"); // slice A's opaque, signed slot; never projected
   norm.skin_hash = hex64(get(skin, "skin_hash", null));
   norm.seed_hex = hex64(get(skin, "seed_hex", null));
   norm.pubkey_hex = hex64(get(skin, "pubkey_hex", null));
@@ -1345,7 +1347,7 @@ function boundMedium(raw) {
   for (const name of Object.keys(raw).sort(cmpCodePoints)) {
     const medium = get(raw, name, null);
     if (!isPlainObject(medium)) throw new Error(`skin.bound_asset_opt.${name}: expected a mapping`);
-    rejectUnknown(medium, ["mime", "sha256", "uri", "inline"], `skin.bound_asset_opt.${name}`);
+    rejectUnknown(medium, ["mime", "sha256", "uri"], `skin.bound_asset_opt.${name}`);
     const mime = get(medium, "mime", null);
     const sha = hex64(get(medium, "sha256", null));
     const uri = get(medium, "uri", null) || "";
