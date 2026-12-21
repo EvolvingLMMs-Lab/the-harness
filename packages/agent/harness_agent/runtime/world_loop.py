@@ -120,8 +120,11 @@ def _is_real_number(val: Any) -> bool:
     return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val))
 
 
+_INT_SEGMENT = re.compile(r"-?\d+")
+
+
 def _lookup_path(data: Mapping[str, Any], path: str) -> tuple[bool, Any]:
-    """Resolve a direct key or dotted field path inside nested mappings."""
+    """Resolve a direct key or dotted field path inside nested mappings and lists."""
     if not isinstance(data, Mapping):
         return False, None
     if path in data:
@@ -130,9 +133,16 @@ def _lookup_path(data: Mapping[str, Any], path: str) -> tuple[bool, Any]:
         return False, None
     cur: Any = data
     for part in path.split("."):
-        if not isinstance(cur, Mapping) or part not in cur:
+        if isinstance(cur, Mapping) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and _INT_SEGMENT.fullmatch(part):
+            idx = int(part)
+            if -len(cur) <= idx < len(cur):
+                cur = cur[idx]
+            else:
+                return False, None
+        else:
             return False, None
-        cur = cur[part]
     return True, cur
 
 
@@ -2187,6 +2197,32 @@ class TreeFirstWorldLoop:
                         hits.append(cand_path)
                 if len(hits) == 1:
                     matched_path = hits[0]
+                elif not hits and isinstance(payload, Mapping):
+                    tail_hits: list[str] = []
+                    for list_k in sorted(payload.keys()):
+                        if list_k in _VOLATILE_PAYLOAD_KEYS:
+                            continue
+                        seq = payload[list_k]
+                        if not isinstance(seq, list) or not seq:
+                            continue
+                        tail = seq[-1]
+                        if isinstance(tail, Mapping):
+                            for sub_k in sorted(tail.keys()):
+                                sub_v = tail[sub_k]
+                                if (
+                                    not isinstance(sub_v, bool)
+                                    and isinstance(sub_v, (str, int, float))
+                                    and _strict_eq(sub_v, arg_v)
+                                ):
+                                    tail_hits.append(f"payload.{list_k}.-1.{sub_k}")
+                        elif (
+                            not isinstance(tail, bool)
+                            and isinstance(tail, (str, int, float))
+                            and _strict_eq(tail, arg_v)
+                        ):
+                            tail_hits.append(f"payload.{list_k}.-1")
+                    if len(tail_hits) == 1:
+                        matched_path = tail_hits[0]
             if matched_path is not None:
                 template[key] = {"$from_event": matched_path}
             else:

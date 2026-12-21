@@ -559,6 +559,226 @@ class TestV2M4ZeroStubIntegration(_M4IntegrationBase):
                 else:
                     os.environ[k] = v
 
+    def test_second_instance_zero_llm_generalization_on_real_calendar_and_moments_seeds(self) -> None:
+        clock = _ManualClock(50_000.0)
+        space = self.root / "generalize_seeds"
+        alice = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        bob = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
+
+        # Clear any boot passive exposures from bob joining before probing seeds.
+        alice.tick(model_step=None, now=50_001.0)
+        bob.tick(model_step=None, now=50_001.0)
+
+        def forbidden_model(_ctx: dict) -> dict:
+            raise AssertionError("model_step must not be called once rule is absorbed into S_t")
+
+        # (a) Calendar: c1 expires -> model completes c1 (no explicit args_template) ->
+        #     absorbs {"cid": {"$from_event": "payload.cid"}} -> c2 expires -> 0-LLM completes c2!
+        cal_id = seed_object_id("seed.calendar", "alice")
+        self.assertTrue(
+            alice.handle_tool_action(
+                op="invoke",
+                args={
+                    "object_id": cal_id,
+                    "action": "schedule_commitment",
+                    "args": {"cid": "c1", "title": "First deadline", "due_at": 50_100.0},
+                },
+            )["ok"]
+        )
+        self.assertTrue(
+            alice.handle_tool_action(
+                op="invoke",
+                args={
+                    "object_id": cal_id,
+                    "action": "schedule_commitment",
+                    "args": {"cid": "c2", "title": "Second deadline", "due_at": 50_200.0},
+                },
+            )["ok"]
+        )
+        # Baseline scheduled versions before c1 expires.
+        alice.tick(model_step=None, now=50_010.0)
+
+        cal_model_calls: list[str] = []
+
+        def cal_model_step(ctx: dict) -> dict:
+            cid = ctx["event"]["payload"]["cid"]
+            cal_model_calls.append(cid)
+            return {
+                "action_kind": "invoke_object",
+                "target_object_id": cal_id,
+                "action_name": "complete_commitment",
+                "args": {"cid": cid},
+            }
+
+        t_c1 = alice.tick(model_step=cal_model_step, now=50_110.0)
+        self.assertEqual(t_c1["llm_calls"], 1)
+        self.assertEqual(cal_model_calls, ["c1"])
+        cal_r1 = next(r for r in t_c1["receipts"] if r["event"].get("entity_id") == cal_id)
+        self.assertEqual((cal_r1["path"], cal_r1["y_k"]), ("model_fallback", 1))
+        self.assertIsNotNone(cal_r1["absorbed_node_id"])
+        absorbed_cal = next(r for r in alice.loop.list_rules() if r.node_id == cal_r1["absorbed_node_id"])
+        self.assertEqual(absorbed_cal.args_template, {"cid": {"$from_event": "payload.cid"}})
+        self.assertTrue(alice.kernel.get_entity(cal_id).payload["commitments"]["c1"]["done"])
+        self.assertFalse(alice.kernel.get_entity(cal_id).payload["commitments"]["c2"]["done"])
+        self.assertEqual(alice.kernel.get_entity(cal_id).payload["cid"], "c2")
+
+        # Now c2 expires: 0-LLM branch fires and ACTUALLY completes c2 (not c1!).
+        t_c2 = alice.tick(model_step=forbidden_model, now=50_210.0)
+        self.assertEqual(t_c2["llm_calls"], 0)
+        cal_r2 = next(r for r in t_c2["receipts"] if r["event"].get("entity_id") == cal_id)
+        self.assertEqual((cal_r2["path"], cal_r2["y_k"], cal_r2["llm_calls"]), ("tree_zero_llm", 1, 0))
+        self.assertTrue(alice.kernel.get_entity(cal_id).payload["commitments"]["c2"]["done"])
+        self.assertIsNone(alice.kernel.get_entity(cal_id).payload["cid"])
+
+        # (b) Moments stream: bob posts p2 -> alice's model reacts to p2 (no explicit args_template) ->
+        #     absorbs {"post_id": {"$from_event": "payload.post_id"}, "tag": "wave"} ->
+        #     bob posts p3 -> alice's 0-LLM branch ACTUALLY reacts to p3 (not p2!).
+        bob_moments = seed_object_id("seed.moments_stream", "bob")
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={
+                    "object_id": bob_moments,
+                    "action": "publish_post",
+                    "args": {"post_id": "p2", "text": "Second wave post"},
+                },
+            )["ok"]
+        )
+
+        moments_model_calls: list[str] = []
+
+        def moments_model_step(ctx: dict) -> dict:
+            pid = ctx["event"]["payload"]["post_id"]
+            moments_model_calls.append(pid)
+            return {
+                "action_kind": "invoke_object",
+                "target_object_id": bob_moments,
+                "action_name": "react_post",
+                "args": {"post_id": pid, "tag": "wave"},
+            }
+
+        t_p2 = alice.tick(model_step=moments_model_step, now=50_300.0)
+        self.assertEqual(t_p2["llm_calls"], 1)
+        self.assertEqual(moments_model_calls, ["p2"])
+        mom_r1 = next(r for r in t_p2["receipts"] if r["event"].get("entity_id") == bob_moments)
+        self.assertEqual((mom_r1["path"], mom_r1["y_k"]), ("model_fallback", 1))
+        self.assertIsNotNone(mom_r1["absorbed_node_id"])
+        absorbed_mom = next(r for r in alice.loop.list_rules() if r.node_id == mom_r1["absorbed_node_id"])
+        self.assertEqual(
+            absorbed_mom.args_template,
+            {"post_id": {"$from_event": "payload.post_id"}, "tag": "wave"},
+        )
+
+        # Bob publishes p3 -> alice's 0-LLM rule must react to p3 specifically.
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={
+                    "object_id": bob_moments,
+                    "action": "publish_post",
+                    "args": {"post_id": "p3", "text": "Third wave post"},
+                },
+            )["ok"]
+        )
+        t_p3 = alice.tick(model_step=forbidden_model, now=50_310.0)
+        self.assertEqual(t_p3["llm_calls"], 0)
+        mom_r2 = next(r for r in t_p3["receipts"] if r["event"].get("entity_id") == bob_moments)
+        self.assertEqual((mom_r2["path"], mom_r2["y_k"], mom_r2["llm_calls"]), ("tree_zero_llm", 1, 0))
+        posts_by_id = {p["id"]: p for p in bob.kernel.get_entity(bob_moments).payload["posts"]}
+        self.assertEqual(posts_by_id["p2"]["reactions"].get("wave"), ["alice"])
+        self.assertEqual(posts_by_id["p3"]["reactions"].get("wave"), ["alice"])
+
+    def test_cursorless_diy_append_log_generalizes_via_list_tail_from_event(self) -> None:
+        clock = _ManualClock(60_000.0)
+        space = self.root / "cursorless_diy"
+        alice = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        bob = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
+        alice.tick(model_step=None, now=60_001.0)
+
+        # Cursor-less append-log DIY object owned by bob (no top-level `entry_id` cursor key).
+        log_spec = OpenObjectSpec(
+            id="diy.append_log@bob",
+            kind="append_log",
+            owner="bob",
+            vis=("*",),
+            cap=frozenset({"read", "reversible"}),
+            payload={"entries": [], "acked": {}},
+            actions={
+                "append": ActionSpec(
+                    name="append",
+                    effect="reversible",
+                    cost=0.1,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    entries = list(state['payload'].get('entries', []))\n"
+                        "    entries.append({'id': str(args['id']), 'body': str(args.get('body', ''))})\n"
+                        "    return {'payload_patch': {'entries': entries}, 'state': 'fresh', 'result': len(entries)}\n"
+                    ),
+                ),
+                "ack": ActionSpec(
+                    name="ack",
+                    effect="reversible",
+                    cost=0.1,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    eid = str(args['entry_id'])\n"
+                        "    acked = dict(state['payload'].get('acked', {}))\n"
+                        "    who = sorted(set(acked.get(eid, [])) | {ctx['actor_id']})\n"
+                        "    acked[eid] = who\n"
+                        "    return {'payload_patch': {'acked': acked}, 'result': {'entry_id': eid, 'acked': who}}\n"
+                    ),
+                ),
+            },
+        )
+        cases = [
+            {"action": "append", "args": {"id": "probe", "body": "x"}, "expect_ok": True},
+            {"action": "ack", "args": {"entry_id": "probe"}, "expect_ok": True},
+        ]
+        self.assertTrue(bob.handle_tool_action(op="create", args={"spec": log_spec.to_dict()})["ok"])
+        self.assertTrue(bob.handle_tool_action(op="test", args={"object_id": log_spec.id, "test_cases": cases})["ok"])
+        self.assertTrue(bob.handle_tool_action(op="mount", args={"object_id": log_spec.id})["ok"])
+        alice.tick(model_step=None, now=60_005.0)
+
+        # Bob appends e1 -> alice's model acks e1 without explicit args_template.
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={"object_id": log_spec.id, "action": "append", "args": {"id": "e1", "body": "one"}},
+            )["ok"]
+        )
+        t1 = alice.tick(
+            model_step=lambda ctx: {
+                "action_kind": "invoke_object",
+                "target_object_id": log_spec.id,
+                "action_name": "ack",
+                "args": {"entry_id": ctx["event"]["payload"]["entries"][-1]["id"]},
+            },
+            now=60_010.0,
+        )
+        self.assertEqual(t1["llm_calls"], 1)
+        r1 = next(r for r in t1["receipts"] if r["event"].get("entity_id") == log_spec.id)
+        self.assertIsNotNone(r1["absorbed_node_id"])
+        absorbed = next(r for r in alice.loop.list_rules() if r.node_id == r1["absorbed_node_id"])
+        self.assertEqual(absorbed.args_template, {"entry_id": {"$from_event": "payload.entries.-1.id"}})
+
+        # Bob appends e2 -> alice's 0-LLM rule must ACTUALLY ack e2 (not silently replay e1!).
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={"object_id": log_spec.id, "action": "append", "args": {"id": "e2", "body": "two"}},
+            )["ok"]
+        )
+        t2 = alice.tick(
+            model_step=lambda _ctx: (_ for _ in ()).throw(AssertionError("expected 0-LLM replay")),
+            now=60_020.0,
+        )
+        self.assertEqual(t2["llm_calls"], 0)
+        r2 = next(r for r in t2["receipts"] if r["event"].get("entity_id") == log_spec.id)
+        self.assertEqual((r2["path"], r2["y_k"], r2["llm_calls"]), ("tree_zero_llm", 1, 0))
+        acked = bob.kernel.get_entity(log_spec.id).payload["acked"]
+        self.assertEqual(acked.get("e1"), ["alice"])
+        self.assertEqual(acked.get("e2"), ["alice"])
+
 
 if __name__ == "__main__":
     unittest.main()
