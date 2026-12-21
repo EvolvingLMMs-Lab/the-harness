@@ -64,7 +64,7 @@ class SpaceEnvironment:
     name = "space"
 
     def __init__(self, participant: SyncParticipant, *, address: str, timeout: float = 600.0, approval_key=None,
-                 host_controls=(), relay=None, child=None, kernel_token=None, role=None, local=None,
+                 host_controls=(), relay=None, child=None, child_tree=None, kernel_token=None, role=None, local=None,
                  reconnect_for: float | None = None):
         self.participant = participant
         self.address = self.endpoint = address
@@ -79,6 +79,7 @@ class SpaceEnvironment:
         self.role = role
         self.outcomes: deque[Outcome] = deque(maxlen=1000)
         self._child = child
+        self._child_tree = child_tree
         self._local = local
         self._ids = itertools.count(1)
         self._prefix = secrets.token_hex(4)
@@ -115,19 +116,21 @@ class SpaceEnvironment:
         kernel_token = secrets.token_hex(16)
         command = [python or sys.executable, "-m", "harness.space.translate", "--worker", endpoint,
                    "--listen", "ws://127.0.0.1:0", "--startup-from-stdin"]
-        from harness.core.procs import hidden_window_kwargs
+        from harness.core.procs import ProcessTree, hidden_window_kwargs
         from harness.paths import python_path
 
         # The worker's Python imports the core (and its SDK) as a worker does (paths.import_roots).
         child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  env={**os.environ, "PYTHONIOENCODING": "utf-8",
                                       "PYTHONPATH": python_path(os.environ.get("PYTHONPATH"))},
-                                 **hidden_window_kwargs())
+                                 start_new_session=os.name != "nt", **hidden_window_kwargs())
+        child_tree = None
         startup = {"owner": key.identity, "tokens": {kernel_token: "kernel"}, "timeout": timeout,
                    **({"episode": episode} if episode else {}),
                    **({"approval_key": approval_key} if approval_key else {}),
                    **({"worker_token": os.environ["HARNESS_WORKER_TOKEN"]} if os.environ.get("HARNESS_WORKER_TOKEN") else {})}
         try:
+            child_tree = ProcessTree(child)
             child.stdin.write((json.dumps(startup) + "\n").encode())
             child.stdin.flush()
             line = child.stdout.readline()
@@ -137,9 +140,9 @@ class SpaceEnvironment:
             participant = SyncParticipant.connect(address, key=key, reconnect=False,
                                                   client={"name": "the-harness"})
             return cls(participant, address=address, timeout=timeout, approval_key=approval_key, child=child,
-                       kernel_token=kernel_token, role=role)
+                       child_tree=child_tree, kernel_token=kernel_token, role=role)
         except BaseException:
-            _stop(child)
+            _stop(child, child_tree)
             raise
 
     @classmethod
@@ -391,8 +394,9 @@ class SpaceEnvironment:
         self._end_waits("closed", "the connection to the space was closed before its outcome came")
         _close_participant(self.participant)
         if self._child is not None:
-            _stop(self._child)
+            _stop(self._child, self._child_tree)
             self._child = None
+            self._child_tree = None
         if self._local and self._local.get("space"):
             space = self._local["space"]
             loop = space._loop
@@ -696,7 +700,7 @@ def _finish_loop(loop) -> None:
         pass   # called from a thread that runs a loop of its own: left as it was
 
 
-def _stop(child) -> None:
+def _stop(child, tree=None) -> None:
     try:
         if child.stdin:
             child.stdin.close()
@@ -705,8 +709,24 @@ def _stop(child) -> None:
     try:
         child.wait(15)
     except subprocess.TimeoutExpired:
-        child.kill()
-        child.wait(5)
+        if tree is not None:
+            tree.terminate(force=True)
+        else:
+            child.kill()
+            child.wait(5)
+    finally:
+        try:
+            if tree is not None:
+                try:
+                    tree.terminate(force=False)
+                finally:
+                    tree.close()
+        finally:
+            try:
+                if child.stdout:
+                    child.stdout.close()
+            except Exception:
+                pass
 
 
 def decode_data(form: dict) -> bytes:
