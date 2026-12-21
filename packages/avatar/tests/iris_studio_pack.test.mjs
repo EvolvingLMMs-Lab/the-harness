@@ -141,8 +141,12 @@ test("frozen gallery is byte exact, LF only and self contained", () => {
   assert.deepEqual(files.filter((f) => f.isFile()).map((f) => f.name).sort(), names);
   const bytes = names.map((name) => file("look/" + name));
   assert.equal(
+    sha(Buffer.concat(bytes.slice(0, -1))),
+    "a910516f1e8955b610aeb1ba0a03bc3ea4c8397ac10ae3d827b4820ed9ec3751",
+  );
+  assert.equal(
     sha(Buffer.concat(bytes)),
-    "3e9daaae957ba6d80e710515c194c962c782e1e762613e3fb08a00bc0735cfae",
+    "ad0cd880f048ef186e729a926d9a253223a7aaa2552a89e5173effdf42f5beff",
   );
   for (const data of [...bytes, file("manifest.json"), file("projection.mjs"), readFileSync(new URL(import.meta.url))]) {
     assert.ok(!data.includes(13));
