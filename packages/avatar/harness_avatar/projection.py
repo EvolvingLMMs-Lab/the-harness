@@ -124,12 +124,13 @@ RECENT_INTERACTIONS_MAX = 16
 Q = 10000
 _NUM_LIMIT = 1e11
 _STR_LIMIT = 4096
+_DATA_STR_LIMIT = 1_000_000  # layer data strings (e.g. an inline svg asset); ids stay short
 _ID_LIMIT = 128
 # Patterns are ASCII-explicit with no flags so Python ``re`` and JS ``RegExp`` agree exactly
 # (no Unicode-aware word boundaries, whitespace classes or IGNORECASE folding). Anchored checks use ``fullmatch``.
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
-_PATH_D = re.compile(r"[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\- ]{1,4096}")
+_PATH_D = re.compile(r"[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\- ]{1,65536}")
 _INJECTION = re.compile(
     r"<[ ]*[Ss][Cc][Rr][Ii][Pp][Tt]"
     r"|[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt][ ]*:"
@@ -223,7 +224,7 @@ def _sanitize_data(value: Any, where: str, depth: int = 0) -> Any:
     if _is_number(value):
         return quantize(value)
     if isinstance(value, str):
-        return _check_str(value, where)
+        return _check_str(value, where, limit=_DATA_STR_LIMIT)
     if isinstance(value, Mapping):
         return {_check_key(k, where): _sanitize_data(v, f"{where}.{k}", depth + 1) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -581,6 +582,18 @@ def _qint(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _points(value: Any) -> list[tuple[int, int]]:
+    """``[[x, y], ...]`` of quantized ints, or ``[]`` when the shape does not match."""
+    if not isinstance(value, list) or not value:
+        return []
+    out = []
+    for item in value:
+        if not (isinstance(item, list) and len(item) == 2 and _qint(item[0]) is not None and _qint(item[1]) is not None):
+            return []
+        out.append((item[0], item[1]))
+    return out
+
+
 def _half_box(kind: str, data: Mapping[str, Any], source: str) -> tuple[int, int]:
     """Axis-aligned half extents ``(hx, hy)`` in normalized x1e4 units, before scaling.
 
@@ -595,6 +608,12 @@ def _half_box(kind: str, data: Mapping[str, Any], source: str) -> tuple[int, int
     rx, ry = _qint(data.get("rx")), _qint(data.get("ry"))
     if rx is not None or ry is not None:
         return abs(rx or 0), abs(ry or 0)
+    bounds = data.get("bounds")
+    if isinstance(bounds, list) and len(bounds) == 4 and all(_qint(b) is not None for b in bounds):
+        return max(abs(bounds[0]), abs(bounds[2])), max(abs(bounds[1]), abs(bounds[3]))
+    pts = _points(data.get("points"))
+    if pts:
+        return max(abs(px) for px, _ in pts), max(abs(py) for _, py in pts)
     if kind == "bitmap_ref":
         return Q, Q  # drawn over the full [-1, 1] box
     if kind == "vector_svg":
@@ -618,9 +637,10 @@ def _half_box(kind: str, data: Mapping[str, Any], source: str) -> tuple[int, int
 def _base_layers(norm: Mapping[str, Any]) -> list[dict[str, Any]]:
     tier = norm["tier"]
     if tier == "bound_asset":
-        asset = norm["asset"]
-        layers = [{"id": "carrier:asset", "kind": "bitmap_ref", "z": 0, "data": dict(asset)}]
-        return layers + [dict(layer) for layer in norm["carrier_layers"]]
+        # A 2A bound carrier already declares its asset layer; synthesize one only when absent.
+        if norm["carrier_layers"]:
+            return [dict(layer) for layer in norm["carrier_layers"]]
+        return [{"id": "carrier:asset", "kind": "bitmap_ref", "z": 0, "data": dict(norm["asset"])}]
     if tier == "procedural_pack":
         return [dict(layer) for layer in norm["carrier_layers"]]
     if tier == "monogram":
@@ -675,7 +695,7 @@ def _frame_without_hash(norm: Mapping[str, Any], phys: PhysicalState) -> dict[st
                 "id": att["layer"]["id"],
                 "object_id": att["object_id"],
                 "kind": att["layer"]["kind"],
-                "z": rz + t["z"],
+                "z": rz + t["z"] + att["layer"]["z"],
                 "x": rx + t["x"],
                 "y": ry + t["y"],
                 "scale": t["scale"],
@@ -795,6 +815,11 @@ def _layer_svg(layer: Mapping[str, Any], tokens: Mapping[str, str]) -> str:
             )
         if shape == "ellipse":
             return f'<ellipse rx="{_q_attr(data, "rx", 5000)}" ry="{_q_attr(data, "ry", 3000)}" fill="{fill}"{stroke_attr}/>'
+        if shape == "polygon":
+            pts = _points(data.get("points"))
+            if pts:
+                coords = " ".join(f"{_fmt_q(px)},{_fmt_q(py)}" for px, py in pts)
+                return f'<polygon points="{coords}" fill="{fill}"{stroke_attr}/>'
         return f'<circle r="{_q_attr(data, "r", 2500)}" fill="{fill}"{stroke_attr}/>'
     if kind == "vector_svg":
         paths = data.get("paths")
@@ -811,6 +836,10 @@ def _layer_svg(layer: Mapping[str, Any], tokens: Mapping[str, str]) -> str:
                 out.append(f'<path d="{_xml(d)}" fill="{pf}"{sa}/>')
         if out:
             return "".join(out)
+        uri = data.get("uri")
+        if isinstance(uri, str) and _SAFE_URI.fullmatch(uri):
+            # inline svg markup is never emitted; a safely addressable asset is referenced instead
+            return f'<image href="{_xml(uri)}" x="-1" y="-1" width="2" height="2" preserveAspectRatio="xMidYMid meet"/>'
         return f'<rect x="-0.25" y="-0.25" width="0.5" height="0.5" fill="{tokens["shell"]}"/>'
     if kind == "bitmap_ref":
         uri = data.get("uri")

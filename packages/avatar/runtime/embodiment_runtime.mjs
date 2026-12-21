@@ -82,10 +82,11 @@ const RECENT_INTERACTIONS_MAX = 16;
 const FORBIDDEN = new Set(FORBIDDEN_FIELDS);
 const NUM_LIMIT = 1e11;
 const STR_LIMIT = 4096;
+const DATA_STR_LIMIT = 1000000; // layer data strings (e.g. an inline svg asset); ids stay short
 const ID_LIMIT = 128;
 const HEX64 = /^[0-9a-f]{64}$/;
 const COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-const PATH_D = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\- ]{1,4096}$/;
+const PATH_D = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\- ]{1,65536}$/;
 const INJECTION = new RegExp(
   "<[ ]*[Ss][Cc][Rr][Ii][Pp][Tt]" +
     "|[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt][ ]*:" +
@@ -200,7 +201,7 @@ function sanitizeData(value, where, depth = 0) {
   if (depth > 8) throw new Error(`${where}: nesting too deep`);
   if (value === null || typeof value === "boolean") return value;
   if (isNumber(value)) return quantize(value);
-  if (typeof value === "string") return checkStr(value, where);
+  if (typeof value === "string") return checkStr(value, where, { limit: DATA_STR_LIMIT });
   if (Array.isArray(value)) {
     if (value.length > 256) throw new Error(`${where}: too many items`);
     return value.map((v) => sanitizeData(v, `${where}[]`, depth + 1));
@@ -495,6 +496,17 @@ function qint(v) {
   return Number.isInteger(v) ? v : null;
 }
 
+function points(value) {
+  // [[x, y], ...] of quantized ints, or [] when the shape does not match
+  if (!Array.isArray(value) || value.length === 0) return [];
+  const out = [];
+  for (const item of value) {
+    if (!(Array.isArray(item) && item.length === 2 && qint(item[0]) !== null && qint(item[1]) !== null)) return [];
+    out.push([item[0], item[1]]);
+  }
+  return out;
+}
+
 function halfBox(kind, data, source) {
   // Axis-aligned half extents [hx, hy] before scaling; rotation is not applied to the box.
   const r = qint(data.r);
@@ -505,6 +517,12 @@ function halfBox(kind, data, source) {
   const rx = qint(data.rx);
   const ry = qint(data.ry);
   if (rx !== null || ry !== null) return [Math.abs(rx || 0), Math.abs(ry || 0)];
+  const bounds = data.bounds;
+  if (Array.isArray(bounds) && bounds.length === 4 && bounds.every((b) => qint(b) !== null)) {
+    return [Math.max(Math.abs(bounds[0]), Math.abs(bounds[2])), Math.max(Math.abs(bounds[1]), Math.abs(bounds[3]))];
+  }
+  const pts = points(data.points);
+  if (pts.length) return [Math.max(...pts.map((p) => Math.abs(p[0]))), Math.max(...pts.map((p) => Math.abs(p[1])))];
   if (kind === "bitmap_ref") return [Q, Q]; // drawn over the full [-1, 1] box
   if (kind === "vector_svg") {
     // Bounding square over every coordinate in the path data, about the layer origin.
@@ -528,7 +546,9 @@ function halfBox(kind, data, source) {
 function baseLayers(norm) {
   const tier = norm.tier;
   if (tier === "bound_asset") {
-    return [{ id: "carrier:asset", kind: "bitmap_ref", z: 0, data: { ...norm.asset } }, ...norm.carrier_layers.map((l) => ({ ...l }))];
+    // A 2A bound carrier already declares its asset layer; synthesize one only when absent.
+    if (norm.carrier_layers.length) return norm.carrier_layers.map((l) => ({ ...l }));
+    return [{ id: "carrier:asset", kind: "bitmap_ref", z: 0, data: { ...norm.asset } }];
   }
   if (tier === "procedural_pack") return norm.carrier_layers.map((l) => ({ ...l }));
   if (tier === "monogram") {
@@ -575,7 +595,7 @@ function frameWithoutHash(norm, phys) {
       id: att.layer.id,
       object_id: att.object_id,
       kind: att.layer.kind,
-      z: rz + t.z,
+      z: rz + t.z + att.layer.z,
       x: rx + t.x,
       y: ry + t.y,
       scale: t.scale,
@@ -768,6 +788,13 @@ function layerSvg(layer, tokens) {
       );
     }
     if (shape === "ellipse") return `<ellipse rx="${qAttr(data, "rx", 5000)}" ry="${qAttr(data, "ry", 3000)}" fill="${fill}"${strokeAttr}/>`;
+    if (shape === "polygon") {
+      const pts = points(data.points);
+      if (pts.length) {
+        const coords = pts.map(([px, py]) => `${fmtQ(px)},${fmtQ(py)}`).join(" ");
+        return `<polygon points="${coords}" fill="${fill}"${strokeAttr}/>`;
+      }
+    }
     return `<circle r="${qAttr(data, "r", 2500)}" fill="${fill}"${strokeAttr}/>`;
   }
   if (kind === "vector_svg") {
@@ -784,6 +811,11 @@ function layerSvg(layer, tokens) {
       }
     }
     if (out.length) return out.join("");
+    const uri = data.uri;
+    if (typeof uri === "string" && SAFE_URI.test(uri)) {
+      // inline svg markup is never emitted; a safely addressable asset is referenced instead
+      return `<image href="${xml(uri)}" x="-1" y="-1" width="2" height="2" preserveAspectRatio="xMidYMid meet"/>`;
+    }
     return `<rect x="-0.25" y="-0.25" width="0.5" height="0.5" fill="${tokens.shell}"/>`;
   }
   if (kind === "bitmap_ref") {

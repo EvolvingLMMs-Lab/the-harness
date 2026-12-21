@@ -41,7 +41,37 @@ const GOLDEN = {
   astral_keys_128: "e7079c8f54fa28523ffd833df6a0b66e58c68a6612a327d9f605a3f5fe272bb8",
   equal_z_128: "04ba30cdbe947f06bbb5b0541d6fdccd5afacf3320b412551a968ec4137d0d66",
   svg_procedural_att_128_light: "4c4c415c72955ad3cca1c55ac5669f14f77a8ef7ec733602daca8c3c236451c6",
+  bound_svg_2a_34_dark: "cbd8058e237ad7d87c57ea14c3e182f038a80d7715a215d0eaaa515340b01c40",
+  polygon_128_light: "29d3324549b1a1aa727cf69826e4cfd634f591acd71280d6f0cefc9813e3534f",
 };
+
+const SVG_ASSET = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1 2 2'><circle r='1' fill='#123456'/></svg>";
+
+function bound2a(mime, uri, attachments = []) {
+  // bound carrier in the shape 2A emits: one z=0 asset layer with bounds
+  const emb = boundEmbodiment(attachments);
+  emb.carrier.asset_mime = mime;
+  emb.carrier.asset_uri = uri;
+  const data = { mime, sha256: ASSET_SHA, uri, bounds: [-1.0, -1.0, 1.0, 1.0] };
+  let kind = "bitmap_ref";
+  if (mime === "image/svg+xml") {
+    kind = "vector_svg";
+    data.svg = SVG_ASSET;
+  }
+  emb.carrier.layers = [{ id: "asset", kind, z: 0.0, data }];
+  return emb;
+}
+
+function polygonEmbodiment() {
+  const emb = proceduralEmbodiment();
+  emb.carrier.layers.push({
+    id: "tri",
+    kind: "primitive",
+    z: 3,
+    data: { shape: "polygon", points: [[-0.3, -0.2], [0.3, -0.2], [0.0, 0.35]], fill: "token:accent" },
+  });
+  return emb;
+}
 
 function astralKeyEmbodiment() {
   // U+FF5E sorts before U+1F600 by code point but after it by UTF-16 code unit (0xD83D).
@@ -215,6 +245,28 @@ test("equal z draws carrier before attachment; keys sort by code point; monogram
   assert.ok(canonicalJson(astral).includes('"～":10000,"\u{1F600}":20000'));
   assert.equal(astral.projection_hash, GOLDEN.astral_keys_128);
   assert.equal(projectEmbodiment({ fallback_tier: "monogram", label: "\u{1F600}ab" }).layers[0].data.label, "\u{1F600}a");
+});
+
+test("2A-shaped bound carriers and polygon layers", () => {
+  const bitmap = projectEmbodiment(bound2a("image/png", "assets/self.png"), { viewport_px: 128 });
+  assert.equal(bitmap.tier, "bound_asset");
+  assert.deepEqual(bitmap.layers.map((l) => l.id), ["asset"]);
+  const svgFrame = projectEmbodiment(bound2a("image/svg+xml", "assets/self.svg", ATTACHMENTS.slice(0, 1)), { viewport_px: 34, theme: "dark" });
+  assert.equal(svgFrame.projection_hash, GOLDEN.bound_svg_2a_34_dark);
+  const svg = renderSvgPreview(svgFrame);
+  assert.ok(svg.includes('<image href="assets/self.svg"'));
+  assert.ok(!svg.includes("#123456"));
+  const evil = bound2a("image/svg+xml", "assets/self.svg");
+  evil.carrier.layers[0].data.svg = "<svg onload='x()'/>";
+  assert.throws(() => projectEmbodiment(evil));
+  // attachment depth = ref_point.z + transform.z + layer.z
+  const att = attachment("obj-d", { refPoint: "side", z: 0.25 });
+  att.layer.z = 0.5;
+  const zf = projectEmbodiment(proceduralEmbodiment([att]));
+  assert.deepEqual(zf.layers.filter((l) => l.object_id === "obj-d").map((l) => l.z), [12500]);
+  const poly = projectEmbodiment(polygonEmbodiment(), { viewport_px: 128 });
+  assert.equal(poly.projection_hash, GOLDEN.polygon_128_light);
+  assert.ok(renderSvgPreview(poly).includes('<polygon points="-0.3,-0.2 0.3,-0.2 0,0.35"'));
 });
 
 test("projection is pure: frozen inputs, repeatable output, integer-only frame", () => {

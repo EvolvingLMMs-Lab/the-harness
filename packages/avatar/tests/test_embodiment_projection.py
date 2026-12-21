@@ -154,7 +154,42 @@ def embodiment_variants():
         ("monogram-astral", {"fallback_tier": "monogram", "label": "\U0001F600ab", "seed_hex": SEED}),
         ("equal-z", procedural_embodiment([attachment("obj-z", layer_id="aa-front")])),
         ("astral-keys", astral_key_embodiment()),
+        ("2a-bound-bitmap", bound_2a("image/png", "assets/self.png")),
+        ("2a-bound-svg+att", bound_2a("image/svg+xml", "assets/self.svg", ATTACHMENTS[:1])),
+        ("polygon", polygon_embodiment()),
+        ("att-layer-z", procedural_embodiment([layer_z_attachment()])),
     ]
+
+
+def layer_z_attachment():
+    att = attachment("obj-d", ref_point="side", z=0.25)
+    att["layer"]["z"] = 0.5
+    return att
+
+
+SVG_ASSET = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1 2 2'><circle r='1' fill='#123456'/></svg>"
+
+
+def bound_2a(mime, uri, attachments=()):
+    """Bound carrier in the shape 2A emits (seq 480): one z=0 asset layer with bounds."""
+    emb = bound_embodiment(attachments)
+    emb["carrier"]["asset_mime"] = mime
+    emb["carrier"]["asset_uri"] = uri
+    data = {"mime": mime, "sha256": ASSET_SHA, "uri": uri, "bounds": [-1.0, -1.0, 1.0, 1.0]}
+    kind = "bitmap_ref"
+    if mime == "image/svg+xml":
+        kind = "vector_svg"
+        data["svg"] = SVG_ASSET
+    emb["carrier"]["layers"] = [{"id": "asset", "kind": kind, "z": 0.0, "data": data}]
+    return emb
+
+
+def polygon_embodiment():
+    emb = procedural_embodiment()
+    emb["carrier"]["layers"].append(
+        {"id": "tri", "kind": "primitive", "z": 3, "data": {"shape": "polygon", "points": [[-0.3, -0.2], [0.3, -0.2], [0.0, 0.35]], "fill": "token:accent"}}
+    )
+    return emb
 
 
 def astral_key_embodiment():
@@ -335,6 +370,34 @@ class ProjectionContractTests(unittest.TestCase):
         self.assertEqual(frame["layers"][0]["object_id"], "obj-c")  # z=-1 draws first
         # pixel mapping: normalized (0, 0.75) on 128px -> (64, 16)
         self.assertEqual((by_obj["obj-a"]["px"], by_obj["obj-a"]["py"]), (704000, 160000))
+
+    def test_2a_shaped_bound_carriers(self):
+        bitmap = project_embodiment(bound_2a("image/png", "assets/self.png"), {"viewport_px": 128})
+        self.assertEqual(bitmap["tier"], "bound_asset")
+        self.assertEqual([layer["id"] for layer in bitmap["layers"]], ["asset"])  # no synthesized duplicate
+        self.assertEqual((bitmap["layers"][0]["half_w"], bitmap["layers"][0]["half_h"]), (10000, 10000))
+        svg_frame = project_embodiment(bound_2a("image/svg+xml", "assets/self.svg"), {"viewport_px": 128})
+        svg = render_svg_preview(svg_frame)
+        self.assertIn('<image href="assets/self.svg"', svg)
+        self.assertNotIn("#123456", svg)  # inline asset markup is hashed but never emitted
+        big = bound_2a("image/svg+xml", "assets/self.svg")
+        big["carrier"]["layers"][0]["data"]["svg"] = SVG_ASSET + " " * 6000
+        self.assertEqual(project_embodiment(big)["tier"], "bound_asset")
+        evil = bound_2a("image/svg+xml", "assets/self.svg")
+        evil["carrier"]["layers"][0]["data"]["svg"] = "<svg onload='x()'/>"
+        with self.assertRaises(ValueError):
+            project_embodiment(evil)
+        # attachment depth = ref_point.z + transform.z + layer.z
+        att = attachment("obj-d", ref_point="side", z=0.25)
+        att["layer"]["z"] = 0.5
+        frame = project_embodiment(procedural_embodiment([att]))
+        self.assertEqual([layer["z"] for layer in frame["layers"] if layer["object_id"] == "obj-d"], [12500])
+
+    def test_polygon_shape_renders_points(self):
+        frame = project_embodiment(polygon_embodiment(), {"viewport_px": 128})
+        tri = [layer for layer in frame["layers"] if layer["id"] == "tri"][0]
+        self.assertEqual((tri["half_w"], tri["half_h"]), (3000, 3500))
+        self.assertIn('<polygon points="-0.3,-0.2 0.3,-0.2 0,0.35"', render_svg_preview(frame))
 
     def test_equal_z_draws_carrier_before_attachment(self):
         frame = project_embodiment(procedural_embodiment([attachment("obj-z", layer_id="aa-front")]), {"viewport_px": 128})
