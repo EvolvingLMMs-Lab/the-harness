@@ -153,6 +153,20 @@ def known_clock(payload, args):
             if clock is None or moment > clock:
                 clock = float(moment)
     return clock
+
+
+def settled(state, ctx, out, idle):
+    payload = state["payload"]
+    patch = out["payload_patch"]
+    for key in patch:
+        if key not in idle and (key not in payload or payload[key] != patch[key]):
+            return out
+    if out.get("state", ctx["entity_state"]) != ctx["entity_state"]:
+        return out
+    if "refs" in out and sorted(out["refs"]) != sorted(ctx["refs"]):
+        return out
+    out["result"]["unchanged"] = True
+    return {"result": out["result"]}
 '''
 
 # -- web feed ---------------------------------------------------------------------------
@@ -214,10 +228,16 @@ def run(state, args, ctx):
         if clock is None:
             raise ValueError("ttl_s needs a clock: pass now")
         due = clock + ttl
-    items = [dict(item) for item in payload.get("items", []) if item["id"] != item_id]
-    items.append({"id": item_id, "title": title, "body": body, "at": clock, "expires_at": due,
-                  "read": False, "seq": payload.get("next_seq", 1)})
-    return outcome(payload, items, clock, {"item_id": item_id, "expires_at": due})
+    fresh = {"id": item_id, "title": title, "body": body, "at": clock, "expires_at": due,
+             "read": False, "seq": payload.get("next_seq", 1)}
+    items = [dict(item) for item in payload.get("items", [])]
+    same = [item for item in items if item["id"] == item_id
+            and all(item.get(key) == fresh[key] for key in ("title", "body", "at", "expires_at", "read"))]
+    if not same:
+        items = [item for item in items if item["id"] != item_id]
+        items.append(fresh)
+    return settled(state, ctx, outcome(payload, items, clock, {"item_id": item_id, "expires_at": due}),
+                   ("next_seq", "clock"))
 '''
 
 _FEED_MARK_READ = _FEED_COMMON + '''
@@ -231,7 +251,7 @@ def run(state, args, ctx):
     if not found:
         raise KeyError("unknown item " + item_id)
     found[0]["read"] = True
-    return outcome(payload, items, clock, {"item_id": item_id})
+    return settled(state, ctx, outcome(payload, items, clock, {"item_id": item_id}), ("next_seq", "clock"))
 '''
 
 _FEED_LIST_UNREAD = '''
@@ -328,12 +348,14 @@ def run(state, args, ctx):
         oldest = min(artifacts, key=lambda key: artifacts[key]["seq"])
         artifacts.pop(oldest)
         checks.pop(oldest, None)
-    artifacts[name] = {
-        "digest": digest, "refs": refs, "seq": state["payload"].get("next_seq", 1),
-        "against": {ref: version_now(ref, ctx["sources"]) for ref in refs},
-    }
-    checks.pop(name, None)
-    return outcome(state, ctx, artifacts, deps, checks, {"name": name, "digest": digest})
+    against = {ref: version_now(ref, ctx["sources"]) for ref in refs}
+    held = artifacts.get(name)
+    if held is None or (held["digest"], held["refs"], held["against"]) != (digest, refs, against):
+        artifacts[name] = {"digest": digest, "refs": refs, "seq": state["payload"].get("next_seq", 1),
+                           "against": against}
+        checks.pop(name, None)
+    return settled(state, ctx, outcome(state, ctx, artifacts, deps, checks, {"name": name, "digest": digest}),
+                   ("next_seq",))
 '''
 
 _BENCH_CHECK = _BENCH_COMMON + '''
@@ -346,11 +368,16 @@ def run(state, args, ctx):
     if not isinstance(args.get("passed"), bool):
         raise ValueError("passed must be true or false")
     summary = text(args.get("summary", ""), "summary", @MAX_TEXT@, True)
+    seq = state["payload"].get("next_seq", 1)
+    held = checks.get(name)
+    if held is not None and (held["passed"], held["summary"], held["digest"]) == (
+            args["passed"], summary, artifacts[name]["digest"]):
+        seq = held["seq"]
     checks[name] = {"passed": args["passed"], "summary": summary, "digest": artifacts[name]["digest"],
-                    "seq": state["payload"].get("next_seq", 1)}
+                    "seq": seq}
     out = outcome(state, ctx, artifacts, deps, checks, {"name": name, "passed": args["passed"]})
     checks[name]["stale"] = name in out["result"]["stale"]
-    return out
+    return settled(state, ctx, out, ("next_seq",))
 '''
 
 _BENCH_LINK = _BENCH_COMMON + '''
@@ -361,7 +388,8 @@ def run(state, args, ctx):
     if dep not in deps and len(deps) >= @MAX_REFS@:
         raise ValueError("a workbench links at most @MAX_REFS@ dependencies")
     deps[dep] = version_now(dep, ctx["sources"])
-    return outcome(state, ctx, artifacts, deps, checks, {"dep_entity_id": dep})
+    return settled(state, ctx, outcome(state, ctx, artifacts, deps, checks, {"dep_entity_id": dep}),
+                   ("next_seq",))
 '''
 
 # -- direct chat ------------------------------------------------------------------------
@@ -419,14 +447,16 @@ def run(state, args, ctx):
         raise ValueError("seq must be a non-negative message seq")
     actor = ctx["actor_id"]
     read[actor] = max(read.get(actor, 0), min(seq, next_seq - 1))
-    return outcome(ctx, payload, messages, read, topic, dropped, next_seq, {"read": read[actor]})
+    return settled(state, ctx, outcome(ctx, payload, messages, read, topic, dropped, next_seq,
+                                       {"read": read[actor]}), ())
 '''
 
 _CHAT_TOPIC = _CHAT_COMMON + '''
 def run(state, args, ctx):
     payload, messages, read, topic, dropped, next_seq = load(state, ctx)
     topic = text(args.get("topic"), "topic", 200, True)
-    return outcome(ctx, payload, messages, read, topic, dropped, next_seq, {"topic": topic})
+    return settled(state, ctx, outcome(ctx, payload, messages, read, topic, dropped, next_seq,
+                                       {"topic": topic}), ())
 '''
 
 # -- moments stream ---------------------------------------------------------------------
@@ -488,8 +518,8 @@ def run(state, args, ctx):
     who = set(post["reactions"].get(tag, []))
     who.add(ctx["actor_id"])
     post["reactions"][tag] = sorted(who)
-    return {"payload_patch": {"posts": posts},
-            "result": {"post_id": post["id"], "tag": tag, "count": len(who)}}
+    return settled(state, ctx, {"payload_patch": {"posts": posts},
+                                "result": {"post_id": post["id"], "tag": tag, "count": len(who)}}, ())
 '''
 
 _MOMENTS_BOOKMARK = _MOMENTS_COMMON + '''
@@ -497,11 +527,12 @@ def run(state, args, ctx):
     payload, posts, bookmarks = load(state)
     post = find(posts, text(args.get("post_id"), "post_id", 200, False))
     actor = ctx["actor_id"]
-    mine = [pid for pid in bookmarks.get(actor, []) if pid != post["id"]]
-    mine.append(post["id"])
+    mine = list(bookmarks.get(actor, []))
+    if post["id"] not in mine:
+        mine.append(post["id"])
     bookmarks[actor] = mine[-@MAX_ITEMS@:]
-    return {"payload_patch": {"bookmarks": bookmarks},
-            "result": {"post_id": post["id"], "bookmarks": len(bookmarks[actor])}}
+    return settled(state, ctx, {"payload_patch": {"bookmarks": bookmarks},
+                                "result": {"post_id": post["id"], "bookmarks": len(bookmarks[actor])}}, ())
 '''
 
 # -- calendar ---------------------------------------------------------------------------
@@ -580,7 +611,8 @@ def run(state, args, ctx):
     cid = text(args.get("cid"), "cid", 200, False)
     due_at = number(args.get("new_due_at"), "new_due_at")
     open_one(commitments, cid)["due_at"] = due_at
-    return outcome(payload, commitments, clock, {"cid": cid, "due_at": due_at})
+    return settled(state, ctx, outcome(payload, commitments, clock, {"cid": cid, "due_at": due_at}),
+                   ("next_seq", "clock"))
 '''
 
 # -- wearable ---------------------------------------------------------------------------
@@ -591,15 +623,15 @@ def run(state, args, ctx):
     target = text(args.get("target_entity_id"), "target_entity_id", 200, False)
     if target == state["id"]:
         raise ValueError("a wearable cannot be worn by itself")
-    return {"payload_patch": {"equipped_on": target}, "refs": [target], "state": "ok",
-            "result": {"equipped_on": target}}
+    return settled(state, ctx, {"payload_patch": {"equipped_on": target}, "refs": [target], "state": "ok",
+                                "result": {"equipped_on": target}}, ())
 '''
 
 _WEAR_REMOVE = '''
 def run(state, args, ctx):
     require_change(ctx)
-    return {"payload_patch": {"equipped_on": None}, "refs": [], "state": "ok",
-            "result": {"equipped_on": None}}
+    return settled(state, ctx, {"payload_patch": {"equipped_on": None}, "refs": [], "state": "ok",
+                                "result": {"equipped_on": None}}, ())
 '''
 
 

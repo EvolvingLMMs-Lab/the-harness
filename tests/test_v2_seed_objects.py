@@ -699,6 +699,125 @@ class RippleTests(SeedWorldCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 build_wearable_seed_spec(**args)
 
+    def content(self, object_id: str) -> tuple:
+        """What the object holds, without the exposure record the kernel keeps in the same payload."""
+        ent = self.entity(object_id)
+        held = {key: value for key, value in ent.payload.items() if key != "exposed"}
+        return (held, ent.state, ent.refs, ent.expires_at)
+
+    def test_a_write_repeated_on_the_same_item_leaves_the_object_as_it_is(self):
+        # A write that only settles the entity's state is still a write.
+        self.assertEqual(self.entity(self.chat).state, "fresh")
+        out = self.done("alice", self.chat, "set_topic", topic="")
+        self.assertEqual((self.entity(self.chat).state, "unchanged" in out["result"]), ("ok", False))
+        self.done("alice", self.feed, "ingest_item", item_id="n1", title="one", body="", ttl_s=500, now=1000.0)
+        self.done("alice", self.feed, "ingest_item", item_id="n2", title="two", body="", ttl_s=900, now=1000.0)
+        self.done("alice", self.feed, "mark_read", item_id="n1", now=1000.0)
+        # Ingesting an item that was read brings it back unread, whatever else is the same.
+        out = self.done("alice", self.feed, "ingest_item", item_id="n1", title="one", body="", ttl_s=500, now=1000.0)
+        self.assertEqual((out["result"]["unread"], "unchanged" in out["result"]), (2, False))
+        self.done("alice", self.feed, "mark_read", item_id="n1", now=1000.0)
+        self.done("alice", self.calendar, "schedule_commitment", cid="c1", title="t", due_at=1500.0)
+        self.done("alice", self.calendar, "snooze_commitment", cid="c1", new_due_at=1600.0, now=1000.0)
+        self.done("alice", self.bench, "record_artifact", name="digest", digest="d1", refs=[self.feed])
+        self.done("alice", self.bench, "run_check", name="digest", passed=True, summary="fine")
+        self.done("alice", self.bench, "link_dep", dep_entity_id=self.calendar)
+        self.done("alice", self.bench, "link_dep", dep_entity_id=self.calendar)  # first sight of its version
+        self.done("bob", self.chat, "post_message", text="ping")
+        self.done("alice", self.chat, "ack_read", seq=1)
+        self.done("alice", self.chat, "set_topic", topic="plans")
+        self.done("alice", self.stream, "publish_post", post_id="p1", text="one")
+        self.done("alice", self.stream, "publish_post", post_id="p2", text="two")
+        for post in ("p1", "p2"):
+            self.done("bob", self.stream, "react_post", post_id=post, tag="seen")
+            self.done("bob", self.stream, "bookmark_post", post_id=post)
+
+        # The same call again, at the same moment and a minute later: nothing the object holds moves.
+        repeats = [
+            ("alice", self.bench, "record_artifact", {"name": "digest", "digest": "d1", "refs": [self.feed]}),
+            ("alice", self.bench, "run_check", {"name": "digest", "passed": True, "summary": "fine"}),
+            ("alice", self.bench, "link_dep", {"dep_entity_id": self.calendar}),
+            ("alice", self.feed, "ingest_item", {"item_id": "n2", "title": "two", "body": "", "ttl_s": 900, "now": 1000.0}),
+            ("alice", self.feed, "mark_read", {"item_id": "n1", "now": 1000.0}),
+            ("alice", self.feed, "mark_read", {"item_id": "n1", "now": 1060.0}),
+            ("alice", self.chat, "ack_read", {"seq": 1}),
+            ("alice", self.chat, "set_topic", {"topic": "plans"}),
+            ("bob", self.stream, "react_post", {"post_id": "p1", "tag": "seen"}),
+            ("bob", self.stream, "bookmark_post", {"post_id": "p1"}),
+            ("alice", self.calendar, "snooze_commitment", {"cid": "c1", "new_due_at": 1600.0, "now": 1000.0}),
+            ("alice", self.calendar, "snooze_commitment", {"cid": "c1", "new_due_at": 1600.0, "now": 1060.0}),
+        ]
+        for actor, object_id, action, args in repeats:
+            with self.subTest(action=action, args=args):
+                before = self.content(object_id)
+                out = self.done(actor, object_id, action, **args)
+                self.assertEqual(self.content(object_id), before)
+                self.assertIs(out["result"]["unchanged"], True)
+        self.assertEqual(self.entity(self.stream).payload["bookmarks"], {"bob": ["p1", "p2"]})  # order kept
+
+        # A check that comes out differently is a new result, with its own place in the order.
+        seq = self.entity(self.bench).payload["checks"]["digest"]["seq"]
+        out = self.done("alice", self.bench, "run_check", name="digest", passed=False, summary="fine")
+        self.assertNotIn("unchanged", out["result"])
+        self.assertGreater(self.entity(self.bench).payload["checks"]["digest"]["seq"], seq)
+
+        # A repeat that does something is stored like any other write.
+        effective = [
+            # the minute that passed takes n2 past a shorter deadline: marking n1 again settles it
+            ("alice", self.feed, "ingest_item", {"item_id": "n2", "title": "two", "body": "", "ttl_s": 30, "now": 1000.0}),
+            ("alice", self.feed, "mark_read", {"item_id": "n1", "now": 1060.0}),
+            ("alice", self.feed, "ingest_item", {"item_id": "n1", "title": "one", "body": "", "ttl_s": 500, "now": 1000.0}),
+            ("alice", self.bench, "record_artifact", {"name": "digest", "digest": "d2", "refs": [self.feed]}),
+            ("alice", self.chat, "ack_read", {"seq": 0}),
+            ("alice", self.chat, "set_topic", {"topic": "other"}),
+            ("bob", self.stream, "react_post", {"post_id": "p1", "tag": "heard"}),
+            ("alice", self.stream, "bookmark_post", {"post_id": "p1"}),
+            ("alice", self.calendar, "snooze_commitment", {"cid": "c1", "new_due_at": 1050.0, "now": 1000.0}),
+            ("alice", self.calendar, "snooze_commitment", {"cid": "c1", "new_due_at": 1050.0, "now": 1060.0}),
+        ]
+        unchanged_ack = None
+        for actor, object_id, action, args in effective:
+            with self.subTest(effective=action, args=args):
+                before = self.content(object_id)
+                out = self.done(actor, object_id, action, **args)
+                if action == "ack_read":
+                    unchanged_ack = out["result"].get("unchanged")  # a read cursor never moves back
+                    continue
+                self.assertNotEqual(self.content(object_id), before)
+                self.assertNotIn("unchanged", out["result"])
+        self.assertIs(unchanged_ack, True)
+        self.assertEqual(self.entity(self.calendar).payload["overdue"], ["c1"])
+        # The same artifact recorded again after its source moved is a rebuild against the source as it is.
+        self.done("alice", self.feed, "ingest_item", item_id="n3", title="three", body="")
+        self.assertEqual(self.done("alice", self.bench, "link_dep", dep_entity_id=self.feed)["result"]["stale"],
+                         {"digest": [self.feed]})
+        out = self.done("alice", self.bench, "record_artifact", name="digest", digest="d2", refs=[self.feed])
+        self.assertEqual((out["result"]["stale"], "unchanged" in out["result"]), ({}, False))
+        self.assertEqual(
+            self.entity(self.bench).payload["artifacts"]["digest"]["against"], {self.feed: self.entity(self.feed).version},
+        )
+        feed = self.entity(self.feed).payload
+        self.assertEqual({item["id"]: bool(item.get("expired")) for item in feed["items"]},
+                         {"n2": True, "n1": False, "n3": False})
+
+        # The same holds for something worn.
+        lens = build_wearable_seed_spec(object_id="lens.amber@alice", owner="alice", anchor="eye.left", geometry={})
+        self.assertTrue(self.registry.create("alice", lens, allowed_cap=CAP)["ok"])
+        self.assertTrue(self.registry.test("alice", lens.id, seed_test_cases("seed.wearable"))["ok"])
+        self.assertTrue(self.registry.mount("alice", lens.id, allowed_cap=CAP)["ok"])
+        self.done("alice", lens.id, "equip", target_entity_id="alice")
+        before = self.content(lens.id)
+        self.assertIs(self.done("alice", lens.id, "equip", target_entity_id="alice")["result"]["unchanged"], True)
+        self.assertEqual(self.content(lens.id), before)
+        # Whoever else cut the reference: putting it on again restores it.
+        self.assertTrue(self.kernel.write_entity(lens.id, actor_id="alice", refs=(), allowed_cap=CAP)["ok"])
+        out = self.done("alice", lens.id, "equip", target_entity_id="alice")
+        self.assertEqual((self.entity(lens.id).refs, "unchanged" in out["result"]), (("alice",), False))
+        self.done("alice", lens.id, "remove")
+        before = self.content(lens.id)
+        self.assertIs(self.done("alice", lens.id, "remove")["result"]["unchanged"], True)
+        self.assertEqual(self.content(lens.id), before)
+
 
 class BoundedPayloadTests(SeedWorldCase):
     def test_lists_in_a_seed_payload_stay_bounded(self):
