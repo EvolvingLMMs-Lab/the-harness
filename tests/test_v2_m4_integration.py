@@ -688,7 +688,7 @@ class TestV2M4ZeroStubIntegration(_M4IntegrationBase):
         self.assertEqual(posts_by_id["p2"]["reactions"].get("wave"), ["alice"])
         self.assertEqual(posts_by_id["p3"]["reactions"].get("wave"), ["alice"])
 
-    def test_cursorless_diy_append_log_generalizes_via_list_tail_from_event(self) -> None:
+    def test_cursorless_diy_append_log_generalizes_via_delta_selector(self) -> None:
         clock = _ManualClock(60_000.0)
         space = self.root / "cursorless_diy"
         alice = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
@@ -759,7 +759,21 @@ class TestV2M4ZeroStubIntegration(_M4IntegrationBase):
         r1 = next(r for r in t1["receipts"] if r["event"].get("entity_id") == log_spec.id)
         self.assertIsNotNone(r1["absorbed_node_id"])
         absorbed = next(r for r in alice.loop.list_rules() if r.node_id == r1["absorbed_node_id"])
-        self.assertEqual(absorbed.args_template, {"entry_id": {"$from_event": "payload.entries.-1.id"}})
+        self.assertEqual(
+            absorbed.args_template,
+            {
+                "entry_id": {
+                    "$from_event": {
+                        "source": "payload.entries",
+                        "kind": "list",
+                        "field": "id",
+                        "not_in": "payload.acked",
+                        "prefer_event_changed": True,
+                        "pick": "first",
+                    }
+                }
+            },
+        )
 
         # Bob appends e2 -> alice's 0-LLM rule must ACTUALLY ack e2 (not silently replay e1!).
         self.assertTrue(
@@ -903,6 +917,235 @@ class TestV2M4ZeroStubIntegration(_M4IntegrationBase):
             [r for r in t_after_react["receipts"] if r["event"].get("entity_id") == moments_id],
             [],
         )
+
+    def test_cursorless_diy_simultaneous_dual_tickets_handled_cleanly_at_zero_llm(self) -> None:
+        clock = _ManualClock(80_000.0)
+        space = self.root / "dual_tickets"
+        alice = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        bob = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
+        alice.tick(model_step=None, now=80_001.0)
+
+        box_spec = OpenObjectSpec(
+            id="diy.ticket_box@bob",
+            kind="ticket_box",
+            owner="bob",
+            vis=("*",),
+            cap=frozenset({"read", "reversible"}),
+            payload={"tickets": [], "acked": []},
+            actions={
+                "push": ActionSpec(
+                    name="push",
+                    effect="reversible",
+                    cost=0.1,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    tickets = list(state['payload'].get('tickets', []))\n"
+                        "    batch = args.get('ticket_ids') or [args['ticket_id']]\n"
+                        "    for tid in batch:\n"
+                        "        tickets.append(str(tid))\n"
+                        "    return {'payload_patch': {'tickets': tickets}, 'state': 'fresh', 'result': list(batch)}\n"
+                    ),
+                ),
+                "ack": ActionSpec(
+                    name="ack",
+                    effect="reversible",
+                    cost=0.1,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    tid = str(args['ticket_id'])\n"
+                        "    acked = list(state['payload'].get('acked', []))\n"
+                        "    if tid in acked:\n"
+                        "        return {'result': {'ticket_id': tid, 'unchanged': True}, 'unchanged': True}\n"
+                        "    acked.append(tid)\n"
+                        "    return {'payload_patch': {'acked': acked}, 'result': {'ticket_id': tid}}\n"
+                    ),
+                ),
+            },
+        )
+        cases = [
+            {"action": "push", "args": {"ticket_id": "t0"}, "expect_ok": True},
+            {"action": "ack", "args": {"ticket_id": "t0"}, "expect_ok": True},
+        ]
+        self.assertTrue(bob.handle_tool_action(op="create", args={"spec": box_spec.to_dict()})["ok"])
+        self.assertTrue(bob.handle_tool_action(op="test", args={"object_id": box_spec.id, "test_cases": cases})["ok"])
+        self.assertTrue(bob.handle_tool_action(op="mount", args={"object_id": box_spec.id})["ok"])
+        alice.tick(model_step=None, now=80_005.0)
+
+        # Learn rule on t1 via model fallback (no explicit args_template).
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={"object_id": box_spec.id, "action": "push", "args": {"ticket_id": "t1"}},
+            )["ok"]
+        )
+        t1 = alice.tick(
+            model_step=lambda ctx: {
+                "action_kind": "invoke_object",
+                "target_object_id": box_spec.id,
+                "action_name": "ack",
+                "args": {"ticket_id": ctx["event"]["payload"]["tickets"][-1]},
+            },
+            now=80_010.0,
+        )
+        self.assertEqual(t1["llm_calls"], 1)
+        self.assertEqual(bob.kernel.get_entity(box_spec.id).payload["acked"], ["t1"])
+
+        # Bob pushes TWO new tickets [t2, t3] simultaneously in one write.
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={"object_id": box_spec.id, "action": "push", "args": {"ticket_ids": ["t2", "t3"]}},
+            )["ok"]
+        )
+        t_dual = alice.tick(
+            model_step=lambda _ctx: (_ for _ in ()).throw(AssertionError("expected 0-LLM replay on dual push")),
+            now=80_020.0,
+        )
+        self.assertEqual(t_dual["llm_calls"], 0)
+        dual_r = next(r for r in t_dual["receipts"] if r["event"].get("entity_id") == box_spec.id)
+        self.assertEqual((dual_r["path"], dual_r["y_k"], dual_r["llm_calls"]), ("tree_zero_llm", 1, 0))
+        # Picks t2 (first unacked among [t2, t3]) without re-acking t1.
+        self.assertEqual(bob.kernel.get_entity(box_spec.id).payload["acked"], ["t1", "t2"])
+
+        # Restart from disk, then enqueue follow-up + new t4: live payload refresh drains both t4 and remaining t3 at 0-LLM.
+        self.simulate_restart()
+        alice2 = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        bob2 = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
+        self.assertTrue(
+            bob2.handle_tool_action(
+                op="invoke",
+                args={"object_id": box_spec.id, "action": "push", "args": {"ticket_id": "t4"}},
+            )["ok"]
+        )
+        alice2.loop.enqueue_event(
+            {
+                "source": "passive_exposure",
+                "entity_id": box_spec.id,
+                "kind": "ticket_box",
+                "state": "fresh",
+                "payload": dict(bob2.kernel.get_entity(box_spec.id).payload),
+            }
+        )
+        t_drain = alice2.tick(
+            model_step=lambda _ctx: (_ for _ in ()).throw(AssertionError("expected 0-LLM drain after restart")),
+            now=80_030.0,
+        )
+        self.assertEqual(t_drain["llm_calls"], 0)
+        box_receipts = [r for r in t_drain["receipts"] if r["event"].get("entity_id") == box_spec.id]
+        self.assertEqual(len(box_receipts), 2)
+        self.assertTrue(all(r["path"] == "tree_zero_llm" and r["y_k"] == 1 for r in box_receipts))
+        self.assertEqual(set(bob2.kernel.get_entity(box_spec.id).payload["acked"]), {"t1", "t2", "t3", "t4"})
+
+    def test_cursorless_diy_retro_edit_older_item_follows_delta_across_restart(self) -> None:
+        clock = _ManualClock(90_000.0)
+        space = self.root / "retro_edit"
+        alice = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        bob = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
+        alice.tick(model_step=None, now=90_001.0)
+
+        board_spec = OpenObjectSpec(
+            id="diy.forum_board@bob",
+            kind="forum_board",
+            owner="bob",
+            vis=("*",),
+            cap=frozenset({"read", "reversible"}),
+            payload={"posts": []},
+            actions={
+                "upsert_post": ActionSpec(
+                    name="upsert_post",
+                    effect="reversible",
+                    cost=0.1,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    pid = str(args['id'])\n"
+                        "    text = str(args['text'])\n"
+                        "    posts = [dict(p) for p in state['payload'].get('posts', [])]\n"
+                        "    for p in posts:\n"
+                        "        if p.get('id') == pid:\n"
+                        "            p['text'] = text\n"
+                        "            p['rev'] = int(p.get('rev', 1)) + 1\n"
+                        "            return {'payload_patch': {'posts': posts}, 'state': 'fresh', 'result': pid}\n"
+                        "    posts.append({'id': pid, 'text': text, 'rev': 1, 'acks': 0})\n"
+                        "    return {'payload_patch': {'posts': posts}, 'state': 'fresh', 'result': pid}\n"
+                    ),
+                ),
+                "ack_post": ActionSpec(
+                    name="ack_post",
+                    effect="reversible",
+                    cost=0.1,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    pid = str(args['post_id'])\n"
+                        "    posts = [dict(p) for p in state['payload'].get('posts', [])]\n"
+                        "    for p in posts:\n"
+                        "        if p.get('id') == pid:\n"
+                        "            p['acks'] = int(p.get('acks', 0)) + 1\n"
+                        "            return {'payload_patch': {'posts': posts}, 'result': pid}\n"
+                        "    raise ValueError('unknown post ' + pid)\n"
+                    ),
+                ),
+            },
+        )
+        cases = [
+            {"action": "upsert_post", "args": {"id": "p0", "text": "init"}, "expect_ok": True},
+            {"action": "ack_post", "args": {"post_id": "p0"}, "expect_ok": True},
+        ]
+        self.assertTrue(bob.handle_tool_action(op="create", args={"spec": board_spec.to_dict()})["ok"])
+        self.assertTrue(bob.handle_tool_action(op="test", args={"object_id": board_spec.id, "test_cases": cases})["ok"])
+        self.assertTrue(bob.handle_tool_action(op="mount", args={"object_id": board_spec.id})["ok"])
+        alice.tick(model_step=None, now=90_005.0)
+
+        # 1. Bob posts p1 -> alice learns rule via model fallback.
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={"object_id": board_spec.id, "action": "upsert_post", "args": {"id": "p1", "text": "v1"}},
+            )["ok"]
+        )
+        t1 = alice.tick(
+            model_step=lambda _ctx: {
+                "action_kind": "invoke_object",
+                "target_object_id": board_spec.id,
+                "action_name": "ack_post",
+                "args": {"post_id": "p1"},
+            },
+            now=90_010.0,
+        )
+        self.assertEqual(t1["llm_calls"], 1)
+
+        # 2. Bob posts p2 -> alice acks p2 at 0-LLM (p2 now sits at list tail).
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={"object_id": board_spec.id, "action": "upsert_post", "args": {"id": "p2", "text": "v1"}},
+            )["ok"]
+        )
+        t2 = alice.tick(
+            model_step=lambda _ctx: (_ for _ in ()).throw(AssertionError("expected 0-LLM replay on p2")),
+            now=90_020.0,
+        )
+        self.assertEqual(t2["llm_calls"], 0)
+
+        # 3. Full process restart from disk, then bob goes back and edits older non-tail p1.
+        self.simulate_restart()
+        alice2 = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        bob2 = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
+        self.assertTrue(
+            bob2.handle_tool_action(
+                op="invoke",
+                args={"object_id": board_spec.id, "action": "upsert_post", "args": {"id": "p1", "text": "v2 edited"}},
+            )["ok"]
+        )
+        t3 = alice2.tick(
+            model_step=lambda _ctx: (_ for _ in ()).throw(AssertionError("expected 0-LLM replay on retro-edit p1")),
+            now=90_030.0,
+        )
+        self.assertEqual(t3["llm_calls"], 0)
+        r3 = next(r for r in t3["receipts"] if r["event"].get("entity_id") == board_spec.id)
+        self.assertEqual((r3["path"], r3["y_k"], r3["llm_calls"]), ("tree_zero_llm", 1, 0))
+        acks = {p["id"]: p["acks"] for p in bob2.kernel.get_entity(board_spec.id).payload["posts"]}
+        # Older edited item p1 gets the new ack (2), while untouched tail item p2 stays at 1.
+        self.assertEqual(acks, {"p1": 2, "p2": 1})
 
 
 if __name__ == "__main__":

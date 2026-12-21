@@ -176,6 +176,8 @@ class WorldV2Runtime:
                 kwargs: dict[str, Any] = {"kernel": self.kernel, "registry": self.registry, "agent_id": agent, "clock": self.clock}
                 if _accepts(factory, "allowed_cap"):
                     kwargs["allowed_cap"] = self.cap_ceiling
+                if _accepts(factory, "invoke_action"):
+                    kwargs["invoke_action"] = self._loop_invoke_action
                 self.loop = factory(**kwargs)
                 saved = self._read_loop_states().get(agent)
                 if isinstance(saved, dict):
@@ -256,7 +258,7 @@ class WorldV2Runtime:
         effect = (self._action_of(args) or {}).get("effect")
         return effect if effect in CAP_TOKENS else "reversible"
 
-    def _invoke_args(self, params: Mapping[str, Any]) -> dict[str, Any]:
+    def _invoke_args(self, params: Mapping[str, Any], *, now: float | None = None) -> dict[str, Any]:
         """Sandboxed actions have no clock: hand `now` to the actions whose code reads it, unless the caller did."""
         raw = params.get("args")
         if raw is not None and not isinstance(raw, Mapping):
@@ -264,8 +266,35 @@ class WorldV2Runtime:
         args = dict(raw or {})
         code = str((self._action_of(params) or {}).get("code") or "")
         if "now" not in args and _READS_NOW.search(code):
-            args["now"] = float(self.clock())
+            args["now"] = float(self.clock() if now is None else now)
         return args
+
+    def _loop_invoke_action(
+        self,
+        actor: str,
+        object_id: str,
+        action: str,
+        args: Mapping[str, Any],
+        *,
+        expected_version: int | None = None,
+        allowed_cap: frozenset[str] | None = None,
+        branch_id: str = "",
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Shared invoke entrypoint for the world loop so time-sensitive actions get fresh tick `now`."""
+        invoke_args = self._invoke_args(
+            {"object_id": object_id, "action": action, "args": args},
+            now=now,
+        )
+        return self.registry.invoke(
+            actor,
+            object_id,
+            action,
+            invoke_args,
+            expected_version=expected_version,
+            allowed_cap=allowed_cap,
+            branch_id=branch_id,
+        )
 
     def handle_tool_action(self, *, op: str, args: Mapping[str, Any] | None = None, actor_id: str | None = None) -> dict[str, Any]:
         """Run one DIY world primitive for `actor_id` (default: this agent) inside the capability ceiling."""

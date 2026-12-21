@@ -22,6 +22,7 @@ import json
 import sys
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -323,9 +324,18 @@ class TestFrozenPublicInterface(unittest.TestCase):
 
         import test_agent_package_layout as layout_mod
 
+        pkg_root = Path(wl.__file__).resolve().parents[1]
         patched_subpkgs = dict(layout_mod.EXPECTED_SUBPACKAGES)
-        patched_subpkgs["runtime"] = frozenset(patched_subpkgs["runtime"]) | {"world_loop"}
-        patched_only = frozenset(layout_mod.SUBPKG_ONLY_MODULES) | {"world_loop"}
+        runtime_extra = {"world_loop"}
+        if (pkg_root / "runtime" / "world_runtime.py").is_file():
+            runtime_extra.add("world_runtime")
+        patched_subpkgs["runtime"] = frozenset(patched_subpkgs["runtime"]) | runtime_extra
+        places_extra: set[str] = set()
+        if (pkg_root / "places" / "seed_objects.py").is_file():
+            places_extra.add("seed_objects")
+        if places_extra:
+            patched_subpkgs["places"] = frozenset(patched_subpkgs["places"]) | places_extra
+        patched_only = frozenset(layout_mod.SUBPKG_ONLY_MODULES) | runtime_extra | places_extra
         with mock.patch.object(layout_mod, "EXPECTED_SUBPACKAGES", patched_subpkgs), mock.patch.object(
             layout_mod, "SUBPKG_ONLY_MODULES", patched_only
         ):
@@ -1170,6 +1180,570 @@ class TestCounterexampleSplitPruningAndFatigueRotation(unittest.TestCase):
             self.assertEqual(r_dormant[0].path, "dormant")
             self.assertTrue(r_dormant[0].event["expired"])
             self.assertFalse(kernel.get_entity("diy.reminder").payload["completed"])
+
+
+class TestCursorlessDiyGeneralizationAndObjectiveTargetOutcome(unittest.TestCase):
+    """(6) Cursor-less DIY generalization, event-delta targeting (#578/#583), and objective y_k."""
+
+    def _build_cursorless_ticket_box_spec(self, *, idempotent: bool = True) -> OpenObjectSpec:
+        ack_code = (
+            "def run(state, args, ctx):\n"
+            "    tid = str(args['ticket_id'])\n"
+            "    acked = list(state.get('acked', []))\n"
+            "    if tid not in acked:\n"
+            "        acked.append(tid)\n"
+            "    return {'payload_patch': {'acked': acked}, 'result': {'acked': tid}}\n"
+            if idempotent
+            else "def run(state, args, ctx):\n"
+            "    tid = str(args['ticket_id'])\n"
+            "    acked = list(state.get('acked', []))\n"
+            "    acked.append(tid)\n"
+            "    return {'payload_patch': {'acked': acked}, 'result': {'acked': tid}}\n"
+        )
+        return OpenObjectSpec(
+            id="diy.cursorless_tickets",
+            kind="ticket_box",
+            owner="alice",
+            vis=("alice", "bob"),
+            cap=frozenset({"read", "reversible"}),
+            payload={"tickets": [], "acked": []},
+            actions={
+                "push": ActionSpec(
+                    name="push",
+                    effect="reversible",
+                    cost=0.1,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    tickets = list(state.get('tickets', []))\n"
+                        "    raw_ids = args.get('ticket_ids')\n"
+                        "    if isinstance(raw_ids, list):\n"
+                        "        tickets.extend(str(x) for x in raw_ids)\n"
+                        "    else:\n"
+                        "        tickets.append(str(args['ticket_id']))\n"
+                        "    return {'payload_patch': {'tickets': tickets}, 'result': len(tickets)}\n"
+                    ),
+                ),
+                "ack": ActionSpec(
+                    name="ack",
+                    effect="reversible",
+                    cost=0.15,
+                    code=ack_code,
+                ),
+                "list_unacked": ActionSpec(
+                    name="list_unacked",
+                    effect="read",
+                    cost=0.05,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    acked = set(state.get('acked', []))\n"
+                        "    return {'result': [t for t in state.get('tickets', []) if t not in acked]}\n"
+                    ),
+                ),
+            },
+        )
+
+    def test_probe2_cursorless_ticket_box_absorbs_set_diff_and_survives_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel, registry, clock = _create_world_stack(tmp)
+            _register_principal(kernel, "alice", vis=(PUBLIC_VIS,))
+            _register_principal(kernel, "bob", vis=(PUBLIC_VIS,))
+
+            spec = self._build_cursorless_ticket_box_spec(idempotent=True)
+            _mount_spec(
+                registry,
+                "alice",
+                spec,
+                [
+                    {"action": "push", "args": {"ticket_id": "t0"}, "expect_ok": True},
+                    {"action": "ack", "args": {"ticket_id": "t0"}, "expect_ok": True},
+                ],
+                allowed_vis=("alice", "bob"),
+            )
+
+            loop = TreeFirstWorldLoop(kernel=kernel, registry=registry, agent_id="alice")
+
+            # Bob pushes t1; payload has ONLY `tickets` and `acked` lists (zero cursor fields).
+            clock.now = 1010.0
+            self.assertTrue(
+                registry.invoke(
+                    "bob",
+                    "diy.cursorless_tickets",
+                    "push",
+                    {"ticket_id": "t1"},
+                    allowed_cap=frozenset({"read", "reversible"}),
+                )["ok"]
+            )
+
+            r1 = loop.step(
+                model_step=lambda ctx: {
+                    "action_kind": "invoke_object",
+                    "target_object_id": "diy.cursorless_tickets",
+                    "action_name": "ack",
+                    "args": {"ticket_id": ctx["event"]["payload"]["tickets"][-1]},
+                },
+                now=1012.0,
+            )
+            self.assertEqual((r1[0].path, r1[0].llm_calls, r1[0].y_k), ("model_fallback", 1, 1))
+            self.assertIsNotNone(r1[0].absorbed_node_id)
+            ent1 = kernel.get_entity("diy.cursorless_tickets")
+            self.assertEqual((ent1.payload["tickets"], ent1.payload["acked"]), (["t1"], ["t1"]))
+
+            # Simulate process restart via JSON snapshot/restore.
+            snap_json = json.dumps(loop.snapshot(), allow_nan=False)
+            clock2 = _ManualClock(1020.0)
+            kernel2 = WorldKernel(Path(tmp) / "kernel.json", clock=clock2)
+            registry2 = OpenObjectRegistry(kernel2, state_path=Path(tmp) / "objects.json")
+            loop2 = TreeFirstWorldLoop(kernel=kernel2, registry=registry2, agent_id="alice")
+            loop2.restore(json.loads(snap_json))
+
+            # Bob pushes t2 -> absorbed 0-LLM rule generalizes to t2!
+            self.assertTrue(
+                registry2.invoke(
+                    "bob",
+                    "diy.cursorless_tickets",
+                    "push",
+                    {"ticket_id": "t2"},
+                    allowed_cap=frozenset({"read", "reversible"}),
+                )["ok"]
+            )
+            r2 = loop2.step(
+                model_step=lambda _ctx: (_ for _ in ()).throw(
+                    AssertionError("model must not be called for t2")
+                ),
+                now=1025.0,
+            )
+            self.assertEqual((r2[0].path, r2[0].llm_calls, r2[0].y_k), ("tree_zero_llm", 0, 1))
+            ent2 = kernel2.get_entity("diy.cursorless_tickets")
+            self.assertEqual(
+                (ent2.payload["tickets"], ent2.payload["acked"]),
+                (["t1", "t2"], ["t1", "t2"]),
+            )
+
+    def test_simultaneous_two_tickets_and_consecutive_exposures_fifo_target_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel, registry, clock = _create_world_stack(tmp)
+            _register_principal(kernel, "alice", vis=(PUBLIC_VIS,))
+            _register_principal(kernel, "bob", vis=(PUBLIC_VIS,))
+
+            spec = self._build_cursorless_ticket_box_spec(idempotent=False)
+            _mount_spec(
+                registry,
+                "alice",
+                spec,
+                [{"action": "push", "args": {"ticket_id": "t0"}, "expect_ok": True}],
+                allowed_vis=("alice", "bob"),
+            )
+            loop = TreeFirstWorldLoop(kernel=kernel, registry=registry, agent_id="alice")
+
+            # Learn rule on t1.
+            clock.now = 1010.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_id": "t1"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r1 = loop.step(
+                model_step=lambda ctx: {
+                    "action_kind": "invoke_object",
+                    "target_object_id": "diy.cursorless_tickets",
+                    "action_name": "ack",
+                    "args": {"ticket_id": ctx["event"]["payload"]["tickets"][-1]},
+                },
+                now=1011.0,
+            )
+            self.assertEqual(r1[0].y_k, 1)
+
+            # Bob pushes TWO new tickets [t2, t3] simultaneously in one write!
+            clock.now = 1020.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_ids": ["t2", "t3"]},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r_batch = loop.step(model_step=None, now=1021.0)
+            self.assertEqual(len(r_batch), 1)
+            self.assertEqual((r_batch[0].path, r_batch[0].llm_calls, r_batch[0].y_k), ("tree_zero_llm", 0, 1))
+            # Handled exactly t2 (FIFO among newly arrived [t2, t3]), without re-acking t1 or double-mutating!
+            self.assertEqual(
+                kernel.get_entity("diy.cursorless_tickets").payload["acked"],
+                ["t1", "t2"],
+            )
+
+            # Back-to-back queued follow-up + new t4 in the SAME step() refreshes live payload and drains t3 -> t4!
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_id": "t4"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            loop.enqueue_event(
+                {
+                    "source": "passive_exposure",
+                    "entity_id": "diy.cursorless_tickets",
+                    "kind": "ticket_box",
+                    "state": "fresh",
+                    "payload": deepcopy(kernel.get_entity("diy.cursorless_tickets").payload),
+                }
+            )
+            r_drain = loop.step(model_step=None, now=1025.0)
+            self.assertEqual(len(r_drain), 2)
+            self.assertTrue(all(r.path == "tree_zero_llm" and r.y_k == 1 for r in r_drain))
+            # Event 1 follows t4's incoming event delta ("t4"), then Event 2 refreshes live payload and drains "t3"!
+            self.assertEqual(
+                kernel.get_entity("diy.cursorless_tickets").payload["acked"],
+                ["t1", "t2", "t4", "t3"],
+            )
+
+    def test_retro_update_on_older_item_follows_event_delta_instead_of_list_tail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel, registry, clock = _create_world_stack(tmp)
+            _register_principal(kernel, "alice", vis=(PUBLIC_VIS,))
+            _register_principal(kernel, "bob", vis=(PUBLIC_VIS,))
+
+            board_spec = OpenObjectSpec(
+                id="diy.cursorless_board",
+                kind="forum_board",
+                owner="alice",
+                vis=("alice", "bob"),
+                cap=frozenset({"read", "reversible"}),
+                payload={"posts": []},
+                actions={
+                    "upsert_post": ActionSpec(
+                        name="upsert_post",
+                        effect="reversible",
+                        cost=0.1,
+                        code=(
+                            "def run(state, args, ctx):\n"
+                            "    pid = str(args['id'])\n"
+                            "    text = str(args['text'])\n"
+                            "    posts = [dict(p) for p in state.get('posts', [])]\n"
+                            "    for p in posts:\n"
+                            "        if p.get('id') == pid:\n"
+                            "            p['text'] = text\n"
+                            "            p['rev'] = int(p.get('rev', 1)) + 1\n"
+                            "            return {'payload_patch': {'posts': posts}, 'result': pid}\n"
+                            "    posts.append({'id': pid, 'text': text, 'rev': 1, 'alice_acks': 0})\n"
+                            "    return {'payload_patch': {'posts': posts}, 'result': pid}\n"
+                        ),
+                    ),
+                    "ack_post": ActionSpec(
+                        name="ack_post",
+                        effect="reversible",
+                        cost=0.1,
+                        code=(
+                            "def run(state, args, ctx):\n"
+                            "    pid = str(args['post_id'])\n"
+                            "    posts = [dict(p) for p in state.get('posts', [])]\n"
+                            "    for p in posts:\n"
+                            "        if p.get('id') == pid:\n"
+                            "            p['alice_acks'] = int(p.get('alice_acks', 0)) + 1\n"
+                            "            return {'payload_patch': {'posts': posts}, 'result': pid}\n"
+                            "    raise ValueError(f'unknown post {pid}')\n"
+                        ),
+                    ),
+                },
+            )
+            _mount_spec(
+                registry,
+                "alice",
+                board_spec,
+                [
+                    {"action": "upsert_post", "args": {"id": "p0", "text": "init"}, "expect_ok": True},
+                    {"action": "ack_post", "args": {"post_id": "p0"}, "expect_ok": True},
+                ],
+                allowed_vis=("alice", "bob"),
+            )
+            loop = TreeFirstWorldLoop(kernel=kernel, registry=registry, agent_id="alice")
+
+            # 1. Bob creates p1 -> model acks p1 -> rule absorbed.
+            clock.now = 1010.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_board",
+                "upsert_post",
+                {"id": "p1", "text": "first post"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r1 = loop.step(
+                model_step=lambda _ctx: {
+                    "action_kind": "invoke_object",
+                    "target_object_id": "diy.cursorless_board",
+                    "action_name": "ack_post",
+                    "args": {"post_id": "p1"},
+                },
+                now=1011.0,
+            )
+            self.assertEqual((r1[0].path, r1[0].y_k), ("model_fallback", 1))
+            self.assertIsNotNone(r1[0].absorbed_node_id)
+
+            # 2. Bob creates p2 -> 0-LLM rule acks p2.
+            clock.now = 1020.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_board",
+                "upsert_post",
+                {"id": "p2", "text": "second post"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r2 = loop.step(model_step=None, now=1021.0)
+            self.assertEqual((r2[0].path, r2[0].llm_calls, r2[0].y_k), ("tree_zero_llm", 0, 1))
+
+            # 3. Restart via snapshot/restore, then Bob goes BACK and edits older p1 while p2 is at tail!
+            snap = json.loads(json.dumps(loop.snapshot(), allow_nan=False))
+            clock3 = _ManualClock(1030.0)
+            kernel3 = WorldKernel(Path(tmp) / "kernel.json", clock=clock3)
+            registry3 = OpenObjectRegistry(kernel3, state_path=Path(tmp) / "objects.json")
+            loop3 = TreeFirstWorldLoop(kernel=kernel3, registry=registry3, agent_id="alice")
+            loop3.restore(snap)
+
+            registry3.invoke(
+                "bob",
+                "diy.cursorless_board",
+                "upsert_post",
+                {"id": "p1", "text": "first post edited by bob"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r3 = loop3.step(model_step=None, now=1031.0)
+            self.assertEqual((r3[0].path, r3[0].llm_calls, r3[0].y_k), ("tree_zero_llm", 0, 1))
+            posts_after = {
+                p["id"]: p["alice_acks"]
+                for p in kernel3.get_entity("diy.cursorless_board").payload["posts"]
+            }
+            # p1 got the second ack (2), while untouched tail p2 stayed at 1!
+            self.assertEqual(posts_after, {"p1": 2, "p2": 1})
+
+    def test_idempotent_repeat_write_scores_objective_yk_zero_despite_version_bump(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel, registry, clock = _create_world_stack(tmp)
+            _register_principal(kernel, "alice", vis=(PUBLIC_VIS,))
+            _register_principal(kernel, "bob", vis=(PUBLIC_VIS,))
+
+            spec = self._build_cursorless_ticket_box_spec(idempotent=True)
+            _mount_spec(
+                registry,
+                "alice",
+                spec,
+                [{"action": "push", "args": {"ticket_id": "t0"}, "expect_ok": True}],
+                allowed_vis=("alice", "bob"),
+            )
+            # Attach a downstream dependent object referencing `diy.cursorless_tickets` to verify that
+            # kernel `exposed` bumps and downstream `stale` ripples on a no-op write never trick y_k into 1!
+            dep_spec = OpenObjectSpec(
+                id="diy.ticket_watcher",
+                kind="watcher",
+                owner="alice",
+                vis=("alice",),
+                cap=frozenset({"read", "reversible"}),
+                refs=("diy.cursorless_tickets",),
+                payload={"digest": 0},
+                actions={
+                    "sync": ActionSpec(
+                        name="sync",
+                        effect="reversible",
+                        cost=0.05,
+                        code="def run(state, args, ctx):\n    return {'state': 'fresh', 'result': True}\n",
+                    )
+                },
+            )
+            _mount_spec(
+                registry,
+                "alice",
+                dep_spec,
+                [{"action": "sync", "args": {}, "expect_ok": True}],
+                allowed_vis=("alice",),
+            )
+
+            # Pre-install a defective hardcoded literal rule `ack(ticket_id="t1")`.
+            stale_rule = TreeRule(
+                node_id="rule.hardcoded_t1",
+                match={"source": "passive_exposure", "entity_id": "diy.cursorless_tickets"},
+                action_kind="invoke_object",
+                target_object_id="diy.cursorless_tickets",
+                action_name="ack",
+                args_template={"ticket_id": "t1"},
+                soft=True,
+            )
+            loop = TreeFirstWorldLoop(
+                kernel=kernel,
+                registry=registry,
+                agent_id="alice",
+                rules=[stale_rule],
+                prune_threshold=2,
+            )
+
+            # On t1, hardcoded rule legitimately changes `acked: [] -> ["t1"]` -> y_k == 1.
+            clock.now = 1010.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_id": "t1"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r1 = loop.step(model_step=None, now=1011.0)
+            by_eid1 = {r.event.get("entity_id"): r for r in r1}
+            self.assertEqual(
+                (by_eid1["diy.cursorless_tickets"].path, by_eid1["diy.cursorless_tickets"].y_k),
+                ("tree_zero_llm", 1),
+            )
+            # Reset downstream watcher to `fresh` before t2 so a no-op write would ripple it if write_entity runs.
+            registry.invoke(
+                "alice",
+                "diy.ticket_watcher",
+                "sync",
+                {},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            loop._seen_entity_versions["diy.ticket_watcher"] = kernel.get_entity("diy.ticket_watcher").version
+
+            # On t2, hardcoded rule runs `ack("t1")` again: semantic payload `acked` stays `["t1"]` ->
+            # MUST score y_k == 0 whether `open_objects` calls `write_entity` (standalone) or skips no-op writes (PR #860)!
+            clock.now = 1020.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_id": "t2"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            v_before_t2 = kernel.get_entity("diy.cursorless_tickets").version
+            r2 = loop.step(model_step=None, now=1021.0)
+            by_eid2 = {r.event.get("entity_id"): r for r in r2}
+            rec_t2 = by_eid2["diy.cursorless_tickets"]
+            v_after_t2 = kernel.get_entity("diy.cursorless_tickets").version
+            self.assertGreaterEqual(v_after_t2, v_before_t2)
+            self.assertEqual((rec_t2.path, rec_t2.llm_calls, rec_t2.y_k), ("tree_zero_llm", 0, 0))
+            self.assertEqual(loop.list_rules()[0].negative_streak, 1)
+            self.assertEqual(kernel.get_entity("diy.cursorless_tickets").payload["acked"], ["t1"])
+
+    def test_non_idempotent_wrong_target_mutation_scores_yk_zero_and_splits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel, registry, clock = _create_world_stack(tmp)
+            _register_principal(kernel, "alice", vis=(PUBLIC_VIS,))
+            _register_principal(kernel, "bob", vis=(PUBLIC_VIS,))
+
+            # Non-idempotent `ack` appends blindly to `acked` even for already-acked `"t1"`.
+            spec = self._build_cursorless_ticket_box_spec(idempotent=False)
+            _mount_spec(
+                registry,
+                "alice",
+                spec,
+                [{"action": "push", "args": {"ticket_id": "t0"}, "expect_ok": True}],
+                allowed_vis=("alice", "bob"),
+            )
+            stale_rule = TreeRule(
+                node_id="rule.non_idempotent_stale_t1",
+                match={"source": "passive_exposure", "entity_id": "diy.cursorless_tickets"},
+                action_kind="invoke_object",
+                target_object_id="diy.cursorless_tickets",
+                action_name="ack",
+                args_template={"ticket_id": "t1"},
+                soft=True,
+            )
+            loop = TreeFirstWorldLoop(
+                kernel=kernel,
+                registry=registry,
+                agent_id="alice",
+                rules=[stale_rule],
+                prune_threshold=2,
+            )
+
+            # Step 1: t1 arrives -> ack("t1") -> y_k == 1.
+            clock.now = 1010.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_id": "t1"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            self.assertEqual(loop.step(model_step=None, now=1011.0)[0].y_k, 1)
+
+            # Step 2: t2 arrives -> stale rule appends duplicate "t1" (`acked == ["t1", "t1"]`, payload changed!),
+            # YET target-alignment detects "t1" is an unchanged old item while event delta is {"t2"} -> y_k == 0!
+            clock.now = 1020.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_id": "t2"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r_wrong = loop.step(model_step=None, now=1021.0)[0]
+            self.assertEqual(
+                kernel.get_entity("diy.cursorless_tickets").payload["acked"],
+                ["t1", "t1"],
+            )
+            self.assertEqual(r_wrong.y_k, 0)
+            self.assertEqual(loop.list_rules()[0].negative_streak, 1)
+
+    def test_pure_read_action_in_model_fallback_is_not_absorbed_into_st(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel, registry, clock = _create_world_stack(tmp)
+            _register_principal(kernel, "alice", vis=(PUBLIC_VIS,))
+            _register_principal(kernel, "bob", vis=(PUBLIC_VIS,))
+
+            spec = self._build_cursorless_ticket_box_spec(idempotent=True)
+            _mount_spec(
+                registry,
+                "alice",
+                spec,
+                [{"action": "list_unacked", "args": {}, "expect_ok": True}],
+                allowed_vis=("alice", "bob"),
+            )
+            loop = TreeFirstWorldLoop(kernel=kernel, registry=registry, agent_id="alice")
+
+            clock.now = 1010.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_id": "t1"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r_read = loop.step(
+                model_step=lambda _ctx: {
+                    "action_kind": "invoke_object",
+                    "target_object_id": "diy.cursorless_tickets",
+                    "action_name": "list_unacked",
+                    "args": {},
+                },
+                now=1011.0,
+            )[0]
+            self.assertEqual((r_read.path, r_read.llm_calls, r_read.y_k), ("model_fallback", 1, 1))
+            self.assertIsNone(r_read.absorbed_node_id)
+            self.assertEqual(loop.list_rules(), [])
+
+            # Subsequent t2 is NOT swallowed by any 0-LLM read rule: model_step is invoked and acks t2!
+            clock.now = 1020.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_id": "t2"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            wakes = 0
+
+            def ack_latest(ctx: dict) -> dict:
+                nonlocal wakes
+                wakes += 1
+                return {
+                    "action_kind": "invoke_object",
+                    "target_object_id": "diy.cursorless_tickets",
+                    "action_name": "ack",
+                    "args": {"ticket_id": ctx["event"]["payload"]["tickets"][-1]},
+                }
+
+            r_write = loop.step(model_step=ack_latest, now=1021.0)[0]
+            self.assertEqual(wakes, 1)
+            self.assertEqual((r_write.path, r_write.y_k), ("model_fallback", 1))
+            self.assertIsNotNone(r_write.absorbed_node_id)
 
 
 if __name__ == "__main__":
