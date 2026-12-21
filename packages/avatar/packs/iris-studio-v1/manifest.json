@@ -5,6 +5,10 @@
   "atlas_id": "atlas-natural-v7",
   "trig_lut_sha256": "a27c332f93dac7313e2e0ec04c25edbb1198e028f962645bb1daefa8ae3ffd4e",
   "asset_schema": "digital-asset-v1",
+  "projected_2d": {
+    "module": "projection.mjs",
+    "export": "createPortraitPlan"
+  },
   "asset_projection": {
     "fields": [
       "id",
@@ -37,8 +41,8 @@
         "name": "optic_core",
         "parent": "root",
         "x": 0,
-        "y": -0.06,
-        "z": 0.1,
+        "y": 0,
+        "z": 0,
         "rx_deg": 0,
         "ry_deg": 0,
         "rz_deg": 0,
@@ -47,28 +51,27 @@
       {
         "name": "optic_0",
         "parent": "optic_core",
-        "x": -0.22,
+        "x": -0.2735,
         "y": 0,
         "z": 0,
         "rx_deg": 0,
         "ry_deg": 0,
         "rz_deg": 0,
-        "scale": 0.14
+        "scale": 1
       },
       {
         "name": "optic_1",
         "parent": "optic_core",
-        "x": 0.22,
+        "x": 0.2735,
         "y": 0,
         "z": 0,
         "rx_deg": 0,
         "ry_deg": 0,
         "rz_deg": 0,
-        "scale": 0.14
+        "scale": 1
       }
     ],
     "optical_frames": [
-      "optic_core",
       "optic_0",
       "optic_1"
     ]

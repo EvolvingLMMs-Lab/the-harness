@@ -15,6 +15,7 @@ import {
   portraitSvg,
 } from "../packs/iris-studio-v1/look/portrait.mjs";
 import daily, { dailyKeys, scan } from "../packs/iris-studio-v1/look/seeds.mjs";
+import { createPortraitPlan } from "../packs/iris-studio-v1/projection.mjs";
 
 const pack = new URL("../packs/iris-studio-v1/", import.meta.url);
 const file = (name) => readFileSync(new URL(name, pack));
@@ -40,7 +41,8 @@ test("manifest specifies the shared LUT, reference frames and structured asset p
   }
   assert.equal(sha(lut), manifest.trig_lut_sha256);
   const { frames, optical_frames } = manifest.skeleton_3d;
-  assert.deepEqual(optical_frames, ["optic_core", "optic_0", "optic_1"]);
+  assert.deepEqual(optical_frames, ["optic_0", "optic_1"]);
+  assert.deepEqual(manifest.projected_2d, { module: "projection.mjs", export: "createPortraitPlan" });
   assert.deepEqual(frames.map((f) => [f.name, f.parent]), [
     ["root", null],
     ["optic_core", "root"],
@@ -49,10 +51,78 @@ test("manifest specifies the shared LUT, reference frames and structured asset p
   ]);
   for (const f of frames) {
     assert.ok([f.x, f.y, f.z, f.rx_deg, f.ry_deg, f.rz_deg, f.scale].every(Number.isFinite));
-    assert.ok(f.scale > 0);
+    assert.equal(f.z, 0);
+    assert.equal(f.scale, 1);
   }
   assert.ok(frames[2].x < 0 && frames[2].x === -frames[3].x);
   assert.deepEqual(manifest.gallery.sizes, [24, 34, 128, 256]);
+});
+
+const cosDeg = (degrees) => Math.cos(degrees * Math.PI / 180);
+
+function checkPlane(t) {
+  for (const n of [t.x, t.y, t.z]) assert.ok(Math.abs(n) <= 1);
+  for (const n of [t.rx_deg, t.ry_deg, t.rz_deg]) assert.ok(Math.abs(n) <= 360);
+  assert.ok(t.scale >= 0.0001 && t.scale <= 4);
+  assert.equal(t.z, 0);
+  assert.ok(t.rx_deg === 0 || t.ry_deg === 0);
+  return [t.scale * cosDeg(t.ry_deg), t.scale * cosDeg(t.rx_deg)];
+}
+
+test("one pre-issuance layout keeps both eyes on the head at all four sizes", () => {
+  for (const seed of seeds) {
+    for (const mascot of [false, true]) {
+      const key = derive(seed, mascot ? "mascot" : "portrait");
+      const v = outfit(key, mascot);
+      const { skeleton_3d: rig, assets, mounts } = createPortraitPlan(key, mascot);
+      const [x, y, sx, sy] = v.head ?? [150, 174, 1, 1];
+      const [root, core, ...eyes] = rig.frames;
+      assert.deepEqual(root, manifest.skeleton_3d.frames[0]);
+      assert.equal(core.name, "optic_core");
+      assert.equal(core.parent, root.name);
+      assert.deepEqual(checkPlane(core), [1, 1]);
+      assert.deepEqual(rig.optical_frames, ["optic_0", "optic_1"]);
+      assert.deepEqual(eyes.map((f) => f.name), rig.optical_frames);
+      assert.ok(Math.abs(core.rz_deg + v.tilt) < 1e-6);
+      assert.equal(assets.length, v.assets.length);
+      assert.equal(mounts.length, assets.length);
+      for (const [i, { id, instance_seed, layers }] of v.assets.entries()) {
+        assert.deepEqual(assets[i], { asset_id: id, instance_seed, descriptor: { layers } });
+        const m = mounts[i];
+        assert.equal(m.asset_id, id);
+        assert.equal(m.frame_name, core.name);
+        assert.deepEqual([m.opacity, m.blend_mode], [1, "normal"]);
+        assert.deepEqual([m.transform.x, m.transform.y, m.transform.rz_deg], [0, 0, 0]);
+        const [mx, my] = checkPlane(m.transform);
+        assert.ok(Math.abs(mx * 300 / 400 - sx) < 1e-6);
+        assert.ok(Math.abs(my * 300 / 400 - sy) < 1e-6);
+      }
+      // Project the frames independently of the adapter, before runtime LUT rounding.
+      for (const [i, eye] of eyes.entries()) {
+        assert.equal(eye.parent, core.name);
+        assert.deepEqual([eye.y, eye.rz_deg], [0, 0]);
+        const [ex, ey] = checkPlane(eye);
+        const dx = (i - 0.5) * v.gap * sx;
+        const angle = -core.rz_deg * Math.PI / 180;
+        for (const n of manifest.gallery.sizes) {
+          const px = (1 + core.x + eye.x * Math.cos(angle)) * n / 2;
+          const py = (1 - core.y + eye.x * Math.sin(angle)) * n / 2;
+          assert.ok(Math.abs(px - (x + dx * cosDeg(v.tilt)) * n / 300) < 0.001);
+          const sinTilt = Math.sin(v.tilt * Math.PI / 180);
+          assert.ok(Math.abs(py - (y + dx * sinTilt) * n / 300) < 0.001);
+          const height = v.height * sy;
+          const width = 0.18 * v.width * sx + 0.82 * height / (n < 48 ? 2.38 : 2.75);
+          const projected = (n < 48 ? 15.67 : 14.13) * ex * n / 200;
+          assert.ok(Math.abs(projected - width * n / 300) < (n < 48 ? 0.08 : 0.001));
+          assert.ok(Math.abs(33 * ey * n / 200 - height * n / 300) < 0.001);
+          if (seed === daily[0] && !mascot && i === 0 && n === 128) {
+            assert.ok(Math.hypot(px - 34.49, py - 76.88) < 0.02);
+            assert.ok(Math.abs(projected - 7.45) < 0.01);
+          }
+        }
+      }
+    }
+  }
 });
 
 test("frozen gallery is byte exact, LF only and self contained", () => {
@@ -74,7 +144,7 @@ test("frozen gallery is byte exact, LF only and self contained", () => {
     sha(Buffer.concat(bytes)),
     "3e9daaae957ba6d80e710515c194c962c782e1e762613e3fb08a00bc0735cfae",
   );
-  for (const data of [...bytes, file("manifest.json"), readFileSync(new URL(import.meta.url))]) {
+  for (const data of [...bytes, file("manifest.json"), file("projection.mjs"), readFileSync(new URL(import.meta.url))]) {
     assert.ok(!data.includes(13));
   }
   for (const data of bytes) {
