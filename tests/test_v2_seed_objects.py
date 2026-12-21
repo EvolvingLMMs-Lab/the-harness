@@ -613,6 +613,67 @@ class RippleTests(SeedWorldCase):
         self.assertEqual((refused["ok"], refused["error"]), (False, "boundary_denied"))
         self.assertEqual(self.kernel.boundary_refusals, refusals + 1)
 
+    def test_each_payload_names_what_the_object_is_about_under_the_argument_its_actions_take(self):
+        def cursor(object_id: str, key: str):
+            return self.entity(object_id).payload[key]
+
+        self.assertEqual(
+            [cursor(self.feed, "item_id"), cursor(self.bench, "name"), cursor(self.chat, "seq"),
+             cursor(self.stream, "post_id"), cursor(self.calendar, "cid")],
+            [None, None, 0, None, None],
+        )
+        # Feed: the unread item that expires first; after the clock fired, still the one that expired.
+        self.done("alice", self.feed, "ingest_item", item_id="n3", title="t", body="")
+        self.assertEqual(cursor(self.feed, "item_id"), "n3")
+        self.done("alice", self.feed, "ingest_item", item_id="n2", title="t", body="", ttl_s=600)
+        self.done("alice", self.feed, "ingest_item", item_id="n1", title="t", body="", ttl_s=60)
+        self.assertEqual(cursor(self.feed, "item_id"), "n1")
+        self.tick(1060.0)
+        self.assertEqual((self.entity(self.feed).state, cursor(self.feed, "item_id")), ("stale", "n1"))
+        for read, then in (("n1", "n2"), ("n2", "n3"), ("n3", None)):
+            self.done("alice", self.feed, "mark_read", item_id=read)
+            self.assertEqual(cursor(self.feed, "item_id"), then)
+
+        # Calendar: the commitment due next; once something is overdue, the one overdue longest.
+        self.done("alice", self.calendar, "schedule_commitment", cid="c2", title="t", due_at=1300.0)
+        self.done("alice", self.calendar, "schedule_commitment", cid="c1", title="t", due_at=1100.0)
+        self.assertEqual(cursor(self.calendar, "cid"), "c1")
+        self.tick(1100.0)
+        self.assertEqual((self.entity(self.calendar).state, cursor(self.calendar, "cid")), ("stale", "c1"))
+        self.done("alice", self.calendar, "complete_commitment", cid="c1")
+        self.assertEqual(cursor(self.calendar, "cid"), "c2")
+        self.tick(1300.0)
+        self.done("alice", self.calendar, "schedule_commitment", cid="c0", title="t", due_at=1200.0)
+        self.assertEqual(cursor(self.calendar, "cid"), "c0")
+        self.done("alice", self.calendar, "complete_commitment", cid="c0")
+        self.assertEqual(cursor(self.calendar, "cid"), "c2")
+        self.done("alice", self.calendar, "complete_commitment", cid="c2")
+        self.assertIsNone(cursor(self.calendar, "cid"))
+
+        # Moments: the latest post. Chat: the last message. Gestures and acknowledgements leave them.
+        self.done("alice", self.stream, "publish_post", post_id="p1", text="t")
+        self.done("alice", self.stream, "publish_post", post_id="p2", text="t")
+        self.done("bob", self.stream, "react_post", post_id="p1", tag="seen")
+        self.assertEqual(cursor(self.stream, "post_id"), "p2")
+        self.done("alice", self.chat, "post_message", text="one")
+        self.done("bob", self.chat, "post_message", text="two")
+        self.done("alice", self.chat, "ack_read", seq=1)
+        self.assertEqual(cursor(self.chat, "seq"), 2)
+
+        # Workbench: the artifact recorded last, or the first one found behind its references.
+        self.done("alice", self.bench, "record_artifact", name="a", digest="d", refs=[self.stream])
+        self.done("alice", self.bench, "record_artifact", name="b", digest="d")
+        self.assertEqual(cursor(self.bench, "name"), "b")
+        self.done("alice", self.stream, "publish_post", post_id="p3", text="t")
+        self.done("alice", self.bench, "run_check", name="b", passed=True, summary="")
+        self.assertEqual(cursor(self.bench, "name"), "a")
+        self.done("alice", self.bench, "record_artifact", name="b", digest="d2")
+        self.assertEqual(cursor(self.bench, "name"), "a")
+        self.done("alice", self.bench, "record_artifact", name="a", digest="d2", refs=[self.stream])
+        self.assertEqual(cursor(self.bench, "name"), "a")
+        self.done("alice", self.bench, "record_artifact", name="b", digest="d3")
+        self.assertEqual(cursor(self.bench, "name"), "b")
+
     def test_a_wearable_is_put_on_and_taken_off_through_the_same_protocol(self):
         lens = build_wearable_seed_spec(
             object_id="lens.amber@alice", owner="alice", anchor="eye.left", geometry={"radius": 0.5},

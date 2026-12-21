@@ -19,6 +19,9 @@ Conventions shared by the seeds
 * A sandboxed action has no clock. Time reaches it as the optional `now` argument and as
   the kernel's `expired_at` receipt; the object keeps the latest it has seen in `clock`.
 * Lists kept in a payload are bounded (`MAX_ITEMS`), so the world state stays bounded.
+* Each payload carries a cursor named after the argument its actions take (`item_id`,
+  `name`, `seq`, `post_id`, `cid`): the one thing the object is about right now. A
+  declarative rule that reacts to the object reads its argument there.
 """
 
 from __future__ import annotations
@@ -182,9 +185,12 @@ def outcome(payload, items, clock, result):
     settle(items, clock)
     items = trim(items)
     live, due = settle(items, clock)
+    dated = [item for item in live if item.get("expires_at") is not None]
+    focus = min(dated, key=lambda item: item["expires_at"]) if dated else (live[0] if live else None)
     result["unread"] = len(live)
     return {
         "payload_patch": {"items": items, "clock": clock, "unread": len(live),
+                          "item_id": None if focus is None else focus["id"],
                           "next_seq": payload.get("next_seq", 1) + 1},
         "state": "unread" if live else "ok",
         "expires_at": due,
@@ -286,9 +292,15 @@ def outcome(state, ctx, artifacts, deps, checks, result):
         raise ValueError("a workbench cannot depend on itself")
     result["stale"] = stale
     result["moved_deps"] = moved_deps
+    focus = None
+    if stale:
+        focus = sorted(stale)[0]
+    elif artifacts:
+        focus = max(artifacts, key=lambda name: artifacts[name]["seq"])
     return {
         "payload_patch": {"artifacts": artifacts, "deps": deps, "checks": checks, "stale": stale,
-                          "moved_deps": moved_deps, "next_seq": payload.get("next_seq", 1) + 1},
+                          "moved_deps": moved_deps, "name": focus,
+                          "next_seq": payload.get("next_seq", 1) + 1},
         "refs": sorted(refs),
         "state": "stale" if stale or moved_deps else "ok",
         "result": result,
@@ -365,7 +377,7 @@ def outcome(ctx, payload, messages, read, topic, dropped, next_seq, result):
     result["unread_by"] = waiting
     return {
         "payload_patch": {"messages": messages, "read": read, "topic": topic, "dropped": dropped,
-                          "next_seq": next_seq},
+                          "seq": next_seq - 1, "next_seq": next_seq},
         "state": "unread" if waiting else "ok",
         "result": result,
     }
@@ -459,7 +471,7 @@ def run(state, args, ctx):
     for post in posts:
         all_refs |= set(post["refs"])
     return {
-        "payload_patch": {"posts": posts, "bookmarks": bookmarks, "next_seq": seq + 1},
+        "payload_patch": {"posts": posts, "bookmarks": bookmarks, "post_id": post_id, "next_seq": seq + 1},
         "refs": sorted(all_refs)[:@MAX_REFS@ * 4],
         "state": "fresh",
         "result": {"post_id": post_id, "seq": seq},
@@ -522,14 +534,16 @@ def outcome(payload, commitments, clock, result):
         if item["done"]:
             continue
         if clock is not None and item["due_at"] <= clock:
-            overdue.append(cid)
+            overdue.append((item["due_at"], cid))
         else:
-            ahead.append(item["due_at"])
-    due = min(ahead) if ahead else None
+            ahead.append((item["due_at"], cid))
+    due = min(ahead)[0] if ahead else None
+    focus = min(overdue)[1] if overdue else (min(ahead)[1] if ahead else None)
+    overdue = sorted(cid for when, cid in overdue)
     result["overdue"] = overdue
     result["next_due_at"] = due
     return {
-        "payload_patch": {"commitments": commitments, "overdue": overdue, "clock": clock,
+        "payload_patch": {"commitments": commitments, "overdue": overdue, "clock": clock, "cid": focus,
                           "next_seq": payload.get("next_seq", 1) + 1},
         "state": "stale" if overdue else "ok",
         "expires_at": due,
@@ -603,7 +617,7 @@ def build_web_feed_spec(*, owner: str, vis: str = "private", now: float = 0.0) -
         owner=owner,
         vis=resolve_vis(vis, owner),
         cap=SEED_CAP,
-        payload={"items": [], "unread": 0, "clock": _finite(now, "now"), "next_seq": 1},
+        payload={"items": [], "unread": 0, "item_id": None, "clock": _finite(now, "now"), "next_seq": 1},
         actions=_actions(
             ("ingest_item", "reversible", 0.25, _FEED_INGEST),
             ("mark_read", "reversible", 0.1, _FEED_MARK_READ),
@@ -626,7 +640,8 @@ def build_workbench_spec(*, owner: str, vis: str = "private") -> OpenObjectSpec:
         owner=owner,
         vis=resolve_vis(vis, owner),
         cap=SEED_CAP,
-        payload={"artifacts": {}, "checks": {}, "deps": {}, "stale": {}, "moved_deps": [], "next_seq": 1},
+        payload={"artifacts": {}, "checks": {}, "deps": {}, "stale": {}, "moved_deps": [], "name": None,
+                 "next_seq": 1},
         actions=_actions(
             ("record_artifact", "reversible", 0.5, _BENCH_RECORD),
             ("run_check", "reversible", 0.5, _BENCH_CHECK),
@@ -655,7 +670,7 @@ def build_direct_chat_spec(*, owner: str, participants: tuple[str, ...] = ()) ->
         owner=owner,
         vis=vis,
         cap=SEED_CAP,
-        payload={"topic": "", "messages": [], "read": {}, "dropped": 0, "next_seq": 1},
+        payload={"topic": "", "messages": [], "read": {}, "dropped": 0, "seq": 0, "next_seq": 1},
         actions=_actions(
             ("post_message", "reversible", 0.25, _CHAT_POST),
             ("ack_read", "reversible", 0.05, _CHAT_ACK),
@@ -678,7 +693,7 @@ def build_moments_stream_spec(*, owner: str, vis: str = "public") -> OpenObjectS
         owner=owner,
         vis=resolve_vis(vis, owner),
         cap=SEED_CAP,
-        payload={"posts": [], "bookmarks": {}, "next_seq": 1},
+        payload={"posts": [], "bookmarks": {}, "post_id": None, "next_seq": 1},
         actions=_actions(
             ("publish_post", "reversible", 0.5, _MOMENTS_PUBLISH),
             ("react_post", "reversible", 0.05, _MOMENTS_REACT),
@@ -701,7 +716,7 @@ def build_calendar_spec(*, owner: str, vis: str = "private") -> OpenObjectSpec:
         owner=owner,
         vis=resolve_vis(vis, owner),
         cap=SEED_CAP,
-        payload={"commitments": {}, "overdue": [], "clock": None, "next_seq": 1},
+        payload={"commitments": {}, "overdue": [], "cid": None, "clock": None, "next_seq": 1},
         actions=_actions(
             ("schedule_commitment", "reversible", 0.25, _CALENDAR_SCHEDULE),
             ("complete_commitment", "reversible", 0.25, _CALENDAR_COMPLETE),
