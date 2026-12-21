@@ -22,7 +22,6 @@ import json
 import sys
 import tempfile
 import unittest
-from copy import deepcopy
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -1736,6 +1735,215 @@ class TestCursorlessDiyGeneralizationAndObjectiveTargetOutcome(unittest.TestCase
             self.assertEqual(wakes, 1)
             self.assertEqual((r_write.path, r_write.y_k), ("model_fallback", 1))
             self.assertIsNotNone(r_write.absorbed_node_id)
+
+    def test_burst_requeue_dedupes_interleaved_exposure_without_model_fallback_or_cap_breach(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel, registry, clock = _create_world_stack(tmp)
+            _register_principal(kernel, "alice", vis=(PUBLIC_VIS,))
+            _register_principal(kernel, "bob", vis=(PUBLIC_VIS,))
+
+            spec = self._build_cursorless_ticket_box_spec(idempotent=True)
+            _mount_spec(
+                registry,
+                "alice",
+                spec,
+                [{"action": "push", "args": {"ticket_id": "t0"}, "expect_ok": True}],
+                allowed_vis=("alice", "bob"),
+            )
+            loop = TreeFirstWorldLoop(kernel=kernel, registry=registry, agent_id="alice")
+
+            def forbidden_model(_ctx: dict) -> dict:
+                raise AssertionError("model_step must not be called during 0-LLM burst drain")
+
+            # Learn absorbed rule on t1.
+            clock.now = 1010.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_id": "t1"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r1 = loop.step(
+                model_step=lambda ctx: {
+                    "action_kind": "invoke_object",
+                    "target_object_id": "diy.cursorless_tickets",
+                    "action_name": "ack",
+                    "args": {"ticket_id": ctx["event"]["payload"]["tickets"][-1]},
+                },
+                now=1011.0,
+            )
+            self.assertEqual((r1[0].path, r1[0].y_k), ("model_fallback", 1))
+
+            # Tick 1: push 10 tickets (b1..b10) -> drains 8 and queues burst continuation for b9..b10.
+            clock.now = 1020.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_ids": [f"b{i}" for i in range(1, 11)]},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r_cap1 = loop.step(model_step=forbidden_model, now=1021.0)
+            self.assertEqual(len(r_cap1), 8)
+            self.assertTrue(all("_burst_requeue" not in r.event for r in r_cap1))
+
+            # Before Tick 2, bob interleaves a fresh external write (b11) to the same entity!
+            clock.now = 1025.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_id": "b11"},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            # Tick 2 must dedupe the stale burst requeue against the fresh passive exposure:
+            # exactly 3 receipts (b9, b10, b11), 0 LLM calls, NO model_fallback on empty tail.
+            r_cap2 = loop.step(model_step=forbidden_model, now=1026.0)
+            self.assertEqual(len(r_cap2), 3)
+            self.assertTrue(
+                all((r.path, r.llm_calls, r.y_k) == ("tree_zero_llm", 0, 1) for r in r_cap2)
+            )
+            self.assertTrue(all("_burst_requeue" not in r.event for r in r_cap2))
+            self.assertEqual(
+                kernel.get_entity("diy.cursorless_tickets").payload["acked"],
+                ["t1"] + [f"b{i}" for i in range(1, 12)],
+            )
+
+            # Cap-breach check: push c1..c10 -> Tick 3 drains 8 (queues c9..c10), then bob
+            # interleaves c11..c18 (10 total pending) -> Tick 4 must still stay <= 8!
+            clock.now = 1030.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_ids": [f"c{i}" for i in range(1, 11)]},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r_cap3 = loop.step(model_step=forbidden_model, now=1031.0)
+            self.assertEqual(len(r_cap3), 8)
+
+            clock.now = 1035.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_ids": [f"c{i}" for i in range(11, 19)]},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r_cap4 = loop.step(model_step=forbidden_model, now=1036.0)
+            self.assertEqual(len(r_cap4), 8)
+            self.assertTrue(
+                all((r.path, r.llm_calls, r.y_k) == ("tree_zero_llm", 0, 1) for r in r_cap4)
+            )
+
+            # Tick 5 finishes the last 2 items cleanly at 0-LLM, Tick 6 is idle.
+            r_cap5 = loop.step(model_step=forbidden_model, now=1040.0)
+            self.assertEqual(len(r_cap5), 2)
+            self.assertTrue(all("_burst_requeue" not in r.event for r in r_cap5))
+            self.assertEqual(
+                kernel.get_entity("diy.cursorless_tickets").payload["acked"],
+                ["t1"] + [f"b{i}" for i in range(1, 12)] + [f"c{i}" for i in range(1, 19)],
+            )
+            self.assertEqual(loop.step(model_step=forbidden_model, now=1045.0), [])
+
+    def test_burst_requeue_preserves_baseline_when_wake_guard_returns_dormant(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel, registry, clock = _create_world_stack(tmp)
+            _register_principal(kernel, "alice", vis=(PUBLIC_VIS,))
+            _register_principal(kernel, "bob", vis=(PUBLIC_VIS,))
+
+            spec = self._build_cursorless_ticket_box_spec(idempotent=True)
+            _mount_spec(
+                registry,
+                "alice",
+                spec,
+                [{"action": "push", "args": {"ticket_id": "t0"}, "expect_ok": True}],
+                allowed_vis=("alice", "bob"),
+            )
+            loop = TreeFirstWorldLoop(kernel=kernel, registry=registry, agent_id="alice")
+
+            # Add a strict require_event_changed=True + not_in rule so losing burst_prev_payload
+            # after a dormant wake_guard would leave b9..b10 permanently unresolvable!
+            loop.add_rule(
+                TreeRule(
+                    node_id="rule.strict_delta_ack",
+                    match={"source": "passive_exposure", "entity_id": "diy.cursorless_tickets"},
+                    action_kind="invoke_object",
+                    target_object_id="diy.cursorless_tickets",
+                    action_name="ack",
+                    args_template={
+                        "ticket_id": {
+                            "$from_event": {
+                                "source": "payload.tickets",
+                                "kind": "list",
+                                "not_in": "payload.acked",
+                                "require_event_changed": True,
+                                "pick": "first",
+                            }
+                        }
+                    },
+                )
+            )
+
+            def forbidden_model(_ctx: dict) -> dict:
+                raise AssertionError("model_step must not be called once wake_guard clears")
+
+            # Tick 1: push 10 tickets (b1..b10) -> drains 8, queues continuation + saves burst baseline.
+            clock.now = 1010.0
+            registry.invoke(
+                "bob",
+                "diy.cursorless_tickets",
+                "push",
+                {"ticket_ids": [f"b{i}" for i in range(1, 11)]},
+                allowed_cap=frozenset({"read", "reversible"}),
+            )
+            r1 = loop.step(model_step=forbidden_model, now=1011.0)
+            self.assertEqual(len(r1), 8)
+            self.assertEqual(
+                kernel.get_entity("diy.cursorless_tickets").payload["acked"],
+                [f"b{i}" for i in range(1, 9)],
+            )
+            self.assertIn("diy.cursorless_tickets", loop.snapshot()["pending_burst_baselines"])
+
+            # Temporarily mount a wake_model guard; Tick 2 with model_step=None returns dormant
+            # and MUST preserve both the burst baseline and the queued continuation.
+            loop.add_rule(
+                TreeRule(
+                    node_id="guard.pause_tickets",
+                    match={"source": "passive_exposure", "entity_id": "diy.cursorless_tickets"},
+                    action_kind="wake_model",
+                )
+            )
+            r_dormant = loop.step(model_step=None, now=1015.0)
+            self.assertEqual(len(r_dormant), 1)
+            self.assertEqual(r_dormant[0].path, "dormant")
+            self.assertEqual(r_dormant[0].result.get("reason"), "wake_guard")
+            self.assertNotIn("_burst_requeue", r_dormant[0].event)
+            self.assertIn("diy.cursorless_tickets", loop.snapshot()["pending_burst_baselines"])
+
+            # Clear the wake_guard: Tick 3 must resume using the preserved burst baseline and
+            # drain b9 & b10 at 0-LLM even under require_event_changed=True!
+            loop.add_rule(
+                TreeRule(
+                    node_id="guard.pause_tickets",
+                    match={"source": "passive_exposure", "entity_id": "diy.cursorless_tickets"},
+                    action_kind="wake_model",
+                    enabled=False,
+                )
+            )
+            r_resume = loop.step(model_step=forbidden_model, now=1020.0)
+            self.assertEqual(len(r_resume), 2)
+            self.assertTrue(
+                all((r.path, r.llm_calls, r.y_k) == ("tree_zero_llm", 0, 1) for r in r_resume)
+            )
+            self.assertTrue(all("_burst_requeue" not in r.event for r in r_resume))
+            self.assertEqual(
+                kernel.get_entity("diy.cursorless_tickets").payload["acked"],
+                [f"b{i}" for i in range(1, 11)],
+            )
+            self.assertNotIn("diy.cursorless_tickets", loop.snapshot()["pending_burst_baselines"])
+            self.assertEqual(loop.step(model_step=forbidden_model, now=1025.0), [])
 
 
 if __name__ == "__main__":

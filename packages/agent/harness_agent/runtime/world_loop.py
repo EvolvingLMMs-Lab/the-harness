@@ -1212,23 +1212,35 @@ class TreeFirstWorldLoop:
             events: list[dict[str, Any]] = []
             if self.basis.passive_exposure:
                 events.extend(self.collect_passive_exposures(now=ts))
+            passive_eids = {
+                str(ev.get("entity_id") or "") for ev in events if ev.get("entity_id")
+            }
             if self._queued_events:
                 queued = list(self._queued_events)
                 self._queued_events.clear()
-                events.extend(queued)
+                for q in queued:
+                    if q.get("_burst_requeue") is True and str(q.get("entity_id") or "") in passive_eids:
+                        continue
+                    events.append(q)
 
             receipts: list[StepReceipt] = []
             mutated_in_step: set[str] = set()
             for event in events:
                 eid = str(event.get("entity_id") or "")
+                is_burst_requeue = bool(event.get("_burst_requeue"))
                 live_event = event
                 if eid and (
                     event.get("source") == "passive_exposure" or eid in mutated_in_step
                 ):
                     live_event = self._refresh_event_from_kernel(event)
+                if "_burst_requeue" in live_event:
+                    live_event = {k: v for k, v in live_event.items() if k != "_burst_requeue"}
                 v_pre = self.kernel.version
                 event_receipts = self._process_event_with_bounded_drain(
-                    live_event, model_step=model_step, ts=ts
+                    live_event,
+                    model_step=model_step,
+                    ts=ts,
+                    is_burst_requeue=is_burst_requeue,
                 )
                 for rec in event_receipts:
                     if self.kernel.version > v_pre and eid:
@@ -1541,7 +1553,9 @@ class TreeFirstWorldLoop:
             self._pending_burst_baselines[eid] = _json_clone(burst_prev_payload)
         if eid and any(str(q.get("entity_id") or "") == eid for q in self._queued_events):
             return
-        self._queued_events.append(_json_clone(event))
+        queued_ev = _json_clone(event)
+        queued_ev["_burst_requeue"] = True
+        self._queued_events.append(queued_ev)
 
     def _is_read_only_object_action(self, target_object_id: str, action_name: str) -> bool:
         obj_meta = self.registry.get_object(target_object_id, actor_id=self.actor_id)
@@ -1559,9 +1573,11 @@ class TreeFirstWorldLoop:
         *,
         model_step: Callable[[dict[str, Any]], dict[str, Any]] | None,
         ts: float,
+        is_burst_requeue: bool = False,
     ) -> list[StepReceipt]:
         eid = str(event.get("entity_id") or "")
-        burst_prev_payload = self._pending_burst_baselines.pop(eid, None) if eid else None
+        saved_baseline = self._pending_burst_baselines.pop(eid, None) if eid else None
+        burst_prev_payload = saved_baseline
         if burst_prev_payload is None and eid and eid in self._last_seen_payloads:
             burst_prev_payload = deepcopy(self._last_seen_payloads[eid])
 
@@ -1572,6 +1588,11 @@ class TreeFirstWorldLoop:
             prev_payload_override=burst_prev_payload,
         )
         out: list[StepReceipt] = [rec]
+        if rec.path == "dormant" and eid and (saved_baseline is not None or is_burst_requeue):
+            self._requeue_burst_event(
+                event, eid=eid, burst_prev_payload=burst_prev_payload
+            )
+            return out
         if rec.path != "tree_zero_llm" or rec.y_k != 1 or not eid:
             return out
 
