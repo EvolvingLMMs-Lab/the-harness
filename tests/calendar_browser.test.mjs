@@ -363,3 +363,54 @@ test('retry recovers a failed calendar refresh while searching all identities', 
     `)
     assert.equal(await inChromium(page), 'PASS')
 })
+
+const moreOptionsFixture = `<!doctype html><html lang="en" data-theme="light"><meta charset="utf-8">
+<link rel="stylesheet" href="/archive/archive.css">
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/app.css">
+<div class="app" data-view="calendar"><div class="app-body"><section class="pc"></section><div class="pg-layer"></div></div></div><output id="result">RUNNING</output>
+<script type="module">
+import * as calendar from '/js/calendar.js'
+import { setLanguage } from '/js/i18n.js'
+import { wireActions, wireDialogs } from '/js/ui.js'
+const $ = (s) => document.querySelector(s)
+const check = (c, m) => { if (!c) throw new Error(m) }
+const wait = (ms = 20) => new Promise((r) => setTimeout(r, ms))
+try {
+    setLanguage('en')
+    window.fetch = async (url) => Response.json(url.endsWith('/usage') ? {} : { entries: [] })
+    const app = { view: 'calendar', identity: { id: 'fixture' } }
+    calendar.actions(app, { blocked: () => false })
+    wireActions(document.body)
+    wireDialogs()
+    await calendar.open(app)
+    await wait(50)
+    const col = document.querySelectorAll('.pc-col')[1]
+    const cr = col.getBoundingClientRect()
+    col.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: cr.left + 40, clientY: 360, bubbles: true }))
+    col.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, clientX: cr.left + 40, clientY: 360, bubbles: true }))
+    await wait(50)
+    const more = $('.pc-pop [data-more]')
+    check(more, 'quick create opens with More options button')
+    more.click()
+    await wait(50)
+    check(!$('.pc-pop'), 'quick create popover closes when More options opens full form')
+    const layer = $('.pg-layer.open')
+    const dlg = $('.pg-layer.open .dlg')
+    check(layer && dlg, 'full New event dialog opens inside .pg-layer')
+    const layerStyle = getComputedStyle(layer)
+    check((layerStyle.backdropFilter || layerStyle.webkitBackdropFilter || '').includes('blur'), 'dialog scrim blurs background calendar')
+    check(!dlg.querySelector('p.note'), 'non-recurring new event omits empty note paragraph')
+    const titleRect = dlg.querySelector('[data-t]').getBoundingClientRect()
+    const allDayRect = dlg.querySelector('.cal-allday').getBoundingClientRect()
+    check(Math.abs(allDayRect.left - titleRect.left) <= 2, 'All day checkbox aligns with right input column')
+    const cancelRect = dlg.querySelector('[data-no]').getBoundingClientRect()
+    const saveRect = dlg.querySelector('[data-default]').getBoundingClientRect()
+    check(saveRect.left - cancelRect.right < 32, 'Cancel and Save sit together on the right')
+    $('#result').textContent = 'PASS'
+} catch (err) { $('#result').textContent = 'FAIL: ' + err.message }
+</script>`
+
+test('calendar More options closes quick popover and renders frosted aligned modal', { skip }, async () => {
+    assert.equal(await inChromium(moreOptionsFixture), 'PASS')
+})

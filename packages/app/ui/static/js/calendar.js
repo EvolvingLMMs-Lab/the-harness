@@ -15,7 +15,7 @@
 import { sashHtml } from './sash.js'
 import { esc, tt, pauseOwnLabel, outcome, usd } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect } from './ui.js'
+import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, closeMenu, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import { pageHeader } from './page-header.js'
@@ -510,6 +510,7 @@ function results(body) {
 // ── the small boxes: quick create, and an entry's card ──
 function closePop(refocus = false) {
     if (!pop) return false
+    closeMenu()
     const back = pop._back
     if (back?.matches('.pc-group')) { back.setAttribute('aria-expanded', 'false'); back.classList.remove('sel'); chosen = null }
     pop.remove(); pop = null
@@ -655,6 +656,7 @@ function showGroup(target, selected = null) {
 // The whole form ("More options", Edit, and Create from the keyboard).
 function form({ title: name = '', start, end, kind = 'task', repeat = null, note = '', has_end = true, edit = null }) {
     if (readOnly()) return
+    closePop()
     const identity = app.identity.id
     const a = date(start), b = date(end)
     const allDay = end - start >= DAY && a.getHours() === 0 && a.getMinutes() === 0
@@ -671,13 +673,13 @@ function form({ title: name = '', start, end, kind = 'task', repeat = null, note
     const d = dialog(`<h5>${edit ? tt('编辑', 'Edit') : tt('新建日程', 'New event')}</h5>
 <label><span>${tt('标题', 'Title')}</span><input class="field" data-t value="${esc(name)}"></label>
 <label><span>${tt('种类', 'Kind')}</span>${selectTriggerHtml({ cls: 'field', value: curKind.value, label: curKind.label, attrs: 'data-k' })}</label>
-<label class="check"><input type="checkbox" data-all${allDay ? ' checked' : ''}><span>${tt('全天', 'All day')}</span></label>
+<label class="check cal-allday"><input type="checkbox" data-all${allDay ? ' checked' : ''}><span>${tt('全天', 'All day')}</span></label>
 <label><span>${tt('开始', 'Start')}</span><input class="field" type="${allDay ? 'date' : 'datetime-local'}" data-s value="${allDay ? local(a).slice(0, 10) : local(a)}"></label>
 <label><span>${tt('结束', 'End')}</span><input class="field" type="${allDay ? 'date' : 'datetime-local'}" data-e value="${allDay ? local(plus(b, -1)).slice(0, 10) : local(b)}"></label>
 <label><span>${tt('重复', 'Repeats')}</span>${selectTriggerHtml({ cls: 'field', value: curRep.value, label: curRep.label, attrs: 'data-r' })}</label>
 <label><span>${tt('备注', 'Note')}</span><textarea class="field" data-n rows="2">${esc(note || '')}</textarea></label>
-<p class="note">${''}${edit && edit.repeat ? ' ' + tt('此日程为重复项：修改将应用于所有重复实例，改时间则从本次起生效。', 'Recurring event: edits apply to the series; time changes start from this occurrence.') : ''}</p>
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('保存', 'Save')}</button></div>`)
+${edit && edit.repeat ? `<p class="note">${tt('此日程为重复项：修改将应用于所有重复实例，改时间则从本次起生效。', 'Recurring event: edits apply to the series; time changes start from this occurrence.')}</p>` : ''}
+<div class="row cal-actions"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('保存', 'Save')}</button></div>`)
     wireSelect(d.querySelector('[data-k]'), { options: kindOpts, value: curKind.value })
     wireSelect(d.querySelector('[data-r]'), { options: repOpts, value: curRep.value })
     const all = d.querySelector('[data-all]'), s = d.querySelector('[data-s]'), f = d.querySelector('[data-e]')

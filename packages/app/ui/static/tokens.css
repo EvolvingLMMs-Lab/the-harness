@@ -9,7 +9,8 @@
 	/* the working version: solid surfaces, two steps of quiet text and raised rows */
 	--ar-dim: #8ea3b0;
 	--ar-raise: #17304a;
-	--ar-scrim: rgba(9, 18, 29, 0.35);
+	--ar-scrim: rgba(9, 18, 29, 0.56);
+	--dlg-bg: var(--ar-bg);
 
 	/* the five outcomes of an action: colour and symbol */
 	--ar-outcome-done: #3ddc97;
@@ -101,6 +102,8 @@
 	--ar-accent: #06667e;
 	--ar-line: #738796;
 	--ar-raise: #d8e0e8;
+	--ar-scrim: rgba(15, 23, 42, 0.44);
+	--dlg-bg: #ffffff;
 	--ar-outcome-done: #0e6e43;
 	--ar-outcome-refused: #8d560c;
 	--ar-outcome-failed: #b4233e;
