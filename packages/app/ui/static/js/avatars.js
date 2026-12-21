@@ -141,6 +141,11 @@ export const BEAN_AI_STYLE_PROMPT =
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/
 const BEAN_RECIPE_RE = /^bean:b(\d+)s(\d+)e(\d+)h(\d+)c(\d+)a(\d+)g(\d+)o(\d+)$/
+const GENOME_SUFFIX_RE = /@(?:[0-9a-fA-F]{64}|[0-9]{1,6})$/
+
+export function stripAvatarGenome(value) {
+    return String(value || '').trim().replace(GENOME_SUFFIX_RE, '')
+}
 
 const clampIdx = (n, arr) => {
     const v = Number(n)
@@ -160,7 +165,7 @@ export function encodeBeanRecipe(r = {}) {
 }
 
 export function decodeBeanRecipe(value) {
-    const raw = String(value || '').trim()
+    const raw = stripAvatarGenome(value)
     const presetHit = BEAN_PRESETS.find((p) => p.id === raw)
     const str = presetHit ? presetHit.recipe : raw
     const m = BEAN_RECIPE_RE.exec(str)
@@ -221,7 +226,7 @@ export function randomBeanRecipe() {
 }
 
 export function resolveGhostColors(preset) {
-    const raw = String(preset || '').trim()
+    const raw = stripAvatarGenome(preset)
     const neutralHit = NEUTRAL_PRESETS.find((p) => p.id === raw)
     if (neutralHit) return { ...neutralHit, hex: neutralHit.body }
     const beanHit = BEAN_PRESETS.find((p) => p.id === raw)
@@ -608,20 +613,37 @@ export async function preloadAvatarRuntime() {
     return loadIrisProjectionRuntime()
 }
 
+const _SKIN_ALLOWED_KEYS = [
+    'schema',
+    'pubkey_hex',
+    'seed_hex',
+    'iris_genome',
+    'skeleton_3d',
+    'bound_asset_opt',
+    'witness_ext',
+    'skin_hash',
+    'signature_hex',
+]
+
 export function buildSkinMountState(identity) {
-    const skin = (identity && identity.iris_skin && typeof identity.iris_skin === 'object')
+    const rawSkin = (identity && identity.iris_skin && typeof identity.iris_skin === 'object')
         ? identity.iris_skin
         : {
             schema: 'iris-skin-v2',
             seed_hex: String((identity && identity.iris_seed) || '').trim(),
             pubkey_hex: String((identity && identity.pubkey_hex) || '').trim(),
-            mounts: [],
         }
-    const rawMounts = Array.isArray(skin.mounts) ? skin.mounts : []
+    const cleanSkin = {}
+    for (const k of _SKIN_ALLOWED_KEYS) {
+        if (k in rawSkin && rawSkin[k] !== undefined) cleanSkin[k] = rawSkin[k]
+    }
+    if (!cleanSkin.schema) cleanSkin.schema = 'iris-skin-v2'
+    const rawMounts = Array.isArray(rawSkin.mounts) ? rawSkin.mounts : (Array.isArray(identity && identity.mounts) ? identity.mounts : [])
+    const validMounts = rawMounts.filter((m) => m && typeof m === 'object' && m.asset && m.mount)
     return {
         schema: 'skin-mount-v2',
-        skin,
-        mounts: rawMounts,
+        skin: cleanSkin,
+        mounts: validMounts,
     }
 }
 
@@ -649,7 +671,9 @@ export function renderM3AvatarSvgSync(identity, { target = 'projected_2d', size 
     try {
         const state = buildSkinMountState(identity)
         const phys = buildOpticalPhysicalState({ target, size, theme })
-        const svg = rt.renderIrisSvg(state, phys)
+        const svg = typeof rt.projectIrisEmbodiment === 'function'
+            ? rt.renderIrisSvg(rt.projectIrisEmbodiment(state, phys))
+            : rt.renderIrisSvg(state, phys)
         return (typeof svg === 'string' && svg.includes('<svg')) ? svg : ''
     } catch {
         return ''
@@ -770,10 +794,11 @@ export async function hydrateIrisCanvas(canvas, irisSkin, { size = 128, target =
     const rt = await loadIrisProjectionRuntime()
     if (rt && typeof rt.renderIrisSvg === 'function' && typeof Blob !== 'undefined' && typeof Image !== 'undefined') {
         try {
-            const svg = rt.renderIrisSvg(
-                buildSkinMountState({ iris_skin: irisSkin }),
-                buildOpticalPhysicalState({ target, size, theme }),
-            )
+            const state = buildSkinMountState({ iris_skin: irisSkin })
+            const phys = buildOpticalPhysicalState({ target, size, theme })
+            const svg = typeof rt.projectIrisEmbodiment === 'function'
+                ? rt.renderIrisSvg(rt.projectIrisEmbodiment(state, phys))
+                : rt.renderIrisSvg(state, phys)
             if (typeof svg === 'string' && svg.includes('<svg')) {
                 await new Promise((resolve, reject) => {
                     const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
@@ -1006,9 +1031,10 @@ export function wireAvatarPicker(root, state, { onChange } = {}) {
             state.avatarDataUrl ? null : (hasImg ? state.existingIdentity : { avatar_preset: state.avatarPreset }),
             { size: 64, previewDataUrl: state.avatarDataUrl || '' },
         )
-        const isHex = HEX_RE.test(String(state.avatarPreset || ''))
+        const basePreset = stripAvatarGenome(state.avatarPreset)
+        const isHex = HEX_RE.test(basePreset)
         wrap.querySelectorAll('[data-av-preset]').forEach((b) => {
-            const on = !hasImg && b.dataset.avPreset === state.avatarPreset
+            const on = !hasImg && b.dataset.avPreset === basePreset
             b.classList.toggle('on', on)
             b.setAttribute('aria-checked', on ? 'true' : 'false')
         })

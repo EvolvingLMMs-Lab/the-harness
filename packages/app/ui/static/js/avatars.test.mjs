@@ -84,12 +84,15 @@ test('4-tier fallback chain bound_asset -> procedural_iris -> monogram -> neutra
     assert.equal(await loadIrisProjectionRuntime(), null)
     assert.deepEqual(IRIS_LOOK_MODULES, ['atlas.mjs', 'field.mjs', 'paint.mjs', 'portrait.mjs', 'seeds.mjs'])
 
-    // When M3B iris_projection_runtime.mjs IS loaded, renderAvatarHtml invokes renderIrisSvg with skin-mount-v2 + neutral OpticalPhysicalState
+    // When M3B iris_projection_runtime.mjs IS loaded, renderAvatarHtml invokes projectIrisEmbodiment -> renderIrisSvg
     const calls = []
     setIrisProjectionRuntimeForTest({
-        renderIrisSvg(state, phys) {
+        projectIrisEmbodiment(state, phys) {
             calls.push({ state, phys })
-            return `<svg class="m3-frozen" data-target="${phys.target}" width="${phys.viewport_px}" height="${phys.viewport_px}"><ellipse cx="45" cy="60" rx="3.4" ry="7.6" fill="#1e1716"/></svg>`
+            return { target: phys.target, viewport_px: phys.viewport_px, theme: phys.theme, projection_hash: '0'.repeat(64) }
+        },
+        renderIrisSvg(frame) {
+            return `<svg class="m3-frozen" data-target="${frame.target}" width="${frame.viewport_px}" height="${frame.viewport_px}"><ellipse cx="45" cy="60" rx="3.4" ry="7.6" fill="#1e1716"/></svg>`
         },
     })
     try {
@@ -99,7 +102,7 @@ test('4-tier fallback chain bound_asset -> procedural_iris -> monogram -> neutra
         assert.equal(calls.length, 1)
         assert.equal(calls[0].state.schema, 'skin-mount-v2')
         assert.equal(calls[0].state.skin.seed_hex, 'a'.repeat(64))
-        assert.equal(calls[0].state.mounts.length, 1)
+        assert.equal('mounts' in calls[0].state.skin, false)
         assert.equal(calls[0].phys.target, 'projected_2d')
         assert.equal(calls[0].phys.viewport_px, 34)
         assert.equal(calls[0].phys.theme, 'dark')
@@ -128,6 +131,13 @@ test('modular bean recipe encodes and round-trips deterministically', () => {
     const rand = randomBeanRecipe()
     assert.ok(isBeanPreset(rand))
     assert.ok(decodeBeanRecipe(rand))
+
+    // Backend-claimed 256-bit genome suffix `@<64-hex>` and numeric seed `@<int>` must still render as bean-svg
+    const genome = 'a1b2c3d4'.repeat(8)
+    assert.ok(isBeanPreset(`bean-neon@${genome}`))
+    assert.ok(ghostSvg(`bean-neon@${genome}`, 34).includes('bean-svg'))
+    assert.ok(ghostSvg(`bean:b0s0e0h1c4a3g0o1@${genome}`, 34).includes('bean-svg'))
+    assert.ok(ghostSvg('bean-fox@428', 34).includes('bean-svg'))
 })
 
 test('legacy ghost presets and custom hex remain backward compatible', () => {

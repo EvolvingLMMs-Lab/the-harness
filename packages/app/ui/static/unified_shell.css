@@ -1081,12 +1081,15 @@
 .mom-cmt-box .field { flex: 1; }
 
 /* ── Bean-Eyed Avatar Studio Picker & Owner Profile Modal ── */
+.av-pick.av-studio,
 .av-studio {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
     gap: 12px;
     width: 100%;
 }
+.av-pane { width: 100%; min-width: 0; }
 .av-top { display: flex; align-items: center; gap: 14px; }
 .av-studio .av-prev {
     width: 64px;
@@ -1244,13 +1247,14 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
     padding: 6px 8px;
     border-radius: 7px;
     background: var(--ar-bg);
     border: 1px solid color-mix(in srgb, var(--ar-line) 45%, transparent);
 }
 .wo-fk { font-size: 11px; color: var(--ar-dim); }
-.wo-fv { font-size: 12.5px; color: var(--ar-fg); }
+.wo-fv { font-size: 12.5px; color: var(--ar-fg); overflow-wrap: anywhere; word-break: break-word; }
 .wo-actions { display: flex; flex-direction: column; gap: 6px; }
 .wo-act-row {
     display: grid;
@@ -1307,3 +1311,40 @@
 .cu-av-inline { display: flex; gap: 8px; }
 .cu-av-inline .field { flex: 1; min-width: 0; }
 .cu-av-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.cu-iris-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+.cu-iris-cell {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 10px;
+    border-radius: 10px;
+    background: var(--ar-bg);
+    border: 1px solid color-mix(in srgb, var(--ar-line) 50%, transparent);
+}
+.cu-iris-box {
+    width: 112px;
+    height: 112px;
+    border-radius: 14px;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+}
+.cu-iris-box svg {
+    width: 112px;
+    height: 112px;
+    display: block;
+}
+.cu-iris-cell figcaption {
+    font-size: 11.5px;
+    color: var(--ar-muted);
+}
+.cu-iris-meta {
+    font-size: 11px;
+    color: var(--ar-dim);
+}

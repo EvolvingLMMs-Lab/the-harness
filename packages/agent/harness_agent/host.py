@@ -183,7 +183,8 @@ def _decode_avatar_png(raw_b64) -> bytes | None:
 
 def _iris_skin_metadata(server, target: Identity) -> dict:
     """Deterministic offline Ed25519 iris skin metadata + equipped wearables from live world_v2.
-    When M3A (`harness_avatar.iris`) is installed, also enriches with `iris_genome` (`iris-skin-v2`)."""
+    When M3A (`harness_avatar.iris`) is installed, produces a full signed `iris-skin-v2` object."""
+    import base64 as _b64
     import dataclasses
     import hashlib
     import importlib
@@ -192,32 +193,46 @@ def _iris_skin_metadata(server, target: Identity) -> dict:
     pubkey_bytes = target.public_key
     pubkey_hex = pubkey_bytes.hex()
     seed_hex = hashlib.sha256(b"ghost-iris-seed-v1|" + pubkey_bytes).hexdigest()
-    skin_hash = hashlib.sha256(b"ghost-iris-skin-v1|" + bytes.fromhex(seed_hex)).hexdigest()[:16]
-    iris_genome = None
+    skin_hash = hashlib.sha256(b"ghost-iris-skin-v1|" + bytes.fromhex(seed_hex)).hexdigest()
+    skin_dict: dict | None = None
     try:
-        if importlib.util.find_spec("harness_avatar.embodiment") is not None:
-            emb_mod = importlib.import_module("harness_avatar.embodiment")
-            derive_birth = getattr(emb_mod, "derive_birth_seed", None)
-            if callable(derive_birth):
-                derived = derive_birth(pubkey_bytes)
-                if isinstance(derived, (bytes, bytearray)):
-                    seed_hex = bytes(derived).hex()
-                elif isinstance(derived, str) and len(derived) == 64:
-                    seed_hex = derived.lower()
-                skin_hash = hashlib.sha256(b"ghost-iris-skin-v1|" + bytes.fromhex(seed_hex)).hexdigest()[:16]
         if importlib.util.find_spec("harness_avatar.iris") is not None:
             iris_mod = importlib.import_module("harness_avatar.iris")
-            derive_genome = getattr(iris_mod, "derive_iris_genome", None)
-            if callable(derive_genome):
-                g = derive_genome(seed_hex)
-                if hasattr(g, "to_dict"):
-                    iris_genome = g.to_dict()
-                elif dataclasses.is_dataclass(g) and not isinstance(g, type):
-                    iris_genome = dataclasses.asdict(g)
-                elif isinstance(g, dict):
-                    iris_genome = dict(g)
+            create_skin = getattr(iris_mod, "create_iris_skin", None)
+            key_row = state.read(target.root / ".keys" / f"{target.id}.json", None)
+            if callable(create_skin) and isinstance(key_row, dict) and key_row.get("seed"):
+                seed_bytes = _b64.b64decode(key_row["seed"])
+                built = create_skin(seed_bytes)
+                if hasattr(built, "to_dict"):
+                    skin_dict = built.to_dict()
+                elif dataclasses.is_dataclass(built) and not isinstance(built, type):
+                    skin_dict = dataclasses.asdict(built)
+            if skin_dict is None:
+                if importlib.util.find_spec("harness_avatar.embodiment") is not None:
+                    emb_mod = importlib.import_module("harness_avatar.embodiment")
+                    derive_birth = getattr(emb_mod, "derive_birth_seed", None)
+                    if callable(derive_birth):
+                        derived = derive_birth(pubkey_bytes)
+                        if isinstance(derived, (bytes, bytearray)):
+                            seed_hex = bytes(derived).hex()
+                        elif isinstance(derived, str) and len(derived) == 64:
+                            seed_hex = derived.lower()
+                        skin_hash = hashlib.sha256(b"ghost-iris-skin-v1|" + bytes.fromhex(seed_hex)).hexdigest()
+                derive_genome = getattr(iris_mod, "derive_iris_genome", None)
+                if callable(derive_genome):
+                    g = derive_genome(seed_hex)
+                    iris_genome = g.to_dict() if hasattr(g, "to_dict") else (
+                        dataclasses.asdict(g) if dataclasses.is_dataclass(g) and not isinstance(g, type) else dict(g)
+                    )
+                    skin_dict = {
+                        "schema": "iris-skin-v2",
+                        "pubkey_hex": pubkey_hex,
+                        "seed_hex": seed_hex,
+                        "iris_genome": iris_genome,
+                        "skin_hash": skin_hash,
+                    }
     except Exception:
-        iris_genome = None
+        skin_dict = None
 
     mounts: list[dict] = []
     service = (getattr(server, "background", None) or {}).get("agent")
@@ -239,14 +254,13 @@ def _iris_skin_metadata(server, target: Identity) -> dict:
                         })
         except Exception:
             pass
-    return {
+    base = skin_dict if isinstance(skin_dict, dict) else {
         "schema": "iris-skin-v2",
         "pubkey_hex": pubkey_hex,
         "seed_hex": seed_hex,
         "skin_hash": skin_hash,
-        **({"iris_genome": iris_genome} if iris_genome is not None else {}),
-        "mounts": mounts,
     }
+    return {**base, "mounts": mounts}
 
 
 def avatar(server, body):

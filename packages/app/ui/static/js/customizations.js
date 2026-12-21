@@ -5,7 +5,7 @@ import { esc, tt, evidence, treeNodeLabel } from './i18n.js'
 import { agent, get, post, failed } from './api.js'
 import { $, $$, ic, on, loading, empty, problem, toast, said, confirm, dialog, closeDialog, mark, copy, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
-import { renderAvatarPickerHtml, wireAvatarPicker } from './avatars.js'
+import { renderAvatarPickerHtml, wireAvatarPicker, preloadAvatarRuntime, renderM3AvatarSvgSync, proceduralIrisSvg, beanSvg } from './avatars.js'
 import { openPersonalityEditor } from './bot_wizard.js'
 import { prefs } from './prefs.js'
 import { keysOf } from './keys.js'
@@ -336,14 +336,37 @@ async function renderAvatarProfile(app, host) {
     const id = app && app.identity && app.identity.id
     const body = host.querySelector('.cu-body') || host
     if (!id) { body.innerHTML = empty(tt('暂无选中伙伴', 'No active agent')); return }
-    const p = await get('/api/app/persona', { identity: id })
+    const [p, avInfo] = await Promise.all([
+        get('/api/app/persona', { identity: id }),
+        get('/api/agent/avatar', { identity: id, info: 1 }).catch(() => null),
+        preloadAvatarRuntime().catch(() => null),
+    ])
     const liveIdent = (app.identities || []).find((i) => i.id === id) || app.identity || { id }
     const avPreset = (liveIdent && liveIdent.avatar_preset) || (p && p.avatar_preset) || 'bean-neon'
     const avHas = liveIdent && typeof liveIdent.has_avatar === 'boolean' ? liveIdent.has_avatar : !!(p && p.has_avatar)
     const avMtime = (liveIdent && liveIdent.avatar_mtime) || (p && p.avatar_mtime) || 0
-    const avIdent = { id, avatar_preset: avPreset, has_avatar: avHas, avatar_mtime: avMtime }
+    const irisSkin = (avInfo && avInfo.iris_skin) || null
+    const avIdent = { id, avatar_preset: avPreset, has_avatar: avHas, avatar_mtime: avMtime, ...(irisSkin ? { iris_skin: irisSkin } : {}) }
+    const curTheme = (typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'light') ? 'light' : 'dark'
+    const irisDiscSvg = (irisSkin && renderM3AvatarSvgSync(avIdent, { target: 'iris_disc', size: 112, theme: curTheme }))
+        || proceduralIrisSvg((irisSkin && irisSkin.seed_hex) || id, 112, { mounts: (irisSkin && irisSkin.mounts) || [] })
+    const irisPortraitSvg = (irisSkin && renderM3AvatarSvgSync(avIdent, { target: 'projected_2d', size: 112, theme: curTheme }))
+        || beanSvg(avPreset, 112)
+    const irisSource = (irisSkin && renderM3AvatarSvgSync(avIdent, { target: 'iris_disc', size: 112, theme: curTheme })) ? 'm3_runtime' : 'local'
+    const skinHashShort = irisSkin && irisSkin.skin_hash ? String(irisSkin.skin_hash).slice(0, 12) : ''
+    const pubkeyShort = irisSkin && irisSkin.pubkey_hex ? String(irisSkin.pubkey_hex).slice(0, 12) : ''
 
     body.innerHTML = `<div class="cu-scroll cu-avatar-pane">`
+        + `<div class="cu-av-card" data-cu-iris-card data-iris-source="${esc(irisSource)}">`
+        + `<div class="cu-av-row"><span class="cu-av-lbl">${tt('原生虹膜与豆豆眼', 'Native Iris & Bean Portrait')}</span>`
+        + (skinHashShort ? `<span class="wo-meta-chip mono">${esc(skinHashShort)}</span>` : '')
+        + `</div>`
+        + `<div class="cu-iris-grid">`
+        + `<figure class="cu-iris-cell"><div class="cu-iris-box" data-iris-target="iris_disc">${irisDiscSvg}</div><figcaption>${tt('原生虹膜', 'Iris Disc')}</figcaption></figure>`
+        + `<figure class="cu-iris-cell"><div class="cu-iris-box" data-iris-target="projected_2d">${irisPortraitSvg}</div><figcaption>${tt('豆豆眼人像', 'Bean Portrait')}</figcaption></figure>`
+        + `</div>`
+        + (pubkeyShort ? `<div class="cu-iris-meta mono">Ed25519 ${esc(pubkeyShort)} · ${esc((irisSkin && irisSkin.schema) || 'iris-skin-v2')}</div>` : '')
+        + `</div>`
         + `<div class="cu-av-card">`
         + `<div class="cu-av-row"><span class="cu-av-lbl">${tt('头像形象', 'Avatar')}</span><span class="cu-av-status" data-cu-av-status></span></div>`
         + renderAvatarPickerHtml({ preset: avPreset, existingIdentity: avIdent })

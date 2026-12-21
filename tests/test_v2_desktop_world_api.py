@@ -411,7 +411,8 @@ class TestV2DesktopWorldApi(unittest.TestCase):
         skin = info["iris_skin"]
         self.assertEqual(len(skin["pubkey_hex"]), 64)
         self.assertEqual(len(skin["seed_hex"]), 64)
-        self.assertEqual(len(skin["skin_hash"]), 16)
+        self.assertEqual(len(skin["skin_hash"]), 64)
+        self.assertIn("iris_genome", skin)
         self.assertEqual(len(skin["mounts"]), 1)
         self.assertEqual(skin["mounts"][0]["object_id"], wid)
         self.assertEqual(skin["mounts"][0]["anchor"], "iris_lens")
