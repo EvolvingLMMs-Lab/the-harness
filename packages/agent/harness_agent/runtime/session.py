@@ -403,6 +403,27 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "additionalProperties": False,
         },
     ),
+    "world_v2": (
+        "Unified world objects: observe, list, create/test/mount/compose/unmount/invoke your own objects, advance the clock, snapshot.",
+        {
+            "type": "object",
+            "properties": {
+                "op": {
+                    "type": "string",
+                    "enum": [
+                        "observe", "list_objects", "create", "test", "mount", "compose",
+                        "unmount", "invoke", "advance_clock", "snapshot",
+                    ],
+                },
+                "args": {
+                    "type": "object",
+                    "description": "spec, object_id, test_cases, source_ids, action, args, expected_version, now, allowed_cap.",
+                },
+            },
+            "required": ["op"],
+            "additionalProperties": False,
+        },
+    ),
     "showcase": (
         "Manage works in passive private Showcase (list/publish/read/remove).",
         {
