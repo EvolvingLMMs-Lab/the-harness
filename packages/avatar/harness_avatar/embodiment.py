@@ -1047,9 +1047,20 @@ class BaseCarrier:
                 raise ValueError("bound_asset BaseCarrier requires 64-hex asset_sha256")
             assert self.asset_sha256 is not None
             for layer in layers_tuple:
-                layer_sha = layer.data.get("asset_sha256")
+                layer_sha = (
+                    layer.data.get("sha256")
+                    if "sha256" in layer.data
+                    else layer.data.get("asset_sha256")
+                )
                 if layer_sha is not None and layer_sha != self.asset_sha256:
-                    raise ValueError("bound_asset layer asset_sha256 mismatch")
+                    raise ValueError("bound_asset layer sha256 mismatch")
+                layer_mime = (
+                    layer.data.get("mime")
+                    if "mime" in layer.data
+                    else layer.data.get("asset_mime")
+                )
+                if layer_mime is not None and layer_mime != self.asset_mime:
+                    raise ValueError("bound_asset layer mime mismatch")
                 if self.asset_mime == "image/svg+xml" and "svg" in layer.data:
                     svg_str = layer.data["svg"]
                     if not isinstance(svg_str, str):
@@ -1397,11 +1408,11 @@ def bind_custom_asset_carrier(
             kind="vector_svg",
             z=0.0,
             data={
-                "asset_mime": asset_mime,
-                "asset_sha256": raw_sha,
-                "asset_uri": asset_uri,
-                "bounds": bounds,
+                "mime": asset_mime,
+                "sha256": raw_sha,
+                "uri": asset_uri,
                 "svg": svg_text,
+                "bounds": bounds,
             },
         )
     else:
@@ -1410,9 +1421,9 @@ def bind_custom_asset_carrier(
             kind="bitmap_ref",
             z=0.0,
             data={
-                "asset_mime": asset_mime,
-                "asset_sha256": raw_sha,
-                "asset_uri": asset_uri,
+                "mime": asset_mime,
+                "sha256": raw_sha,
+                "uri": asset_uri,
                 "bounds": bounds,
             },
         )

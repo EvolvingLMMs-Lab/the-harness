@@ -207,8 +207,9 @@ def _make_attachment(
         }
     elif layer_kind == "bitmap_ref":
         data = {
-            "asset_mime": "image/png",
-            "asset_sha256": hashlib.sha256(object_id.encode("utf-8")).hexdigest(),
+            "mime": "image/png",
+            "sha256": hashlib.sha256(object_id.encode("utf-8")).hexdigest(),
+            "uri": f"asset://attachment/{object_id}.png",
             "bounds": [-0.5, -0.5, 0.5, 0.5],
         }
     elif layer_kind == "monogram":
@@ -567,18 +568,40 @@ class TestBoundAssetCarrierAndSvgSecurity(unittest.TestCase):
 
         for mime, raw_bytes in samples.items():
             with self.subTest(mime=mime):
+                uri = f"asset://local/{mime.split('/')[1]}"
                 carrier = bind_custom_asset_carrier(
                     seed,
                     raw_bytes,
                     asset_mime=mime,
-                    asset_uri=f"asset://local/{mime.split('/')[1]}",
+                    asset_uri=uri,
                     ref_points={"center": RefPoint("center", 0.0, 0.0, 0.0)},
                 )
                 expected_sha = hashlib.sha256(raw_bytes).hexdigest()
                 self.assertEqual(carrier.carrier_kind, "bound_asset")
                 self.assertEqual(carrier.asset_sha256, expected_sha)
                 self.assertEqual(carrier.carrier_hash, expected_sha)
-                self.assertEqual(carrier.layers[0].data["bounds"], [-1.0, -1.0, 1.0, 1.0])
+                layer_data = carrier.layers[0].data
+                if mime == "image/svg+xml":
+                    self.assertEqual(
+                        layer_data,
+                        {
+                            "mime": mime,
+                            "sha256": expected_sha,
+                            "uri": uri,
+                            "svg": raw_bytes.decode("utf-8"),
+                            "bounds": [-1.0, -1.0, 1.0, 1.0],
+                        },
+                    )
+                else:
+                    self.assertEqual(
+                        layer_data,
+                        {
+                            "mime": mime,
+                            "sha256": expected_sha,
+                            "uri": uri,
+                            "bounds": [-1.0, -1.0, 1.0, 1.0],
+                        },
+                    )
 
                 cert = sign_certificate(
                     priv,
