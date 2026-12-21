@@ -895,34 +895,50 @@ class AssetTests(unittest.TestCase):
 class LedgerTests(unittest.TestCase):
     def test_every_asset_has_exactly_one_owner_through_any_run_of_transfers(self):
         ledger = A.AssetLedger()
-        for index in range(12):
-            ledger.accept(A.mint_asset(key(index % 4), asset_id=f"thing-{index:02d}", descriptor=descriptor()))
+        # Twelve assets under six names, one drawing: a name is shared, an asset is not.
+        uids = [ledger.accept(A.mint_asset(key(index % 4), asset_id=f"thing-{index % 6:02d}", descriptor=descriptor())).uid
+                for index in range(12)]
+        self.assertEqual((len(set(uids)), len(ledger)), (12, 12))
+        self.assertEqual(ledger.named("thing-00"), tuple(sorted((uids[0], uids[6]))))
+        with self.assertRaises(A.AssetError):
+            ledger.get("thing-00")                                           # two assets carry the name
         pick = int.from_bytes(hashlib.sha256(b"ledger-run").digest(), "big")
         owners = {pub(n): n for n in range(5)}
         for turn in range(60):
             pick, asset_index = divmod(pick, 12)
             pick, receiver = divmod(pick or int.from_bytes(hashlib.sha256(b"%d" % turn).digest(), "big"), 5)
-            asset_id = f"thing-{asset_index:02d}"
-            holder = owners[ledger.owner_of(asset_id)]
+            uid = uids[asset_index]
+            holder = owners[ledger.owner_of(uid)]
             if receiver == holder:
                 receiver = (receiver + 1) % 5
             before = len(ledger)
-            moved = ledger.transfer(asset_id, key(holder), pub(receiver), nonce=f"t{turn}")
-            self.assertEqual((ledger.owner_of(asset_id), len(ledger)), (pub(receiver), before))
+            moved = ledger.transfer(uid, key(holder), pub(receiver), nonce=f"t{turn}")
+            self.assertEqual((ledger.owner_of(uid), len(ledger), moved.uid), (pub(receiver), before, uid))
             self.assertTrue(A.verify_asset(moved))
             holdings = ledger.holdings()
             listed = sorted(asset for assets in holdings.values() for asset in assets)
-            self.assertEqual(listed, [f"thing-{n:02d}" for n in range(12)])   # nothing lost, nothing doubled
-            self.assertNotIn(asset_id, ledger.assets_of(pub(holder)))
+            self.assertEqual(listed, sorted(uids))                           # nothing lost, nothing doubled
+            self.assertNotIn(uid, ledger.assets_of(pub(holder)))
         restored = A.AssetLedger.from_dict(json.loads(json.dumps(ledger.to_dict())))
         self.assertEqual(restored.holdings(), ledger.holdings())
-        self.assertEqual(restored.get("thing-00"), ledger.get("thing-00"))
+        self.assertEqual(restored.get(uids[0]), ledger.get(uids[0]))
+        self.assertEqual(restored.to_dict(), ledger.to_dict())
+        shuffled = A.AssetLedger()
+        for uid in sorted(uids, reverse=True):                               # the order of arrival leaves no trace
+            shuffled.accept(ledger.get(uid))
+        self.assertEqual(shuffled.to_dict(), ledger.to_dict())
 
-    def test_a_double_spend_a_stale_history_and_a_second_asset_under_one_name_are_refused(self):
+    def test_a_double_spend_and_a_stale_history_are_refused_and_a_shared_name_is_not(self):
         ledger = A.AssetLedger()
         minted = ledger.accept(A.mint_asset(key(1), asset_id="coin-01", descriptor=descriptor()))
+        uid = minted.uid
+        statement = {"schema": "digital-asset-v1", "asset_id": "coin-01", "creator_pubkey": pub(1),
+                     "instance_seed": minted.instance_seed, "content_hash": minted.content_hash}
+        signed = b"ghost-bot-v2:avatar:asset:mint:v1:" + json.dumps(statement, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(uid, hashlib.sha256(signed).hexdigest())           # the digest of what the maker signed
         to_bob = A.transfer_asset(minted, key(1), pub(2), nonce="a")
         to_carol = A.transfer_asset(minted, key(1), pub(3), nonce="b")   # the same asset given twice
+        self.assertEqual((to_bob.uid, to_carol.uid), (uid, uid))         # handing on does not change which asset it is
         ledger.accept(to_bob)
         with self.assertRaises(A.LedgerConflict):
             ledger.accept(to_carol)
@@ -931,20 +947,49 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaises(A.AssetError) as stale:
             ledger.accept(minted)                                         # shorter than what is known
         self.assertNotIsInstance(stale.exception, A.LedgerConflict)       # out of date, not contradictory
-        self.assertEqual(ledger.owner_of("coin-01"), pub(2))
+        self.assertEqual(ledger.owner_of(uid), pub(2))
         self.assertIs(ledger.accept(to_bob), to_bob)                      # hearing the same history again is fine
         with self.assertRaises(A.AssetError):
-            ledger.transfer("coin-01", key(1), pub(3), nonce="d")         # the maker no longer holds it
-        with self.assertRaises(A.LedgerConflict):
-            ledger.accept(A.mint_asset(key(2), asset_id="coin-01", descriptor=descriptor()))
-        with self.assertRaises(A.LedgerConflict):
-            ledger.accept(A.mint_asset(key(1), asset_id="coin-02", descriptor=descriptor(),
-                                       instance_seed=minted.instance_seed))
+            ledger.transfer(uid, key(1), pub(3), nonce="d")               # the maker no longer holds it
         with self.assertRaises(A.AssetError):
             ledger.accept(replace(to_bob, owner_pubkey=pub(3)))
-        with self.assertRaises(A.AssetError):
-            ledger.get("coin-99")
-        self.assertEqual((len(ledger), ledger.holdings()), (1, {pub(2): ("coin-01",)}))
+        for unknown in ("coin-99", "0" * 64):
+            with self.assertRaises(A.AssetError):
+                ledger.get(unknown)
+            self.assertNotIn(unknown, ledger)
+        # While one asset carries a name, the name stands for it wherever a uid is asked for.
+        self.assertEqual((ledger.get("coin-01"), ledger.owner_of("coin-01"), "coin-01" in ledger), (to_bob, pub(2), False))
+        self.assertEqual((len(ledger), ledger.holdings(), uid in ledger), (1, {pub(2): (uid,)}, True))
+        # The same name and the same drawing again: another maker's, and the same maker's with another
+        # instance seed, are other assets. So is another name over the same instance seed, or another drawing.
+        theirs = ledger.accept(A.mint_asset(key(2), asset_id="coin-01", descriptor=descriptor(),
+                                            instance_seed=minted.instance_seed))
+        second = ledger.accept(A.mint_asset(key(1), asset_id="coin-01", descriptor=descriptor(), instance_seed="5a" * 32))
+        renamed = ledger.accept(A.mint_asset(key(1), asset_id="coin-02", descriptor=descriptor(),
+                                             instance_seed=minted.instance_seed))
+        redrawn = ledger.accept(A.mint_asset(key(1), asset_id="coin-01", descriptor=descriptor(eye_targets=[0]),
+                                             instance_seed=minted.instance_seed))
+        self.assertEqual(len({uid, theirs.uid, second.uid, renamed.uid, redrawn.uid}), 5)
+        self.assertEqual((theirs.content_hash, second.content_hash, renamed.content_hash), (minted.content_hash,) * 3)
+        self.assertEqual(ledger.named("coin-01"), tuple(sorted((uid, theirs.uid, second.uid, redrawn.uid))))
+        self.assertEqual((ledger.named("coin-02"), ledger.named("coin-03")), ((renamed.uid,), ()))
+        self.assertEqual(ledger.holdings(), {pub(1): tuple(sorted((second.uid, renamed.uid, redrawn.uid))),
+                                             pub(2): tuple(sorted((uid, theirs.uid)))})
+        self.assertEqual((ledger.get("coin-02"), ledger.get(uid)), (renamed, to_bob))
+        for call in (lambda: ledger.get("coin-01"), lambda: ledger.owner_of("coin-01"),
+                     lambda: ledger.transfer("coin-01", key(2), pub(3), nonce="n")):
+            with self.assertRaises(A.AssetError) as shared:               # four assets carry it now
+                call()
+            self.assertIn("4 assets", str(shared.exception))
+        self.assertEqual(ledger.transfer("coin-02", key(1), pub(1 + 4), nonce="by-name").owner_pubkey, pub(5))
+        self.assertEqual(ledger.transfer(renamed.uid, key(5), pub(1), nonce="back").owner_pubkey, pub(1))
+        # The same statement signed again is the same asset, taken in once.
+        again = A.mint_asset(key(2), asset_id="coin-01", descriptor=descriptor(), instance_seed=minted.instance_seed)
+        self.assertEqual((again, ledger.accept(again), len(ledger)), (theirs, theirs, 5))
+        # A namesake moves without touching the others.
+        ledger.transfer(second.uid, key(1), pub(4), nonce="e")
+        self.assertEqual((ledger.owner_of(second.uid), ledger.owner_of(uid), ledger.owner_of(theirs.uid)),
+                         (pub(4), pub(2), pub(2)))
         bad = ledger.to_dict()
         bad["assets"].append(to_carol.to_dict())
         with self.assertRaises(A.LedgerConflict):
@@ -1081,11 +1126,18 @@ class MountTests(unittest.TestCase):
         self.assertEqual(A.mount_asset(self.bare, self.hat, ledger=ledger).mounted_ids(), ("hat-01",))
         with self.assertRaises(A.AssetError):
             A.mount_asset(self.bare, self.scarf, ledger=ledger)           # never registered
-        ledger.transfer("hat-01", key(1), pub(2), nonce="g1")
+        with self.assertRaises(A.AssetError):
+            A.mount_asset(self.bare, replace(self.hat, asset_id=b"hat-01"), ledger=ledger)   # not an asset that holds
+        namesake = ledger.accept(A.mint_asset(key(1), asset_id="hat-01", descriptor=descriptor(), instance_seed="7c" * 32))
+        self.assertEqual(A.mount_asset(self.bare, namesake, ledger=ledger).mounts[0][0], namesake)
+        with self.assertRaises(A.AssetError):                              # one name is worn once at a time
+            A.mount_asset(A.mount_asset(self.bare, self.hat, ledger=ledger), namesake, ledger=ledger)
+        ledger.transfer(self.hat.uid, key(1), pub(2), nonce="g1")
         with self.assertRaises(A.AssetError):
             A.mount_asset(self.bare, self.hat, ledger=ledger)             # the copy in hand is out of date
         receiver = A.SkinMountState(I.create_iris_skin(key(2)))
-        self.assertEqual(A.mount_asset(receiver, ledger.get("hat-01"), ledger=ledger).mounted_ids(), ("hat-01",))
+        self.assertEqual(A.mount_asset(receiver, ledger.get(self.hat.uid), ledger=ledger).mounted_ids(), ("hat-01",))
+        self.assertEqual(A.mount_asset(self.bare, namesake, ledger=ledger).mounted_ids(), ("hat-01",))   # still the maker's
 
 
 class HygieneTests(unittest.TestCase):
