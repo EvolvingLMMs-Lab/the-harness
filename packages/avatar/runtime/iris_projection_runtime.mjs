@@ -1776,6 +1776,13 @@ function contourPts(gem) {
 
 const hit = (part, { assetId = null, eyeIndex = null, layerIndex = null } = {}) => ({ asset_id: assetId, eye_index: eyeIndex, layer_index: layerIndex, part });
 
+// Inside the bean capsule of half-height h shrunk by insetQ (q4): the same shape as beanSvg's rect(t).
+function inCapsule(ex, ey, h, insetQ) {
+  const r = 1 - insetQ / 10000;
+  const yy = Math.abs(ey) - (h - 1);
+  return Math.abs(ex) <= r && (yy <= 0 || ex * ex + yy * yy <= r * r);
+}
+
 export function hitTestIrisProjection(frame, x, y) {
   if (typeof x !== "number" || typeof y !== "number" || !(x >= -1.0 && x <= 1.0 && y >= -1.0 && y <= 1.0)) {
     throw new Error("hit test point must be numbers in [-1, 1]");
@@ -1797,9 +1804,10 @@ export function hitTestIrisProjection(frame, x, y) {
       if (p === null || eye.bean === null) continue;
       const [ex, ey] = p;
       const h = eye.bean.aspect / 10000;
-      const yy = Math.abs(ey) - (h - 1);
-      if (Math.abs(ex) <= 1 && (yy <= 0 || ex * ex + yy * yy <= 1)) {
-        for (let j = eye.optical_layers.length - 1; j >= 0; j -= 1) {
+      if (inCapsule(ex, ey, h, 0)) {
+        // Lens layers are drawn clipped to the inset capsule (beanSvg), so only points inside it can reach them.
+        const lensReach = inCapsule(ex, ey, h, eye.bean.inset);
+        for (let j = lensReach ? eye.optical_layers.length - 1 : -1; j >= 0; j -= 1) {
           const ol = eye.optical_layers[j];
           if (layerHit(ol, ex * 100, ey * 100 / h)) return hit("optical_asset", { assetId: ol.asset_id, eyeIndex: eye.eye_index, layerIndex: ol.layer_index });
         }
