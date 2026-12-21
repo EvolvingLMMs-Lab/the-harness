@@ -1365,15 +1365,17 @@ class TestCursorlessDiyGeneralizationAndObjectiveTargetOutcome(unittest.TestCase
                 allowed_cap=frozenset({"read", "reversible"}),
             )
             r_batch = loop.step(model_step=None, now=1021.0)
-            self.assertEqual(len(r_batch), 1)
-            self.assertEqual((r_batch[0].path, r_batch[0].llm_calls, r_batch[0].y_k), ("tree_zero_llm", 0, 1))
-            # Handled exactly t2 (FIFO among newly arrived [t2, t3]), without re-acking t1 or double-mutating!
+            self.assertEqual(len(r_batch), 2)
+            self.assertTrue(
+                all((r.path, r.llm_calls, r.y_k) == ("tree_zero_llm", 0, 1) for r in r_batch)
+            )
+            # Bounded burst continuation drains both [t2, t3] in FIFO order at 0-LLM without stranding t3!
             self.assertEqual(
                 kernel.get_entity("diy.cursorless_tickets").payload["acked"],
-                ["t1", "t2"],
+                ["t1", "t2", "t3"],
             )
 
-            # Back-to-back queued follow-up + new t4 in the SAME step() refreshes live payload and drains t3 -> t4!
+            # A subsequent push (t4) drains cleanly without re-acking any prior ticket.
             registry.invoke(
                 "bob",
                 "diy.cursorless_tickets",
@@ -1381,22 +1383,12 @@ class TestCursorlessDiyGeneralizationAndObjectiveTargetOutcome(unittest.TestCase
                 {"ticket_id": "t4"},
                 allowed_cap=frozenset({"read", "reversible"}),
             )
-            loop.enqueue_event(
-                {
-                    "source": "passive_exposure",
-                    "entity_id": "diy.cursorless_tickets",
-                    "kind": "ticket_box",
-                    "state": "fresh",
-                    "payload": deepcopy(kernel.get_entity("diy.cursorless_tickets").payload),
-                }
-            )
             r_drain = loop.step(model_step=None, now=1025.0)
-            self.assertEqual(len(r_drain), 2)
-            self.assertTrue(all(r.path == "tree_zero_llm" and r.y_k == 1 for r in r_drain))
-            # Event 1 follows t4's incoming event delta ("t4"), then Event 2 refreshes live payload and drains "t3"!
+            self.assertEqual(len(r_drain), 1)
+            self.assertEqual((r_drain[0].path, r_drain[0].llm_calls, r_drain[0].y_k), ("tree_zero_llm", 0, 1))
             self.assertEqual(
                 kernel.get_entity("diy.cursorless_tickets").payload["acked"],
-                ["t1", "t2", "t4", "t3"],
+                ["t1", "t2", "t3", "t4"],
             )
 
     def test_retro_update_on_older_item_follows_event_delta_instead_of_list_tail(self) -> None:

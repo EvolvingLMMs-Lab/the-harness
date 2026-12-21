@@ -455,6 +455,32 @@ def _resolve_collection_selector(
     return candidates[-1] if pick == "last" else candidates[0]
 
 
+_MAX_BURST_DRAIN_PER_OBJECT = 8
+_COLLECTION_SELECTOR_KEYS: frozenset[str] = frozenset(
+    {
+        "not_in",
+        "where",
+        "pick",
+        "prefer_event_changed",
+        "require_event_changed",
+        "source",
+        "list",
+        "dict_keys",
+    }
+)
+
+
+def _template_has_collection_selector(template: Any) -> bool:
+    if isinstance(template, Mapping):
+        fe = template.get("$from_event")
+        if isinstance(fe, Mapping) and any(k in fe for k in _COLLECTION_SELECTOR_KEYS):
+            return True
+        return any(_template_has_collection_selector(v) for v in template.values())
+    if isinstance(template, (list, tuple)):
+        return any(_template_has_collection_selector(item) for item in template)
+    return False
+
+
 def _render_template_value(
     template: Any,
     event: Mapping[str, Any],
@@ -944,6 +970,7 @@ class TreeFirstWorldLoop:
         self._queued_events: list[dict[str, Any]] = []
         self._seen_entity_versions: dict[str, int] = {}
         self._last_seen_payloads: dict[str, dict[str, Any]] = {}
+        self._pending_burst_baselines: dict[str, dict[str, Any]] = {}
         self._episode_seq = 0
         self._absorbed_seq = 0
         self._split_seq = 0
@@ -1200,13 +1227,16 @@ class TreeFirstWorldLoop:
                 ):
                     live_event = self._refresh_event_from_kernel(event)
                 v_pre = self.kernel.version
-                rec = self._process_single_event(live_event, model_step=model_step, ts=ts)
-                if self.kernel.version > v_pre and eid:
-                    mutated_in_step.add(eid)
-                for tid in (rec.result.get("ripples") or {}).get("touched_entities") or ():
-                    if tid:
-                        mutated_in_step.add(str(tid))
-                receipts.append(rec)
+                event_receipts = self._process_event_with_bounded_drain(
+                    live_event, model_step=model_step, ts=ts
+                )
+                for rec in event_receipts:
+                    if self.kernel.version > v_pre and eid:
+                        mutated_in_step.add(eid)
+                    for tid in (rec.result.get("ripples") or {}).get("touched_entities") or ():
+                        if tid:
+                            mutated_in_step.add(str(tid))
+                    receipts.append(rec)
             return receipts
 
     def _refresh_event_from_kernel(self, event: Mapping[str, Any]) -> dict[str, Any]:
@@ -1500,19 +1530,137 @@ class TreeFirstWorldLoop:
         candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return candidates[0][2], None
 
+    def _requeue_burst_event(
+        self,
+        event: Mapping[str, Any],
+        *,
+        eid: str,
+        burst_prev_payload: Mapping[str, Any] | None,
+    ) -> None:
+        if burst_prev_payload is not None and eid:
+            self._pending_burst_baselines[eid] = _json_clone(burst_prev_payload)
+        if eid and any(str(q.get("entity_id") or "") == eid for q in self._queued_events):
+            return
+        self._queued_events.append(_json_clone(event))
+
+    def _is_read_only_object_action(self, target_object_id: str, action_name: str) -> bool:
+        obj_meta = self.registry.get_object(target_object_id, actor_id=self.actor_id)
+        if not isinstance(obj_meta, Mapping):
+            return False
+        act_meta = (obj_meta.get("actions") or {}).get(action_name)
+        if not isinstance(act_meta, Mapping):
+            spec_actions = (obj_meta.get("spec") or {}).get("actions")
+            act_meta = spec_actions.get(action_name) if isinstance(spec_actions, Mapping) else None
+        return isinstance(act_meta, Mapping) and str(act_meta.get("effect") or "") == "read"
+
+    def _process_event_with_bounded_drain(
+        self,
+        event: dict[str, Any],
+        *,
+        model_step: Callable[[dict[str, Any]], dict[str, Any]] | None,
+        ts: float,
+    ) -> list[StepReceipt]:
+        eid = str(event.get("entity_id") or "")
+        burst_prev_payload = self._pending_burst_baselines.pop(eid, None) if eid else None
+        if burst_prev_payload is None and eid and eid in self._last_seen_payloads:
+            burst_prev_payload = deepcopy(self._last_seen_payloads[eid])
+
+        rec = self._process_single_event(
+            event,
+            model_step=model_step,
+            ts=ts,
+            prev_payload_override=burst_prev_payload,
+        )
+        out: list[StepReceipt] = [rec]
+        if rec.path != "tree_zero_llm" or rec.y_k != 1 or not eid:
+            return out
+
+        rule = next((r for r in self._rules if r.node_id == rec.node_id and r.enabled), None)
+        if (
+            rule is None
+            or rule.action_kind != "invoke_object"
+            or not _template_has_collection_selector(rule.args_template)
+            or self._is_read_only_object_action(rule.target_object_id, rule.action_name)
+        ):
+            return out
+
+        seen_arg_keys: set[str] = set()
+        first_ok, first_args = rule._render_args_checked(event, prev_payload=burst_prev_payload)
+        if first_ok:
+            seen_arg_keys.add(json.dumps(first_args, sort_keys=True, allow_nan=False))
+
+        for _ in range(_MAX_BURST_DRAIN_PER_OBJECT - 1):
+            refreshed_event = self._refresh_event_from_kernel(event)
+            live_rule = next((r for r in self._rules if r.node_id == rule.node_id and r.enabled), None)
+            if live_rule is None or not live_rule.matches(refreshed_event):
+                break
+            next_ok, next_args = live_rule._render_args_checked(
+                refreshed_event, prev_payload=burst_prev_payload
+            )
+            if not next_ok:
+                break
+            next_key = json.dumps(next_args, sort_keys=True, allow_nan=False)
+            if next_key in seen_arg_keys:
+                break
+            if self.dynamics.effective_drive(
+                live_rule.node_id, now=ts, precise=True
+            ) < self.dynamics.wake_threshold(ts):
+                self._requeue_burst_event(
+                    refreshed_event, eid=eid, burst_prev_payload=burst_prev_payload
+                )
+                return out
+            try:
+                next_rec = self._execute_zero_llm_rule_and_maintain(
+                    live_rule,
+                    refreshed_event,
+                    model_step=None,
+                    ts=ts,
+                    prev_payload=burst_prev_payload,
+                )
+            finally:
+                self._sync_entity_payload_baseline(eid)
+            out.append(next_rec)
+            seen_arg_keys.add(next_key)
+            if next_rec.path != "tree_zero_llm" or next_rec.y_k != 1:
+                return out
+
+        # If we hit the per-tick cap and fresh pending items still remain, re-queue for the next tick.
+        if (
+            len(out) >= _MAX_BURST_DRAIN_PER_OBJECT
+            and out[-1].path == "tree_zero_llm"
+            and out[-1].y_k == 1
+        ):
+            refreshed_event = self._refresh_event_from_kernel(event)
+            live_rule = next((r for r in self._rules if r.node_id == rule.node_id and r.enabled), None)
+            if live_rule is not None and live_rule.matches(refreshed_event):
+                more_ok, more_args = live_rule._render_args_checked(
+                    refreshed_event, prev_payload=burst_prev_payload
+                )
+                if more_ok:
+                    more_key = json.dumps(more_args, sort_keys=True, allow_nan=False)
+                    if more_key not in seen_arg_keys:
+                        self._requeue_burst_event(
+                            refreshed_event, eid=eid, burst_prev_payload=burst_prev_payload
+                        )
+        return out
+
     def _process_single_event(
         self,
         event: dict[str, Any],
         *,
         model_step: Callable[[dict[str, Any]], dict[str, Any]] | None,
         ts: float,
+        prev_payload_override: Mapping[str, Any] | None = None,
     ) -> StepReceipt:
         eid = str(event.get("entity_id") or "")
-        prev_payload = (
-            deepcopy(self._last_seen_payloads[eid])
-            if eid and eid in self._last_seen_payloads
-            else None
-        )
+        if prev_payload_override is not None:
+            prev_payload: Mapping[str, Any] | None = deepcopy(dict(prev_payload_override))
+        else:
+            prev_payload = (
+                deepcopy(self._last_seen_payloads[eid])
+                if eid and eid in self._last_seen_payloads
+                else None
+            )
         v_before = self.kernel.version
         try:
             winner: TreeRule | None = None
@@ -3276,6 +3424,10 @@ class TreeFirstWorldLoop:
                     k: deepcopy(self._last_seen_payloads[k])
                     for k in sorted(self._last_seen_payloads)
                 },
+                "pending_burst_baselines": {
+                    k: deepcopy(self._pending_burst_baselines[k])
+                    for k in sorted(self._pending_burst_baselines)
+                },
                 "queued_events": deepcopy(self._queued_events),
                 "episode_seq": self._episode_seq,
                 "absorbed_seq": self._absorbed_seq,
@@ -3324,6 +3476,16 @@ class TreeFirstWorldLoop:
                     for k, v in raw_last_payloads.items()
                     if isinstance(v, Mapping)
                 }
+            raw_burst_baselines = state.get("pending_burst_baselines")
+            self._pending_burst_baselines = (
+                {
+                    str(k): _json_clone(v)
+                    for k, v in raw_burst_baselines.items()
+                    if isinstance(v, Mapping)
+                }
+                if isinstance(raw_burst_baselines, Mapping)
+                else {}
+            )
             raw_queued = state.get("queued_events")
             self._queued_events = (
                 [_json_clone(ev) for ev in raw_queued if isinstance(ev, Mapping)]

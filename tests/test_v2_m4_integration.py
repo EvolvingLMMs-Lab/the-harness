@@ -1002,12 +1002,13 @@ class TestV2M4ZeroStubIntegration(_M4IntegrationBase):
             now=80_020.0,
         )
         self.assertEqual(t_dual["llm_calls"], 0)
-        dual_r = next(r for r in t_dual["receipts"] if r["event"].get("entity_id") == box_spec.id)
-        self.assertEqual((dual_r["path"], dual_r["y_k"], dual_r["llm_calls"]), ("tree_zero_llm", 1, 0))
-        # Picks t2 (first unacked among [t2, t3]) without re-acking t1.
-        self.assertEqual(bob.kernel.get_entity(box_spec.id).payload["acked"], ["t1", "t2"])
+        dual_receipts = [r for r in t_dual["receipts"] if r["event"].get("entity_id") == box_spec.id]
+        self.assertEqual(len(dual_receipts), 2)
+        self.assertTrue(all((r["path"], r["y_k"], r["llm_calls"]) == ("tree_zero_llm", 1, 0) for r in dual_receipts))
+        # Bounded drain handles both t2 and t3 in FIFO order without re-acking t1 or stranding t3.
+        self.assertEqual(bob.kernel.get_entity(box_spec.id).payload["acked"], ["t1", "t2", "t3"])
 
-        # Restart from disk, then enqueue follow-up + new t4: live payload refresh drains both t4 and remaining t3 at 0-LLM.
+        # Restart from disk, then push t4: 0-LLM rule drains t4 without re-acking prior tickets.
         self.simulate_restart()
         alice2 = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
         bob2 = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
@@ -1017,24 +1018,145 @@ class TestV2M4ZeroStubIntegration(_M4IntegrationBase):
                 args={"object_id": box_spec.id, "action": "push", "args": {"ticket_id": "t4"}},
             )["ok"]
         )
-        alice2.loop.enqueue_event(
-            {
-                "source": "passive_exposure",
-                "entity_id": box_spec.id,
-                "kind": "ticket_box",
-                "state": "fresh",
-                "payload": dict(bob2.kernel.get_entity(box_spec.id).payload),
-            }
-        )
         t_drain = alice2.tick(
             model_step=lambda _ctx: (_ for _ in ()).throw(AssertionError("expected 0-LLM drain after restart")),
             now=80_030.0,
         )
         self.assertEqual(t_drain["llm_calls"], 0)
         box_receipts = [r for r in t_drain["receipts"] if r["event"].get("entity_id") == box_spec.id]
-        self.assertEqual(len(box_receipts), 2)
-        self.assertTrue(all(r["path"] == "tree_zero_llm" and r["y_k"] == 1 for r in box_receipts))
-        self.assertEqual(set(bob2.kernel.get_entity(box_spec.id).payload["acked"]), {"t1", "t2", "t3", "t4"})
+        self.assertEqual(len(box_receipts), 1)
+        self.assertEqual((box_receipts[0]["path"], box_receipts[0]["y_k"]), ("tree_zero_llm", 1))
+        self.assertEqual(bob2.kernel.get_entity(box_spec.id).payload["acked"], ["t1", "t2", "t3", "t4"])
+
+    def test_cursorless_diy_burst_separate_writes_drained_zero_llm_and_bounded(self) -> None:
+        clock = _ManualClock(85_000.0)
+        space = self.root / "burst_separate_writes"
+        alice = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        bob = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
+        alice.tick(model_step=None, now=85_001.0)
+
+        box_spec = OpenObjectSpec(
+            id="diy.burst_box@bob",
+            kind="ticket_box",
+            owner="bob",
+            vis=("*",),
+            cap=frozenset({"read", "reversible"}),
+            payload={"tickets": [], "acked": []},
+            actions={
+                "push": ActionSpec(
+                    name="push",
+                    effect="reversible",
+                    cost=0.1,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    tickets = list(state['payload'].get('tickets', []))\n"
+                        "    tickets.append(str(args['ticket_id']))\n"
+                        "    return {'payload_patch': {'tickets': tickets}, 'state': 'fresh', 'result': str(args['ticket_id'])}\n"
+                    ),
+                ),
+                "ack": ActionSpec(
+                    name="ack",
+                    effect="reversible",
+                    cost=0.1,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    tid = str(args['ticket_id'])\n"
+                        "    acked = list(state['payload'].get('acked', []))\n"
+                        "    if tid in acked:\n"
+                        "        return {'result': {'ticket_id': tid, 'unchanged': True}, 'unchanged': True}\n"
+                        "    acked.append(tid)\n"
+                        "    return {'payload_patch': {'acked': acked}, 'result': {'ticket_id': tid}}\n"
+                    ),
+                ),
+            },
+        )
+        cases = [
+            {"action": "push", "args": {"ticket_id": "t0"}, "expect_ok": True},
+            {"action": "ack", "args": {"ticket_id": "t0"}, "expect_ok": True},
+        ]
+        self.assertTrue(bob.handle_tool_action(op="create", args={"spec": box_spec.to_dict()})["ok"])
+        self.assertTrue(bob.handle_tool_action(op="test", args={"object_id": box_spec.id, "test_cases": cases})["ok"])
+        self.assertTrue(bob.handle_tool_action(op="mount", args={"object_id": box_spec.id})["ok"])
+        alice.tick(model_step=None, now=85_005.0)
+
+        def forbidden_model(_ctx: dict) -> dict:
+            raise AssertionError("model_step must not be called during 0-LLM burst drain")
+
+        # 1. Learn absorbed rule on t1 via model fallback.
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={"object_id": box_spec.id, "action": "push", "args": {"ticket_id": "t1"}},
+            )["ok"]
+        )
+        t1 = alice.tick(
+            model_step=lambda ctx: {
+                "action_kind": "invoke_object",
+                "target_object_id": box_spec.id,
+                "action_name": "ack",
+                "args": {"ticket_id": ctx["event"]["payload"]["tickets"][-1]},
+            },
+            now=85_010.0,
+        )
+        self.assertEqual(t1["llm_calls"], 1)
+        self.assertEqual(bob.kernel.get_entity(box_spec.id).payload["acked"], ["t1"])
+
+        # 2. Exact opus #615 burst: bob pushes t2 (write 1) and t3 (write 2) BEFORE alice ticks.
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={"object_id": box_spec.id, "action": "push", "args": {"ticket_id": "t2"}},
+            )["ok"]
+        )
+        self.assertTrue(
+            bob.handle_tool_action(
+                op="invoke",
+                args={"object_id": box_spec.id, "action": "push", "args": {"ticket_id": "t3"}},
+            )["ok"]
+        )
+        t_burst = alice.tick(model_step=forbidden_model, now=85_020.0)
+        self.assertEqual(t_burst["llm_calls"], 0)
+        burst_r = [r for r in t_burst["receipts"] if r["event"].get("entity_id") == box_spec.id]
+        self.assertEqual(len(burst_r), 2)
+        self.assertTrue(all((r["path"], r["y_k"], r["llm_calls"]) == ("tree_zero_llm", 1, 0) for r in burst_r))
+        self.assertEqual(bob.kernel.get_entity(box_spec.id).payload["acked"], ["t1", "t2", "t3"])
+
+        # Next idle tick produces zero spin / zero extra receipts.
+        t_idle = alice.tick(model_step=forbidden_model, now=85_025.0)
+        self.assertEqual(t_idle["llm_calls"], 0)
+        self.assertEqual([r for r in t_idle["receipts"] if r["event"].get("entity_id") == box_spec.id], [])
+
+        # 3. Overflow bound: 10 separate writes before alice ticks -> Tick 1 caps at 8,
+        #    re-queues continuation across restart, Tick 2 drains the remaining 2 at 0-LLM.
+        for i in range(1, 11):
+            self.assertTrue(
+                bob.handle_tool_action(
+                    op="invoke",
+                    args={"object_id": box_spec.id, "action": "push", "args": {"ticket_id": f"b{i}"}},
+                )["ok"]
+            )
+        t_cap1 = alice.tick(model_step=forbidden_model, now=85_030.0)
+        self.assertEqual(t_cap1["llm_calls"], 0)
+        cap1_r = [r for r in t_cap1["receipts"] if r["event"].get("entity_id") == box_spec.id]
+        self.assertEqual(len(cap1_r), 8)
+        self.assertEqual(
+            bob.kernel.get_entity(box_spec.id).payload["acked"],
+            ["t1", "t2", "t3", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8"],
+        )
+
+        # Even across a full restart from disk, the queued continuation drains b9 & b10 at 0-LLM.
+        self.simulate_restart()
+        alice2 = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        t_cap2 = alice2.tick(model_step=forbidden_model, now=85_040.0)
+        self.assertEqual(t_cap2["llm_calls"], 0)
+        cap2_r = [r for r in t_cap2["receipts"] if r["event"].get("entity_id") == box_spec.id]
+        self.assertEqual(len(cap2_r), 2)
+        self.assertEqual(
+            alice2.kernel.get_entity(box_spec.id).payload["acked"],
+            ["t1", "t2", "t3"] + [f"b{i}" for i in range(1, 11)],
+        )
+        t_done = alice2.tick(model_step=forbidden_model, now=85_050.0)
+        self.assertEqual([r for r in t_done["receipts"] if r["event"].get("entity_id") == box_spec.id], [])
 
     def test_cursorless_diy_retro_edit_older_item_follows_delta_across_restart(self) -> None:
         clock = _ManualClock(90_000.0)
