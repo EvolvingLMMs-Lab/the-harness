@@ -837,15 +837,23 @@ def bootstrap_personal_world(
     individual, the thing changes are exposed to and actions are metered on. Each seed goes
     through `registry.create -> test -> mount`. A second call, in the same process or after a
     restart, changes nothing that is there: a mounted seed keeps its version and payload, and
-    a seed the agent unmounted stays unmounted. Anything that cannot be done raises
-    `SeedBootstrapError`; the call never half-succeeds silently.
+    a seed the agent unmounted stays unmounted.
+
+    A ceiling that cannot both read and write creates nothing and asks the world for
+    nothing: the agent is an onlooker, and what it would have been given is listed under
+    `withheld`. Anything else that cannot be done raises `SeedBootstrapError`; the call
+    never half-succeeds silently.
     """
     agent = _owner(agent_id)
     ceiling = frozenset(str(token) for token in cap_ceiling)
     others = tuple(sorted({_owner(peer) for peer in peers} - {agent}))
+    may_create = SEED_CAP <= ceiling
+    withheld: list[str] = []
 
     me = kernel.get_entity(agent)
-    if me is None:
+    if me is None and not may_create:
+        withheld.append(agent)
+    elif me is None:
         made = kernel.create_entity(
             Entity(id=agent, kind="agent", owner=agent, vis=(PUBLIC_VIS,), cap=ceiling & SEED_CAP),
             actor_id=agent,
@@ -881,6 +889,9 @@ def bootstrap_personal_world(
         if record is not None and _last_lifecycle_event(record) == "unmount":
             left.append(spec.id)
             continue
+        if not may_create:
+            withheld.append(spec.id)
+            continue
         if kernel.get_entity(spec.id) is not None:
             raise SeedBootstrapError(
                 f"entity {spec.id!r} exists in the world without an object record", None,
@@ -900,6 +911,7 @@ def bootstrap_personal_world(
         "mounted": mounted,
         "already_mounted": already,
         "left_unmounted": left,
+        "withheld": withheld,
         "objects": {name: specs[name].id for name in SEED_OBJECT_IDS},
         "world_version": kernel.version,
     }

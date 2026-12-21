@@ -322,26 +322,48 @@ class BootstrapTests(SeedWorldCase):
             self.assertEqual(self.entity(feed).kind, "seed.wearable")
             self.kernel, self.registry = self.open_world()
 
-    def test_bootstrap_fails_closed_under_a_ceiling_that_cannot_write(self):
-        with self.assertRaises(SeedBootstrapError):
-            self.boot("alice", cap_ceiling=("read",))
+    def test_an_agent_that_cannot_write_is_an_onlooker_with_nothing_created(self):
+        seeds = [f"{name}@carol" for name in SEED_OBJECT_IDS]
+        for ceiling in (("read",), ("reversible",), ("read", "irreversible"), ()):
+            with self.subTest(ceiling=ceiling):
+                result = self.boot("carol", cap_ceiling=ceiling)
+                self.assertEqual(result["withheld"], ["carol", *seeds])
+                self.assertEqual((result["mounted"], result["already_mounted"]), ([], []))
+                self.assertEqual(result["self_entity_id"], "carol")
+        # Nothing was created, and nothing was asked of the world: no refusal was provoked either.
         self.assertEqual(self.kernel.list_entities(), [])
         self.assertEqual(self.registry.list_objects(mounted_only=False), [])
-        # The same when the agent is already in the world: the registry's refusal is not swallowed.
-        self.assertTrue(self.kernel.create_entity(Entity(id="zed", kind="agent", owner="zed"), actor_id="zed")["ok"])
-        with self.assertRaises(SeedBootstrapError) as caught:
-            self.boot("zed", cap_ceiling=("read",))
-        self.assertEqual(caught.exception.detail["error"], "capability_escalation")
-        self.assertEqual(self.registry.list_objects(mounted_only=False), [])
-        # An entity under a seed's id that the registry knows nothing about is left alone, loudly.
-        stray = Entity(id="seed.web_feed@zed", kind="thing", owner="zed", payload={"keep": 1})
-        self.assertTrue(self.kernel.create_entity(stray, actor_id="zed")["ok"])
-        with self.assertRaises(SeedBootstrapError):
-            self.boot("zed")
-        self.assertEqual(self.entity("seed.web_feed@zed").payload["keep"], 1)
+        self.assertEqual((self.kernel.version, self.kernel.boundary_refusals), (0, 0))
+        # What is already there is reported as it is; the missing part stays withheld.
+        objects = self.boot("carol")["objects"]
+        self.assertTrue(self.registry.unmount("carol", objects["seed.workbench"], allowed_cap=CAP)["ok"])
+        version = self.kernel.version
+        again = self.boot("carol", cap_ceiling=("read",))
+        self.assertEqual(again["already_mounted"], [oid for oid in seeds if oid != objects["seed.workbench"]])
+        self.assertEqual((again["left_unmounted"], again["withheld"]), ([objects["seed.workbench"]], []))
+        self.assertEqual(self.kernel.version, version)
         for bad in ("", "  ", PUBLIC_VIS):
             with self.subTest(agent=bad), self.assertRaises(ValueError):
                 self.boot(bad)
+
+    def test_bootstrap_raises_on_whatever_else_it_cannot_do(self):
+        self.assertTrue(self.kernel.create_entity(Entity(id="zed", kind="agent", owner="zed"), actor_id="zed")["ok"])
+        # A refusal from the registry is not swallowed.
+        refusal = {"ok": False, "error": "kernel_create_refused", "reason": "probe"}
+        with mock.patch.object(self.registry, "mount", return_value=refusal):
+            with self.assertRaises(SeedBootstrapError) as caught:
+                self.boot("zed")
+        self.assertEqual(caught.exception.detail, refusal)
+        self.assertEqual(self.registry.list_objects(), [])
+        # The half-made seed is finished by the next call.
+        self.assertEqual(self.boot("zed")["mounted"], [f"{name}@zed" for name in SEED_OBJECT_IDS])
+        # An entity under a seed's id that the registry knows nothing about is left alone, loudly.
+        stray = Entity(id="seed.web_feed@yan", kind="thing", owner="yan", payload={"keep": 1})
+        self.assertTrue(self.kernel.create_entity(stray, actor_id="yan")["ok"])
+        with self.assertRaises(SeedBootstrapError):
+            self.boot("yan")
+        self.assertEqual(self.entity("seed.web_feed@yan").payload["keep"], 1)
+        self.assertIsNone(self.registry.get_object("seed.web_feed@yan"))
 
 
 class RippleTests(SeedWorldCase):
