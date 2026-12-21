@@ -1701,35 +1701,6 @@ export function renderIrisSvg(frame) {
 
 // ── hit test and self-observation ─────────────────────────────────────────────
 
-function flatten(path) {
-  const pts = [];
-  for (const cmd of path) {
-    const nums = cmd.slice(1).map((v) => v / 10000);
-    if (cmd[0] === "M" || cmd[0] === "L") {
-      pts.push([nums[0], nums[1]]);
-    } else if (cmd[0] === "Q") {
-      const [x0, y0] = pts[pts.length - 1];
-      for (let k = 1; k <= 8; k += 1) {
-        const a = 8 - k;
-        const b = k;
-        pts.push([(a * a * x0 + 2 * a * b * nums[0] + b * b * nums[2]) / 64, (a * a * y0 + 2 * a * b * nums[1] + b * b * nums[3]) / 64]);
-      }
-    } else {
-      const [x0, y0] = pts[pts.length - 1];
-      for (let k = 1; k <= 8; k += 1) {
-        const a = 8 - k;
-        const b = k;
-        const w0 = a * a * a;
-        const w1 = 3 * a * a * b;
-        const w2 = 3 * a * b * b;
-        const w3 = b * b * b;
-        pts.push([(w0 * x0 + w1 * nums[0] + w2 * nums[2] + w3 * nums[4]) / 512, (w0 * y0 + w1 * nums[1] + w2 * nums[3] + w3 * nums[5]) / 512]);
-      }
-    }
-  }
-  return pts;
-}
-
 function inside(pts, x, y) {
   let inn = false;
   const n = pts.length;
@@ -1741,13 +1712,84 @@ function inside(pts, x, y) {
   return inn;
 }
 
+function bezAt(c, t) {
+  const u = 1 - t;
+  if (c.length === 3) return u * u * c[0] + 2 * u * t * c[1] + t * t * c[2];
+  return u * u * u * c[0] + 3 * u * u * t * c[1] + 3 * u * t * t * c[2] + t * t * t * c[3];
+}
+
+// Parameters in (0, 1) where the curve's y turns, so the pieces between them are monotone in y.
+function bezYTurns(ys) {
+  let roots;
+  if (ys.length === 3) {
+    const den = ys[0] - 2 * ys[1] + ys[2];
+    roots = den === 0 ? [] : [(ys[0] - ys[1]) / den];
+  } else {
+    const a = -ys[0] + 3 * ys[1] - 3 * ys[2] + ys[3];
+    const b = 2 * (ys[0] - 2 * ys[1] + ys[2]);
+    const c = ys[1] - ys[0];
+    if (a === 0) roots = b === 0 ? [] : [-c / b];
+    else {
+      const disc = b * b - 4 * a * c;
+      roots = disc < 0 ? [] : [(-b - Math.sqrt(disc)) / (2 * a), (-b + Math.sqrt(disc)) / (2 * a)];
+    }
+  }
+  return [...new Set(roots.filter((r) => r > 0 && r < 1))].sort((p, q) => p - q);
+}
+
+// Crossings of the ray from (x, y) toward +x with the true curve (not a polyline), same half-open rule as lines.
+function curveCrossings(xs, ys, x, y) {
+  const ts = [0, ...bezYTurns(ys), 1];
+  let count = 0;
+  for (let i = 0; i < ts.length - 1; i += 1) {
+    let lo = ts[i];
+    let hi = ts[i + 1];
+    const above = bezAt(ys, lo) > y;
+    if (above === (bezAt(ys, hi) > y)) continue;
+    for (let k = 0; k < 60; k += 1) { // bisection: only +, *, / on floats, so Python and Node agree bit for bit
+      const mid = (lo + hi) / 2;
+      if ((bezAt(ys, mid) > y) === above) lo = mid;
+      else hi = mid;
+    }
+    if (x < bezAt(xs, (lo + hi) / 2)) count += 1;
+  }
+  return count;
+}
+
+// Even-odd fill of a closed path with exact quadratic and cubic segments, as the SVG renders it.
+function pathHit(path, x, y) {
+  let count = 0;
+  let sx = 0, sy = 0, cx = 0, cy = 0;
+  for (const cmd of [...path, ["Z"]]) {
+    const nums = cmd.slice(1).map((v) => v / 10000);
+    if ((cmd[0] === "M" || cmd[0] === "Z") && (cx !== sx || cy !== sy)) {
+      if ((cy > y) !== (sy > y) && x < cx + (y - cy) * (sx - cx) / (sy - cy)) count += 1;
+    }
+    if (cmd[0] === "M") {
+      sx = cx = nums[0];
+      sy = cy = nums[1];
+    } else if (cmd[0] === "L") {
+      if ((cy > y) !== (nums[1] > y) && x < cx + (y - cy) * (nums[0] - cx) / (nums[1] - cy)) count += 1;
+      cx = nums[0];
+      cy = nums[1];
+    } else if (cmd[0] === "Q" || cmd[0] === "C") {
+      const xs = [cx, ...nums.filter((_, i) => i % 2 === 0)];
+      const ys = [cy, ...nums.filter((_, i) => i % 2 === 1)];
+      count += curveCrossings(xs, ys, x, y);
+      cx = xs[xs.length - 1];
+      cy = ys[ys.length - 1];
+    }
+  }
+  return count % 2 === 1;
+}
+
 function shapeHit(s, x, y) {
   if (s.kind === "ellipse") {
     const dx = (x - s.cx / 10000) / (s.rx / 10000);
     const dy = (y - s.cy / 10000) / (s.ry / 10000);
     return dx * dx + dy * dy <= 1;
   }
-  return inside(flatten(s.path), x, y);
+  return pathHit(s.path, x, y);
 }
 
 function local(mat, x, y) {

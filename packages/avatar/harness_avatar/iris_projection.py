@@ -1854,27 +1854,6 @@ def render_iris_svg(frame: Mapping[str, Any]) -> str:
 # ── hit test and self-observation ───────────────────────────────────────────────
 
 
-def _flatten(path: list[list[Any]]) -> list[tuple[float, float]]:
-    pts: list[tuple[float, float]] = []
-    for cmd in path:
-        nums = [v / 10000 for v in cmd[1:]]
-        if cmd[0] in ("M", "L"):
-            pts.append((nums[0], nums[1]))
-        elif cmd[0] == "Q":
-            x0, y0 = pts[-1]
-            for k in range(1, 9):
-                a, b = 8 - k, k
-                pts.append(((a * a * x0 + 2 * a * b * nums[0] + b * b * nums[2]) / 64, (a * a * y0 + 2 * a * b * nums[1] + b * b * nums[3]) / 64))
-        else:
-            x0, y0 = pts[-1]
-            for k in range(1, 9):
-                a, b = 8 - k, k
-                w0, w1, w2, w3 = a * a * a, 3 * a * a * b, 3 * a * b * b, b * b * b
-                pts.append(((w0 * x0 + w1 * nums[0] + w2 * nums[2] + w3 * nums[4]) / 512,
-                            (w0 * y0 + w1 * nums[1] + w2 * nums[3] + w3 * nums[5]) / 512))
-    return pts
-
-
 def _inside(pts: list[tuple[float, float]], x: float, y: float) -> bool:
     inside = False
     n = len(pts)
@@ -1886,12 +1865,78 @@ def _inside(pts: list[tuple[float, float]], x: float, y: float) -> bool:
     return inside
 
 
+def _bez_at(c: list[float], t: float) -> float:
+    u = 1 - t
+    if len(c) == 3:
+        return u * u * c[0] + 2 * u * t * c[1] + t * t * c[2]
+    return u * u * u * c[0] + 3 * u * u * t * c[1] + 3 * u * t * t * c[2] + t * t * t * c[3]
+
+
+def _bez_y_turns(ys: list[float]) -> list[float]:
+    """Parameters in (0, 1) where the curve's y turns, so the pieces between them are monotone in y."""
+    if len(ys) == 3:
+        den = ys[0] - 2 * ys[1] + ys[2]
+        roots = [] if den == 0 else [(ys[0] - ys[1]) / den]
+    else:
+        a = -ys[0] + 3 * ys[1] - 3 * ys[2] + ys[3]
+        b = 2 * (ys[0] - 2 * ys[1] + ys[2])
+        c = ys[1] - ys[0]
+        if a == 0:
+            roots = [] if b == 0 else [-c / b]
+        else:
+            disc = b * b - 4 * a * c
+            roots = [] if disc < 0 else [(-b - math.sqrt(disc)) / (2 * a), (-b + math.sqrt(disc)) / (2 * a)]
+    return sorted({r for r in roots if 0 < r < 1})
+
+
+def _curve_crossings(xs: list[float], ys: list[float], x: float, y: float) -> int:
+    """Crossings of the ray from (x, y) toward +x with the true curve (not a polyline), same half-open rule as lines."""
+    ts = [0.0, *_bez_y_turns(ys), 1.0]
+    count = 0
+    for i in range(len(ts) - 1):
+        lo, hi = ts[i], ts[i + 1]
+        above = _bez_at(ys, lo) > y
+        if above == (_bez_at(ys, hi) > y):
+            continue
+        for _ in range(60):  # bisection: only +, *, / on floats, so Python and Node agree bit for bit
+            mid = (lo + hi) / 2
+            if (_bez_at(ys, mid) > y) == above:
+                lo = mid
+            else:
+                hi = mid
+        if x < _bez_at(xs, (lo + hi) / 2):
+            count += 1
+    return count
+
+
+def _path_hit(path: list[list[Any]], x: float, y: float) -> bool:
+    """Even-odd fill of a closed path with exact quadratic and cubic segments, as the SVG renders it."""
+    count = 0
+    sx = sy = cx = cy = 0.0
+    for cmd in path + [["Z"]]:
+        nums = [v / 10000 for v in cmd[1:]]
+        if cmd[0] in ("M", "Z") and (cx, cy) != (sx, sy):
+            if (cy > y) != (sy > y) and x < cx + (y - cy) * (sx - cx) / (sy - cy):
+                count += 1
+        if cmd[0] == "M":
+            sx, sy = cx, cy = nums[0], nums[1]
+        elif cmd[0] == "L":
+            if (cy > y) != (nums[1] > y) and x < cx + (y - cy) * (nums[0] - cx) / (nums[1] - cy):
+                count += 1
+            cx, cy = nums[0], nums[1]
+        elif cmd[0] in ("Q", "C"):
+            xs, ys = [cx, *nums[0::2]], [cy, *nums[1::2]]
+            count += _curve_crossings(xs, ys, x, y)
+            cx, cy = xs[-1], ys[-1]
+    return count % 2 == 1
+
+
 def _shape_hit(s: Mapping[str, Any], x: float, y: float) -> bool:
     if s["kind"] == "ellipse":
         dx = (x - s["cx"] / 10000) / (s["rx"] / 10000)
         dy = (y - s["cy"] / 10000) / (s["ry"] / 10000)
         return dx * dx + dy * dy <= 1
-    return _inside(_flatten(s["path"]), x, y)
+    return _path_hit(s["path"], x, y)
 
 
 def _local(mat: list[int], x: float, y: float) -> tuple[float, float] | None:
