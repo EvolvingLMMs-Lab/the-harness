@@ -60,6 +60,216 @@ def _sanitize_approval_board_label(structured_title, canonical_verb: str, eff: s
     return "action"
 
 
+def _clean_channel_field(value: str, limit: int) -> str:
+    text = " ".join(str(value or "").split()).strip()
+    if not text:
+        return ""
+    text = scrub_secrets(text)
+    if len(text) > limit:
+        return text[: max(1, limit - 1)].rstrip() + "…"
+    return text
+
+
+_AUTHORITY_LABELS = {
+    "owner": "owner",
+    "own": "autonomous",
+}
+_HIGH_RISK_CARD_EFFECTS = frozenset({"delete", "pay", "credentials", "irreversible"})
+
+
+def _approval_channel_parts(
+    ch_code: str,
+    row: dict,
+    *,
+    summary: str = "",
+    identity_name: str = "",
+    chat_title: str = "",
+    place_label: str = "",
+    recent_context: str = "",
+) -> dict:
+    """Extract normalized, secret-scrubbed fields shared by plain-text and card channel formatters."""
+    title_obj = row.get("title")
+    raw_title = (
+        title_obj.get("en") or title_obj.get("zh")
+        if isinstance(title_obj, dict)
+        else title_obj
+    )
+    headline = _clean_channel_field(raw_title or summary or row.get("what") or "Approval required", 140)
+    eff_obj = row.get("effect_label")
+    raw_eff = (
+        eff_obj.get("en") or eff_obj.get("zh")
+        if isinstance(eff_obj, dict)
+        else (eff_obj or row.get("effect") or "")
+    )
+    eff_label = _clean_channel_field(raw_eff, 40)
+    clean_id = _clean_channel_field(identity_name, 48)
+    prefix = f"[{clean_id} · {ch_code}]" if clean_id else f"[{ch_code}]"
+    header = f"{prefix} {headline}"
+    if eff_label and eff_label.lower() not in headline.lower():
+        header = f"{header} ({eff_label})"
+
+    clean_chat = _clean_channel_field(chat_title, 80)
+    raw_auth = str(row.get("authority") or "").strip().lower()
+    auth_label = _AUTHORITY_LABELS.get(raw_auth, _clean_channel_field(raw_auth, 32))
+    chat_line = ""
+    if clean_chat and auth_label:
+        chat_line = f"{clean_chat} ({auth_label})"
+    elif clean_chat:
+        chat_line = clean_chat
+    elif auth_label:
+        chat_line = auth_label
+
+    clean_ctx = _clean_channel_field(recent_context, 160)
+    if clean_ctx and clean_ctx.lower() == headline.lower():
+        clean_ctx = ""
+
+    detail = row.get("detail") if isinstance(row.get("detail"), dict) else {}
+    clean_place = _clean_channel_field(place_label or row.get("place") or "", 80)
+    clean_cwd = _clean_channel_field(detail.get("cwd") or "", 140)
+    place_line = ""
+    if clean_place and clean_cwd and clean_place.lower() != clean_cwd.lower():
+        place_line = f"{clean_place} · {clean_cwd}"
+    elif clean_place:
+        place_line = clean_place
+    elif clean_cwd:
+        place_line = clean_cwd
+
+    clean_reason = _clean_channel_field(row.get("policy_reason") or "", 160)
+    if clean_reason.lower() in ("approve", "approved"):
+        clean_reason = ""
+
+    clean_cmd = _clean_channel_field(detail.get("command") or "", 260)
+    clean_path = _clean_channel_field(detail.get("path") or "", 200)
+    clean_url = _clean_channel_field(detail.get("url") or "", 200)
+    clean_target = _clean_channel_field(row.get("target") or "", 200)
+    payload_kind, payload_value = "", ""
+    if clean_cmd:
+        payload_kind, payload_value = "Command", clean_cmd
+    elif clean_path:
+        payload_kind, payload_value = "Path", clean_path
+    elif clean_url:
+        payload_kind, payload_value = "URL", clean_url
+    elif clean_target and clean_target.lower() != headline.lower():
+        payload_kind, payload_value = "Target", clean_target
+
+    effect = str(row.get("effect") or "").strip().lower()
+    return {
+        "header": header,
+        "chat": chat_line,
+        "context": clean_ctx,
+        "place": place_line,
+        "reason": clean_reason,
+        "payload_kind": payload_kind,
+        "payload_value": payload_value,
+        "effect": effect,
+        "reply_hint": f'Reply "{ch_code} approve" or "{ch_code} reject".',
+    }
+
+
+def format_channel_approval(
+    ch_code: str,
+    row: dict,
+    *,
+    summary: str = "",
+    identity_name: str = "",
+    chat_title: str = "",
+    place_label: str = "",
+    recent_context: str = "",
+) -> str:
+    """Format a deterministic, secret-scrubbed, multi-line approval prompt for external IM channels."""
+    parts = _approval_channel_parts(
+        ch_code,
+        row,
+        summary=summary,
+        identity_name=identity_name,
+        chat_title=chat_title,
+        place_label=place_label,
+        recent_context=recent_context,
+    )
+    lines = [parts["header"]]
+    if parts["chat"]:
+        lines.append(f"Chat: {parts['chat']}")
+    if parts["context"]:
+        lines.append(f"Context: {parts['context']}")
+    if parts["place"]:
+        lines.append(f"Place: {parts['place']}")
+    if parts["reason"]:
+        lines.append(f"Reason: {parts['reason']}")
+    if parts["payload_kind"] and parts["payload_value"]:
+        lines.append(f"{parts['payload_kind']}: {parts['payload_value']}")
+    lines.append(parts["reply_hint"])
+    return "\n".join(lines)
+
+
+def format_channel_approval_card(
+    ch_code: str,
+    row: dict,
+    *,
+    summary: str = "",
+    identity_name: str = "",
+    chat_title: str = "",
+    place_label: str = "",
+    recent_context: str = "",
+) -> dict:
+    """Format a deterministic, secret-scrubbed markdown card payload for card-capable IM channels."""
+    parts = _approval_channel_parts(
+        ch_code,
+        row,
+        summary=summary,
+        identity_name=identity_name,
+        chat_title=chat_title,
+        place_label=place_label,
+        recent_context=recent_context,
+    )
+    body: list[str] = []
+    if parts["chat"]:
+        body.append(f"**Chat**: {parts['chat']}")
+    if parts["context"]:
+        body.append(f"**Context**: {parts['context']}")
+    if parts["place"]:
+        body.append(f"**Place**: {parts['place']}")
+    if parts["reason"]:
+        body.append(f"**Reason**: {parts['reason']}")
+    if parts["payload_kind"] == "Command" and parts["payload_value"]:
+        fence = "````" if "```" in parts["payload_value"] else "```"
+        body.append(f"**Command**\n{fence}sh\n{parts['payload_value']}\n{fence}")
+    elif parts["payload_kind"] and parts["payload_value"]:
+        body.append(f"**{parts['payload_kind']}**: `{parts['payload_value']}`")
+    body.append(f"\n> {parts['reply_hint']}")
+    template = "red" if parts["effect"] in _HIGH_RISK_CARD_EFFECTS else "orange"
+    return {
+        "title": parts["header"][:200],
+        "markdown": "\n".join(body),
+        "template": template,
+    }
+
+
+def _resolve_send_card(place, send_verb: str, messages_decl: dict) -> tuple[str | None, set[str]]:
+    """Return `(send_card_verb, supported_arg_keys)` if `place` exposes a markdown card send verb."""
+    explicit = messages_decl.get("send_card") if isinstance(messages_decl, dict) else None
+    candidate = str(explicit or "").strip()
+    if not candidate and "." in str(send_verb or ""):
+        candidate = f"{send_verb.rsplit('.', 1)[0]}.send_card"
+    if not candidate:
+        return None, set()
+    vocab_fn = getattr(place, "vocabulary", None)
+    if callable(vocab_fn):
+        try:
+            verbs = (vocab_fn() or {}).get("verbs") or {}
+        except Exception:
+            verbs = {}
+        spec = verbs.get(candidate)
+        if not isinstance(spec, dict):
+            return None, set()
+        props = ((spec.get("params") or {}).get("properties") or {})
+        if not isinstance(props, dict) or "markdown" not in props:
+            return None, set()
+        return candidate, set(props.keys())
+    if explicit:
+        return candidate, {"markdown", "title", "template"}
+    return None, set()
+
+
 def parse(text):
     """("A7", True | False) for "A7 approve" / "A7 reject" (and 同意 / 拒绝), else None."""
     found = CODE.match(str(text or ""))
@@ -155,7 +365,7 @@ class Approvals:
         return None
 
     def ask(self, chat, what, *, verb=None, place=None, effect=None, timeout=None, authority=None,
-            title=None, target=None, effect_label=None, detail=None) -> tuple:
+            title=None, target=None, effect_label=None, detail=None, policy_reason=None) -> tuple:
         """Put a structured human-readable request to the owner and wait:
         ("approved" | "rejected" | "cancelled", reason)."""
         from harness.sdk import approval as approval_ssot
@@ -180,6 +390,7 @@ class Approvals:
         structured_detail = detail if isinstance(detail, dict) and detail else presented.get("detail")
         clean_what = presented["what"] if (not what or approval_ssot.is_host_bridge_tool(str(what)) or "— {" in str(what)) else str(what)
 
+        clean_policy_reason = " ".join(str(policy_reason or "").split()).strip()[:200]
         # Keep the requesting turn: the worker may already be on its successor by the next poll.
         job = getattr(self.life, "current", {}).get(chat)
         scope_key = (str(chat), str(canonical_verb or eff or ""))
@@ -204,6 +415,7 @@ class Approvals:
                 "effect_label": structured_effect_label,
                 **({"detail": structured_detail} if structured_detail else {}),
                 **({"authority": authority} if authority else {}),
+                **({"policy_reason": clean_policy_reason} if clean_policy_reason else {}),
                 "created": now,
                 "expires": expires,
                 "state": "waiting",
@@ -236,6 +448,7 @@ class Approvals:
             **({"place": place} if place else {}),
             **({"detail": structured_detail} if structured_detail else {}),
             **({"authority": authority} if authority else {}),
+            **({"policy_reason": clean_policy_reason} if clean_policy_reason else {}),
             "state": "waiting",
             "expires": row["expires"],
         }
@@ -422,30 +635,112 @@ class Approvals:
         if waited is not None:
             waited.set()
 
-    def _to_channel(self, row: dict, summary: str) -> None:
+    def _channel_context(self, row: dict) -> tuple[str, str, str, str]:
+        """Collect 0-LLM identity, chat title, place label, and recent turn context for IM delivery."""
+        identity = getattr(self.life, "identity", None)
+        identity_name = str(getattr(identity, "name", "") or "").strip()
+        chat = str(row.get("chat") or "").strip()
+        chat_title = ""
+        recent_context = ""
+        chats = getattr(self.life, "chats", None)
+        if chat and chats is not None:
+            try:
+                meta = chats.meta(chat) if hasattr(chats, "meta") else {}
+                if isinstance(meta, dict):
+                    raw_title = str(meta.get("title") or "").strip()
+                    if raw_title and raw_title.lower() != "new chat":
+                        chat_title = raw_title
+            except Exception:
+                pass
+            if not chat_title and chat == MAIN:
+                chat_title = "Main"
+            try:
+                records = chats.read(chat, limit=30) if hasattr(chats, "read") else []
+                for rec in reversed(records or ()):
+                    if not isinstance(rec, dict):
+                        continue
+                    ev = rec.get("event")
+                    if ev not in ("commentary", "user"):
+                        continue
+                    txt = " ".join(str(rec.get("text") or "").split()).strip()
+                    if txt:
+                        recent_context = txt
+                        break
+            except Exception:
+                pass
+        place_id = str(row.get("place") or "").strip()
+        place_label = place_id
+        if place_id:
+            places = getattr(self.life, "places", None)
+            if isinstance(places, dict):
+                found = places.get(place_id)
+                found_row = getattr(found, "row", None) if found is not None else None
+                if isinstance(found_row, dict) and found_row.get("name"):
+                    place_label = str(found_row["name"]).strip()
+        return identity_name, chat_title, place_label, recent_context
+
+    def _to_channel(self, row, summary: str = "") -> None:
         """To the owner's private chat in each channel with a bound owner; allocates a
         short channel reply code ONLY when at least one external plain-text channel is online."""
         targets = []
         for place in list(self.life.places.values()):
             owner = (getattr(place, "row", {}) or {}).get("owner")
-            send = ((self.life.channel_kinds.get(place.id) or {}).get("messages") or {}).get("send")
+            messages = (self.life.channel_kinds.get(place.id) or {}).get("messages") or {}
+            send = messages.get("send")
             if owner and send and hasattr(place, "act") and getattr(place, "online", False):
-                targets.append((place, send, owner))
+                targets.append((place, send, messages, owner))
         if not targets:
             return
-        with self._lock:
-            ch_code = row.get("channel_code") or self._channel_code()
-            row["channel_code"] = ch_code
-            self._save()
-        text = f"{ch_code} — {summary}\nReply \"{ch_code} approve\" or \"{ch_code} reject\"."
-        for place, send, owner in targets:
-            try:
-                outcome = place.act(send, {"text": text}, f"private:{owner}")
-            except Exception as error:
-                outcome = {"end": "failed", "reason": {"code": "harness.error",
-                                                       "text": f"{type(error).__name__}: {error}"}}
+        card_payload = None
+        if isinstance(row, str):
+            text = row
+        else:
+            with self._lock:
+                ch_code = row.get("channel_code") or self._channel_code()
+                row["channel_code"] = ch_code
+                self._save()
+            identity_name, chat_title, place_label, recent_context = self._channel_context(row)
+            text = format_channel_approval(
+                ch_code,
+                row,
+                summary=summary,
+                identity_name=identity_name,
+                chat_title=chat_title,
+                place_label=place_label,
+                recent_context=recent_context,
+            )
+            card_payload = format_channel_approval_card(
+                ch_code,
+                row,
+                summary=summary,
+                identity_name=identity_name,
+                chat_title=chat_title,
+                place_label=place_label,
+                recent_context=recent_context,
+            )
+        for place, send, messages, owner in targets:
+            used_verb = send
+            outcome = None
+            if card_payload is not None:
+                card_verb, card_keys = _resolve_send_card(place, send, messages)
+                if card_verb:
+                    card_args = {k: v for k, v in card_payload.items() if k in card_keys and v}
+                    try:
+                        card_outcome = place.act(card_verb, card_args, f"private:{owner}")
+                    except Exception as error:
+                        card_outcome = {"end": "failed", "reason": {"code": "harness.error",
+                                                                    "text": f"{type(error).__name__}: {error}"}}
+                    if card_outcome.get("end") in ("done", "unknown"):
+                        used_verb = card_verb
+                        outcome = card_outcome
+            if outcome is None:
+                try:
+                    outcome = place.act(send, {"text": text}, f"private:{owner}")
+                except Exception as error:
+                    outcome = {"end": "failed", "reason": {"code": "harness.error",
+                                                           "text": f"{type(error).__name__}: {error}"}}
             if outcome.get("end") != "done":
-                self.life.chats.record(MAIN, "outcome", verb=send, channel=place.id, **outcome_fields(outcome))
+                self.life.chats.record(MAIN, "outcome", verb=used_verb, channel=place.id, **outcome_fields(outcome))
 
     # System notifications: four kinds only.
 

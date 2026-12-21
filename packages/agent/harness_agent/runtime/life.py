@@ -3517,6 +3517,7 @@ class Life(
             target=presented["target"],
             effect_label=presented["effect_label"],
             detail=presented.get("detail"),
+            policy_reason=reason,
         )
         if state == "cancelled":
             self.chats.record(chat, "outcome", verb="approval", end="cancelled", reason=why)
@@ -5481,6 +5482,7 @@ class Life(
                 target=presented["target"],
                 effect_label=presented["effect_label"],
                 detail=presented.get("detail"),
+                policy_reason=reason,
             )
             if state != "approved":
                 return refused("harness.approval", f"approval {state}: {why}",
@@ -5596,6 +5598,7 @@ class Life(
             target=presented["target"],
             effect_label=presented["effect_label"],
             detail=presented.get("detail"),
+            policy_reason=reason,
         )
 
     def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None, target_chat=None):
