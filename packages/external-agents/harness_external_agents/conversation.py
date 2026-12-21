@@ -36,7 +36,7 @@ from typing import Any
 
 from harness.sdk import Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done, strip_clock_header
 
-from .acp import AcpError, explicit_acp_mcp_server, format_acp_notice, is_acp_host_bridge_tool
+from .acp import AUTH_REQUIRED, AcpError, explicit_acp_mcp_server, format_acp_notice, is_acp_host_bridge_tool
 from .acp_runtime import (
     PEERS,
     SharedAcpPeer,
@@ -67,6 +67,74 @@ from .tool_bridge import (
     access_disallowed_builtin_tools,
     session_meta,
 )
+
+_POISONED_SESSION_EXCLUDED_TOKENS = (
+    "unauthorized",
+    "forbidden",
+    "authentication",
+    "api key",
+    "invalid_api_key",
+    "rate limit",
+    "too many requests",
+    "quota",
+    "no such model",
+    "model not found",
+    "unsupported model",
+    "invalid_model",
+)
+_POISONED_SESSION_HTTP_400_RE = re.compile(r"\b(?:http\s*|code\s*|status\s*)400\b")
+_POISONED_SESSION_400_DETAIL_TOKENS = (
+    "invalid",
+    "argument",
+    "bad request",
+    "malformed",
+    "tool_use",
+    "tool_result",
+    "function_call",
+    "function_response",
+    "thought_signature",
+    "signature",
+    "corrupt",
+)
+
+
+def _is_poisoned_session_error(exc: BaseException | None) -> bool:
+    """Return True when an ACP `session/prompt` error indicates an upstream 400 /
+    INVALID_ARGUMENT or corrupted remote conversation trajectory (for example an unclosed
+    tool call or invalid argument rejecting every subsequent prompt on the same session)."""
+    if exc is None:
+        return False
+    if isinstance(exc, AcpError) and exc.code == AUTH_REQUIRED:
+        return False
+    said = getattr(exc, "said", "")
+    text = f"{exc} {said}".lower()
+    if any(tok in text for tok in _POISONED_SESSION_EXCLUDED_TOKENS):
+        return False
+    if any(
+        tok in text
+        for tok in (
+            "invalid_argument",
+            "invalidargument",
+            "request contains an invalid argument",
+            "invalid_request_error",
+            "unexpected tool_use_id",
+            "tool_use_id",
+            "tool_use ids",
+            "corrupted trajectory",
+            "corrupted session",
+            "invalid thought signature",
+            "missing thought_signature",
+        )
+    ):
+        return True
+    if "function_call" in text and "function_response" in text:
+        return True
+    if _POISONED_SESSION_HTTP_400_RE.search(text) and any(
+        tok in text for tok in _POISONED_SESSION_400_DETAIL_TOKENS
+    ):
+        return True
+    return False
+
 
 CONVERSATION_FILE = "conversation.json"
 MAX_INLINE_ATTACHMENT_BYTES = 4 * 1024 * 1024
@@ -2440,6 +2508,7 @@ class AcpConversationRun:
     def _run_turn(self, text: str, files: tuple[str, ...]) -> None:
         recorded_user_text = text
         refusal_continued = False
+        poisoned_session_recovered = False
         accumulated_input_tokens = 0
         accumulated_output_tokens = 0
         cost_start = float(self._cost or 0.0)
@@ -2495,6 +2564,7 @@ class AcpConversationRun:
                 return
 
             peer = shared.ensure_peer()
+            had_prior_session_state = bool(self._resumed_remote or self._turns > 1 or self.messages)
             prompt_blocks = (
                 [{"type": "text", "text": text}]
                 if refusal_continued
@@ -2704,6 +2774,7 @@ class AcpConversationRun:
                     text, files = steered
                     recorded_user_text = text
                     refusal_continued = False
+                    poisoned_session_recovered = False
                     accumulated_input_tokens = 0
                     accumulated_output_tokens = 0
                     cost_start = float(self._cost or 0.0)
@@ -2793,6 +2864,30 @@ class AcpConversationRun:
 
             except Exception as exc:
                 self._flush_active_tools("failed")
+                if _is_poisoned_session_error(exc):
+                    # Detach and purge the poisoned remote session ID so neither this retry nor
+                    # the next user turn ever calls session/resume on a broken trajectory.
+                    self._abort_wedged_session()
+                    if (
+                        not saw_tools
+                        and not poisoned_session_recovered
+                        and had_prior_session_state
+                        and not self._closing
+                        and not self._cancelling
+                    ):
+                        poisoned_session_recovered = True
+                        if callable(self.on_live):
+                            self.on_live("reasoning_clear", "")
+                            self.on_live("text_clear", "")
+                        self.trace.emit(
+                            "notice",
+                            level="warning",
+                            message=(
+                                "ACP session rejected the request with INVALID_ARGUMENT (400); "
+                                "starting a fresh session with conversation continuity and retrying once."
+                            ),
+                        )
+                        continue
                 self._in_turn = False
                 self.summary["error"] = str(exc) or type(exc).__name__
                 self.status = "ERROR"
