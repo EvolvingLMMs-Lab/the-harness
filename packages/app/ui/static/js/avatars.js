@@ -6,6 +6,7 @@ import { sessionKey } from './api.js'
 
 export const AVATAR_FALLBACK_TIERS = ['bound_asset', 'procedural_iris', 'monogram', 'neutral_shell']
 export const IRIS_PACK_LOOK_BASE = 'packs/iris-studio-v1/look'
+export const IRIS_LOOK_MODULES = Object.freeze(['atlas.mjs', 'field.mjs', 'paint.mjs', 'portrait.mjs', 'seeds.mjs'])
 export const IRIS_RUNTIME_ASSET = 'runtime/iris_projection_runtime.mjs'
 
 export const NEUTRAL_PRESETS = [
@@ -551,7 +552,16 @@ export function avatarAssetUrl(relPath) {
 }
 
 let _irisRuntimePromise = null
+let _irisRuntimeModule = null
+let _irisLookPackPromise = null
+
+export function setIrisProjectionRuntimeForTest(mod) {
+    _irisRuntimeModule = mod || null
+    _irisRuntimePromise = mod ? Promise.resolve(mod) : null
+}
+
 export async function loadIrisProjectionRuntime() {
+    if (_irisRuntimeModule) return _irisRuntimeModule
     if (_irisRuntimePromise) return _irisRuntimePromise
     _irisRuntimePromise = (async () => {
         if (typeof window === 'undefined' || typeof fetch !== 'function') return null
@@ -559,13 +569,91 @@ export async function loadIrisProjectionRuntime() {
             const url = avatarAssetUrl(IRIS_RUNTIME_ASSET)
             const probe = await fetch(url, { method: 'GET', credentials: 'same-origin' })
             if (!probe.ok) return null
+            const ct = String(probe.headers?.get?.('content-type') || '').toLowerCase()
+            if (!ct.includes('javascript')) return null
             const mod = await import(/* @vite-ignore */ url)
-            return mod || null
+            _irisRuntimeModule = mod || null
+            return _irisRuntimeModule
         } catch {
             return null
         }
     })()
     return _irisRuntimePromise
+}
+
+export async function loadIrisLookPack() {
+    if (_irisLookPackPromise) return _irisLookPackPromise
+    _irisLookPackPromise = (async () => {
+        if (typeof window === 'undefined' || typeof fetch !== 'function') return null
+        try {
+            const out = {}
+            for (const file of IRIS_LOOK_MODULES) {
+                const url = avatarAssetUrl(`${IRIS_PACK_LOOK_BASE}/${file}`)
+                const probe = await fetch(url, { method: 'GET', credentials: 'same-origin' })
+                if (!probe.ok) return null
+                const ct = String(probe.headers?.get?.('content-type') || '').toLowerCase()
+                if (!ct.includes('javascript')) return null
+                const key = file.replace(/\.mjs$/, '')
+                out[key] = await import(/* @vite-ignore */ url)
+            }
+            return out
+        } catch {
+            return null
+        }
+    })()
+    return _irisLookPackPromise
+}
+
+export async function preloadAvatarRuntime() {
+    return loadIrisProjectionRuntime()
+}
+
+export function buildSkinMountState(identity) {
+    const skin = (identity && identity.iris_skin && typeof identity.iris_skin === 'object')
+        ? identity.iris_skin
+        : {
+            schema: 'iris-skin-v2',
+            seed_hex: String((identity && identity.iris_seed) || '').trim(),
+            pubkey_hex: String((identity && identity.pubkey_hex) || '').trim(),
+            mounts: [],
+        }
+    const rawMounts = Array.isArray(skin.mounts) ? skin.mounts : []
+    return {
+        schema: 'skin-mount-v2',
+        skin,
+        mounts: rawMounts,
+    }
+}
+
+export function buildOpticalPhysicalState({ target = 'projected_2d', size = 34, theme = '' } = {}) {
+    const resolvedTheme = theme === 'light' || theme === 'dark'
+        ? theme
+        : ((typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'light') ? 'light' : 'dark')
+    const px = Math.max(16, Math.min(2048, Math.round(Number(size) || 34)))
+    return {
+        target,
+        viewport_px: px,
+        theme: resolvedTheme,
+        gaze_dx: 0,
+        gaze_dy: 0,
+        ambient_lux: resolvedTheme === 'light' ? 0.85 : 0.35,
+        activity_pulse: 0,
+        eye_index: 0,
+    }
+}
+
+export function renderM3AvatarSvgSync(identity, { target = 'projected_2d', size = 34, theme = '' } = {}) {
+    const rt = _irisRuntimeModule
+    if (!rt || typeof rt.renderIrisSvg !== 'function') return ''
+    if (!identity || (!identity.iris_skin && !identity.iris_seed)) return ''
+    try {
+        const state = buildSkinMountState(identity)
+        const phys = buildOpticalPhysicalState({ target, size, theme })
+        const svg = rt.renderIrisSvg(state, phys)
+        return (typeof svg === 'string' && svg.includes('<svg')) ? svg : ''
+    } catch {
+        return ''
+    }
 }
 
 function _hashSeed(text) {
@@ -642,7 +730,7 @@ export function resolveAvatarTier(identity, { previewDataUrl = '' } = {}) {
     return 'neutral_shell'
 }
 
-export function renderAvatarHtml(identity, { size = 26, previewDataUrl = '' } = {}) {
+export function renderAvatarHtml(identity, { size = 26, previewDataUrl = '', target = 'projected_2d', theme = '' } = {}) {
     if (previewDataUrl) {
         return `<img class="gh-img" data-avatar-tier="bound_asset" src="${esc(previewDataUrl)}" width="${size}" height="${size}" alt="">`
     }
@@ -658,6 +746,10 @@ export function renderAvatarHtml(identity, { size = 26, previewDataUrl = '' } = 
     }
     const tier = resolveAvatarTier(identity)
     if (tier === 'procedural_iris') {
+        const m3Svg = renderM3AvatarSvgSync(identity, { target, size, theme })
+        if (m3Svg) {
+            return `<span class="gh-m3-wrap" data-avatar-tier="procedural_iris" data-avatar-source="m3_runtime" style="display:inline-flex;width:${size}px;height:${size}px">${m3Svg}</span>`
+        }
         const seed = (identity && ((identity.iris_skin && identity.iris_skin.seed_hex) || identity.iris_seed))
             || String((identity && identity.avatar_preset) || '').replace(/^iris:/, '')
             || (identity && identity.id)
@@ -673,9 +765,44 @@ export function renderAvatarHtml(identity, { size = 26, previewDataUrl = '' } = 
     return ghostSvg(preset, size)
 }
 
-export async function hydrateIrisCanvas(canvas, irisSkin, { size = 128 } = {}) {
+export async function hydrateIrisCanvas(canvas, irisSkin, { size = 128, target = 'iris_disc', theme = '' } = {}) {
     if (!canvas || typeof canvas.getContext !== 'function') return { mode: 'none' }
     const rt = await loadIrisProjectionRuntime()
+    if (rt && typeof rt.renderIrisSvg === 'function' && typeof Blob !== 'undefined' && typeof Image !== 'undefined') {
+        try {
+            const svg = rt.renderIrisSvg(
+                buildSkinMountState({ iris_skin: irisSkin }),
+                buildOpticalPhysicalState({ target, size, theme }),
+            )
+            if (typeof svg === 'string' && svg.includes('<svg')) {
+                await new Promise((resolve, reject) => {
+                    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
+                    const blobUrl = URL.createObjectURL(blob)
+                    const img = new Image()
+                    img.onload = () => {
+                        try {
+                            canvas.width = size
+                            canvas.height = size
+                            const c2 = canvas.getContext('2d')
+                            c2.clearRect(0, 0, size, size)
+                            c2.drawImage(img, 0, 0, size, size)
+                            resolve()
+                        } catch (err) {
+                            reject(err)
+                        } finally {
+                            URL.revokeObjectURL(blobUrl)
+                        }
+                    }
+                    img.onerror = () => {
+                        URL.revokeObjectURL(blobUrl)
+                        reject(new Error('Failed to rasterize M3 iris SVG'))
+                    }
+                    img.src = blobUrl
+                })
+                return { mode: 'm3_runtime' }
+            }
+        } catch { /* fall through to deterministic local canvas render */ }
+    }
     if (rt && typeof rt.renderIris === 'function') {
         try {
             rt.renderIris(canvas, irisSkin, { size })

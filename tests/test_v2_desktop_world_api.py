@@ -450,6 +450,71 @@ class TestV2DesktopWorldApi(unittest.TestCase):
                 with self.assertRaises(Problem):
                     app_host.avatar_asset(self.server, {"path": [bad]})
 
+    def test_avatar_asset_rewrites_m3_esm_relative_imports_and_preserves_boundary(self) -> None:
+        # Simulate M3C iris-studio-v1/look/*.mjs + M3B runtime/iris_projection_runtime.mjs layout
+        fake_root = self.tmp_path / "avatar_pkg"
+        look_dir = fake_root / "packs" / "iris-studio-v1" / "look"
+        rt_dir = fake_root / "runtime"
+        look_dir.mkdir(parents=True, exist_ok=True)
+        rt_dir.mkdir(parents=True, exist_ok=True)
+
+        (look_dir / "atlas.mjs").write_text("export const ATLAS_ID = 'atlas-natural-v7'\n", encoding="utf-8")
+        (look_dir / "field.mjs").write_text("import { ATLAS_ID } from './atlas.mjs'\nexport const FIELD = ATLAS_ID\n", encoding="utf-8")
+        (look_dir / "paint.mjs").write_text("import { FIELD } from './field.mjs'\nexport const PAINT = FIELD\n", encoding="utf-8")
+        (look_dir / "seeds.mjs").write_text("export const SEEDS = []\n", encoding="utf-8")
+        (look_dir / "portrait.mjs").write_text(
+            "import { PAINT } from './paint.mjs'\n"
+            "import { SEEDS } from './seeds.mjs'\n"
+            "import { evil } from '../../../../secret.mjs'\n"
+            "export const mountSvg = () => `${PAINT}:${SEEDS.length}`\n",
+            encoding="utf-8",
+        )
+        (rt_dir / "iris_projection_runtime.mjs").write_text(
+            "import { mountSvg } from '../packs/iris-studio-v1/look/portrait.mjs'\n"
+            "export function renderIrisSvg() { return `<svg>${mountSvg()}</svg>` }\n",
+            encoding="utf-8",
+        )
+
+        prev_root = app_host._AVATAR_ASSET_ROOT
+        app_host._AVATAR_ASSET_ROOT = fake_root
+        try:
+            # 1. All 5 look modules + runtime module serve as application/javascript; charset=utf-8
+            for rel in (
+                "packs/iris-studio-v1/look/atlas.mjs",
+                "packs/iris-studio-v1/look/field.mjs",
+                "packs/iris-studio-v1/look/paint.mjs",
+                "packs/iris-studio-v1/look/portrait.mjs",
+                "packs/iris-studio-v1/look/seeds.mjs",
+                "runtime/iris_projection_runtime.mjs",
+            ):
+                cap = _CaptureHandler()
+                app_host.avatar_asset(self.server, {"path": [rel], "token": ["tok-123"]})(cap)
+                self.assertEqual(cap.status, HTTPStatus.OK, rel)
+                self.assertEqual(cap.content_type, "application/javascript; charset=utf-8", rel)
+
+            # 2. Same-directory relative imports rewrite to /api/app/avatar_asset?path=...&token=...
+            cap_p = _CaptureHandler()
+            app_host.avatar_asset(self.server, {"path": ["packs/iris-studio-v1/look/portrait.mjs"], "token": ["tok-123"]})(cap_p)
+            body_p = cap_p.body.decode("utf-8")
+            self.assertIn("/api/app/avatar_asset?path=packs%2Firis-studio-v1%2Flook%2Fpaint.mjs&token=tok-123", body_p)
+            self.assertIn("/api/app/avatar_asset?path=packs%2Firis-studio-v1%2Flook%2Fseeds.mjs&token=tok-123", body_p)
+            # Out-of-bounds relative import is NEVER rewritten to escape allowed subdirs
+            self.assertNotIn("secret.mjs&", body_p)
+            self.assertIn("from '../../../../secret.mjs'", body_p)
+
+            # 3. Cross-subdir import from runtime/ -> ../packs/iris-studio-v1/look/portrait.mjs rewrites cleanly
+            cap_rt = _CaptureHandler()
+            app_host.avatar_asset(self.server, {"path": ["runtime/iris_projection_runtime.mjs"]})(cap_rt)
+            body_rt = cap_rt.body.decode("utf-8")
+            self.assertIn("/api/app/avatar_asset?path=packs%2Firis-studio-v1%2Flook%2Fportrait.mjs", body_rt)
+
+            # 4. raw=1 returns unmodified source bytes
+            cap_raw = _CaptureHandler()
+            app_host.avatar_asset(self.server, {"path": ["packs/iris-studio-v1/look/field.mjs"], "raw": ["1"]})(cap_raw)
+            self.assertIn("from './atlas.mjs'", cap_raw.body.decode("utf-8"))
+        finally:
+            app_host._AVATAR_ASSET_ROOT = prev_root
+
     def test_existing_sessions_chats_db_history_continuity(self) -> None:
         # Seed pre-existing conversation history directly in sessions/chats.db
         self.life.chats.record(MAIN, "user", text="Legacy history line 1")

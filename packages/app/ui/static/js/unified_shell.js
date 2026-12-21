@@ -15,6 +15,7 @@ import {
     renderOwnerAvatarHtml,
     renderAvatarPickerHtml,
     wireAvatarPicker,
+    preloadAvatarRuntime,
 } from './avatars.js'
 import { renderAgentPickerHtml, openAgentPickerPopover, closeAgentPicker } from './agent_picker.js'
 import {
@@ -1409,6 +1410,7 @@ export async function mountUnifiedShell(app) {
     // Initial data load & render
     await Promise.all([loadMessagesSummaries(), loadMoments()])
     await setPage(st.page)
+    preloadAvatarRuntime().then((rt) => { if (rt) refreshShell() }).catch(() => {})
 
     // Light background sync while active
     clearInterval(pollTimer)

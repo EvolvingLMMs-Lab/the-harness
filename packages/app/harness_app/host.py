@@ -157,11 +157,43 @@ _AVATAR_ASSET_MIME = {
     ".webp": "image/webp",
     ".woff2": "font/woff2",
 }
+_ESM_REL_IMPORT_RE = re.compile(
+    r"""(?P<prefix>(?:\b(?:import|export)\b[^'"\n;]*?\bfrom\s*|\bimport\s*\(\s*|\bimport\s+))(?P<quote>['"])(?P<spec>\.\.?/[^'"\n]+)(?P=quote)"""
+)
+
+
+def _rewrite_avatar_esm_imports(source: str, rel_posix: str, *, token: str = "") -> str:
+    """Rewrite relative ES module specifiers (`./...`, `../...`) inside served `.js`/`.mjs` files
+    into `/api/app/avatar_asset?path=...` URLs so transitive browser `import()` calls across
+    `packages/avatar/{runtime,packs}` resolve without 404s while preserving the subdir boundary."""
+    from urllib.parse import quote
+
+    base_dir = posixpath.dirname(rel_posix)
+
+    def _replace(match: re.Match[str]) -> str:
+        spec = match.group("spec")
+        spec_clean, _, _ = spec.partition("?")
+        spec_clean, _, _ = spec_clean.partition("#")
+        joined = posixpath.normpath(posixpath.join(base_dir, spec_clean))
+        if joined.startswith("/") or joined.startswith(".."):
+            return match.group(0)
+        parts = [p for p in joined.split("/") if p]
+        if not parts or parts[0] not in _AVATAR_ASSET_SUBDIRS or any(p in (".", "..") for p in parts):
+            return match.group(0)
+        url = f"/api/app/avatar_asset?path={quote(joined, safe='')}"
+        if token:
+            url += f"&token={quote(token, safe='')}"
+        q = match.group("quote")
+        return f"{match.group('prefix')}{q}{url}{q}"
+
+    return _ESM_REL_IMPORT_RE.sub(_replace, source)
 
 
 def avatar_asset(server, body):
     """GET /api/app/avatar_asset?path=...: read-only static asset bridge strictly confined to
-    `packages/avatar/{runtime,packs}` (rejects traversal, symlinks, and out-of-scope paths)."""
+    `packages/avatar/{runtime,packs}` (rejects traversal, symlinks, and out-of-scope paths).
+    Relative ESM imports inside `.js`/`.mjs` modules are rewritten to `/api/app/avatar_asset?path=...`
+    unless `raw=1` is requested."""
     from http import HTTPStatus
 
     raw = str(_one(body, "path") or "").strip()
@@ -198,7 +230,20 @@ def avatar_asset(server, body):
         return _missing
 
     data = resolved.read_bytes()
-    mime = _AVATAR_ASSET_MIME.get(resolved.suffix.lower(), "application/octet-stream")
+    suffix = resolved.suffix.lower()
+    raw_flag = str(_one(body, "raw") or "").strip().lower() in ("1", "true", "yes")
+    if suffix in (".js", ".mjs") and not raw_flag:
+        rel_posix = "/".join(parts)
+        token = str(_one(body, "token") or "").strip()
+        try:
+            text = data.decode("utf-8")
+            rewritten = _rewrite_avatar_esm_imports(text, rel_posix, token=token)
+            if rewritten != text:
+                data = rewritten.encode("utf-8")
+        except UnicodeDecodeError:
+            pass
+
+    mime = _AVATAR_ASSET_MIME.get(suffix, "application/octet-stream")
     headers = [
         ("X-Content-Type-Options", "nosniff"),
         ("Cache-Control", "private, max-age=300"),

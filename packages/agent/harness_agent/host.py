@@ -182,13 +182,43 @@ def _decode_avatar_png(raw_b64) -> bytes | None:
 
 
 def _iris_skin_metadata(server, target: Identity) -> dict:
-    """Deterministic offline Ed25519 iris skin metadata + equipped wearables from live world_v2."""
+    """Deterministic offline Ed25519 iris skin metadata + equipped wearables from live world_v2.
+    When M3A (`harness_avatar.iris`) is installed, also enriches with `iris_genome` (`iris-skin-v2`)."""
+    import dataclasses
     import hashlib
+    import importlib
+    import importlib.util
 
     pubkey_bytes = target.public_key
     pubkey_hex = pubkey_bytes.hex()
     seed_hex = hashlib.sha256(b"ghost-iris-seed-v1|" + pubkey_bytes).hexdigest()
     skin_hash = hashlib.sha256(b"ghost-iris-skin-v1|" + bytes.fromhex(seed_hex)).hexdigest()[:16]
+    iris_genome = None
+    try:
+        if importlib.util.find_spec("harness_avatar.embodiment") is not None:
+            emb_mod = importlib.import_module("harness_avatar.embodiment")
+            derive_birth = getattr(emb_mod, "derive_birth_seed", None)
+            if callable(derive_birth):
+                derived = derive_birth(pubkey_bytes)
+                if isinstance(derived, (bytes, bytearray)):
+                    seed_hex = bytes(derived).hex()
+                elif isinstance(derived, str) and len(derived) == 64:
+                    seed_hex = derived.lower()
+                skin_hash = hashlib.sha256(b"ghost-iris-skin-v1|" + bytes.fromhex(seed_hex)).hexdigest()[:16]
+        if importlib.util.find_spec("harness_avatar.iris") is not None:
+            iris_mod = importlib.import_module("harness_avatar.iris")
+            derive_genome = getattr(iris_mod, "derive_iris_genome", None)
+            if callable(derive_genome):
+                g = derive_genome(seed_hex)
+                if hasattr(g, "to_dict"):
+                    iris_genome = g.to_dict()
+                elif dataclasses.is_dataclass(g) and not isinstance(g, type):
+                    iris_genome = dataclasses.asdict(g)
+                elif isinstance(g, dict):
+                    iris_genome = dict(g)
+    except Exception:
+        iris_genome = None
+
     mounts: list[dict] = []
     service = (getattr(server, "background", None) or {}).get("agent")
     if service is not None:
@@ -210,9 +240,11 @@ def _iris_skin_metadata(server, target: Identity) -> dict:
         except Exception:
             pass
     return {
+        "schema": "iris-skin-v2",
         "pubkey_hex": pubkey_hex,
         "seed_hex": seed_hex,
         "skin_hash": skin_hash,
+        **({"iris_genome": iris_genome} if iris_genome is not None else {}),
         "mounts": mounts,
     }
 

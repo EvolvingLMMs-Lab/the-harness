@@ -7,6 +7,7 @@ globalThis.sessionStorage ??= { getItem: () => null, setItem() {} }
 
 const {
     AVATAR_FALLBACK_TIERS,
+    IRIS_LOOK_MODULES,
     NEUTRAL_PRESETS,
     BEAN_PRESETS,
     BEAN_EXPRESSIONS,
@@ -25,6 +26,9 @@ const {
     proceduralIrisSvg,
     monogramAvatarSvg,
     resolveAvatarTier,
+    buildSkinMountState,
+    buildOpticalPhysicalState,
+    setIrisProjectionRuntimeForTest,
     loadIrisProjectionRuntime,
     renderAvatarHtml,
     renderOwnerAvatarHtml,
@@ -78,6 +82,40 @@ test('4-tier fallback chain bound_asset -> procedural_iris -> monogram -> neutra
 
     // Non-intrusive M3 runtime bridge resolves null gracefully when absent (zero throw)
     assert.equal(await loadIrisProjectionRuntime(), null)
+    assert.deepEqual(IRIS_LOOK_MODULES, ['atlas.mjs', 'field.mjs', 'paint.mjs', 'portrait.mjs', 'seeds.mjs'])
+
+    // When M3B iris_projection_runtime.mjs IS loaded, renderAvatarHtml invokes renderIrisSvg with skin-mount-v2 + neutral OpticalPhysicalState
+    const calls = []
+    setIrisProjectionRuntimeForTest({
+        renderIrisSvg(state, phys) {
+            calls.push({ state, phys })
+            return `<svg class="m3-frozen" data-target="${phys.target}" width="${phys.viewport_px}" height="${phys.viewport_px}"><ellipse cx="45" cy="60" rx="3.4" ry="7.6" fill="#1e1716"/></svg>`
+        },
+    })
+    try {
+        const m3Html = renderAvatarHtml(irisIdent, { size: 34, target: 'projected_2d', theme: 'dark' })
+        assert.ok(m3Html.includes('data-avatar-source="m3_runtime"'))
+        assert.ok(m3Html.includes('class="m3-frozen"'))
+        assert.equal(calls.length, 1)
+        assert.equal(calls[0].state.schema, 'skin-mount-v2')
+        assert.equal(calls[0].state.skin.seed_hex, 'a'.repeat(64))
+        assert.equal(calls[0].state.mounts.length, 1)
+        assert.equal(calls[0].phys.target, 'projected_2d')
+        assert.equal(calls[0].phys.viewport_px, 34)
+        assert.equal(calls[0].phys.theme, 'dark')
+        // Verify neutral OpticalPhysicalState contains zero forbidden psychological keys
+        for (const forbidden of ['mood', 'emotion', 'affection', 'personality', 'smile', 'blush']) {
+            assert.equal(forbidden in calls[0].phys, false)
+        }
+        const discState = buildSkinMountState(irisIdent)
+        const discPhys = buildOpticalPhysicalState({ target: 'iris_disc', size: 128, theme: 'light' })
+        assert.equal(discState.schema, 'skin-mount-v2')
+        assert.equal(discPhys.target, 'iris_disc')
+        assert.equal(discPhys.viewport_px, 128)
+        assert.equal(discPhys.theme, 'light')
+    } finally {
+        setIrisProjectionRuntimeForTest(null)
+    }
 })
 
 test('modular bean recipe encodes and round-trips deterministically', () => {
