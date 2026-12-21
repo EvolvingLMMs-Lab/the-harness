@@ -46,7 +46,7 @@ import traceback
 from xml.sax.saxutils import escape
 
 from .. import channel
-from ..core.procs import hidden_window_kwargs, responsible_process_path
+from ..core.procs import ProcessTree, hidden_window_kwargs, responsible_process_path
 from ..problems import Problem, explain
 
 NAME = f"{channel.product()} host"
@@ -441,24 +441,48 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
         written = 0
     with open(file, "ab") as log:
         child = subprocess.Popen([sys.executable, "-m", "harness.host.server"], env=env, stdin=subprocess.DEVNULL,
-                                 stdout=log, stderr=subprocess.STDOUT, **hidden_window_kwargs())
+                                 stdout=log, stderr=subprocess.STDOUT,
+                                 start_new_session=os.name != "nt", **hidden_window_kwargs())
+        tree = None
+        stopping = False
 
         def stop(*_):
             asked.append(True)
-            child.terminate()
 
-        if hasattr(signal, "SIGTERM"):
-            signal.signal(signal.SIGTERM, stop)
-        while True:
-            try:
-                code = child.wait(timeout=1.0)
-                break
-            except subprocess.TimeoutExpired:
-                # Whether it ever answered tells a failed start from a host that stopped later.
-                address = None if answered else read_address()
-                answered = answered or bool(address and (address.get("started") or 0) >= began - 1)
-            except KeyboardInterrupt:
-                stop()
+        previous_sigterm = signal.signal(signal.SIGTERM, stop) if hasattr(signal, "SIGTERM") else None
+        try:
+            tree = ProcessTree(child) if isinstance(getattr(child, "pid", None), int) else None
+            while True:
+                if asked and not stopping:
+                    stopping = True
+                    if os.name == "nt" and tree is not None:
+                        tree.terminate(force=True)
+                    else:
+                        child.terminate()
+                try:
+                    code = child.wait(timeout=1.0)
+                    break
+                except subprocess.TimeoutExpired:
+                    if stopping:
+                        if tree is not None:
+                            tree.terminate(force=True)
+                        else:
+                            child.kill()
+                        code = child.wait(timeout=5.0)
+                        break
+                    # Whether it ever answered tells a failed start from a host that stopped later.
+                    address = None if answered else read_address()
+                    answered = answered or bool(address and (address.get("started") or 0) >= began - 1)
+                except KeyboardInterrupt:
+                    stop()
+        finally:
+            if hasattr(signal, "SIGTERM") and previous_sigterm is not None:
+                signal.signal(signal.SIGTERM, previous_sigterm)
+            if tree is not None:
+                try:
+                    tree.terminate(force=False)
+                finally:
+                    tree.close()
     if code and not asked:
         ended = _ended(code, began, file, written, answered)
         if ended is not None:

@@ -86,6 +86,8 @@ CORE_TESTS: tuple[str, ...] = (
     "test_error_traceback_and_none_content",
     "test_avatar_package",
     "test_v2_m2_integration",
+    "test_v2_m3_integration",
+    "test_maintainer_digest",
 )
 
 AGENT_CONTRACT_TESTS: tuple[str, ...] = (
@@ -181,6 +183,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_channel_owner_commands",
     "test_space_processtree_lifecycle",
     "test_external_agent_processtree",
+    "test_remaining_processtree_callsites",
     "test_global_skill_catalog",
     "test_world_kernel",
     "test_open_objects",
@@ -232,6 +235,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_antigravity_acp_host_bridge",
     "test_avatar_package",
     "test_space_processtree_lifecycle",
+    "test_maintainer_digest",
 )
 
 AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (

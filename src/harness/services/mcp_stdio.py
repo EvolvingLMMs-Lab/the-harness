@@ -1,13 +1,12 @@
 """Host-owned stdio MCP transport. No optional UI or agent dependency."""
+import contextlib
 import json
-import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import threading
 
-from harness.core.procs import hidden_window_kwargs, service_environment
+from harness.core.procs import ProcessTree, hidden_window_kwargs, service_environment
 from harness.core import user_env
 from .mcp import McpSession, McpError, SessionGone
 
@@ -21,9 +20,11 @@ class StdioServer(McpSession):
         self.command, self.env, self.log, self.cwd = command, env, log, cwd
         self.timeout = float(timeout)
         self.process = None
+        self._process_tree = None
         self._pending = {}
         self._stopped = False
         self._lifecycle = threading.RLock()
+        self._stop_lock = threading.Lock()
         self._write = threading.Lock()
 
     def _start(self):
@@ -36,11 +37,28 @@ class StdioServer(McpSession):
         self._stderr = open(self.log, "ab")
         base = service_environment(log=lambda line: self._stderr.write(f"harness: {line}\n".encode()))
         self._stderr.flush()
+        with self._stop_lock:
+            old_tree, self._process_tree = self._process_tree, None
+        if old_tree is not None:
+            try:
+                old_tree.terminate(force=False)
+            finally:
+                old_tree.close()
         # Its own process group: npx and uvx start the server as a child of theirs, and
         # stop() ends them together.
-        self.process = subprocess.Popen([executable, *self.command[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=self._stderr, env={**base, **self.env}, cwd=self.cwd,
-                                        start_new_session=sys.platform != "win32", **hidden_window_kwargs())
+        process = subprocess.Popen([executable, *self.command[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=self._stderr, env={**base, **self.env}, cwd=self.cwd,
+                                   start_new_session=sys.platform != "win32", **hidden_window_kwargs())
+        tree = ProcessTree(process)
+        with self._stop_lock:
+            if self._stopped:
+                try:
+                    tree.terminate(force=True)
+                finally:
+                    tree.close()
+                raise McpError("The MCP transport is closed")
+            self.process = process
+            self._process_tree = tree
         threading.Thread(target=self._read, args=(self.process,), daemon=True, name=f"mcp-{self.command[0]}").start()
 
     def _read(self, process):
@@ -105,26 +123,30 @@ class StdioServer(McpSession):
 
     def stop(self):
         """End the server and the processes it started (npx's node, uvx's Python)."""
-        self._stopped = True
-        if self.process is not None and self.process.poll() is None:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.process.pid)], capture_output=True,
-                               **hidden_window_kwargs())
-            else:
-                import signal
-
-                try:
-                    os.killpg(self.process.pid, signal.SIGTERM)
-                except OSError:
-                    self.process.terminate()
+        with self._stop_lock:
+            already_stopped = self._stopped
+            self._stopped = True
+            tree, self._process_tree = self._process_tree, None
+            process = self.process
+        if already_stopped and tree is None:
+            return
+        if tree is not None:
             try:
-                self.process.wait(timeout=5)
+                tree.terminate(force=False, grace=5.0)
+            finally:
+                tree.close()
+        elif process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        if self.process is not None:
-            self.process.stdin.close()
-            self.process.stdout.close()
+                process.kill()
+                process.wait()
+        if process is not None:
+            with contextlib.suppress(OSError):
+                process.stdin.close()
+            with contextlib.suppress(OSError):
+                process.stdout.close()
         if getattr(self, "_stderr", None) is not None:
             self._stderr.close()
             self._stderr = None

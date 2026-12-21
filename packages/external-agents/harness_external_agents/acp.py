@@ -10,13 +10,12 @@ import os
 from pathlib import Path
 import hashlib
 from queue import Full, Queue
-import signal
 import subprocess
 import threading
 import time
 import secrets
 
-from harness.sdk import approval, chat_model, file_lock, hidden_window_kwargs, home, noninteractive_environment, read_records
+from harness.sdk import ProcessTree, approval, chat_model, file_lock, hidden_window_kwargs, home, noninteractive_environment, read_records
 
 from .session import Session
 from .scope import ProjectGrant
@@ -142,6 +141,7 @@ class Peer:
         env = noninteractive_environment(environment, force=environment is None)
         self.process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, env=env, **flags)
+        self._process_tree = ProcessTree(self.process)
         self.receive, self.lost = receive, lost
         self.ids = itertools.count(1)
         self.pending = {}
@@ -230,21 +230,21 @@ class Peer:
             self.closed = True
             with suppress(Full):
                 self.outbound.put_nowait(None)
-        if self.process.poll() is None:
-            if os.name == "nt":
-                with suppress(OSError, subprocess.TimeoutExpired):
-                    subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   timeout=5, **hidden_window_kwargs())
+        tree, self._process_tree = self._process_tree, None
+        try:
+            if tree is not None:
+                try:
+                    tree.terminate(force=True)
+                finally:
+                    tree.close()
+            elif self.process.poll() is None:
                 with suppress(OSError):
                     self.process.kill()
-            else:
-                with suppress(ProcessLookupError):
-                    os.killpg(self.process.pid, signal.SIGKILL)
-        with suppress(OSError):
-            self.process.stdin.close()
-        with suppress(subprocess.TimeoutExpired):
-            self.process.wait(5)
+        finally:
+            with suppress(OSError):
+                self.process.stdin.close()
+            with suppress(subprocess.TimeoutExpired):
+                self.process.wait(5)
 
 
 class AcpSession(Session):
