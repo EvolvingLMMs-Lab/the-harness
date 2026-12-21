@@ -1483,13 +1483,35 @@ class Identity:
         stored = normalize_avatar_preset(self.config.get("avatar_preset"))
         return stored or default_avatar_for_id(self.id)
 
-    def set_avatar_preset(self, preset: str, *, clear_custom: bool = False) -> str:
-        from harness_agent.identity.presets import normalize_avatar_preset
+    def set_avatar_preset(
+        self,
+        preset: str,
+        *,
+        clear_custom: bool = False,
+        on_collision: str = "reroll",
+        reroll: bool = False,
+        nonce: int | None = None,
+    ) -> str:
+        from harness_agent.identity.presets import AvatarClaimConflictError, claim_avatar_preset
 
-        chosen = normalize_avatar_preset(preset)
-        if not chosen:
-            raise IdentityError(f"unknown avatar preset or hex color {preset!r}")
+        try:
+            chosen, asset = claim_avatar_preset(
+                self.id,
+                preset,
+                root=self.root,
+                on_collision=on_collision,
+                reroll=reroll,
+                nonce=nonce,
+            )
+        except AvatarClaimConflictError:
+            raise
+        except ValueError as err:
+            raise IdentityError(str(err)) from None
         self.config["avatar_preset"] = chosen
+        if asset is not None:
+            self.config["avatar_asset"] = {k: v for k, v in asset.items() if k != "rerolled_from"}
+        else:
+            self.config.pop("avatar_asset", None)
         save(self.directory / "identity.json", self.config)
         if clear_custom:
             self.clear_avatar()
@@ -1511,6 +1533,8 @@ class Identity:
         (self.directory / "avatar.png").unlink(missing_ok=True)
 
     def avatar_info(self) -> dict:
+        from harness_agent.identity.presets import read_avatar_claim
+
         avatar_path = self.directory / "avatar.png"
         has_custom = avatar_path.is_file()
         mtime = 0.0
@@ -1519,10 +1543,15 @@ class Identity:
                 mtime = round(avatar_path.stat().st_mtime, 3)
             except OSError:
                 has_custom = False
+        preset = self.avatar_preset
+        asset = read_avatar_claim(self.id, preset, root=self.root)
+        if asset is None and isinstance(self.config.get("avatar_asset"), dict):
+            asset = dict(self.config["avatar_asset"])
         return {
-            "avatar_preset": self.avatar_preset,
+            "avatar_preset": preset,
             "has_avatar": has_custom,
             "avatar_mtime": mtime,
+            "avatar_asset": asset,
         }
 
     def apply_card(self, path) -> dict:
@@ -5212,6 +5241,12 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
 
         Tree(identity)
     except Exception:
+        try:
+            from harness_agent.identity.presets import release_avatar_claims
+
+            release_avatar_claims(name, root=identity.root)
+        except Exception:
+            pass
         rmtree_force(identity.directory, ignore_errors=True)
         (identity.root / ".keys" / f"{name}.json").unlink(missing_ok=True)
         raise
@@ -5285,6 +5320,12 @@ def delete(name, *, root=None) -> None:
             f"identity {identity.id} is alive in process {holder.get('pid')}; "
             "stop it before deleting")
     release(identity)
+    try:
+        from harness_agent.identity.presets import release_avatar_claims
+
+        release_avatar_claims(name, root=identity.root)
+    except Exception:
+        pass
     rmtree_force(identity.directory)
     (identity.root / ".keys" / f"{name}.json").unlink(missing_ok=True)
     if (identity.root / ".current").is_file() and \

@@ -59,7 +59,7 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     ),
     "memory": frozenset({"state", "experience", "learning", "sources", "task_board"}),
     "places": frozenset({
-        "places", "chats", "commons", "channels", "feeds", "calendar", "showcase",
+        "places", "chats", "commons", "channels", "feeds", "calendar", "showcase", "moments",
         "world_engine", "world_kernel", "open_objects", "seed_objects",
     }),
     "safety": frozenset({"approvals", "keys", "contribute", "novelty"}),
@@ -67,7 +67,7 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
 }
 
 SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
-    "dynamics", "evolution", "settlement", "novelty", "optimize", "share",
+    "dynamics", "evolution", "settlement", "novelty", "optimize", "share", "moments",
     "world_engine", "world_kernel", "open_objects", "seed_objects",
     "world_loop", "world_runtime",
 }) | set(LIFE_MIXIN_MODULES)

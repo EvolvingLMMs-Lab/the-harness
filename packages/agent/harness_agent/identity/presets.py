@@ -8,23 +8,456 @@ Shared across:
 """
 from __future__ import annotations
 
+import base64
+import contextlib
 import hashlib
 from pathlib import Path
 import re
+import threading
+import time
 from typing import Any
 
 
 _HEX_AVATAR_RE = re.compile(r"^(?:ghost-)?#[0-9a-fA-F]{6}$")
+_GENOME_TOKEN_RE = re.compile(r"^(?:[0-9a-fA-F]{64}|[0-9]{1,6})$")
+_BEAN_RECIPE_RE = re.compile(r"^bean:[a-z0-9_-]{4,64}(?:@(?:[0-9a-fA-F]{64}|[0-9]{1,6}))?$")
+_SEEDED_BEAN_PRESET_RE = re.compile(r"^(bean-[a-z0-9-]{2,32})@([0-9a-fA-F]{64}|[0-9]{1,6})$")
+_CLAIM_SEED_SPACE = 1_000_000
+_AVATAR_CLAIMS_GUARD = threading.Lock()
+_AVATAR_CLAIMS_LOCKS: dict[str, threading.RLock] = {}
+
+
+class AvatarClaimConflictError(ValueError):
+    """Raised when an explicit `(base, genome)` bean avatar is already claimed on this device."""
+
+    def __init__(self, base: str, seed: str | int, holder: str, suggested_seed: str | int):
+        self.base = base
+        self.seed = seed
+        self.genome = str(seed)
+        self.holder = holder
+        self.suggested_seed = suggested_seed
+        self.suggested_genome = str(suggested_seed)
+        super().__init__(f"avatar {base}@{seed} is already claimed by {holder}")
+
+
+def _normalize_genome_token(raw_token: str | None) -> str | None:
+    tok = str(raw_token or "").strip()
+    if not tok or not _GENOME_TOKEN_RE.fullmatch(tok):
+        return None
+    if len(tok) == 64:
+        return tok.lower()
+    return str(int(tok))
+
+
+def split_avatar_genome(value: str | None) -> tuple[str, str | None]:
+    """Split an optional `@<64-hex-genome>` (or legacy `@<int-seed>`) suffix from a bean avatar."""
+    raw = str(value or "").strip()
+    if "@" not in raw:
+        return raw, None
+    base, suffix = raw.rsplit("@", 1)
+    norm_tok = _normalize_genome_token(suffix)
+    if norm_tok is not None:
+        return base, norm_tok
+    return raw, None
+
+
+def split_avatar_seed(value: str | None) -> tuple[str, int | str | None]:
+    """Backward-compatible alias: returns int for legacy numeric seeds and 64-hex str for 256-bit genomes."""
+    base, tok = split_avatar_genome(value)
+    if tok is None:
+        return base, None
+    if len(tok) == 64:
+        return base, tok
+    return base, int(tok)
+
+
+def derive_avatar_genome(public_key_bytes: bytes, base: str, nonce: int = 0) -> str:
+    """Derive a globally unique 256-bit (64 lowercase hex) cryptographic avatar genome bound
+    directly to the agent/owner Ed25519 public key, archetype base, and reroll nonce."""
+    if not isinstance(public_key_bytes, (bytes, bytearray)) or len(public_key_bytes) != 32:
+        raise ValueError("Ed25519 public key must be 32 bytes")
+    clean_base = str(base or "").strip()
+    if not clean_base:
+        raise ValueError("archetype base is required")
+    clean_nonce = int(nonce)
+    if clean_nonce < 0:
+        raise ValueError("nonce must be non-negative")
+    h = hashlib.sha256()
+    h.update(b"ghost-avatar-genome-v1|")
+    h.update(bytes(public_key_bytes))
+    h.update(b"|")
+    h.update(clean_base.encode("utf-8"))
+    h.update(b"|")
+    h.update(str(clean_nonce).encode("ascii"))
+    return h.hexdigest()
+
+
+def mint_avatar_seed(identity_id: str, *, salt: str = "") -> int:
+    """Legacy deterministic numeric helper (`0..999999`); prefer `derive_avatar_genome` for claims."""
+    raw = f"{str(identity_id or 'default').strip()}:{salt}"
+    digest = hashlib.sha256(raw.encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") % _CLAIM_SEED_SPACE
+
+
+def avatar_asset_fingerprint(identity_id: str, preset: str | None) -> str:
+    """Local verifiable cryptographic fingerprint for an agent's owned avatar asset instance
+    (portable into `.charpack` manifests; zero blockchain/wallet dependency)."""
+    norm = normalize_avatar_preset(preset) or default_avatar_for_id(identity_id)
+    payload = f"ghost-avatar-v1|{str(identity_id or '').strip()}|{norm}"
+    return "av-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def is_bean_avatar_preset(value: str | None) -> bool:
+    """True when `value` normalizes to a curated `bean-*` preset or modular `bean:*` recipe."""
+    norm = normalize_avatar_preset(value)
+    return bool(norm and (norm.startswith("bean-") or norm.startswith("bean:")))
+
+
+def _avatar_cert_message_v2(owner_id: str, base: str, nonce: int, genome: str, claimed_at: float) -> bytes:
+    return f"ghost-avatar-cert-v2|{owner_id}|{base}|{int(nonce)}|{genome}|{claimed_at:.6f}".encode("utf-8")
+
+
+def _avatar_claim_message(owner_id: str, preset: str, claimed_at: float) -> bytes:
+    return f"ghost-avatar-claim-v1|{owner_id}|{preset}|{claimed_at:.6f}".encode("utf-8")
+
+
+def verify_avatar_claim(record: dict[str, Any] | None) -> bool:
+    """Verify an offline Ed25519-signed avatar birth certificate / ownership provenance record.
+
+    Schema 2 (256-bit public-key-bound genome): verifies BOTH that `genome == SHA256(pubkey|base|nonce)`
+    AND that the Ed25519 signature over `(owner_id, base, nonce, genome, claimed_at)` is valid.
+    Schema 1 (legacy numeric seed): verifies fingerprint and Ed25519 signature.
+    """
+    if not isinstance(record, dict):
+        return False
+    owner_id = str(record.get("owner_id") or "").strip()
+    preset = normalize_avatar_preset(record.get("preset"))
+    base = str(record.get("base") or "").strip()
+    fingerprint = str(record.get("fingerprint") or "").strip()
+    pub_b64 = str(record.get("public_key") or "").strip()
+    sig_b64 = str(record.get("signature") or "").strip()
+    if not owner_id or not preset or not base:
+        return False
+    if fingerprint != avatar_asset_fingerprint(owner_id, preset):
+        return False
+    try:
+        claimed_at = float(record.get("claimed_at"))
+        pub = base64.b64decode(pub_b64, validate=True)
+        sig = base64.b64decode(sig_b64, validate=True)
+    except Exception:
+        return False
+    from harness_agent.safety import keys
+
+    schema = int(record.get("schema") or 1)
+    if schema >= 2 or isinstance(record.get("genome"), str):
+        genome = str(record.get("genome") or "").strip().lower()
+        nonce = record.get("nonce")
+        if len(genome) != 64 or not isinstance(nonce, int) or isinstance(nonce, bool) or nonce < 0:
+            return False
+        if preset != f"{base}@{genome}":
+            return False
+        if record.get("short_id") and str(record.get("short_id")) != genome[:8]:
+            return False
+        # When nonce-derived (key-bound), genome MUST match SHA256(pub, base, nonce).
+        if record.get("derivation", "pubkey_sha256") == "pubkey_sha256":
+            try:
+                expected_genome = derive_avatar_genome(pub, base, nonce)
+            except ValueError:
+                return False
+            if genome != expected_genome:
+                return False
+        return keys.verify(pub, _avatar_cert_message_v2(owner_id, base, nonce, genome, claimed_at), sig)
+
+    seed = record.get("seed")
+    if not isinstance(seed, int) or isinstance(seed, bool) or preset != f"{base}@{seed}":
+        return False
+    return keys.verify(pub, _avatar_claim_message(owner_id, preset, claimed_at), sig)
+
+
+@contextlib.contextmanager
+def _avatar_claims_lock(agents_dir: Path):
+    from harness.sdk import file_lock
+
+    resolved = agents_dir.expanduser().resolve()
+    key = str(resolved)
+    with _AVATAR_CLAIMS_GUARD:
+        rlock = _AVATAR_CLAIMS_LOCKS.get(key)
+        if rlock is None:
+            rlock = threading.RLock()
+            _AVATAR_CLAIMS_LOCKS[key] = rlock
+    with rlock:
+        resolved.mkdir(parents=True, exist_ok=True)
+        with file_lock(resolved / ".avatar-claims.lock"):
+            yield
+
+
+def _ensure_local_signer_key(owner_id: str, agents_dir: Path) -> tuple[bytes, bytes]:
+    """Load or create a local Ed25519 keypair under `agents/.keys/<owner_id>.json`."""
+    from harness_agent.memory import state
+    from harness_agent.safety import keys
+
+    key_path = agents_dir / ".keys" / f"{owner_id}.json"
+    stored = state.read(key_path, None)
+    if isinstance(stored, dict) and stored.get("seed") and stored.get("public_key"):
+        try:
+            return base64.b64decode(stored["seed"]), base64.b64decode(stored["public_key"])
+        except Exception:
+            pass
+    seed, pub = keys.generate()
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    state.save(
+        key_path,
+        {
+            "type": "ed25519",
+            "id": owner_id,
+            "seed": base64.b64encode(seed).decode("ascii"),
+            "public_key": base64.b64encode(pub).decode("ascii"),
+        },
+    )
+    return seed, pub
+
+
+def _next_unclaimed_genome(
+    public_key_bytes: bytes,
+    base: str,
+    start_nonce: int,
+    claims: dict[str, dict[str, Any]],
+    owner_id: str,
+) -> tuple[str, int]:
+    nonce = max(0, int(start_nonce))
+    while True:
+        genome = derive_avatar_genome(public_key_bytes, base, nonce)
+        holder = claims.get(f"{base}@{genome}")
+        if not isinstance(holder, dict) or str(holder.get("owner_id") or "") == owner_id:
+            return genome, nonce
+        nonce += 1
+
+
+def _load_claims_doc(agents_dir: Path) -> dict[str, dict[str, Any]]:
+    from harness_agent.memory import state
+
+    raw = state.read(agents_dir / ".avatar-claims.json", {})
+    claims = raw.get("claims") if isinstance(raw, dict) else None
+    if not isinstance(claims, dict):
+        return {}
+    return {str(k): dict(v) for k, v in claims.items() if isinstance(v, dict)}
+
+
+def _save_claims_doc(agents_dir: Path, claims: dict[str, dict[str, Any]]) -> None:
+    from harness_agent.memory import state
+
+    state.save(agents_dir / ".avatar-claims.json", {"schema": 2, "claims": claims})
+
+
+def list_avatar_claims(root: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Return a copy of all device-local `(base, genome)` avatar claims."""
+    from harness_agent.memory import state
+
+    agents_dir = state.agents_root(root)
+    return _load_claims_doc(agents_dir)
+
+
+def read_avatar_claim(
+    owner_id: str,
+    preset: str | None = None,
+    *,
+    root: Path | None = None,
+) -> dict[str, Any] | None:
+    """Read the persisted signed ownership provenance record for `owner_id` (if claimed)."""
+    from harness_agent.memory import state
+
+    clean_owner = str(owner_id or "").strip()
+    if not clean_owner:
+        return None
+    claims = _load_claims_doc(state.agents_root(root))
+    if preset:
+        norm = normalize_avatar_preset(preset)
+        if norm and norm in claims and str(claims[norm].get("owner_id") or "") == clean_owner:
+            return dict(claims[norm])
+    for rec in claims.values():
+        if str(rec.get("owner_id") or "") == clean_owner:
+            if not preset:
+                return dict(rec)
+            norm = normalize_avatar_preset(preset)
+            if norm and rec.get("preset") == norm:
+                return dict(rec)
+    return None
+
+
+def release_avatar_claims(owner_id: str, *, root: Path | None = None) -> int:
+    """Release all device-local bean avatar claims currently held by `owner_id`."""
+    from harness_agent.memory import state
+
+    clean_owner = str(owner_id or "").strip()
+    if not clean_owner:
+        return 0
+    agents_dir = state.agents_root(root)
+    with _avatar_claims_lock(agents_dir):
+        claims = _load_claims_doc(agents_dir)
+        to_drop = [k for k, v in claims.items() if str(v.get("owner_id") or "") == clean_owner]
+        if not to_drop:
+            return 0
+        for k in to_drop:
+            claims.pop(k, None)
+        _save_claims_doc(agents_dir, claims)
+        return len(to_drop)
+
+
+def claim_avatar_preset(
+    owner_id: str,
+    preset: str,
+    *,
+    root: Path | None = None,
+    on_collision: str = "reroll",
+    reroll: bool = False,
+    nonce: int | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Claim a globally unique 256-bit cryptographic `(base, genome)` bean avatar instance
+    bound to `owner_id`'s Ed25519 keypair, with an offline-verifiable Ed25519 birth certificate.
+
+    - Neutral (`shell-*`), legacy (`ghost-*`), and hex (`#rrggbb`) presets release any previous
+      bean claim held by `owner_id` and return `(normalized_preset, None)`.
+    - Bean presets/recipes mint or validate a 256-bit `genome = SHA256(pubkey|base|nonce)`:
+      - Unseeded `base` (with `reroll=False`, `nonce=None`) preserves `owner_id`'s existing claim
+        for that `base` idempotently, or mints `nonce=0` bound to `owner_id`'s Ed25519 public key.
+      - `reroll=True` (or explicit `nonce`) increments `nonce` to derive a brand-new 256-bit
+        genome still cryptographically bound to `owner_id`'s Ed25519 public key.
+      - Explicit `@<genome>` owned by another identity raises `AvatarClaimConflictError` under
+        `on_collision="error"`, or mints a fresh key-bound genome under `on_collision="reroll"`.
+      - Switching to a different instance atomically releases `owner_id`'s previous claim.
+    """
+    from harness_agent.memory import state
+    from harness_agent.safety import keys
+
+    clean_owner = str(owner_id or "").strip()
+    if not clean_owner:
+        raise ValueError("owner_id is required to claim an avatar")
+    norm = normalize_avatar_preset(preset)
+    if not norm:
+        raise ValueError(f"unknown avatar preset or recipe {preset!r}")
+    policy = str(on_collision or "reroll").strip().lower()
+    if policy not in ("reroll", "error"):
+        policy = "reroll"
+
+    agents_dir = state.agents_root(root)
+    with _avatar_claims_lock(agents_dir):
+        claims = _load_claims_doc(agents_dir)
+
+        if not (norm.startswith("bean-") or norm.startswith("bean:")):
+            dropped = [k for k, v in claims.items() if str(v.get("owner_id") or "") == clean_owner]
+            if dropped:
+                for k in dropped:
+                    claims.pop(k, None)
+                _save_claims_doc(agents_dir, claims)
+            return norm, None
+
+        signer_seed, signer_pub = _ensure_local_signer_key(clean_owner, agents_dir)
+        base, explicit_token = split_avatar_genome(norm)
+        own_claims = [v for v in claims.values() if str(v.get("owner_id") or "") == clean_owner]
+        same_base = next((v for v in own_claims if str(v.get("base") or "") == base), None)
+        rerolled_from: str | None = None
+        derivation = "pubkey_sha256"
+
+        if reroll or nonce is not None:
+            prev_nonce = int(same_base.get("nonce", -1)) if isinstance(same_base, dict) and isinstance(same_base.get("nonce"), int) else -1
+            start_nonce = int(nonce) if nonce is not None else (prev_nonce + 1)
+            chosen_genome, chosen_nonce = _next_unclaimed_genome(signer_pub, base, start_nonce, claims, clean_owner)
+            if isinstance(same_base, dict) and same_base.get("genome"):
+                rerolled_from = str(same_base["genome"])
+        elif explicit_token is None:
+            if same_base is not None and isinstance(same_base.get("genome"), str) and len(same_base["genome"]) == 64:
+                chosen_preset = f"{base}@{same_base['genome']}"
+                changed = False
+                for k in list(claims.keys()):
+                    if k != chosen_preset and str(claims[k].get("owner_id") or "") == clean_owner:
+                        claims.pop(k, None)
+                        changed = True
+                if changed:
+                    _save_claims_doc(agents_dir, claims)
+                return chosen_preset, dict(same_base)
+            chosen_genome, chosen_nonce = _next_unclaimed_genome(signer_pub, base, 0, claims, clean_owner)
+        else:
+            existing_key = f"{base}@{explicit_token}"
+            holder = claims.get(existing_key)
+            if isinstance(holder, dict) and str(holder.get("owner_id") or "") == clean_owner:
+                changed = False
+                for k in list(claims.keys()):
+                    if k != existing_key and str(claims[k].get("owner_id") or "") == clean_owner:
+                        claims.pop(k, None)
+                        changed = True
+                if changed:
+                    _save_claims_doc(agents_dir, claims)
+                return existing_key, dict(holder)
+            if isinstance(holder, dict) and str(holder.get("owner_id") or "") != clean_owner:
+                next_nonce = (int(same_base.get("nonce", -1)) + 1) if isinstance(same_base, dict) and isinstance(same_base.get("nonce"), int) else 0
+                suggested_genome, suggested_nonce = _next_unclaimed_genome(signer_pub, base, next_nonce, claims, clean_owner)
+                if policy == "error":
+                    raise AvatarClaimConflictError(base, explicit_token, str(holder.get("owner_id") or ""), suggested_genome)
+                chosen_genome, chosen_nonce = suggested_genome, suggested_nonce
+                rerolled_from = explicit_token
+            elif len(explicit_token) == 64:
+                # Verify whether this explicit 256-bit genome was legitimately derived from owner's own pubkey;
+                # if it belongs to a foreign key (e.g. copied from another agent), treat as non-bound or reroll.
+                if explicit_token == derive_avatar_genome(signer_pub, base, 0):
+                    chosen_genome, chosen_nonce = explicit_token, 0
+                else:
+                    # Check if caller explicitly requests a foreign/unverified 64-hex genome.
+                    next_nonce = (int(same_base.get("nonce", -1)) + 1) if isinstance(same_base, dict) and isinstance(same_base.get("nonce"), int) else 0
+                    suggested_genome, suggested_nonce = _next_unclaimed_genome(signer_pub, base, next_nonce, claims, clean_owner)
+                    if policy == "error":
+                        raise AvatarClaimConflictError(base, explicit_token, "foreign_pubkey", suggested_genome)
+                    chosen_genome, chosen_nonce = suggested_genome, suggested_nonce
+                    rerolled_from = explicit_token
+            else:
+                # Legacy short numeric `@<int>` upgraded to a key-bound 256-bit genome using nonce = int(token).
+                chosen_genome, chosen_nonce = _next_unclaimed_genome(signer_pub, base, int(explicit_token), claims, clean_owner)
+                rerolled_from = explicit_token
+
+        for k in [key for key, val in claims.items() if str(val.get("owner_id") or "") == clean_owner]:
+            claims.pop(k, None)
+
+        chosen_preset = f"{base}@{chosen_genome}"
+        claimed_at = round(time.time(), 6)
+        sig = keys.sign(signer_seed, _avatar_cert_message_v2(clean_owner, base, chosen_nonce, chosen_genome, claimed_at))
+        record: dict[str, Any] = {
+            "schema": 2,
+            "derivation": derivation,
+            "owner_id": clean_owner,
+            "preset": chosen_preset,
+            "base": base,
+            "nonce": chosen_nonce,
+            "genome": chosen_genome,
+            "short_id": chosen_genome[:8],
+            "claimed_at": claimed_at,
+            "fingerprint": avatar_asset_fingerprint(clean_owner, chosen_preset),
+            "public_key": base64.b64encode(signer_pub).decode("ascii"),
+            "signature": base64.b64encode(sig).decode("ascii"),
+        }
+        claims[chosen_preset] = record
+        _save_claims_doc(agents_dir, claims)
+        out = dict(record)
+        if rerolled_from is not None:
+            out["rerolled_from"] = rerolled_from
+        return chosen_preset, out
 
 
 def normalize_avatar_preset(value: str | None) -> str | None:
-    """Validate and normalize an avatar preset: either one of the 8 named ghost presets
-    or a custom `#rrggbb` hex color (stored cleanly as `#rrggbb`)."""
+    """Validate and normalize an avatar preset: a neutral shell default, a curated bean-eyed
+    preset (optionally with a `@<64-hex-genome>` or legacy `@<seed>` suffix), a modular
+    `bean:<recipe>` string (optionally `@<genome>`), one of the 8 legacy ghost presets,
+    or a `#rrggbb` hex color."""
     raw = str(value or "").strip()
     if not raw:
         return None
     if raw in AVATAR_PRESET_IDS:
         return raw
+    m_seeded = _SEEDED_BEAN_PRESET_RE.fullmatch(raw)
+    if m_seeded and m_seeded.group(1) in BEAN_PRESET_IDS:
+        tok = _normalize_genome_token(m_seeded.group(2))
+        return f"{m_seeded.group(1)}@{tok}" if tok is not None else None
+    if _BEAN_RECIPE_RE.fullmatch(raw):
+        base, tok = split_avatar_genome(raw)
+        return f"{base}@{tok}" if tok is not None else base
     if _HEX_AVATAR_RE.fullmatch(raw):
         return "#" + raw.split("#", 1)[1].lower()
     return None
@@ -34,9 +467,46 @@ def is_valid_avatar_preset(value: str | None) -> bool:
     return normalize_avatar_preset(value) is not None
 
 
-# 8 minimal flat cyber-soul avatar color presets (rendered as crisp vector SVGs in UI;
-# arbitrary #rrggbb hex colors are also accepted by normalize_avatar_preset).
-AVATAR_PRESETS: tuple[dict[str, Any], ...] = (
+# 7 neutral faceless "blank shell" default presets (Google-style faceless silhouette;
+# 6 calm low-saturation deterministic tints for unconfigured Agents + 1 monochrome Owner default).
+NEUTRAL_AVATAR_PRESETS: tuple[dict[str, Any], ...] = (
+    {"id": "shell-slate", "label": {"zh": "雾岩默认", "en": "Slate Shell"}, "body": "#64748b"},
+    {"id": "shell-mist", "label": {"zh": "雾蓝默认", "en": "Mist Shell"}, "body": "#5b7c99"},
+    {"id": "shell-sage", "label": {"zh": "鼠尾草默认", "en": "Sage Shell"}, "body": "#5d8274"},
+    {"id": "shell-sand", "label": {"zh": "暖砂默认", "en": "Sand Shell"}, "body": "#8c7b6b"},
+    {"id": "shell-dusk", "label": {"zh": "烟紫默认", "en": "Dusk Shell"}, "body": "#766d8c"},
+    {"id": "shell-clay", "label": {"zh": "陶灰默认", "en": "Clay Shell"}, "body": "#8f6d6a"},
+    {"id": "shell-owner", "label": {"zh": "无形象默认", "en": "Neutral Default"}, "body": "#717684"},
+)
+NEUTRAL_AGENT_PRESETS: tuple[dict[str, Any], ...] = tuple(
+    p for p in NEUTRAL_AVATAR_PRESETS if p["id"] != "shell-owner"
+)
+NEUTRAL_PRESET_IDS: frozenset[str] = frozenset(p["id"] for p in NEUTRAL_AVATAR_PRESETS)
+
+# 17 curated flat-lineless bean-eyed character presets (16 Agent presets including flagship
+# CS-style seeded archetype `bean-fatfish` + 1 Owner preset `bean-owner`).
+BEAN_AVATAR_PRESETS: tuple[dict[str, Any], ...] = (
+    {"id": "bean-neon", "label": {"zh": "霓虹电波", "en": "Neon"}, "body": "#06b6d4", "recipe": "bean:b0s0e0h1c4a3g0o1"},
+    {"id": "bean-fox", "label": {"zh": "白狐帽", "en": "Fox"}, "body": "#f97316", "recipe": "bean:b0s0e0h2c8a2g0o2"},
+    {"id": "bean-neko", "label": {"zh": "黑猫耳", "en": "Neko"}, "body": "#ec4899", "recipe": "bean:b0s0e1h0c0a1g0o0"},
+    {"id": "bean-sky", "label": {"zh": "水手蓝", "en": "Sky"}, "body": "#38bdf8", "recipe": "bean:b0s0e0h3c5a4g0o2"},
+    {"id": "bean-crimson", "label": {"zh": "绯红长发", "en": "Crimson"}, "body": "#be123c", "recipe": "bean:b0s1e0h4c2a0g0o0"},
+    {"id": "bean-indigo", "label": {"zh": "墨蓝卷毛", "en": "Indigo"}, "body": "#4f46e5", "recipe": "bean:b0s1e0h5c3a0g0o4"},
+    {"id": "bean-mint", "label": {"zh": "薄荷发芽", "en": "Mint"}, "body": "#10b981", "recipe": "bean:b4s0e1h2c7a6g0o1"},
+    {"id": "bean-sakura", "label": {"zh": "樱粉双马尾", "en": "Sakura"}, "body": "#f472b6", "recipe": "bean:b5s0e2h6c6a1g0o2"},
+    {"id": "bean-sun", "label": {"zh": "暖阳卷发", "en": "Sun"}, "body": "#f59e0b", "recipe": "bean:b7s2e1h7c1a0g1o3"},
+    {"id": "bean-plum", "label": {"zh": "紫罗兰眼镜", "en": "Plum"}, "body": "#8b5cf6", "recipe": "bean:b6s0e0h4c9a0g1o5"},
+    {"id": "bean-cobalt", "label": {"zh": "星海耳机", "en": "Cobalt"}, "body": "#2563eb", "recipe": "bean:b1s1e4h1c3a3g0o1"},
+    {"id": "bean-matcha", "label": {"zh": "抹茶毛线帽", "en": "Matcha"}, "body": "#16a34a", "recipe": "bean:b2s1e3h0c1a5g0o3"},
+    {"id": "bean-amber", "label": {"zh": "焦糖墨镜", "en": "Amber"}, "body": "#d97706", "recipe": "bean:b8s2e0h5c2a0g3o4"},
+    {"id": "bean-slate", "label": {"zh": "银霜星卡", "en": "Slate"}, "body": "#94a3b8", "recipe": "bean:b1s0e2h3c8a7g0o5"},
+    {"id": "bean-peach", "label": {"zh": "蜜桃丸子头", "en": "Peach"}, "body": "#fb7185", "recipe": "bean:b2s1e1h8c6a4g0o3"},
+    {"id": "bean-fatfish", "label": {"zh": "大肥鱼", "en": "Chubby Fish"}, "body": "#f59e0b", "recipe": "bean:b1s0e1h0c7a0g0o0"},
+    {"id": "bean-owner", "label": {"zh": "经典主人", "en": "Owner"}, "body": "#334155", "recipe": "bean:b0s1e0h1c0a0g1o1"},
+)
+
+# 8 legacy minimal flat cyber-soul avatar color presets (preserved for full backward compatibility).
+GHOST_AVATAR_PRESETS: tuple[dict[str, Any], ...] = (
     {"id": "ghost-cyan", "label": {"zh": "霓虹青", "en": "Cyan"}, "body": "#06b6d4"},
     {"id": "ghost-lavender", "label": {"zh": "紫罗兰", "en": "Lavender"}, "body": "#8b5cf6"},
     {"id": "ghost-peach", "label": {"zh": "琥珀橙", "en": "Orange"}, "body": "#f97316"},
@@ -46,6 +516,12 @@ AVATAR_PRESETS: tuple[dict[str, Any], ...] = (
     {"id": "ghost-amber", "label": {"zh": "警戒黄", "en": "Amber"}, "body": "#eab308"},
     {"id": "ghost-moon", "label": {"zh": "钛灰", "en": "Slate"}, "body": "#94a3b8"},
 )
+
+BEAN_AGENT_PRESETS: tuple[dict[str, Any], ...] = tuple(
+    p for p in BEAN_AVATAR_PRESETS if p["id"] != "bean-owner"
+)
+BEAN_PRESET_IDS: frozenset[str] = frozenset(p["id"] for p in BEAN_AVATAR_PRESETS)
+AVATAR_PRESETS: tuple[dict[str, Any], ...] = NEUTRAL_AVATAR_PRESETS + BEAN_AVATAR_PRESETS + GHOST_AVATAR_PRESETS
 AVATAR_PRESET_IDS: frozenset[str] = frozenset(p["id"] for p in AVATAR_PRESETS)
 
 
@@ -162,18 +638,22 @@ DEFAULT_SPEC: dict[str, Any] = {
 
 
 def default_avatar_for_id(identity_id: str) -> str:
-    """Deterministic cute ghost preset for an identity that has no explicit preset saved."""
-    digest = hashlib.sha256(str(identity_id or "default").encode("utf-8")).digest()
-    return AVATAR_PRESETS[digest[0] % len(AVATAR_PRESETS)]["id"]
+    """Deterministic faceless blank-shell default for an identity without an explicit avatar.
+    Never projects a random anime hairstyle or accessory onto an unconfigured or legacy agent."""
+    raw = str(identity_id or "default").strip()
+    if raw in ("_owner", "owner"):
+        return "shell-owner"
+    digest = hashlib.sha256(raw.encode("utf-8")).digest()
+    return NEUTRAL_AGENT_PRESETS[digest[0] % len(NEUTRAL_AGENT_PRESETS)]["id"]
 
 
 def pick_next_avatar_preset(used_presets: list[str] | set[str]) -> str:
-    """Pick the first unused ghost color preset so multiple bots look distinct immediately."""
+    """Pick the first unused bean-eyed preset so multiple bots look distinct immediately."""
     used = {str(p) for p in used_presets if p in AVATAR_PRESET_IDS}
-    for item in AVATAR_PRESETS:
+    for item in BEAN_AGENT_PRESETS:
         if item["id"] not in used:
             return item["id"]
-    return AVATAR_PRESETS[len(used_presets) % len(AVATAR_PRESETS)]["id"]
+    return BEAN_AGENT_PRESETS[len(used_presets) % len(BEAN_AGENT_PRESETS)]["id"]
 
 
 def proactive_setting_for(mode: str | None) -> str:
@@ -186,26 +666,103 @@ def proactive_setting_for(mode: str | None) -> str:
     return "on"
 
 
+def owner_avatar_path(root: Path | None = None) -> Path:
+    from harness_agent.memory import state
+
+    return state.agents_root(root) / ".owner-avatar.png"
+
+
 def read_owner_profile(root: Path | None = None) -> dict[str, Any]:
-    """Read global default owner profile (`agents/.owner.json`, e.g. preferred nickname)."""
+    """Read global owner profile (`agents/.owner.json`) with live avatar metadata."""
     from harness_agent.memory import state
 
     path = state.agents_root(root) / ".owner.json"
     data = state.read(path, {})
-    return data if isinstance(data, dict) else {}
+    profile = dict(data) if isinstance(data, dict) else {}
+    preset = normalize_avatar_preset(profile.get("avatar_preset")) or "shell-owner"
+    av_path = owner_avatar_path(root)
+    has_custom = av_path.is_file() and not av_path.is_symlink()
+    mtime = 0.0
+    if has_custom:
+        try:
+            mtime = round(av_path.stat().st_mtime, 3)
+        except OSError:
+            mtime = 0.0
+    profile["id"] = "_owner"
+    profile["owner_name"] = str(profile.get("owner_name") or "").strip()[:80]
+    profile["owner_bio"] = str(profile.get("owner_bio") or "").strip()[:160]
+    profile["avatar_preset"] = preset
+    profile["has_avatar"] = has_custom
+    profile["avatar_mtime"] = mtime
+    asset = read_avatar_claim("_owner", preset, root=root)
+    if asset is None and isinstance(profile.get("avatar_asset"), dict):
+        asset = dict(profile["avatar_asset"])
+    profile["avatar_asset"] = asset
+    return profile
 
 
-def save_owner_profile(owner_name: str, *, root: Path | None = None) -> dict[str, Any]:
-    """Persist global default owner nickname so subsequent bots auto-prefill it."""
+def save_owner_profile(
+    owner_name: str | None = None,
+    *,
+    owner_bio: str | None = None,
+    avatar_preset: str | None = None,
+    avatar_bytes: bytes | None = None,
+    clear_avatar: bool = False,
+    on_collision: str = "reroll",
+    reroll: bool = False,
+    nonce: int | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Persist global owner profile (`agents/.owner.json` + optional `.owner-avatar.png`)."""
     from harness_agent.memory import state
 
-    clean = str(owner_name or "").strip()[:80]
-    current = read_owner_profile(root)
-    if clean:
-        current["owner_name"] = clean
-        state.agents_root(root).mkdir(parents=True, exist_ok=True)
-        state.save(state.agents_root(root) / ".owner.json", current)
-    return current
+    agents_dir = state.agents_root(root)
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    path = agents_dir / ".owner.json"
+    stored = state.read(path, {})
+    current = dict(stored) if isinstance(stored, dict) else {}
+    changed = False
+    claimed_asset: dict[str, Any] | None = None
+
+    if owner_name is not None:
+        clean_name = str(owner_name or "").strip()[:80]
+        if clean_name:
+            current["owner_name"] = clean_name
+            changed = True
+    if owner_bio is not None:
+        current["owner_bio"] = str(owner_bio or "").strip()[:160]
+        changed = True
+    if avatar_preset is not None:
+        chosen, claimed_asset = claim_avatar_preset(
+            "_owner",
+            avatar_preset,
+            root=root,
+            on_collision=on_collision,
+            reroll=reroll,
+            nonce=nonce,
+        )
+        current["avatar_preset"] = chosen
+        if claimed_asset is not None:
+            current["avatar_asset"] = {k: v for k, v in claimed_asset.items() if k != "rerolled_from"}
+        else:
+            current.pop("avatar_asset", None)
+        changed = True
+    if clear_avatar:
+        owner_avatar_path(root).unlink(missing_ok=True)
+    if avatar_bytes is not None:
+        if not isinstance(avatar_bytes, (bytes, bytearray)) or not bytes(avatar_bytes).startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("owner avatar must be a PNG file")
+        if len(avatar_bytes) > 2 * 1024 * 1024:
+            raise ValueError("owner avatar exceeds 2 MB limit")
+        tmp = owner_avatar_path(root).with_suffix(".png.tmp")
+        tmp.write_bytes(bytes(avatar_bytes))
+        tmp.replace(owner_avatar_path(root))
+    if changed:
+        state.save(path, current)
+    prof = read_owner_profile(root)
+    if claimed_asset is not None and "rerolled_from" in claimed_asset:
+        prof["avatar_asset"] = dict(claimed_asset)
+    return prof
 
 
 def format_user_md(owner_name: str = "", about: str = "", *, lang: str = "zh") -> str:
@@ -672,7 +1229,11 @@ def catalog_payload(root: Path | None = None) -> dict[str, Any]:
     owner = read_owner_profile(root)
     return {
         "avatars": list(AVATAR_PRESETS),
+        "neutral_avatars": list(NEUTRAL_AVATAR_PRESETS),
+        "bean_avatars": list(BEAN_AVATAR_PRESETS),
+        "ghost_avatars": list(GHOST_AVATAR_PRESETS),
         "suggested_avatar": pick_next_avatar_preset(used_presets),
+        "owner_profile": owner,
         "proactive_modes": list(PROACTIVE_MODES),
         "base_styles": list(BASE_STYLES),
         "characteristics": list(CHARACTERISTICS),

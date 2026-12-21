@@ -2,9 +2,11 @@
 // Global capabilities (Rules, Skills, MCP, Packages) and per-bot Memory / Tools & Access / Channels
 // live in Settings (`settings.js`); legacy tab deep-links redirect cleanly to Settings.
 import { esc, tt, evidence, treeNodeLabel } from './i18n.js'
-import { get, post, failed } from './api.js'
+import { agent, get, post, failed } from './api.js'
 import { $, $$, ic, on, loading, empty, problem, toast, said, confirm, dialog, closeDialog, mark, copy, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
+import { renderAvatarPickerHtml, wireAvatarPicker } from './avatars.js'
+import { openPersonalityEditor } from './bot_wizard.js'
 import { prefs } from './prefs.js'
 import { keysOf } from './keys.js'
 import { sashHtml } from './sash.js'
@@ -45,7 +47,15 @@ export { formatSkillDiffHtml, skillMetaText } from './pages/skills.js'
 
 export const TABS = [
     ['tree', '行为树', 'Behavior Tree', 'branch'],
+    ['world', '世界物件', 'World Objects', 'world'],
+    ['avatar', '头像与人设', 'Avatar & Profile', 'user'],
 ]
+
+let activeTab = 'tree'
+
+export function currentTab() {
+    return activeTab
+}
 
 export const LEGACY_TAB_TO_SETTINGS = {
     skills: 'skills',
@@ -126,22 +136,287 @@ export async function open(app, nextTab = null, opts = {}) {
     if (mapped && app && app.openSettings) {
         return app.openSettings(mapped, opts)
     }
+    const clean = String(nextTab || '').trim().toLowerCase()
+    if (TABS.some(([id]) => id === clean)) {
+        activeTab = clean
+    } else if (!nextTab) {
+        activeTab = activeTab || 'tree'
+    }
     if (opts && opts.node) {
+        activeTab = 'tree'
         selectedNode = opts.node
         treeDrawerOpen = true
     }
     return render(app)
 }
 
-function headerBaseHtml() {
-    return `${ic('sidebar', tt('展开左栏', 'Show sidebar'), { act: 'side-toggle', keys: keysOf('sidebar'), cls: 'show-side' })}<h2>${tt('行为树', 'Behavior Tree')}</h2>`
+function headerBaseHtml(title = null) {
+    const label = title || tt('行为树', 'Behavior Tree')
+    return `${ic('sidebar', tt('展开左栏', 'Show sidebar'), { act: 'side-toggle', keys: keysOf('sidebar'), cls: 'show-side' })}<h2>${label}</h2>`
 }
 
 export async function render(app) {
     const host = $('.pg-custom')
     if (!host) return
+    if (activeTab === 'world') {
+        host.innerHTML = `<header class="cu-head wo-head">${headerBaseHtml(tt('世界物件', 'World Objects'))}</header><div class="cu-body">${loading()}</div>`
+        await renderWorldObjects(app, host)
+        return
+    }
+    if (activeTab === 'avatar') {
+        host.innerHTML = `<header class="cu-head">${headerBaseHtml(tt('头像与人设', 'Avatar & Profile'))}</header><div class="cu-body">${loading()}</div>`
+        await renderAvatarProfile(app, host)
+        return
+    }
     host.innerHTML = `<header class="cu-head bt-head">${headerBaseHtml()}</header><div class="cu-body">${loading()}</div>`
     await renderTree(app, host)
+}
+
+function formatWorldFieldValue(val) {
+    if (val === null || val === undefined) return '—'
+    if (Array.isArray(val)) return String(val.length)
+    if (typeof val === 'object') return String(Object.keys(val).length)
+    return String(val)
+}
+
+function worldActionNames(rec) {
+    const topActions = (rec && rec.actions && typeof rec.actions === 'object' && !Array.isArray(rec.actions)) ? rec.actions : {}
+    const specActions = (rec && rec.spec && rec.spec.actions && typeof rec.spec.actions === 'object') ? rec.spec.actions : {}
+    const mergedActions = { ...specActions, ...topActions }
+    const viewActions = (rec && rec.view && Array.isArray(rec.view.actions)) ? rec.view.actions : []
+    const seen = new Set()
+    const out = []
+    for (const name of [...Object.keys(mergedActions), ...viewActions]) {
+        const key = String(name || '').trim()
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        const meta = mergedActions[key] || {}
+        out.push({ name: key, effect: String(meta.effect || 'reversible') })
+    }
+    return out
+}
+
+async function renderWorldObjects(app, host) {
+    const id = app && app.identity && app.identity.id
+    const bodyEl = host.querySelector('.cu-body') || host
+    if (!id) {
+        bodyEl.innerHTML = empty(tt('暂无选中伙伴', 'No active agent'))
+        return
+    }
+    const res = await agent.worldV2(id, 'list_objects', { mounted_only: 1 })
+    if (!res) {
+        bodyEl.innerHTML = problem(failed.get('/api/agent/world_v2'), { retry: 'world_v2' })
+        const retryBtn = bodyEl.querySelector('[data-retry]')
+        if (retryBtn) retryBtn.onclick = () => renderWorldObjects(app, host)
+        return
+    }
+    const objects = Array.isArray(res.objects) ? res.objects : []
+    const worldVer = res.world_version ?? 0
+    const head = host.querySelector('.cu-head')
+    if (head) {
+        head.innerHTML = `${headerBaseHtml(tt('世界物件', 'World Objects'))}`
+            + `<span class="wo-meta-chip">${objects.length}</span>`
+            + `<span class="wo-meta-chip mono">v${esc(worldVer)}</span>`
+            + `<span class="grow"></span>`
+            + `<button type="button" class="b quiet" data-wo-refresh>${icon('retry', 13)}<span>${tt('刷新', 'Refresh')}</span></button>`
+    }
+    const refreshBtn = host.querySelector('[data-wo-refresh]')
+    if (refreshBtn) refreshBtn.onclick = () => renderWorldObjects(app, host)
+
+    if (!objects.length) {
+        bodyEl.innerHTML = empty(tt('暂无已挂载物件', 'No mounted objects'))
+        return
+    }
+
+    const cardsHtml = objects.map((rec) => {
+        const ent = (rec && rec.entity && typeof rec.entity === 'object') ? rec.entity : {}
+        const spec = (rec && rec.spec && typeof rec.spec === 'object') ? rec.spec : {}
+        const view = (rec && rec.view && typeof rec.view === 'object')
+            ? rec.view
+            : ((spec.view && typeof spec.view === 'object') ? spec.view : {})
+        const objId = String(rec.id || ent.id || spec.id || '')
+        const kind = String(rec.kind || ent.kind || spec.kind || '')
+        const ver = rec.version ?? ent.version ?? 0
+        const stateLabel = String(rec.state || ent.state || 'ok')
+        const visList = Array.isArray(rec.vis) ? rec.vis : (Array.isArray(ent.vis) ? ent.vis : (Array.isArray(spec.vis) ? spec.vis : []))
+        const payload = (rec.payload && typeof rec.payload === 'object')
+            ? rec.payload
+            : ((ent.payload && typeof ent.payload === 'object') ? ent.payload : {})
+        const fields = Array.isArray(view.fields) ? view.fields : []
+        const actions = worldActionNames({ ...rec, spec, view })
+
+        const fieldsHtml = fields.length
+            ? `<div class="wo-fields">${fields.map((f) => {
+                const fkey = String((f && f.key) || '')
+                const flbl = String((f && f.label) || fkey)
+                return `<div class="wo-field"><span class="wo-fk">${esc(flbl)}</span><span class="wo-fv mono">${esc(formatWorldFieldValue(payload[fkey]))}</span></div>`
+            }).join('')}</div>`
+            : ''
+
+        const actsHtml = actions.length
+            ? `<div class="wo-actions">${actions.map((act) => `<div class="wo-act-row" data-wo-act-row>`
+                + `<span class="wo-act-name mono">${esc(act.name)}</span>`
+                + `<span class="wo-act-eff">${esc(act.effect)}</span>`
+                + `<input type="text" class="field mono wo-args" data-wo-args value="{}" placeholder="{}" spellcheck="false" aria-label="${esc(act.name)} args">`
+                + `<button type="button" class="b" data-wo-invoke="${esc(objId)}" data-wo-action="${esc(act.name)}">${tt('执行', 'Run')}</button>`
+                + `</div>`).join('')}</div>`
+            : ''
+
+        return `<article class="wo-card" data-wo-id="${esc(objId)}">`
+            + `<div class="wo-card-head">`
+            + `<span class="wo-id mono">${esc(objId)}</span>`
+            + `<span class="wo-badge">${esc(kind)}</span>`
+            + `<span class="wo-badge mono">v${esc(ver)}</span>`
+            + `<span class="wo-badge wo-st-${esc(stateLabel)}">${esc(stateLabel)}</span>`
+            + (visList.length ? `<span class="wo-vis mono">${esc(visList.join(','))}</span>` : '')
+            + `</div>`
+            + fieldsHtml
+            + actsHtml
+            + `<div class="wo-res mono" data-wo-res></div>`
+            + `<details class="wo-json"><summary>${esc(view.template ? `${view.template} · JSON` : 'JSON')}</summary>`
+            + `<pre class="mono">${esc(JSON.stringify({ view, payload }, null, 2))}</pre></details>`
+            + `</article>`
+    }).join('')
+
+    bodyEl.innerHTML = `<div class="wo-scroll"><div class="wo-grid">${cardsHtml}</div></div>`
+
+    bodyEl.querySelectorAll('[data-wo-invoke]').forEach((btn) => {
+        btn.onclick = async () => {
+            const objId = btn.dataset.woInvoke
+            const actName = btn.dataset.woAction
+            const row = btn.closest('[data-wo-act-row]')
+            const card = btn.closest('[data-wo-id]')
+            const argsIn = row && row.querySelector('[data-wo-args]')
+            const resEl = card && card.querySelector('[data-wo-res]')
+            let parsedArgs = {}
+            const rawText = String((argsIn && argsIn.value) || '').trim()
+            if (rawText) {
+                try {
+                    const obj = JSON.parse(rawText)
+                    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+                        throw new Error(tt('参数必须是 JSON 对象', 'Args must be a JSON object'))
+                    }
+                    parsedArgs = obj
+                } catch (err) {
+                    if (resEl) {
+                        resEl.textContent = String(err.message || err)
+                        resEl.classList.add('is-err')
+                    }
+                    return
+                }
+            }
+            btn.disabled = true
+            const r = await agent.worldV2Act(id, 'invoke', {
+                object_id: objId,
+                action: actName,
+                args: parsedArgs,
+            })
+            btn.disabled = false
+            if (!r || !r.ok) {
+                if (resEl) {
+                    resEl.textContent = (r && r.error) || tt('调用失败', 'Invoke failed')
+                    resEl.classList.add('is-err')
+                }
+                return
+            }
+            if (r.data && (r.data.refused || r.data.ok === false)) {
+                if (resEl) {
+                    resEl.textContent = `${r.data.error || 'refused'}: ${r.data.reason || ''}`
+                    resEl.classList.add('is-err')
+                }
+                return
+            }
+            toast(`${objId}.${actName}`)
+            await renderWorldObjects(app, host)
+        }
+    })
+}
+
+async function renderAvatarProfile(app, host) {
+    const id = app && app.identity && app.identity.id
+    const body = host.querySelector('.cu-body') || host
+    if (!id) { body.innerHTML = empty(tt('暂无选中伙伴', 'No active agent')); return }
+    const p = await get('/api/app/persona', { identity: id })
+    const liveIdent = (app.identities || []).find((i) => i.id === id) || app.identity || { id }
+    const avPreset = (liveIdent && liveIdent.avatar_preset) || (p && p.avatar_preset) || 'bean-neon'
+    const avHas = liveIdent && typeof liveIdent.has_avatar === 'boolean' ? liveIdent.has_avatar : !!(p && p.has_avatar)
+    const avMtime = (liveIdent && liveIdent.avatar_mtime) || (p && p.avatar_mtime) || 0
+    const avIdent = { id, avatar_preset: avPreset, has_avatar: avHas, avatar_mtime: avMtime }
+
+    body.innerHTML = `<div class="cu-scroll cu-avatar-pane">`
+        + `<div class="cu-av-card">`
+        + `<div class="cu-av-row"><span class="cu-av-lbl">${tt('头像形象', 'Avatar')}</span><span class="cu-av-status" data-cu-av-status></span></div>`
+        + renderAvatarPickerHtml({ preset: avPreset, existingIdentity: avIdent })
+        + `</div>`
+        + `<div class="cu-av-card cu-av-meta">`
+        + `<label class="cu-av-field"><span>${tt('显示名', 'Display name')}</span>`
+        + `<div class="cu-av-inline"><input type="text" class="field" data-cu-rename value="${esc(liveIdent.name || id)}"><button type="button" class="b" data-cu-rename-save>${tt('保存', 'Save')}</button></div>`
+        + `</label>`
+        + `<div class="cu-av-actions">`
+        + `<button type="button" class="b" data-cu-personality>${tt('编辑性格设定…', 'Edit personality…')}</button>`
+        + `<button type="button" class="b" data-cu-open-rules>${tt('人设文件', 'Persona files')}</button>`
+        + `</div>`
+        + `</div>`
+        + `</div>`
+
+    const statusEl = body.querySelector('[data-cu-av-status]')
+    const avState = {
+        avatarPreset: avPreset,
+        avatarDataUrl: '',
+        existingHasAvatar: avHas,
+        clearCustomAvatar: false,
+        existingIdentity: avIdent,
+    }
+    wireAvatarPicker(body, avState, {
+        onChange: async (st, err) => {
+            if (err) {
+                if (statusEl) statusEl.innerHTML = `<span class="c-failed">${esc(err.message || String(err))}</span>`
+                return
+            }
+            if (statusEl) statusEl.textContent = tt('保存中…', 'Saving…')
+            const payload = {
+                identity: id,
+                ...(st.avatarDataUrl ? { avatar_png_b64: st.avatarDataUrl } : { avatar_preset: st.avatarPreset, clear: !!st.clearCustomAvatar }),
+            }
+            const r = await post('/api/app/avatar', payload)
+            if (!r.ok) {
+                if (statusEl) statusEl.innerHTML = `<span class="c-failed">${esc(r.error || tt('保存失败', 'Failed to save'))}</span>`
+                return
+            }
+            st.existingHasAvatar = !!(r.data && r.data.has_avatar)
+            st.existingIdentity = { id, ...(r.data || {}) }
+            st.avatarDataUrl = ''
+            st.clearCustomAvatar = false
+            if (statusEl) statusEl.innerHTML = `<span class="c-done">${tt('已保存', 'Saved')}</span>`
+            setTimeout(() => { if (statusEl) statusEl.textContent = '' }, 1800)
+            if (app.reloadIdentities) await app.reloadIdentities()
+        },
+    })
+
+    const renameIn = body.querySelector('[data-cu-rename]')
+    const renameBtn = body.querySelector('[data-cu-rename-save]')
+    if (renameIn && renameBtn) {
+        const doRename = async () => {
+            const val = renameIn.value.trim()
+            if (!val) return
+            renameBtn.disabled = true
+            const r = await post('/api/agent/identity', { action: 'rename', id, name: val })
+            renameBtn.disabled = false
+            if (!r.ok) return said(r)
+            toast(tt('已保存显示名', 'Display name saved'))
+            if (app.reloadIdentities) await app.reloadIdentities()
+        }
+        renameBtn.onclick = doRename
+        renameIn.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); doRename() } }
+    }
+    const perBtn = body.querySelector('[data-cu-personality]')
+    if (perBtn) {
+        perBtn.onclick = () => openPersonalityEditor(app, { id, name: liveIdent.name || id })
+    }
+    const rulesBtn = body.querySelector('[data-cu-open-rules]')
+    if (rulesBtn) {
+        rulesBtn.onclick = () => open(app, 'rules', { rule: 'persona:SOUL.md' })
+    }
 }
 
 // ── Behavior Tree (Single-header Canvas + Outline Explorer + Inspector + History + Export) ──
@@ -2007,6 +2282,7 @@ export function actions(app) {
             if (row && row.moved) return
             if (app.switchIdentity) await app.switchIdentity(targetId)
         }
-        if (app.openCustomizations) return app.openCustomizations('tree', opts)
+        const dest = TABS.some(([id]) => id === targetTab) ? targetTab : 'tree'
+        if (app.openCustomizations) return app.openCustomizations(dest, opts)
     })
 }

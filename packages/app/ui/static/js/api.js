@@ -155,4 +155,13 @@ export const agent = {
     // GET asks for scope=shared, which is also the host default.
     feeds: (id = '') => get('/api/agent/feeds', id ? { scope: 'shared', id } : { scope: 'shared' }),
     feedsAct: (action, body = {}) => post('/api/agent/feeds', { ...body, scope: 'shared', action }),
+    // Global owner profile (name, bio, bean-eyed / uploaded avatar).
+    owner: () => get('/api/agent/owner'),
+    saveOwner: (body = {}) => post('/api/agent/owner', body),
+    // Shared Moments feed (owner + all agents, synced with world_v2 seed.moments_stream).
+    moments: (identity = '') => get('/api/agent/moments', identity ? { identity } : {}),
+    momentsAct: (action, body = {}) => post('/api/agent/moments', { action, ...body }),
+    // Live unified WorldV2Runtime bidirectional projection (zero stubs).
+    worldV2: (identity, op = 'observe', params = {}) => get('/api/agent/world_v2', { identity, op, ...params }),
+    worldV2Act: (identity, op, body = {}) => post('/api/agent/world_v2', { identity, op, ...body }),
 }

@@ -48,6 +48,7 @@ import { exportChatMarkdown } from './export.js'
 import { syncWidgetThemes } from './widget.js'
 import { localFileContext, revealInFileManager } from './file-reveal.js'
 import * as plugins from './plugins.js'
+import { mountUnifiedShell, refreshShell } from './unified_shell.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
 // list, the life and the approvals; of usage and the models.
@@ -734,7 +735,7 @@ function openCustomizations(tab = null, opts = {}) {
     app.view = 'customizations'; root.dataset.view = 'customizations'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
     settings.closeSettings(app); sidebar.draw(app)
-    return customizations.open(app, 'tree', opts)
+    return customizations.open(app, tab || 'tree', opts)
 }
 app.openCustomizations = openCustomizations
 app.openCommons = openCommons
@@ -1027,10 +1028,11 @@ async function useIdentity(id) {
         lastChats.set(id, null)
         await openChat('main')
     }
+    refreshShell()
 }
 app.switchIdentity = useIdentity
 // The identities changed (one was renamed, restored or made): the list of them again.
-app.reloadIdentities = async () => { await loadIdentity(); sidebar.draw(app); settings.syncIdentityChrome(app); if (app.view === 'chat') composer.draw(app) }
+app.reloadIdentities = async () => { await loadIdentity(); sidebar.draw(app); settings.syncIdentityChrome(app); if (app.view === 'chat') composer.draw(app); refreshShell() }
 app.afterRetire = async (id) => {
     const wasActive = app.identity.id === id
     await loadIdentity()
@@ -1698,6 +1700,7 @@ async function main() {
     }
     const slowInit = slow()
     await slowInit
+    await mountUnifiedShell(app)
     setInterval(tick, LIST_MS); setInterval(slow, SLOW_MS)
     let lastFocusOverviewRefreshAt = 0
     const refreshOverviewOnFocus = () => {

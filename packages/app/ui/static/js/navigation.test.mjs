@@ -111,6 +111,8 @@ test('commons.js and customizations.js export unified SSOT TABS catalogs and sid
     ])
     assert.deepEqual(customizations.TABS, [
         ['tree', '行为树', 'Behavior Tree', 'branch'],
+        ['world', '世界物件', 'World Objects', 'world'],
+        ['avatar', '头像与人设', 'Avatar & Profile', 'user'],
     ])
 
     const sidebarSrc = read('js/sidebar.js')

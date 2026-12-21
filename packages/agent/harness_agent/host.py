@@ -181,27 +181,136 @@ def _decode_avatar_png(raw_b64) -> bytes | None:
     return blob
 
 
+def _iris_skin_metadata(server, target: Identity) -> dict:
+    """Deterministic offline Ed25519 iris skin metadata + equipped wearables from live world_v2."""
+    import hashlib
+
+    pubkey_bytes = target.public_key
+    pubkey_hex = pubkey_bytes.hex()
+    seed_hex = hashlib.sha256(b"ghost-iris-seed-v1|" + pubkey_bytes).hexdigest()
+    skin_hash = hashlib.sha256(b"ghost-iris-skin-v1|" + bytes.fromhex(seed_hex)).hexdigest()[:16]
+    mounts: list[dict] = []
+    service = (getattr(server, "background", None) or {}).get("agent")
+    if service is not None:
+        try:
+            live = service.life(target.id)
+            rt = getattr(live, "world_v2", None)
+            if rt is not None:
+                for rec in rt.registry.list_objects(mounted_only=True, actor_id=target.id):
+                    if not isinstance(rec, dict):
+                        continue
+                    payload = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+                    if payload.get("equipped_on") == target.id:
+                        mounts.append({
+                            "object_id": rec.get("id") or "",
+                            "kind": rec.get("kind") or "",
+                            "anchor": payload.get("anchor") or "",
+                            "geometry": payload.get("geometry") or {},
+                        })
+        except Exception:
+            pass
+    return {
+        "pubkey_hex": pubkey_hex,
+        "seed_hex": seed_hex,
+        "skin_hash": skin_hash,
+        "mounts": mounts,
+    }
+
+
 def avatar(server, body):
-    """GET {identity}: serve `agents/<id>/avatar.png` as image/png (404 when none).
-    POST {identity, avatar_preset?, avatar_png_b64?, clear?}: update preset ghost or uploaded PNG."""
+    """GET {identity, info?}: serve `agents/<id>/avatar.png` (or `.owner-avatar.png` for `_owner`),
+    or JSON metadata (including offline Ed25519 `iris_skin`) when `info=1`.
+    POST {identity, avatar_preset?, avatar_png_b64?, clear?, reroll?, nonce?, on_collision?}:
+    update preset/recipe or uploaded PNG."""
     from http import HTTPStatus
     import json as _json
+    from harness_agent.identity import presets as presets_mod
 
-    is_write = any(k in body for k in ("avatar_preset", "avatar_png_b64", "clear"))
+    raw_id = str(_one(body.get("identity")) or "").strip()
+    is_write = any(k in body for k in ("avatar_preset", "avatar_png_b64", "clear", "reroll"))
+    collision_policy = (
+        "error"
+        if (str(_one(body.get("on_collision")) or "").strip().lower() == "error" or bool(body.get("strict_seed")))
+        else "reroll"
+    )
+    reroll_flag = bool(body.get("reroll"))
+    nonce_val = int(body["nonce"]) if isinstance(body.get("nonce"), int) and not isinstance(body.get("nonce"), bool) else None
+    if raw_id == "_owner":
+        if is_write:
+            blob = _decode_avatar_png(body.get("avatar_png_b64")) if body.get("avatar_png_b64") else None
+            clear_flag = bool(body.get("clear")) or (bool(body.get("avatar_preset")) and blob is None)
+            try:
+                prof = presets_mod.save_owner_profile(
+                    avatar_preset=str(body["avatar_preset"]) if body.get("avatar_preset") else (
+                        presets_mod.read_owner_profile().get("avatar_preset") if reroll_flag else None
+                    ),
+                    avatar_bytes=blob,
+                    clear_avatar=clear_flag,
+                    on_collision=collision_policy,
+                    reroll=reroll_flag,
+                    nonce=nonce_val,
+                )
+            except presets_mod.AvatarClaimConflictError as err:
+                raise Problem(
+                    str(err),
+                    f"try genome {err.suggested_genome[:8]} or reroll a fresh instance",
+                    code="avatar_seed_claimed",
+                ) from None
+            except ValueError as err:
+                raise Problem(str(err), "choose a valid avatar preset or PNG image", code="invalid_avatar") from None
+            return {"identity": "_owner", **prof}
+        if _flag(body.get("info")) or _flag(body.get("meta")):
+            return {"identity": "_owner", **presets_mod.read_owner_profile()}
+        avatar_path = presets_mod.owner_avatar_path()
+        if not avatar_path.is_file() or avatar_path.is_symlink():
+            payload = _json.dumps({"error": "avatar not found"}).encode("utf-8")
+
+            def _missing_owner(handler):
+                handler._send(HTTPStatus.NOT_FOUND, payload, "application/json; charset=utf-8",
+                              [("X-Content-Type-Options", "nosniff")])
+
+            return _missing_owner
+        data = avatar_path.read_bytes()
+        headers = [
+            ("X-Content-Type-Options", "nosniff"),
+            ("Cache-Control", "private, max-age=3600"),
+        ]
+
+        def _serve_owner(handler):
+            handler._send(HTTPStatus.OK, data, "image/png", headers)
+
+        return _serve_owner
+
     target = _identity(body, allow_retired=not is_write)
     if is_write:
         if body.get("clear"):
             target.clear_avatar()
-        if body.get("avatar_preset"):
-            target.set_avatar_preset(
-                str(body["avatar_preset"]),
-                clear_custom=not bool(body.get("avatar_png_b64")),
-            )
+        preset_arg = str(body["avatar_preset"]) if body.get("avatar_preset") else (
+            target.avatar_preset if reroll_flag else None
+        )
+        if preset_arg:
+            try:
+                target.set_avatar_preset(
+                    preset_arg,
+                    clear_custom=not bool(body.get("avatar_png_b64")),
+                    on_collision=collision_policy,
+                    reroll=reroll_flag,
+                    nonce=nonce_val,
+                )
+            except presets_mod.AvatarClaimConflictError as err:
+                raise Problem(
+                    str(err),
+                    f"try genome {err.suggested_genome[:8]} or reroll a fresh instance",
+                    code="avatar_seed_claimed",
+                ) from None
         if body.get("avatar_png_b64"):
             blob = _decode_avatar_png(body.get("avatar_png_b64"))
             if blob is not None:
                 target.save_avatar_png(blob)
-        return {"identity": target.id, **target.avatar_info()}
+        return {"identity": target.id, **target.avatar_info(), "iris_skin": _iris_skin_metadata(server, target)}
+
+    if _flag(body.get("info")) or _flag(body.get("meta")):
+        return {"identity": target.id, **target.avatar_info(), "iris_skin": _iris_skin_metadata(server, target)}
 
     avatar_path = target.directory / "avatar.png"
     if not avatar_path.is_file() or avatar_path.is_symlink():
@@ -222,6 +331,282 @@ def avatar(server, body):
         handler._send(HTTPStatus.OK, data, "image/png", headers)
 
     return _serve
+
+
+def owner(server, body):
+    """GET: read global owner profile (name, bio, avatar_preset, has_avatar, avatar_mtime).
+    POST: update owner_name, owner_bio, avatar_preset, avatar_png_b64, clear, or reroll."""
+    from harness_agent.identity import presets as presets_mod
+
+    is_write = any(
+        k in body for k in ("owner_name", "owner_bio", "avatar_preset", "avatar_png_b64", "clear", "reroll")
+    )
+    if not is_write:
+        return presets_mod.read_owner_profile()
+    blob = _decode_avatar_png(body.get("avatar_png_b64")) if body.get("avatar_png_b64") else None
+    clear_flag = bool(body.get("clear")) or (bool(body.get("avatar_preset")) and blob is None)
+    collision_policy = (
+        "error"
+        if (str(_one(body.get("on_collision")) or "").strip().lower() == "error" or bool(body.get("strict_seed")))
+        else "reroll"
+    )
+    reroll_flag = bool(body.get("reroll"))
+    nonce_val = int(body["nonce"]) if isinstance(body.get("nonce"), int) and not isinstance(body.get("nonce"), bool) else None
+    try:
+        return presets_mod.save_owner_profile(
+            owner_name=body.get("owner_name") if "owner_name" in body else None,
+            owner_bio=body.get("owner_bio") if "owner_bio" in body else None,
+            avatar_preset=str(body["avatar_preset"]) if body.get("avatar_preset") else (
+                presets_mod.read_owner_profile().get("avatar_preset") if reroll_flag else None
+            ),
+            avatar_bytes=blob,
+            clear_avatar=clear_flag,
+            on_collision=collision_policy,
+            reroll=reroll_flag,
+            nonce=nonce_val,
+        )
+    except presets_mod.AvatarClaimConflictError as err:
+        raise Problem(
+            str(err),
+            f"try genome {err.suggested_genome[:8]} or reroll a fresh instance",
+            code="avatar_seed_claimed",
+        ) from None
+    except ValueError as err:
+        raise Problem(str(err), "provide a valid owner name, preset, or PNG avatar", code="invalid_owner_profile") from None
+
+
+def _resolve_moments_life(server, preferred_identity: str | None = None):
+    service = (getattr(server, "background", None) or {}).get("agent")
+    if service is None:
+        return None
+    candidates: list[str] = []
+    if preferred_identity and preferred_identity not in ("owner", "_owner"):
+        candidates.append(str(preferred_identity).strip())
+    try:
+        cur = state.resolve(None)
+        if cur and cur not in candidates:
+            candidates.append(cur)
+    except Exception:
+        pass
+    for ident_id in candidates:
+        try:
+            live = service.life(ident_id)
+            if getattr(live, "world_v2", None) is not None:
+                return live
+        except Exception:
+            continue
+    return None
+
+
+def _sync_moment_to_world_v2(
+    server,
+    *,
+    identity_id: str | None,
+    action: str,
+    post_id: str,
+    text: str = "",
+    actor_id: str = "owner",
+) -> dict | None:
+    live = _resolve_moments_life(server, identity_id)
+    if live is None:
+        return None
+    rt = getattr(live, "world_v2", None)
+    if rt is None:
+        return None
+    obj_id = f"seed.moments_stream@{live.identity.id}"
+    if rt.registry.get_object(obj_id) is None:
+        return None
+    if action == "post":
+        return rt.handle_tool_action(
+            op="invoke",
+            args={"object_id": obj_id, "action": "publish_post", "args": {"post_id": post_id, "text": text or "[media]"}},
+            actor_id=live.identity.id,
+        )
+    if action == "like":
+        res = rt.handle_tool_action(
+            op="invoke",
+            args={"object_id": obj_id, "action": "react_post", "args": {"post_id": post_id, "tag": "like"}},
+            actor_id=actor_id or live.identity.id,
+        )
+        return res
+    if action == "comment":
+        res = rt.handle_tool_action(
+            op="invoke",
+            args={"object_id": obj_id, "action": "react_post", "args": {"post_id": post_id, "tag": "comment"}},
+            actor_id=actor_id or live.identity.id,
+        )
+        return res
+    return None
+
+
+def _merge_world_v2_moments(server, payload: dict, preferred_identity: str | None = None) -> dict:
+    """Merge live `seed.moments_stream@*` posts/reactions from `WorldV2Runtime` into the Moments feed."""
+    live = _resolve_moments_life(server, preferred_identity)
+    if live is None or getattr(live, "world_v2", None) is None:
+        return payload
+    rt = live.world_v2
+    posts = [dict(p) for p in (payload.get("posts") or [])]
+    by_id = {str(p.get("id")): p for p in posts if p.get("id")}
+    try:
+        objs = rt.registry.list_objects(mounted_only=True, actor_id=live.identity.id)
+    except Exception:
+        return payload
+    for rec in objs:
+        if not isinstance(rec, dict) or rec.get("kind") != "seed.moments_stream":
+            continue
+        ent_payload = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+        stream_owner = str(rec.get("owner") or live.identity.id)
+        updated_at = float(rec.get("updated_at") or 0.0)
+        for wp in (ent_payload.get("posts") or []):
+            if not isinstance(wp, dict) or not wp.get("id"):
+                continue
+            pid = str(wp["id"])
+            reactions = wp.get("reactions") if isinstance(wp.get("reactions"), dict) else {}
+            if pid in by_id:
+                by_id[pid]["world_v2_reactions"] = reactions
+                continue
+            likes = [{"id": who, "name": who} for who in (reactions.get("like") or [])]
+            author_id = str(wp.get("by") or stream_owner)
+            posts.append({
+                "id": pid,
+                "author_id": author_id,
+                "author_name": author_id,
+                "author_kind": "owner" if author_id in ("owner", "_owner") else "agent",
+                "text": str(wp.get("text") or ""),
+                "media": "",
+                "location": "",
+                "created_at": updated_at,
+                "likes": likes,
+                "comments": [],
+                "world_v2_reactions": reactions,
+                "source": "world_v2",
+            })
+            by_id[pid] = posts[-1]
+    posts.sort(key=lambda p: float(p.get("created_at") or 0.0), reverse=True)
+    return {**payload, "posts": posts}
+
+
+def moments(server, body):
+    """GET: list moments + read_watermarks (merged with live `seed.moments_stream@*`), or serve `?media=<filename>`.
+    POST: action in {'post', 'like', 'comment', 'delete', 'mark_read'}; post/like/comment also sync to `life.world_v2`."""
+    from http import HTTPStatus
+    import json as _json
+    from harness_agent.identity import presets as presets_mod
+    from harness_agent.places import moments as moments_mod
+
+    media_name = str(_one(body.get("media")) or "").strip()
+    if media_name:
+        found = moments_mod.read_moment_media(media_name)
+        if found is None:
+            payload = _json.dumps({"error": "media not found"}).encode("utf-8")
+
+            def _missing_media(handler):
+                handler._send(HTTPStatus.NOT_FOUND, payload, "application/json; charset=utf-8",
+                              [("X-Content-Type-Options", "nosniff")])
+
+            return _missing_media
+        blob, mime = found
+        headers = [
+            ("X-Content-Type-Options", "nosniff"),
+            ("Cache-Control", "private, max-age=86400"),
+        ]
+
+        def _serve_media(handler):
+            handler._send(HTTPStatus.OK, blob, mime, headers)
+
+        return _serve_media
+
+    req_identity = str(_one(body.get("identity")) or "").strip() or None
+    action = str(_one(body.get("action")) or "").strip().lower()
+    if not action:
+        return _merge_world_v2_moments(server, moments_mod.list_moments(), req_identity)
+
+    owner_prof = presets_mod.read_owner_profile()
+    default_owner_name = owner_prof.get("owner_name") or "Owner"
+
+    try:
+        if action == "post":
+            author_kind = "agent" if str(body.get("author_kind") or "") == "agent" else "owner"
+            author_id = str(body.get("author_id") or ("owner" if author_kind == "owner" else (req_identity or ""))).strip() or "owner"
+            author_name = str(body.get("author_name") or default_owner_name).strip() or default_owner_name
+            post = moments_mod.create_post(
+                author_id=author_id,
+                author_name=author_name,
+                author_kind=author_kind,
+                text=str(body.get("text") or ""),
+                image_b64=str(body.get("image_b64") or ""),
+                location=str(body.get("location") or ""),
+            )
+            sync_id = req_identity or (author_id if author_kind == "agent" else None)
+            sync = _sync_moment_to_world_v2(
+                server,
+                identity_id=sync_id,
+                action="post",
+                post_id=post["id"],
+                text=post["text"],
+                actor_id=author_id,
+            )
+            listed = _merge_world_v2_moments(server, moments_mod.list_moments(), sync_id)
+            return {"post": post, **listed, **({"world_v2_sync": sync} if sync is not None else {})}
+        if action == "like":
+            actor_id = str(body.get("actor_id") or "owner").strip() or "owner"
+            actor_name = str(body.get("actor_name") or default_owner_name).strip() or default_owner_name
+            post_id = str(body.get("post_id") or "")
+            res = moments_mod.toggle_like(
+                post_id=post_id,
+                actor_id=actor_id,
+                actor_name=actor_name,
+            )
+            sync_id = req_identity or (
+                res["post"].get("author_id") if res["post"].get("author_kind") == "agent" else None
+            )
+            sync = _sync_moment_to_world_v2(
+                server,
+                identity_id=sync_id,
+                action="like",
+                post_id=post_id,
+                actor_id=actor_id,
+            )
+            listed = _merge_world_v2_moments(server, moments_mod.list_moments(), sync_id)
+            return {**res, **listed, **({"world_v2_sync": sync} if sync is not None else {})}
+        if action == "comment":
+            author_id = str(body.get("author_id") or "owner").strip() or "owner"
+            author_name = str(body.get("author_name") or default_owner_name).strip() or default_owner_name
+            post_id = str(body.get("post_id") or "")
+            res = moments_mod.add_comment(
+                post_id=post_id,
+                author_id=author_id,
+                author_name=author_name,
+                text=str(body.get("text") or ""),
+                reply_to_name=str(body.get("reply_to_name") or ""),
+            )
+            sync_id = req_identity or (
+                res["post"].get("author_id") if res["post"].get("author_kind") == "agent" else None
+            )
+            sync = _sync_moment_to_world_v2(
+                server,
+                identity_id=sync_id,
+                action="comment",
+                post_id=post_id,
+                actor_id=author_id,
+            )
+            listed = _merge_world_v2_moments(server, moments_mod.list_moments(), sync_id)
+            return {**res, **listed, **({"world_v2_sync": sync} if sync is not None else {})}
+        if action == "delete":
+            res = moments_mod.delete_post(post_id=str(body.get("post_id") or ""))
+            return {**res, **_merge_world_v2_moments(server, moments_mod.list_moments(), req_identity)}
+        if action == "mark_read":
+            wm = moments_mod.mark_read(
+                author_id=str(body.get("author_id") or ""),
+                moment_id=str(body.get("moment_id") or ""),
+            )
+            return {"read_watermarks": wm}
+    except ValueError as err:
+        raise Problem(str(err), "check the moment fields and try again", code="invalid_moment") from None
+    except KeyError as err:
+        raise Problem(str(err), "refresh Moments and try again", code="moment_not_found") from None
+
+    raise Problem(f"unknown moments action {action!r}", "use post, like, comment, delete, or mark_read", code="bad_action")
 
 
 def presets(server, body):
@@ -559,6 +944,59 @@ def world(server, body):
     """GET /api/agent/world: SSOT read-only unified WorldEngine snapshot."""
     found = _life(server, body)
     return found.world.snapshot(agent_id=found.identity.id)
+
+
+_WORLD_V2_META_KEYS = frozenset({"identity", "op", "actor_id", "args"})
+_WORLD_V2_LIST_KEYS = frozenset({"allowed_cap", "allowed_vis", "source_ids", "test_cases"})
+
+
+def world_v2(server, body):
+    """GET/POST /api/agent/world_v2: live bidirectional bridge to `life.world_v2` (zero stubs).
+
+    GET  {identity?, op='observe'|'list_objects'|'snapshot', mounted_only?, actor_id?}
+    POST {identity?, op='create'|'test'|'mount'|'compose'|'unmount'|'invoke'|'advance_clock', ...}
+    """
+    from harness_agent.runtime.world_runtime import TOOL_OPS
+
+    found = _life(server, body)
+    runtime = getattr(found, "world_v2", None)
+    if runtime is None:
+        reason = getattr(found, "_world_v2_error", None) or "world_v2 runtime is not initialized"
+        raise Problem(f"world_v2 runtime unavailable: {reason}", "restart the session host to initialize world_v2",
+                      code="world_v2_unavailable")
+    op = str(_one(body.get("op")) or "observe").strip()
+    if op not in TOOL_OPS:
+        raise ValueError(f"unknown world_v2 op {op!r}; expected one of {', '.join(TOOL_OPS)}")
+    actor_id = str(_one(body.get("actor_id")) or found.identity.id).strip() or found.identity.id
+    raw_args = body.get("args")
+
+    def _scalar(key: str, val):
+        if key in _WORLD_V2_LIST_KEYS:
+            return val
+        return _one(val)
+
+    if op == "invoke":
+        if "object_id" in body or "action" in body:
+            params = {k: _scalar(k, v) for k, v in body.items() if k not in _WORLD_V2_META_KEYS}
+            if isinstance(raw_args, dict):
+                params["args"] = dict(raw_args)
+            elif raw_args is not None:
+                params["args"] = raw_args
+        elif isinstance(raw_args, dict):
+            params = dict(raw_args)
+        else:
+            params = {}
+    else:
+        params = dict(raw_args) if isinstance(raw_args, dict) else {}
+        for k, v in body.items():
+            if k not in _WORLD_V2_META_KEYS and k not in params:
+                params[k] = _scalar(k, v)
+
+    if "mounted_only" in params and not isinstance(params["mounted_only"], bool):
+        params["mounted_only"] = _flag(params["mounted_only"])
+
+    res = runtime.handle_tool_action(op=op, args=params, actor_id=actor_id)
+    return {"identity": found.identity.id, **res}
 
 
 def _flag(value) -> bool:
@@ -2439,9 +2877,9 @@ def access(server, body):
 
 
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "access": access, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "world": world, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "showcase": showcase, "feeds": feeds, "opened": opened,
+       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "world": world, "world_v2": world_v2, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "showcase": showcase, "feeds": feeds, "moments": moments, "opened": opened,
        "queue": queue, "stop": stop, "background/stop": background_stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
-       "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
+       "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "owner": owner, "usage": usage,
        "recover": recover}
 
 

@@ -121,6 +121,95 @@ def avatar(server, body):
     return fn(server, body)
 
 
+def owner(server, body):
+    """Proxy GET/POST /api/app/owner to the agent package's owner profile SSOT handler."""
+    fn = _agent("owner")
+    if fn is None:
+        raise ValueError("agent package is not available")
+    return fn(server, body)
+
+
+def moments(server, body):
+    """Proxy GET/POST /api/app/moments to the agent package's moments SSOT handler."""
+    fn = _agent("moments")
+    if fn is None:
+        raise ValueError("agent package is not available")
+    return fn(server, body)
+
+
+def world_v2(server, body):
+    """Proxy GET/POST /api/app/world_v2 to the agent package's WorldV2Runtime handler."""
+    fn = _agent("world_v2")
+    if fn is None:
+        raise ValueError("agent package is not available")
+    return fn(server, body)
+
+
+_AVATAR_ASSET_ROOT = Path(__file__).resolve().parents[2] / "avatar"
+_AVATAR_ASSET_SUBDIRS = frozenset({"runtime", "packs"})
+_AVATAR_ASSET_MIME = {
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml; charset=utf-8",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".woff2": "font/woff2",
+}
+
+
+def avatar_asset(server, body):
+    """GET /api/app/avatar_asset?path=...: read-only static asset bridge strictly confined to
+    `packages/avatar/{runtime,packs}` (rejects traversal, symlinks, and out-of-scope paths)."""
+    from http import HTTPStatus
+
+    raw = str(_one(body, "path") or "").strip()
+    if not raw or "\x00" in raw or "\\" in raw or raw.startswith("/") or ":" in raw:
+        raise sdk.Problem("invalid avatar asset path", "request a relative path inside runtime/ or packs/",
+                          code="invalid_path")
+    parts = [p for p in raw.split("/") if p != ""]
+    if not parts or parts[0] not in _AVATAR_ASSET_SUBDIRS or any(p in (".", "..") for p in parts):
+        raise sdk.Problem("avatar asset path must stay inside runtime/ or packs/",
+                          "request a relative path inside runtime/ or packs/", code="invalid_path")
+
+    root = _AVATAR_ASSET_ROOT.resolve()
+    allowed_dir = (root / parts[0]).resolve()
+    if root not in allowed_dir.parents:
+        raise sdk.Problem("avatar asset root unavailable", "check packages/avatar installation", code="invalid_path")
+
+    cur = root
+    for seg in parts:
+        cur = cur / seg
+        if cur.is_symlink():
+            raise sdk.Problem("symlinks are not allowed in avatar assets",
+                              "request a regular file inside runtime/ or packs/", code="invalid_path")
+    resolved = cur.resolve()
+    if resolved != allowed_dir and allowed_dir not in resolved.parents:
+        raise sdk.Problem("avatar asset path escapes allowed root",
+                          "request a relative path inside runtime/ or packs/", code="invalid_path")
+    if not resolved.is_file():
+        payload = json.dumps({"error": "avatar asset not found"}).encode("utf-8")
+
+        def _missing(handler):
+            handler._send(HTTPStatus.NOT_FOUND, payload, "application/json; charset=utf-8",
+                          [("X-Content-Type-Options", "nosniff")])
+
+        return _missing
+
+    data = resolved.read_bytes()
+    mime = _AVATAR_ASSET_MIME.get(resolved.suffix.lower(), "application/octet-stream")
+    headers = [
+        ("X-Content-Type-Options", "nosniff"),
+        ("Cache-Control", "private, max-age=300"),
+    ]
+
+    def _serve(handler):
+        handler._send(HTTPStatus.OK, data, mime, headers)
+
+    return _serve
+
+
 def skill(server, body):
     """GET {identity?, scope?, name}: the files of a bot-learned skill or a global/package skill."""
     raw_name = str(_one(body, "name") or "").strip()
@@ -1808,7 +1897,7 @@ def background(server):
     return _AppBackgroundService(server)
 
 
-api = {"elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": rules, "skill": skill, "place": place,
+api = {"elsewhere": elsewhere, "persona": persona, "avatar": avatar, "avatar_asset": avatar_asset, "owner": owner, "moments": moments, "world_v2": world_v2, "rules": rules, "skill": skill, "place": place,
        "place_tree": place_tree, "place_file": place_file, "place_search": place_search,
        "place_changes": place_changes, "terminal": terminal, "previews": previews,
        "open_path": open_path, "pick_folder": pick_folder,
