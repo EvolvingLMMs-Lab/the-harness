@@ -133,13 +133,13 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 _COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
 _PATH_D = re.compile(r"[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\- ]{1,65536}")
 _INJECTION = re.compile(
-    r"<[ ]*[Ss][Cc][Rr][Ii][Pp][Tt]"
-    r"|[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt][ ]*:"
-    r"|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt][ ]*:"
-    r"|[Dd][Aa][Tt][Aa][ ]*:[ ]*[Tt][Ee][Xx][Tt]/[Hh][Tt][Mm][Ll]"
-    r"|(?<![A-Za-z0-9_])[Oo][Nn][A-Za-z]+[ ]*="
+    r"<[ \t\r\n]*/?[ \t\r\n]*(?:[Ss][Cc][Rr][Ii][Pp][Tt]|[Ff][Oo][Rr][Ee][Ii][Gg][Nn][Oo][Bb][Jj][Ee][Cc][Tt]|[Ii][Ff][Rr][Aa][Mm][Ee]|[Oo][Bb][Jj][Ee][Cc][Tt]|[Ee][Mm][Bb][Ee][Dd])"
+    r"|[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt][ \t\r\n]*:"
+    r"|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt][ \t\r\n]*:"
+    r"|[Dd][Aa][Tt][Aa][ \t\r\n]*:[ \t\r\n]*[Tt][Ee][Xx][Tt]/[Hh][Tt][Mm][Ll]"
+    r"|(?<![A-Za-z0-9_])[Oo][Nn][A-Za-z]+[ \t\r\n]*="
 )
-_SAFE_URI = re.compile(r"(?:https://[^ \"'<>]+|data:image/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+|[A-Za-z0-9._\-/]+)")
+_SAFE_URI = re.compile(r"(?:https://[^ \t\r\n\"'<>]+|data:image/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+|[A-Za-z0-9._\-/]+)")
 
 _PATH_NUMBER = re.compile(r"-?(?:[0-9]+[.]?[0-9]*|[.][0-9]+)(?:[eE][-+]?[0-9]+)?")
 
@@ -200,7 +200,14 @@ def _ascii_lower(text: str) -> str:
     return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in text)
 
 
-def _check_str(value: Any, field: str, *, limit: int = _STR_LIMIT, allow_empty: bool = True) -> str:
+def _check_str(
+    value: Any,
+    field: str,
+    *,
+    limit: int = _STR_LIMIT,
+    allow_empty: bool = True,
+    allow_whitespace: bool = False,
+) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{field}: expected a string")
     if len(value) > limit:
@@ -209,6 +216,8 @@ def _check_str(value: Any, field: str, *, limit: int = _STR_LIMIT, allow_empty: 
         raise ValueError(f"{field}: must not be empty")
     for ch in value:
         o = ord(ch)
+        if allow_whitespace and o in (0x09, 0x0A, 0x0D):
+            continue
         if o < 0x20 or o == 0x7F or 0xD800 <= o <= 0xDFFF:
             raise ValueError(f"{field}: control characters or lone surrogates are not allowed")
     if _INJECTION.search(value):
@@ -235,7 +244,7 @@ def _sanitize_data(value: Any, where: str, depth: int = 0) -> Any:
     if _is_number(value):
         return quantize(value)
     if isinstance(value, str):
-        return _check_str(value, where, limit=_DATA_STR_LIMIT)
+        return _check_str(value, where, limit=_DATA_STR_LIMIT, allow_whitespace=True)
     if isinstance(value, Mapping):
         return {_check_key(k, where): _sanitize_data(v, f"{where}.{k}", depth + 1) for k, v in value.items()}
     if isinstance(value, (list, tuple)):

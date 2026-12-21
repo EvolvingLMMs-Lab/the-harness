@@ -88,13 +88,13 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const PATH_D = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\- ]{1,65536}$/;
 const INJECTION = new RegExp(
-  "<[ ]*[Ss][Cc][Rr][Ii][Pp][Tt]" +
-    "|[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt][ ]*:" +
-    "|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt][ ]*:" +
-    "|[Dd][Aa][Tt][Aa][ ]*:[ ]*[Tt][Ee][Xx][Tt]/[Hh][Tt][Mm][Ll]" +
-    "|(?<![A-Za-z0-9_])[Oo][Nn][A-Za-z]+[ ]*=",
+  "<[ \\t\\r\\n]*/?[ \\t\\r\\n]*(?:[Ss][Cc][Rr][Ii][Pp][Tt]|[Ff][Oo][Rr][Ee][Ii][Gg][Nn][Oo][Bb][Jj][Ee][Cc][Tt]|[Ii][Ff][Rr][Aa][Mm][Ee]|[Oo][Bb][Jj][Ee][Cc][Tt]|[Ee][Mm][Bb][Ee][Dd])" +
+    "|[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt][ \\t\\r\\n]*:" +
+    "|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt][ \\t\\r\\n]*:" +
+    "|[Dd][Aa][Tt][Aa][ \\t\\r\\n]*:[ \\t\\r\\n]*[Tt][Ee][Xx][Tt]/[Hh][Tt][Mm][Ll]" +
+    "|(?<![A-Za-z0-9_])[Oo][Nn][A-Za-z]+[ \\t\\r\\n]*=",
 );
-const SAFE_URI = /^(?:https:\/\/[^ "'<>]+|data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+|[A-Za-z0-9._\-/]+)$/;
+const SAFE_URI = /^(?:https:\/\/[^ \t\r\n"'<>]+|data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+|[A-Za-z0-9._\-/]+)$/;
 const PATH_NUMBER = /-?(?:[0-9]+[.]?[0-9]*|[.][0-9]+)(?:[eE][-+]?[0-9]+)?/g;
 // Unit vertices (radius 1, apex up, SVG y-down) for named regular polygons, precomputed and
 // quantized once so neither runtime evaluates trigonometry.
@@ -179,12 +179,13 @@ function isPlainObject(v) {
 
 // ── validation helpers ────────────────────────────────────────────────────────
 
-function checkStr(value, field, { limit = STR_LIMIT, allowEmpty = true } = {}) {
+function checkStr(value, field, { limit = STR_LIMIT, allowEmpty = true, allowWhitespace = false } = {}) {
   if (typeof value !== "string") throw new Error(`${field}: expected a string`);
   if (cpLength(value) > limit) throw new Error(`${field}: longer than ${limit} chars`);
   if (!allowEmpty && value.length === 0) throw new Error(`${field}: must not be empty`);
   for (let i = 0; i < value.length; i += 1) {
     const c = value.charCodeAt(i);
+    if (allowWhitespace && (c === 0x09 || c === 0x0a || c === 0x0d)) continue;
     if (c < 0x20 || c === 0x7f) throw new Error(`${field}: control characters or lone surrogates are not allowed`);
     if (c >= 0xd800 && c <= 0xdbff) {
       const n = value.charCodeAt(i + 1);
@@ -210,7 +211,7 @@ function sanitizeData(value, where, depth = 0) {
   if (depth > 8) throw new Error(`${where}: nesting too deep`);
   if (value === null || typeof value === "boolean") return value;
   if (isNumber(value)) return quantize(value);
-  if (typeof value === "string") return checkStr(value, where, { limit: DATA_STR_LIMIT });
+  if (typeof value === "string") return checkStr(value, where, { limit: DATA_STR_LIMIT, allowWhitespace: true });
   if (Array.isArray(value)) {
     if (value.length > 256) throw new Error(`${where}: too many items`);
     return value.map((v) => sanitizeData(v, `${where}[]`, depth + 1));

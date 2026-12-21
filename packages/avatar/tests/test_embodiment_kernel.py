@@ -306,6 +306,7 @@ process.stdout.write(JSON.stringify({
             capture_output=True,
             text=True,
             check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         result = json.loads(proc.stdout)
         self.assertTrue(result["pythonVerifiedByNode"])
