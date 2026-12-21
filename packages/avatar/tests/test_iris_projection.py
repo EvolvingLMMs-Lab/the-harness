@@ -533,8 +533,6 @@ def matrix_cases() -> list[dict]:
             for theme in THEMES:
                 for gi in (REGULAR, HEART, OFF_AXIS):
                     for worn in (False, True):
-                        if v >= 128 and (gi, worn) not in ((REGULAR, False), (HEART, True)):
-                            continue  # keep the slow full-size rasters to one bare and one worn case per cell
                         mounts = [mount(LENS), mount(HAIR, frame_name="head")] if worn else []
                         cases.append({"state": state(gi, mounts, skeleton=SKELETON if worn else None),
                                       "phys": {"target": target, "viewport_px": v, "theme": theme, "gaze_dx": 0.4, "gaze_dy": -0.2},
@@ -558,7 +556,7 @@ class IrisProjectionNodeParityTests(unittest.TestCase):
 
     def test_matrix_parity(self):
         cases = matrix_cases()
-        self.assertGreaterEqual(len(cases), 100)
+        self.assertEqual(len(cases), 4 * 4 * 2 * 3 * 2)
         self._compare(cases)
 
     def test_random_seed_differential_parity(self):
