@@ -219,6 +219,16 @@ class IrisProjectionContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             project(inline, target="iris_disc", viewport_px=34)
 
+    def test_lens_hits_only_inside_its_clip_the_rim_stays_eye(self):
+        # Slice A's default skeleton and its right-eye ice lens (rx 160 overflows the eye; drawing clips it to the inset capsule).
+        frames = [{"name": n, "parent": par, "x": x, "y": 0.0} for n, par, x in (("root", None, 0.0), ("iris.0", "root", -0.2735), ("iris.1", "root", 0.2735))]
+        lens = asset("IceLens", [{"z": 56, "opacity": 0.32, "eye_targets": [1], "shapes": [ellipse(0, 0, 160, 160, "#5477ee")]}])
+        f = project(state(REGULAR, [mount(lens)], skeleton={"frames": frames, "optical_frames": ["iris.0", "iris.1"]}),
+                    target="projected_2d", viewport_px=128)
+        hits = [P.hit_test_iris_projection(f, x, 0.0) for x in (0.30, 0.33, 0.35)]
+        self.assertEqual([h and (h["part"], h["asset_id"]) for h in hits], [("optical_asset", "IceLens"), ("eye", None), None])
+        self.assertEqual(P.hit_test_iris_projection(f, -0.33, 0.0)["part"], "eye")  # the bare left eye is unchanged
+
     def test_iris_disc_keeps_the_true_rare_pupil_and_has_no_light(self):
         f = project(state(HEART), target="iris_disc", viewport_px=256)
         gem = f["eyes"][0]["gem"]

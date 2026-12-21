@@ -224,6 +224,15 @@ test("slice A witness_ext is accepted and never projected; unknown skin keys and
   assert.throws(() => project(inline, { target: "iris_disc", viewport_px: 34 }));
 });
 
+test("lens hits only inside its clip; the rim between clip and capsule is the eye", () => {
+  const frames = [["root", null, 0], ["iris.0", "root", -0.2735], ["iris.1", "root", 0.2735]].map(([name, parent, x]) => ({ name, parent, x, y: 0 }));
+  const lens = asset("IceLens", [{ z: 56, opacity: 0.32, eye_targets: [1], shapes: [ellipse(0, 0, 160, 160, "#5477ee")] }]);
+  const f = project(state(REGULAR, [mount(lens)], { skeleton: { frames, optical_frames: ["iris.0", "iris.1"] } }), { target: "projected_2d", viewport_px: 128 });
+  const hits = [0.30, 0.33, 0.35].map((x) => hitTestIrisProjection(f, x, 0));
+  assert.deepEqual(hits.map((h) => h && [h.part, h.asset_id]), [["optical_asset", "IceLens"], ["eye", null], null]);
+  assert.equal(hitTestIrisProjection(f, -0.33, 0).part, "eye");
+});
+
 test("rejections fail closed: markup, unknown keys, prototypes, accessors, sparse arrays, budgets, forbidden fields", () => {
   const layer = (extra = {}) => ({ z: 0, shapes: [ellipse(0, 0, 1, 1)], ...extra });
   const badLayers = [

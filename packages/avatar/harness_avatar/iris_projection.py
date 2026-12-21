@@ -1921,6 +1921,13 @@ def _hit(part: str, *, asset_id: str | None = None, eye_index: int | None = None
     return {"asset_id": asset_id, "eye_index": eye_index, "layer_index": layer_index, "part": part}
 
 
+def _in_capsule(ex: float, ey: float, h: float, inset_q: int) -> bool:
+    """Inside the bean capsule of half-height ``h`` shrunk by ``inset_q`` (q4): the same shape as ``_bean_svg``'s rect(t)."""
+    r = 1 - inset_q / 10000
+    yy = abs(ey) - (h - 1)
+    return abs(ex) <= r and (yy <= 0 or ex * ex + yy * yy <= r * r)
+
+
 def hit_test_iris_projection(frame: Mapping[str, Any], x: float, y: float) -> dict[str, Any] | None:
     """What a normalized viewport point ``(x, y)`` in ``[-1, 1]^2`` (y up) lands on, topmost first."""
     if not (_is_number(x) and _is_number(y)) or not (-1.0 <= float(x) <= 1.0 and -1.0 <= float(y) <= 1.0):
@@ -1940,9 +1947,9 @@ def hit_test_iris_projection(frame: Mapping[str, Any], x: float, y: float) -> di
                 continue
             ex, ey = p
             h = eye["bean"]["aspect"] / 10000
-            yy = abs(ey) - (h - 1)
-            if abs(ex) <= 1 and (yy <= 0 or ex * ex + yy * yy <= 1):
-                for ol in reversed(eye["optical_layers"]):
+            if _in_capsule(ex, ey, h, 0):
+                # Lens layers are drawn clipped to the inset capsule (_bean_svg), so only points inside it can reach them.
+                for ol in (reversed(eye["optical_layers"]) if _in_capsule(ex, ey, h, eye["bean"]["inset"]) else ()):
                     if _layer_hit(ol, ex * 100, ey * 100 / h):
                         return _hit("optical_asset", asset_id=ol["asset_id"], eye_index=eye["eye_index"], layer_index=ol["layer_index"])
                 return _hit("eye", eye_index=eye["eye_index"])
