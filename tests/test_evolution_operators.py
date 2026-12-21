@@ -281,3 +281,66 @@ class DeadLeafSelectionTests(TestCase):
             select_prunable_soft_leaves(nodes, dynamics_state={"rare_but_useful": {"slow_weight": 0.2}},
                                         leaf_usage=usage, now=now, min_weight=0.1),
         )
+
+    def test_origin_time_and_max_birth_timestamp(self):
+        # fable #668: tree_evolve writes origin={"by": ..., "chat": ..., "time": ...} without origin.at.
+        t0 = self.T0
+        leaf_time = self._leaf(
+            "tree_evolve_leaf",
+            parent="context_assembly",
+            when={"action": "custom_skill"},
+            do={"inject": {"text": "note"}},
+            origin={"by": "agent", "chat": "main", "time": t0},
+        )
+        # Under 24h: must not be pruned.
+        self.assertEqual(
+            select_prunable_soft_leaves([leaf_time], dynamics_state=None, leaf_usage={}, now=t0 + 78 * 60.0),
+            [],
+        )
+        # At or past 24h: prunable via origin.time even without origin.at or leaf_usage.
+        self.assertEqual(
+            select_prunable_soft_leaves([leaf_time], dynamics_state=None, leaf_usage={}, now=t0 + self.DAY + 1.0),
+            ["tree_evolve_leaf"],
+        )
+        # Birth time takes max(created, origin.time): a stale created timestamp cannot cause
+        # early pruning of a freshly recreated leaf with a newer origin.time.
+        now = t0 + 2 * self.DAY
+        recreated = self._leaf(
+            "recreated_leaf",
+            do={"nothing": True},
+            origin={"by": "agent", "chat": "main", "time": now - 78 * 60.0},
+        )
+        self.assertEqual(
+            select_prunable_soft_leaves(
+                [recreated],
+                dynamics_state=None,
+                leaf_usage={"recreated_leaf": {"uses": 0, "created": t0}},
+                now=now,
+            ),
+            [],
+        )
+        # Conversely, a newer created timestamp also protects via max(created, origin.time).
+        older_origin = self._leaf(
+            "older_origin_leaf",
+            do={"nothing": True},
+            origin={"by": "agent", "chat": "main", "time": t0},
+        )
+        self.assertEqual(
+            select_prunable_soft_leaves(
+                [older_origin],
+                dynamics_state=None,
+                leaf_usage={"older_origin_leaf": {"uses": 0, "created": now - 78 * 60.0}},
+                now=now,
+            ),
+            [],
+        )
+        # When both created and origin.time are past TTL, the leaf is pruned.
+        self.assertEqual(
+            select_prunable_soft_leaves(
+                [older_origin],
+                dynamics_state=None,
+                leaf_usage={"older_origin_leaf": {"uses": 0, "created": t0 + 10.0}},
+                now=now,
+            ),
+            ["older_origin_leaf"],
+        )

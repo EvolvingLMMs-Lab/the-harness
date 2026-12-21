@@ -1158,12 +1158,17 @@ def tree(server, body):
             about=body.get("about") or "", kind=body.get("kind"), policy=body.get("policy"),
             decorator=body.get("decorator"), authority="owner",
         )
+        if name and getattr(found, "maintenance", None) is not None:
+            found.maintenance.forget_leaf_first_seen([name])
     elif action == "edit":
         found.tree.edit(
             name, about=body.get("about"), when=body.get("when"), do=body.get("do"),
             kind=body.get("kind"), policy=body.get("policy"), decorator=body.get("decorator"),
             authority="owner",
         )
+        if name and (body.get("when") is not None or body.get("do") is not None):
+            if getattr(found, "maintenance", None) is not None:
+                found.maintenance.forget_leaf_first_seen([name])
     elif action == "move":
         found.tree.move(
             name, parent=body.get("parent"), under=body.get("under"),
@@ -1179,7 +1184,10 @@ def tree(server, body):
     elif action in ("enable", "disable"):
         found.tree.enable(name, action == "enable", authority="owner")
     elif action == "remove":
+        gone = found.tree.subtree_names(name) if (name and found.tree.node(name) is not None) else ([name] if name else [])
         found.tree.remove(name, authority="owner")
+        if gone and getattr(found, "maintenance", None) is not None:
+            found.maintenance.forget_leaf_first_seen(gone)
     elif action == "simulate":
         return _simulate_tree(found, body)
     elif action == "git_log":

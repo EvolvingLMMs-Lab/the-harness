@@ -1115,6 +1115,8 @@ class PolicyCompiler:
             ):
                 try:
                     self.life.tree.evolve(authority="own", op="remove", name=node["name"])
+                    if getattr(self.life, "maintenance", None) is not None:
+                        self.life.maintenance.forget_leaf_first_seen([node["name"]])
                 except (ValueError, TypeError):
                     continue
 
