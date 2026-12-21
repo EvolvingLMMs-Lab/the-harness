@@ -363,6 +363,17 @@ class UniqueDigitalAsset:
             raise AssetError(problem)
         return replace(asset, descriptor=validate_structured_geometry(asset.descriptor))
 
+    @property
+    def uid(self) -> str:
+        """What tells this asset from every other: the digest of the statement its maker signed.
+
+        The `asset_id` is a name. Two makers, or one maker twice, may give the same name (and
+        the same drawing) to different assets; their uids differ.
+        """
+        return hashlib.sha256(
+            _mint_message(self.asset_id, self.creator_pubkey, self.instance_seed, self.content_hash)
+        ).hexdigest()
+
     def mount_input(self) -> dict[str, Any]:
         """What a renderer needs to draw the asset: its id, its instance seed and its layers."""
         return {"id": self.asset_id, "instance_seed": self.instance_seed,
@@ -503,31 +514,43 @@ def verify_asset(asset: Any) -> bool:
 class AssetLedger:
     """What is known about who holds what. It only ever learns a longer history of the same asset.
 
-    Two things are refused as conflicts: a second asset under an id or an instance seed that is
-    taken, and a history that departs from the one already held (the same asset given to two
-    people). A history shorter than the one held is refused as stale.
+    An asset is known by its `uid`: any number of assets may share an `asset_id`, as the
+    parts of different outfits do. Where a uid is asked for, the name of exactly one known
+    asset is taken as well (a name has at most 48 characters, a uid has 64); a name that
+    several assets carry is refused. A history that departs from the one already held (the
+    same asset given to two people) is refused as a conflict; a history shorter than the
+    one held is refused as stale.
     """
 
     def __init__(self) -> None:
         self._assets: dict[str, UniqueDigitalAsset] = {}
-        self._seeds: dict[str, str] = {}
 
     def __len__(self) -> int:
         return len(self._assets)
 
-    def __contains__(self, asset_id: object) -> bool:
-        return asset_id in self._assets
+    def __contains__(self, uid: object) -> bool:
+        return uid in self._assets
 
-    def get(self, asset_id: str) -> UniqueDigitalAsset:
-        if asset_id not in self._assets:
-            raise AssetError(f"unknown asset {asset_id!r}")
-        return self._assets[asset_id]
+    def get(self, uid: str) -> UniqueDigitalAsset:
+        """The asset with this uid, or the only known asset of this name."""
+        if uid in self._assets:
+            return self._assets[uid]
+        namesakes = self.named(uid)
+        if len(namesakes) > 1:
+            raise AssetError(f"{len(namesakes)} assets are named {uid!r}: say which by uid")
+        if not namesakes:
+            raise AssetError(f"unknown asset {uid!r}")
+        return self._assets[namesakes[0]]
 
-    def owner_of(self, asset_id: str) -> str:
-        return self.get(asset_id).owner_pubkey
+    def owner_of(self, uid: str) -> str:
+        return self.get(uid).owner_pubkey
+
+    def named(self, asset_id: str) -> tuple[str, ...]:
+        """The uids of every known asset that carries this name."""
+        return tuple(sorted(uid for uid, asset in self._assets.items() if asset.asset_id == asset_id))
 
     def assets_of(self, owner_pubkey: str) -> tuple[str, ...]:
-        return tuple(sorted(key for key, asset in self._assets.items() if asset.owner_pubkey == owner_pubkey))
+        return tuple(sorted(uid for uid, asset in self._assets.items() if asset.owner_pubkey == owner_pubkey))
 
     def holdings(self) -> dict[str, tuple[str, ...]]:
         owners = sorted({asset.owner_pubkey for asset in self._assets.values()})
@@ -538,31 +561,25 @@ class AssetLedger:
         problem = _asset_problem(asset)
         if problem is not None:
             raise AssetError(problem)
-        held = self._assets.get(asset.asset_id)
-        if held is None:
-            if asset.instance_seed in self._seeds:
-                raise LedgerConflict(f"instance seed already belongs to {self._seeds[asset.instance_seed]!r}")
-        else:
-            if (held.mint_sig, held.content_hash, held.instance_seed, held.creator_pubkey) != (
-                    asset.mint_sig, asset.content_hash, asset.instance_seed, asset.creator_pubkey):
-                raise LedgerConflict(f"another asset is already known as {asset.asset_id!r}")
+        uid = asset.uid
+        held = self._assets.get(uid)
+        if held is not None:
             known = len(held.transfer_chain)
             if asset.transfer_chain[:known] != held.transfer_chain:
                 if held.transfer_chain[:len(asset.transfer_chain)] == asset.transfer_chain:
-                    raise AssetError(f"stale history of {asset.asset_id!r}")
-                raise LedgerConflict(f"{asset.asset_id!r} was already handed on differently")
-        self._assets[asset.asset_id] = asset
-        self._seeds[asset.instance_seed] = asset.asset_id
+                    raise AssetError(f"stale history of {asset.asset_id!r} ({uid[:12]})")
+                raise LedgerConflict(f"{asset.asset_id!r} ({uid[:12]}) was already handed on differently")
+        self._assets[uid] = asset
         return asset
 
     register = accept
 
-    def transfer(self, asset_id: str, owner_seed: bytes, to_pubkey: str, *, nonce: str) -> UniqueDigitalAsset:
+    def transfer(self, uid: str, owner_seed: bytes, to_pubkey: str, *, nonce: str) -> UniqueDigitalAsset:
         """Hand an asset on and record it; the asset leaves its owner and reaches exactly one other."""
-        return self.accept(transfer_asset(self.get(asset_id), owner_seed, to_pubkey, nonce=nonce))
+        return self.accept(transfer_asset(self.get(uid), owner_seed, to_pubkey, nonce=nonce))
 
     def to_dict(self) -> dict[str, Any]:
-        return {"assets": [self._assets[key].to_dict() for key in sorted(self._assets)]}
+        return {"assets": [self._assets[uid].to_dict() for uid in sorted(self._assets)]}
 
     @classmethod
     def from_dict(cls, raw: Any) -> "AssetLedger":
@@ -725,7 +742,8 @@ def mount_asset(
     """Put `asset` on. With a ledger, the ledger must agree that this skin's key holds exactly this asset."""
     if not isinstance(asset, UniqueDigitalAsset):
         raise AssetError("only an asset is worn")
-    if ledger is not None and (asset.asset_id not in ledger or ledger.get(asset.asset_id) != asset):
+    if ledger is not None and (_asset_problem(asset) is not None or asset.uid not in ledger
+                               or ledger.get(asset.uid) != asset):
         raise AssetError(f"the ledger does not hold {asset.asset_id!r} in this form")
     if mount is None:  # on the root frame; which eyes an asset covers is said by its eye_targets, not by where it hangs
         mount = MountSpec(asset_id=asset.asset_id, frame_name=state.skin.skeleton_3d.names[0])
