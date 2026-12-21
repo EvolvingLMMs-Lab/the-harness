@@ -183,6 +183,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_space_processtree_lifecycle",
     "test_external_agent_processtree",
     "test_remaining_processtree_callsites",
+    "test_computer_processtree",
     "test_global_skill_catalog",
     "test_world_kernel",
     "test_open_objects",
