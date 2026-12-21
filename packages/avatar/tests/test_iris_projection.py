@@ -570,7 +570,13 @@ class IrisProjectionNodeParityTests(unittest.TestCase):
             driver.write_text(JS_DRIVER, encoding="utf-8")
             src, dst = Path(tmp) / "cases.json", Path(tmp) / "js.json"
             src.write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
-            subprocess.run([NODE, str(driver), str(RUNTIME), str(src), str(dst)], check=True, timeout=1200, env={**os.environ})
+            subprocess.run(
+                [NODE, str(driver), str(RUNTIME), str(src), str(dst)],
+                check=True,
+                timeout=1200,
+                env={**os.environ},
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
             js = json.loads(dst.read_text(encoding="utf-8"))
         self.assertEqual(len(js), len(cases))
         disagreements = [i for i, c in enumerate(cases) if json.dumps(py_result(c), sort_keys=True) != json.dumps(js[i], sort_keys=True)]

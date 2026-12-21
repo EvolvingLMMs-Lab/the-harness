@@ -48,6 +48,7 @@ from harness_avatar import (  # noqa: E402
     AssetLedger,
     IrisSkin,
     LedgerConflict,
+    MountSpec,
     ReferenceFrame3D,
     Sim3Transform,
     SkinMountState,
@@ -147,6 +148,7 @@ const packDir = process.argv[1];
 const seedsMod = await import(pathToFileURL(`${packDir}/look/seeds.mjs`).href);
 const fieldMod = await import(pathToFileURL(`${packDir}/look/field.mjs`).href);
 const portraitMod = await import(pathToFileURL(`${packDir}/look/portrait.mjs`).href);
+const projMod = await import(pathToFileURL(`${packDir}/projection.mjs`).href);
 
 const daily = seedsMod.default;
 const scanHits = seedsMod.scan.hits;
@@ -168,11 +170,27 @@ const outfits = portraitMod.collection.map((entry, idx) => {
   };
 });
 
+const seed001Portrait = portraitMod.derive(daily[0], "portrait");
+const variant001 = portraitMod.outfit(seed001Portrait, false);
+const plan001 = projMod.createPortraitPlan(seed001Portrait, false);
+
 process.stdout.write(JSON.stringify({
   daily_count: daily.length,
   rare_count: scanHits.length,
   seeds: jsLabels,
   outfits,
+  portrait_001: {
+    seed: daily[0],
+    outfit_seed: seed001Portrait,
+    variant: {
+      head: variant001.head,
+      tilt: variant001.tilt,
+      gap: variant001.gap,
+      width: variant001.width,
+      height: variant001.height,
+    },
+    plan: plan001,
+  },
 }));
 """
 
@@ -838,6 +856,83 @@ class Milestone3CrossSliceColdAcceptanceTests(unittest.TestCase):
         outputs = self._assert_py_node_parity(sample_mounted_cases)
         for out in outputs:
             self.assertEqual(out["obs"]["lens_eyes"], [0, 1])
+
+    def test_07_real_128px_001_eye_alignment_and_depth_below_bangs(self) -> None:
+        # Cold-audit M3C createPortraitPlan (#001) fed end-to-end through M3A signed skin/assets
+        # and M3B Python+Node projected_2d at 128px: eye center <= 0.05px, width ~7.45px, z == 55 below bangs.
+        p001 = self.pack_data["portrait_001"]
+        plan = p001["plan"]
+        v = p001["variant"]
+        sk = _deterministic_seed(101)
+
+        skeleton = ReferenceFrame3D.from_dict(plan["skeleton_3d"])
+        self.assertEqual(skeleton.optical_frames, ("optic_0", "optic_1"))
+        skin = create_iris_skin(sk, skeleton_3d=skeleton)
+        self.assertTrue(verify_iris_skin(skin))
+
+        state = SkinMountState(skin=skin)
+        for raw_asset, raw_mount in zip(plan["assets"], plan["mounts"]):
+            minted = mint_asset(
+                sk,
+                asset_id=raw_asset["asset_id"],
+                descriptor=raw_asset["descriptor"],
+                instance_seed=raw_asset["instance_seed"],
+            )
+            self.assertTrue(verify_asset(minted))
+            state = mount_asset(state, minted, MountSpec.from_dict(raw_mount))
+
+        # Project at 128px in both Python and Node and verify byte-identical output
+        cases = [
+            {
+                "name": "portrait-001-128-light",
+                "state": state.to_dict(),
+                "phys": {"target": "projected_2d", "viewport_px": 128, "theme": "light"},
+            },
+            {
+                "name": "portrait-001-128-dark",
+                "state": state.to_dict(),
+                "phys": {"target": "projected_2d", "viewport_px": 128, "theme": "dark"},
+            },
+        ]
+        outputs = self._assert_py_node_parity(cases)
+        frame = outputs[0]["frame"]
+
+        # Extract the two projected eye layers and verify exact pixel centers, widths, and z == 55
+        eye_layers = {layer["eye_index"]: layer for layer in frame["layers"] if layer["kind"] == "eye"}
+        self.assertEqual(sorted(eye_layers), [0, 1])
+
+        hx, hy, sx, sy = v["head"]
+        tilt_rad = math.radians(v["tilt"])
+        expected_w_px = (0.18 * v["width"] * sx + 0.82 * v["height"] * sy / 2.75) * 128.0 / 300.0
+        for eye_idx in (0, 1):
+            layer = eye_layers[eye_idx]
+            self.assertEqual(layer["z"], 55 * 10000, f"eye {eye_idx} z must stay 55.0 (below bangs)")
+            a, b, c, d, e, f_val = [val / 10000.0 for val in layer["matrix"]]
+            # Canvas units [-200, 200] map to viewport pixels [0, 128]: px = (e + 200) * 128 / 400
+            cx_px = (e + 200.0) * 128.0 / 400.0
+            cy_px = (f_val + 200.0) * 128.0 / 400.0
+            # Eye capsule spans x in [-1, 1] in eye-local units, so full width in pixels = 2 * hypot(a, b) * 128 / 400
+            width_px = 2.0 * math.hypot(a, b) * 128.0 / 400.0
+
+            dx = (eye_idx - 0.5) * v["gap"] * sx
+            exp_cx = (hx + dx * math.cos(tilt_rad)) * 128.0 / 300.0
+            exp_cy = (hy + dx * math.sin(tilt_rad)) * 128.0 / 300.0
+            self.assertLessEqual(math.hypot(cx_px - exp_cx, cy_px - exp_cy), 0.05, f"eye {eye_idx} center drifted")
+            self.assertLessEqual(abs(width_px - expected_w_px), 0.02, f"eye {eye_idx} width drifted")
+            if eye_idx == 0:
+                self.assertLessEqual(math.hypot(cx_px - 34.49, cy_px - 76.88), 0.05)
+                self.assertLessEqual(abs(width_px - 7.45), 0.02)
+
+        # Verify front bangs / foreground hair layers (z > 55) strictly draw AFTER both eyes
+        last_eye_pos = max(idx for idx, layer in enumerate(frame["layers"]) if layer["kind"] == "eye")
+        over_eye_assets = [
+            (idx, layer["asset_id"], layer["z"])
+            for idx, layer in enumerate(frame["layers"])
+            if layer["kind"] == "asset" and layer["z"] > 55 * 10000
+        ]
+        self.assertGreater(len(over_eye_assets), 0, "portrait #001 must have foreground layers above z=55")
+        for idx, asset_id, z_val in over_eye_assets:
+            self.assertGreater(idx, last_eye_pos, f"foreground asset {asset_id} (z={z_val}) must render above eyes")
 
 
 if __name__ == "__main__":
