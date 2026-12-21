@@ -634,7 +634,8 @@ class TreeFirstWorldLoop:
         basis: AtomicBasisFlags = AtomicBasisFlags(),
         clock: Callable[[], float] | None = None,
         prune_threshold: int = 3,
-        cap_ceiling: Iterable[str] = ("read", "reversible"),
+        allowed_cap: Iterable[str] = frozenset({"read", "reversible"}),
+        cap_ceiling: Iterable[str] | None = None,
         settler: EvolutionSettler | None = None,
     ) -> None:
         clean_agent = str(agent_id or "").strip()
@@ -647,10 +648,12 @@ class TreeFirstWorldLoop:
         self.basis = basis
         self._clock = clock if clock is not None else getattr(kernel, "clock", time.time)
         self.prune_threshold = max(1, int(prune_threshold))
-        raw_caps = frozenset(str(c) for c in cap_ceiling)
+        eff_cap_source = cap_ceiling if cap_ceiling is not None else allowed_cap
+        raw_caps = frozenset(str(c) for c in eff_cap_source)
         unknown_caps = raw_caps - CAP_TOKENS
         if unknown_caps:
-            raise ValueError(f"unknown cap_ceiling tokens: {sorted(unknown_caps)}")
+            raise ValueError(f"unknown allowed_cap/cap_ceiling tokens: {sorted(unknown_caps)}")
+        self._init_cap_ceiling: frozenset[str] = raw_caps
         self._cap_ceiling: frozenset[str] = raw_caps
         self._settler = settler if settler is not None else EvolutionSettler(default_delay_s=0.0)
         self._lock = threading.RLock()
@@ -666,16 +669,22 @@ class TreeFirstWorldLoop:
         self._baseline_existing_exposures()
 
     @property
+    def allowed_cap(self) -> frozenset[str]:
+        return self._cap_ceiling
+
+    @property
     def cap_ceiling(self) -> frozenset[str]:
         return self._cap_ceiling
 
     @property
     def actor_id(self) -> str:
-        """Canonical actor principal ID compatible with both ``agent:<id>`` and ``<id>``."""
+        """Canonical actor principal ID compatible with both ``<id>`` and ``agent:<id>``."""
         if self.agent_id.startswith("agent:"):
             ent = self.kernel.get_entity(self.agent_id)
             raw = self.agent_id[len("agent:"):]
             if ent is not None and ent.owner and ent.owner == raw:
+                return raw
+            if ent is None and self.kernel.get_entity(raw) is not None:
                 return raw
         return self.agent_id
 
@@ -709,6 +718,39 @@ class TreeFirstWorldLoop:
                 if str(eid) in self_ids and isinstance(item, Mapping):
                     return deepcopy(dict(item))
         return None
+
+    def _collect_self_exposed(self, obs: Mapping[str, Any]) -> dict[str, Any]:
+        """Merge ``exposed`` cursors across ``id == agent_id`` and ``agent:<agent_id>``."""
+        merged: dict[str, Any] = {}
+        self_ids = set(self._self_entity_ids())
+        candidates: list[Mapping[str, Any]] = []
+        raw_entities = obs.get("entities")
+        if isinstance(raw_entities, list):
+            for item in raw_entities:
+                if isinstance(item, Mapping) and str(item.get("id", "")) in self_ids:
+                    candidates.append(item)
+        elif isinstance(raw_entities, Mapping):
+            for eid, item in raw_entities.items():
+                if str(eid) in self_ids and isinstance(item, Mapping):
+                    candidates.append(item)
+        direct = obs.get("self")
+        if isinstance(direct, Mapping):
+            candidates.append(direct)
+        for ent in candidates:
+            payload = ent.get("payload")
+            exposed = payload.get("exposed") if isinstance(payload, Mapping) else None
+            if not isinstance(exposed, Mapping):
+                continue
+            for src_id, entry in exposed.items():
+                if not isinstance(entry, Mapping):
+                    continue
+                key = str(src_id)
+                prev = merged.get(key)
+                if not isinstance(prev, Mapping) or int(entry.get("version", 0)) >= int(
+                    prev.get("version", 0)
+                ):
+                    merged[key] = deepcopy(dict(entry))
+        return merged
 
     def _baseline_existing_exposures(self) -> None:
         """Baseline non-stale entities already present in the world before the loop starts."""
@@ -790,12 +832,7 @@ class TreeFirstWorldLoop:
             actor = self.actor_id
             obs = self.kernel.observe(actor)
             self_ids = set(self._self_entity_ids())
-            self_ent = self._extract_self_entity_from_obs(obs)
-            self_exposed: dict[str, Any] = {}
-            if isinstance(self_ent, Mapping):
-                s_payload = self_ent.get("payload")
-                if isinstance(s_payload, Mapping) and isinstance(s_payload.get("exposed"), Mapping):
-                    self_exposed = dict(s_payload["exposed"])
+            self_exposed = self._collect_self_exposed(obs)
 
             events: list[dict[str, Any]] = []
             for ent in self._iter_visible_entities(obs):
@@ -1602,7 +1639,17 @@ class TreeFirstWorldLoop:
     ) -> dict[str, Any]:
         actor = self.actor_id
         args_map = action_plan.get("args") if isinstance(action_plan.get("args"), Mapping) else {}
-        merged: dict[str, Any] = {**dict(args_map), **dict(action_plan)}
+        merged: dict[str, Any] = dict(args_map)
+        for k, v in action_plan.items():
+            if k == "args":
+                continue
+            if v == "" and k in merged:
+                continue
+            merged[k] = v
+        if not op_name:
+            op_name = str(
+                merged.get("op") or merged.get("action_name") or merged.get("action") or ""
+            ).strip()
         allowed_vis_raw = merged.get("allowed_vis")
         allowed_vis = (
             None
@@ -2165,11 +2212,16 @@ class TreeFirstWorldLoop:
                 self.basis = AtomicBasisFlags.from_dict(state["basis"])
             if "prune_threshold" in state:
                 self.prune_threshold = max(1, int(state["prune_threshold"]))
-            if "cap_ceiling" in state and isinstance(state["cap_ceiling"], (list, tuple, set, frozenset)):
-                restored_caps = frozenset(str(c) for c in state["cap_ceiling"])
+            raw_cap_state = (
+                state.get("cap_ceiling") if "cap_ceiling" in state else state.get("allowed_cap")
+            )
+            if isinstance(raw_cap_state, (list, tuple, set, frozenset)):
+                restored_caps = frozenset(str(c) for c in raw_cap_state)
                 if not (restored_caps <= CAP_TOKENS):
-                    raise ValueError(f"unknown cap_ceiling tokens in snapshot: {sorted(restored_caps - CAP_TOKENS)}")
-                self._cap_ceiling = restored_caps
+                    raise ValueError(
+                        f"unknown cap_ceiling tokens in snapshot: {sorted(restored_caps - CAP_TOKENS)}"
+                    )
+                self._cap_ceiling = restored_caps & self._init_cap_ceiling
             self._rules = [TreeRule.from_dict(r) for r in (state.get("rules") or ())]
             raw_stats = state.get("rule_stats")
             self._rule_stats = (
@@ -2240,23 +2292,22 @@ def run_zero_llm_atomic_basis_check(
     t0 = max(1000.0, float(kernel.snapshot().get("now") or 0.0) + 10.0)
     cap_rw = frozenset({"read", "reversible"})
 
-    # Ensure self entity and a visible peer individual exist on the real WorldKernel.
-    if kernel.get_entity(clean_agent) is None and kernel.get_entity(f"agent:{raw_actor}") is None:
+    # Ensure primary individual self entity (`id == owner == raw_actor`) and a visible peer exist.
+    if kernel.get_entity(raw_actor) is None and kernel.get_entity(clean_agent) is None:
         kernel.create_entity(
             Entity(
-                id=clean_agent,
-                kind="individual",
+                id=raw_actor,
+                kind="agent",
                 owner=raw_actor,
-                vis=(PUBLIC_VIS,),
+                vis=(raw_actor,),
                 cap=cap_rw,
             ),
             actor_id=raw_actor,
             allowed_cap=cap_rw,
-            allowed_vis=(PUBLIC_VIS,),
+            allowed_vis=(raw_actor,),
         )
-    actor = raw_actor if kernel.get_entity(clean_agent) is None else (
-        kernel.get_entity(clean_agent).owner or clean_agent
-    )
+    existing_self = kernel.get_entity(raw_actor) or kernel.get_entity(clean_agent)
+    actor = raw_actor if existing_self is None else (existing_self.owner or existing_self.id)
     peer_id = f"peer.{raw_actor}"
     if kernel.get_entity(peer_id) is None:
         kernel.create_entity(

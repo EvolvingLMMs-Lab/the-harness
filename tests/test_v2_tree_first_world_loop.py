@@ -161,6 +161,146 @@ class TestFrozenPublicInterface(unittest.TestCase):
             [p.name for p in step_sig.parameters.values()][1:],
             ["model_step", "now"],
         )
+        init_params = inspect.signature(TreeFirstWorldLoop.__init__).parameters
+        self.assertIn("allowed_cap", init_params)
+        self.assertIn("cap_ceiling", init_params)
+
+    def test_allowed_cap_and_dual_self_entity_exposure_compatibility(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel, registry, clock = _create_world_stack(tmp)
+            # Primary locked individual self-entity (`id == owner == agent_id`) + secondary `agent:<id>` alias
+            _register_principal(kernel, "carbon", owner="carbon", vis=("carbon",))
+            _register_principal(kernel, "agent:carbon", owner="carbon", vis=("carbon",))
+            _register_principal(kernel, "peer_pub", owner="peer_pub", vis=(PUBLIC_VIS,))
+
+            # Public moments stream (exposed to individuals `owner == id`) + prefixed-vis channel (`vis=('agent:carbon', 'peer_pub')`)
+            pub_spec = OpenObjectSpec(
+                id="shared.moments_stream",
+                kind="moments_stream",
+                owner="peer_pub",
+                vis=(PUBLIC_VIS,),
+                cap=frozenset({"read", "reversible"}),
+                payload={"posts": []},
+                actions={
+                    "post": ActionSpec(
+                        name="post",
+                        effect="reversible",
+                        cost=0.1,
+                        code=(
+                            "def run(state, args, ctx):\n"
+                            "    posts = list(state.get('posts', [])) + [str(args['msg'])]\n"
+                            "    return {'payload_patch': {'posts': posts}, 'state': 'fresh', 'result': len(posts)}\n"
+                        ),
+                    ),
+                    "peek": ActionSpec(
+                        name="peek",
+                        effect="read",
+                        cost=0.05,
+                        code="def run(state, args, ctx):\n    return {'result': len(state.get('posts', []))}\n",
+                    ),
+                },
+            )
+            _mount_spec(
+                registry,
+                "peer_pub",
+                pub_spec,
+                [{"action": "post", "args": {"msg": "hi"}, "expect_ok": True}],
+                allowed_vis=(PUBLIC_VIS,),
+            )
+            alias_spec = OpenObjectSpec(
+                id="shared.prefixed_channel",
+                kind="direct_channel",
+                owner="carbon",
+                vis=("agent:carbon", "peer_pub"),
+                cap=frozenset({"read", "reversible"}),
+                payload={"pings": 0},
+                actions={
+                    "ping": ActionSpec(
+                        name="ping",
+                        effect="reversible",
+                        cost=0.1,
+                        code="def run(state, args, ctx):\n    n = int(state.get('pings', 0)) + 1\n    return {'payload_patch': {'pings': n}, 'result': n}\n",
+                    )
+                },
+            )
+            _mount_spec(
+                registry,
+                "carbon",
+                alias_spec,
+                [{"action": "ping", "args": {}, "expect_ok": True}],
+                allowed_vis=("carbon", "agent:carbon", "peer_pub"),
+            )
+
+            # Construct with M4C's `allowed_cap` keyword restricted to read-only ("read",).
+            ro_loop = TreeFirstWorldLoop(
+                kernel=kernel,
+                registry=registry,
+                agent_id="carbon",
+                allowed_cap=frozenset({"read"}),
+            )
+            self.assertEqual(ro_loop.allowed_cap, frozenset({"read"}))
+            self.assertEqual(ro_loop.cap_ceiling, frozenset({"read"}))
+            # Restoring a broader snapshot cannot escalate past the host-granted allowed_cap ceiling.
+            wide_snap = ro_loop.snapshot()
+            wide_snap["cap_ceiling"] = ["read", "reversible", "irreversible"]
+            ro_loop.restore(wide_snap)
+            self.assertEqual(ro_loop.allowed_cap, frozenset({"read"}))
+
+            # Peer updates both public stream and `agent:carbon`-addressed object.
+            clock.now = 1010.0
+            self.assertTrue(
+                registry.invoke(
+                    "peer_pub",
+                    "shared.moments_stream",
+                    "post",
+                    {"msg": "hello world"},
+                    allowed_cap=frozenset({"read", "reversible"}),
+                )["ok"]
+            )
+            self.assertTrue(
+                registry.invoke(
+                    "peer_pub",
+                    "shared.prefixed_channel",
+                    "ping",
+                    {},
+                    allowed_cap=frozenset({"read", "reversible"}),
+                )["ok"]
+            )
+
+            ro_loop.add_rule(
+                TreeRule(
+                    node_id="rule.read_moments",
+                    match={"source": "passive_exposure", "entity_id": "shared.moments_stream"},
+                    action_kind="invoke_object",
+                    target_object_id="shared.moments_stream",
+                    action_name="peek",
+                )
+            )
+            receipts = ro_loop.step(model_step=None, now=1012.0)
+            by_eid = {r.event["entity_id"]: r for r in receipts}
+            self.assertIn("shared.moments_stream", by_eid)
+            self.assertIn("shared.prefixed_channel", by_eid)
+            # Both exposure cursors carry real `seq` metadata from `carbon` and `agent:carbon` respectively!
+            self.assertIn("seq", by_eid["shared.moments_stream"].event["exposure"])
+            self.assertIn("seq", by_eid["shared.prefixed_channel"].event["exposure"])
+            self.assertEqual(
+                (by_eid["shared.moments_stream"].path, by_eid["shared.moments_stream"].y_k),
+                ("tree_zero_llm", 1),
+            )
+            # Kernel load/fatigue was metered onto individual self entity `id == owner == "carbon"`.
+            self.assertIn("rule.read_moments", kernel.get_entity("carbon").payload.get("fatigue", {}))
+            # Reversible write attempt under `allowed_cap={"read"}` is blocked 100%.
+            ro_loop.enqueue_event({"kind": "try_write_under_ro"})
+            r_blocked = ro_loop.step(
+                model_step=lambda _c: {
+                    "action_kind": "invoke_object",
+                    "target_object_id": "shared.moments_stream",
+                    "action_name": "post",
+                    "args": {"msg": "illegal_under_ro"},
+                },
+                now=1015.0,
+            )
+            self.assertEqual((r_blocked[0].path, r_blocked[0].y_k), ("blocked", 0))
 
     def test_canonical_imports_and_zero_seed_hardcoding(self) -> None:
         source = Path(wl.__file__).read_text(encoding="utf-8")
