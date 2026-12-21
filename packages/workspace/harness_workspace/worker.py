@@ -6,7 +6,6 @@ import math
 import os
 from pathlib import Path
 import platform
-import signal
 import subprocess
 import tempfile
 import threading
@@ -14,7 +13,7 @@ import time
 import uuid
 
 from harness.sdk import (
-    BenchWorker, EpisodeCursor, Evidence, Observation, WORKER_METHODS,
+    BenchWorker, EpisodeCursor, Evidence, Observation, ProcessTree, WORKER_METHODS,
     hidden_window_kwargs, noninteractive_environment, ssh as harness_ssh,
 )
 
@@ -353,6 +352,7 @@ class Process:
                    if os.name == "nt" else {"start_new_session": True})
         self.process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
+        self._process_tree = ProcessTree(self.process)
         self.reader = threading.Thread(target=self._read, name="target-output", daemon=True)
         self.reader.start()
         threading.Thread(target=self._watch, name="target-lifetime", daemon=True).start()
@@ -376,21 +376,21 @@ class Process:
             self.process.stdout.close()
 
     def _kill_group(self):
+        with self.lock:
+            tree, self._process_tree = self._process_tree, None
+        if tree is None:
+            return
         try:
-            if os.name == "nt":
-                if self.process.poll() is None:
-                    result = subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
-                                            capture_output=True, timeout=5,
-                                            **hidden_window_kwargs())
-                    if result.returncode and self.process.poll() is None:
-                        self.cleanup_error = "taskkill did not confirm termination"
-            else:
-                try:
-                    os.killpg(self.process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            try:
+                tree.terminate(force=True)
+            finally:
+                tree.close()
+            if self.process.poll() is None:
+                with self.lock:
+                    self.cleanup_error = "process tree did not confirm termination"
         except (OSError, subprocess.TimeoutExpired) as error:
-            self.cleanup_error = str(error)
+            with self.lock:
+                self.cleanup_error = str(error)
 
     def stop(self, reason="cancelled"):
         with self.lock:
