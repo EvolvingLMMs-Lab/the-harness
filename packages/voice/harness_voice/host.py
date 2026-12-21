@@ -82,12 +82,18 @@ class VoiceService:
         self.supervisor.close()
 
     def _data_dir(self) -> Path:
+        # HostServer/TaskServer exposes TaskHost at server.app and defines server.directory(run) as a method.
+        app_obj = getattr(self.server, "app", None)
+        app_dir = getattr(app_obj, "directory", None) if app_obj is not None else None
+        if isinstance(app_dir, (str, Path)):
+            return Path(app_dir)
         raw = getattr(self.server, "directory", None)
-        if raw is not None:
+        if isinstance(raw, (str, Path)):
             return Path(raw)
         host_obj = getattr(self.server, "host", None)
-        if host_obj is not None and getattr(host_obj, "directory", None) is not None:
-            return Path(host_obj.directory)
+        host_dir = getattr(host_obj, "directory", None) if host_obj is not None else None
+        if isinstance(host_dir, (str, Path)):
+            return Path(host_dir)
         return Path(default_data_dir())
 
     def voice_settings(self) -> dict:

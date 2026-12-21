@@ -595,6 +595,35 @@ class HostApiAndCliTests(unittest.TestCase):
         # Background keep_alive must stay False so voice never blocks host exit.
         self.assertFalse(svc.keep_alive())
 
+    def test_host_server_app_directory_resolution_reads_saved_voice_dictionary(self):
+        # Regression: HttpServer/HostServer defines `server.directory(run)` as a method
+        # and keeps the data directory on `server.app.directory`.
+        Settings(self.data_dir).update({
+            "voice": {
+                "language": "zh",
+                "dictionary": [
+                    {"term": "DeepSeek", "aliases": "deep seek"},
+                    {"term": "the-harness", "aliases": "哈尼斯"},
+                ],
+            }
+        })
+
+        class _HostLikeServer:
+            def __init__(self, data_path: Path) -> None:
+                self.app = type("TaskHostLike", (), {"directory": data_path})()
+                self.background = {}
+
+            def directory(self, run: str) -> Path:
+                return Path(run)
+
+        srv = _HostLikeServer(self.data_dir)
+        svc = VoiceService(srv)
+        self.addCleanup(svc.close)
+        cfg = svc.voice_settings()
+        self.assertEqual(cfg["language"], "zh")
+        self.assertEqual(len(cfg["dictionary"]), 2)
+        self.assertEqual(cfg["dictionary"][0]["term"], "DeepSeek")
+
     def test_cli_status_models_and_unload_json(self):
         for args in (["status", "--json"], ["models", "--json"], ["unload", "--json"]):
             buf = io.StringIO()
