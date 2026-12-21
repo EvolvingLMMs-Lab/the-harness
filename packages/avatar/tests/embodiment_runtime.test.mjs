@@ -447,3 +447,24 @@ test("runtime source has no clock, randomness, trigonometry or imports", () => {
     assert.ok(!src.includes(token), token);
   }
 });
+
+test("tab/CR/LF only in layer data values; embedding elements and whitespace URIs rejected", () => {
+  const svgOnly = (src) => {
+    const emb = proceduralEmbodiment();
+    emb.carrier.layers = [{ id: "hub", kind: "vector_svg", z: 0, data: { svg: src } }];
+    return emb;
+  };
+  projectEmbodiment(svgOnly("<svg xmlns='http://www.w3.org/2000/svg'>\n\t<circle r='1'/>\r\n</svg>"));
+  for (const ws of ["\t", "\n", "\r"]) {
+    const emb = proceduralEmbodiment();
+    emb.carrier.layers[0].id = `a${ws}b`;
+    assert.throws(() => projectEmbodiment(emb));
+    assert.throws(() => validatePhysicalEvent({ kind: "pointer_move", x: 0, y: 0, timestamp: 1, source_view: `v${ws}` }));
+  }
+  for (const tag of ["foreignObject", "FOREIGNOBJECT", "iframe", "object", "embed", "/script", " / script"]) {
+    assert.throws(() => projectEmbodiment(svgOnly(`<svg><${tag}>x</svg>`)), tag);
+  }
+  const emb = proceduralEmbodiment();
+  emb.carrier.layers = [{ id: "img", kind: "bitmap_ref", z: 0, data: { uri: "https://x.test/a\n.png" } }];
+  assert.ok(!renderSvgPreview(projectEmbodiment(emb)).includes("<image"));
+});

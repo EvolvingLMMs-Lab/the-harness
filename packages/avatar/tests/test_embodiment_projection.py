@@ -540,6 +540,24 @@ class ProjectionContractTests(unittest.TestCase):
         for token in ("Date.now", "new Date", "Math.random", "performance.now", "Math.sin", "Math.cos", "import "):
             self.assertNotIn(token, js)
 
+    def test_whitespace_allowed_only_in_layer_data_values(self):
+        project_embodiment(svg_only_embodiment("<svg xmlns='http://www.w3.org/2000/svg'>\n\t<circle r='1'/>\r\n</svg>"))
+        for ws in ("\t", "\n", "\r"):
+            emb = procedural_embodiment()
+            emb["carrier"]["layers"][0]["id"] = f"a{ws}b"
+            with self.assertRaises(ValueError):
+                project_embodiment(emb)
+            with self.assertRaises(ValueError):
+                validate_physical_event({"kind": "pointer_move", "x": 0, "y": 0, "timestamp": 1, "source_view": f"v{ws}"})
+
+    def test_embedding_elements_and_whitespace_uris_rejected(self):
+        for tag in ("foreignObject", "FOREIGNOBJECT", "iframe", "object", "embed", "/script", " / script"):
+            with self.assertRaises(ValueError):
+                project_embodiment(svg_only_embodiment(f"<svg><{tag}>x</svg>"))
+        emb = procedural_embodiment()
+        emb["carrier"]["layers"] = [{"id": "img", "kind": "bitmap_ref", "z": 0, "data": {"uri": "https://x.test/a\n.png"}}]
+        self.assertNotIn("<image", render_svg_preview(project_embodiment(emb)))
+
 
 def _assert_int_domain(tc, value):
     if isinstance(value, dict):
