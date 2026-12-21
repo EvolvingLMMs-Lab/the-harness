@@ -779,6 +779,131 @@ class TestV2M4ZeroStubIntegration(_M4IntegrationBase):
         self.assertEqual(acked.get("e1"), ["alice"])
         self.assertEqual(acked.get("e2"), ["alice"])
 
+    def test_repeated_idempotent_seed_writes_keep_version_and_prevent_false_stale_and_unread_cascades(self) -> None:
+        clock = _ManualClock(70_000.0)
+        space = self.root / "idempotent_noop"
+        alice = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        bob = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
+        alice.tick(model_step=None, now=70_001.0)
+        bob.tick(model_step=None, now=70_001.0)
+
+        # (a) Feed mark_read repeated on an already-read item must NOT bump feed version,
+        #     must NOT stale a referencing workbench, and must NOT emit a spurious exposure.
+        feed_id = seed_object_id("seed.web_feed", "alice")
+        bench_id = seed_object_id("seed.workbench", "alice")
+        self.assertTrue(
+            alice.handle_tool_action(
+                op="invoke",
+                args={
+                    "object_id": feed_id,
+                    "action": "ingest_item",
+                    "args": {"item_id": "f1", "title": "Spec", "body": "v1"},
+                },
+            )["ok"]
+        )
+        self.assertTrue(
+            alice.handle_tool_action(
+                op="invoke",
+                args={"object_id": feed_id, "action": "mark_read", "args": {"item_id": "f1"}},
+            )["ok"]
+        )
+        # Build workbench artifact referencing the already-read feed so workbench starts clean (`ok`).
+        self.assertTrue(
+            alice.handle_tool_action(
+                op="invoke",
+                args={
+                    "object_id": bench_id,
+                    "action": "record_artifact",
+                    "args": {"name": "report", "digest": "d1", "refs": [feed_id]},
+                },
+            )["ok"]
+        )
+        self.assertEqual(alice.kernel.get_entity(bench_id).state, "ok")
+        alice.tick(model_step=None, now=70_010.0)
+
+        feed_ver_before = alice.kernel.get_entity(feed_id).version
+        bench_ver_before = alice.kernel.get_entity(bench_id).version
+        repeat_read = alice.handle_tool_action(
+            op="invoke",
+            args={"object_id": feed_id, "action": "mark_read", "args": {"item_id": "f1"}},
+        )
+        self.assertTrue(repeat_read["ok"], repeat_read)
+        self.assertTrue(repeat_read["result"].get("unchanged"), repeat_read)
+        self.assertTrue(repeat_read.get("unchanged"), repeat_read)
+        self.assertEqual(alice.kernel.get_entity(feed_id).version, feed_ver_before)
+        self.assertEqual(alice.kernel.get_entity(bench_id).version, bench_ver_before)
+        self.assertEqual(alice.kernel.get_entity(bench_id).state, "ok")
+        t_after_feed = alice.tick(model_step=None, now=70_020.0)
+        self.assertEqual(
+            [r for r in t_after_feed["receipts"] if r["event"].get("entity_id") in (feed_id, bench_id)],
+            [],
+        )
+
+        # Optimistic lock conflict on an unchanged no-op write must still fail with conflict=True.
+        stale_conflict = alice.handle_tool_action(
+            op="invoke",
+            args={
+                "object_id": feed_id,
+                "action": "mark_read",
+                "args": {"item_id": "f1"},
+                "expected_version": feed_ver_before - 1,
+            },
+        )
+        self.assertFalse(stale_conflict["ok"])
+        self.assertTrue(stale_conflict.get("conflict"), stale_conflict)
+
+        # (b) Repeated react_post by bob with the same tag on the same post must NOT bump
+        #     moments version or create a spurious unread exposure for alice.
+        moments_id = seed_object_id("seed.moments_stream", "alice")
+        self.assertTrue(
+            alice.handle_tool_action(
+                op="invoke",
+                args={
+                    "object_id": moments_id,
+                    "action": "publish_post",
+                    "args": {"post_id": "m1", "text": "Hello"},
+                },
+            )["ok"]
+        )
+        first_react = bob.handle_tool_action(
+            op="invoke",
+            args={
+                "object_id": moments_id,
+                "action": "react_post",
+                "args": {"post_id": "m1", "tag": "wave"},
+            },
+        )
+        self.assertTrue(first_react["ok"], first_react)
+        self.assertFalse(first_react.get("unchanged", False))
+        # Alice consumes the real reaction exposure.
+        alice.tick(model_step=None, now=70_030.0)
+
+        moments_ver_before = alice.kernel.get_entity(moments_id).version
+        alice_exposed_ver_before = (
+            alice.kernel.get_entity("alice").payload.get("exposed", {}).get(moments_id, {}).get("version")
+        )
+        repeat_react = bob.handle_tool_action(
+            op="invoke",
+            args={
+                "object_id": moments_id,
+                "action": "react_post",
+                "args": {"post_id": "m1", "tag": "wave"},
+            },
+        )
+        self.assertTrue(repeat_react["ok"], repeat_react)
+        self.assertTrue(repeat_react["result"].get("unchanged"), repeat_react)
+        self.assertTrue(repeat_react.get("unchanged"), repeat_react)
+        self.assertEqual(alice.kernel.get_entity(moments_id).version, moments_ver_before)
+        self.assertEqual(
+            alice.kernel.get_entity("alice").payload.get("exposed", {}).get(moments_id, {}).get("version"),
+            alice_exposed_ver_before,
+        )
+        t_after_react = alice.tick(model_step=None, now=70_040.0)
+        self.assertEqual(
+            [r for r in t_after_react["receipts"] if r["event"].get("entity_id") == moments_id],
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
