@@ -192,6 +192,8 @@ class WorldV2Runtime:
     def _ensure_self_entity(self) -> None:
         if self.kernel.get_entity(self.agent_id) is not None:
             return
+        if "reversible" not in self.cap_ceiling:
+            return
         self.kernel.create_entity(
             Entity(id=self.agent_id, kind="agent", owner=self.agent_id, vis=("*",)),
             actor_id=self.agent_id,
@@ -335,6 +337,8 @@ class WorldV2Runtime:
                 branch_id=str(params.get("branch_id") or ""),
             )
         now = params.get("now")
+        if isinstance(now, bool):
+            raise ValueError("now must be a finite number")
         moment = float(self.clock()) if now is None else float(now)
         return {"events": self.kernel.advance_clock(moment), "now": moment}
 

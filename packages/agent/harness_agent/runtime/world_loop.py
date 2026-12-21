@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -52,6 +53,7 @@ RECEIPT_PATHS: frozenset[str] = frozenset({"tree_zero_llm", "model_fallback", "b
 DIY_PRIMITIVE_OPS: frozenset[str] = frozenset(
     {"create", "test", "mount", "compose", "unmount", "create_test_mount"}
 )
+_READS_NOW = re.compile(r"""\bargs\s*(?:\[\s*|\.get\(\s*)['"]now['"]""")
 
 _VOLATILE_EVENT_KEYS: frozenset[str] = frozenset(
     {
@@ -1026,7 +1028,7 @@ class TreeFirstWorldLoop:
             "action_name": rule.action_name,
             "args": rendered_args,
         }
-        exec_info = self._execute_action_plan(plan, branch_id=rule.node_id)
+        exec_info = self._execute_action_plan(plan, branch_id=rule.node_id, ts=ts)
         self._mark_direct_targets_seen(exec_info.get("touched_entities", ()))
 
         if exec_info["blocked"]:
@@ -1167,7 +1169,7 @@ class TreeFirstWorldLoop:
                 result={"ok": False, "error": "invalid_model_plan"},
             )
 
-        exec_info = self._execute_action_plan(raw_plan, branch_id=node_id)
+        exec_info = self._execute_action_plan(raw_plan, branch_id=node_id, ts=ts)
         self._mark_direct_targets_seen(exec_info.get("touched_entities", ()))
 
         if exec_info["blocked"]:
@@ -1278,6 +1280,7 @@ class TreeFirstWorldLoop:
         plan: Mapping[str, Any],
         *,
         branch_id: str,
+        ts: float | None = None,
     ) -> dict[str, Any]:
         """Execute a single action or sequential multi-step DIY plan through ``registry`` / ``kernel``."""
         if "steps" in plan and isinstance(plan["steps"], (list, tuple)):
@@ -1305,7 +1308,7 @@ class TreeFirstWorldLoop:
                         "absorbable_invoke": None,
                         "final_verb": final_verb,
                     }
-                sub_info = self._execute_single_action(raw_sub, branch_id=branch_id)
+                sub_info = self._execute_single_action(raw_sub, branch_id=branch_id, ts=ts)
                 step_results.append(sub_info["response"])
                 for eid in sub_info.get("touched_entities", ()):
                     if eid and eid not in touched:
@@ -1351,7 +1354,7 @@ class TreeFirstWorldLoop:
                 "final_verb": final_verb,
             }
 
-        return self._execute_single_action(plan, branch_id=branch_id)
+        return self._execute_single_action(plan, branch_id=branch_id, ts=ts)
 
     def _coerce_open_object_spec(
         self,
@@ -1420,6 +1423,7 @@ class TreeFirstWorldLoop:
         action_plan: Mapping[str, Any],
         *,
         branch_id: str,
+        ts: float | None = None,
     ) -> dict[str, Any]:
         actor = self.actor_id
         raw_kind = str(action_plan.get("action_kind") or "").strip()
@@ -1435,7 +1439,7 @@ class TreeFirstWorldLoop:
             return self._execute_direct_kernel_attempt(raw_kind, action_plan, branch_id=branch_id)
 
         if raw_kind == "diy_primitive":
-            return self._execute_diy_primitive(op_name, action_plan, branch_id=branch_id)
+            return self._execute_diy_primitive(op_name, action_plan, branch_id=branch_id, ts=ts)
 
         if raw_kind == "invoke_object":
             target_id = str(
@@ -1502,11 +1506,20 @@ class TreeFirstWorldLoop:
                     "final_verb": f"invoke:{target_id}.{act_name}",
                 }
 
+            invoke_args = dict(call_args)
+            if "now" not in invoke_args:
+                obj_rec = self.registry.get_object(target_id, actor_id=actor)
+                spec_actions = ((obj_rec or {}).get("spec") or {}).get("actions")
+                act_spec = spec_actions.get(act_name) if isinstance(spec_actions, Mapping) else None
+                code = str(act_spec.get("code") or "") if isinstance(act_spec, Mapping) else ""
+                if _READS_NOW.search(code):
+                    invoke_args["now"] = float(self._clock() if ts is None else ts)
+
             res = self.registry.invoke(
                 actor,
                 target_id,
                 act_name,
-                call_args,
+                invoke_args,
                 expected_version=exp_ver,
                 allowed_cap=self._cap_ceiling,
                 branch_id=branch_id,
@@ -1636,6 +1649,7 @@ class TreeFirstWorldLoop:
         action_plan: Mapping[str, Any],
         *,
         branch_id: str,
+        ts: float | None = None,
     ) -> dict[str, Any]:
         actor = self.actor_id
         args_map = action_plan.get("args") if isinstance(action_plan.get("args"), Mapping) else {}
@@ -1701,7 +1715,7 @@ class TreeFirstWorldLoop:
                         "args": dict(inv.get("args") or {}),
                     }
                 )
-            return self._execute_action_plan({"steps": sub_steps}, branch_id=branch_id)
+            return self._execute_action_plan({"steps": sub_steps}, branch_id=branch_id, ts=ts)
 
         if op_name == "create":
             spec, err_res = self._coerce_open_object_spec(merged.get("spec"))

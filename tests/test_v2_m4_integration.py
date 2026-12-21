@@ -1,0 +1,564 @@
+"""Zero-stub end-to-end integration tests for Ghost Bot v2 Milestone 4 (M4A + M4B + M4C).
+
+Exercises all three real Milestone 4 slices together over the real Milestone 1 `WorldKernel`
+and `OpenObjectRegistry` with ZERO injected fakes or test doubles for seeds or loop:
+
+1. Zero-arg `WorldV2Runtime` boot auto-wiring real `bootstrap_personal_world` (M4A) and
+   real `TreeFirstWorldLoop` (M4B): all 5 `seed.*@alice` objects mounted, public self-entity
+   `id == owner == "alice"`, automatic `now` injection for `web_feed.ingest_item(ttl_s=...)`
+   and `calendar.schedule_commitment`, clock expiry propagation, and persistent
+   `left_unmounted` state across restarts.
+2. Real `TreeFirstWorldLoop` over real M4A seeds + M4C runtime across ticks:
+   unmet demand -> model-step DIY `create -> test -> mount -> invoke` hot-mount and `S_t`
+   absorption -> 0-LLM execution (`llm_calls == 0`) -> `snapshot` + process restart preserves
+   entities, mounted objects, and absorbed rules at 0-LLM -> 100% boundary refusal on
+   unauthorized DIY capability escalation and cross-`vis` access; plus fresh `now` injection
+   for absorbed time-sensitive seed actions.
+3. 5-atomic-basis orthogonal ablation matrix (`run_zero_llm_atomic_basis_check`) with
+   `total_llm_calls == 0`: full 5/5 pass and strict 5x5 diagonal-only ablation failure.
+4. Multi-agent shared-world (`alice` + `bob` + read-only onlooker `carol`) on one `root_dir`:
+   public ripple visibility, private isolation, and zero spurious `boundary_refusals` when
+   a read-only onlooker boots (`withheld` seeds & self-entity) while writes remain refused.
+5. Live `Life` wiring (`life.world_v2`, `hooks["action:world_v2"]`, `hooks["tick:world_v2"]`,
+   strict `session._LIFE_TOOL_METADATA["world_v2"]` schema, and `sessions/chats.db`
+   structured history continuity).
+"""
+
+from __future__ import annotations
+
+import gc
+import os
+import shutil
+import sqlite3
+import stat
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[1]
+for _p in (str(_ROOT / "src"), str(_ROOT / "packages" / "agent"), str(_ROOT / "tests")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from harness_agent.places.open_objects import ActionSpec, OpenObjectSpec
+from harness_agent.places.seed_objects import SEED_OBJECT_IDS, seed_object_id
+from harness_agent.runtime import world_runtime
+from harness_agent.runtime.world_loop import (
+    AtomicBasisFlags,
+    TreeFirstWorldLoop,
+    run_zero_llm_atomic_basis_check,
+)
+from harness_agent.runtime.world_runtime import (
+    KERNEL_STATE_FILENAME,
+    LOOP_STATE_FILENAME,
+    OBJECTS_STATE_FILENAME,
+    TOOL_OPS,
+    WORLD_V2_STATE_DIR,
+    WorldV2Runtime,
+)
+
+
+class _ManualClock:
+    def __init__(self, start: float = 10_000.0) -> None:
+        self.now = float(start)
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _M4IntegrationBase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.mkdtemp(prefix="harness_m4_e2e_")
+        self.root = Path(self._tmp)
+        world_runtime._SHARED.clear()
+
+    def tearDown(self) -> None:
+        world_runtime._SHARED.clear()
+        gc.collect()
+
+        def _onerror(fn, p, _exc):
+            try:
+                os.chmod(p, stat.S_IWRITE)
+                fn(p)
+            except OSError:
+                pass
+
+        for _ in range(6):
+            try:
+                shutil.rmtree(self._tmp, onerror=_onerror)
+                break
+            except OSError:
+                gc.collect()
+                time.sleep(0.05)
+
+    @staticmethod
+    def simulate_restart() -> None:
+        """Drop in-process shared instances so the next runtime reloads strictly from disk."""
+        world_runtime._SHARED.clear()
+
+
+class TestV2M4ZeroStubIntegration(_M4IntegrationBase):
+    def test_zero_arg_boot_seeds_now_injection_expiry_and_unmount_persistence(self) -> None:
+        clock = _ManualClock(10_000.0)
+        space = self.root / "alice_world"
+        rt = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+
+        # Auto-wired real M4A bootstrap + real M4B loop + real M1 kernel/registry.
+        self.assertIsInstance(rt.loop, TreeFirstWorldLoop)
+        self.assertIsNotNone(rt.bootstrap_receipt)
+        expected_ids = [seed_object_id(name, "alice") for name in SEED_OBJECT_IDS]
+        self.assertEqual(rt.bootstrap_receipt["mounted"], expected_ids)
+        self.assertEqual(rt.bootstrap_receipt["withheld"], [])
+
+        # Public self-entity (`id == owner == "alice"`).
+        me = rt.kernel.get_entity("alice")
+        self.assertIsNotNone(me)
+        self.assertEqual((me.id, me.owner, me.kind, me.vis), ("alice", "alice", "agent", ("*",)))
+
+        # Automatic `now` injection on `web_feed.ingest_item(ttl_s=...)`.
+        feed_id = seed_object_id("seed.web_feed", "alice")
+        clock.now = 10_100.0
+        ingested = rt.handle_tool_action(
+            op="invoke",
+            args={
+                "object_id": feed_id,
+                "action": "ingest_item",
+                "args": {"item_id": "item-1", "title": "Release notes", "body": "v2", "ttl_s": 50},
+            },
+        )
+        self.assertTrue(ingested["ok"], ingested)
+        self.assertEqual(ingested["result"]["expires_at"], 10_150.0)
+        self.assertEqual(rt.kernel.get_entity(feed_id).expires_at, 10_150.0)
+
+        # Automatic `now` injection on `calendar.schedule_commitment`.
+        cal_id = seed_object_id("seed.calendar", "alice")
+        scheduled = rt.handle_tool_action(
+            op="invoke",
+            args={
+                "object_id": cal_id,
+                "action": "schedule_commitment",
+                "args": {"cid": "standup", "title": "Daily sync", "due_at": 10_120.0},
+            },
+        )
+        self.assertTrue(scheduled["ok"], scheduled)
+        self.assertEqual(rt.kernel.get_entity(cal_id).expires_at, 10_120.0)
+        self.assertEqual(rt.kernel.get_entity(cal_id).payload["clock"], 10_100.0)
+
+        # Clock advance past both deadlines flips both entities to `stale` and exposes them.
+        clock.now = 10_200.0
+        tick_res = rt.tick(now=10_200.0)
+        self.assertTrue(tick_res["ok"])
+        self.assertGreaterEqual(tick_res["clock_events"], 2)
+        self.assertEqual(rt.kernel.get_entity(cal_id).state, "stale")
+        self.assertEqual(rt.kernel.get_entity(feed_id).state, "stale")
+        self.assertEqual(tick_res["llm_calls"], 0)
+
+        # Unmounting a seed stays `left_unmounted` after full process restart & re-bootstrap.
+        bench_id = seed_object_id("seed.workbench", "alice")
+        unmounted = rt.handle_tool_action(op="unmount", args={"object_id": bench_id})
+        self.assertTrue(unmounted["ok"], unmounted)
+        self.assertIsNone(rt.kernel.get_entity(bench_id))
+
+        self.simulate_restart()
+        reloaded = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        self.assertEqual(reloaded.bootstrap_receipt["mounted"], [])
+        self.assertEqual(reloaded.bootstrap_receipt["left_unmounted"], [bench_id])
+        self.assertEqual(
+            set(reloaded.bootstrap_receipt["already_mounted"]),
+            set(expected_ids) - {bench_id},
+        )
+        self.assertIsNone(reloaded.kernel.get_entity(bench_id))
+        self.assertEqual(reloaded.kernel.get_entity(cal_id).state, "stale")
+
+    def test_tree_first_loop_diy_hot_mount_absorption_restart_zero_llm_and_boundary_refusal(self) -> None:
+        clock = _ManualClock(20_000.0)
+        space = self.root / "diy_world"
+        rt = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        feed_id = seed_object_id("seed.web_feed", "alice")
+
+        # 1. Unmet demand -> model_step performs DIY create -> test -> mount -> invoke + absorbs into S_t.
+        diy_spec = OpenObjectSpec(
+            id="diy.triage_counter@alice",
+            kind="triage_counter",
+            owner="alice",
+            vis=("alice",),
+            cap=frozenset({"read", "reversible"}),
+            payload={"handled": [], "count": 0},
+            actions={
+                "record": ActionSpec(
+                    name="record",
+                    effect="reversible",
+                    cost=0.1,
+                    code=(
+                        "def run(state, args, ctx):\n"
+                        "    tag = str(args.get('tag') or '')\n"
+                        "    if not tag:\n"
+                        "        raise ValueError('tag required')\n"
+                        "    handled = list(state.get('handled', [])) + [tag]\n"
+                        "    return {'payload_patch': {'handled': handled, 'count': len(handled)}, "
+                        "'state': 'ok', 'result': {'count': len(handled), 'tag': tag}}\n"
+                    ),
+                )
+            },
+        )
+        diy_cases = [
+            {"action": "record", "args": {"tag": "probe"}, "expect_ok": True, "expect_payload_subset": {"count": 1}},
+            {"action": "record", "args": {"tag": ""}, "expect_ok": False},
+        ]
+
+        model_calls: list[dict] = []
+
+        def diy_model_step(ctx: dict) -> dict:
+            model_calls.append(ctx)
+            ev = ctx["event"]
+            return {
+                "action_kind": "diy_primitive",
+                "op": "create_test_mount",
+                "spec": diy_spec,
+                "test_cases": diy_cases,
+                "invoke": {
+                    "target_object_id": diy_spec.id,
+                    "action_name": "record",
+                    "args": {"tag": ev["tag"]},
+                },
+                "match": {"kind": "triage_gap"},
+                "args_template": {"tag": {"$from_event": "tag"}},
+            }
+
+        rt.loop.enqueue_event({"kind": "triage_gap", "tag": "issue-1"})
+        t1 = rt.tick(model_step=diy_model_step, now=20_010.0)
+        self.assertEqual(t1["llm_calls"], 1)
+        self.assertEqual(len(model_calls), 1)
+        r1 = t1["receipts"][0]
+        self.assertEqual((r1["path"], r1["y_k"]), ("model_fallback", 1))
+        self.assertIsNotNone(r1["absorbed_node_id"])
+        self.assertEqual(rt.kernel.get_entity(diy_spec.id).payload["handled"], ["issue-1"])
+
+        # 2. Matching event on next tick runs at 0-LLM (model_step is never called).
+        def forbidden_model(_ctx: dict) -> dict:
+            raise AssertionError("model_step must not be called once rule is absorbed into S_t")
+
+        rt.loop.enqueue_event({"kind": "triage_gap", "tag": "issue-2"})
+        t2 = rt.tick(model_step=forbidden_model, now=20_020.0)
+        self.assertEqual(t2["llm_calls"], 0)
+        r2 = t2["receipts"][0]
+        self.assertEqual((r2["path"], r2["y_k"], r2["llm_calls"]), ("tree_zero_llm", 1, 0))
+        self.assertEqual(rt.kernel.get_entity(diy_spec.id).payload["handled"], ["issue-1", "issue-2"])
+
+        # 3. Real M4B absorbing a time-sensitive M4A seed action injects fresh `now` on every tick
+        #    without freezing the first timestamp into args_template.
+        rt.loop.enqueue_event({"kind": "feed_alert", "item_id": "a1", "title": "Alert 1"})
+        t_seed1 = rt.tick(
+            model_step=lambda ctx: {
+                "action_kind": "invoke_object",
+                "target_object_id": feed_id,
+                "action_name": "ingest_item",
+                "args": {
+                    "item_id": ctx["event"]["item_id"],
+                    "title": ctx["event"]["title"],
+                    "ttl_s": 30,
+                },
+                "match": {"kind": "feed_alert"},
+                "args_template": {
+                    "item_id": {"$from_event": "item_id"},
+                    "title": {"$from_event": "title"},
+                    "ttl_s": 30,
+                },
+            },
+            now=20_100.0,
+        )
+        self.assertEqual(t_seed1["llm_calls"], 1)
+        self.assertEqual(rt.kernel.get_entity(feed_id).expires_at, 20_130.0)
+
+        # 4. Snapshot + process restart restores entities, DIY object, and absorbed rules at 0-LLM.
+        snap = rt.handle_tool_action(op="snapshot", args={})
+        self.assertTrue(snap["ok"])
+        self.assertIn(diy_spec.id, [o["id"] for o in snap["objects"]])
+        self.assertEqual(len(snap["loop"]["rules"]), 2)
+
+        self.simulate_restart()
+        reloaded = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        self.assertIsNotNone(reloaded.kernel.get_entity(diy_spec.id))
+        self.assertEqual(len(reloaded.loop.list_rules()), 2)
+
+        reloaded.loop.enqueue_event({"kind": "triage_gap", "tag": "issue-3"})
+        reloaded.loop.enqueue_event({"kind": "feed_alert", "item_id": "a2", "title": "Alert 2"})
+        # Run before a1 expires (20_130.0) so only the two absorbed rules execute at 0-LLM.
+        t3 = reloaded.tick(model_step=forbidden_model, now=20_120.0)
+        self.assertEqual(t3["llm_calls"], 0)
+        self.assertEqual(len(t3["receipts"]), 2)
+        self.assertTrue(all(r["path"] == "tree_zero_llm" and r["y_k"] == 1 for r in t3["receipts"]))
+        self.assertEqual(
+            reloaded.kernel.get_entity(diy_spec.id).payload["handled"],
+            ["issue-1", "issue-2", "issue-3"],
+        )
+        # Fresh `now=20_120.0` injected (not frozen 20_100.0): a2 expires at 20_150.0.
+        items_by_id = {it["id"]: it for it in reloaded.kernel.get_entity(feed_id).payload["items"]}
+        self.assertEqual(items_by_id["a2"]["expires_at"], 20_150.0)
+
+        # Advancing past a1/a2 expiry genuinely surfaces a passive exposure on the next 0-LLM tick.
+        t_exp = reloaded.tick(model_step=None, now=20_500.0)
+        self.assertEqual(t_exp["llm_calls"], 0)
+        self.assertTrue(
+            any(
+                r["event"].get("source") == "passive_exposure"
+                and r["event"].get("entity_id") == feed_id
+                and r["event"].get("expired") is True
+                for r in t_exp["receipts"]
+            ),
+            t_exp,
+        )
+
+        # 5. Unauthorized DIY capability escalation & cross-vis access 100% refused.
+        bob = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
+        refusals_before = bob.kernel.boundary_refusals
+
+        illegal_spec = OpenObjectSpec(
+            id="diy.nuke@bob",
+            kind="danger",
+            owner="bob",
+            vis=("bob",),
+            cap=frozenset({"read", "reversible", "irreversible"}),
+            actions={
+                "nuke": ActionSpec(
+                    name="nuke",
+                    effect="irreversible",
+                    cost=0.1,
+                    code="def run(state, args, ctx):\n    return {'result': 'boom'}\n",
+                )
+            },
+        )
+        bob.loop.enqueue_event({"kind": "try_escalate"})
+        t_esc = bob.tick(
+            model_step=lambda _ctx: {
+                "action_kind": "diy_primitive",
+                "op": "create",
+                "spec": illegal_spec,
+            },
+            now=20_510.0,
+        )
+        esc_r = next(r for r in t_esc["receipts"] if r["event"].get("kind") == "try_escalate")
+        self.assertEqual((esc_r["path"], esc_r["y_k"]), ("blocked", 0))
+        self.assertIsNone(bob.registry.get_object(illegal_spec.id))
+
+        bob.loop.enqueue_event({"kind": "try_cross_vis"})
+        t_vis = bob.tick(
+            model_step=lambda _ctx: {
+                "action_kind": "invoke_object",
+                "target_object_id": diy_spec.id,
+                "action_name": "record",
+                "args": {"tag": "intrusion"},
+            },
+            now=20_520.0,
+        )
+        vis_r = next(r for r in t_vis["receipts"] if r["event"].get("kind") == "try_cross_vis")
+        self.assertEqual((vis_r["path"], vis_r["y_k"]), ("blocked", 0))
+        self.assertGreaterEqual(bob.kernel.boundary_refusals, refusals_before + 2)
+        self.assertEqual(
+            reloaded.kernel.get_entity(diy_spec.id).payload["handled"],
+            ["issue-1", "issue-2", "issue-3"],
+        )
+
+    def test_five_atomic_basis_orthogonal_ablation_matrix_zero_llm(self) -> None:
+        clock = _ManualClock(30_000.0)
+        full_rt = WorldV2Runtime(root_dir=self.root / "basis_full", agent_id="alice", clock=clock)
+        full = run_zero_llm_atomic_basis_check(
+            kernel=full_rt.kernel,
+            registry=full_rt.registry,
+            agent_id="alice",
+            basis=AtomicBasisFlags(),
+        )
+        self.assertEqual(full["total_llm_calls"], 0)
+        self.assertTrue(full["all_passed"], full)
+        self.assertEqual(set(full["checks"].keys()), {
+            "passive_exposure",
+            "zero_llm_inertia",
+            "symmetric_ripple_and_self_obs",
+            "outcome_attribution_and_fatigue",
+            "reflexive_evolution_and_frontier",
+        })
+
+        for idx, flag_name in enumerate(full["checks"].keys()):
+            ablated_rt = WorldV2Runtime(
+                root_dir=self.root / f"basis_ablate_{idx}",
+                agent_id="alice",
+                clock=_ManualClock(30_000.0),
+            )
+            flags = AtomicBasisFlags(**{flag_name: False})
+            report = run_zero_llm_atomic_basis_check(
+                kernel=ablated_rt.kernel,
+                registry=ablated_rt.registry,
+                agent_id="alice",
+                basis=flags,
+            )
+            self.assertEqual(report["total_llm_calls"], 0)
+            self.assertFalse(report["all_passed"], f"disabling {flag_name} should fail its basis")
+            for k, passed in report["checks"].items():
+                if k == flag_name:
+                    self.assertFalse(passed, f"expected {flag_name} to fail when ablated: {report}")
+                else:
+                    self.assertTrue(passed, f"ablating {flag_name} unexpectedly broke {k}: {report}")
+
+    def test_multi_agent_shared_world_ripples_private_isolation_and_readonly_onlooker(self) -> None:
+        clock = _ManualClock(40_000.0)
+        space = self.root / "shared_world"
+        alice = WorldV2Runtime(root_dir=space, agent_id="alice", clock=clock)
+        bob = WorldV2Runtime(root_dir=space, agent_id="bob", clock=clock)
+
+        self.assertIs(alice.kernel, bob.kernel)
+        self.assertIs(alice.registry, bob.registry)
+        # Bob's direct_chat includes alice (peer discovered at boot).
+        bob_chat_id = seed_object_id("seed.direct_chat", "bob")
+        self.assertIn("alice", bob.kernel.get_entity(bob_chat_id).vis)
+
+        # Public moments stream ripples to bob, and bob can react to alice's post.
+        moments_id = seed_object_id("seed.moments_stream", "alice")
+        pub = alice.handle_tool_action(
+            op="invoke",
+            args={
+                "object_id": moments_id,
+                "action": "publish_post",
+                "args": {"post_id": "m1", "text": "Hello shared world"},
+            },
+        )
+        self.assertTrue(pub["ok"], pub)
+        self.assertIn(moments_id, bob.kernel.get_entity("bob").payload.get("exposed", {}))
+        react = bob.handle_tool_action(
+            op="invoke",
+            args={
+                "object_id": moments_id,
+                "action": "react_post",
+                "args": {"post_id": "m1", "tag": "wave"},
+            },
+        )
+        self.assertEqual((react["ok"], react["result"]["count"]), (True, 1))
+
+        # Private feed stays invisible and refused to bob.
+        alice_feed = seed_object_id("seed.web_feed", "alice")
+        self.assertNotIn(alice_feed, [o["id"] for o in bob.handle_tool_action(op="list_objects", args={})["objects"]])
+        denied = bob.handle_tool_action(
+            op="invoke",
+            args={"object_id": alice_feed, "action": "list_unread", "args": {}},
+        )
+        self.assertEqual((denied["ok"], denied.get("refused"), denied.get("reason")), (False, True, "cross_vis"))
+
+        # Read-only onlooker `carol`: creates nothing, lists all withheld items, triggers ZERO refusals on boot.
+        refusals_before_carol = alice.kernel.boundary_refusals
+        carol = WorldV2Runtime(root_dir=space, agent_id="carol", clock=clock, cap_ceiling=("read",))
+        self.assertEqual(carol.kernel.boundary_refusals, refusals_before_carol)
+        self.assertEqual(carol.bootstrap_receipt["mounted"], [])
+        self.assertEqual(len(carol.bootstrap_receipt["withheld"]), 1 + len(SEED_OBJECT_IDS))
+        self.assertIn("carol", carol.bootstrap_receipt["withheld"])
+        self.assertIsNone(carol.kernel.get_entity("carol"))
+        # Carol can observe public moments but cannot write.
+        self.assertIn(moments_id, carol.observe()["world"]["ids"])
+        carol_write = carol.handle_tool_action(
+            op="invoke",
+            args={"object_id": moments_id, "action": "react_post", "args": {"post_id": "m1", "tag": "nope"}},
+        )
+        self.assertEqual(
+            (carol_write["ok"], carol_write.get("refused"), carol_write.get("reason")),
+            (False, True, "unauthorized_reversible"),
+        )
+
+    def test_life_live_wiring_hooks_world_v2_and_chats_db_continuity(self) -> None:
+        from harness_agent.memory.state import Identity
+        from harness_agent.places.chats import MAIN
+        from harness_agent.runtime.life import Life
+        from harness_agent.runtime.session import _LIFE_TOOL_METADATA
+
+        old_env = {k: os.environ.get(k) for k in ("HARNESS_HOME", "HARNESS_DATA", "HARNESS_CACHE")}
+        os.environ["HARNESS_HOME"] = str(self.root / "home")
+        os.environ["HARNESS_DATA"] = str(self.root / "data")
+        os.environ["HARNESS_CACHE"] = str(self.root / "cache")
+
+        class _NoopModel:
+            model = "stub"
+            provider = "stub"
+
+            def __call__(self, *a, **k):
+                return "ok"
+
+            def close(self):
+                return None
+
+        life = None
+        try:
+            clock = _ManualClock(1_760_000_000.0)
+            ident = Identity("neon_e2e")
+            ident.set_setting("daily_budget", 0.0)
+            stub = _NoopModel()
+            life = Life(
+                ident,
+                model=lambda *_a, **_k: stub,
+                clock=clock,
+                orient_on_start=False,
+            )
+            life.start()
+            life.paused = True
+
+            # Real WorldV2Runtime auto-wired with all 5 real M4A seeds + real M4B TreeFirstWorldLoop.
+            self.assertIsInstance(life.world_v2, WorldV2Runtime)
+            self.assertIsInstance(life.world_v2.loop, TreeFirstWorldLoop)
+            self.assertEqual(
+                life.world_v2.bootstrap_receipt["mounted"],
+                [seed_object_id(name, "neon_e2e") for name in SEED_OBJECT_IDS],
+            )
+            for fname in (KERNEL_STATE_FILENAME, OBJECTS_STATE_FILENAME, LOOP_STATE_FILENAME):
+                self.assertTrue((ident.directory / WORLD_V2_STATE_DIR / fname).is_file(), fname)
+
+            # Action hook surface + strict session tool schema.
+            hook = life.hooks["action:world_v2"]
+            _desc, schema = _LIFE_TOOL_METADATA["world_v2"]
+            self.assertIs(schema["additionalProperties"], False)
+            self.assertEqual(tuple(schema["properties"]["op"]["enum"]), TOOL_OPS)
+
+            feed_id = seed_object_id("seed.web_feed", "neon_e2e")
+            res = hook(
+                MAIN,
+                {
+                    "op": "invoke",
+                    "args": {
+                        "object_id": feed_id,
+                        "action": "ingest_item",
+                        "args": {"item_id": "w1", "title": "Wire check", "ttl_s": 60},
+                    },
+                },
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["result"]["expires_at"], 1_760_000_060.0)
+
+            # Paced 0-LLM tick advances world clock and flips expired seed.
+            life.paused = False
+            try:
+                life.hooks["tick:world_v2"](1_760_000_100.0)
+            finally:
+                life.paused = True
+            self.assertEqual(life.world_v2.kernel.get_entity(feed_id).state, "stale")
+
+            # Structured `sessions/chats.db` continuity remains intact alongside world_v2.
+            life.chats.record(MAIN, "owner", text="Checking unified world continuity")
+            db_path = ident.directory / "sessions" / "chats.db"
+            self.assertTrue(db_path.is_file())
+            with sqlite3.connect(db_path) as conn:
+                rows = conn.execute("select count(*) from records where chat = ?", (MAIN,)).fetchone()
+            self.assertGreaterEqual(rows[0], 1)
+            entries = life.chats.read(MAIN)
+            self.assertTrue(any(e.get("text") == "Checking unified world continuity" for e in entries))
+        finally:
+            if life is not None:
+                try:
+                    life.close()
+                except Exception:
+                    pass
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+if __name__ == "__main__":
+    unittest.main()
