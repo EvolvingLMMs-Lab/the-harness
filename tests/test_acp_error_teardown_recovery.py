@@ -443,5 +443,321 @@ class AcpErrorTeardownRecoveryTests(unittest.TestCase):
         self.assertEqual(classify_error_kind(ValueError("unexpected")), "exception")
 
 
+ACP_POISONED_SESSION_STUB = r'''
+import json, os, pathlib, sys
+
+log_path = pathlib.Path(sys.argv[1])
+state_path = pathlib.Path(sys.argv[2])
+pid = os.getpid()
+
+def log(entry):
+    with log_path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"pid": pid, **entry}, ensure_ascii=False) + "\n")
+
+def load_state():
+    if state_path.is_file():
+        return json.loads(state_path.read_text(encoding="utf-8"))
+    return {"seq": 0, "poisoned": []}
+
+def save_state(state):
+    state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+log({"event": "started"})
+INVALID_ARG_MSG = (
+    "transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: "
+    "INVALID_ARGUMENT (code 400): Request contains an invalid argument."
+)
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    if "method" not in msg:
+        continue
+    method = msg["method"]
+    params = msg.get("params") or {}
+    ident = msg.get("id")
+
+    if method == "initialize":
+        log({"method": method})
+        send({
+            "jsonrpc": "2.0",
+            "id": ident,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "sessionCapabilities": {"resume": {}, "close": {}},
+                },
+            },
+        })
+    elif method == "session/new":
+        state = load_state()
+        state["seq"] += 1
+        sid = f"remote-sess-{state['seq']}"
+        save_state(state)
+        log({"method": method, "sid": sid})
+        send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": sid, "configOptions": []}})
+    elif method == "session/resume":
+        sid = params.get("sessionId")
+        log({"method": method, "sid": sid})
+        send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": sid, "configOptions": []}})
+    elif method == "session/close":
+        log({"method": method, "sid": params.get("sessionId")})
+        send({"jsonrpc": "2.0", "id": ident, "result": {}})
+    elif method == "session/prompt":
+        sid = params["sessionId"]
+        text = "\n".join(b.get("text", "") for b in params.get("prompt") or [] if b.get("type") == "text")
+        has_ref = "[Earlier conversation reference]" in text
+        state = load_state()
+        log({"method": method, "sid": sid, "has_ref": has_ref, "text_head": text[:160]})
+
+        if "ALWAYS_INVALID_400" in text:
+            if sid not in state["poisoned"]:
+                state["poisoned"].append(sid)
+                save_state(state)
+            send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32603, "message": INVALID_ARG_MSG}})
+            continue
+
+        if "TOOL_THEN_POISON_400" in text:
+            # Simulate a mid-turn 400 after a real tool call has already executed.
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-write-1",
+                        "title": "write_file",
+                        "kind": "edit",
+                        "status": "completed",
+                    },
+                },
+            })
+            if sid not in state["poisoned"]:
+                state["poisoned"].append(sid)
+                save_state(state)
+            send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32603, "message": INVALID_ARG_MSG}})
+            continue
+
+        if sid in state["poisoned"] or "POISON_THIS_SESSION_400" in text:
+            if sid not in state["poisoned"]:
+                state["poisoned"].append(sid)
+                save_state(state)
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": {"type": "text", "text": "thinking before 400"},
+                    },
+                },
+            })
+            send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32603, "message": INVALID_ARG_MSG}})
+            continue
+
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": f"ok:sid={sid}:ref={int(has_ref)}"},
+                },
+            },
+        })
+        send({
+            "jsonrpc": "2.0",
+            "id": ident,
+            "result": {"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 6}},
+        })
+'''
+
+
+class AcpPoisonedSessionRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = Path(self._tmp.name)
+        self.stub = self.root / "acp_poison_stub.py"
+        self.stub.write_text(ACP_POISONED_SESSION_STUB, encoding="utf-8")
+        self.log_path = self.root / "poison_stub.jsonl"
+        self.state_path = self.root / "poison_state.json"
+        self.pool = SharedPeerPool()
+
+    def tearDown(self):
+        self.pool.close_all()
+        self._tmp.cleanup()
+
+    def _events(self) -> list[dict]:
+        if not self.log_path.is_file():
+            return []
+        return [
+            json.loads(line)
+            for line in self.log_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    def _make_session(self, env_home: str, project_dir: Path):
+        identity = Identity("default", create=True)
+        chats = Chats(identity)
+        created_runs: list[AcpConversationRun] = []
+
+        def runner_factory(run_dir, *, restore=None, chat=None, account=None, authority="owner"):
+            run = AcpConversationRun(
+                _DummyConfig(),
+                run_dir,
+                [sys.executable, str(self.stub), str(self.log_path), str(self.state_path)],
+                cwd=project_dir,
+                restore=restore,
+                authority=authority,
+                peer_pool=self.pool,
+            )
+            created_runs.append(run)
+            return run, (lambda: None), (lambda: None)
+
+        sess = Session(
+            identity,
+            _DummyModel(),
+            session="main",
+            chats=chats,
+            runner_factory=runner_factory,
+            idle_hibernate_seconds=300.0,
+        )
+        return sess, chats, created_runs
+
+    def test_01_same_turn_recovery_when_resumed_session_is_poisoned_with_400(self):
+        env_home = str(self.root / "home-same-turn")
+        project_dir = self.root / "proj-same-turn"
+        project_dir.mkdir()
+        with mock.patch.dict(os.environ, {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
+            sess, chats, runs = self._make_session(env_home, project_dir)
+            try:
+                first = sess.turn("remember alpha-7")
+                self.assertEqual(first, "ok:sid=remote-sess-1:ref=0")
+
+                # Poison remote-sess-1 externally (simulating server-side corrupted trajectory)
+                # and trigger a fresh turn without executed tools.
+                state = json.loads(self.state_path.read_text(encoding="utf-8"))
+                state["poisoned"].append("remote-sess-1")
+                self.state_path.write_text(json.dumps(state), encoding="utf-8")
+
+                recovered = sess.turn("status check?")
+                self.assertEqual(recovered, "ok:sid=remote-sess-2:ref=1")
+
+                # Persisted conversation.json must now point at remote-sess-2 (never remote-sess-1).
+                saved = json.loads((runs[-1].directory / "conversation.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["backend_session"]["id"], "remote-sess-2")
+
+                prompt_events = [e for e in self._events() if e.get("method") == "session/prompt"]
+                self.assertEqual(
+                    [(e["sid"], e["has_ref"]) for e in prompt_events],
+                    [
+                        ("remote-sess-1", False),
+                        ("remote-sess-1", False),
+                        ("remote-sess-2", True),
+                    ],
+                )
+            finally:
+                sess.close()
+                chats.close()
+
+    def test_02_mid_turn_400_after_tools_does_not_repeat_side_effects_and_heals_next_turn(self):
+        env_home = str(self.root / "home-mid-turn")
+        project_dir = self.root / "proj-mid-turn"
+        project_dir.mkdir()
+        with mock.patch.dict(os.environ, {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
+            sess, chats, runs = self._make_session(env_home, project_dir)
+            try:
+                first = sess.turn("establish context")
+                self.assertEqual(first, "ok:sid=remote-sess-1:ref=0")
+
+                # Turn 2 executes a tool then fails with INVALID_ARGUMENT (code 400).
+                # Must NOT silently re-run executed motions, and MUST purge poisoned remote-sess-1 on disk.
+                with self.assertRaises(AcpError):
+                    sess.turn("TOOL_THEN_POISON_400")
+
+                prompts_after_fail = [e for e in self._events() if e.get("method") == "session/prompt"]
+                self.assertEqual(
+                    len(prompts_after_fail),
+                    2,
+                    f"turn with executed tools must not silently retry: {prompts_after_fail}",
+                )
+                saved = json.loads((runs[-1].directory / "conversation.json").read_text(encoding="utf-8"))
+                self.assertNotIn("backend_session", saved)
+
+                # Turn 3 must NOT call session/resume on poisoned remote-sess-1; it must open remote-sess-2
+                # via session/new and seed [Earlier conversation reference].
+                healed = sess.turn("what happened?")
+                self.assertEqual(healed, "ok:sid=remote-sess-2:ref=1")
+                resumes = [e for e in self._events() if e.get("method") == "session/resume"]
+                self.assertEqual(resumes, [], f"must not resume poisoned session: {resumes}")
+            finally:
+                sess.close()
+                chats.close()
+
+    def test_03_bounded_retry_and_fail_fast_on_fresh_session(self):
+        env_home = str(self.root / "home-bounded")
+        project_dir = self.root / "proj-bounded"
+        project_dir.mkdir()
+        with mock.patch.dict(os.environ, {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
+            sess, chats, runs = self._make_session(env_home, project_dir)
+            try:
+                # Brand-new empty session hitting 400 on its very first prompt must fail fast (1 prompt only).
+                with self.assertRaises(AcpError):
+                    sess.turn("ALWAYS_INVALID_400")
+
+                prompts_1 = [e for e in self._events() if e.get("method") == "session/prompt"]
+                self.assertEqual(len(prompts_1), 1)
+                saved_1 = json.loads((runs[-1].directory / "conversation.json").read_text(encoding="utf-8"))
+                self.assertNotIn("backend_session", saved_1)
+
+                # Establish a healthy session, then send a prompt that fails 400 on BOTH old and new sessions.
+                ok = sess.turn("healthy turn")
+                self.assertEqual(ok, "ok:sid=remote-sess-2:ref=0")
+
+                with self.assertRaises(AcpError):
+                    sess.turn("ALWAYS_INVALID_400")
+
+                prompts_2 = [e for e in self._events() if e.get("method") == "session/prompt"]
+                # 1 (initial fail) + 1 (healthy) + 1 (poisoned old sess-2) + 1 (single fresh retry sess-3) = 4
+                self.assertEqual(len(prompts_2), 4, f"retry must be bounded to once: {prompts_2}")
+                saved_2 = json.loads((runs[-1].directory / "conversation.json").read_text(encoding="utf-8"))
+                self.assertNotIn("backend_session", saved_2)
+            finally:
+                sess.close()
+                chats.close()
+
+    def test_04_poisoned_session_predicate_excludes_auth_rate_limit_and_generic_errors(self):
+        from harness_external_agents.conversation import _is_poisoned_session_error
+
+        self.assertTrue(
+            _is_poisoned_session_error(
+                AcpError(
+                    -32603,
+                    "transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: "
+                    "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+                )
+            )
+        )
+        self.assertTrue(_is_poisoned_session_error(AcpError(-32603, "invalid_request_error: unexpected tool_use_id")))
+        self.assertTrue(_is_poisoned_session_error(RuntimeError("HTTP 400: missing thought_signature")))
+
+        # Must NOT misclassify auth, rate limit, model config, or generic internal errors.
+        self.assertFalse(_is_poisoned_session_error(AcpError(AUTH_REQUIRED, "INVALID_ARGUMENT (code 400)")))
+        self.assertFalse(_is_poisoned_session_error(AcpError(-32603, "HTTP 401 unauthorized invalid_argument")))
+        self.assertFalse(_is_poisoned_session_error(AcpError(-32603, "HTTP 429 rate limit exceeded")))
+        self.assertFalse(_is_poisoned_session_error(AcpError(-32603, "HTTP 400 model not found")))
+        self.assertFalse(_is_poisoned_session_error(AcpError(-32603, "internal error on pid=123")))
+
+
 if __name__ == "__main__":
     unittest.main()
