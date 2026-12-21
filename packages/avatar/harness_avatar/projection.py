@@ -17,6 +17,7 @@ Determinism scheme (shared with the JS runtime):
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
@@ -141,6 +142,16 @@ _INJECTION = re.compile(
 _SAFE_URI = re.compile(r"(?:https://[^ \"'<>]+|data:image/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+|[A-Za-z0-9._\-/]+)")
 
 _PATH_NUMBER = re.compile(r"-?(?:[0-9]+[.]?[0-9]*|[.][0-9]+)(?:[eE][-+]?[0-9]+)?")
+
+# Unit vertices (radius 1, apex up, SVG y-down) for named regular polygons, precomputed and
+# quantized once so neither runtime evaluates trigonometry.
+_REGULAR = {
+    "triangle": ((0, -10000), (-8660, 5000), (8660, 5000)),
+    "pentagon": ((0, -10000), (-9511, -3090), (-5878, 8090), (5878, 8090), (9511, -3090)),
+    "hexagon": ((0, -10000), (-8660, -5000), (-8660, 5000), (0, 10000), (8660, 5000), (8660, -5000)),
+    "heptagon": ((0, -10000), (-7818, -6235), (-9749, 2225), (-4339, 9010), (4339, 9010), (9749, 2225), (7818, -6235)),
+    "octagon": ((0, -10000), (-7071, -7071), (-10000, 0), (-7071, 7071), (0, 10000), (7071, 7071), (10000, 0), (7071, -7071)),
+}
 
 _DEFAULT_HALF = {"carrier": 8000, "attachment": 2500}
 
@@ -557,9 +568,11 @@ def _normalize_embodiment(embodiment: Any) -> dict[str, Any]:
     asset_mime = carrier.get("asset_mime")
     reasons: list[str] = []
     if norm["carrier_kind"] == "bound_asset":
-        if asset_sha and isinstance(asset_mime, str) and asset_mime in SAFE_ASSET_MIMES and asset_uri and _SAFE_URI.fullmatch(asset_uri):
+        # The asset is bound by hash; a uri is optional (rendering falls back to a shell box).
+        if asset_sha and isinstance(asset_mime, str) and asset_mime in SAFE_ASSET_MIMES:
             norm["tier"] = "bound_asset"
-            norm["asset"] = {"mime": asset_mime, "sha256": asset_sha, "uri": asset_uri}
+            safe_uri = asset_uri if asset_uri and _SAFE_URI.fullmatch(asset_uri) else ""
+            norm["asset"] = {"mime": asset_mime, "sha256": asset_sha, "uri": safe_uri}
             return norm
         reasons.append("bound_asset_unusable")
     if norm["carrier_layers"]:
@@ -594,12 +607,17 @@ def _points(value: Any) -> list[tuple[int, int]]:
     return out
 
 
+def _radius(data: Mapping[str, Any]) -> int | None:
+    r = _qint(data.get("r"))
+    return r if r is not None else _qint(data.get("radius"))
+
+
 def _half_box(kind: str, data: Mapping[str, Any], source: str) -> tuple[int, int]:
     """Axis-aligned half extents ``(hx, hy)`` in normalized x1e4 units, before scaling.
 
     Rotation is not applied to the box (the hit box is the unrotated layer box).
     """
-    r = _qint(data.get("r"))
+    r = _radius(data)
     if r is not None:
         return abs(r), abs(r)
     w, h = _qint(data.get("w")), _qint(data.get("h"))
@@ -614,6 +632,9 @@ def _half_box(kind: str, data: Mapping[str, Any], source: str) -> tuple[int, int
     pts = _points(data.get("points"))
     if pts:
         return max(abs(px) for px, _ in pts), max(abs(py) for _, py in pts)
+    span = _qint(data.get("span"))
+    if span is not None:
+        return abs(span), abs(span)
     if kind == "bitmap_ref":
         return Q, Q  # drawn over the full [-1, 1] box
     if kind == "vector_svg":
@@ -820,7 +841,23 @@ def _layer_svg(layer: Mapping[str, Any], tokens: Mapping[str, str]) -> str:
             if pts:
                 coords = " ".join(f"{_fmt_q(px)},{_fmt_q(py)}" for px, py in pts)
                 return f'<polygon points="{coords}" fill="{fill}"{stroke_attr}/>'
-        return f'<circle r="{_q_attr(data, "r", 2500)}" fill="{fill}"{stroke_attr}/>'
+        radius = _radius(data)
+        radius = 2500 if radius is None else abs(radius)
+        if isinstance(shape, str) and shape in _REGULAR:
+            coords = " ".join(
+                f"{_fmt_q(_div_half_up(ux * radius, Q))},{_fmt_q(_div_half_up(uy * radius, Q))}" for ux, uy in _REGULAR[shape]
+            )
+            return f'<polygon points="{coords}" fill="{fill}"{stroke_attr}/>'
+        line = _color(data.get("stroke"), tokens, "stroke")
+        line_attr = f' stroke="{line}" stroke-width="1" vector-effect="non-scaling-stroke"'
+        if shape == "ring":
+            return f'<circle r="{_fmt_q(radius)}" fill="none"{line_attr}/>'
+        if shape == "crosshair":
+            s = _qint(data.get("span"))
+            s = 5000 if s is None else abs(s)
+            d = f"M {_fmt_q(-s)} 0 L {_fmt_q(s)} 0 M 0 {_fmt_q(-s)} L 0 {_fmt_q(s)}"
+            return f'<path d="{d}" fill="none"{line_attr}/>'
+        return f'<circle r="{_fmt_q(radius)}" fill="{fill}"{stroke_attr}/>'
     if kind == "vector_svg":
         paths = data.get("paths")
         items = paths if isinstance(paths, list) else [data]
@@ -838,8 +875,12 @@ def _layer_svg(layer: Mapping[str, Any], tokens: Mapping[str, str]) -> str:
             return "".join(out)
         uri = data.get("uri")
         if isinstance(uri, str) and _SAFE_URI.fullmatch(uri):
-            # inline svg markup is never emitted; a safely addressable asset is referenced instead
             return f'<image href="{_xml(uri)}" x="-1" y="-1" width="2" height="2" preserveAspectRatio="xMidYMid meet"/>'
+        svg_src = data.get("svg")
+        if isinstance(svg_src, str) and svg_src:
+            # Never inlined as markup: referenced as an image (script-disabled context), base64 of UTF-8.
+            b64 = base64.b64encode(svg_src.encode("utf-8")).decode("ascii")
+            return f'<image href="data:image/svg+xml;base64,{b64}" x="-1" y="-1" width="2" height="2" preserveAspectRatio="xMidYMid meet"/>'
         return f'<rect x="-0.25" y="-0.25" width="0.5" height="0.5" fill="{tokens["shell"]}"/>'
     if kind == "bitmap_ref":
         uri = data.get("uri")
@@ -847,15 +888,18 @@ def _layer_svg(layer: Mapping[str, Any], tokens: Mapping[str, str]) -> str:
             return f'<image href="{_xml(uri)}" x="-1" y="-1" width="2" height="2" preserveAspectRatio="xMidYMid meet"/>'
         return f'<rect x="-0.8" y="-0.8" width="1.6" height="1.6" fill="{tokens["shell"]}"/>'
     if kind == "monogram":
-        r = _q_attr(data, "r", 8000)
-        label = data.get("label") if isinstance(data.get("label"), str) else ""
+        label = next((data[k] for k in ("label", "glyph", "text") if isinstance(data.get(k), str)), "")
+        radius = _radius(data)
+        tint = _color(data["fill"] if "fill" in data else data.get("color"), tokens, "accent" if layer["source"] == "attachment" else "fg")
+        disc = f'<circle r="{_fmt_q(abs(radius))}" fill="{tint}"/>' if radius is not None else ""
         text = ""
         if label:
+            text_fill = tokens["bg"] if disc else tint
             text = (
                 f'<text x="0" y="0" text-anchor="middle" dominant-baseline="central" font-family="system-ui, sans-serif" '
-                f'font-size="0.8" font-weight="600" fill="{tokens["bg"]}">{_xml(label)}</text>'
+                f'font-size="0.8" font-weight="600" fill="{text_fill}">{_xml(label)}</text>'
             )
-        return f'<circle r="{r}" fill="{fill}"/>' + text
+        return disc + text
     return f'<rect x="-0.25" y="-0.25" width="0.5" height="0.5" fill="{tokens["shell"]}"/>'
 
 

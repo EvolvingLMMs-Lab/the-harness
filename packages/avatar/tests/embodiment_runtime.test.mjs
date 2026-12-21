@@ -43,7 +43,24 @@ const GOLDEN = {
   svg_procedural_att_128_light: "4c4c415c72955ad3cca1c55ac5669f14f77a8ef7ec733602daca8c3c236451c6",
   bound_svg_2a_34_dark: "cbd8058e237ad7d87c57ea14c3e182f038a80d7715a215d0eaaa515340b01c40",
   polygon_128_light: "29d3324549b1a1aa727cf69826e4cfd634f591acd71280d6f0cefc9813e3534f",
+  shapes_2a_128: "28c93cc0faf65e6aff42cfa56c170d565713235051c8b32408938de6e3e54759",
+  svg_shapes_2a_128: "77dec115a54afca1db55461759f1e3efe73511884348fc52eb33968c036e36dd",
+  bound_no_uri_default: "dc1defcb5433fde12de2e8680b8f66f10fc1db4cb12037d9b148b91a57f0bcb0",
 };
+
+function shapes2aEmbodiment() {
+  // layer data shapes the 2A sample pack emits
+  const emb = proceduralEmbodiment();
+  emb.carrier.layers = [
+    { id: "chassis", kind: "primitive", z: 0.0, data: { shape: "hexagon", radius: 0.75, fill: "#142850" } },
+    { id: "hub", kind: "vector_svg", z: 0.1, data: { svg: SVG_ASSET } },
+    { id: "inner_ring", kind: "primitive", z: 0.2, data: { shape: "ring", r: 0.35, stroke: "#00A8CC" } },
+    { id: "outer_glyph", kind: "monogram", z: 0.3, data: { glyph: "G2", color: "#27496D" } },
+    { id: "cross", kind: "primitive", z: 0.15, data: { shape: "crosshair", span: 0.5, stroke: "#27496D" } },
+    { id: "beacon", kind: "primitive", z: 0.4, data: { shape: "beacon", radius: 0.2, stops: [0.0, 0.5, 1.0] } },
+  ];
+  return emb;
+}
 
 const SVG_ASSET = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1 2 2'><circle r='1' fill='#123456'/></svg>";
 
@@ -267,6 +284,30 @@ test("2A-shaped bound carriers and polygon layers", () => {
   const poly = projectEmbodiment(polygonEmbodiment(), { viewport_px: 128 });
   assert.equal(poly.projection_hash, GOLDEN.polygon_128_light);
   assert.ok(renderSvgPreview(poly).includes('<polygon points="-0.3,-0.2 0.3,-0.2 0,0.35"'));
+});
+
+test("2A pack shapes render faithfully and match Python", () => {
+  const frame = projectEmbodiment(shapes2aEmbodiment(), { viewport_px: 128 });
+  assert.equal(frame.projection_hash, GOLDEN.shapes_2a_128);
+  const svg = renderSvgPreview(frame);
+  assert.equal(sha256Hex(svg), GOLDEN.svg_shapes_2a_128);
+  assert.ok(svg.includes('<polygon points="0,-0.75 -0.6495,-0.375 -0.6495,0.375 0,0.75 0.6495,0.375 0.6495,-0.375" fill="#142850"/>'));
+  assert.ok(svg.includes('href="data:image/svg+xml;base64,'));
+  assert.ok(!svg.includes("<svg xmlns='http"));
+  const noUri = projectEmbodiment(bound2a("image/png", ""));
+  assert.deepEqual([noUri.tier, noUri.fallback_reason], ["bound_asset", null]);
+  assert.equal(noUri.projection_hash, GOLDEN.bound_no_uri_default);
+});
+
+test("inline svg assets are base64-referenced exactly like Buffer (all padding lengths, non-ASCII)", () => {
+  for (const extra of ["", "a", "ab", "abc", "é", "豆", "\u{1F600}"]) {
+    const src = `<svg xmlns='http://www.w3.org/2000/svg'><title>${extra}</title></svg>`;
+    const emb = proceduralEmbodiment();
+    emb.carrier.layers = [{ id: "hub", kind: "vector_svg", z: 0, data: { svg: src } }];
+    const svg = renderSvgPreview(projectEmbodiment(emb, { viewport_px: 64 }));
+    const b64 = svg.match(/data:image\/svg\+xml;base64,([A-Za-z0-9+/=]*)"/)[1];
+    assert.equal(b64, Buffer.from(src, "utf8").toString("base64"), JSON.stringify(extra));
+  }
 });
 
 test("projection is pure: frozen inputs, repeatable output, integer-only frame", () => {

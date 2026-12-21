@@ -158,7 +158,31 @@ def embodiment_variants():
         ("2a-bound-svg+att", bound_2a("image/svg+xml", "assets/self.svg", ATTACHMENTS[:1])),
         ("polygon", polygon_embodiment()),
         ("att-layer-z", procedural_embodiment([layer_z_attachment()])),
+        ("2a-shapes", shapes_2a_embodiment()),
+        ("2a-bound-no-uri", bound_2a("image/png", "")),
+        ("svg-pad1", svg_only_embodiment(SVG_ASSET + "a")),
+        ("svg-pad2", svg_only_embodiment(SVG_ASSET + "ab豆")),
     ]
+
+
+def svg_only_embodiment(src):
+    emb = procedural_embodiment()
+    emb["carrier"]["layers"] = [{"id": "hub", "kind": "vector_svg", "z": 0, "data": {"svg": src}}]
+    return emb
+
+
+def shapes_2a_embodiment():
+    """Layer data shapes the 2A sample pack emits (hexagon/radius, ring, crosshair/span, glyph monogram, raw svg)."""
+    emb = procedural_embodiment()
+    emb["carrier"]["layers"] = [
+        {"id": "chassis", "kind": "primitive", "z": 0.0, "data": {"shape": "hexagon", "radius": 0.75, "fill": "#142850"}},
+        {"id": "hub", "kind": "vector_svg", "z": 0.1, "data": {"svg": SVG_ASSET}},
+        {"id": "inner_ring", "kind": "primitive", "z": 0.2, "data": {"shape": "ring", "r": 0.35, "stroke": "#00A8CC"}},
+        {"id": "outer_glyph", "kind": "monogram", "z": 0.3, "data": {"glyph": "G2", "color": "#27496D"}},
+        {"id": "cross", "kind": "primitive", "z": 0.15, "data": {"shape": "crosshair", "span": 0.5, "stroke": "#27496D"}},
+        {"id": "beacon", "kind": "primitive", "z": 0.4, "data": {"shape": "beacon", "radius": 0.2, "stops": [0.0, 0.5, 1.0]}},
+    ]
+    return emb
 
 
 def layer_z_attachment():
@@ -392,6 +416,22 @@ class ProjectionContractTests(unittest.TestCase):
         att["layer"]["z"] = 0.5
         frame = project_embodiment(procedural_embodiment([att]))
         self.assertEqual([layer["z"] for layer in frame["layers"] if layer["object_id"] == "obj-d"], [12500])
+
+    def test_2a_pack_shapes_render_faithfully(self):
+        frame = project_embodiment(shapes_2a_embodiment(), {"viewport_px": 128})
+        by_id = {layer["id"]: layer for layer in frame["layers"]}
+        self.assertEqual((by_id["chassis"]["half_w"], by_id["beacon"]["half_w"], by_id["cross"]["half_w"]), (7500, 2000, 5000))
+        svg = render_svg_preview(frame)
+        self.assertIn('<polygon points="0,-0.75 -0.6495,-0.375 -0.6495,0.375 0,0.75 0.6495,0.375 0.6495,-0.375" fill="#142850"/>', svg)
+        self.assertIn('<circle r="0.35" fill="none" stroke="#00a8cc"', svg)
+        self.assertIn('<path d="M -0.5 0 L 0.5 0 M 0 -0.5 L 0 0.5" fill="none" stroke="#27496d"', svg)
+        self.assertIn('fill="#27496d">G2</text>', svg)
+        self.assertNotIn('<circle r="0.8"', svg)  # a glyph without a radius draws no disc
+        self.assertIn('<circle r="0.2" fill="#1f2328"/>', svg)
+        self.assertIn('href="data:image/svg+xml;base64,', svg)
+        self.assertNotIn("<svg xmlns='http", svg)  # raw asset markup never inlined
+        no_uri = project_embodiment(bound_2a("image/png", ""))
+        self.assertEqual((no_uri["tier"], no_uri["fallback_reason"]), ("bound_asset", None))
 
     def test_polygon_shape_renders_points(self):
         frame = project_embodiment(polygon_embodiment(), {"viewport_px": 128})

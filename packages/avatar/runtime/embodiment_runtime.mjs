@@ -96,6 +96,15 @@ const INJECTION = new RegExp(
 );
 const SAFE_URI = /^(?:https:\/\/[^ "'<>]+|data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+|[A-Za-z0-9._\-/]+)$/;
 const PATH_NUMBER = /-?(?:[0-9]+[.]?[0-9]*|[.][0-9]+)(?:[eE][-+]?[0-9]+)?/g;
+// Unit vertices (radius 1, apex up, SVG y-down) for named regular polygons, precomputed and
+// quantized once so neither runtime evaluates trigonometry.
+const REGULAR = {
+  triangle: [[0, -10000], [-8660, 5000], [8660, 5000]],
+  pentagon: [[0, -10000], [-9511, -3090], [-5878, 8090], [5878, 8090], [9511, -3090]],
+  hexagon: [[0, -10000], [-8660, -5000], [-8660, 5000], [0, 10000], [8660, 5000], [8660, -5000]],
+  heptagon: [[0, -10000], [-7818, -6235], [-9749, 2225], [-4339, 9010], [4339, 9010], [9749, 2225], [7818, -6235]],
+  octagon: [[0, -10000], [-7071, -7071], [-10000, 0], [-7071, 7071], [0, 10000], [7071, 7071], [10000, 0], [7071, -7071]],
+};
 const DEFAULT_HALF = { carrier: 8000, attachment: 2500 };
 
 // ── numeric core ──────────────────────────────────────────────────────────────
@@ -470,9 +479,11 @@ function normalizeEmbodiment(embodiment) {
   const assetMime = get(carrier, "asset_mime", null);
   const reasons = [];
   if (norm.carrier_kind === "bound_asset") {
-    if (assetSha && SAFE_ASSET_MIMES.has(assetMime) && assetUri && SAFE_URI.test(assetUri)) {
+    // The asset is bound by hash; a uri is optional (rendering falls back to a shell box).
+    if (assetSha && typeof assetMime === "string" && SAFE_ASSET_MIMES.has(assetMime)) {
       norm.tier = "bound_asset";
-      norm.asset = { mime: assetMime, sha256: assetSha, uri: assetUri };
+      const safeUri = assetUri && SAFE_URI.test(assetUri) ? assetUri : "";
+      norm.asset = { mime: assetMime, sha256: assetSha, uri: safeUri };
       return norm;
     }
     reasons.push("bound_asset_unusable");
@@ -507,9 +518,28 @@ function points(value) {
   return out;
 }
 
+function radiusOf(data) {
+  const r = qint(data.r);
+  return r !== null ? r : qint(data.radius);
+}
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function base64Utf8(text) {
+  const bytes = new TextEncoder().encode(text);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] || 0) << 8) | (bytes[i + 2] || 0);
+    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
+    out += i + 1 < bytes.length ? B64[(n >> 6) & 63] : "=";
+    out += i + 2 < bytes.length ? B64[n & 63] : "=";
+  }
+  return out;
+}
+
 function halfBox(kind, data, source) {
   // Axis-aligned half extents [hx, hy] before scaling; rotation is not applied to the box.
-  const r = qint(data.r);
+  const r = radiusOf(data);
   if (r !== null) return [Math.abs(r), Math.abs(r)];
   const w = qint(data.w);
   const h = qint(data.h);
@@ -523,6 +553,8 @@ function halfBox(kind, data, source) {
   }
   const pts = points(data.points);
   if (pts.length) return [Math.max(...pts.map((p) => Math.abs(p[0]))), Math.max(...pts.map((p) => Math.abs(p[1])))];
+  const span = qint(data.span);
+  if (span !== null) return [Math.abs(span), Math.abs(span)];
   if (kind === "bitmap_ref") return [Q, Q]; // drawn over the full [-1, 1] box
   if (kind === "vector_svg") {
     // Bounding square over every coordinate in the path data, about the layer origin.
@@ -795,7 +827,22 @@ function layerSvg(layer, tokens) {
         return `<polygon points="${coords}" fill="${fill}"${strokeAttr}/>`;
       }
     }
-    return `<circle r="${qAttr(data, "r", 2500)}" fill="${fill}"${strokeAttr}/>`;
+    let radius = radiusOf(data);
+    radius = radius === null ? 2500 : Math.abs(radius);
+    if (typeof shape === "string" && Object.prototype.hasOwnProperty.call(REGULAR, shape)) {
+      const coords = REGULAR[shape].map(([ux, uy]) => `${fmtQ(divHalfUp(ux * radius, Q))},${fmtQ(divHalfUp(uy * radius, Q))}`).join(" ");
+      return `<polygon points="${coords}" fill="${fill}"${strokeAttr}/>`;
+    }
+    const line = color(data.stroke, tokens, "stroke");
+    const lineAttr = ` stroke="${line}" stroke-width="1" vector-effect="non-scaling-stroke"`;
+    if (shape === "ring") return `<circle r="${fmtQ(radius)}" fill="none"${lineAttr}/>`;
+    if (shape === "crosshair") {
+      let s = qint(data.span);
+      s = s === null ? 5000 : Math.abs(s);
+      const d = `M ${fmtQ(-s)} 0 L ${fmtQ(s)} 0 M 0 ${fmtQ(-s)} L 0 ${fmtQ(s)}`;
+      return `<path d="${d}" fill="none"${lineAttr}/>`;
+    }
+    return `<circle r="${fmtQ(radius)}" fill="${fill}"${strokeAttr}/>`;
   }
   if (kind === "vector_svg") {
     const items = Array.isArray(data.paths) ? data.paths : [data];
@@ -813,8 +860,12 @@ function layerSvg(layer, tokens) {
     if (out.length) return out.join("");
     const uri = data.uri;
     if (typeof uri === "string" && SAFE_URI.test(uri)) {
-      // inline svg markup is never emitted; a safely addressable asset is referenced instead
       return `<image href="${xml(uri)}" x="-1" y="-1" width="2" height="2" preserveAspectRatio="xMidYMid meet"/>`;
+    }
+    const svgSrc = data.svg;
+    if (typeof svgSrc === "string" && svgSrc) {
+      // never inlined as markup: referenced as an image (script-disabled context), base64 of UTF-8
+      return `<image href="data:image/svg+xml;base64,${base64Utf8(svgSrc)}" x="-1" y="-1" width="2" height="2" preserveAspectRatio="xMidYMid meet"/>`;
     }
     return `<rect x="-0.25" y="-0.25" width="0.5" height="0.5" fill="${tokens.shell}"/>`;
   }
@@ -826,15 +877,23 @@ function layerSvg(layer, tokens) {
     return `<rect x="-0.8" y="-0.8" width="1.6" height="1.6" fill="${tokens.shell}"/>`;
   }
   if (kind === "monogram") {
-    const r = qAttr(data, "r", 8000);
-    const label = typeof data.label === "string" ? data.label : "";
+    const key = ["label", "glyph", "text"].find((k) => typeof data[k] === "string");
+    const label = key ? data[key] : "";
+    const radius = radiusOf(data);
+    const tint = color(
+      Object.prototype.hasOwnProperty.call(data, "fill") ? data.fill : data.color,
+      tokens,
+      layer.source === "attachment" ? "accent" : "fg",
+    );
+    const disc = radius !== null ? `<circle r="${fmtQ(Math.abs(radius))}" fill="${tint}"/>` : "";
     let text = "";
     if (label) {
+      const textFill = disc ? tokens.bg : tint;
       text =
         `<text x="0" y="0" text-anchor="middle" dominant-baseline="central" font-family="system-ui, sans-serif" ` +
-        `font-size="0.8" font-weight="600" fill="${tokens.bg}">${xml(label)}</text>`;
+        `font-size="0.8" font-weight="600" fill="${textFill}">${xml(label)}</text>`;
     }
-    return `<circle r="${r}" fill="${fill}"/>` + text;
+    return disc + text;
   }
   return `<rect x="-0.25" y="-0.25" width="0.5" height="0.5" fill="${tokens.shell}"/>`;
 }
