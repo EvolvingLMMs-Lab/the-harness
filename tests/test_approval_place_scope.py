@@ -127,7 +127,8 @@ class PlaceScopeAuthorityPolicyTests(unittest.TestCase):
             "approve",
         )
 
-        # Proactive != do or own_place=False on autonomous turn still refuses.
+        # Proactive != do on autonomous turn still refuses, while a connected target place with
+        # proactive='do' + owner-signed allow norm behaves consistently across private chats.
         self.assertEqual(
             safety.evaluate_policy(
                 level="own", effect="send", place_kind="folder", proactive="learn",
@@ -138,6 +139,13 @@ class PlaceScopeAuthorityPolicyTests(unittest.TestCase):
         self.assertEqual(
             safety.evaluate_policy(
                 level="own", effect="send", place_kind="folder", proactive="do",
+                own_place=False, mode="auto", norms=allow_send_repo_a, place_id="repo-a",
+            ),
+            ("allow", ""),
+        )
+        self.assertEqual(
+            safety.evaluate_policy(
+                level="own", effect="send", place_kind="folder", proactive="learn",
                 own_place=False, mode="auto", norms=allow_send_repo_a, place_id="repo-a",
             )[0],
             "refuse",

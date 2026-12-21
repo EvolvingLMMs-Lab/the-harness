@@ -1623,26 +1623,14 @@ class Session:
         if self.id == "main":
             wake_verbs = [v for v in ("send", "react") if v in reg]
             wake_clause = (
-                f"during autonomous wakes, your thinking stays private by default and you call {' / '.join(f'`{v}`' for v in wake_verbs)} only when you deliberately choose to communicate here. "
+                f"during autonomous wakes, your thinking stays private by default and you call {' / '.join(f'`{v}`' for v in wake_verbs)} only when you deliberately choose to communicate here."
                 if wake_verbs
-                else "during autonomous wakes, your thinking stays private by default. "
-            )
-            sched_tools = []
-            if "intend" in reg:
-                sched_tools.append("`life__intend(place=..., in_minutes=0)`")
-            if "calendar" in reg:
-                sched_tools.append("`life__calendar(place=...)`")
-            sched_clause = (
-                f" (schedule work there via {' or '.join(sched_tools)}; read-only inspection is allowed here)."
-                if sched_tools
-                else " (read-only inspection is allowed here)."
+                else "during autonomous wakes, your thinking stays private by default."
             )
             return (
                 "This is your main private conversation with your owner. "
                 "When your owner messages you directly, plain-text replies answer them directly; "
                 + wake_clause
-                + "Edits to each connected project folder belong to its own project conversation"
-                + sched_clause
             )
         if self._is_shared_room():
             place_label = self.bound_place or (self.place or {}).get("id") or "shared"

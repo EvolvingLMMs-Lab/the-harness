@@ -25,8 +25,9 @@ people: the owner (the bound channel accounts and the local frontends) and every
 triggered it:
 
     owner   the owner asked: anything in the places the owner connected
-    own     it set out to do this itself: one level less, only where the place lets it act
-            on its own (spaces.<place>.proactive = do), and only in the chat's own place
+    own     it set out to do this itself: one level less, only where the target place lets
+            it act on its own (spaces.<place>.proactive = do), consistently across all of
+            the identity's private conversations
     other   someone else asked: only within the chat they are in (answering, summarising
             there); never the owner's computer, files or accounts, and no approvals
 
@@ -87,15 +88,6 @@ def check(*, level, effect, place_kind=None, proactive="do", own_place=True, own
         if level == "owner":
             return "approve", f"{verb or 'this action'} accesses credentials: it runs only with the owner's approval"
         return "refuse", "accessing credentials requires an owner request"
-    if place_kind == "folder" and not own_place and effect != "read":
-        if place_id:
-            return (
-                "refuse",
-                f"edits inside {place_id!r} belong to its own project conversation; "
-                f"schedule work there via life__intend(place={place_id!r}, in_minutes=0) "
-                f"or life__calendar(place={place_id!r}, ...)",
-            )
-        return "refuse", "beyond its authority: edits inside another registered folder belong to its own project conversation"
     if level == "own":
         if proactive == "off":
             return "refuse", "not on its own here: this place's proactive policy is off"
@@ -105,8 +97,6 @@ def check(*, level, effect, place_kind=None, proactive="do", own_place=True, own
                 "not on its own here: unconnected directory defaults to learn (read-only); "
                 "use your personal workspace or a connected place for edits and scratch files",
             )
-        if not own_place and effect != "read":
-            return "refuse", "beyond its authority: on its own it acts only in the chat's own place"
         if proactive != "do" and effect != "read":
             return "refuse", f"not on its own here: this place lets it {proactive or 'off'}, not act"
     if place_kind == "workspace" and effect in ("read", "change", "delete"):
@@ -212,7 +202,6 @@ def evaluate_policy(
         and (owner_norm_allows or (is_scoped_reply_send and effective_reply_policy == "auto"))
         and not owner_norm_denies
         and proactive == "do"
-        and own_place
         and eff in APPROVE
     ):
         return "allow", ""

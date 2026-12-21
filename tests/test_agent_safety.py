@@ -58,11 +58,14 @@ class RulesTests(TestCase):
         self.assertEqual(check(level="other", effect="change", place_kind="ssh")[0], "refuse")
         self.assertEqual(check(level="other", effect="change", place_kind="workspace")[0], "refuse")
         self.assertEqual(check(level="other", effect="send", place_kind="space")[0], "refuse")
-        # Its own work: three-tier policy (connected=do, unconnected/cross-place=learn, sensitive/off=no access).
+        # Its own work: consistent per-target-place policy across private chats
+        # (connected proactive=do allows local reversible changes; learn/unconnected=read-only; off=refused).
         self.assertEqual(check(level="own", effect="read", place_kind="desktop", proactive="off")[0], "refuse")
         self.assertEqual(check(level="own", effect="change", place_kind="desktop", proactive="off")[0], "refuse")
         self.assertEqual(check(level="own", effect="read", place_kind="folder", proactive="do", own_place=False)[0], "allow")
-        self.assertEqual(check(level="own", effect="change", place_kind="folder", proactive="do", own_place=False)[0], "refuse")
+        self.assertEqual(check(level="own", effect="change", place_kind="folder", proactive="do", own_place=False)[0], "allow")
+        self.assertEqual(check(level="own", effect="change", place_kind="folder", proactive="learn", own_place=False)[0], "refuse")
+        self.assertEqual(check(level="own", effect="read", place_kind="folder", proactive="off", own_place=False)[0], "refuse")
         self.assertEqual(check(level="own", effect="change", place_kind="desktop", proactive="learn")[0], "refuse")
         self.assertEqual(check(level="own", effect="change", place_kind="folder", proactive="do")[0], "allow")
         # Connected 'do' workspace allows local reversible changes directly, while out-of-bounds

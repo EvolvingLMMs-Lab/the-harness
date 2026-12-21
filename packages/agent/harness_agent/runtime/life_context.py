@@ -883,8 +883,7 @@ class _LifeContextMixin:
             if chat == MAIN or meta.get("kind") in ("new", "place"):
                 parts.append(
                     "Connected places and their configured capability policy "
-                    "(off=muted, learn=read-only on my own, do=writable on my own; write ownership of each "
-                    "registered folder belongs to its own place chat): "
+                    "(off=muted, learn=read-only on my own, do=writable on my own): "
                     + json.dumps(
                         [
                             {

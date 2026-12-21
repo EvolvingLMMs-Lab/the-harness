@@ -1,6 +1,8 @@
-"""Contract tests for the Scope Hierarchy & Write Locality model:
+"""Contract tests for the Scope Hierarchy & Target-Place Attribution model:
 1. Pure scope lattice: strict one-way downward read visibility (`can_read_scope`) & external L4 isolation.
-2. Local write ownership (`can_write_folder`, `find_command_foreign_place`) & L4 `_mediate_approval` guard.
+2. Folder-target helpers (`can_write_folder`, `find_command_foreign_place`) & L4 `_mediate_approval`
+   consistent per-place authority across private chats (enforcing target `proactive`, `Norm_t`, and
+   `other` isolation).
 3. Autonomous delegation routing (`intend(place=...)`, `calendar(place=...)`) targets canonical
    `kind='place'` chats for cross-place delegation & calendar blocks, while explicit timed/follow-up
    intentions created inside an active private `kind='new'` thread wake and report back in that thread.
@@ -132,35 +134,40 @@ class ScopeHierarchyLifeTests(TestCase):
         life.chats.ensure("place-proj_b", kind="place", title="Project B", place="proj_b")
         return life
 
-    def test_l4_mediate_approval_allows_downward_read_and_refuses_cross_place_write(self):
+    def test_l4_mediate_approval_enforces_consistent_target_place_policy_across_private_chats(self):
         life = self._make_life()
         home_row = life._home_place_row()
         life.levels["main"] = "owner"
         life.levels["place-proj_a"] = "own"
 
-        # Main reading Project A -> allowed (one-way downward read visibility).
+        # Main reading and editing connected proj_a (proactive='do') -> allowed consistently.
         ok_read, _ = life._mediate_approval("main", home_row, {"tool": "read_file", "input": {"path": str(self.proj_a / "README.md")}})
         self.assertTrue(ok_read)
-
-        # Main writing directly into Project A -> L4 refused with delegation hint.
         ok_write, reason_write = life._mediate_approval("main", home_row, {"tool": "write_file", "input": {"path": str(self.proj_a / "a.py"), "content": "x = 1"}})
-        self.assertFalse(ok_write)
-        self.assertIn("proj_a", reason_write)
-        self.assertIn("life__intend", reason_write)
+        self.assertTrue(ok_write, f"expected consistent owner write to connected proj_a: {reason_write}")
 
-        # Main running read-only shell command in Project A -> allowed; mutating command -> refused.
+        # Main running read-only or mutating shell command in connected proj_a (proactive='do') -> allowed.
         ok_git, _ = life._mediate_approval("main", home_row, {"tool": "run_command", "input": {"command": f'cd "{self.proj_a}" && git status'}})
         self.assertTrue(ok_git)
         ok_mut, reason_mut = life._mediate_approval("main", home_row, {"tool": "run_command", "input": {"command": f'cd "{self.proj_a}" && python build.py'}})
-        self.assertFalse(ok_mut)
-        self.assertIn("proj_a", reason_mut)
+        self.assertTrue(ok_mut, f"expected consistent owner command in connected proj_a: {reason_mut}")
 
-        # Project A writing inside Project A -> allowed; writing inside sibling Project B -> refused.
+        # Project A writing inside Project A or sibling Project B (both proactive='do') -> allowed.
         ok_own, _ = life._mediate_approval("place-proj_a", life.places["proj_a"].row, {"tool": "write_file", "input": {"path": str(self.proj_a / "ok.py"), "content": "1"}})
         self.assertTrue(ok_own)
-        ok_sib, reason_sib = life._mediate_approval("place-proj_a", life.places["proj_a"].row, {"tool": "write_file", "input": {"path": str(self.proj_b / "bad.py"), "content": "1"}})
-        self.assertFalse(ok_sib)
-        self.assertIn("proj_b", reason_sib)
+        ok_sib, reason_sib = life._mediate_approval("place-proj_a", life.places["proj_a"].row, {"tool": "write_file", "input": {"path": str(self.proj_b / "ok.py"), "content": "1"}})
+        self.assertTrue(ok_sib, f"expected consistent autonomous write to proactive=do sibling proj_b: {reason_sib}")
+
+        # When target Project B is proactive='learn', autonomous writes from BOTH main and place-proj_a are refused,
+        # while reads remain allowed.
+        life.places["proj_b"].row["proactive"] = "learn"
+        life.levels["main"] = "own"
+        for cid, row in (("main", home_row), ("place-proj_a", life.places["proj_a"].row)):
+            ok_r, _ = life._mediate_approval(cid, row, {"tool": "read_file", "input": {"path": str(self.proj_b / "README.md")}})
+            self.assertTrue(ok_r)
+            ok_w, reason_w = life._mediate_approval(cid, row, {"tool": "write_file", "input": {"path": str(self.proj_b / "bad.py"), "content": "1"}})
+            self.assertFalse(ok_w)
+            self.assertIn("learn", reason_w.lower())
 
     def test_place_routing_targets_canonical_place_chat_for_delegation_and_calendar(self):
         now = [1_760_000_000.0]

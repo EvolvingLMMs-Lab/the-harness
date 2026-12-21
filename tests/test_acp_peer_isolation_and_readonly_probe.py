@@ -4,7 +4,7 @@
    stable host-bridge.json reuse on restart/restore, and 1,450 B per-tool schema cap).
 2. End-to-end ACP permission mediation (`AcpConversationRun.on_acp_permission` ->
    `Life._mediate_approval` -> `scope.resolve_action_targets`) preserving verified read-only
-   shell probes against connected folders while still refusing mutations/deletes.
+   shell probes and consistent target-place policies (proactive='do' vs 'learn').
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ for _p in (
 from harness.sdk import approval as approval_ssot
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life import Life
-from harness_agent.places.places import add as add_place
+from harness_agent.places.places import FolderPlace, add as add_place
 from harness_agent.runtime.scope import Space, SpaceTable, resolve_action_targets
 from harness_agent.memory.state import Identity
 from harness_external_agents.acp_runtime import SharedPeerPool
@@ -268,10 +268,23 @@ class TestAcpPeerIsolationAndReadonlyProbe(unittest.TestCase):
         self.assertEqual(ask_shell("c2", f'Test-Path "{repo_dir}"'), "allow_once")
         self.assertEqual(ask_shell("c3", f'ls "{repo_dir}"'), "allow_once")
 
-        # Mutations and deletes against the connected folder from main MUST be refused.
-        self.assertEqual(ask_shell("c4", f'git -C "{repo_dir}" commit -m "nope"'), "reject_once")
-        self.assertEqual(ask_shell("c5", f'rm "{repo_dir / "README.md"}"'), "reject_once")
-        self.assertTrue(any("harness-policy" in r.get("reason", "") for r in run._turn_refusals))
+        # Reversible mutations on a proactive='do' connected folder from main are consistently allowed.
+        self.assertEqual(ask_shell("c4", f'git -C "{repo_dir}" commit -m "ok"'), "allow_once")
+
+        # On an autonomous `own` turn, a target folder with proactive='learn' MUST still refuse mutations/deletes.
+        ro_dir = self.root / "readonly-proj"
+        ro_dir.mkdir()
+        (ro_dir / "README.md").write_text("hi\n", encoding="utf-8")
+        add_place(identity, "folder", id="readonly-proj", title="readonly-proj", folder=str(ro_dir), proactive="learn")
+        life.places["readonly-proj"] = FolderPlace(
+            {"id": "readonly-proj", "kind": "folder", "title": "readonly-proj", "folder": str(ro_dir), "proactive": "learn"},
+            lambda *_: None,
+        )
+        life.levels[MAIN] = "own"
+        self.assertEqual(ask_shell("c5", f'git -C "{ro_dir}" log -n 5 --oneline'), "allow_once")
+        self.assertEqual(ask_shell("c6", f'git -C "{ro_dir}" commit -m "nope"'), "reject_once")
+        self.assertEqual(ask_shell("c7", f'rm "{ro_dir / "README.md"}"'), "reject_once")
+        self.assertTrue(any("learn" in r.get("reason", "").lower() for r in run._turn_refusals))
 
     def test_scope_resolve_ignores_coarse_change_effect_but_preserves_explicit_strict_effects(self):
         ws_dir = self.root / "ws"
