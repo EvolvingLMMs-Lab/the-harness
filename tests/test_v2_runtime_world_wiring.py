@@ -129,6 +129,11 @@ class _Bootstrapper:
         return {"mounted": [obj_id], "already_mounted": [], "world_version": kernel.version}
 
 
+def _no_seeds(kernel, registry, *, agent_id, cap_ceiling, now, peers):
+    """Default for these tests: an empty seed world, whether or not M4A is present."""
+    return {"mounted": [], "already_mounted": [], "world_version": kernel.version}
+
+
 class _Base(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.mkdtemp(prefix="harness_m4c_")
@@ -154,7 +159,7 @@ class _Base(unittest.TestCase):
                 gc.collect()
                 time.sleep(0.05)
 
-    def runtime(self, agent: str = "alice", *, root: Path | None = None, clock=None, cap=("read", "reversible"), boot=None, loop=_LoopDouble):
+    def runtime(self, agent: str = "alice", *, root: Path | None = None, clock=None, cap=("read", "reversible"), boot=_no_seeds, loop=_LoopDouble):
         return WorldV2Runtime(root_dir=root or self.root / "space", agent_id=agent, clock=clock or _Clock(),
                               cap_ceiling=cap, seed_bootstrapper=boot, loop_factory=loop)
 
@@ -176,6 +181,10 @@ class WorldV2RuntimeTests(_Base):
         self.assertEqual(rt.bootstrap_receipt["mounted"], ["seed.board.alice"])
         me = rt.kernel.get_entity("alice")
         self.assertEqual((me.id, me.owner), ("alice", "alice"))  # an individual: the kernel meters and observes it as self
+        self.assertEqual((me.kind, me.vis), ("agent", ("*",)))  # same public individual as M4A's seed bootstrap makes
+        self.assertIn("alice", self.runtime("bob").observe()["world"]["ids"])
+        self.assertEqual(rt.observe()["bootstrap"], rt.bootstrap_receipt)
+        self.assertIsNone(rt.observe("bob")["bootstrap"])
         self.assertEqual(rt.observe()["world"]["self"]["id"], "alice")
         self.assertEqual(rt.loop.allowed_cap, frozenset({"read", "reversible"}))
         # Idempotent: booting again on the same world changes nothing.
@@ -217,6 +226,49 @@ class WorldV2RuntimeTests(_Base):
         self.assertEqual(snap["loop"], {"rules": [], "steps": 0})
         for res in (act(op="teleport", args={}), act(op="mount", args={})):
             self.assertFalse(res["ok"])
+
+    def test_a_failed_seed_bootstrap_is_recorded_and_the_world_still_starts(self) -> None:
+        class SeedBootstrapError(RuntimeError):
+            pass
+
+        def broken(kernel, registry, **_kw):
+            raise SeedBootstrapError("seed id seed.calendar@alice is taken")
+
+        rt = self.runtime(boot=broken)
+        expected = {"ok": False, "error": "SeedBootstrapError", "reason": "seed id seed.calendar@alice is taken"}
+        self.assertEqual(rt.bootstrap_receipt, expected)
+        self.assertEqual(rt.observe()["bootstrap"], expected)
+        self.assertEqual(rt.kernel.get_entity("alice").owner, "alice")
+        self.assertTrue(rt.handle_tool_action(op="create", args={"spec": _board_spec().to_dict()})["ok"])
+        self.assertTrue((self.root / "space" / WORLD_V2_STATE_DIR / LOOP_STATE_FILENAME).is_file())
+
+    def test_invoke_hands_now_only_to_actions_that_read_it(self) -> None:
+        clock = _Clock(1234.5)
+        rt = self.runtime(clock=clock)
+        spec = OpenObjectSpec(
+            id="stamp", kind="stamp", owner="alice", vis=("alice",), cap=frozenset({"read", "reversible"}),
+            payload={"at": None, "saw_now": None},
+            actions={
+                "stamp": ActionSpec(name="stamp", effect="reversible", code=(
+                    "def run(state, args, ctx):\n"
+                    "    return {'payload_patch': {'at': args.get('now')}, 'result': args.get('now')}\n")),
+                "plain": ActionSpec(name="plain", effect="reversible", code=(
+                    "def run(state, args, ctx):\n"
+                    "    return {'payload_patch': {'saw_now': 'now' in args}, 'result': len(args)}\n")),
+            },
+        )
+        act = rt.handle_tool_action
+        self.assertTrue(act(op="create", args={"spec": spec.to_dict()})["ok"])
+        cases = [{"action": "stamp", "args": {"now": 1.0}, "expect_ok": True, "expect_payload_subset": {"at": 1.0}}]
+        self.assertTrue(act(op="test", args={"object_id": "stamp", "test_cases": cases})["ok"])
+        self.assertTrue(act(op="mount", args={"object_id": "stamp"})["ok"])
+        self.assertEqual(act(op="invoke", args={"object_id": "stamp", "action": "stamp"})["result"], 1234.5)
+        self.assertEqual(act(op="invoke", args={"object_id": "stamp", "action": "stamp", "args": {"now": 9.0}})["result"], 9.0)
+        plain = act(op="invoke", args={"object_id": "stamp", "action": "plain", "args": {"x": 1}})
+        self.assertEqual((plain["ok"], plain["result"]), (True, 1), plain)
+        self.assertIs(rt.kernel.get_entity("stamp").payload["saw_now"], False)
+        bad = act(op="invoke", args={"object_id": "stamp", "action": "stamp", "args": [1]})
+        self.assertEqual((bad["ok"], bad["error"]), (False, "invalid_args"))
 
     def test_capability_escalation_is_refused_on_every_op(self) -> None:
         rt = self.runtime(cap=("read", "reversible"))

@@ -27,6 +27,7 @@ import importlib
 import importlib.util
 import inspect
 import json
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -64,6 +65,7 @@ _OP_EFFECT = {
     "advance_clock": "reversible",
 }
 _TARGETED_OPS = ("test", "mount", "unmount", "invoke")
+_READS_NOW = re.compile(r"""\bargs\s*(?:\[\s*|\.get\(\s*)['"]now['"]""")
 
 
 class _SharedWorld:
@@ -160,10 +162,13 @@ class WorldV2Runtime:
             bootstrap = seed_bootstrapper or _optional("harness_agent.places.seed_objects", "bootstrap_personal_world")
             self.bootstrap_receipt: dict[str, Any] | None = None
             if bootstrap is not None:
-                self.bootstrap_receipt = _plain(bootstrap(
-                    self.kernel, self.registry, agent_id=agent, cap_ceiling=tuple(sorted(self.cap_ceiling)),
-                    now=float(self.clock()), peers=peers,
-                ))
+                try:
+                    self.bootstrap_receipt = _plain(bootstrap(
+                        self.kernel, self.registry, agent_id=agent, cap_ceiling=tuple(sorted(self.cap_ceiling)),
+                        now=float(self.clock()), peers=peers,
+                    ))
+                except Exception as exc:  # seeds are optional furniture: the world and Life still start
+                    self.bootstrap_receipt = {"ok": False, "error": type(exc).__name__, "reason": str(exc)}
             self._ensure_self_entity()
             factory = loop_factory or _optional("harness_agent.runtime.world_loop", "TreeFirstWorldLoop")
             self.loop: Any = None
@@ -188,7 +193,7 @@ class WorldV2Runtime:
         if self.kernel.get_entity(self.agent_id) is not None:
             return
         self.kernel.create_entity(
-            Entity(id=self.agent_id, kind="agent", owner=self.agent_id, vis=(self.agent_id,)),
+            Entity(id=self.agent_id, kind="agent", owner=self.agent_id, vis=("*",)),
             actor_id=self.agent_id,
             allowed_cap=self.cap_ceiling,
         )
@@ -221,6 +226,7 @@ class WorldV2Runtime:
         with self._shared.lock:
             return {
                 "agent_id": actor,
+                "bootstrap": self.bootstrap_receipt if actor == self.agent_id else None,
                 "objects": self.registry.list_objects(actor_id=actor),
                 "self_entity_id": actor,
                 "world": self.kernel.observe(actor),
@@ -236,14 +242,28 @@ class WorldV2Runtime:
             raise ValueError("spec must be an object spec mapping")
         return OpenObjectSpec.from_dict(raw)
 
-    def _effect_of(self, op: str, args: Mapping[str, Any]) -> str:
-        if op != "invoke":
-            return _OP_EFFECT[op]
+    def _action_of(self, args: Mapping[str, Any]) -> Mapping[str, Any] | None:
         record = self.registry.get_object(str(args.get("object_id") or ""))
         actions = ((record or {}).get("spec") or {}).get("actions") or {}
         action = actions.get(str(args.get("action") or "")) if isinstance(actions, Mapping) else None
-        effect = action.get("effect") if isinstance(action, Mapping) else None
+        return action if isinstance(action, Mapping) else None
+
+    def _effect_of(self, op: str, args: Mapping[str, Any]) -> str:
+        if op != "invoke":
+            return _OP_EFFECT[op]
+        effect = (self._action_of(args) or {}).get("effect")
         return effect if effect in CAP_TOKENS else "reversible"
+
+    def _invoke_args(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """Sandboxed actions have no clock: hand `now` to the actions whose code reads it, unless the caller did."""
+        raw = params.get("args")
+        if raw is not None and not isinstance(raw, Mapping):
+            raise ValueError("invoke args must be an object")
+        args = dict(raw or {})
+        code = str((self._action_of(params) or {}).get("code") or "")
+        if "now" not in args and _READS_NOW.search(code):
+            args["now"] = float(self.clock())
+        return args
 
     def handle_tool_action(self, *, op: str, args: Mapping[str, Any] | None = None, actor_id: str | None = None) -> dict[str, Any]:
         """Run one DIY world primitive for `actor_id` (default: this agent) inside the capability ceiling."""
@@ -310,7 +330,7 @@ class WorldV2Runtime:
         if op == "invoke":
             expected = params.get("expected_version")
             return reg.invoke(
-                actor, str(params["object_id"]), str(params["action"]), params.get("args") or {},
+                actor, str(params["object_id"]), str(params["action"]), self._invoke_args(params),
                 expected_version=None if expected is None else int(expected), allowed_cap=allowed,
                 branch_id=str(params.get("branch_id") or ""),
             )
