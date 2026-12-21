@@ -1168,7 +1168,7 @@ def _skeleton(raw: Any) -> tuple[dict[str, dict[str, Any]], list[str]]:
         _reject_unknown(raw, ("frames", "optical_frames"), "skeleton_3d")
         decl = raw.get("optical_frames")
         if decl is not None:
-            decl = _list(decl, "skeleton_3d.optical_frames", 2)
+            decl = _list(decl, "skeleton_3d.optical_frames", 2, 0)
             optical = [_check_str(n, "skeleton_3d.optical_frames[]", limit=_ID_LIMIT, allow_empty=False) for n in decl]
             if len(set(optical)) != len(optical):
                 raise ValueError("skeleton_3d.optical_frames: duplicate frame")
@@ -1447,7 +1447,9 @@ def _normalize(state: Any) -> dict[str, Any]:
     skin = _as_mapping(raw["skin"])
     if not isinstance(skin, Mapping):
         raise ValueError("state.skin: expected a mapping")
-    _reject_unknown(skin, ("schema", "pubkey_hex", "seed_hex", "iris_genome", "skeleton_3d", "bound_asset_opt", "skin_hash", "signature_hex"), "state.skin")
+    _reject_unknown(skin, ("schema", "pubkey_hex", "seed_hex", "iris_genome", "skeleton_3d", "bound_asset_opt", "witness_ext", "skin_hash", "signature_hex"), "state.skin")
+    if "witness_ext" in skin:
+        _sanitize(skin["witness_ext"], "state.skin.witness_ext")
     norm["skin_hash"] = _hex64(skin.get("skin_hash"))
     norm["seed_hex"] = _hex64(skin.get("seed_hex"))
     norm["pubkey_hex"] = _hex64(skin.get("pubkey_hex"))

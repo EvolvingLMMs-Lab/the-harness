@@ -1057,7 +1057,7 @@ function skeleton(raw0) {
     rejectUnknown(raw, ["frames", "optical_frames"], "skeleton_3d");
     const decl = get(raw, "optical_frames", null);
     if (decl !== null) {
-      optical = list(decl, "skeleton_3d.optical_frames", 2).map((n) => checkStr(n, "skeleton_3d.optical_frames[]", { limit: ID_LIMIT, allowEmpty: false }));
+      optical = list(decl, "skeleton_3d.optical_frames", 2, 0).map((n) => checkStr(n, "skeleton_3d.optical_frames[]", { limit: ID_LIMIT, allowEmpty: false }));
       if (new Set(optical).size !== optical.length) throw new Error("skeleton_3d.optical_frames: duplicate frame");
     }
     raw = get(raw, "frames", null);
@@ -1304,7 +1304,8 @@ function normalize(state) {
   if (get(raw, "schema", SKIN_MOUNT_SCHEMA) !== SKIN_MOUNT_SCHEMA) throw new Error(`state.schema: expected '${SKIN_MOUNT_SCHEMA}'`);
   const skin = asMapping(get(raw, "skin", null));
   if (!isPlainObject(skin)) throw new Error("state.skin: expected a mapping");
-  rejectUnknown(skin, ["schema", "pubkey_hex", "seed_hex", "iris_genome", "skeleton_3d", "bound_asset_opt", "skin_hash", "signature_hex"], "state.skin");
+  rejectUnknown(skin, ["schema", "pubkey_hex", "seed_hex", "iris_genome", "skeleton_3d", "bound_asset_opt", "witness_ext", "skin_hash", "signature_hex"], "state.skin");
+  if (has(skin, "witness_ext")) sanitize(get(skin, "witness_ext", null), "state.skin.witness_ext");
   norm.skin_hash = hex64(get(skin, "skin_hash", null));
   norm.seed_hex = hex64(get(skin, "seed_hex", null));
   norm.pubkey_hex = hex64(get(skin, "pubkey_hex", null));
