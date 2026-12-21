@@ -229,6 +229,25 @@ class IrisProjectionContractTests(unittest.TestCase):
         self.assertEqual([h and (h["part"], h["asset_id"]) for h in hits], [("optical_asset", "IceLens"), ("eye", None), None])
         self.assertEqual(P.hit_test_iris_projection(f, -0.33, 0.0)["part"], "eye")  # the bare left eye is unchanged
 
+    def test_curve_hits_follow_the_true_bezier_not_a_polyline(self):
+        # x is linear in t for both curves, so the boundary y at a given x is closed form; probe 0.12 units either side.
+        quad = {"kind": "bezier", "fill": "#6ce4fa", "start": [-125.0, 36.0], "segments": [  # the ice lens crescent
+            {"op": "quad", "c1": [0.0, 103.0], "to": [125.0, 36.0]}, {"op": "line", "to": [125.0, 110.0]}, {"op": "line", "to": [-125.0, 110.0]}]}
+        cubic = {"kind": "bezier", "fill": "#335577", "start": [-120.0, 0.0], "segments": [
+            {"op": "cubic", "c1": [-40.0, 80.0], "c2": [40.0, -80.0], "to": [120.0, 0.0]}, {"op": "line", "to": [120.0, 100.0]},
+            {"op": "line", "to": [-120.0, 100.0]}]}
+        cases = (("moon", quad, 125, (1 / 16, 3 / 16, 5 / 16, 7 / 16), lambda s: 36 + 134 * s - 134 * s * s),
+                 ("wave", cubic, 120, (1 / 16, 5 / 16, 11 / 16, 15 / 16), lambda s: 240 * s * (1 - s) * (1 - 2 * s)))
+        for name, shape, half, ts, curve_y in cases:
+            f = project(state(REGULAR, [mount(asset(name, [{"z": 80, "shapes": [shape]}]))]), target="projected_2d", viewport_px=128)
+            for t in ts:
+                ax = round(half * (2 * t - 1) / 0.02) * 0.02  # on the hit test's 1e-4 viewport grid (200 units per side)
+                y = curve_y((ax / half + 1) / 2)
+                for dy, inside in ((-0.12, False), (0.12, True)):
+                    hit = P.hit_test_iris_projection(f, round(ax / 200, 4), round(-(y + dy) / 200, 4))
+                    with self.subTest(shape=name, t=t, dy=dy):
+                        self.assertEqual(bool(hit) and hit["asset_id"] == name, inside)
+
     def test_iris_disc_keeps_the_true_rare_pupil_and_has_no_light(self):
         f = project(state(HEART), target="iris_disc", viewport_px=256)
         gem = f["eyes"][0]["gem"]

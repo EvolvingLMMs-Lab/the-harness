@@ -233,6 +233,27 @@ test("lens hits only inside its clip; the rim between clip and capsule is the ey
   assert.equal(hitTestIrisProjection(f, -0.33, 0).part, "eye");
 });
 
+test("curve hits follow the true bezier, not a polyline", () => {
+  const quad = { kind: "bezier", fill: "#6ce4fa", start: [-125, 36], segments: [
+    { op: "quad", c1: [0, 103], to: [125, 36] }, { op: "line", to: [125, 110] }, { op: "line", to: [-125, 110] }] };
+  const cubic = { kind: "bezier", fill: "#335577", start: [-120, 0], segments: [
+    { op: "cubic", c1: [-40, 80], c2: [40, -80], to: [120, 0] }, { op: "line", to: [120, 100] }, { op: "line", to: [-120, 100] }] };
+  const cases = [["moon", quad, 125, [1 / 16, 3 / 16, 5 / 16, 7 / 16], (s) => 36 + 134 * s - 134 * s * s],
+    ["wave", cubic, 120, [1 / 16, 5 / 16, 11 / 16, 15 / 16], (s) => 240 * s * (1 - s) * (1 - 2 * s)]];
+  const r4 = (v) => Math.round(v * 10000) / 10000;
+  for (const [name, shape, half, ts, curveY] of cases) {
+    const f = project(state(REGULAR, [mount(asset(name, [{ z: 80, shapes: [shape] }]))]), { target: "projected_2d", viewport_px: 128 });
+    for (const t of ts) {
+      const ax = Math.round(half * (2 * t - 1) / 0.02) * 0.02;
+      const y = curveY((ax / half + 1) / 2);
+      for (const [dy, inside] of [[-0.12, false], [0.12, true]]) {
+        const hit = hitTestIrisProjection(f, r4(ax / 200), r4(-(y + dy) / 200));
+        assert.equal(Boolean(hit) && hit.asset_id === name, inside, `${name} t=${t} dy=${dy}`);
+      }
+    }
+  }
+});
+
 test("rejections fail closed: markup, unknown keys, prototypes, accessors, sparse arrays, budgets, forbidden fields", () => {
   const layer = (extra = {}) => ({ z: 0, shapes: [ellipse(0, 0, 1, 1)], ...extra });
   const badLayers = [
