@@ -1,0 +1,91 @@
+{
+  "pack_id": "iris-studio-v1",
+  "version": 1,
+  "entry": "look/index.html",
+  "atlas_id": "atlas-natural-v7",
+  "trig_lut_sha256": "a27c332f93dac7313e2e0ec04c25edbb1198e028f962645bb1daefa8ae3ffd4e",
+  "asset_schema": "digital-asset-v1",
+  "asset_projection": {
+    "fields": [
+      "id",
+      "instance_seed",
+      "layers"
+    ],
+    "shapes": [
+      "ellipse",
+      "bezier"
+    ],
+    "eye_targets": [
+      0,
+      1
+    ]
+  },
+  "skeleton_3d": {
+    "frames": [
+      {
+        "name": "root",
+        "parent": null,
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "rx_deg": 0,
+        "ry_deg": 0,
+        "rz_deg": 0,
+        "scale": 1
+      },
+      {
+        "name": "optic_core",
+        "parent": "root",
+        "x": 0,
+        "y": -0.06,
+        "z": 0.1,
+        "rx_deg": 0,
+        "ry_deg": 0,
+        "rz_deg": 0,
+        "scale": 1
+      },
+      {
+        "name": "optic_0",
+        "parent": "optic_core",
+        "x": -0.22,
+        "y": 0,
+        "z": 0,
+        "rx_deg": 0,
+        "ry_deg": 0,
+        "rz_deg": 0,
+        "scale": 0.14
+      },
+      {
+        "name": "optic_1",
+        "parent": "optic_core",
+        "x": 0.22,
+        "y": 0,
+        "z": 0,
+        "rx_deg": 0,
+        "ry_deg": 0,
+        "rz_deg": 0,
+        "scale": 0.14
+      }
+    ],
+    "optical_frames": [
+      "optic_core",
+      "optic_0",
+      "optic_1"
+    ]
+  },
+  "gallery": {
+    "revision": 7,
+    "seed_domain": "ghost/iris/look/1\u0000",
+    "trigonometry": "native",
+    "daily": 100,
+    "scan_size": 100000,
+    "rare": 96,
+    "hearts": 7,
+    "sizes": [
+      24,
+      34,
+      128,
+      256
+    ]
+  }
+}
