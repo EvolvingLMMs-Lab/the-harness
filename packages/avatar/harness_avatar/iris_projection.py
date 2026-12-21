@@ -1447,9 +1447,11 @@ def _normalize(state: Any) -> dict[str, Any]:
     skin = _as_mapping(raw["skin"])
     if not isinstance(skin, Mapping):
         raise ValueError("state.skin: expected a mapping")
-    _reject_unknown(skin, ("schema", "pubkey_hex", "seed_hex", "iris_genome", "skeleton_3d", "bound_asset_opt", "witness_ext", "skin_hash", "signature_hex"), "state.skin")
-    if "witness_ext" in skin:
-        _sanitize(skin["witness_ext"], "state.skin.witness_ext")
+    _reject_unknown(skin, ("schema", "pubkey_hex", "seed_hex", "iris_genome", "skeleton_3d", "bound_asset_opt", "witness_ext",
+                           "skin_hash", "signature_hex"), "state.skin")
+    witness = skin.get("witness_ext")
+    if witness is not None and not (isinstance(witness, Mapping) and all(isinstance(k, str) for k in witness)):
+        raise ValueError("state.skin.witness_ext: expected an object or null")  # slice A's opaque, signed slot; never projected
     norm["skin_hash"] = _hex64(skin.get("skin_hash"))
     norm["seed_hex"] = _hex64(skin.get("seed_hex"))
     norm["pubkey_hex"] = _hex64(skin.get("pubkey_hex"))
@@ -1489,7 +1491,7 @@ def _bound_medium(raw: Any) -> dict[str, str] | None:
         medium = raw[name]
         if not isinstance(medium, Mapping):
             raise ValueError(f"skin.bound_asset_opt.{name}: expected a mapping")
-        _reject_unknown(medium, ("mime", "sha256", "uri", "inline"), f"skin.bound_asset_opt.{name}")
+        _reject_unknown(medium, ("mime", "sha256", "uri"), f"skin.bound_asset_opt.{name}")
         mime, sha, uri = medium.get("mime"), _hex64(medium.get("sha256")), medium.get("uri") or ""
         if uri:
             _check_str(uri, f"skin.bound_asset_opt.{name}.uri")

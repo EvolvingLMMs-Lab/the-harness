@@ -456,14 +456,23 @@ class Milestone3CrossSliceColdAcceptanceTests(unittest.TestCase):
         outputs = self._assert_py_node_parity(cases)
         self.assertEqual(len({o["frame"]["projection_hash"] for o in outputs}), len(cases))
 
-        # Malicious witness_ext (XSS & forbidden field) rejected fail-closed in BOTH Python and Node
-        bad_xss = copy.deepcopy(bare_state.to_dict())
-        bad_xss["skin"]["witness_ext"] = {"note": "<script>alert(1)</script>"}
-        bad_mood = copy.deepcopy(bare_state.to_dict())
-        bad_mood["skin"]["witness_ext"] = {"mood": "happy"}
+        # Non-object witness_ext & legacy inline bound_asset_opt rejected fail-closed in BOTH Python and Node,
+        # and witness_ext never perturbs projection_hash (opaque signed slot from M3A).
+        bare_without_witness = copy.deepcopy(bare_state.to_dict())
+        bare_without_witness["skin"].pop("witness_ext", None)
+        self.assertEqual(
+            project_iris_embodiment(bare_state.to_dict(), {"target": "iris_disc", "viewport_px": 34})["projection_hash"],
+            project_iris_embodiment(bare_without_witness, {"target": "iris_disc", "viewport_px": 34})["projection_hash"],
+        )
+        bad_witness_list = copy.deepcopy(bare_state.to_dict())
+        bad_witness_list["skin"]["witness_ext"] = [1, 2, 3]
+        bad_inline_media = copy.deepcopy(bare_state.to_dict())
+        bad_inline_media["skin"]["bound_asset_opt"] = {
+            "card": {"mime": "image/png", "sha256": "ab" * 32, "inline": "legacy"},
+        }
         reject_cases = [
-            {"name": "witness-xss", "state": bad_xss, "phys": {"target": "iris_disc", "viewport_px": 24}},
-            {"name": "witness-forbidden-mood", "state": bad_mood, "phys": {"target": "iris_disc", "viewport_px": 24}},
+            {"name": "witness-non-object", "state": bad_witness_list, "phys": {"target": "iris_disc", "viewport_px": 24}},
+            {"name": "bound-asset-inline-rejected", "state": bad_inline_media, "phys": {"target": "iris_disc", "viewport_px": 24}},
         ]
         for rc in reject_cases:
             with self.assertRaises(ValueError, msg=rc["name"]):
