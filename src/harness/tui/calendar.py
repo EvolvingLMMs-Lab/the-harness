@@ -19,7 +19,7 @@ from .agent import MARKS
 
 DAY = 86400
 KINDS = ("task", "goal", "reminder", "plan")
-REPEATS = ("", "daily", "weekly")
+REPEATS = ("", "daily", "weekdays", "weekly")
 KEYS = ["d", "w", "m", "t", "n", "j", "p", "k", "left", "right", "c", "a", "e", "x", "delete", "z", "o", "/"]
 HINT = "d w m view · t today · n p next/before · c create · Enter open · e edit · x remove · z undo · / search · o its own work · esc"
 MISSED = "◌"

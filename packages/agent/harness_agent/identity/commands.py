@@ -147,7 +147,7 @@ BUILTIN_WORKFLOWS: tuple[dict[str, Any], ...] = (
         "title_en": "Schedule task",
         "title_zh": "定时调度任务",
         "description_en": "Schedule a one-shot or recurring task on the identity calendar",
-        "description_zh": "在日历中创建一次性或每日/每周定时自动执行的任务",
+        "description_zh": "在日历中创建一次性或每日/工作日/每周定时自动执行的任务",
         "arg_hint_en": "<when> <task>",
         "arg_hint_zh": "<时间/频率> <任务>",
         "needs_arg": True,
@@ -156,9 +156,9 @@ BUILTIN_WORKFLOWS: tuple[dict[str, Any], ...] = (
             "[Slash command: /schedule]\n"
             "Schedule request: $ARGUMENTS\n\n"
             "Set up a scheduled execution on this identity's Calendar:\n"
-            "1. Parse the desired trigger time/cadence (one-shot time, daily, or weekly) and exact task prompt from the request.\n"
+            "1. Parse the desired trigger time/cadence (one-shot time, daily, weekdays, or weekly) and exact task prompt from the request.\n"
             "2. If time or recurrence is ambiguous, ask one brief clarifying question before creating it.\n"
-            "3. Record the planned entry on the identity's calendar (kind='task' or 'reminder', with repeat='daily'/'weekly' when recurring) so The Harness wakes automatically when due.\n"
+            "3. Record the planned entry on the identity's calendar (kind='task' or 'reminder', with repeat='daily'/'weekdays'/'weekly' when recurring) so The Harness wakes automatically when due.\n"
             "4. Confirm the scheduled title, next run time, and recurrence briefly."
         ),
     },

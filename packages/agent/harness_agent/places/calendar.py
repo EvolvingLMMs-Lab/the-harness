@@ -3,7 +3,7 @@
 Two kinds of entries, shown together on a week:
 
     planned   what the owner or it put on it (calendar.json): goals, tasks, reminders, what
-              it arranged for itself; `at` (and `until`), `repeat` "daily" or "weekly" or
+              it arranged for itself; `at` (and `until`), `repeat` "daily", "weekdays", "weekly" or
               none, `by` owner or agent. An entry can be changed (update: its title, times,
               kind) and removed; a removed one is kept for a while and can be put back.
               An entry put at a time that has passed already (added there, or moved there)
@@ -33,9 +33,9 @@ from harness_agent.places.chats import MAIN
 from harness_agent.memory.state import read, save
 
 KINDS = ("goal", "task", "reminder", "plan")
-_REPEAT_SECONDS = {"daily": 86400, "weekly": 7 * 86400}
+_REPEAT_SECONDS = {"daily": 86400, "weekdays": 7 * 86400 // 5, "weekly": 7 * 86400}
 # A repeat keeps its local wall-clock time: it steps in calendar days, not elapsed seconds,
-# so a daily 09:00 stays at 09:00 across a daylight-saving change.
+# so a daily/weekdays 09:00 stays at 09:00 across a daylight-saving change.
 _REPEAT_DAYS = {"daily": 1, "weekly": 7}
 REPEATS = (None, *_REPEAT_SECONDS)
 MORNING = 6
@@ -66,18 +66,34 @@ def iso(seconds) -> str:
 def _nth_occurrence(row, k):
     """Start of the k-th occurrence (0 is the first): the first's local date and time moved by
     whole days. A local time that does not exist that day (skipped by a daylight-saving change)
-    lands just after the gap; one that exists twice is the first of the two."""
+    lands just after the gap; one that exists twice is the first of the two.
+    For `weekdays` (Mon–Fri), if `at` falls on Sat/Sun, occurrence 0 snaps to the next Monday."""
+    repeat = row.get("repeat")
+    if repeat == "weekdays":
+        base = datetime.fromtimestamp(row["at"])
+        wd = base.weekday()
+        if wd < 5:
+            if k == 0:
+                return row["at"]
+            weeks, rem = divmod(wd + k, 5)
+            delta_days = weeks * 7 + (rem - wd)
+        else:
+            first_offset = 7 - wd   # Sat -> +2 (Mon), Sun -> +1 (Mon)
+            weeks, rem = divmod(k, 5)
+            delta_days = first_offset + weeks * 7 + rem
+        return (base + timedelta(days=delta_days)).timestamp()
     if k == 0:
         return row["at"]   # exactly as given: adding days would drop which of two 01:30s it was
-    days = _REPEAT_DAYS[row["repeat"]]
+    days = _REPEAT_DAYS[repeat]
     return (datetime.fromtimestamp(row["at"]) + timedelta(days=days * k)).timestamp()
 
 
 def _occurrences(row, low, high):
     """(k, start) of each occurrence of a repeating entry starting in [low, high)."""
     step = _REPEAT_SECONDS[row["repeat"]]
-    # One step of slack: a local day is 23 to 25 hours, so the estimate can be off by one.
-    k = max(0, int((low - row["at"]) // step) - 1)
+    # Slack covers DST (23-25h days) and 3-day weekend gaps for weekdays repeats.
+    slack = 3 if row.get("repeat") == "weekdays" else 1
+    k = max(0, int((low - row["at"]) // step) - slack)
     found = []
     while True:
         at = _nth_occurrence(row, k)
@@ -91,10 +107,12 @@ def _occurrences(row, low, high):
 def _occurrence_at(row, when):
     """Scheduled start of the latest occurrence at a time, or the first if still upcoming."""
     step = _REPEAT_SECONDS.get(row.get("repeat"))
-    start = row["at"]
-    if not step or when <= start:
-        return start
-    k = int((when - start) // step)
+    if not step:
+        return row["at"]
+    first = _nth_occurrence(row, 0)
+    if when <= first:
+        return first
+    k = max(0, int((when - first) // step))
     while k > 0 and _nth_occurrence(row, k) > when:
         k -= 1
     while _nth_occurrence(row, k + 1) <= when:
@@ -203,7 +221,7 @@ class Calendar:
         if kind not in KINDS:
             raise ValueError(f"an entry's kind is one of {', '.join(KINDS)}")
         if repeat not in REPEATS:
-            raise ValueError("repeat is daily, weekly or nothing")
+            raise ValueError("repeat is daily, weekdays, weekly or nothing")
         if not str(title or "").strip():
             raise ValueError("an entry needs a title")
         now = self.life.clock()
@@ -258,7 +276,7 @@ class Calendar:
                 row["kind"] = changes["kind"]
             if "repeat" in changes:
                 if changes["repeat"] not in REPEATS:
-                    raise Problem("repeat is daily, weekly or nothing", f"not {changes['repeat']!r}", code="calendar_repeat")
+                    raise Problem("repeat is daily, weekdays, weekly or nothing", f"not {changes['repeat']!r}", code="calendar_repeat")
                 changed = changes["repeat"] != row.get("repeat")
                 if changed:
                     row.pop("occurrence_results", None)
@@ -477,6 +495,8 @@ class Calendar:
                 if row["at"] > now or (row.get("done") and not row.get("repeat")):
                     continue
                 latest = _occurrence_at(row, now)
+                if latest > now:
+                    continue
                 if row.get("done") and _handled_through(row) >= latest:
                     continue
                 found.append({**row, "due_at": latest})

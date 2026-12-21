@@ -178,3 +178,43 @@ class RepeatLocalTimeTests(TestCase):
         starts = [r["start"] for r in week["entries"] if r.get("planned")]
         self.assertEqual(starts[0], second)
         self.assertEqual(self.local(starts[1]), datetime(2026, 11, 2, 1, 30))
+
+    def test_weekdays_repeat_skips_weekends_and_keeps_local_time_across_dst(self):
+        # 2026-03-06 is Friday; DST springs forward on Sunday 2026-03-08.
+        calendar, _ = self.calendar(datetime(2026, 3, 5, 8))
+        entry = calendar.add("weekday sync", datetime(2026, 3, 6, 9), until=datetime(2026, 3, 6, 9, 30), repeat="weekdays")
+        week = calendar.week(start=datetime(2026, 3, 6).timestamp(), end=datetime(2026, 3, 16).timestamp())
+        starts = [self.local(r["start"]) for r in week["entries"] if r.get("planned")]
+        self.assertEqual(starts, [
+            datetime(2026, 3, 6, 9),   # Fri
+            datetime(2026, 3, 9, 9),   # Mon (after DST spring-forward, still 09:00 local)
+            datetime(2026, 3, 10, 9),  # Tue
+            datetime(2026, 3, 11, 9),  # Wed
+            datetime(2026, 3, 12, 9),  # Thu
+            datetime(2026, 3, 13, 9),  # Fri
+        ])
+        # Does not fire on Saturday or Sunday; fires on Monday 09:00.
+        self.assertEqual([self.local(d["due_at"]) for d in calendar.due(datetime(2026, 3, 6, 9, 5).timestamp())],
+                         [datetime(2026, 3, 6, 9)])
+        self.assertEqual(calendar.peek_due(datetime(2026, 3, 7, 12).timestamp()), [])
+        self.assertEqual(calendar.peek_due(datetime(2026, 3, 8, 12).timestamp()), [])
+        self.assertEqual([(d["id"], self.local(d["due_at"])) for d in calendar.peek_due(datetime(2026, 3, 9, 9, 1).timestamp())],
+                         [(entry["id"], datetime(2026, 3, 9, 9))])
+
+    def test_weekdays_repeat_started_on_weekend_snaps_to_monday(self):
+        # 2026-12-26 is Saturday; first weekday occurrence must be Monday 2026-12-28 11:00.
+        calendar, _ = self.calendar(datetime(2026, 12, 25, 8))
+        entry = calendar.add("progress digest", datetime(2026, 12, 26, 11), repeat="weekdays")
+        self.assertEqual(calendar.peek_due(datetime(2026, 12, 26, 12).timestamp()), [])
+        self.assertEqual(calendar.peek_due(datetime(2026, 12, 27, 12).timestamp()), [])
+        self.assertEqual([(d["id"], self.local(d["due_at"])) for d in calendar.peek_due(datetime(2026, 12, 28, 11, 1).timestamp())],
+                         [(entry["id"], datetime(2026, 12, 28, 11))])
+        week = calendar.week(start=datetime(2026, 12, 26).timestamp(), end=datetime(2027, 1, 2).timestamp())
+        starts = [self.local(r["start"]) for r in week["entries"] if r.get("planned")]
+        self.assertEqual(starts, [
+            datetime(2026, 12, 28, 11),  # Mon
+            datetime(2026, 12, 29, 11),  # Tue
+            datetime(2026, 12, 30, 11),  # Wed
+            datetime(2026, 12, 31, 11),  # Thu
+            datetime(2027, 1, 1, 11),    # Fri
+        ])

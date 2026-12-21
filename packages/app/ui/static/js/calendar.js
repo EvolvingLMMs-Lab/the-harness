@@ -329,7 +329,7 @@ function schedulesView(body) {
     for (const e of planned) { if (seen.has(e.id)) continue; seen.add(e.id); uniq.push(e) }
     body.innerHTML = `<div class="pc-sched">${uniq.map((e) => `<div class="sched-row">
         <i class="sw ${cls(e)}"></i>
-        <div class="sched-main"><b>${esc(e.title)}</b><small>${esc(span(e))}${e.repeat ? ` · ${e.repeat === 'daily' ? tt('每天', 'Daily') : tt('每周', 'Weekly')}` : ''}${e.note ? ` · ${esc(e.note)}` : ''}</small></div>
+        <div class="sched-main"><b>${esc(e.title)}</b><small>${esc(span(e))}${e.repeat ? ` · ${e.repeat === 'daily' ? tt('每天', 'Daily') : e.repeat === 'weekdays' ? tt('每个工作日', 'Weekdays') : tt('每周', 'Weekly')}` : ''}${e.note ? ` · ${esc(e.note)}` : ''}</small></div>
         <span class="sched-kind">${esc((KINDS.find((k) => k[0] === e.kind) || ['', e.kind, e.kind])[tt(1, 2)])}</span>
         ${mine(e) ? `<div class="sched-acts">
             <button type="button" class="b quiet" data-sched-edit="${esc(e.id)}">${tt('编辑', 'Edit')}</button>
@@ -580,7 +580,7 @@ function card(e, target, container = null) {
     box.innerHTML = (container ? `<button type="button" class="pc-group-back" data-back>← ${esc(groupTime(groups[+target.dataset.group]))}</button>` : '')
         + `<div class="ph"><i class="sw ${c}"></i><b>${esc(e.title)}</b><span class="pt">`
         + (mine(e) ? ic('edit', tt('编辑', 'Edit'), { keys: 'E', attrs: 'data-edit' }) + ic('trash', tt('删除', 'Delete'), { keys: 'Delete', attrs: 'data-delete' }) : '')
-        + ic('close', tt('关闭', 'Close'), { keys: 'Esc', attrs: 'data-close' }) + `</span></div><p>${esc(span(e))}${e.repeat ? ` · ${e.repeat === 'daily' ? tt('每天', 'every day') : tt('每周', 'every week')}` : ''}</p>`
+        + ic('close', tt('关闭', 'Close'), { keys: 'Esc', attrs: 'data-close' }) + `</span></div><p>${esc(span(e))}${e.repeat ? ` · ${e.repeat === 'daily' ? tt('每天', 'every day') : e.repeat === 'weekdays' ? tt('每个工作日', 'every weekday') : tt('每周', 'every week')}` : ''}</p>`
         + `<dl><dt>${tt('谁', 'Who')}</dt><dd>${esc(what)}</dd>`
         + (kind ? `<dt>${tt('种类', 'Kind')}</dt><dd>${esc(tt(kind[1], kind[2]))}</dd>` : '')
         + (oc ? `<dt>${tt('结果', 'Outcome')}</dt><dd><span class="oc ${esc(oc)}">${esc(statusText(oc))}</span>${e.refused ? ' ' + esc(tt('安全层拒绝了其中一步', 'the safety layer refused a step')) : ''}${oc === 'missed' ? ' ' + esc(tt('已过期，未执行', 'Expired (not run)')) : ''}</dd>` : e.planned && date(e.start) > new Date() ? `<dt>${tt('结果', 'Outcome')}</dt><dd>${tt('尚未到期', 'Not due yet')}</dd>` : '')
@@ -661,10 +661,11 @@ function form({ title: name = '', start, end, kind = 'task', repeat = null, note
     const kindOpts = KINDS.map(([k, z, e]) => ({ value: k, label: tt(z, e) }))
     if (!kindOpts.some((o) => o.value === kind)) kindOpts.push({ value: String(kind), label: String(kind) })
     const curKind = kindOpts.find((o) => o.value === kind) || kindOpts[0]
-    const repVal = repeat === 'daily' || repeat === 'weekly' ? repeat : ''
+    const repVal = repeat === 'daily' || repeat === 'weekdays' || repeat === 'weekly' ? repeat : ''
     const repOpts = [
         { value: '', label: tt('不重复', 'Does not repeat') },
         { value: 'daily', label: tt('每天', 'Every day') },
+        { value: 'weekdays', label: tt('每个工作日（周一至周五）', 'Every weekday (Mon–Fri)') },
         { value: 'weekly', label: tt('每周', 'Every week') },
     ]
     const curRep = repOpts.find((o) => o.value === repVal) || repOpts[0]
