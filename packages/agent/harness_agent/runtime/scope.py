@@ -11,13 +11,15 @@ One identity owns a single scope tree:
     external domain (strict L4 isolation; disjoint from private):
         ("external", "place:<place_id>", "thing:<t>")    # shared multi-participant channel/group
 
-Two unified axioms (zero `if chat == "main"` special cases):
-1. One-way downward read visibility:
-   `viewer` may read `target` iff both share the same domain AND `viewer.path` is a prefix of `target.path`.
-2. Local write ownership:
-   Each scope writes only inside its own workspace (`actor_folder`). Writing into another
-   registered FolderPlace outside `actor.place` is refused at L4 — delegate to the owning
-   `place:<id>` scope via shared memory, intentions, or calendar instead.
+Two unified principles (zero `if chat == "main"` special cases):
+1. One-way downward conversation visibility:
+   `viewer` may read `target` chat history iff both share the same domain AND `viewer.path`
+   is a prefix of `target.path`.
+2. Consistent per-place target attribution:
+   Every touched local path maps deterministically to its owning `Space` so authority is
+   evaluated uniformly against the target place's `proactive` policy, disk quota, and scoped
+   `Norm_t(place_id)` across all private conversations (never fragmented by chat tab), while
+   `external` scopes remain strictly isolated to their own room.
 """
 from __future__ import annotations
 
@@ -284,10 +286,11 @@ def can_write_folder(
     actor_folder: str | Path | None,
     registered_places: dict[str, str | Path],
 ) -> tuple[bool, str | None]:
-    """Axiom 2: write ownership is local to `actor`'s own workspace.
+    """Check whether `target_path` lies inside `actor`'s own bound workspace or another
+    registered FolderPlace.
 
-    Returns `(True, None)` when allowed, or `(False, owner_place_id)` when `target_path`
-    falls inside a registered FolderPlace owned by a different scope.
+    Returns `(True, None)` when inside `actor`'s own workspace (or unregistered), or
+    `(False, place_id)` identifying the other registered FolderPlace that owns `target_path`.
     """
     if not target_path:
         return True, None
@@ -709,7 +712,7 @@ class Space:
     kind: str                    # "workspace" | "folder" | "ssh" | "desktop" | "browser" | "space" | "unconnected"
     root: str | None             # normalized local directory root (None for non-folder/unconnected)
     proactive: str               # "off" | "learn" | "do"
-    own_place: bool              # True iff actor's scope owns writes in this space
+    own_place: bool              # True iff this space is the actor's currently bound place/room
     name: str
     quota_enforced: bool = False
     place_id: str | None = None  # registered place id for norms/delegation hints (None for workspace/unconnected)
@@ -812,7 +815,7 @@ def _resolve_linked_git_worktree_owner(
 
     Walks upward strictly within the `workspace` root so repository-scoped actions (`git`
     mutations/pushes/branch deletes, `gh pr ...`, publishes) obey the source FolderPlace's
-    Axiom 2 write ownership and scoped norms, while ordinary workspace file edits and temp
+    proactive policy and scoped norms, while ordinary workspace file edits and temp
     directory cleanups remain governed by `workspace`.
     """
     raw = str(path or base_dir or table.default_cwd or "").strip()
@@ -1229,7 +1232,7 @@ def _is_safe_ro_handle_usage(
 
 def _inspect_python_snippet_paths(code: str) -> _PythonSnippetAnalysis:
     """AST-classify string literal paths in a `python -c` snippet into read-only/import-only
-    vs mutating paths under strict Axiom 2 fail-closed rules."""
+    vs mutating paths under fail-closed target-space attribution rules."""
     if _python_snippet_is_readonly(code):
         return _PythonSnippetAnalysis(
             is_readonly=True,
@@ -1890,8 +1893,9 @@ def _analyze_shell_segments(
                 continue
             j += 1
 
-        # 8c. Axiom 2 foreign-folder scan across non-URL argument text (catches mutating scripts
-        #     referencing another registered FolderPlace root directly). When `python -c <code>`
+        # 8c. Cross-folder target attribution scan across non-URL argument text (catches mutating
+        #     scripts referencing another registered FolderPlace root directly so that target
+        #     place's proactive policy and scoped norms are enforced). When `python -c <code>`
         #     was AST-verified above, `<code>` itself has already been exhaustively classified by
         #     AST into read-only vs mutating paths, so only non-`-c` arguments need raw text scanning.
         if seg_effect != "read" and args:

@@ -3429,10 +3429,11 @@ class Life(
         if not quota_ok:
             return False, quota_reason
 
-        verdict, reason = safety.combine_verdicts(
-            self._check_space(chat, target.space, presented["verb"], effect=target.effect)
+        evaluated = [
+            (target, self._check_space(chat, target.space, presented["verb"], effect=target.effect))
             for target in targets
-        )
+        ]
+        verdict, reason = safety.combine_verdicts(vr for _, vr in evaluated)
         level = self.levels.get(chat, "own")
         explicit_host_ask = bool(
             isinstance(request, dict)
@@ -3474,9 +3475,11 @@ class Life(
         ):
             if cand and cand not in bt_aliases:
                 bt_aliases.append(cand)
-        card_place = next(
-            (t.space.place_id for t in targets if t.space.place_id),
-            space_table.default_space.place_id,
+        card_place = (
+            next((t.space.place_id for t, (v, _) in evaluated if v == verdict and t.space.place_id), None)
+            or next((t.space.place_id for t in targets if t.effect != "read" and t.space.place_id), None)
+            or next((t.space.place_id for t in targets if t.space.place_id), None)
+            or space_table.default_space.place_id
         )
         bt_blocked = self._check_action_stop(
             chat,

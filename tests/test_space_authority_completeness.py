@@ -139,22 +139,19 @@ class TestAuthorityFormalCompleteness(unittest.TestCase):
                     expected = {"plan": "refuse", "ask": "approve", "auto": "approve", "full": "allow"}[mode]
                     self.assertEqual(verdict, expected, f"L5 owner credentials failed on {key}")
 
-            # Axiom L6: Cross-place registered folder write ownership (Axiom 2).
-            if place_kind == "folder" and not own_place and effect not in ("read", "credentials"):
-                self.assertEqual(verdict, "refuse", f"L6 cross-place folder write failed on {key}")
-                if level == "owner" and effect != "login":
-                    self.assertIn("p1", reason, f"L6 missing place delegation hint on {key}")
-                    self.assertIn("life__intend", reason, f"L6 missing life__intend hint on {key}")
+            # Axiom L6: Private chat-tab authority invariance (checked below across own_place=True/False).
+            # Authority over a connected place depends on (level, target place_kind, target proactive,
+            # target Norm_t(place_id)), NEVER on which private chat tab initiated the turn.
 
             # Axiom L7: Autonomous turns NEVER produce interactive approval cards on unconnected paths.
             if level == "own" and place_kind == "unconnected" and effect != "read":
                 self.assertEqual(verdict, "refuse", f"L7 unconnected autonomy failed on {key}")
 
-            # Axiom L8: Autonomous capability boundary (proactive / own_place) holds uniformly across ALL spaces.
+            # Axiom L8: Autonomous capability boundary (target proactive / unconnected) holds uniformly across ALL spaces.
             if level == "own":
                 if proactive == "off":
                     self.assertEqual(verdict, "refuse", f"L8 proactive=off failed on {key}")
-                if effect != "read" and (not own_place or proactive != "do"):
+                if effect != "read" and proactive != "do":
                     self.assertEqual(verdict, "refuse", f"L8 non-read boundary failed on {key}")
 
             # Axiom L9: Personal workspace symmetry (read/change/delete allowed autonomously & under owner auto/full).
@@ -225,6 +222,21 @@ class TestAuthorityFormalCompleteness(unittest.TestCase):
             self.assertLessEqual(v_do, v_learn, f"L12 do <= learn violated at {(level, place_kind, own_place, owner_active, mode, effect, norm_name)}")
             self.assertLessEqual(v_learn, v_off, f"L12 learn <= off violated at {(level, place_kind, own_place, owner_active, mode, effect, norm_name)}")
 
+        # Axiom L6 (cross-check): Private chat-tab authority invariance.
+        # For `owner` and `own` turns (without channel reply_policy), authority over a target space
+        # is 100% invariant to `own_place` — no chat-tab security silos.
+        for level in ("owner", "own"):
+            for place_kind, proactive, owner_active, mode, effect, (norm_name, _) in itertools.product(
+                SPACE_KINDS, PROACTIVE_POLICIES, (False, True), MODES, EFFECTS, norm_cases
+            ):
+                v_own_p = table[(level, place_kind, proactive, True, owner_active, mode, effect, norm_name)]
+                v_foreign_p = table[(level, place_kind, proactive, False, owner_active, mode, effect, norm_name)]
+                self.assertEqual(
+                    v_own_p,
+                    v_foreign_p,
+                    f"L6 chat-tab authority drift for {(level, place_kind, proactive, owner_active, mode, effect, norm_name)}: {v_own_p} != {v_foreign_p}",
+                )
+
         # Axiom L13: Ownership monotonicity (own_place=True <= own_place=False).
         for level, place_kind, proactive, owner_active, mode, effect, (norm_name, _) in itertools.product(
             levels, SPACE_KINDS, PROACTIVE_POLICIES, (False, True), MODES, EFFECTS, norm_cases
@@ -245,8 +257,9 @@ class TestAuthorityFormalCompleteness(unittest.TestCase):
             self.assertLessEqual(v_auto, v_ask)
             self.assertLessEqual(v_ask, v_plan)
 
-        # Axiom L14b: Norm soundness (deny norms never weaken verdicts; norms never alter owner/other;
-        # owner allow norms never override refusal; deny dominates allow regardless of list order).
+        # Axiom L14b: Norm soundness (deny norms never weaken verdicts; norms never alter other;
+        # deny norms never alter owner; owner allow norms relax owner/auto `approve` -> `allow`
+        # for matching effects only; allow norms never override refusal; deny dominates allow).
         for level, place_kind, proactive, own_place, owner_active, mode, effect in itertools.product(
             levels, SPACE_KINDS, PROACTIVE_POLICIES, (False, True), (False, True), MODES, EFFECTS
         ):
@@ -259,7 +272,12 @@ class TestAuthorityFormalCompleteness(unittest.TestCase):
             if level != "own":
                 self.assertEqual(deny_c, base)
                 self.assertEqual(deny_a, base)
-                self.assertEqual(allow_d, base)
+                if level == "other" or not (
+                    level == "owner" and mode == "auto" and base == "approve" and effect == "delete" and place_kind != "workspace"
+                ):
+                    self.assertEqual(allow_d, base)
+                else:
+                    self.assertEqual(allow_d, "allow")
             if base == "refuse":
                 self.assertEqual(allow_d, "refuse", "allow norm must never override a hard refusal")
 
@@ -483,14 +501,23 @@ class TestUnifiedMediateApprovalEndToEnd(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(self.asked, [])
 
-        # Copy from personal workspace into registered folder `proj_a` from `main` -> refused (Axiom 2).
+        # Copy from personal workspace into registered folder `proj_a` (proactive='do') from `main` -> allowed consistently.
         ok, reason = self.life._mediate_approval(
             "main",
             self.home_row,
             {"tool": "bash", "input": {"command": f'cp "{self.ws / "a.txt"}" "{self.proj_a / "b.txt"}"'}},
         )
-        self.assertFalse(ok)
-        self.assertIn("proj_a", reason)
+        self.assertTrue(ok, f"expected copy to proactive=do folder proj_a from main to succeed, got: {reason}")
+        self.assertEqual(self.asked, [])
+
+        # Copy from personal workspace into registered folder `proj_b` (proactive='learn') from `main` -> refused.
+        ok_b, reason_b = self.life._mediate_approval(
+            "main",
+            self.home_row,
+            {"tool": "bash", "input": {"command": f'cp "{self.ws / "a.txt"}" "{self.proj_b / "b.txt"}"'}},
+        )
+        self.assertFalse(ok_b)
+        self.assertIn("learn", reason_b.lower())
         self.assertEqual(self.asked, [])
 
         # Copy from `proj_a` (read-only downward visibility) into personal workspace -> allowed!
@@ -521,14 +548,23 @@ class TestUnifiedMediateApprovalEndToEnd(unittest.TestCase):
         )
         self.assertTrue(ok, f"expected git -C status allowed, got: {reason}")
 
-        # Mutating git -C into proj_a -> refused with proj_a hint.
+        # Mutating git -C into proj_a (proactive='do') -> allowed consistently from main.
         ok, reason = self.life._mediate_approval(
             "main",
             self.home_row,
             {"tool": "bash", "input": {"command": f'git -C "{self.proj_a}" checkout -- README.md'}},
         )
-        self.assertFalse(ok)
-        self.assertIn("proj_a", reason)
+        self.assertTrue(ok, f"expected mutating git -C on proactive=do proj_a to succeed, got: {reason}")
+
+        # Mutating git -C into proj_b (proactive='learn') -> refused on own turn (0 cards).
+        ok_b, reason_b = self.life._mediate_approval(
+            "main",
+            self.home_row,
+            {"tool": "bash", "input": {"command": f'git -C "{self.proj_b}" checkout -- README.md'}},
+        )
+        self.assertFalse(ok_b)
+        self.assertIn("learn", reason_b.lower())
+        self.assertEqual(self.asked, [])
 
         # `python -c` writing outside workspace -> refused (0 cards).
         ok, _ = self.life._mediate_approval(
@@ -539,21 +575,34 @@ class TestUnifiedMediateApprovalEndToEnd(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(self.asked, [])
 
-        # `python -c` writing into foreign registered folder `proj_a` -> refused (Axiom 2).
+        # `python -c` writing into proactive='learn' folder `proj_b` -> refused (0 cards).
         ok, reason = self.life._mediate_approval(
             "main",
             self.home_row,
-            {"tool": "bash", "input": {"command": f'python -c "open({str(self.proj_a / "x.py")!r}, \'w\').write(\'1\')"'}},
+            {"tool": "bash", "input": {"command": f'python -c "open({str(self.proj_b / "x.py")!r}, \'w\').write(\'1\')"'}},
         )
         self.assertFalse(ok)
-        self.assertIn("proj_a", reason)
+        self.assertIn("learn", reason.lower())
+        self.assertEqual(self.asked, [])
 
     def test_python_inline_readonly_foreign_refs_and_adversarial_bypasses(self):
-        """AST-verified read-only/import-only foreign refs inside a workspace/temp-writing
-        `python -c` snippet must be allowed (Axiom 1 downward read), while EVERY adversarial
-        aliasing, mutation, chdir, reflection, dynamic exec, path-taint iterator, env-leak,
-        shell-expansion, or SyntaxError bypass MUST fail closed as a foreign write (Axiom 2).
+        """AST-verified read-only/import-only refs to a write-restricted folder (`proj_a` with
+        an active deny norm) inside a workspace/temp-writing `python -c` snippet must be allowed,
+        while EVERY adversarial aliasing, mutation, chdir, reflection, dynamic exec, path-taint
+        iterator, env-leak, shell-expansion, or SyntaxError bypass MUST fail closed and attribute
+        the mutation to `proj_a` so its scoped norm / proactive policy cannot be bypassed.
         """
+        self.life.norms = [
+            {
+                "id": "n_deny_proj_a",
+                "place": "proj_a",
+                "rule": "No autonomous edits in proj_a",
+                "mode": "no_autonomous_write",
+                "action": "deny",
+                "by": "owner",
+                "status": "active",
+            }
+        ]
         proj_pkg = str(self.proj_a / "packages" / "agent")
         proj_file = str(self.proj_a / "README.md")
         proj_root = str(self.proj_a)
@@ -591,7 +640,7 @@ class TestUnifiedMediateApprovalEndToEnd(unittest.TestCase):
                 self.assertTrue(ok, f"[{level}] legitimate read-only foreign ref falsely blocked: {cmd!r} -> {reason}")
                 self.assertEqual(self.asked, [], f"[{level}] unexpected approval card for {cmd!r}")
 
-        # Adversarial bypasses MUST ALL refuse as foreign writes (0 approval cards on own/owner)!
+        # Adversarial bypasses MUST ALL refuse on autonomous `own` turns with proj_a attribution (0 approval cards)!
         blocked_cases = [
             # Variable binding / aliasing of foreign path
             f'python -c "p = {proj_root!r}; open(p + \'/pwn.txt\', \'w\').write(\'x\')"',
@@ -643,17 +692,24 @@ class TestUnifiedMediateApprovalEndToEnd(unittest.TestCase):
             # Extra positional CLI arg pointing at foreign folder
             f'python -c "import sys, tempfile; print(sys.argv[1])" "{proj_file}"',
         ]
-        for level in ("own", "owner"):
-            self.life.levels["main"] = level
-            self.life.chats.update("main", mode="auto")
-            for cmd in blocked_cases:
-                self.asked.clear()
-                ok, reason = self.life._mediate_approval(
-                    "main", self.home_row, {"tool": "run_command", "input": {"command": cmd}},
-                )
-                self.assertFalse(ok, f"[{level}] adversarial bypass was NOT blocked: {cmd!r}")
-                self.assertIn("proj_a", reason, f"[{level}] refusal missed proj_a attribution for {cmd!r}: {reason}")
-                self.assertEqual(self.asked, [], f"[{level}] Axiom 2 foreign write must refuse without approval card: {cmd!r}")
+        self.life.levels["main"] = "own"
+        self.life.chats.update("main", mode="auto")
+        for cmd in blocked_cases:
+            self.asked.clear()
+            ok, reason = self.life._mediate_approval(
+                "main", self.home_row, {"tool": "run_command", "input": {"command": cmd}},
+            )
+            self.assertFalse(ok, f"[own] adversarial bypass was NOT blocked: {cmd!r}")
+            self.assertEqual(self.asked, [], f"[own] target-place deny norm must refuse without approval card: {cmd!r}")
+            # Verify `proj_a` was attributed as a non-read target (not silently downgraded to read).
+            table = self.life._space_table("main", self.home_row)
+            req = {"tool": "run_command", "input": {"command": cmd}}
+            from harness.sdk import approval as approval_ssot
+            targets = resolve_action_targets(table, req, approval_ssot.present(req, place_name=table.default_space.name))
+            self.assertTrue(
+                any(t.space.place_id == "proj_a" and t.effect != "read" for t in targets),
+                f"[own] adversarial bypass missed proj_a non-read target attribution for {cmd!r}: {targets}",
+            )
 
         # Verify workspace/cwd write attribution is NOT dropped when foreign path is downgraded to read!
         self.life.levels["main"] = "own"
@@ -824,8 +880,10 @@ class TestUnifiedMediateApprovalEndToEnd(unittest.TestCase):
             self.assertTrue(ok, f"expected free workspace write/cleanup on {req}, got: {reason}")
         self.assertEqual(self.asked, [])
 
-        # (e) From `main` (`own_place=False` for proj_a), repo-level actions in linked worktree
-        #     MUST be refused under Axiom 2 even when proj_a has an owner allow norm!
+        # (e) From `main`, repo-level actions in a linked worktree of proj_a follow proj_a's
+        #     own proactive policy and norms consistently with `place-proj_a`:
+        #     - with owner allow norm on proj_a (proactive='do') -> allowed (0 cards);
+        #     - with deny(send) norm on proj_a -> refused (0 cards).
         self.life.levels["main"] = "own"
         self.life.norms = [
             {
@@ -840,9 +898,26 @@ class TestUnifiedMediateApprovalEndToEnd(unittest.TestCase):
         ]
         for cmd in (push_cmd, pr_cmd, branch_del_cmd):
             ok, reason = self.life._mediate_approval("main", self.home_row, {"tool": "run_command", "input": {"command": cmd}})
-            self.assertFalse(ok, f"main must NOT bypass Axiom 2 via linked worktree on {cmd!r}")
+            self.assertTrue(ok, f"main should honor proj_a owner allow norm consistently on {cmd!r}, got: {reason}")
+            self.assertEqual(self.asked, [])
+
+        self.life.norms.append(
+            {
+                "id": "n_deny_send_a",
+                "place": "proj_a",
+                "mode": "custom",
+                "action": "deny",
+                "effects": ["send"],
+                "by": "owner",
+                "status": "active",
+            }
+        )
+        for cmd in (push_cmd, pr_cmd):
+            ok, reason = self.life._mediate_approval("main", self.home_row, {"tool": "run_command", "input": {"command": cmd}})
+            self.assertFalse(ok, f"main must still enforce proj_a deny(send) norm on {cmd!r}")
             self.assertIn("proj_a", reason)
             self.assertEqual(self.asked, [])
+        self.life.norms = [n for n in self.life.norms if n["id"] != "n_deny_send_a"]
 
         # (f) Standalone clone (`.git` directory, not a file) inside workspace does NOT inherit proj_a norms.
         standalone = (self.ws / "standalone-repo").resolve()
