@@ -991,6 +991,66 @@ class Milestone3CrossSliceColdAcceptanceTests(unittest.TestCase):
                 out["name"],
             )
 
+    def test_09_cross_outfit_same_asset_id_coexistence_via_uid(self) -> None:
+        # Cross-slice regression for #645/#657: multiple frozen M3C outfits sharing raw part IDs
+        # must coexist cleanly in ONE M3A AssetLedger keyed by asset.uid, require uid disambiguation
+        # on ambiguous names, and mount + project identically across Python and Node.
+        outfits = self.pack_data["outfits"]
+        by_id: dict[str, list[tuple[int, dict]]] = {}
+        for idx, entry in enumerate(outfits):
+            for raw_asset in entry["assets"]:
+                by_id.setdefault(raw_asset["id"], []).append((idx, raw_asset))
+        shared_id, entries = next((aid, items) for aid, items in by_id.items() if len(items) >= 2)
+        (_, raw_a), (_, raw_b) = entries[0], entries[1]
+
+        sk1 = _deterministic_seed(111)
+        sk2 = _deterministic_seed(112)
+        skin1 = create_iris_skin(sk1)
+        skin2 = create_iris_skin(sk2)
+
+        asset_a = mint_asset(
+            sk1,
+            asset_id=shared_id,
+            descriptor={"layers": raw_a["layers"]},
+            instance_seed=raw_a["instance_seed"],
+        )
+        asset_b = mint_asset(
+            sk2,
+            asset_id=shared_id,
+            descriptor={"layers": raw_b["layers"]},
+            instance_seed=raw_b["instance_seed"],
+        )
+        self.assertEqual(asset_a.asset_id, asset_b.asset_id)
+        self.assertNotEqual(asset_a.uid, asset_b.uid)
+
+        ledger = AssetLedger()
+        ledger.accept(asset_a)
+        ledger.accept(asset_b)
+        self.assertEqual(len(ledger), 2)
+        self.assertEqual(len(ledger.named(shared_id)), 2)
+        self.assertEqual(ledger.get(asset_a.uid), asset_a)
+        self.assertEqual(ledger.get(asset_b.uid), asset_b)
+        with self.assertRaises(AssetError):
+            ledger.get(shared_id)
+
+        state1 = mount_asset(SkinMountState(skin=skin1), asset_a, ledger=ledger)
+        state2 = mount_asset(SkinMountState(skin=skin2), asset_b, ledger=ledger)
+        outputs = self._assert_py_node_parity(
+            [
+                {
+                    "name": "uid-coexist-skin1",
+                    "state": state1.to_dict(),
+                    "phys": {"target": "projected_2d", "viewport_px": 34, "theme": "dark"},
+                },
+                {
+                    "name": "uid-coexist-skin2",
+                    "state": state2.to_dict(),
+                    "phys": {"target": "projected_2d", "viewport_px": 34, "theme": "dark"},
+                },
+            ]
+        )
+        self.assertNotEqual(outputs[0]["frame"]["projection_hash"], outputs[1]["frame"]["projection_hash"])
+
 
 if __name__ == "__main__":
     unittest.main()
