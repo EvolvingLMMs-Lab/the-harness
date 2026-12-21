@@ -222,26 +222,288 @@ def _match_predicate(predicate: Mapping[str, Any], event: Mapping[str, Any]) -> 
     return True
 
 
-def _render_template_value(template: Any, event: Mapping[str, Any]) -> Any:
+class _UnresolvedSentinel:
+    """Sentinel marking an unresolved dynamic ``$from_event`` binding."""
+
+
+_UNRESOLVED = _UnresolvedSentinel()
+
+_PRIMARY_ID_FIELDS: tuple[str, ...] = (
+    "id",
+    "item_id",
+    "post_id",
+    "ticket_id",
+    "cid",
+    "seq",
+    "name",
+    "key",
+)
+_STATUS_WHERE_KEYS: frozenset[str] = frozenset(
+    {"status", "state", "phase", "stage", "disposition", "resolution"}
+)
+_HOUSEKEEPING_PAYLOAD_KEYS: frozenset[str] = frozenset({"exposed", "fatigue", "self_obs"})
+_DISCRIMINATOR_PAYLOAD_KEYS: frozenset[str] = frozenset(
+    {"topic", "category", "channel", "event_type", "mode"}
+)
+
+
+def _is_scalar_id(val: Any) -> bool:
+    return (
+        not isinstance(val, bool)
+        and isinstance(val, (str, int))
+        and (not isinstance(val, str) or val != "")
+    )
+
+
+def _id_token(val: Any) -> tuple[type, Any]:
+    return (type(val), val)
+
+
+def _contains_unresolved(val: Any) -> bool:
+    if val is _UNRESOLVED:
+        return True
+    if isinstance(val, Mapping):
+        return any(_contains_unresolved(v) for v in val.values())
+    if isinstance(val, (list, tuple)):
+        return any(_contains_unresolved(v) for v in val)
+    return False
+
+
+def _detect_dict_id_field(
+    items: Sequence[Mapping[str, Any]],
+    preferred_key: str = "",
+) -> str | None:
+    dict_items = [it for it in items if isinstance(it, Mapping)]
+    if not dict_items:
+        return None
+    order: list[str] = []
+    if preferred_key:
+        order.append(preferred_key)
+    for cand in _PRIMARY_ID_FIELDS:
+        if cand not in order:
+            order.append(cand)
+    for field_name in order:
+        if all(field_name in it and _is_scalar_id(it[field_name]) for it in dict_items):
+            return field_name
+    for field_name in order:
+        if any(field_name in it and _is_scalar_id(it[field_name]) for it in dict_items):
+            return field_name
+    return None
+
+
+def _compute_changed_ids_for_collection(
+    prev_payload: Mapping[str, Any] | None,
+    curr_payload: Mapping[str, Any],
+    rel_path: str,
+    *,
+    kind: str,
+    field: str | None,
+) -> set[tuple[type, Any]] | None:
+    if not isinstance(prev_payload, Mapping):
+        return None
+    prev_found, prev_coll = (
+        _lookup_path(prev_payload, rel_path) if rel_path else (True, prev_payload)
+    )
+    curr_found, curr_coll = (
+        _lookup_path(curr_payload, rel_path) if rel_path else (True, curr_payload)
+    )
+    if not curr_found:
+        return set()
+
+    changed: set[tuple[type, Any]] = set()
+    if kind == "dict_keys":
+        if not isinstance(curr_coll, Mapping):
+            return set()
+        prev_map = prev_coll if (prev_found and isinstance(prev_coll, Mapping)) else {}
+        for k, v in curr_coll.items():
+            cid = v.get(field) if (field and isinstance(v, Mapping)) else k
+            if not _is_scalar_id(cid):
+                continue
+            if k not in prev_map or not _strict_eq(prev_map[k], v):
+                changed.add(_id_token(cid))
+        return changed
+
+    if not isinstance(curr_coll, (list, tuple)):
+        return set()
+    prev_list = list(prev_coll) if (prev_found and isinstance(prev_coll, (list, tuple))) else []
+
+    if field is not None:
+        prev_by_id: dict[tuple[type, Any], list[Mapping[str, Any]]] = {}
+        for p_it in prev_list:
+            if isinstance(p_it, Mapping) and field in p_it and _is_scalar_id(p_it[field]):
+                prev_by_id.setdefault(_id_token(p_it[field]), []).append(p_it)
+        for c_it in curr_coll:
+            if not isinstance(c_it, Mapping) or field not in c_it or not _is_scalar_id(c_it[field]):
+                continue
+            tok = _id_token(c_it[field])
+            prev_matches = prev_by_id.get(tok)
+            if not prev_matches or not any(_strict_eq(pm, c_it) for pm in prev_matches):
+                changed.add(tok)
+        return changed
+
+    prev_counts: dict[tuple[type, Any], int] = {}
+    for p_it in prev_list:
+        if _is_scalar_id(p_it):
+            tok = _id_token(p_it)
+            prev_counts[tok] = prev_counts.get(tok, 0) + 1
+    for c_it in curr_coll:
+        if not _is_scalar_id(c_it):
+            continue
+        tok = _id_token(c_it)
+        rem = prev_counts.get(tok, 0)
+        if rem > 0:
+            prev_counts[tok] = rem - 1
+        else:
+            changed.add(tok)
+    return changed
+
+
+def _resolve_collection_selector(
+    spec: Mapping[str, Any],
+    event: Mapping[str, Any],
+    *,
+    prev_payload: Mapping[str, Any] | None = None,
+) -> Any:
+    src_path = str(
+        spec.get("source") or spec.get("list") or spec.get("dict_keys") or ""
+    ).strip()
+    if not src_path:
+        return _UNRESOLVED
+    kind = str(
+        spec.get("kind")
+        or ("dict_keys" if ("dict_keys" in spec and "list" not in spec) else "list")
+    )
+    found_src, raw_coll = _lookup_path(event, src_path)
+    if not found_src:
+        return _UNRESOLVED
+
+    excluded: set[tuple[type, Any]] = set()
+    not_in_path = spec.get("not_in")
+    if isinstance(not_in_path, str) and not_in_path.strip():
+        found_ex, raw_ex = _lookup_path(event, not_in_path.strip())
+        if found_ex:
+            if isinstance(raw_ex, Mapping):
+                for ek in raw_ex:
+                    if _is_scalar_id(ek):
+                        excluded.add(_id_token(ek))
+            elif isinstance(raw_ex, (list, tuple, set, frozenset)):
+                for ev_item in raw_ex:
+                    if _is_scalar_id(ev_item):
+                        excluded.add(_id_token(ev_item))
+
+    where_spec = spec.get("where") if isinstance(spec.get("where"), Mapping) else None
+    field_name = str(spec["field"]) if spec.get("field") is not None else None
+
+    candidates: list[Any] = []
+    if kind == "dict_keys":
+        if not isinstance(raw_coll, Mapping):
+            return _UNRESOLVED
+        for k, v in raw_coll.items():
+            if where_spec is not None and (
+                not isinstance(v, Mapping) or not _match_predicate(where_spec, v)
+            ):
+                continue
+            cid = v.get(field_name) if (field_name and isinstance(v, Mapping)) else k
+            if _is_scalar_id(cid) and _id_token(cid) in excluded:
+                continue
+            candidates.append(deepcopy(cid))
+    else:
+        if not isinstance(raw_coll, (list, tuple)):
+            return _UNRESOLVED
+        for item in raw_coll:
+            if where_spec is not None and (
+                not isinstance(item, Mapping) or not _match_predicate(where_spec, item)
+            ):
+                continue
+            if field_name is not None:
+                if not isinstance(item, Mapping) or field_name not in item:
+                    continue
+                cid = item[field_name]
+            else:
+                cid = item
+            if _is_scalar_id(cid) and _id_token(cid) in excluded:
+                continue
+            candidates.append(deepcopy(cid))
+
+    if not candidates:
+        return _UNRESOLVED
+
+    prefer_changed = bool(spec.get("prefer_event_changed", True))
+    require_changed = bool(spec.get("require_event_changed", False))
+    payload = event.get("payload")
+    if src_path.startswith("payload.") and isinstance(payload, Mapping):
+        rel_path = src_path[len("payload."):]
+        changed_tokens = _compute_changed_ids_for_collection(
+            prev_payload,
+            payload,
+            rel_path,
+            kind=kind,
+            field=field_name,
+        )
+        if changed_tokens is not None:
+            delta_candidates = [
+                c for c in candidates if _is_scalar_id(c) and _id_token(c) in changed_tokens
+            ]
+            if require_changed:
+                if not delta_candidates:
+                    return _UNRESOLVED
+                candidates = delta_candidates
+            elif prefer_changed and delta_candidates:
+                candidates = delta_candidates
+
+    pick = str(spec.get("pick") or "first")
+    return candidates[-1] if pick == "last" else candidates[0]
+
+
+def _render_template_value(
+    template: Any,
+    event: Mapping[str, Any],
+    *,
+    prev_payload: Mapping[str, Any] | None = None,
+    strict: bool = False,
+) -> Any:
     """Render literal and event-extracted dynamic arguments from ``args_template``."""
     if isinstance(template, Mapping):
         if "$literal" in template and len(template) == 1:
             return deepcopy(template["$literal"])
         if "$from_event" in template and set(template.keys()) <= {"$from_event", "default"}:
-            path = str(template["$from_event"])
-            found, val = _lookup_path(event, path)
-            if found:
-                return deepcopy(val)
-            return deepcopy(template.get("default"))
-        return {str(k): _render_template_value(v, event) for k, v in template.items()}
+            fe_spec = template["$from_event"]
+            if isinstance(fe_spec, Mapping):
+                resolved = _resolve_collection_selector(
+                    fe_spec, event, prev_payload=prev_payload
+                )
+                if resolved is not _UNRESOLVED:
+                    return resolved
+            else:
+                path = str(fe_spec)
+                found, val = _lookup_path(event, path)
+                if found:
+                    return deepcopy(val)
+            if "default" in template:
+                return deepcopy(template["default"])
+            return _UNRESOLVED if strict else None
+        return {
+            str(k): _render_template_value(
+                v, event, prev_payload=prev_payload, strict=strict
+            )
+            for k, v in template.items()
+        }
     if isinstance(template, list):
-        return [_render_template_value(item, event) for item in template]
+        return [
+            _render_template_value(item, event, prev_payload=prev_payload, strict=strict)
+            for item in template
+        ]
     if isinstance(template, tuple):
-        return [_render_template_value(item, event) for item in template]
+        return [
+            _render_template_value(item, event, prev_payload=prev_payload, strict=strict)
+            for item in template
+        ]
     if isinstance(template, str) and template.startswith("$event."):
         path = template[len("$event."):]
         found, val = _lookup_path(event, path)
-        return deepcopy(val) if found else None
+        if found:
+            return deepcopy(val)
+        return _UNRESOLVED if strict else None
     return deepcopy(template)
 
 
@@ -320,8 +582,24 @@ class TreeRule:
         return _match_predicate(self.match, event)
 
     def render_args(self, event: Mapping[str, Any]) -> dict[str, Any]:
-        rendered = _render_template_value(self.args_template, event)
+        rendered = _render_template_value(self.args_template, event, strict=False)
         return dict(rendered) if isinstance(rendered, Mapping) else {}
+
+    def _render_args_checked(
+        self,
+        event: Mapping[str, Any],
+        *,
+        prev_payload: Mapping[str, Any] | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        rendered = _render_template_value(
+            self.args_template,
+            event,
+            prev_payload=prev_payload,
+            strict=True,
+        )
+        if _contains_unresolved(rendered):
+            return False, {}
+        return True, (dict(rendered) if isinstance(rendered, Mapping) else {})
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -663,6 +941,7 @@ class TreeFirstWorldLoop:
         self._rule_stats: dict[str, dict[str, Any]] = {}
         self._queued_events: list[dict[str, Any]] = []
         self._seen_entity_versions: dict[str, int] = {}
+        self._last_seen_payloads: dict[str, dict[str, Any]] = {}
         self._episode_seq = 0
         self._absorbed_seq = 0
         self._split_seq = 0
@@ -774,6 +1053,8 @@ class TreeFirstWorldLoop:
             )
             if not has_stale_or_expiry:
                 self._seen_entity_versions[eid] = ver
+                clean_p = {k: deepcopy(v) for k, v in payload.items() if k not in {"exposed"}}
+                self._last_seen_payloads[eid] = _json_clone(clean_p)
 
     @staticmethod
     def _iter_visible_entities(obs: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -908,9 +1189,247 @@ class TreeFirstWorldLoop:
                 events.extend(queued)
 
             receipts: list[StepReceipt] = []
+            mutated_in_step: set[str] = set()
             for event in events:
-                receipts.append(self._process_single_event(event, model_step=model_step, ts=ts))
+                eid = str(event.get("entity_id") or "")
+                live_event = event
+                if eid and (
+                    event.get("source") == "passive_exposure" or eid in mutated_in_step
+                ):
+                    live_event = self._refresh_event_from_kernel(event)
+                v_pre = self.kernel.version
+                rec = self._process_single_event(live_event, model_step=model_step, ts=ts)
+                if self.kernel.version > v_pre and eid:
+                    mutated_in_step.add(eid)
+                for tid in (rec.result.get("ripples") or {}).get("touched_entities") or ():
+                    if tid:
+                        mutated_in_step.add(str(tid))
+                receipts.append(rec)
             return receipts
+
+    def _refresh_event_from_kernel(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        eid = str(event.get("entity_id") or "")
+        out = deepcopy(dict(event))
+        if not eid:
+            return out
+        live_ent = self.kernel.get_entity(eid)
+        if live_ent is None:
+            return out
+        raw_payload = deepcopy(dict(live_ent.payload or {}))
+        clean_payload = {k: v for k, v in raw_payload.items() if k not in {"exposed"}}
+        out["payload"] = clean_payload
+        out["state"] = str(live_ent.state or out.get("state") or "fresh")
+        out["version"] = int(live_ent.version)
+        out["updated_at"] = float(live_ent.updated_at)
+        out["refs"] = [str(r) for r in (live_ent.refs or ())]
+        return out
+
+    def _sync_entity_payload_baseline(self, eid: str) -> None:
+        if not eid or eid in set(self._self_entity_ids()):
+            return
+        ent = self.kernel.get_entity(eid)
+        if ent is None:
+            self._last_seen_payloads.pop(eid, None)
+            return
+        clean_p = {
+            k: deepcopy(v) for k, v in (ent.payload or {}).items() if k not in {"exposed"}
+        }
+        self._last_seen_payloads[eid] = _json_clone(clean_p)
+
+    def _capture_semantic_world_state(self) -> dict[str, Any]:
+        entities_snap: dict[str, Any] = {}
+        for ent in self.kernel.list_entities():
+            clean_p = {
+                k: deepcopy(v)
+                for k, v in (ent.payload or {}).items()
+                if k not in _HOUSEKEEPING_PAYLOAD_KEYS
+            }
+            entities_snap[ent.id] = (
+                clean_p,
+                str(ent.state or ""),
+                tuple(str(r) for r in (ent.refs or ())),
+                None if ent.expires_at is None else float(ent.expires_at),
+            )
+        objects_snap: dict[str, Any] = {}
+        for obj in self.registry.list_objects(mounted_only=False):
+            oid = str(obj.get("id") or "")
+            if oid:
+                objects_snap[oid] = (
+                    bool(obj.get("mounted")),
+                    str(obj.get("kind") or ""),
+                    tuple(sorted(str(a) for a in (obj.get("actions") or {}))),
+                    tuple(str(s) for s in (obj.get("sources") or ())),
+                )
+        return {"entities": entities_snap, "objects": objects_snap}
+
+    @staticmethod
+    def _extract_payload_collections(
+        prev_payload: Mapping[str, Any],
+        curr_payload: Mapping[str, Any],
+    ) -> list[tuple[str, str, str | None, set[tuple[type, Any]], set[tuple[type, Any]]]]:
+        """Return ``(rel_path, kind, id_field, all_tokens, changed_tokens)`` for collections in ``curr_payload``."""
+        specs: list[tuple[str, str, str | None, set[tuple[type, Any]], set[tuple[type, Any]]]] = []
+
+        def _visit_map(prefix: str, curr_map: Mapping[str, Any], depth: int) -> None:
+            for k, val in curr_map.items():
+                if k in _HOUSEKEEPING_PAYLOAD_KEYS or k in _VOLATILE_PAYLOAD_KEYS:
+                    continue
+                rel = f"{prefix}.{k}" if prefix else str(k)
+                if isinstance(val, (list, tuple)) and val:
+                    if all(isinstance(it, Mapping) for it in val):
+                        id_f = _detect_dict_id_field(val)
+                        if id_f is not None:
+                            all_toks = {
+                                _id_token(it[id_f])
+                                for it in val
+                                if isinstance(it, Mapping) and id_f in it and _is_scalar_id(it[id_f])
+                            }
+                            chg = (
+                                _compute_changed_ids_for_collection(
+                                    prev_payload, curr_payload, rel, kind="list", field=id_f
+                                )
+                                or set()
+                            )
+                            specs.append((rel, "list", id_f, all_toks, chg))
+                    elif any(_is_scalar_id(it) for it in val):
+                        all_toks = {_id_token(it) for it in val if _is_scalar_id(it)}
+                        chg = (
+                            _compute_changed_ids_for_collection(
+                                prev_payload, curr_payload, rel, kind="list", field=None
+                            )
+                            or set()
+                        )
+                        specs.append((rel, "list", None, all_toks, chg))
+                elif isinstance(val, Mapping) and val:
+                    if all(isinstance(sub_v, Mapping) for sub_v in val.values()):
+                        all_toks = {_id_token(sk) for sk in val if _is_scalar_id(sk)}
+                        chg = (
+                            _compute_changed_ids_for_collection(
+                                prev_payload, curr_payload, rel, kind="dict_keys", field=None
+                            )
+                            or set()
+                        )
+                        specs.append((rel, "dict_keys", None, all_toks, chg))
+                    if depth < 1:
+                        _visit_map(rel, val, depth + 1)
+
+        _visit_map("", curr_payload, 0)
+        return specs
+
+    def _evaluate_objective_outcome(
+        self,
+        *,
+        exec_info: Mapping[str, Any],
+        pre_snap: Mapping[str, Any],
+        post_snap: Mapping[str, Any],
+        event: Mapping[str, Any],
+        prev_payload: Mapping[str, Any] | None,
+    ) -> int:
+        if not bool(exec_info.get("ok")):
+            return 0
+        if bool(exec_info.get("is_read_only", False)):
+            return 1
+
+        pre_entities = pre_snap.get("entities") or {}
+        post_entities = post_snap.get("entities") or {}
+        objects_changed = not _strict_eq(pre_snap.get("objects"), post_snap.get("objects"))
+
+        exec_invokes = [
+            inv for inv in (exec_info.get("executed_invokes") or ()) if isinstance(inv, Mapping)
+        ]
+        mutating_invokes = [inv for inv in exec_invokes if str(inv.get("effect") or "") != "read"]
+        direct_targets = [str(t) for t in (exec_info.get("touched_entities") or ()) if t]
+
+        if mutating_invokes and not objects_changed:
+            any_target_changed = False
+            for inv in mutating_invokes:
+                if bool(inv.get("unchanged", False)):
+                    continue
+                tid = str(inv.get("target_object_id") or "")
+                if tid and not _strict_eq(pre_entities.get(tid), post_entities.get(tid)):
+                    any_target_changed = True
+                    break
+            if not any_target_changed:
+                return 0
+        elif not objects_changed:
+            if direct_targets:
+                if all(_strict_eq(pre_entities.get(tid), post_entities.get(tid)) for tid in direct_targets):
+                    return 0
+            elif _strict_eq(pre_snap, post_snap):
+                return 0
+
+        eid = str(event.get("entity_id") or "")
+        if not eid or not isinstance(prev_payload, Mapping):
+            return 1
+        pre_ent = (pre_snap.get("entities") or {}).get(eid)
+        post_ent = (post_snap.get("entities") or {}).get(eid)
+        if pre_ent is None or post_ent is None:
+            return 1
+        pre_p = pre_ent[0]
+        post_p = post_ent[0]
+        if not isinstance(pre_p, Mapping) or not isinstance(post_p, Mapping):
+            return 1
+        if _strict_eq(prev_payload, pre_p):
+            return 1
+
+        coll_specs = self._extract_payload_collections(prev_payload, pre_p)
+        narrowed = [
+            cs
+            for cs in coll_specs
+            if len(cs[3]) >= 2 and bool(cs[4]) and cs[4] < cs[3]
+        ]
+        if not narrowed:
+            return 1
+
+        invokes_on_eid = [
+            inv
+            for inv in (exec_info.get("executed_invokes") or ())
+            if isinstance(inv, Mapping) and str(inv.get("target_object_id") or "") == eid
+        ]
+        if not invokes_on_eid:
+            return 1
+
+        non_target_arg_keys = {
+            "author",
+            "sender",
+            "actor",
+            "by",
+            "owner",
+            "tag",
+            "status",
+            "state",
+            "mode",
+            "role",
+        }
+        self_principals = {self.actor_id, self.agent_id, *self._self_entity_ids()}
+        arg_tokens: set[tuple[type, Any]] = set()
+        for inv in invokes_on_eid:
+            raw_args = inv.get("args")
+            if isinstance(raw_args, Mapping):
+                for ak, av in raw_args.items():
+                    if str(ak) in non_target_arg_keys:
+                        continue
+                    if isinstance(av, str) and av in self_principals:
+                        continue
+                    if _is_scalar_id(av):
+                        arg_tokens.add(_id_token(av))
+
+        for rel_path, kind, id_field, all_tokens, changed_tokens in narrowed:
+            unchanged_tokens = all_tokens - changed_tokens
+            if arg_tokens and (arg_tokens & unchanged_tokens) and arg_tokens.isdisjoint(changed_tokens):
+                return 0
+            if kind == "dict_keys" or id_field is not None:
+                mutated = (
+                    _compute_changed_ids_for_collection(
+                        pre_p, post_p, rel_path, kind=kind, field=id_field
+                    )
+                    or set()
+                )
+                mutated_existing = mutated & all_tokens
+                if mutated_existing and mutated_existing.isdisjoint(changed_tokens):
+                    return 0
+
+        return 1
 
     def execute_rule(
         self,
@@ -933,15 +1452,26 @@ class TreeFirstWorldLoop:
                 if found is None:
                     raise KeyError(f"unknown TreeRule {target_id!r}")
                 rule = found
-            return self._execute_zero_llm_rule_and_maintain(
-                rule, norm_event, model_step=None, ts=ts
+            eid = str(norm_event.get("entity_id") or "")
+            prev_payload = (
+                deepcopy(self._last_seen_payloads[eid])
+                if eid and eid in self._last_seen_payloads
+                else None
             )
+            try:
+                return self._execute_zero_llm_rule_and_maintain(
+                    rule, norm_event, model_step=None, ts=ts, prev_payload=prev_payload
+                )
+            finally:
+                if eid:
+                    self._sync_entity_payload_baseline(eid)
 
     def _select_matching_rule(
         self,
         event: Mapping[str, Any],
         *,
         ts: float,
+        prev_payload: Mapping[str, Any] | None = None,
     ) -> tuple[TreeRule | None, TreeRule | None]:
         """Return ``(zero_llm_winner, wake_guard_rule)`` among enabled matching rules."""
         wake_guards: list[TreeRule] = []
@@ -953,6 +1483,9 @@ class TreeFirstWorldLoop:
                 continue
             if rule.action_kind == "wake_model":
                 wake_guards.append(rule)
+                continue
+            args_ok, _ = rule._render_args_checked(event, prev_payload=prev_payload)
+            if not args_ok:
                 continue
             drive = self.dynamics.effective_drive(rule.node_id, now=ts, precise=True)
             if drive >= threshold:
@@ -972,43 +1505,63 @@ class TreeFirstWorldLoop:
         model_step: Callable[[dict[str, Any]], dict[str, Any]] | None,
         ts: float,
     ) -> StepReceipt:
-        v_before = self.kernel.version
-        winner: TreeRule | None = None
-        wake_guard: TreeRule | None = None
-        if self.basis.zero_llm_inertia:
-            winner, wake_guard = self._select_matching_rule(event, ts=ts)
-
-        if winner is not None:
-            return self._execute_zero_llm_rule_and_maintain(
-                winner, event, model_step=model_step, ts=ts
-            )
-
-        guard_node_id = wake_guard.node_id if wake_guard is not None else "model_fallback"
-        if model_step is None:
-            return StepReceipt(
-                agent_id=self.agent_id,
-                event=event,
-                path="dormant",
-                node_id=wake_guard.node_id if wake_guard is not None else "dormant",
-                llm_calls=0,
-                y_k=0,
-                net_reward=0.0,
-                world_version_before=v_before,
-                world_version_after=self.kernel.version,
-                result={"status": "dormant", "reason": "wake_guard" if wake_guard else "no_model_step"},
-            )
-
-        return self._run_model_fallback(
-            event,
-            model_step=model_step,
-            ts=ts,
-            v_before=v_before,
-            node_id=guard_node_id,
-            failed_attempt=None,
-            split_node_ids=(),
-            pruned_node_ids=(),
-            superseded_guard_id=wake_guard.node_id if wake_guard is not None else None,
+        eid = str(event.get("entity_id") or "")
+        prev_payload = (
+            deepcopy(self._last_seen_payloads[eid])
+            if eid and eid in self._last_seen_payloads
+            else None
         )
+        v_before = self.kernel.version
+        try:
+            winner: TreeRule | None = None
+            wake_guard: TreeRule | None = None
+            if self.basis.zero_llm_inertia:
+                winner, wake_guard = self._select_matching_rule(
+                    event, ts=ts, prev_payload=prev_payload
+                )
+
+            if winner is not None:
+                return self._execute_zero_llm_rule_and_maintain(
+                    winner,
+                    event,
+                    model_step=model_step,
+                    ts=ts,
+                    prev_payload=prev_payload,
+                )
+
+            guard_node_id = wake_guard.node_id if wake_guard is not None else "model_fallback"
+            if model_step is None:
+                return StepReceipt(
+                    agent_id=self.agent_id,
+                    event=event,
+                    path="dormant",
+                    node_id=wake_guard.node_id if wake_guard is not None else "dormant",
+                    llm_calls=0,
+                    y_k=0,
+                    net_reward=0.0,
+                    world_version_before=v_before,
+                    world_version_after=self.kernel.version,
+                    result={
+                        "status": "dormant",
+                        "reason": "wake_guard" if wake_guard else "no_model_step",
+                    },
+                )
+
+            return self._run_model_fallback(
+                event,
+                model_step=model_step,
+                ts=ts,
+                v_before=v_before,
+                node_id=guard_node_id,
+                failed_attempt=None,
+                split_node_ids=(),
+                pruned_node_ids=(),
+                superseded_guard_id=wake_guard.node_id if wake_guard is not None else None,
+                prev_payload=prev_payload,
+            )
+        finally:
+            if eid:
+                self._sync_entity_payload_baseline(eid)
 
     def _execute_zero_llm_rule_and_maintain(
         self,
@@ -1017,16 +1570,31 @@ class TreeFirstWorldLoop:
         *,
         model_step: Callable[[dict[str, Any]], dict[str, Any]] | None,
         ts: float,
+        prev_payload: Mapping[str, Any] | None = None,
     ) -> StepReceipt:
         v_before = self.kernel.version
-        rendered_args = rule.render_args(event)
-        plan = {
-            "action_kind": rule.action_kind,
-            "target_object_id": rule.target_object_id,
-            "action_name": rule.action_name,
-            "args": rendered_args,
-        }
-        exec_info = self._execute_action_plan(plan, branch_id=rule.node_id)
+        args_ok, rendered_args = rule._render_args_checked(event, prev_payload=prev_payload)
+        pre_snap = self._capture_semantic_world_state()
+        if not args_ok:
+            exec_info: dict[str, Any] = {
+                "ok": False,
+                "blocked": False,
+                "is_read_only": False,
+                "response": {"ok": False, "error": "unresolved_from_event"},
+                "touched_entities": (),
+                "absorbable_invoke": None,
+                "executed_invokes": (),
+                "final_verb": f"invoke:{rule.target_object_id}.{rule.action_name}",
+            }
+        else:
+            plan = {
+                "action_kind": rule.action_kind,
+                "target_object_id": rule.target_object_id,
+                "action_name": rule.action_name,
+                "args": rendered_args,
+            }
+            exec_info = self._execute_action_plan(plan, branch_id=rule.node_id)
+        post_snap = self._capture_semantic_world_state()
         self._mark_direct_targets_seen(exec_info.get("touched_entities", ()))
 
         if exec_info["blocked"]:
@@ -1047,8 +1615,13 @@ class TreeFirstWorldLoop:
                 result=exec_info["response"],
             )
 
-        ok = bool(exec_info["ok"])
-        y_k = 1 if ok else 0
+        y_k = self._evaluate_objective_outcome(
+            exec_info=exec_info,
+            pre_snap=pre_snap,
+            post_snap=post_snap,
+            event=event,
+            prev_payload=prev_payload,
+        )
         ripple_summary = self._maybe_sync_ripples_and_self_obs(
             node_id=rule.node_id,
             path="tree_zero_llm",
@@ -1078,8 +1651,13 @@ class TreeFirstWorldLoop:
 
         split_ids, pruned_ids = self._maintain_failed_rule(rule, event)
         if model_step is not None:
+            refreshed_event = (
+                self._refresh_event_from_kernel(event)
+                if event.get("entity_id")
+                else event
+            )
             return self._run_model_fallback(
-                event,
+                refreshed_event,
                 model_step=model_step,
                 ts=ts,
                 v_before=v_before,
@@ -1094,6 +1672,7 @@ class TreeFirstWorldLoop:
                 split_node_ids=split_ids,
                 pruned_node_ids=pruned_ids,
                 superseded_guard_id=split_ids[1] if len(split_ids) >= 2 else None,
+                prev_payload=prev_payload,
             )
 
         return StepReceipt(
@@ -1144,6 +1723,7 @@ class TreeFirstWorldLoop:
         split_node_ids: tuple[str, ...],
         pruned_node_ids: tuple[str, ...],
         superseded_guard_id: str | None,
+        prev_payload: Mapping[str, Any] | None = None,
     ) -> StepReceipt:
         ctx = self._assemble_causal_context(event, failed_attempt=failed_attempt)
         raw_plan = model_step(ctx)
@@ -1167,7 +1747,9 @@ class TreeFirstWorldLoop:
                 result={"ok": False, "error": "invalid_model_plan"},
             )
 
+        pre_snap = self._capture_semantic_world_state()
         exec_info = self._execute_action_plan(raw_plan, branch_id=node_id)
+        post_snap = self._capture_semantic_world_state()
         self._mark_direct_targets_seen(exec_info.get("touched_entities", ()))
 
         if exec_info["blocked"]:
@@ -1188,7 +1770,13 @@ class TreeFirstWorldLoop:
                 result=exec_info["response"],
             )
 
-        y_k = 1 if bool(exec_info["ok"]) else 0
+        y_k = self._evaluate_objective_outcome(
+            exec_info=exec_info,
+            pre_snap=pre_snap,
+            post_snap=post_snap,
+            event=event,
+            prev_payload=prev_payload,
+        )
         ripple_summary = self._maybe_sync_ripples_and_self_obs(
             node_id=node_id,
             path="model_fallback",
@@ -1249,6 +1837,9 @@ class TreeFirstWorldLoop:
                     exec_info=exec_info,
                     ts=ts,
                     superseded_guard_id=superseded_guard_id,
+                    pre_snap=pre_snap,
+                    post_snap=post_snap,
+                    prev_payload=prev_payload,
                 )
 
         if not settled_via_settler:
@@ -1286,27 +1877,36 @@ class TreeFirstWorldLoop:
                 return {
                     "ok": False,
                     "blocked": False,
+                    "is_read_only": False,
                     "response": {"ok": False, "error": "empty_steps"},
                     "touched_entities": (),
                     "absorbable_invoke": None,
+                    "executed_invokes": (),
                     "final_verb": "empty_steps",
                 }
             step_results: list[dict[str, Any]] = []
             touched: list[str] = []
+            executed_invokes: list[dict[str, Any]] = []
             last_invoke: dict[str, Any] | None = None
+            all_read_only = True
             final_verb = "steps"
             for raw_sub in steps:
                 if not isinstance(raw_sub, Mapping):
                     return {
                         "ok": False,
                         "blocked": False,
+                        "is_read_only": False,
                         "response": {"ok": False, "error": "invalid_step", "steps": step_results},
                         "touched_entities": tuple(touched),
                         "absorbable_invoke": None,
+                        "executed_invokes": tuple(executed_invokes),
                         "final_verb": final_verb,
                     }
                 sub_info = self._execute_single_action(raw_sub, branch_id=branch_id)
                 step_results.append(sub_info["response"])
+                if not bool(sub_info.get("is_read_only", False)):
+                    all_read_only = False
+                executed_invokes.extend(sub_info.get("executed_invokes", ()))
                 for eid in sub_info.get("touched_entities", ()):
                     if eid and eid not in touched:
                         touched.append(eid)
@@ -1315,6 +1915,7 @@ class TreeFirstWorldLoop:
                     return {
                         "ok": False,
                         "blocked": True,
+                        "is_read_only": all_read_only,
                         "response": {
                             "ok": False,
                             "blocked": True,
@@ -1324,12 +1925,14 @@ class TreeFirstWorldLoop:
                         },
                         "touched_entities": tuple(touched),
                         "absorbable_invoke": None,
+                        "executed_invokes": tuple(executed_invokes),
                         "final_verb": final_verb,
                     }
                 if not sub_info["ok"]:
                     return {
                         "ok": False,
                         "blocked": False,
+                        "is_read_only": all_read_only,
                         "response": {
                             "ok": False,
                             "error": sub_info["response"].get("error", "step_failed"),
@@ -1338,6 +1941,7 @@ class TreeFirstWorldLoop:
                         },
                         "touched_entities": tuple(touched),
                         "absorbable_invoke": None,
+                        "executed_invokes": tuple(executed_invokes),
                         "final_verb": final_verb,
                     }
                 if sub_info.get("absorbable_invoke") is not None:
@@ -1345,9 +1949,11 @@ class TreeFirstWorldLoop:
             return {
                 "ok": True,
                 "blocked": False,
+                "is_read_only": all_read_only,
                 "response": {"ok": True, "steps": step_results, "last": step_results[-1]},
                 "touched_entities": tuple(touched),
                 "absorbable_invoke": last_invoke,
+                "executed_invokes": tuple(executed_invokes),
                 "final_verb": final_verb,
             }
 
@@ -1513,23 +2119,39 @@ class TreeFirstWorldLoop:
             )
             blocked = _is_boundary_blocked(res)
             ok = bool(res.get("ok")) and not blocked
-            touched = (target_id,) if ok and res.get("effect") != "read" else ()
+            eff = str(res.get("effect") or "")
+            if not eff:
+                obj_meta = self.registry.get_object(target_id, actor_id=actor)
+                if isinstance(obj_meta, Mapping):
+                    act_meta = (obj_meta.get("actions") or {}).get(act_name)
+                    if isinstance(act_meta, Mapping):
+                        eff = str(act_meta.get("effect") or "")
+            is_read_only = eff == "read"
+            touched = (target_id,) if ok and not is_read_only else ()
+            is_unchanged = bool(
+                res.get("unchanged") is True
+                or (isinstance(res.get("result"), Mapping) and res["result"].get("unchanged") is True)
+            )
+            inv_record = {
+                "target_object_id": target_id,
+                "action_name": act_name,
+                "args": call_args,
+                "effect": eff,
+                "unchanged": is_unchanged,
+            }
             absorbable = (
-                {
-                    "target_object_id": target_id,
-                    "action_name": act_name,
-                    "args": call_args,
-                    "effect": str(res.get("effect") or ""),
-                }
-                if ok and str(res.get("effect") or "") in (self._cap_ceiling & {"read", "reversible"})
+                inv_record
+                if ok and eff in (self._cap_ceiling & {"reversible"})
                 else None
             )
             return {
                 "ok": ok,
                 "blocked": blocked,
+                "is_read_only": is_read_only,
                 "response": res,
                 "touched_entities": touched,
                 "absorbable_invoke": absorbable,
+                "executed_invokes": (inv_record,) if ok else (),
                 "final_verb": f"invoke:{target_id}.{act_name}",
             }
 
@@ -1584,9 +2206,11 @@ class TreeFirstWorldLoop:
             return {
                 "ok": ent is not None,
                 "blocked": False,
+                "is_read_only": True,
                 "response": {"ok": ent is not None, "entity": None if ent is None else ent.to_dict()},
                 "touched_entities": (),
                 "absorbable_invoke": None,
+                "executed_invokes": (),
                 "final_verb": f"read:{target_id}",
             }
         if raw_kind == "write_entity":
@@ -1771,9 +2395,11 @@ class TreeFirstWorldLoop:
             return {
                 "ok": bool(res.get("ok")) and not blocked,
                 "blocked": blocked,
+                "is_read_only": True,
                 "response": res,
                 "touched_entities": (),
                 "absorbable_invoke": None,
+                "executed_invokes": (),
                 "final_verb": f"diy:test:{obj_id}",
             }
 
@@ -1829,6 +2455,7 @@ class TreeFirstWorldLoop:
             ent = self.kernel.get_entity(str(eid))
             if ent is not None:
                 self._seen_entity_versions[str(eid)] = int(ent.version)
+                self._sync_entity_payload_baseline(str(eid))
 
     def _maybe_sync_ripples_and_self_obs(
         self,
@@ -2021,6 +2648,9 @@ class TreeFirstWorldLoop:
         exec_info: Mapping[str, Any],
         ts: float,
         superseded_guard_id: str | None,
+        pre_snap: Mapping[str, Any] | None = None,
+        post_snap: Mapping[str, Any] | None = None,
+        prev_payload: Mapping[str, Any] | None = None,
     ) -> str | None:
         inv = exec_info.get("absorbable_invoke")
         if not isinstance(inv, Mapping):
@@ -2037,8 +2667,25 @@ class TreeFirstWorldLoop:
         if not isinstance(act_meta, Mapping):
             return None
         effect = str(act_meta.get("effect") or "")
-        if effect not in {"read", "reversible"} or effect not in self._cap_ceiling:
+        if effect != "reversible" or effect not in self._cap_ceiling:
             return None
+
+        event_eid = str(event.get("entity_id") or "")
+        pre_payload: Mapping[str, Any] | None = (
+            event.get("payload") if isinstance(event.get("payload"), Mapping) else None
+        )
+        post_payload: Mapping[str, Any] | None = None
+        if event_eid and isinstance(pre_snap, Mapping) and isinstance(post_snap, Mapping):
+            pre_ent = (pre_snap.get("entities") or {}).get(event_eid)
+            post_ent = (post_snap.get("entities") or {}).get(event_eid)
+            if pre_ent is not None and isinstance(pre_ent[0], Mapping):
+                pre_payload = pre_ent[0]
+            if post_ent is not None and isinstance(post_ent[0], Mapping):
+                post_payload = post_ent[0]
+        elif target_id and isinstance(post_snap, Mapping):
+            post_ent = (post_snap.get("entities") or {}).get(target_id)
+            if post_ent is not None and isinstance(post_ent[0], Mapping):
+                post_payload = post_ent[0]
 
         explicit_match = raw_plan.get("match")
         if isinstance(explicit_match, Mapping):
@@ -2047,11 +2694,27 @@ class TreeFirstWorldLoop:
             match_pred = self._synthesize_match_predicate(event)
 
         explicit_tpl = raw_plan.get("args_template")
+        raw_args = inv.get("args") if isinstance(inv.get("args"), Mapping) else {}
         if isinstance(explicit_tpl, Mapping):
             args_tpl = _json_clone(explicit_tpl)
         else:
-            raw_args = inv.get("args") if isinstance(inv.get("args"), Mapping) else {}
-            args_tpl = self._synthesize_args_template(raw_args, event)
+            args_tpl = self._synthesize_args_template(
+                raw_args,
+                event,
+                pre_payload=pre_payload,
+                post_payload=post_payload,
+                prev_payload=prev_payload,
+            )
+
+        if (
+            not isinstance(explicit_match, Mapping)
+            and not isinstance(explicit_tpl, Mapping)
+            and bool(raw_args)
+            and isinstance(pre_payload, Mapping)
+            and not self._template_has_dynamic_binding(args_tpl)
+            and self._args_overlap_payload_values(raw_args, pre_payload)
+        ):
+            match_pred["payload"] = _json_clone(pre_payload)
 
         for existing in self._rules:
             if (
@@ -2135,22 +2798,390 @@ class TreeFirstWorldLoop:
             pred["source"] = src
         return pred
 
+    @classmethod
+    def _template_has_dynamic_binding(cls, tpl: Any) -> bool:
+        if isinstance(tpl, Mapping):
+            if "$from_event" in tpl:
+                return True
+            return any(cls._template_has_dynamic_binding(v) for v in tpl.values())
+        if isinstance(tpl, (list, tuple)):
+            return any(cls._template_has_dynamic_binding(v) for v in tpl)
+        return bool(isinstance(tpl, str) and tpl.startswith("$event."))
+
+    @classmethod
+    def _args_overlap_payload_values(
+        cls,
+        args: Mapping[str, Any],
+        payload: Mapping[str, Any],
+    ) -> bool:
+        payload_tokens: set[tuple[type, Any]] = set()
+
+        def _collect(obj: Any) -> None:
+            if _is_scalar_id(obj):
+                payload_tokens.add(_id_token(obj))
+            elif isinstance(obj, Mapping):
+                for k, v in obj.items():
+                    if k in _HOUSEKEEPING_PAYLOAD_KEYS or k in _DISCRIMINATOR_PAYLOAD_KEYS:
+                        continue
+                    if _is_scalar_id(k) and isinstance(v, Mapping):
+                        payload_tokens.add(_id_token(k))
+                    _collect(v)
+            elif isinstance(obj, (list, tuple)):
+                for it in obj:
+                    _collect(it)
+
+        _collect(payload)
+        for av in args.values():
+            if _is_scalar_id(av) and _id_token(av) in payload_tokens:
+                return True
+        return False
+
     @staticmethod
+    def _find_sibling_ack_set_path(
+        arg_v: Any,
+        source_rel: str,
+        pre_payload: Mapping[str, Any],
+        post_payload: Mapping[str, Any] | None,
+    ) -> str | None:
+        if not isinstance(post_payload, Mapping):
+            return None
+
+        def _contains_id(coll: Any, target: Any) -> bool:
+            if isinstance(coll, (list, tuple, set, frozenset)):
+                return _strict_in(target, coll)
+            if isinstance(coll, Mapping):
+                return any(_strict_eq(k, target) for k in coll)
+            return False
+
+        candidates: list[str] = []
+
+        def _scan(prefix: str, post_map: Mapping[str, Any], depth: int) -> None:
+            for k, post_val in post_map.items():
+                if k in _HOUSEKEEPING_PAYLOAD_KEYS or k in _VOLATILE_PAYLOAD_KEYS:
+                    continue
+                rel = f"{prefix}.{k}" if prefix else str(k)
+                if rel == source_rel:
+                    continue
+                if isinstance(post_val, (list, tuple)):
+                    if _contains_id(post_val, arg_v):
+                        found_pre, pre_val = _lookup_path(pre_payload, rel)
+                        if not (found_pre and _contains_id(pre_val, arg_v)):
+                            candidates.append(rel)
+                elif isinstance(post_val, Mapping):
+                    if any(_strict_eq(mk, arg_v) for mk in post_val):
+                        found_pre, pre_val = _lookup_path(pre_payload, rel)
+                        if not (found_pre and _contains_id(pre_val, arg_v)):
+                            candidates.append(rel)
+                    elif depth < 1:
+                        _scan(rel, post_val, depth + 1)
+
+        _scan("", post_payload, 0)
+        if not candidates:
+            return None
+        candidates.sort(key=lambda p: (p.count("."), p))
+        return f"payload.{candidates[0]}"
+
+    @classmethod
+    def _synthesize_collection_selector(
+        cls,
+        arg_key: str,
+        arg_v: Any,
+        pre_payload: Mapping[str, Any],
+        post_payload: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if not _is_scalar_id(arg_v):
+            return None
+
+        def _choose_pick(cands: Sequence[Any]) -> str:
+            if len(cands) > 1 and _strict_eq(cands[-1], arg_v) and not _strict_eq(cands[0], arg_v):
+                return "last"
+            return "first"
+
+        def _find_in_place_status_where(
+            pre_item: Mapping[str, Any],
+            post_item: Mapping[str, Any] | None,
+        ) -> dict[str, Any] | None:
+            if not isinstance(post_item, Mapping):
+                return None
+            where: dict[str, Any] = {}
+            for fk, pre_fv in pre_item.items():
+                if fk not in post_item:
+                    continue
+                post_fv = post_item[fk]
+                if _strict_eq(pre_fv, post_fv):
+                    continue
+                if isinstance(pre_fv, bool) and isinstance(post_fv, bool):
+                    where[str(fk)] = bool(pre_fv)
+                elif (
+                    str(fk) in _STATUS_WHERE_KEYS
+                    and isinstance(pre_fv, str)
+                    and isinstance(post_fv, str)
+                    and pre_fv != ""
+                ):
+                    where[str(fk)] = pre_fv
+            return where or None
+
+        matches: list[tuple[int, str, dict[str, Any]]] = []
+
+        def _scan_collections(prefix: str, curr_map: Mapping[str, Any], depth: int) -> None:
+            for k, val in sorted(curr_map.items()):
+                if k in _HOUSEKEEPING_PAYLOAD_KEYS or k in _VOLATILE_PAYLOAD_KEYS:
+                    continue
+                rel = f"{prefix}.{k}" if prefix else str(k)
+                src_path = f"payload.{rel}"
+
+                if isinstance(val, (list, tuple)) and val:
+                    if all(isinstance(it, Mapping) for it in val):
+                        id_f = _detect_dict_id_field(val, preferred_key=arg_key)
+                        if id_f is None:
+                            continue
+                        pre_item = next(
+                            (
+                                it
+                                for it in val
+                                if isinstance(it, Mapping)
+                                and id_f in it
+                                and _strict_eq(it[id_f], arg_v)
+                            ),
+                            None,
+                        )
+                        if pre_item is None:
+                            continue
+                        ack_path = cls._find_sibling_ack_set_path(
+                            arg_v, rel, pre_payload, post_payload
+                        )
+                        post_found, post_coll = (
+                            _lookup_path(post_payload, rel)
+                            if isinstance(post_payload, Mapping)
+                            else (False, None)
+                        )
+                        post_list = (
+                            list(post_coll)
+                            if (post_found and isinstance(post_coll, (list, tuple)))
+                            else None
+                        )
+                        post_item = (
+                            next(
+                                (
+                                    it
+                                    for it in post_list
+                                    if isinstance(it, Mapping)
+                                    and id_f in it
+                                    and _strict_eq(it[id_f], arg_v)
+                                ),
+                                None,
+                            )
+                            if post_list is not None
+                            else None
+                        )
+                        all_ids = [
+                            it[id_f]
+                            for it in val
+                            if isinstance(it, Mapping) and id_f in it
+                        ]
+                        if ack_path is not None:
+                            sel = {
+                                "source": src_path,
+                                "kind": "list",
+                                "field": id_f,
+                                "not_in": ack_path,
+                                "prefer_event_changed": True,
+                                "pick": _choose_pick(all_ids),
+                            }
+                            matches.append((0, rel, sel))
+                        elif post_list is not None and post_item is None:
+                            sel = {
+                                "source": src_path,
+                                "kind": "list",
+                                "field": id_f,
+                                "prefer_event_changed": True,
+                                "pick": _choose_pick(all_ids),
+                            }
+                            matches.append((1, rel, sel))
+                        else:
+                            where_clause = _find_in_place_status_where(pre_item, post_item)
+                            if where_clause is not None:
+                                filtered_ids = [
+                                    it[id_f]
+                                    for it in val
+                                    if isinstance(it, Mapping)
+                                    and id_f in it
+                                    and _match_predicate(where_clause, it)
+                                ]
+                                sel = {
+                                    "source": src_path,
+                                    "kind": "list",
+                                    "field": id_f,
+                                    "where": where_clause,
+                                    "prefer_event_changed": True,
+                                    "pick": _choose_pick(filtered_ids or all_ids),
+                                }
+                                matches.append((2, rel, sel))
+                            else:
+                                sel = {
+                                    "source": src_path,
+                                    "kind": "list",
+                                    "field": id_f,
+                                    "prefer_event_changed": True,
+                                    "require_event_changed": True,
+                                    "pick": _choose_pick(all_ids),
+                                }
+                                matches.append((3, rel, sel))
+                    elif _strict_in(arg_v, val):
+                        ack_path = cls._find_sibling_ack_set_path(
+                            arg_v, rel, pre_payload, post_payload
+                        )
+                        post_found, post_coll = (
+                            _lookup_path(post_payload, rel)
+                            if isinstance(post_payload, Mapping)
+                            else (False, None)
+                        )
+                        removed = (
+                            post_found
+                            and isinstance(post_coll, (list, tuple))
+                            and not _strict_in(arg_v, post_coll)
+                        )
+                        scalar_items = [it for it in val if _is_scalar_id(it)]
+                        if ack_path is not None:
+                            sel = {
+                                "source": src_path,
+                                "kind": "list",
+                                "not_in": ack_path,
+                                "prefer_event_changed": True,
+                                "pick": _choose_pick(scalar_items),
+                            }
+                            matches.append((0, rel, sel))
+                        elif removed:
+                            sel = {
+                                "source": src_path,
+                                "kind": "list",
+                                "prefer_event_changed": True,
+                                "pick": _choose_pick(scalar_items),
+                            }
+                            matches.append((1, rel, sel))
+                        else:
+                            sel = {
+                                "source": src_path,
+                                "kind": "list",
+                                "prefer_event_changed": True,
+                                "require_event_changed": True,
+                                "pick": _choose_pick(scalar_items),
+                            }
+                            matches.append((3, rel, sel))
+                elif isinstance(val, Mapping) and val:
+                    if (
+                        isinstance(arg_v, str)
+                        and arg_v in val
+                        and k not in _DISCRIMINATOR_PAYLOAD_KEYS
+                    ):
+                        pre_sub = val[arg_v]
+                        ack_path = cls._find_sibling_ack_set_path(
+                            arg_v, rel, pre_payload, post_payload
+                        )
+                        post_found, post_coll = (
+                            _lookup_path(post_payload, rel)
+                            if isinstance(post_payload, Mapping)
+                            else (False, None)
+                        )
+                        post_map = (
+                            post_coll
+                            if (post_found and isinstance(post_coll, Mapping))
+                            else None
+                        )
+                        all_keys = list(val.keys())
+                        if ack_path is not None:
+                            sel = {
+                                "source": src_path,
+                                "kind": "dict_keys",
+                                "not_in": ack_path,
+                                "prefer_event_changed": True,
+                                "pick": _choose_pick(all_keys),
+                            }
+                            matches.append((0, rel, sel))
+                        elif post_map is not None and arg_v not in post_map:
+                            sel = {
+                                "source": src_path,
+                                "kind": "dict_keys",
+                                "prefer_event_changed": True,
+                                "pick": _choose_pick(all_keys),
+                            }
+                            matches.append((1, rel, sel))
+                        elif isinstance(pre_sub, Mapping):
+                            post_sub = (
+                                post_map.get(arg_v) if isinstance(post_map, Mapping) else None
+                            )
+                            where_clause = _find_in_place_status_where(pre_sub, post_sub)
+                            if where_clause is not None:
+                                filtered_keys = [
+                                    mk
+                                    for mk, mv in val.items()
+                                    if isinstance(mv, Mapping)
+                                    and _match_predicate(where_clause, mv)
+                                ]
+                                sel = {
+                                    "source": src_path,
+                                    "kind": "dict_keys",
+                                    "where": where_clause,
+                                    "prefer_event_changed": True,
+                                    "pick": _choose_pick(filtered_keys or all_keys),
+                                }
+                                matches.append((2, rel, sel))
+                            else:
+                                sel = {
+                                    "source": src_path,
+                                    "kind": "dict_keys",
+                                    "prefer_event_changed": True,
+                                    "require_event_changed": True,
+                                    "pick": _choose_pick(all_keys),
+                                }
+                                matches.append((3, rel, sel))
+                    if depth < 1:
+                        _scan_collections(rel, val, depth + 1)
+
+        _scan_collections("", pre_payload, 0)
+        if not matches:
+            return None
+        matches.sort(key=lambda item: (item[0], item[1].count("."), item[1]))
+        return matches[0][2]
+
+    @classmethod
     def _synthesize_args_template(
+        cls,
         args: Mapping[str, Any],
         event: Mapping[str, Any],
+        *,
+        pre_payload: Mapping[str, Any] | None = None,
+        post_payload: Mapping[str, Any] | None = None,
+        prev_payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Generalize concrete action ``args`` into an ``args_template`` referencing ``event``."""
-        payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
+        payload = (
+            pre_payload
+            if isinstance(pre_payload, Mapping)
+            else (event.get("payload") if isinstance(event.get("payload"), Mapping) else {})
+        )
         template: dict[str, Any] = {}
         for arg_k, arg_v in args.items():
             key = str(arg_k)
+            # Tier 1A: exact same-name structural field on event or payload (preserves M4A cursors).
             if key in event and _strict_eq(event[key], arg_v):
                 template[key] = {"$from_event": key}
                 continue
             if isinstance(payload, Mapping) and key in payload and _strict_eq(payload[key], arg_v):
                 template[key] = {"$from_event": f"payload.{key}"}
                 continue
+            if isinstance(payload, Mapping):
+                nested_same_name: list[str] = []
+                for top_k, top_v in sorted(payload.items()):
+                    if top_k in _HOUSEKEEPING_PAYLOAD_KEYS or top_k in _VOLATILE_PAYLOAD_KEYS:
+                        continue
+                    if _is_scalar_id(arg_v) and str(top_k) == str(arg_v):
+                        continue
+                    if isinstance(top_v, Mapping) and key in top_v and _strict_eq(top_v[key], arg_v):
+                        nested_same_name.append(f"payload.{top_k}.{key}")
+                if len(nested_same_name) == 1:
+                    template[key] = {"$from_event": nested_same_name[0]}
+                    continue
             if (
                 isinstance(arg_v, str)
                 and len(arg_v) >= 2
@@ -2159,6 +3190,36 @@ class TreeFirstWorldLoop:
                 template[key] = {"$from_event": "entity_id"}
                 continue
 
+            # Tier 1B: unique top-level scalar cursor field in payload matching arg_v.
+            if isinstance(payload, Mapping) and _is_scalar_id(arg_v) and (
+                not isinstance(arg_v, str) or len(arg_v) >= 2
+            ):
+                top_scalar_hits: list[str] = []
+                changed_top_hits: list[str] = []
+                for pk, pv in sorted(payload.items()):
+                    if pk in _HOUSEKEEPING_PAYLOAD_KEYS or pk in _VOLATILE_PAYLOAD_KEYS or pk in _DISCRIMINATOR_PAYLOAD_KEYS:
+                        continue
+                    if _strict_eq(pv, arg_v):
+                        top_scalar_hits.append(f"payload.{pk}")
+                        if isinstance(prev_payload, Mapping) and not _strict_eq(prev_payload.get(pk), pv):
+                            changed_top_hits.append(f"payload.{pk}")
+                if len(changed_top_hits) == 1:
+                    template[key] = {"$from_event": changed_top_hits[0]}
+                    continue
+                if len(top_scalar_hits) == 1:
+                    template[key] = {"$from_event": top_scalar_hits[0]}
+                    continue
+
+            # Tier 2: pure-JSON collection/map selector from pre/post action delta & event delta.
+            if isinstance(payload, Mapping):
+                coll_sel = cls._synthesize_collection_selector(
+                    key, arg_v, payload, post_payload
+                )
+                if coll_sel is not None:
+                    template[key] = {"$from_event": coll_sel}
+                    continue
+
+            # Tier 3: unique non-dynamic-key scalar leaf path in event.
             matched_path: str | None = None
             if (
                 not isinstance(arg_v, bool)
@@ -2168,6 +3229,9 @@ class TreeFirstWorldLoop:
                 hits: list[str] = []
                 for cand_path, cand_val in _flatten_distinguishing_features(event):
                     if cand_path in {"kind", "state", "owner"}:
+                        continue
+                    parts = cand_path.split(".")
+                    if len(parts) >= 3 and parts[-1] == str(arg_v):
                         continue
                     if _strict_eq(cand_val, arg_v):
                         hits.append(cand_path)
@@ -2191,6 +3255,10 @@ class TreeFirstWorldLoop:
                 "rules": [r.to_dict() for r in self._rules],
                 "rule_stats": deepcopy(self._rule_stats),
                 "seen_entity_versions": dict(sorted(self._seen_entity_versions.items())),
+                "last_seen_payloads": {
+                    k: deepcopy(self._last_seen_payloads[k])
+                    for k in sorted(self._last_seen_payloads)
+                },
                 "queued_events": deepcopy(self._queued_events),
                 "episode_seq": self._episode_seq,
                 "absorbed_seq": self._absorbed_seq,
@@ -2232,6 +3300,13 @@ class TreeFirstWorldLoop:
             raw_seen = state.get("seen_entity_versions")
             if isinstance(raw_seen, Mapping):
                 self._seen_entity_versions = {str(k): int(v) for k, v in raw_seen.items()}
+            raw_last_payloads = state.get("last_seen_payloads")
+            if isinstance(raw_last_payloads, Mapping):
+                self._last_seen_payloads = {
+                    str(k): _json_clone(v)
+                    for k, v in raw_last_payloads.items()
+                    if isinstance(v, Mapping)
+                }
             raw_queued = state.get("queued_events")
             self._queued_events = (
                 [_json_clone(ev) for ev in raw_queued if isinstance(ev, Mapping)]
