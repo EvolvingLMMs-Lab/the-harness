@@ -1,0 +1,126 @@
+# Voice input settings (SSOT for Desktop Settings, TUI /settings, and CLI).
+# Secrets for cloud STT (HARNESS_STT_API_KEY / OPENAI_API_KEY) live only in environment variables.
+voice.applies = "now"
+voice.page = "general"
+voice.title = { en = "Voice input", zh = "语音输入" }
+
+[voice.destination]
+default = "local"
+kind = "choice"
+choices = ["local", "cloud", "off"]
+about = "where speech-to-text runs: local (on-device transcribe.cpp GGUF), cloud (OpenAI-compatible /v1/audio/transcriptions via env API key), or off"
+title = { en = "Speech recognition", zh = "语音识别方式" }
+about_zh = "语音转文字运行位置：local（本机 transcribe.cpp GGUF 离线识别）、cloud（OpenAI 兼容云端 STT，密钥仅读环境变量）或 off（关闭）。"
+labels = { local = { en = "Local (on-device)", zh = "本地离线" }, cloud = { en = "Cloud STT", zh = "云端 STT" }, off = { en = "Off", zh = "关闭" } }
+
+[voice.model]
+default = "sensevoice-small"
+kind = "choice"
+choices = ["sensevoice-small", "parakeet-tdt-0.6b-v3", "parakeet-unified-en-0.6b", "nemotron-3.5-asr-streaming-0.6b", "whisper-large-v3-turbo", "whisper-tiny"]
+options = "harness_voice.catalog:model_setting_options"
+about = "local transcribe.cpp GGUF model id used for on-device dictation"
+title = { en = "Local voice model", zh = "本地语音模型" }
+about_zh = "本机离线听写使用的 transcribe.cpp 单文件 GGUF 模型。"
+labels = { "sensevoice-small" = { en = "SenseVoice Small (ZH/EN/JA/KO, 253 MB)", zh = "SenseVoice Small（中英日韩粤，253 MB）" }, "parakeet-tdt-0.6b-v3" = { en = "Parakeet TDT v3 (25 languages, 740 MB)", zh = "Parakeet TDT v3（英文/欧洲 25 语，740 MB）" }, "parakeet-unified-en-0.6b" = { en = "Parakeet Unified EN (Streaming, 731 MB)", zh = "Parakeet Unified EN（英文流式，731 MB）" }, "nemotron-3.5-asr-streaming-0.6b" = { en = "Nemotron 3.5 Streaming (28 languages, 751 MB)", zh = "Nemotron 3.5（多语流式，751 MB）" }, "whisper-large-v3-turbo" = { en = "Whisper Large v3 Turbo (100 languages, 886 MB)", zh = "Whisper Large v3 Turbo（100 语种，886 MB）" }, "whisper-tiny" = { en = "Whisper Tiny (Lightweight, 46 MB)", zh = "Whisper Tiny（轻量 99 语种，46 MB）" } }
+
+[voice.language]
+default = "auto"
+kind = "text"
+bounds = [0, 16]
+about = "spoken language code: auto or ISO-639-1 / BCP-47 tag such as zh, en, ja, ko"
+title = { en = "Spoken language", zh = "识别语言" }
+placeholder = { en = "auto, zh, en, ja", zh = "auto、zh、en、ja" }
+about_zh = "语音识别语言：auto（自动检测）或 ISO-639-1 / BCP-47 语言码（如 zh、en、ja、ko）。"
+check = "harness_voice.catalog:check_language"
+
+[voice.dictionary]
+default = []
+kind = "rules"
+bounds = [0, 100]
+about = "personal vocabulary terms and misrecognized aliases applied without an LLM (up to 100 entries)"
+title = { en = "Voice dictionary", zh = "语音词典" }
+about_zh = "个人常用专有名词及常见误识别别名（最多 100 条），纯本地规则纠错，无需额外大模型。"
+check = "harness_voice.normalize:check_dictionary"
+fields = { term = "text", aliases = "text" }
+example = { term = "the-harness", aliases = "the harness, 哈尼斯" }
+
+[voice.cleanup_llm]
+default = false
+kind = "bool"
+about = "optionally polish recognized text using the active chat model in an empty temp directory (never sends audio; off by default)"
+title = { en = "Polish transcript with chat model", zh = "用对话模型整理转录文本" }
+about_zh = "可选：开启后复用当前已配置对话模型在空临时目录做纯文本润色（不传音频；默认关闭）。"
+
+[voice.acceleration]
+default = "auto"
+kind = "choice"
+choices = ["auto", "cpu"]
+about = "hardware acceleration policy for transcribe.cpp: auto (Metal/Vulkan with automatic CPU fallback) or cpu"
+title = { en = "Hardware acceleration", zh = "硬件加速" }
+about_zh = "transcribe.cpp 推理加速策略：auto（自动使用 Metal/Vulkan，失败回退 CPU）或 cpu。"
+labels = { auto = { en = "Automatic (GPU with CPU fallback)", zh = "自动（优先 GPU，失败回退 CPU）" }, cpu = { en = "CPU only", zh = "仅 CPU" } }
+advanced = true
+
+[voice.streaming]
+default = true
+kind = "bool"
+about = "emit live partial transcripts during dictation (native streaming or Silero VAD pause segmentation)"
+title = { en = "Live streaming preview", zh = "实时流式预览" }
+about_zh = "说话过程中实时返回局部预览（流式模型走原生流式，非流式模型走 VAD 停顿切分与跨短语重解）。"
+advanced = true
+
+[voice.filter_silence]
+default = true
+kind = "bool"
+about = "use silero-vad-v6.2-F32.gguf on 1 CPU thread to drop silence and segment pauses"
+title = { en = "Filter silence (Silero VAD)", zh = "静音过滤（Silero VAD）" }
+about_zh = "使用 1 CPU 线程运行 silero-vad-v6.2-F32.gguf 过滤静音并检测停顿。"
+advanced = true
+
+[voice.strip_fillers]
+default = true
+kind = "bool"
+about = "remove spoken filler words (um, uh, 嗯, 呃) deterministically without an LLM"
+title = { en = "Remove filler words", zh = "清理语气词" }
+about_zh = "纯本地确定性清理口语填充词（如 um、uh、嗯、呃），无需额外大模型。"
+advanced = true
+
+[voice.idle_unload_sec]
+default = 300
+kind = "int"
+bounds = [0, 3600]
+about = "seconds of inactivity before terminating the voice worker to release RAM/VRAM (0 unloads immediately)"
+title = { en = "Idle unload timeout (seconds)", zh = "空闲卸载时间（秒）" }
+placeholder = { en = "0 unloads immediately", zh = "0 表示用完立刻卸载" }
+about_zh = "听写空闲超过该秒数后自动结束语音子进程释放内存（0 表示每次用完立即释放）。"
+advanced = true
+
+[voice.shortcut_mode]
+default = "auto"
+kind = "choice"
+choices = ["auto", "hold", "toggle"]
+about = "dictation shortcut behavior: auto (tap toggles, hold releases on key-up), hold, or toggle"
+title = { en = "Shortcut gesture", zh = "快捷键手势" }
+about_zh = "听写快捷键行为：auto（短按开关、长按松手停）、hold（按住说话）或 toggle（按一下开/关）。"
+labels = { auto = { en = "Auto (tap or hold)", zh = "自动（短按切换 / 长按松手停）" }, hold = { en = "Hold to talk", zh = "按住说话" }, toggle = { en = "Toggle", zh = "开关切换" } }
+advanced = true
+
+[voice.cloud_url]
+default = ""
+kind = "text"
+bounds = [0, 300]
+about = "base URL for OpenAI-compatible cloud STT (empty uses https://api.openai.com/v1 or $HARNESS_STT_BASE_URL)"
+title = { en = "Cloud STT base URL", zh = "云端 STT 接口地址" }
+placeholder = { en = "https://api.openai.com/v1", zh = "https://api.openai.com/v1" }
+about_zh = "OpenAI 兼容语音转文字接口地址（留空默认使用 $HARNESS_STT_BASE_URL 或 https://api.openai.com/v1）。"
+advanced = true
+
+[voice.cloud_model]
+default = "whisper-1"
+kind = "text"
+bounds = [0, 120]
+about = "model name sent to the OpenAI-compatible /v1/audio/transcriptions endpoint"
+title = { en = "Cloud STT model", zh = "云端 STT 模型名" }
+placeholder = { en = "whisper-1", zh = "whisper-1" }
+about_zh = "发送给 OpenAI 兼容 /v1/audio/transcriptions 接口的模型名称。"
+advanced = true
