@@ -287,6 +287,9 @@ FROZEN_RADII = {
 # Frozen ray(g, 0.3) and uv(g, line, 0.37) of the heart above.
 FROZEN_RAY = {"edge": 0.3599987786686595, "k": -0.043427779383889614, "twist": 0.044216133862529844, "q": 0.15957331293389565, "wide": 0.9789791476903079, "slim": 0.023849737024455676, "cut": 0.6907720661531638, "grain": 0.8972703512434014, "tip": 0.6356054449935062, "tint": 0.283623827828011}
 FROZEN_UV = [0.934122070655982, 0.8950914152980003]
+# A frozen seed whose dye is taken almost wholly off axis (drift 0.947): atlas coordinates on the line at 0.3, at 0.37 and 1.
+DRIFT_SEED = "dd2a41bb578e934f21e6818e29343de258596c1cb6778240c08d045b204cc7c9"
+FROZEN_DRIFT_UV = {0.37: (0.8244610161394076, 0.2649948786877151), 1.0: (0.8042881485687146, 0.2745707468424483)}
 # Frozen gene() of the same heart: every key that involves no trigonometry is reproduced bit for bit.
 FROZEN_HEART_GENE = json.loads(
     '{"tilt": -0.11779052734375, "core": 0.32314203643798833, "aspect": 1.1874148059994192, "lift": 0.2733001003332188, "slant": -0.06786905862416366, "inward": 1.346058301972937, "outward": 0.42397980815869213, "neck": 3.165826416015625, "lip": 8.01995849609375, "foot": 2.1255126953125, "a3": 0.8287810575548391, "b3": 0.0036588232692287134, "a4": 4.466137127029423, "b4": 0.0036514625437855763, "a5": 3.4980035022750977, "b5": 0.0034061468349248086, "a6": 6.163390995025642, "b6": 0.006127414160819674, "warp": 0.08877113342285156, "edge": 0.7559131622314453, "longitude": 0.9271697998046875, "v": 0.8818511962890625, "turn": 0.7709212197117775, "span": 0.031074905395507814, "phase": 0.8287331206552176, "curl": 0.07167205810546876, "haze": 0.1475372314453125, "grain": 0.9064483642578125, "cut": 0.2891693115234375, "mist": 0.363433837890625, "mineral": 0.6274871826171875, "growth": 0.9024200439453125, "stain": 0.164215087890625, "salt": 3052899973, "bloom": 0.5567169189453125, "rare": true, "heart": true, "m": 0.949190488072191, "u": 0.9271697998046875, "s": 0.03107492736825923, "drift": 5.123839777792072e-07}'
@@ -294,6 +297,39 @@ FROZEN_HEART_GENE = json.loads(
 
 LABEL_CODE = {"三叶": "3", "四芒": "4", "五星": "5", "六瓣": "6", "双瓣": "P", "爱心": "H"}
 HEART_SEED = list(FROZEN_RADII)[2]
+# The strength `m` the frozen look measures on four frozen seeds that stay below saturation: two plain, a pair, a heart.
+FROZEN_STRENGTH = {
+    "bd5f439488ce172a7b0b9970eacc211f2693deb1c73c795be9e2289e55b9e151": 0.029128342780950577,
+    "54397226049eebe3e2b22b6361f4258d3966a6c183f02f278a61bcee8a1ed30f": 0.04875289658807819,
+    "8fa8462533281da6e6ded8bcea3d961dad84bd936ef84e42a39c71ee52743704": 0.5641216675178328,
+    "92bcbf9fe724b5cad7d9ff82f318848847a5a1c6de0875c0ac173987b857dba2": 0.6997589134185347,
+}
+# Contours with hand-set round values, wider than any seed yields, and what the frozen `describe` reads on them
+# (node, field.mjs @ b44baed90909). Each is decided by a part of the measurement that no frozen seed reaches.
+FROZEN_READINGS = (
+    # the right shoulder is highest past the seventh of the sixty-four samples
+    ({"tilt": -0.1, "core": 0.3, "aspect": 1.06, "lift": 0.08, "slant": 0.07, "inward": 0.79, "outward": 0.34,
+      "neck": 2.2, "lip": 6, "foot": 2.7, "a3": 2.1, "b3": 0.02, "a4": 1.4, "b4": 0.15, "a5": 6.2, "b5": 0.11,
+      "a6": 5.3, "b6": 0.02, "warp": 0.04, "edge": 0.73}, "双瓣", False, 0.8502902194555839),
+    # the lower tip lies outside the refined arc
+    ({"tilt": -0.35, "core": 0.3, "aspect": 0.87, "lift": 0.17, "slant": -0.17, "inward": 0.39, "outward": 0.1,
+      "neck": 3.1, "lip": 4.6, "foot": 3.1, "a3": 1.2, "b3": 0.03, "a4": 3.3, "b4": 0.13, "a5": 0.5, "b5": 0.09,
+      "a6": 0.5, "b6": 0.16, "warp": 0.09, "edge": 0.92}, "爱心", True, 0.7820904092628096),
+    # the strongest harmonic is not the third, and is weak enough beside the residual for the notch to pair the lobes
+    ({"tilt": -0.37, "core": 0.3, "aspect": 0.99, "lift": 0.27, "slant": 0.07, "inward": 0.21, "outward": 0.2,
+      "neck": 1.1, "lip": 10.1, "foot": 2.3, "a3": 4.7, "b3": 0.08, "a4": 0.5, "b4": 0.07, "a5": 1.1, "b5": 0.23,
+      "a6": 6.3, "b6": 0.13, "warp": -0.03, "edge": 1.07}, "双瓣", False, 0.9742316098631711),
+    # the cleft, the right shoulder and the tip each sit on the first or last sample of their window
+    ({"tilt": -0.58, "core": 0.3, "aspect": 1.1, "lift": 0.33, "slant": -0.08, "inward": 1.2, "outward": 0.16,
+      "neck": 2.3, "lip": 6.8, "foot": 3.2, "a3": 0.4, "b3": 0.16, "a4": 1.2, "b4": 0.34, "a5": 3.7, "b5": 0.24,
+      "a6": 1.9, "b6": 0.26, "warp": 0, "edge": 0.93}, "爱心", True, 1.0),
+    ({"tilt": -0.18, "core": 0.3, "aspect": 1.05, "lift": 0.04, "slant": 0.2, "inward": 0.63, "outward": 0.13,
+      "neck": 1.1, "lip": 9.1, "foot": 4.3, "a3": 1.4, "b3": 0.08, "a4": 0.2, "b4": 0.06, "a5": 5.8, "b5": 0.1,
+      "a6": 0.4, "b6": 0.26, "warp": -0.07, "edge": 0.67}, "双瓣", False, 0.9333212357115294),
+    ({"tilt": -0.03, "core": 0.3, "aspect": 1.1, "lift": 0.16, "slant": 0.18, "inward": 0.21, "outward": 0.57,
+      "neck": 3.1, "lip": 10.7, "foot": 4, "a3": 5.5, "b3": 0.19, "a4": 1.9, "b4": 0.13, "a5": 2.1, "b5": 0.04,
+      "a6": 2.2, "b6": 0.22, "warp": -0.04, "edge": 1.04}, "爱心", True, 0.7571440198702423),
+)
 # gene keys that involve no trigonometry at all, and those that carry one of the five contour amplitudes
 EXACT_KEYS = ("tilt", "core", "neck", "lip", "foot", "a3", "a4", "a5", "a6", "warp", "edge", "longitude", "v", "turn",
               "span", "phase", "curl", "haze", "grain", "cut", "mist", "mineral", "growth", "stain", "salt", "bloom",
@@ -365,6 +401,16 @@ class GenomeTests(unittest.TestCase):
             with self.subTest(daily=seed[:8]):
                 self.assertEqual((g.rare, g.heart, g.label), (False, False, "圆椭圆"))
                 self.assertLess(g["m"], 0.5)
+
+    def test_the_measurement_follows_the_frozen_one_off_the_frozen_labels(self):
+        for seed, strength in FROZEN_STRENGTH.items():
+            with self.subTest(seed=seed[:8]):
+                self.assertAlmostEqual(I.derive_iris_genome(seed)["m"], strength, delta=5e-4)
+        for contour, label, heart, strength in FROZEN_READINGS:
+            with self.subTest(tilt=contour["tilt"]):
+                reading = I.describe_pupil_contour(contour)
+                self.assertEqual((reading["rare"], reading["label"], reading["heart"]), (True, label, heart))
+                self.assertAlmostEqual(reading["m"], strength, delta=5e-4)
 
     def test_radii_stay_within_the_table_resolution_of_the_frozen_curve(self):
         for seed, frozen in FROZEN_RADII.items():
@@ -440,6 +486,18 @@ class GenomeTests(unittest.TestCase):
         # At the pupil edge and at the limb the coordinates differ, and a plain dict is read like the genome itself.
         self.assertNotEqual(I.eval_atlas_uv(g, line, 0.0), I.eval_atlas_uv(g, line, 1.0))
         self.assertEqual(I.eval_iris_ray(g.to_dict(), 0.3), line)
+        # One full turn later the line is the same line: the noise cells wrap.
+        again = I.eval_iris_ray(g, 0.3 + I.TAU)
+        for name in ("wide", "slim", "cut", "grain", "tip", "tint", "q"):
+            with self.subTest(turn=name):
+                self.assertAlmostEqual(again[name] - (1.0 if name == "q" else 0.0), line[name], delta=1e-9)
+        drifting = I.derive_iris_genome(DRIFT_SEED)
+        self.assertAlmostEqual(drifting["drift"], 0.9472252965574537, delta=1e-12)
+        for f, (u, v) in FROZEN_DRIFT_UV.items():
+            with self.subTest(drift=f):
+                got = I.eval_atlas_uv(drifting, I.eval_iris_ray(drifting, 0.3), f)
+                self.assertAlmostEqual(got[0], u, delta=1e-4)
+                self.assertAlmostEqual(got[1], v, delta=1e-4)
 
 
 class SkinTests(unittest.TestCase):
@@ -511,6 +569,8 @@ class SkinTests(unittest.TestCase):
             missing.pop(dropped)
             with self.subTest(dropped=dropped):
                 self.assertFalse(I.verify_iris_skin(missing))
+                with self.assertRaises(ValueError):
+                    I.IrisSkin.from_dict(missing)
 
     def test_a_skin_signed_by_another_key_or_rebuilt_by_hand_is_refused(self):
         mine, other = I.create_iris_skin(key(1)), I.create_iris_skin(key(2))
@@ -965,7 +1025,7 @@ class MountTests(unittest.TestCase):
         self.assertEqual(history[6].mounted_ids(), ("hat-01", "scarf-01", "IceLens"))
 
     def test_taking_one_thing_off_restores_the_state_before_it_was_put_on(self):
-        with_hat = A.mount_asset(self.bare, self.hat, A.MountSpec("hat-01", "root", A.Sim3Transform(y=0.4), 0.9))
+        with_hat = A.mount_asset(self.bare, self.hat, A.MountSpec("hat-01", "root", A.Sim3Transform(y=0.4), 0.9, "screen"))
         with_both = A.mount_asset(with_hat, self.lens)
         self.assertEqual(A.unmount_asset(with_both, "IceLens"), with_hat)
         self.assertEqual(with_both.eye_assets(0), ("IceLens",))
