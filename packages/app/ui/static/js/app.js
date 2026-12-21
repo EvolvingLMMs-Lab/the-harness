@@ -48,6 +48,7 @@ import { exportChatMarkdown } from './export.js'
 import { syncWidgetThemes } from './widget.js'
 import { localFileContext, revealInFileManager } from './file-reveal.js'
 import * as plugins from './plugins.js'
+import * as voice from './voice.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
 // list, the life and the approvals; of usage and the models.
@@ -1529,6 +1530,9 @@ function actions() {
     on('refresh', () => app.refresh())
     on('starter', (n) => composer.send(app, n.dataset.arg))
     on('turn-stop', () => composer.stop(app))
+    on('voice-toggle', () => voice.toggle(app, composer.voiceTarget(app)))
+    on('voice-cancel', () => voice.cancel())
+    on('commons-voice-toggle', () => voice.toggle(app, commons.voiceTarget(app)))
     on('attach', () => composer.attachPick())
     on('attach-remove', (n) => composer.attachRemove(app, +n.dataset.arg))
     on('attach-retry', (n) => composer.attachRetry(app, +n.dataset.arg))
@@ -1634,12 +1638,36 @@ function shortcuts() {
     keys.bind('find', find)
     keys.bind('search-chats', () => sidebar.search(app))
     keys.bind('inbox', () => sidebar.toggleInbox(app))
+    let voiceGesture = null
+    const activeVoiceTarget = () => (app.view === 'commons' ? commons.voiceTarget(app) : composer.voiceTarget(app))
+    const ensureVoiceGesture = () => {
+        const mode = voice.snapshot().shortcutMode || 'auto'
+        if (!voiceGesture || voiceGesture._mode !== mode) {
+            voiceGesture = voice.createShortcutGestureState({ mode })
+            voiceGesture._mode = mode
+        }
+        return voiceGesture
+    }
+    keys.bind('voice', (e) => {
+        if (e && e.repeat) return
+        if (app.section || (app.view !== 'chat' && app.view !== 'commons')) return
+        const g = ensureVoiceGesture()
+        const act = g.onKeyDown(Date.now(), voice.isRecording())
+        if (act === 'start') voice.start(app, activeVoiceTarget())
+        else if (act === 'stop') voice.stop({ andSend: false })
+    })
+    keys.bindKeyUp('voice', () => {
+        if (!voiceGesture) return
+        const act = voiceGesture.onKeyUp(Date.now(), voice.isRecording())
+        if (act === 'stop') voice.stop({ andSend: false })
+    })
     // Esc, asked in this order: what is open over the page, then what has the keyboard, then
     // the views, and with nothing left the turn at work
     const within = (selector) => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(selector))
     keys.onEscape(5, () => plugins.handleEscape())
     keys.onEscape(10, closePalette)
     keys.onEscape(20, () => closeMenu(true))
+    keys.onEscape(25, () => voice.cancelIfActive())
     keys.onEscape(30, closeDialog)
     keys.onEscape(40, () => within('.pg-findbar') && thread.closeFind())
     keys.onEscape(42, () => thread.escapeCard((code) => answer(code, false)))
@@ -1723,6 +1751,7 @@ async function main() {
     window.addEventListener('focus', refreshOverviewOnFocus)
     onboarding.start(app)
     update.start(app)
+    voice.refreshStatus()
 }
 
 main()

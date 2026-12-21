@@ -569,7 +569,26 @@ dialog.att-lightbox.is-image::backdrop { background: transparent; backdrop-filte
 .app:has(.pg-layer.open .model-setup) .pg-tools .pick.model.warn { visibility: hidden; }
 .pg-tools .pick.warn { border-color: var(--ar-outcome-failed); color: var(--ar-outcome-failed); }
 .pg-tools button.pick::after { content: ' ▾'; color: var(--ar-dim); }
-.pg-tools .send, .pg-tools .stop { width: 28px; height: 28px; display: grid; place-items: center; flex: none; }
+.pg-tools .send, .pg-tools .stop, .pg-tools .voice-btn { width: 28px; height: 28px; display: grid; place-items: center; flex: none; }
+.pg-tools .voice-btn { border: 1px solid var(--ar-line); background: transparent; color: var(--ar-muted); border-radius: 7px; transition: border-color .12s ease, background .12s ease, color .12s ease; }
+.pg-tools .voice-btn:hover:not(:disabled) { border-color: var(--ar-accent); color: var(--ar-fg); background: var(--ar-raise); }
+.pg-tools .voice-btn.recording { border-color: var(--ar-outcome-failed); color: var(--ar-outcome-failed); background: color-mix(in srgb, var(--ar-outcome-failed) 12%, transparent); }
+.pg-tools .voice-btn[hidden] { display: none; }
+.pg-voice-bar, .cm-voice-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; margin-bottom: 6px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ar-outcome-failed) 35%, var(--ar-line)); background: color-mix(in srgb, var(--ar-outcome-failed) 6%, var(--ar-bg)); font: 400 12px var(--ar-body); color: var(--ar-fg); min-width: 0; }
+.cm-voice-bar { max-width: var(--chat-max-width, 760px); margin-inline: auto; box-sizing: border-box; }
+.pg-voice-bar[hidden], .cm-voice-bar[hidden] { display: none; }
+.voice-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ar-outcome-failed); flex: none; animation: voice-pulse 1.2s ease-in-out infinite; }
+.voice-wave { display: inline-flex; align-items: center; gap: 2px; height: 14px; flex: none; }
+.voice-wave i { display: block; width: 2.5px; min-height: 20%; border-radius: 2px; background: var(--ar-outcome-failed); transition: height .08s linear; }
+.voice-partial { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ar-fg); }
+.voice-time { font: 400 11px var(--ar-mono); color: var(--ar-muted); font-variant-numeric: tabular-nums; flex: none; }
+.voice-cancel { width: 20px; height: 20px; border: 0; border-radius: 5px; background: transparent; color: var(--ar-muted); display: grid; place-items: center; cursor: pointer; flex: none; }
+.voice-cancel:hover { background: var(--ar-raise); color: var(--ar-fg); }
+.cm-voice-btn { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--ar-line); background: transparent; color: var(--ar-muted); flex: none; display: inline-grid; place-items: center; cursor: pointer; transition: border-color .14s ease, color .14s ease, background .14s ease; }
+.cm-voice-btn:hover:not(:disabled) { border-color: var(--ar-accent); color: var(--ar-fg); background: var(--ar-raise); }
+.cm-voice-btn.recording { border-color: var(--ar-outcome-failed); color: var(--ar-outcome-failed); background: color-mix(in srgb, var(--ar-outcome-failed) 12%, transparent); }
+.cm-voice-btn[hidden] { display: none; }
+@keyframes voice-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 .pg-tools .send { background: var(--ar-fg); color: var(--ar-bg); }
 .pg-tools .stop { border: 1px solid var(--ar-fg); color: var(--ar-fg); transition: transform .08s ease, background .12s ease, border-color .12s ease, color .12s ease, opacity .12s ease; }
 .pg-tools .stop:hover:not(:disabled) { background: var(--ar-raise); }
