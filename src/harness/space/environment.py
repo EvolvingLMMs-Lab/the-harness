@@ -36,6 +36,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 from collections import deque
 from typing import Any
@@ -47,6 +48,18 @@ from harness.core.contracts import Observation
 PROTOCOL_VERSION = 0
 # How long a participant that lost its connection tries to reconnect (the SDK's default).
 RECONNECT_SECONDS = 60.0
+# Default upper bound for read-only state/observe RPCs (avoiding 600s silent hangs).
+OBSERVE_TIMEOUT_SECONDS = 60.0
+# Wait slice for cooperative cancellation so Entry.cancel() and async exceptions exit promptly.
+CANCEL_POLL_SECONDS = 0.1
+
+
+def _check_entry_cancelled() -> None:
+    from harness.runtime.execution.entries import Cancelled, current_entry
+
+    owner = current_entry()
+    if owner is not None and owner._cancel.is_set():
+        raise Cancelled(f"entry {owner.id} ({owner.name}) was cancelled")
 
 
 class ActionFailed(RuntimeError):
@@ -65,10 +78,11 @@ class SpaceEnvironment:
 
     def __init__(self, participant: SyncParticipant, *, address: str, timeout: float = 600.0, approval_key=None,
                  host_controls=(), relay=None, child=None, child_tree=None, kernel_token=None, role=None, local=None,
-                 reconnect_for: float | None = None):
+                 reconnect_for: float | None = None, observe_timeout: float | None = None):
         self.participant = participant
         self.address = self.endpoint = address
         self.timeout = timeout
+        self.observe_timeout = observe_timeout
         # How long it may take to come back after the connection drops; None: it does not try.
         self.reconnect_for = reconnect_for
         self.approval_key = approval_key
@@ -227,7 +241,7 @@ class SpaceEnvironment:
 
     def vocabulary(self) -> dict:
         if self._vocabulary is None:
-            self._vocabulary = self.participant.vocabulary(timeout=self.timeout)
+            self._vocabulary = self._await(self.participant.participant.vocabulary(), self._observe_timeout())
         return self._vocabulary
 
     def verbs(self) -> dict:
@@ -245,7 +259,7 @@ class SpaceEnvironment:
     # -- A space that is not a worker (one entered by its address) -------------------------------
 
     def _state(self) -> dict:
-        seen = self.participant.observe([], timeout=self.timeout)
+        seen = self._observe([])
         things = (seen.get("structure") or {}).get("things") or []
         return {"step": 0, "seq": seen.get("seq"), "things": len(things), "ended": False}
 
@@ -280,10 +294,10 @@ class SpaceEnvironment:
         if name in self.host_controls and self.approval_key is None and self.relay is not None:
             return self.relay({"name": name, "arguments": arguments}, self.timeout)
         if name == "observe" and set(arguments) <= {"episode_id", "cameras"}:
-            seen = self.participant.observe(["text", *self._camera_forms(arguments.get("cameras"))], timeout=self.timeout)
+            seen = self._observe(["text", *self._camera_forms(arguments.get("cameras"))])
             return _report(seen, self.kind)
         if name == "state":
-            seen = self.participant.observe([], timeout=self.timeout)
+            seen = self._observe([])
             return (_environment(seen).get("report") or {}).get("state")
         if name == "claim_outcome":
             return {"token": "asp-score"}
@@ -296,8 +310,12 @@ class SpaceEnvironment:
 
     def act(self, verb: str, args: dict | None = None, *, object: str | None = None, basis: int | None = None):
         """One action: the result when done; a refused tick's envelope; else ActionFailed."""
-        outcome = self.participant.act(verb, object, args or {}, basis=basis, id=self.next_id(),
-                                       timeout=self.timeout + 30)
+        rid = self.next_id()
+
+        async def go():
+            return await self.participant.participant.act(verb, object, args or {}, basis=basis, id=rid)
+
+        outcome = self._await(go(), self.timeout + 30)
         self._outcome(outcome, verb)
         if outcome.end is End.DONE:
             return outcome.result
@@ -320,6 +338,7 @@ class SpaceEnvironment:
                              "reason": {"code": "closed", "text": "the connection to the space is closed"}})
         if self._closed:
             return closed
+        _check_entry_cancelled()
         # updates: the intermediate states that came (accepted, progress); timed_out: the wait
         # ended without its outcome; ended: no outcome of it is told any more.
         wait = {"id": rid, "event": threading.Event(), "outcome": None, "updates": [], "timed_out": False,
@@ -346,14 +365,31 @@ class SpaceEnvironment:
 
         with self._wait_lock:
             self._waiting[rid] = wait
+        coro = go()
         try:
-            asyncio.run_coroutine_threadsafe(go(), self.participant._loop).add_done_callback(finished)
+            future = asyncio.run_coroutine_threadsafe(coro, self.participant._loop)
+            future.add_done_callback(finished)
         except RuntimeError:   # its loop was closed meanwhile
+            coro.close()
             with self._wait_lock:
                 self._waiting.pop(rid, None)
             return closed
         seconds = self.timeout if timeout is None else timeout
-        wait["event"].wait(seconds)
+        deadline = time.monotonic() + float(seconds)
+        try:
+            while not wait["event"].is_set():
+                _check_entry_cancelled()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                wait["event"].wait(min(CANCEL_POLL_SECONDS, remaining))
+        except BaseException:
+            with self._wait_lock:
+                wait["ended"] = True
+                self._waiting.pop(rid, None)
+            if not future.done():
+                future.cancel()
+            raise
         with self._wait_lock:
             if wait["outcome"] is None:
                 wait["timed_out"] = True
@@ -412,13 +448,51 @@ class SpaceEnvironment:
             return []
         return [f"{self.kind}.{c}" for c in cameras]
 
-    def _finish(self, participant, message) -> Outcome:
-        import asyncio
+    def _observe_timeout(self) -> float:
+        if self.observe_timeout is not None:
+            return self.observe_timeout
+        cap = max(OBSERVE_TIMEOUT_SECONDS, (self.reconnect_for or 0.0) + 15.0)
+        return min(self.timeout, cap)
 
+    def _await(self, coro, timeout: float):
+        """Run `coro` on the participant's loop in bounded wait slices so Entry.cancel()
+        or an injected async exception interrupts the wait within the grace window."""
+        import asyncio
+        import concurrent.futures
+
+        try:
+            _check_entry_cancelled()
+            future = asyncio.run_coroutine_threadsafe(coro, self.participant._loop)
+        except BaseException:
+            coro.close()
+            raise
+        deadline = time.monotonic() + float(timeout)
+        try:
+            while True:
+                _check_entry_cancelled()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
+                try:
+                    return future.result(timeout=min(CANCEL_POLL_SECONDS, remaining))
+                except concurrent.futures.TimeoutError:
+                    continue
+        except BaseException:
+            if not future.done():
+                future.cancel()
+            raise
+
+    def _observe(self, forms: list[str]) -> dict:
+        try:
+            return self._await(self.participant.participant.observe(forms), self._observe_timeout())
+        except OutcomeError as refused:
+            raise ActionFailed(refused.outcome) from None
+
+    def _finish(self, participant, message) -> Outcome:
         async def go():
             return await participant.request(message)
 
-        out = asyncio.run_coroutine_threadsafe(go(), self.participant._loop).result(self.timeout + 30)
+        out = self._await(go(), self.timeout + 30)
         self._outcome(out, message["type"])
         if not out.done:
             raise ActionFailed(out)
