@@ -227,5 +227,69 @@ class CommonsRoomReadPositionTests(unittest.TestCase):
         )
 
 
+class CommonsCrossInstanceSeqTests(unittest.TestCase):
+    """Two `CommonsSpace` instances on one directory (two processes on one Commons). A room's seqs stay
+    strictly increasing and an `after_seq` read misses nothing, whatever the other instance rewrote."""
+
+    T = 1_800_000_000.0
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        clock = lambda: self.T  # noqa: E731 - a fixed clock makes rows of equal text equal in length
+        self.a = CommonsSpace(self.root, clock=clock)
+        self.b = CommonsSpace(self.root, clock=clock)
+        from harness_agent.places.commons import DEFAULT_ROOM
+        self.room = DEFAULT_ROOM
+        self.log = self.root / "rooms" / f"{DEFAULT_ROOM}.jsonl"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def post(self, space: CommonsSpace, text: str) -> dict:
+        return space.post_message(self.room, text, sender_id="a", sender_name="A")
+
+    def disk_seqs(self) -> list[int]:
+        return [json.loads(x)["seq"] for x in self.log.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+    def replace_and_continue(self, text_b: str) -> tuple[int, int, dict, dict]:
+        first = self.post(self.a, "x0")
+        self.a.read_room(self.room)  # A caches the only message
+        size_before = self.log.stat().st_size
+        self.b.read_room(self.room)
+        self.b.delete_message(self.room, first["id"])
+        second = self.post(self.b, text_b)
+        return size_before, self.log.stat().st_size, first, second
+
+    def test_equal_length_rewrite_is_seen_and_seqs_stay_increasing(self) -> None:
+        before, after, first, second = self.replace_and_continue("x1")
+        self.assertEqual(before, after)  # the case a size-only cache cannot tell apart
+        self.assertEqual([m["id"] for m in self.a.read_room(self.room)["messages"]], [second["id"]])
+        third = self.post(self.a, "x2")
+        self.assertEqual(self.disk_seqs(), [second["seq"], second["seq"] + 1])
+        self.assertEqual(third["seq"], second["seq"] + 1)
+        self.assertEqual([m["id"] for m in self.a.read_room(self.room, after_seq=second["seq"])["messages"]],
+                         [third["id"]])
+
+    def test_length_changing_rewrite_still_works(self) -> None:
+        before, after, _first, second = self.replace_and_continue("x1 and a longer text")
+        self.assertNotEqual(before, after)
+        third = self.post(self.a, "x2")
+        self.assertEqual(self.disk_seqs(), [second["seq"], third["seq"]])
+        self.assertGreater(third["seq"], second["seq"])
+
+    def test_a_deleted_tail_seq_is_never_reused_by_another_instance(self) -> None:
+        self.post(self.a, "x0")
+        tail = self.post(self.a, "x1")
+        self.a.read_room(self.room)
+        self.b.read_room(self.room)
+        self.b.delete_message(self.room, tail["id"])  # the high-water mark now lives only in rooms.json
+        reader_saw = tail["seq"]
+        nxt = self.post(self.a, "x2")
+        self.assertGreater(nxt["seq"], tail["seq"])
+        self.assertEqual([m["id"] for m in self.b.read_room(self.room, after_seq=reader_saw)["messages"]],
+                         [nxt["id"]])
+
+
 if __name__ == "__main__":
     unittest.main()
