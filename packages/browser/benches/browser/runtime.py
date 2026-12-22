@@ -15,6 +15,7 @@ import base64
 from collections import deque
 import json
 import os
+from pathlib import Path
 import re
 import signal
 import time
@@ -53,6 +54,14 @@ KEYS = {"ctrl": "Control", "command": "Meta", "win": "Meta", "alt": "Alt", "opti
 
 
 class BrowserShield(DesktopShield):
+    """`local_resolver`, when given, authorizes local pages: called with a `file://` URI or path, it
+    returns the resolved path inside the authorized roots or raises (SharedSubstrate.resolve_uri).
+    The command then navigates to that path's canonical `file://` URI. Without it only http(s)."""
+
+    def __init__(self, profile, *, local_resolver=None, **options):
+        super().__init__(profile, **options)
+        self.local_resolver = local_resolver
+
     def check(self, command, **context):
         if isinstance(command, dict) and command.get("type") == "navigate":
             url = command.get("url")
@@ -62,7 +71,15 @@ class BrowserShield(DesktopShield):
                          and target.username is None and target.password is None
                          and not any(char.isspace() or ord(char) < 32 for char in url))
             except ValueError:
-                valid = False
+                target, valid = None, False
+            if set(command) == {"type", "url"} and not valid and self.local_resolver is not None \
+                    and isinstance(url, str) and 0 < len(url) <= 8192 \
+                    and (target is None or target.scheme not in ("http", "https")):
+                try:
+                    local = Path(self.local_resolver(url)).as_uri()
+                except Exception:  # noqa: BLE001 - every resolver refusal is a rejection
+                    return reject({"check": "url", "reason": "local page outside the authorized folders"})
+                return ShieldResult(PASS, {"type": "navigate", "url": local}, [])
             if not valid or set(command) != {"type", "url"}:
                 return reject({"check": "url", "reason": "navigate requires an http(s) URL, at most 8192 characters"})
             return ShieldResult(PASS, dict(command), [])
