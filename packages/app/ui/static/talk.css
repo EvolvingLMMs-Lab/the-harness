@@ -54,6 +54,7 @@
 .tk-bubble { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6; user-select:text; }
 .tk-mine .tk-bubble { background:var(--ar-raise); border-color:color-mix(in srgb,var(--ar-accent) 47%,transparent); }
 .tk-content .cm-mention { color:var(--ar-accent); }
+.tk-content small.tk-quote { max-width:100%; border-inline-start:2px solid var(--tk-edge); padding-inline-start:7px; }
 .msg-main-wrap button.tk-task,.msg-main-wrap button.tk-quote,.msg-main-wrap .tk-strip button { display:block; padding:5px 9px; text-align:left; font-size:12px; color:var(--ar-muted); border-radius:6px; }
 .tk-task svg,.tk-options>button svg { display:inline-block; vertical-align:middle; margin-right:5px; }
 .msg-main-wrap button.tk-reaction { border-radius:15px; font-size:12px; background:var(--ar-surface); border:1px solid var(--tk-edge); padding:1px 6px; }

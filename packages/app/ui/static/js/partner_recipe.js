@@ -37,8 +37,9 @@ function crc(bytes) {
     }
     return (c ^ 0xffffffff) >>> 0
 }
-export function addRecipe(bytes, face) {
+export function addRecipe(bytes, face, mountFingerprint) {
     const recipe = Object.fromEntries(fields.map(key => [key, face[key]]))
+    if (mountFingerprint) recipe.mountFingerprint = mountFingerprint
     const data = new TextEncoder().encode(JSON.stringify(recipe))
     if (data.length > 16384) throw new RangeError('recipe')
     const n = bytes.length - 12
@@ -71,6 +72,9 @@ function validate(recipe) {
         if (!/^(hair|eyes|face|wear|decor)\.[a-zA-Z0-9_-]{1,64}$/.test(key)
             || typeof value !== 'string' || !/^#[a-fA-F0-9]{6}$/.test(value)) return null
     }
+    if (typeof recipe.mountFingerprint === 'string' && /^[0-9a-f]{64}$/.test(recipe.mountFingerprint)) {
+        face.mountFingerprint = recipe.mountFingerprint
+    }
     return face
 }
 
@@ -91,7 +95,7 @@ export function readRecipe(bytes) {
     return null
 }
 
-export async function portraitPng(face) {
+export async function portraitPng(face, mountFingerprint) {
     const img = new Image()
     img.src = Face.url(face, 512)
     await img.decode()
@@ -99,7 +103,7 @@ export async function portraitPng(face) {
     canvas.width = canvas.height = 512
     canvas.getContext('2d').drawImage(img, 0, 0, 512, 512)
     const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
-    const bytes = addRecipe(new Uint8Array(await blob.arrayBuffer()), face)
+    const bytes = addRecipe(new Uint8Array(await blob.arrayBuffer()), face, mountFingerprint)
     return new Promise((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(reader.result)

@@ -10,7 +10,7 @@ export function momentSeconds(at) {
 }
 
 export function timeline(data) {
-    if (data?.available === false || !Array.isArray(data?.moments)) return null
+    if (data?.ok === false || data?.available === false || !Array.isArray(data?.moments)) return null
     const rows = data.moments.filter(row => row?.id && row.author_id)
         .sort((a, b) => momentSeconds(b.created_at) - momentSeconds(a.created_at))
     const byId = new Map()
@@ -46,7 +46,7 @@ export function momentImage(media, origin) {
     try {
         const url = new URL(first.uri, origin)
         if (url.origin === origin && !url.username && !url.password &&
-            (url.pathname.startsWith('/static/') || url.pathname.startsWith('/api/app/'))) return url.href
+            (url.pathname.startsWith('/static/') || url.pathname.startsWith('/api/app/attachments/'))) return url.href
     } catch { /* no displayable resource */ }
     return ''
 }
@@ -68,7 +68,7 @@ export function momentRequests(api, accept) {
         version++
         try {
             const r = await api.momentsAct(op, body)
-            if (!r?.ok || r.data?.ok === false || r.data?.available === false || r.data?.error) {
+            if (!r?.ok || !r.data || r.data.ok === false || r.data?.available === false || r.data?.error) {
                 throw new Error(r?.error || r?.data?.error || '')
             }
             return r
@@ -77,4 +77,22 @@ export function momentRequests(api, accept) {
         }
     }
     return { refresh, act }
+}
+
+export function matchesDirect(post, receipt) {
+    return !!post?.author_id && !isOwner(post.author_id) && receipt?.ok === true
+        && receipt.peer_id === post.author_id && receipt.source_moment_id === post.id
+        && typeof receipt.chat_id === 'string' && !!receipt.chat_id.trim()
+}
+
+// Author selection is not a read receipt. Report only rows in the active scrollport.
+export function visibleUnread(entries, posts, active, pending) {
+    if (!active || isOwner(active)) return []
+    const ids = new Set()
+    for (const { isIntersecting, intersectionRect, target } of entries) {
+        if (!isIntersecting || !target.isConnected || !intersectionRect.width || !intersectionRect.height) continue
+        const id = target.dataset.moment
+        if (!pending.has(id) && posts.some(p => p.id === id && p.unread && p.author_id === active)) ids.add(id)
+    }
+    return [...ids]
 }

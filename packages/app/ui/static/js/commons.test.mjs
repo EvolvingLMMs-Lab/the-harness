@@ -418,6 +418,18 @@ describe('Commons collapsible shared-file tree and filter', () => {
 })
 
 describe('Commons room/message management and desktop interaction parity', () => {
+    it('limits mentions to confirmed room members, including offline ones', async () => {
+        const { mentionCandidates } = await import('./commons.js')
+        const app = { identities: [{ id:'a' }, { id:'b' }] }
+        const data = {
+            room:{ id:'blue', membership_mode:'explicit', members:['a'], workspace:null, can_manage:false },
+            members:[{ id:'b' }, { id:'c' }],
+        }
+        assert.deepEqual(mentionCandidates(app,data).map(p => p.id), ['all','a'])
+        data.room.members = null
+        assert.deepEqual(mentionCandidates(app,data).map(p => p.id), ['all'])
+    })
+
     it('exports room/message/file management actions and wires hover menus, keyboard shortcuts, and multiline composer', async () => {
         const mod = await import('./commons.js')
         for (const fn of [

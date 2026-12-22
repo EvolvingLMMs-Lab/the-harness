@@ -76,49 +76,137 @@ export function avatarUrl(identity) {
     return `/api/app/avatar?${q.toString()}`
 }
 
-// Load the native #866 projector only when the host supplies a skin. A missing
-// runtime or invalid projection leaves the legacy preset intact. Never bind a
-// late result by identity alone: a new selection may already have replaced it.
-let projector, loadingProjector, nextSlot = 0
-function irisAvatar(identity, size, fallback) {
-    const raw = identity.iris_skin
-    const state = raw.skin ? raw : { skin: raw, mounts: identity.iris_mounts || [] }
-    const render = runtime => {
-        try {
-            const frame = runtime.projectIrisEmbodiment(state, {
-                target: 'projected_2d', viewport_px: Math.min(2048, Math.max(16, Math.round(size))),
-                theme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
-            })
-            const svg = runtime.renderIrisSvg(frame)
-            return `<img class="gh-img" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}" width="${size}" height="${size}" alt="">`
-        } catch { return fallback }
+export function avatarPayload({ upload, recipe, preset }) {
+    return {
+        avatar_source: upload ? 'uploaded' : recipe ? 'generated' : 'preset',
+        ...(upload || recipe ? { avatar_png_b64: upload || recipe } : {}),
+        ...(preset ? { avatar_preset: preset } : {}),
     }
-    if (projector) return render(projector)
-    const slot = ++nextSlot
-    loadingProjector ||= import('/api/app/iris_projection_runtime.mjs')
-        .then(module => (projector = module), () => null)
-    loadingProjector.then(runtime => {
-        if (!runtime) return
-        requestAnimationFrame(() => {
-            for (const el of document.querySelectorAll(`[data-iris-slot="${slot}"]`)) {
-                el.outerHTML = render(runtime)
-            }
-        })
-    })
-    return `<span data-iris-slot="${slot}">${fallback}</span>`
+}
+
+const hasMounts = row => Array.isArray(row?.iris_mounts) && row.iris_mounts.length > 0
+const canProject = row => row?.avatar_source === 'generated' && row.iris_skin?.iris_genome && hasMounts(row)
+const hasPicture = row => !!(row?.has_avatar || canProject(row))
+const theme = () => globalThis.document?.documentElement?.dataset?.theme === 'light' ? 'light' : 'dark'
+
+// The host verifies the assets. A changed pose, opacity or seed must invalidate
+// the portrait even when the asset bytes and the fallback PNG stay the same.
+function mountRevision(row) {
+    const skin = row.iris_skin
+    return [skin?.skin_hash || skin, row.iris_mounts.map(entry => {
+        const asset = entry?.asset
+        return [asset?.asset_id, asset?.content_hash || asset?.descriptor, asset?.instance_seed, entry?.mount]
+    })]
+}
+
+function revision(row, includeTheme) {
+    return JSON.stringify([row?.id, row?.avatar_source, row?.avatar_preset, !!row?.has_avatar,
+        row?.avatar_mtime, canProject(row) ? [includeTheme ? theme() : null, mountRevision(row)] : null])
+}
+
+export const avatarRevision = row => revision(row, true)
+
+// A studio save supersedes the outfit visible at edit time. Remember just
+// its digest on the recipe so a later change of mounts can go live again.
+export async function mountFingerprint(row) {
+    if (!hasMounts(row)) return
+    const bytes = new TextEncoder().encode(JSON.stringify(mountRevision(row)))
+    const digest = await crypto.subtle.digest('SHA-256', bytes)
+    return Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('')
+}
+
+export function portraitUrl(runtime, identity, size, theme) {
+    if (!canProject(identity)) return ''
+    try {
+        const frame = runtime.projectIrisEmbodiment({
+            schema: 'skin-mount-v2', skin: identity.iris_skin, mounts: identity.iris_mounts,
+        }, { target: 'projected_2d', viewport_px: Math.min(2048, Math.max(16, Math.round(size))), theme })
+        // Empty, lens-only or detached outfits still project two isolated eyes.
+        // Require actual backing art under both eyes, independent of asset names.
+        const eyes = frame.layers.filter(layer => layer.kind === 'eye')
+        if (eyes.length !== 2 || frame.eyes.some(eye => !eye.bean)) return ''
+        const layers = frame.layers.filter(layer => layer.kind === 'asset' && !layer.frame_missing
+            && layer.opacity > 0 && layer.z < eyes[0].z)
+        const { unit, units_per_frame_unit } = runtime.CONVENTION
+        const scale = unit * units_per_frame_unit
+        for (const { matrix } of eyes) {
+            const hit = runtime.hitTestIrisProjection({ ...frame, layers }, matrix[4] / scale, -matrix[5] / scale)
+            if (hit.part !== 'asset') return ''
+        }
+        return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(runtime.renderIrisSvg(frame))
+    } catch { return '' }
+}
+
+const portraits = new Map()
+let nextSlot = 0
+function portrait(identity, runtime) {
+    const key = revision(identity, false)
+    if (portraits.has(key)) return portraits.get(key)
+    const entry = { urls: new Map() }
+    const load = async () => {
+        const url = avatarUrl(identity)
+        if (url) {
+            const { readRecipe } = await import('./partner_recipe.js')
+            const r = await fetch(url, { credentials: 'same-origin' })
+            if (!r.ok) throw new Error('Avatar unavailable')
+            const recipe = readRecipe(new Uint8Array(await r.arrayBuffer()))
+            if (recipe?.mountFingerprint && recipe.mountFingerprint === await mountFingerprint(identity)) return
+        }
+        entry.runtime = runtime || await import('/api/app/iris_projection_runtime.mjs')
+    }
+    entry.ready = load().catch(() => {
+        if (portraits.get(key) === entry) portraits.delete(key)
+    }).finally(() => { entry.loaded = true })
+    if (portraits.size >= 32) portraits.delete(portraits.keys().next().value)
+    portraits.set(key, entry)
+    return entry
+}
+
+function projected(entry, identity, size) {
+    if (!entry.runtime) return ''
+    const key = theme() + '/' + size
+    if (!entry.urls.has(key)) entry.urls.set(key, portraitUrl(entry.runtime, identity, size, theme()))
+    return entry.urls.get(key)
+}
+
+export async function currentPortraitUrl(identity, size, runtime) {
+    if (!canProject(identity)) return ''
+    const entry = portrait(identity, runtime)
+    await entry.ready
+    return projected(entry, identity, size)
 }
 
 export function renderAvatarHtml(identity, { size = 26, previewDataUrl = '' } = {}) {
-    if (previewDataUrl) {
-        return `<img class="gh-img" src="${esc(previewDataUrl)}" width="${size}" height="${size}" alt="">`
-    }
+    const image = (src, live = false) => `<img class="gh-img" src="${esc(src)}" width="${size}" height="${size}" alt=""`
+        + (live ? ` data-iris-id="${esc(identity.id)}">` : '>')
+    if (previewDataUrl) return image(previewDataUrl)
     const url = avatarUrl(identity)
-    if (url) {
-        return `<img class="gh-img" src="${esc(url)}" width="${size}" height="${size}" alt="">`
+    const fallback = url ? image(url) : ghostSvg(identity?.avatar_preset || defaultPresetForId(identity?.id), size)
+    if (!canProject(identity)) return fallback
+    const entry = portrait(identity)
+    const render = () => {
+        const src = projected(entry, identity, size)
+        return src ? image(src, true) : fallback
     }
-    const preset = (identity && identity.avatar_preset) || defaultPresetForId(identity && identity.id)
-    const fallback = ghostSvg(preset, size)
-    return identity?.iris_skin ? irisAvatar(identity, size, fallback) : fallback
+    if (entry.loaded) return render()
+    // A late load may only replace its original slot, never a newly selected identity.
+    const slot = ++nextSlot
+    entry.ready.then(() => requestAnimationFrame(() => {
+        for (const el of document.querySelectorAll(`[data-iris-slot="${slot}"]`)) el.outerHTML = render()
+    }))
+    return `<span data-iris-slot="${slot}">${fallback}</span>`
+}
+
+// Repaint mounted images without rebuilding an open composition or chat.
+export function refreshPortraitTheme(identities) {
+    for (const img of document.querySelectorAll('img[data-iris-id]')) {
+        const row = identities.find(item => item.id === img.dataset.irisId)
+        if (!canProject(row)) continue
+        const size = Number(img.getAttribute('width')) || 384
+        currentPortraitUrl(row, size).then(src => {
+            if (src && img.isConnected) img.src = src
+        })
+    }
 }
 
 // Center-crop any user-selected image (PNG/JPEG/WebP/GIF) onto a 256x256 PNG data URL
@@ -154,7 +242,7 @@ export function imageFileToPngDataUrl(file, size = 256) {
 export function renderAvatarPickerHtml({ preset = 'ghost-cyan', previewDataUrl = '', existingIdentity = null } = {}) {
     const resolved = resolveGhostColors(preset)
     const isCustomHex = HEX_RE.test(String(preset || '').trim())
-    const hasCustomImg = !!(previewDataUrl || (existingIdentity && existingIdentity.has_avatar))
+    const hasCustomImg = !!(previewDataUrl || hasPicture(existingIdentity))
     const previewHtml = renderAvatarHtml(
         previewDataUrl ? null : (hasCustomImg ? existingIdentity : { avatar_preset: preset }),
         { size: 52, previewDataUrl },
@@ -185,9 +273,11 @@ export function wireAvatarPicker(root, state, { onChange } = {}) {
     const customLabel = colorInput && colorInput.closest('.av-custom')
     const fileInput = wrap.querySelector('[data-av-file]')
     const resetBtn = wrap.querySelector('[data-av-reset]')
+    let selection = 0
 
     const refresh = () => {
-        const hasImg = !!(state.avatarDataUrl || (state.existingHasAvatar && !state.clearCustomAvatar))
+        ++selection
+        const hasImg = !!(state.avatarDataUrl || ((state.existingHasAvatar || hasPicture(state.existingIdentity)) && !state.clearCustomAvatar))
         prev.innerHTML = renderAvatarHtml(
             state.avatarDataUrl ? null : (hasImg ? state.existingIdentity : { avatar_preset: state.avatarPreset }),
             { size: 52, previewDataUrl: state.avatarDataUrl || '' },
@@ -232,13 +322,16 @@ export function wireAvatarPicker(root, state, { onChange } = {}) {
             const file = fileInput.files && fileInput.files[0]
             fileInput.value = ''
             if (!file) return
+            const selected = ++selection
             try {
-                state.avatarDataUrl = await imageFileToPngDataUrl(file, 256)
+                const png = await imageFileToPngDataUrl(file, 256)
+                if (selected !== selection || !wrap.isConnected) return
+                state.avatarDataUrl = png
                 state.clearCustomAvatar = false
                 refresh()
                 if (onChange) onChange(state)
             } catch (err) {
-                if (onChange) onChange(state, err)
+                if (onChange && selected === selection) onChange(state, err)
             }
         }
     }

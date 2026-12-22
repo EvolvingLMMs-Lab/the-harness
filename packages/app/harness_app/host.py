@@ -109,6 +109,7 @@ def persona(server, body):
             "avatar_preset": row.get("avatar_preset") or "ghost-cyan",
             "has_avatar": bool(row.get("has_avatar")),
             "avatar_mtime": float(row.get("avatar_mtime") or 0.0),
+            **{key: row[key] for key in ("avatar_source", "iris_skin", "iris_mounts") if key in row},
             "files": [{"name": name, "text": (folder / name).read_text(encoding="utf-8")
                        if (folder / name).is_file() else ""} for name in PERSONA]}
 
@@ -139,6 +140,32 @@ def moments(server, body):
             raise ValueError("moments service is unavailable")
         return {"available": False}
     return fn(server, request)
+
+
+def artifact_preview(server, body):
+    """Look up a share by its source ID only. Visibility and file authorization live in agent."""
+    fields = set(body) - {"viewer"}
+    if fields not in ({"moment_id"}, {"message_id"}):
+        raise ValueError("expected one share source")
+    key = fields.pop()
+    ref = body[key]
+    if not isinstance(ref, str) or not re.fullmatch(r"[\w-][\w.:-]{0,255}", ref):
+        raise ValueError("invalid share ID")
+
+    lookup = _agent("artifact_preview")
+    result = lookup(server, {"viewer": "owner", key: ref}) if lookup else None
+    # Keep raw HTML, file bodies and internal error details out of the desktop response.
+    data = {"ok": False}
+    if not isinstance(result, dict) or result.get("error") == "browser_object_unavailable":
+        data["available"] = False
+    elif (result.get("ok") is True and result.get("source_kind") == key.removesuffix("_id")
+          and result.get("source_id") == ref):
+        data = {k: result[k] for k in ("ok", "source_kind", "source_id", "canonical_uri", "title",
+                                      "screenshot_uri", "preview_event_id", "opened_by_agent", "mime", "captured_at")
+                if k in result and isinstance(result[k], (str, bool, int, float, type(None)))}
+        data["text_excerpt"] = str(result.get("text_excerpt") or "")[:2000]
+    return (json.dumps(data, allow_nan=False).encode(), "application/json; charset=utf-8",
+            [("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "default-src 'none'")])
 
 
 def _runtime_asset(filename):
@@ -1839,7 +1866,7 @@ def background(server):
     return _AppBackgroundService(server)
 
 
-api = {"moments": moments,
+api = {"moments": moments, "artifact-preview": artifact_preview,
        "iris_projection_runtime.mjs": _runtime_asset("iris_projection_runtime.mjs"),
        "embodiment_runtime.mjs": _runtime_asset("embodiment_runtime.mjs"),
        "elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": rules, "skill": skill, "place": place,

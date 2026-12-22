@@ -62,7 +62,9 @@ export function mountUnifiedShell(app) {
             }
         }
         if (next === 'messages') talk.refresh()
+        else talk.pause()
         if (next === 'moments') feed.refresh()
+        else feed.pause()
     }
     function drawTab() {
         const panel = document.createElement('div')
@@ -137,6 +139,8 @@ export function mountUnifiedShell(app) {
             feed.refresh()
         },
         dispose() {
+            feed.dispose()
+            talk.pause()
             closeAgentPicker()
             rail.close()
         },

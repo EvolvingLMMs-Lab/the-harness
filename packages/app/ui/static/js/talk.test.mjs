@@ -1,11 +1,97 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-    directMessages, directRoute, dispatch, groupMessages, mentionAtEnd,
+    directMessages, directPage, directRoute, directStream, dispatch, groupMessages, mentionAtEnd,
     newGroupPosts, threadKey, unreadTotal, visibleThreads,
 } from './talk_logic.js'
 
 describe('Talk conversations', () => {
+    it('keeps actual IDs and timestamps, including repeats of the same words, and excludes anonymous rows', () => {
+        const a = { event:'reply', seq:4, id:'m:4', ts:80, time:90, text:'yes', burst_id:'b', burst_index:0 }
+        const b = { ...a, id:undefined, message_id:'m:5', seq:5, ts:81, burst_index:1,
+            source_ref:{ kind:'artifact' }, target_ids:['item-1'] }
+        const rows = directMessages([b,a,{ ...a },{ event:'reply', text:'stray' },{ event:'user', seq:6, text:'old' }],'amber')
+        assert.deepEqual(rows.map(m => [m.id,m.time]),[['m:4',80],['m:5',81],['seq:6',undefined]])
+        assert.equal(rows[1].message_id,'m:5')
+        assert.deepEqual(rows[1].source_ref,b.source_ref)
+        assert.deepEqual(rows[1].target_ids,b.target_ids)
+        assert.equal(rows[2].message_id,undefined)
+        const group = groupMessages({ room:{ id:'r' },messages:[a,b,a] },'r')
+        assert.deepEqual(group.map(m => [m.id,m.time]),[['m:4',80],['m:5',81]])
+    })
+    it('preserves a shared file without a caption and rejects empty non-shares', () => {
+        const attachment = { uri:'file:///shared/card.html', kind:'file' }
+        const rows = directMessages([
+            { event:'reply',id:'file',seq:1,media:[attachment] },
+            { event:'reply',id:'target',seq:2,target_ids:[attachment.uri] },
+            { event:'reply',id:'empty',seq:3,target_ids:['hidden'] },
+            { event:'reply',seq:4,source_ref:{ kind:'artifact' } },
+        ],'peer')
+        assert.deepEqual(rows.map(m=>m.id),['file','target'])
+        assert.deepEqual(rows[0].media,[attachment])
+        assert.equal(groupMessages({ room:{ id:'r' }, error:'denied' },'r'),null)
+    })
+    it('retains arriving bubbles when a prior history request finishes late and honors later rewinds', () => {
+        const a = { event:'reply', seq:2, id:'a', ts:80, text:'yes', burst_id:'b', burst_index:0, reactions:[{ reaction:'!' }] }
+        const b = { ...a, id:'b', seq:4, ts:81, burst_index:1 }
+        const c = { event:'user', id:'c', seq:6, ts:82, text:'hey', source_moment_id:'post-33', client_id:'key' }
+        const t = { id:'violet', chat:'main', messages:[] }
+        Object.assign(t,directPage(t,{ records:[a], newest_seq:3, has_more:true },0))
+        assert.equal(t.cursor,3)
+        Object.assign(t,directPage(t,{ records:[b] }))
+        assert.deepEqual(t.messages.map(m=>m.id),['a','b'])
+        Object.assign(t,directPage(t,{ records:[b,c,{ event:'step',seq:7,text:'hidden' }] }))
+        Object.assign(t,directPage(t,{ records:[a,b], newest_seq:4, has_more:true },3))
+        assert.deepEqual(t.messages.map(m=>m.id),['a','b','c'])
+        assert.equal(t.cursor,7)
+        assert.equal(t.more,true)
+        assert.equal(t.messages[2].source_moment_id,'post-33')
+        assert.equal(t.messages[2].client,'key')
+        const reopened = directPage(t,{ records:[a,b,c], newest_seq:7 },7)
+        assert.deepEqual(reopened.messages,t.messages)
+        const rewound = directPage(t,{ records:[a], newest_seq:2 },7)
+        assert.deepEqual(rewound.messages.map(m=>m.id),['a'])
+        assert.equal(rewound.cursor,2)
+    })
+    it('subscribes once, delivers one frame at a time, and ignores the previous identity after switching', () => {
+        const sources = [], seen = []
+        const connect = (...args) => {
+            const source = {
+                args, closed:false, close() { this.closed = true },
+                addEventListener(name,fn) { assert.equal(name,'chat'); this.read = fn },
+                emit(data) { this.read({ data:JSON.stringify(data) }) },
+            }
+            sources.push(source)
+            return source
+        }
+        const watcher = directStream(connect,(t,data) => {
+            Object.assign(t,directPage(t,data))
+            seen.push([t.id, ...t.messages.map(m => m.id)])
+        })
+        const amber = { id:'a', chat:'main', ready:true, cursor:3, messages:[] }
+        const blue = { id:'b', chat:'main', ready:true, cursor:0, messages:[] }
+        watcher.watch(amber)
+        watcher.watch(amber)
+        const frame = id => ({ chat:'main', records:[{ event:'reply', id:'m' + id, seq:id, text:'same' }] })
+        assert.equal(sources.length,1)
+        assert.deepEqual(sources[0].args,['a','main',3])
+        sources[0].emit(frame(4))
+        sources[0].emit(frame(5))
+        watcher.watch(blue)
+        assert.equal(sources[0].closed,true)
+        sources[0].emit(frame(6))
+        sources[1].emit({ ...frame(1), identity:'a' })
+        sources[1].emit({ ...frame(1), chat:'other' })
+        sources[1].emit(frame(1))
+        assert.deepEqual(seen,[['a','m4'],['a','m4','m5'],['b','m1']])
+        sources[1].onerror()
+        assert.equal(sources[1].closed,true)
+        watcher.watch(blue)
+        assert.deepEqual(sources[2].args,['b','main',1])
+        watcher.watch({ group:true, ready:true })
+        assert.equal(sources.length,3)
+        assert.equal(sources[2].closed,true)
+    })
     it('projects just direct exchanges and keeps the ordering of same-burst replies', () => {
         const records = [
             { event:'model_request', text:'internal' },
@@ -57,6 +143,8 @@ describe('Talk conversations', () => {
         assert.equal(directRoute('other',receipt),null)
         assert.equal(directRoute('astra',{ ...receipt, ok:false }),null)
         assert.equal(directRoute('astra',{ ...receipt, chat_id:'' }),null)
+        assert.equal(directRoute('astra',{ ...receipt, source_moment_id:[] }),null)
+        assert.equal(directRoute('astra',{ ...receipt, source_moment_id:'  ' }),null)
         assert.deepEqual(directRoute('astra'),{ chat:'main', reference:null })
         const target = { id:'astra', ...directRoute('astra',receipt) }
         const result = await dispatch({ say:(...args) => args },target,{ text:'hey', files:[{id:'file'}], client:'c', ...target.reference })
