@@ -549,6 +549,89 @@ class TestCallLedger(unittest.TestCase):
                 self.ledger.invoke_logged(lambda **kw: self.fail("invalid input"), self.ctx, **dict(self.meta, **changes))
         self.assertFalse(self.path.exists())
 
+    def starts(self):
+        path = self.root / "llm_call_starts.jsonl"
+        return [json.loads(x) for x in path.read_bytes().splitlines()] if path.exists() else []
+
+    def test_the_start_record_is_on_disk_before_the_adapter_runs(self):
+        seen = []
+
+        def inference(**kwargs):
+            seen.append([row["call_id"] for row in self.starts()])
+            self.assertFalse(self.path.exists() and self.path.read_bytes())
+            return "ok"
+
+        self.ledger.invoke_logged(inference, self.ctx, **self.meta)
+        self.assertEqual(seen, [["i1"]])
+        start, done = self.starts()[0], json.loads(self.path.read_bytes())
+        self.assertEqual(start.pop("phase"), "start")
+        self.assertEqual(start, {k: v for k, v in done.items() if k != "raw_response"})
+
+    def test_no_inference_when_the_start_record_cannot_be_written(self):
+        (self.root / "llm_call_starts.jsonl").mkdir()  # the start log cannot be opened for append
+        with self.assertRaises(OSError):
+            self.ledger.invoke_logged(lambda **kw: self.fail("called without a start record"), self.ctx, **self.meta)
+        self.assertFalse(self.path.exists() and self.path.read_bytes())
+
+    def test_a_started_call_without_an_outcome_is_reconciled_as_unknown_and_never_rerun(self):
+        from harness_agent.runtime import goal_context_compiler as gcc
+        row = gcc._call_input(self.ctx, "lost", "w1", "offline", 22.5, {"kind": "wake", "ref_id": "w1"})
+        self.ledger._start(row)  # the process dies here, after the start and before any outcome
+        fresh = LLMCallLedger(self.root)
+        with self.assertRaises(ValueError):
+            fresh.invoke_logged(lambda **kw: self.fail("a started id ran twice"), self.ctx,
+                                **dict(self.meta, call_id="lost"))
+        with self.assertRaises(ValueError):  # nor can a result be written for it after the fact
+            fresh.record(self.ctx, raw_response="made up", **dict(self.meta, call_id="lost"))
+        self.assertEqual(fresh.reconcile(), ["lost"])
+        unknown = json.loads(self.path.read_bytes())
+        self.assertEqual((unknown["error_type"], unknown["raw_response"]), ("OutcomeUnknown", ""))
+        self.assertEqual({k: v for k, v in unknown.items() if k not in ("error_type", "raw_response")}, row)
+        self.assertEqual(LLMCallLedger(self.root).reconcile(), [])
+        self.assertEqual(len(self.path.read_bytes().splitlines()), 1)
+
+    def test_a_call_still_in_inference_is_not_marked_unknown(self):
+        import threading
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(**kwargs):
+            entered.set()
+            release.wait(10)
+            return "late but real"
+
+        worker = threading.Thread(target=lambda: self.ledger.invoke_logged(slow, self.ctx, **self.meta))
+        worker.start()
+        self.assertTrue(entered.wait(10))
+        self.assertEqual(LLMCallLedger(self.root).reconcile(), [])
+        release.set()
+        worker.join(10)
+        self.assertEqual(json.loads(self.path.read_bytes())["raw_response"], "late but real")
+        self.assertEqual(LLMCallLedger(self.root).reconcile(), [])
+
+    def test_the_adapter_count_matches_the_ledger_outcomes(self):
+        from harness_agent.runtime import goal_context_compiler as gcc
+        calls = []
+
+        def adapter(**kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("offline")
+            return f"r{len(calls)}"
+
+        for n in range(4):
+            try:
+                self.ledger.invoke_logged(adapter, self.ctx, **dict(self.meta, call_id=f"c{n}"))
+            except RuntimeError:
+                pass
+        self.ledger._start(gcc._call_input(self.ctx, "crashed", "w1", "offline", 23.0,
+                                           {"kind": "wake", "ref_id": "w1"}))
+        LLMCallLedger(self.root).reconcile()
+        rows = [json.loads(x) for x in self.path.read_bytes().splitlines()]
+        self.assertEqual(len(self.starts()), len(rows))  # every start has exactly one outcome row
+        reached = [r for r in rows if r.get("error_type") != "OutcomeUnknown"]
+        self.assertEqual(len(calls), len(reached))  # the adapter's own count agrees with the audit
+        self.assertEqual([r["call_id"] for r in rows if r.get("error_type") == "OutcomeUnknown"], ["crashed"])
+
     def test_a_ledger_shortened_under_a_live_instance_is_refused(self):
         self.ledger.record(self.ctx, raw_response="one", **self.meta)
         self.ledger.record(self.ctx, raw_response="two", **dict(self.meta, call_id="i2"))
