@@ -2772,7 +2772,7 @@ function channels(f,v){
     else add('hair.main',s)
    }else if(k==='wear'){
     if(/shoulder_[lr]$/.test(a.id))add('face.skin',s)
-    else if(/sleeve|pad|cape_[lr]$/.test(a.id))add('wear.sleeve',s)
+    else if(/sleeve|pad/.test(a.id)||/cape_[lr]$/.test(a.id))add('wear.sleeve',s)
     else if(/collar_|collar$|stand|neckline|lapel|petal|sail|shell|wrap|hood|neck_inner/.test(a.id)&&!/collar_\d+(body|bib|sleeve|trim)/.test(a.id))add('wear.collar',s)
     else if(/body|bib$|apron|shawl|vest/.test(a.id))add('wear.main',s)
     else add('wear.trim',s)
