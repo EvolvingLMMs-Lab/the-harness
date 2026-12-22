@@ -499,6 +499,27 @@ class ColdReviewRegressionTests(Base):
         self.assertLessEqual(abs(d.next_wakeup_time - first), 1.0, (d.next_wakeup_time - T0, first - T0))
         self.assertGreaterEqual(self.margin_at(s, field, d.next_wakeup_time, loops), -1e-9)
 
+    def test_1b_a_flat_edged_window_between_far_probes_is_found_by_the_gap_cap(self) -> None:
+        """fable #902: an excursion the slope test cannot see. Tension steps up for 600 s and back, flat on
+        both sides, placed between two log-spaced probes more than 800 s apart (past +9000 s). Only the
+        gap cap puts a probe inside it."""
+        horizon = sdh_mod.DEFAULT_HORIZON_S
+        logs = [horizon ** (k / sdh_mod._PROBES) for k in range(sdh_mod._PROBES + 1)]
+        lo, hi = next((a, b) for a, b in zip(logs, logs[1:]) if a > 9000.0 and b - a > 800.0)
+        start = lo + (hi - lo - 600.0) / 2.0
+
+        class Step:
+            def node_tension(self, node_id: str, now: float) -> float:
+                return 2.0 if T0 + start <= now <= T0 + start + 600.0 else 0.0
+
+        s = self.sdh(weights={"kappa_write": 0.3})
+        field = {"a": {"kappa_write": 1.0}}
+        self.assertLess(s.drive("a", field, T0, open_loops=Step()), s.threshold(T0))
+        self.assertTrue(all(s.drive("a", field, T0 + x, open_loops=Step()) < s.threshold(T0 + x) for x in (lo, hi)))
+        nxt = s.next_wakeup_time(field, T0, open_loops=Step())
+        self.assertIsNotNone(nxt)
+        self.assertAlmostEqual(nxt, T0 + start, delta=1.0)
+
     def test_2_a_filtered_source_that_stays_loud_is_not_rescheduled(self) -> None:
         """A low-signal winner above the threshold does not cross it again, so following the log must
         not produce a run of schedules a few milliseconds apart."""
