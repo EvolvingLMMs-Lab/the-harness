@@ -36,7 +36,7 @@ MODULE = REPO / "packages" / "agent" / "harness_agent" / "tree" / "subjective_dr
 LAMBDA_CAP = 0.002
 WAKE_KEYS = {"wake_id", "ts", "agent_id", "eval_trigger", "schedule_creator", "gamma_t", "lambda_t", "mu_t",
              "lambda_cap", "winner_node", "winner_drive", "decision", "next_wakeup_time", "channel_scales",
-             "candidates"}
+             "candidates", "seq"}
 CANDIDATE_KEYS = {"s_raw", "s_norm", "dot", "w_slow", "tension", "fatigue", "drive"}
 
 
@@ -465,6 +465,187 @@ class PersistenceTests(Base):
         self.sdh(name="x").evaluate_candidates(hot_field(1), T0, eval_trigger=ev(1))
         with self.assertRaises(ValueError):
             SubjectiveDriveAndHomeostat(PersonalityProfile("someone-else", [1] * 5), self.root / "x")
+
+
+class Stacked:
+    """An open-loop port where one loop of tension `base` opens on `node` every `every_s`, up to `n`."""
+
+    def __init__(self, node: str, t0: float, *, base: float = 0.9, every_s: float = 600.0, n: int = 16) -> None:
+        self.node, self.t0, self.base, self.every_s, self.n = node, t0, base, every_s, n
+
+    def node_tension(self, node_id: str, now: float) -> float:
+        if node_id != self.node or now < self.t0:
+            return 0.0
+        return self.base * min(self.n, int((now - self.t0) // self.every_s))
+
+
+class ColdReviewRegressionTests(Base):
+    """astra room #875: five failures of `fed1645a`, each pinned by the input that showed it."""
+
+    def margin_at(self, s, field, t, loops=None) -> float:
+        return max(s.drive(v, field, t, open_loops=loops) for v in field) - s.threshold(t)
+
+    def test_1_a_short_excursion_between_probes_is_still_found(self) -> None:
+        """Write channel 0.54 plus a real loop of 0.54 halving every 5400 s: after the first visit the
+        drive clears the threshold for about 40 s, between two of the old log-spaced probes."""
+        field = {"a": {"kappa_write": 1.0}}
+        loops = Loops({"a": 0.54}, T0, half_life_s=5400.0)
+        s = self.sdh(weights={"kappa_write": 0.54})
+        d = s.evaluate_candidates(field, T0, eval_trigger=ev(0), open_loops=loops)
+        self.assertEqual(d.decision, "wake_model")
+        first = next((T0 + x for x in range(1, 4000) if self.margin_at(s, field, T0 + x, loops) >= 0.0), None)
+        self.assertIsNotNone(first)  # the excursion is real
+        self.assertIsNotNone(d.next_wakeup_time)
+        self.assertLessEqual(abs(d.next_wakeup_time - first), 1.0, (d.next_wakeup_time - T0, first - T0))
+        self.assertGreaterEqual(self.margin_at(s, field, d.next_wakeup_time, loops), -1e-9)
+
+    def test_2_a_filtered_source_that_stays_loud_is_not_rescheduled(self) -> None:
+        """A low-signal winner above the threshold does not cross it again, so following the log must
+        not produce a run of schedules a few milliseconds apart."""
+        s = self.sdh()
+        field = {"noise": hot_field(1)["src0"]}
+        t, times = T0, []
+        d = s.evaluate_candidates(field, t, eval_trigger=ev(0), low_signal_nodes={"noise"})
+        self.assertEqual(d.decision, "zero_llm_reflex")
+        for _ in range(12):
+            if d.next_wakeup_time is None:
+                break
+            times.append(d.next_wakeup_time)
+            trigger = {"kind": "threshold_crossing", "from_wake_id": d.wake_id, "scheduled_at": d.next_wakeup_time}
+            d = s.evaluate_candidates(field, d.next_wakeup_time, eval_trigger=trigger, low_signal_nodes={"noise"})
+        self.assertEqual(times, [])
+        # With a real source also above the threshold, the real one wakes and the filtered one waits.
+        both = {"noise": hot_field(1)["src0"], "real": {k: v * 0.9 for k, v in hot_field(1)["src0"].items()}}
+        d = s.evaluate_candidates(both, t + 1.0, eval_trigger=ev(1), low_signal_nodes={"noise"})
+        self.assertGreater(d.candidates["noise"]["drive"], d.candidates["real"]["drive"])
+        self.assertEqual((d.decision, d.winner_node), ("wake_model", "real"))
+
+    def test_3_a_reopened_agent_decides_exactly_as_the_running_one(self) -> None:
+        """A wasted wake leaves an unrounded slow weight; a reopen must not round it (astra: drive
+        0.84999832 running vs 0.85000732 reopened, silent vs wake)."""
+        field = {"a": {"empowerment": 1.0}}
+
+        def history(name: str) -> SubjectiveDriveAndHomeostat:
+            s = self.sdh(weights={"empowerment": 1.0}, name=name)
+            d = s.evaluate_candidates(field, T0, eval_trigger=ev(0))
+            s.record_outcome("a", T0 + 1.0, valuable=False)
+            self.assertEqual(d.decision, "wake_model")
+            return s
+
+        running = history("run")
+        history("re")
+        reopened = self.sdh(weights={"empowerment": 1.0}, name="re")
+        moved = [(97.0 * k, running.drive("a", field, T0 + 97.0 * k), reopened.drive("a", field, T0 + 97.0 * k))
+                 for k in range(1, 400)
+                 if (reopened.drive("a", field, T0 + 97.0 * k), reopened.threshold(T0 + 97.0 * k))
+                 != (running.drive("a", field, T0 + 97.0 * k), running.threshold(T0 + 97.0 * k))]
+        self.assertEqual(moved[:3], [])
+
+    def test_4_a_failed_state_write_loses_nothing_and_never_reuses_a_wake_id(self) -> None:
+        """The row is on disk, the state write fails, the process dies: the reopened agent keeps the
+        visit and the wake count, and a retry in the same instant gets a new wake_id."""
+        field = hot_field(2)
+        twin = self.sdh(name="twin")
+        s = self.sdh(name="crash")
+        for k in range(3):
+            twin.evaluate_candidates(field, T0 + 60.0 * k, eval_trigger=ev(k))
+            s.evaluate_candidates(field, T0 + 60.0 * k, eval_trigger=ev(k))
+        t = T0 + 180.0
+        twin.evaluate_candidates(field, t, eval_trigger=ev(3))
+        real_write = sdh_mod.atomic_write
+        sdh_mod.atomic_write = lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+        try:
+            with self.assertRaises(OSError):
+                s.evaluate_candidates(field, t, eval_trigger=ev(3))
+        finally:
+            sdh_mod.atomic_write = real_write
+        reopened = self.sdh(name="crash")  # the crashed process is gone; only the disk remains
+        for node in field:
+            self.assertEqual(reopened.fatigue(node, t + 1), twin.fatigue(node, t + 1))
+        self.assertEqual(reopened.threshold(t + 1), twin.threshold(t + 1))
+        self.assertEqual(reopened.dynamics._eq.wake_count, twin.dynamics._eq.wake_count)
+        retry = reopened.evaluate_candidates(field, t, eval_trigger=ev("3-retry"))
+        ids = [r["wake_id"] for r in reopened.read_wakes()]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual([r["seq"] for r in reopened.read_wakes()], list(range(1, len(ids) + 1)))
+        self.assertEqual(retry.seq, 5)
+
+    def test_4b_a_failed_append_changes_nothing(self) -> None:
+        s = self.sdh()
+        s.evaluate_candidates(hot_field(1), T0, eval_trigger=ev(0))
+        before = (s.fatigue("src0", T0 + 60), s.threshold(T0 + 60), s._seq)
+        real = s._append_wake
+        s._append_wake = lambda record: (_ for _ in ()).throw(OSError("disk full"))
+        with self.assertRaises(OSError):
+            s.evaluate_candidates(hot_field(1), T0 + 60, eval_trigger=ev(1))
+        s._append_wake = real
+        self.assertEqual((s.fatigue("src0", T0 + 60), s.threshold(T0 + 60), s._seq), before)
+
+    def test_4d_two_writers_of_one_directory_never_share_a_wake_id(self) -> None:
+        """fable #882: two instances on one state directory, the same instant, one evaluation each."""
+        a, b = self.sdh(name="shared"), self.sdh(name="shared")
+        da = a.evaluate_candidates(hot_field(2), T0, eval_trigger=ev("a"))
+        db = b.evaluate_candidates(hot_field(2), T0, eval_trigger=ev("b"))
+        rows = a.read_wakes()
+        self.assertEqual([r["seq"] for r in rows], [1, 2])
+        self.assertEqual(len({r["wake_id"] for r in rows}), 2)
+        self.assertNotEqual(da.wake_id, db.wake_id)
+        # b applied a's wake before deciding: its row already sees a's visit.
+        self.assertEqual(db.candidates[da.winner_node]["fatigue"], b.fatigue(da.winner_node, T0) - (
+            b.profile.fatigue_gain if db.winner_node == da.winner_node else 0.0))
+        self.assertEqual(b._replayed, [1])
+
+    def test_4e_a_row_replayed_on_reopen_leaves_a_trace(self) -> None:
+        s = self.sdh(name="trace")
+        s.evaluate_candidates(hot_field(1), T0, eval_trigger=ev(0))
+        real_write = sdh_mod.atomic_write
+        sdh_mod.atomic_write = lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+        try:
+            with self.assertRaises(OSError):
+                s.evaluate_candidates(hot_field(1), T0 + 60, eval_trigger=ev(1))
+        finally:
+            sdh_mod.atomic_write = real_write
+        reopened = self.sdh(name="trace")
+        reopened.save()
+        self.assertEqual(json.loads((self.root / "trace" / "sdh_state.json").read_text())["journal_replayed"], [2])
+
+    def test_field_hash_is_written_only_when_given(self) -> None:
+        s = self.sdh()
+        s.evaluate_candidates(hot_field(1), T0, eval_trigger=ev(0))
+        s.evaluate_candidates(hot_field(1), T0 + 60, eval_trigger=ev(1), field_hash="abc123")
+        rows = s.read_wakes()
+        self.assertNotIn("field_hash", rows[0])
+        self.assertEqual(rows[1]["field_hash"], "abc123")
+
+    def test_4c_a_torn_last_row_is_dropped_on_reopen(self) -> None:
+        """An append that died mid-line was never acknowledged: reopen drops it and keeps logging."""
+        s = self.sdh(name="torn")
+        s.evaluate_candidates(hot_field(1), T0, eval_trigger=ev(0))
+        with s.wakes_path.open("ab") as fh:
+            fh.write(b'{"wake_id": "wake-half')
+        reopened = self.sdh(name="torn")
+        d = reopened.evaluate_candidates(hot_field(1), T0 + 60, eval_trigger=ev(1))
+        rows = reopened.read_wakes()
+        self.assertEqual([r["seq"] for r in rows], [1, 2])
+        self.assertEqual(rows[-1]["wake_id"], d.wake_id)
+
+    def test_5_stacked_loop_tension_does_not_outrun_the_homeostat(self) -> None:
+        """Three sources, an evaluation a minute, every wake wasted, and loops piling up on one source
+        to 16 (astra: 34 wakes became 929, and hours 2 to 24 ran at 5.1 times the cap)."""
+        s = self.sdh()
+        field, loops = hot_field(3), Stacked("src0", T0)
+        per_hour = [0] * 24
+        for k in range(24 * 60):
+            t = T0 + 60.0 * k
+            d = s.evaluate_candidates(field, t, eval_trigger=ev(k), open_loops=loops)
+            if d.woke:
+                per_hour[k // 60] += 1
+                s.record_outcome(d.winner_node, t, valuable=False)
+        cap_h = LAMBDA_CAP * 3600.0
+        late = sum(per_hour[12:]) / (cap_h * 12)
+        sys.stderr.write(f"\n[stacked tension] wakes per hour {per_hour}; hours 12-24 at {late:.3f} x cap\n")
+        self.assertLessEqual(late, 1.05, per_hour)
+        self.assertLessEqual(sum(per_hour), 2.0 * cap_h * 24, per_hour)
 
 
 class KernelPurityTests(unittest.TestCase):
