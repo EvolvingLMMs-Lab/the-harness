@@ -104,6 +104,7 @@ export const agent = {
     // The record after number `after`, and the reply being written:
     // {chat, meta, records, has_more, oldest_seq, live: null | {job, text, reasoning, since}}.
     chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, chat, after, ...extra }, opts),
+    chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, chat, after, slim:1, token })),
     // The owner's words into the chat's queue: {queued: id, chat}. `more`: {place, files}.
     say: (identity, chat, text, more = {}) => post('/api/agent/say', { identity, chat, text, ...more }),
     // Live mid-turn steering into the active chat brain: {steered: true, chat} or queued fallback.

@@ -6,7 +6,7 @@ import { esc, tt, language } from './i18n.js'
 import { get, post } from './api.js'
 import { $$, dialog, closeDialog, setDialogOnClose, refocus, press, steps, toast, selectTriggerHtml, wireSelect } from './ui.js'
 import * as models from './models.js'
-import { GHOST_PRESETS, renderAvatarPickerHtml, wireAvatarPicker } from './avatars.js'
+import { avatarPayload, GHOST_PRESETS, renderAvatarPickerHtml, wireAvatarPicker } from './avatars.js'
 import { fetchStarStatus } from './star_prompt.js'
 
 const FALLBACK_CATALOG = {
@@ -668,8 +668,7 @@ export async function openBotWizard(app, {
                 ...(draft.soul.trim() ? { soul: draft.soul } : {}),
                 ...(draft.ownerName.trim() ? { owner_name: draft.ownerName.trim() } : {}),
                 ...(draft.aboutYou.trim() ? { user: draft.aboutYou.trim() } : {}),
-                avatar_preset: draft.avatarPreset,
-                ...(draft.avatarDataUrl ? { avatar_png_b64: draft.avatarDataUrl } : {}),
+                ...avatarPayload({ preset: draft.avatarPreset, upload: draft.avatarDataUrl }),
                 autostart: !!draft.autostart,
                 ...basePayload,
             }
@@ -692,8 +691,7 @@ export async function openBotWizard(app, {
                         ...(draft.soul.trim() ? { soul: draft.soul } : {}),
                         ...(draft.ownerName.trim() ? { owner_name: draft.ownerName.trim() } : {}),
                         ...(draft.aboutYou.trim() ? { user: draft.aboutYou.trim() } : {}),
-                        avatar_preset: draft.avatarPreset,
-                        ...(draft.avatarDataUrl ? { avatar_png_b64: draft.avatarDataUrl } : {}),
+                        ...avatarPayload({ preset: draft.avatarPreset, upload: draft.avatarDataUrl }),
                     }),
                 ...basePayload,
             }

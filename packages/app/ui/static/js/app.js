@@ -17,7 +17,7 @@
 // every 10 s. With the page closed the life goes on.
 import { mountUnifiedShell } from './unified_shell.js'
 import { SHELL_PAGES } from './shell_logic.js'
-import { get, post, failed, onReach, unreachable, agent, sessionKey } from './api.js'
+import { get, post, failed, onReach, unreachable, agent } from './api.js'
 import { esc, tt, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
@@ -40,7 +40,7 @@ import * as commons from './commons.js'
 import * as customizations from './customizations.js'
 import * as onboarding from './onboarding.js'
 import { openBotWizard } from './bot_wizard.js'
-import { renderAvatarHtml } from './avatars.js'
+import { refreshPortraitTheme, renderAvatarHtml } from './avatars.js'
 import * as update from './update.js'
 import * as titlebar from './titlebar.js'
 import * as sash from './sash.js'
@@ -182,6 +182,7 @@ function theme(choice) {
     const next = choice === 'light' || choice === 'dark' ? choice : system
     document.documentElement.dataset.theme = next
     syncWidgetThemes(next)
+    refreshPortraitTheme(app.identities)
 }
 const narrow = () => matchMedia('(max-width: 699px)').matches
 
@@ -575,10 +576,7 @@ function ensureChatStream() {
     if (chatStream && streamKey === want && chatStream.readyState !== EventSource.CLOSED) return
     closeChatStream()
     streamKey = want
-    const tok = sessionKey()
-    const u = `/api/agent/stream?identity=${encodeURIComponent(id)}&chat=${encodeURIComponent(chat)}&after=${app.last[chat] || 0}&slim=1`
-        + (tok ? `&token=${encodeURIComponent(tok)}` : '')
-    const es = new EventSource(u)
+    const es = agent.chatStream(id, chat, app.last[chat] || 0)
     chatStream = es
     es.onopen = () => { if (chatStream === es && epoch === identityEpoch) streamUp = true }
     es.addEventListener('chat', (ev) => {
@@ -971,6 +969,17 @@ function resetIdentitySessionState(nextIdentity = null) {
     return identityEpoch
 }
 
+function avatarFields(current) {
+    return {
+        avatar_preset: current.avatar_preset,
+        avatar_source: current.avatar_source,
+        iris_skin: current.iris_skin,
+        iris_mounts: current.iris_mounts,
+        has_avatar: !!current.has_avatar,
+        avatar_mtime: current.avatar_mtime || 0,
+    }
+}
+
 async function loadIdentity(preloaded) {
     const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
     const raw = Array.isArray(rows) ? rows : rows.identities || []
@@ -984,11 +993,7 @@ async function loadIdentity(preloaded) {
             model: current.model || '',
             effort: current.effort || '',
             model_options: current.model_options || null,
-            avatar_preset: current.avatar_preset,
-            iris_skin: current.iris_skin,
-            iris_mounts: current.iris_mounts,
-            has_avatar: !!current.has_avatar,
-            avatar_mtime: current.avatar_mtime || 0,
+            ...avatarFields(current),
             moved: !!current.moved,
         }
         if (prevId && prevId !== current.id) resetIdentitySessionState(next)
@@ -1168,7 +1173,8 @@ async function list() {
     else if (app.view === 'commons') { commons.refresh(app) }
 }
 async function slow({ skipIdentities = false } = {}) {
-    const id = app.identity.id
+    const snapshot = app.identity
+    const id = snapshot.id
     if (!id) return
     if (app.identity.moved) {
         if (!skipIdentities) {
@@ -1193,9 +1199,11 @@ async function slow({ skipIdentities = false } = {}) {
     if (app.identity.id !== id) return
     app.usage = usage || app.usage
     if (learned && Array.isArray(learned.skills)) app.skills = learned.skills
-    if (idRows) {
+    if (idRows && snapshot === app.identity) {
         const raw = Array.isArray(idRows) ? idRows : idRows.identities || []
         app.identities = sortIdentities(raw, app.identity.id)
+        const active = app.identities.find(i => i.id === id)
+        if (active) app.identity = { ...app.identity, ...avatarFields(active) }
         app.refreshShell?.()
     }
     app.shell?.poll()

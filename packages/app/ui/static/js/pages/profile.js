@@ -5,7 +5,7 @@ import { post, failed } from '../api.js'
 import { on, flash, lock, row, ic, mark, empty, problem, dialog, closeDialog, press, toast } from '../ui.js'
 import * as models from '../models.js'
 import * as dataPage from './data.js'
-import { renderAvatarPickerHtml, wireAvatarPicker } from '../avatars.js'
+import { avatarPayload, renderAvatarPickerHtml, wireAvatarPicker } from '../avatars.js'
 import { fetchStarStatus } from '../star_prompt.js'
 import { openPersonalityEditor } from '../bot_wizard.js'
 
@@ -14,6 +14,20 @@ let c = null
 let modelsList = []
 let globalLlm = {}
 let lastPersona = null
+
+function profileAvatar(ctx, persona) {
+    const live = ctx.app?.identities?.find(item => item.id === ctx.id)
+    const source = live || persona || {}
+    return {
+        id: ctx.id,
+        avatar_preset: source.avatar_preset || persona?.avatar_preset || 'ghost-cyan',
+        has_avatar: source.has_avatar ?? !!persona?.has_avatar,
+        avatar_mtime: source.avatar_mtime ?? persona?.avatar_mtime ?? 0,
+        avatar_source: source.avatar_source,
+        iris_skin: source.iris_skin,
+        iris_mounts: source.iris_mounts,
+    }
+}
 
 export async function draw(ctx) {
     c = ctx
@@ -52,18 +66,14 @@ export async function draw(ctx) {
         })
         : esc(mine || tt('跟随全局默认（未配置）', 'Follow global default (Not set)'))
 
-    const liveIdent = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
-    const avPreset = (liveIdent && liveIdent.avatar_preset) || (p && p.avatar_preset) || 'ghost-cyan'
-    const avHas = liveIdent && typeof liveIdent.has_avatar === 'boolean' ? liveIdent.has_avatar : !!(p && p.has_avatar)
-    const avMtime = (liveIdent && liveIdent.avatar_mtime) || (p && p.avatar_mtime) || 0
-    const avIdent = { id: ctx.id, avatar_preset: avPreset, has_avatar: avHas, avatar_mtime: avMtime }
+    const avIdent = profileAvatar(ctx, p)
     const wsSnap = (about && about.workspace) || null
     const wsPathVal = ctx.value('agent.workspace_path') || ''
     const wsSub = wsSnap
         ? `${wsSnap.path} · ${wsSnap.used_mb} / ${wsSnap.quota_mb > 0 ? `${wsSnap.quota_mb} MB` : '∞'}`
         : ''
     const overview = `<div class="lg">${tt('身份信息', 'Identity')}</div>`
-        + `<div class="sr" data-avatar-row><div><b>${tt('头像', 'Avatar')}</b><small data-av-status role="status"></small></div><div class="ctl">${renderAvatarPickerHtml({ preset: avPreset, existingIdentity: avIdent })}</div></div>`
+        + `<div class="sr" data-avatar-row><div><b>${tt('头像', 'Avatar')}</b><small data-av-status role="status"></small></div><div class="ctl">${renderAvatarPickerHtml({ preset: avIdent.avatar_preset, existingIdentity: avIdent })}</div></div>`
         + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small${ctx.name === ctx.id ? ' hidden' : ''}>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
         + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ html: triggerHtml, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
         + `<div class="sr" data-ws-path-row><div><b id="sr-ws-path">${tt('个人空间目录', 'Personal space folder')}</b>${wsSub ? `<small data-ws-sub>${esc(wsSub)}</small>` : ''}</div><div class="ctl bw-path-row"><input type="text" aria-labelledby="sr-ws-path" data-ws-path value="${esc(wsPathVal)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></div>`
@@ -101,16 +111,13 @@ export async function draw(ctx) {
 
 export function wire(ctx, pane) {
     const p = lastPersona || {}
-    const liveIdent = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
-    const avPreset = (liveIdent && liveIdent.avatar_preset) || p.avatar_preset || 'ghost-cyan'
-    const avHas = liveIdent && typeof liveIdent.has_avatar === 'boolean' ? liveIdent.has_avatar : !!p.has_avatar
-    const avMtime = (liveIdent && liveIdent.avatar_mtime) || p.avatar_mtime || 0
+    const existingIdentity = profileAvatar(ctx, p)
     const avState = {
-        avatarPreset: avPreset,
+        avatarPreset: existingIdentity.avatar_preset,
         avatarDataUrl: '',
-        existingHasAvatar: avHas,
+        existingHasAvatar: existingIdentity.has_avatar,
         clearCustomAvatar: false,
-        existingIdentity: { id: ctx.id, avatar_preset: avPreset, has_avatar: avHas, avatar_mtime: avMtime },
+        existingIdentity,
     }
     const avStatus = pane.querySelector('[data-av-status]')
     wireAvatarPicker(pane, avState, {
@@ -122,7 +129,8 @@ export function wire(ctx, pane) {
             if (avStatus) avStatus.textContent = tt('保存中…', 'Saving…')
             const body = {
                 identity: ctx.id,
-                ...(st.avatarDataUrl ? { avatar_png_b64: st.avatarDataUrl } : { avatar_preset: st.avatarPreset, clear: !!st.clearCustomAvatar }),
+                ...avatarPayload({ upload: st.avatarDataUrl, preset: st.avatarDataUrl ? null : st.avatarPreset }),
+                ...(!st.avatarDataUrl ? { clear: !!st.clearCustomAvatar } : {}),
             }
             const r = await post('/api/app/avatar', body)
             if (!r.ok) {
