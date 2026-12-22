@@ -31,8 +31,14 @@ _GOALS = {
 _DOMAINS = ("owner", "peer", "public")
 # Reject prescribed behavior in model instructions and action documentation.
 # User turns remain data. This is a lexical check, not a semantic classifier.
+_QTY_EN = r"(?:\d+|two|three|four|five|six|seven|eight|nine|ten|few|several|multiple|many|couple(?:of)?)"
 _SCRIPT = re.compile(
-    r"(?:发|回|拆成|分成)(?:送)?(?:两|[一二三四五\d]+)(?:[到至~-][一二三四五\d]+)?条(?:短)?(?:消息|气泡|回复)"
+    r"(?:发|回|拆成|分成)(?:送)?(?:两|几|多|若干|[一二三四五\d]+)(?:[到至~-][一二三四五\d]+)?条(?:短)?(?:消息|气泡|回复)"
+    # "reply in a few short messages", "split your reply into several bubbles", "send 2 or 3 messages"
+    r"|(?:send|write|reply|respond|answer|split|break|divide)"
+    r"(?:it|them|(?:your|the)(?:reply|answer|response|message|text))?(?:in|into|as|with|using)?"
+    r"(?:a|an)?" + _QTY_EN + r"(?:(?:[-~]|to|or)" + _QTY_EN + r")?"
+    r"(?:short|separate|small|individual|quick)?(?:messages|bubbles|replies|texts|chunks|parts|pieces)"
     r"|(?:像|模仿|仿照|类似)微信|每(?:隔)?.{0,10}(?:小时|分钟).{0,8}(?:浏览|上网|搜索)"
     r"|每(?:天|日).{0,10}(?:发|更新).{0,8}动态|聊完.{0,8}(?:做|创建).{0,6}原型"
     r"|(?:send|write|splitinto)\d+(?:[-~]|to)?\d*(?:short)?(?:messages|bubbles|replies)"

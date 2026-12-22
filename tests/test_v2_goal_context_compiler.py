@@ -355,6 +355,51 @@ class TestGoalContextCompiler(unittest.TestCase):
         for secret in ("owner-nested", "another-peer", '"home"'):
             self.assertNotIn(secret, _all_channels(ctx))
 
+    def test_a_nested_owner_role_record_is_dropped_by_its_role_alone(self):
+        # No style notes, no boundaries, no trust_domain: only the role marks it as the owner's.
+        self.obj.summary["people"] = [{"role": "owner", "contact_id": "home", "fact": "owner-role-canary"},
+                                      {"role": "friend", "fact": "friend-visible"}]
+        for domain, contact in (("peer", "ida"), ("public", None)):
+            with self.subTest(domain=domain):
+                ctx = self.compile("task_work", trust_domain=domain, contact_id=contact,
+                                   compiler=GoalContextCompiler(objects=[self.obj]))
+                self.assertNotIn("owner-role-canary", _all_channels(ctx))
+                self.assertIn("friend-visible", _body(ctx))
+        owner = self.compile("task_work", compiler=GoalContextCompiler(objects=[self.obj]))
+        self.assertIn("owner-role-canary", _body(owner))
+
+    def test_private_note_keys_in_an_object_view_never_reach_external_audiences(self):
+        self.obj.summary.update(private_notes="pn-canary", owner_notes="on-canary", internal_notes="in-canary",
+                                notes="plain-visible")
+        for domain, contact in (("peer", "ida"), ("public", None)):
+            with self.subTest(domain=domain):
+                ctx = self.compile("task_work", trust_domain=domain, contact_id=contact,
+                                   compiler=GoalContextCompiler(objects=[self.obj]))
+                for secret in ("pn-canary", "on-canary", "in-canary", "private_notes", "owner_notes", "internal_notes"):
+                    self.assertNotIn(secret, _all_channels(ctx))
+                self.assertIn("plain-visible", _body(ctx))
+        owner = _body(self.compile("task_work", compiler=GoalContextCompiler(objects=[self.obj])))
+        for kept in ("pn-canary", "on-canary", "in-canary"):
+            self.assertIn(kept, owner)
+
+    def test_scripts_with_english_number_words_and_vague_quantities_are_rejected(self):
+        scripted = (
+            "send two short messages", "Reply in a few short messages.", "split your reply into several bubbles",
+            "send 2 or 3 messages", "write a couple of short replies", "break the answer into three parts",
+            "respond with multiple short texts", "发几条短消息", "分成多条消息",
+        )
+        for phrase in scripted:
+            with self.subTest(phrase=phrase), self.assertRaises(ValueError):
+                self.compile(persona_core=f"Warm. {phrase}")
+        ordinary = (
+            "Read the last two messages before answering.", "Summarize several messages from the inbox.",
+            "Answer questions about the several messages in the inbox.", "Keep replies short when the owner is busy.",
+            "Two tools are available.", "查看最近几条消息再回答。",
+        )
+        for phrase in ordinary:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase[:12], self.compile(persona_core=phrase).system_prompt)
+
     def test_compact_relation_reader_and_actor_visibility(self):
         def relation(contact_id, *, trust_domain):
             self.assertEqual((contact_id, trust_domain), ("ida", "peer"))
@@ -503,6 +548,16 @@ class TestCallLedger(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.ledger.invoke_logged(lambda **kw: self.fail("invalid input"), self.ctx, **dict(self.meta, **changes))
         self.assertFalse(self.path.exists())
+
+    def test_a_ledger_shortened_under_a_live_instance_is_refused(self):
+        self.ledger.record(self.ctx, raw_response="one", **self.meta)
+        self.ledger.record(self.ctx, raw_response="two", **dict(self.meta, call_id="i2"))
+        first_line = self.path.read_bytes().splitlines(keepends=True)[0]
+        self.path.write_bytes(first_line)  # someone drops the last committed call
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            self.ledger.invoke_logged(lambda **kw: self.fail("inference on a shortened ledger"), self.ctx,
+                                      **dict(self.meta, call_id="i3"))
+        self.assertEqual(self.path.read_bytes(), first_line)
 
     def test_torn_tail_is_never_extended_or_destroyed(self):
         self.ledger.record(self.ctx, raw_response="intact", **self.meta)
