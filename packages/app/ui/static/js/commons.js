@@ -1564,8 +1564,20 @@ export async function refresh(app = boundApp) {
     try {
         const identId = (app.identity && app.identity.id) || 'default'
         if (activeTab === 'commons') {
-            const res = await agent.commons(activeRoom, { identity: identId })
-            if (res) {
+            const requested = activeRoom
+            let denied = false
+            let res = await agent.commons(requested, { identity: identId }, () => { denied = true })
+            if (denied && activeRoom === requested) {
+                // Drop the old feed even if the fallback request subsequently fails.
+                commonsData = null
+                activeRoom = 'lounge'
+                replyTarget = null
+                roomScroll.delete(requested)
+                initializedRooms.delete(requested)
+                draw(app)
+                if (requested !== 'lounge') res = await agent.commons('lounge', { identity: identId })
+            }
+            if (res && activeRoom === (denied ? 'lounge' : requested)) {
                 commonsData = keepNewerReactions(res, commonsData)
                 if (res.room && res.room.id) activeRoom = res.room.id
                 if (selectedFilePath) {

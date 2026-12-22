@@ -20,6 +20,44 @@ const snapshot = {
 const ack = room => ({ ok: true, data: { ok: true, room } })
 
 describe('Room-specific access', () => {
+    it('passes the room ID through action buttons without interpreting markup', async () => {
+        const { ic } = await import('./ui.js')
+        for (const act of ['commons-room-access', 'commons-room-menu']) {
+            const button = ic('more', 'Room', { act, arg:'a"&b' })
+            assert.ok(button.includes('data-arg="a&quot;&amp;b"'))
+        }
+        assert.doesNotMatch(ic('more', 'Other'), /data-arg/)
+    })
+    it('does not load restricted conversations just because the owner can manage them', async t => {
+        const { agent } = await import('./api.js')
+        const invited = { ...blue, id:'visible', members:['owner','b'] }
+        const rooms = [lobby, blue, invited, { ...invited, id:'revoked', can_read:false },
+            { ...lobby, id:'malformed', can_read:'true' }, { id:'old' }, { ...blue, id:'bad', members:'owner' }]
+        t.mock.method(globalThis, 'fetch', async () => Response.json({ room:lobby, rooms }))
+        assert.deepEqual((await agent.commons()).rooms.map(r => r.id), ['lounge','visible','old'])
+    })
+    it('reports a revoked room to its caller without confusing it with a transient failure', async t => {
+        const { agent } = await import('./api.js')
+        const denied = []
+        let code = 'unavailable'
+        t.mock.method(globalThis, 'fetch', async () => Response.json({ code }, { status:400 }))
+        const read = id => agent.commons(id, {}, () => denied.push(id))
+        assert.equal(await read('blue'), null)
+        code = 'forbidden'
+        assert.equal(await read('other'), null)
+        assert.deepEqual(denied, ['other'])
+    })
+    it('rechecks member changes against the room mode and creator on flat receipts', async () => {
+        for (const state of [lobby, { ...blue, creator:'a' }]) {
+            const calls = []
+            const api = { commonsAct: async action => {
+                calls.push(action)
+                return { ok:true, data:{ ok:true, ...state, room:state.id } }
+            } }
+            await assert.rejects(updateRoom(api, state.id, 'remove_room_member', 'a'))
+            assert.deepEqual(calls, ['room_info'])
+        }
+    })
     it('distinguishes room ACLs from global presence even when an invited member is offline', () => {
         assert.deepEqual(roomAccess(snapshot), blue)
         assert.equal(roomAccess(snapshot, 'other'), null)

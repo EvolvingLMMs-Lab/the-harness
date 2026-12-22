@@ -15,5 +15,6 @@ export function previewQuery(kind, row) {
 export function sourceLabel(ref) {
     const title = typeof ref?.title === 'string' ? ref.title.trim() : ''
     if (title && !/(?:\bfile:|\b[a-z]:[\\/]|\\|^(?:~|\.{0,2})\/)/i.test(title)) return title
-    return typeof ref?.uri === 'string' && /^https?:\/\//i.test(ref.uri) ? ref.uri : ''
+    const uri = typeof ref === 'string' ? ref : ref?.uri
+    return typeof uri === 'string' && /^https?:\/\//i.test(uri) ? uri : ''
 }
