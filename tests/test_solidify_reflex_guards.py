@@ -1313,6 +1313,206 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         )
         self.assertTrue(ok_cal_inj, f"Plane-2 inject on calendar.due must stay allowed, got {why_cal_inj}")
 
+    def test_15_prune_recognizes_origin_time_and_clears_leaf_first_seen_on_prune_and_delete(self) -> None:
+        # fable #668 regression:
+        # 1) tree_evolve writes origin={"chat": ..., "time": ..., "by": ...} (no origin.at).
+        # 2) Pruning immediately clears leaf_first_seen so a same-name leaf recreated between two
+        #    prune passes (with or without origin.time) is NOT re-pruned 78 minutes later.
+        # 3) Explicit deletion or in-place rule replacement via tree_evolve also clears
+        #    leaf_first_seen so subsequent recreation/replacement does not inherit stale age.
+        t0 = self.clock()
+        res_add = self.life.tree_evolve(
+            MAIN,
+            {
+                "op": "add",
+                "name": "fable_skill_ctx",
+                "parent": "context_assembly",
+                "when": {"action": "fable_demo_skill"},
+                "do": {"inject": {"text": "Inject skill checklist"}},
+                "about": "fable skill context leaf",
+            },
+        )
+        self.assertIn("added", res_add, res_add)
+        node_v1 = self.life.tree.node("fable_skill_ctx")
+        self.assertIsNotNone(node_v1)
+        self.assertIn("time", node_v1.get("origin") or {})
+        self.assertNotIn("at", node_v1.get("origin") or {})
+
+        # First prune pass at t0 + 1000s (< 24h): leaf survives and origin.time must NOT be
+        # overridden by a later leaf_first_seen timestamp.
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t0 + 1000.0), [])
+        self.assertIsNotNone(self.life.tree.node("fable_skill_ctx"))
+
+        # At t0 + 86401s (24h+1s after real origin.time, <24h after t0+1000s): pruned on time,
+        # AND immediately cleared from persisted leaf_first_seen.
+        pruned_v1 = self.life.maintenance.prune_dead_soft_leaves(now=t0 + 86401.0)
+        self.assertEqual(pruned_v1, ["fable_skill_ctx"])
+        self.assertIsNone(self.life.tree.node("fable_skill_ctx"))
+        st_after_prune = self.life.maintenance._state_readonly()
+        self.assertNotIn("fable_skill_ctx", st_after_prune.get("leaf_first_seen") or {})
+
+        # Recreate the same-named leaf via tree_evolve right after pruning, then run another prune
+        # pass 78 minutes later: must NOT be mis-pruned.
+        self.clock.advance(86461.0)
+        t1 = self.clock()
+        res_readd = self.life.tree_evolve(
+            MAIN,
+            {
+                "op": "add",
+                "name": "fable_skill_ctx",
+                "parent": "context_assembly",
+                "when": {"action": "fable_demo_skill"},
+                "do": {"inject": {"text": "Inject skill checklist v2"}},
+                "about": "fable skill context leaf recreated",
+            },
+        )
+        self.assertIn("added", res_readd, res_readd)
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t1 + 78 * 60.0), [])
+        self.assertIsNotNone(self.life.tree.node("fable_skill_ctx"))
+        # Past 24h from recreation: pruned normally.
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t1 + 86401.0), ["fable_skill_ctx"])
+        self.assertIsNone(self.life.tree.node("fable_skill_ctx"))
+
+        # Same-name recreation WITHOUT origin.at/origin.time between two prune passes must NOT
+        # inherit the pruned incarnation's leaf_first_seen.
+        t2 = t1 + 90000.0
+        self.life.tree.add(
+            "bare_recreated_leaf",
+            {"event": "world.never_bare", "match": {"tag": "a"}},
+            {"nothing": True},
+            parent="awake_own",
+            about="bare leaf without origin",
+            authority="own",
+            origin=None,
+        )
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t2), [])
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t2 + 86401.0), ["bare_recreated_leaf"])
+        self.assertNotIn(
+            "bare_recreated_leaf",
+            self.life.maintenance._state_readonly().get("leaf_first_seen") or {},
+        )
+        self.life.tree.add(
+            "bare_recreated_leaf",
+            {"event": "world.never_bare", "match": {"tag": "b"}},
+            {"nothing": True},
+            parent="awake_own",
+            about="bare leaf recreated without origin",
+            authority="own",
+            origin=None,
+        )
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t2 + 86401.0 + 78 * 60.0), [])
+        self.assertIsNotNone(self.life.tree.node("bare_recreated_leaf"))
+        # Once 24h elapse from the fresh first-seen pass, bare_recreated_leaf prunes normally.
+        self.assertEqual(
+            self.life.maintenance.prune_dead_soft_leaves(now=t2 + 86401.0 + 78 * 60.0 + 86401.0),
+            ["bare_recreated_leaf"],
+        )
+
+        # Manual deletion via tree_evolve(op="remove") immediately clears leaf_first_seen so
+        # recreating the same name without origin before the next prune does not inherit stale age.
+        t3 = t2 + 200000.0
+        self.life.tree.add(
+            "manual_deleted_leaf",
+            {"event": "world.manual_del", "match": {"tag": "v1"}},
+            {"nothing": True},
+            parent="awake_own",
+            about="manually deleted leaf",
+            authority="own",
+            origin=None,
+        )
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t3), [])
+        self.assertIn("manual_deleted_leaf", self.life.maintenance._state_readonly().get("leaf_first_seen") or {})
+        rm_res = self.life.tree_evolve(MAIN, {"op": "remove", "name": "manual_deleted_leaf"})
+        self.assertNotIn("error", rm_res, rm_res)
+        self.assertNotIn(
+            "manual_deleted_leaf",
+            self.life.maintenance._state_readonly().get("leaf_first_seen") or {},
+        )
+        self.life.tree.add(
+            "manual_deleted_leaf",
+            {"event": "world.manual_del", "match": {"tag": "v2"}},
+            {"nothing": True},
+            parent="awake_own",
+            about="recreated after manual delete",
+            authority="own",
+            origin=None,
+        )
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t3 + 86401.0), [])
+        self.assertIsNotNone(self.life.tree.node("manual_deleted_leaf"))
+        self.life.tree_evolve(MAIN, {"op": "remove", "name": "manual_deleted_leaf"})
+
+        # Manual in-place rule replacement via tree_evolve(op="edit", when/do) also clears
+        # stale leaf_first_seen.
+        t4 = t3 + 200000.0
+        self.life.tree.add(
+            "manual_edited_leaf",
+            {"event": "world.manual_edit", "match": {"tag": "v1"}},
+            {"nothing": True},
+            parent="awake_own",
+            about="manually edited leaf",
+            authority="own",
+            origin=None,
+        )
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t4), [])
+        self.assertIn("manual_edited_leaf", self.life.maintenance._state_readonly().get("leaf_first_seen") or {})
+        ed_res = self.life.tree_evolve(
+            MAIN,
+            {
+                "op": "edit",
+                "name": "manual_edited_leaf",
+                "when": {"event": "world.manual_edit", "match": {"tag": "v2"}},
+                "do": {"nothing": True},
+            },
+        )
+        self.assertNotIn("error", ed_res, ed_res)
+        self.assertNotIn(
+            "manual_edited_leaf",
+            self.life.maintenance._state_readonly().get("leaf_first_seen") or {},
+        )
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t4 + 86401.0), [])
+        self.assertIsNotNone(self.life.tree.node("manual_edited_leaf"))
+        self.life.tree_evolve(MAIN, {"op": "remove", "name": "manual_edited_leaf"})
+
+        # Atomic batch remove+add with the same name also clears stale leaf_first_seen.
+        t5 = t4 + 200000.0
+        self.clock.advance(t5 - self.clock())
+        self.life.tree.add(
+            "batch_replaced_leaf",
+            {"event": "world.batch_rep", "match": {"tag": "v1"}},
+            {"nothing": True},
+            parent="awake_own",
+            about="batch replaced leaf v1",
+            authority="own",
+            origin=None,
+        )
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t5), [])
+        self.assertIn("batch_replaced_leaf", self.life.maintenance._state_readonly().get("leaf_first_seen") or {})
+        self.clock.advance(80000.0)
+        batch_res = self.life.tree_evolve(
+            MAIN,
+            {
+                "op": "batch",
+                "ops": [
+                    {"op": "remove", "name": "batch_replaced_leaf"},
+                    {
+                        "op": "add",
+                        "name": "batch_replaced_leaf",
+                        "parent": "awake_own",
+                        "when": {"event": "world.batch_rep", "match": {"tag": "v2"}},
+                        "do": {"nothing": True},
+                        "about": "batch replaced leaf v2",
+                    },
+                ],
+            },
+        )
+        self.assertNotIn("error", batch_res, batch_res)
+        self.assertNotIn(
+            "batch_replaced_leaf",
+            self.life.maintenance._state_readonly().get("leaf_first_seen") or {},
+        )
+        self.assertEqual(self.life.maintenance.prune_dead_soft_leaves(now=t5 + 86401.0), [])
+        self.assertIsNotNone(self.life.tree.node("batch_replaced_leaf"))
+
 
 if __name__ == "__main__":
     unittest.main()

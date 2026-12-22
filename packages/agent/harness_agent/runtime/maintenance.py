@@ -52,6 +52,7 @@ from harness_agent.tree.evolution import (
     normalize_branch_decorator,
     normalize_do_for_tree,
     normalize_event_view,
+    origin_born_at,
     plan_counterexample_split,
     predicate_targets_room_handoff,
     replay_predicate_check,
@@ -3164,6 +3165,8 @@ class MaintenanceEngine:
                         })
                         continue
                     already_done.add(op_id)
+                    if before is None and isinstance(st.get("leaf_first_seen"), dict):
+                        st["leaf_first_seen"].pop(node_name, None)
                     rolled_back_ops.append({"op_id": op_id, "target_kind": "tree", "target_id": node_name})
 
             # Apply shadow_candidates inverse patches onto `st`.
@@ -3849,6 +3852,27 @@ class MaintenanceEngine:
             if str(leaf_name) in contested:
                 contested.pop(str(leaf_name), None)
                 st["contested_leaves"] = contested
+                self._write_state_unlocked(st)
+
+    def forget_leaf_first_seen(self, names: Any) -> None:
+        """Drop cached `leaf_first_seen` timestamps for removed or replaced soft leaves so
+        a later leaf created with the same name never inherits an older incarnation's age."""
+        if isinstance(names, str):
+            targets = {names.strip()} if names.strip() else set()
+        else:
+            targets = {str(n).strip() for n in (names or ()) if str(n).strip()}
+        if not targets:
+            return
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            seen = dict(st.get("leaf_first_seen") or {})
+            changed = False
+            for name in targets:
+                if name in seen:
+                    seen.pop(name, None)
+                    changed = True
+            if changed:
+                st["leaf_first_seen"] = seen
                 self._write_state_unlocked(st)
 
     def is_contested(self, leaf_name: str) -> bool:
@@ -4556,8 +4580,17 @@ class MaintenanceEngine:
                         })
 
         if pruned:
+            self.forget_leaf_first_seen(pruned)
             self._bump_evolution_stat("pruned_nodes", len(pruned))
         if merged_groups:
+            merged_removed = [
+                str(rname)
+                for group in merged_groups
+                for rname in (group.get("removed") or ())
+                if str(rname).strip()
+            ]
+            if merged_removed:
+                self.forget_leaf_first_seen(merged_removed)
             self._bump_evolution_stat("merged_groups", len(merged_groups))
         if pruned or merged_groups:
             self._record_maintenance_ledger(
@@ -5498,8 +5531,9 @@ class MaintenanceEngine:
         """Remove soft leaves that are dead by usage and stored weight (`select_prunable_soft_leaves`).
         The stored weight is read, not the recovered one, so a leaf that woke for nothing and went
         quiet cannot drift back to baseline and stay. Only a leaf with no age evidence at all (no
-        `origin.at`, no dynamics `updated_at`, no recorded `last` hit) gets the first time a pass
-        saw it as `created`; real evidence is never overridden by that later observation."""
+        `origin.at` / `origin.time`, no dynamics `updated_at`, no recorded `last` hit) gets the
+        first time a pass saw it as `created`; real evidence is never overridden by that later
+        observation."""
         t = float(self.life.clock() if now is None else now)
         tree = self.life.tree
         nodes = list(tree.data.get("nodes") or ())
@@ -5519,7 +5553,7 @@ class MaintenanceEngine:
             origin = (by_name.get(name) or {}).get("origin")
             row = dyn_state["states"].get(name)
             evidence = (
-                (isinstance(origin, dict) and origin.get("at"))
+                origin_born_at(origin)
                 or getattr(row, "updated_at", None)
                 or (usage.get(name) or {}).get("last")
                 or (usage.get(name) or {}).get("created")
@@ -5541,6 +5575,7 @@ class MaintenanceEngine:
         for name in removed:
             self._clear_contested(name)
         if removed:
+            self.forget_leaf_first_seen(removed)
             self._bump_evolution_stat("pruned_nodes", len(removed))
             self._record_maintenance_ledger(
                 chat=chat, skill="builtin.evolve_blank", status="completed",

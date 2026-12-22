@@ -1961,6 +1961,45 @@ class _LifeTreeMixin:
                 chat=chat,
             )
         before_enabled_refs = self.tree.enabled_memory_refs()
+        before_names: set[str] = set()
+        forget_first_seen: set[str] = set()
+        if op == "remove":
+            rm_name = str(request.get("name") or request.get("target") or "").strip()
+            if rm_name:
+                forget_first_seen.update(
+                    self.tree.subtree_names(rm_name) if self.tree.node(rm_name) is not None else (rm_name,)
+                )
+        elif op == "add":
+            add_name = str(request.get("name") or "").strip()
+            if add_name:
+                forget_first_seen.add(add_name)
+        elif op == "edit" and (request.get("when") is not None or request.get("do") is not None):
+            ed_name = str(request.get("name") or request.get("target") or "").strip()
+            if ed_name:
+                forget_first_seen.add(ed_name)
+        elif op == "batch" and isinstance(request.get("ops"), list):
+            before_names = {
+                str(n["name"])
+                for n in (self.tree.data.get("nodes") or ())
+                if isinstance(n, dict) and n.get("name")
+            }
+            for spec in request["ops"]:
+                if not isinstance(spec, dict):
+                    continue
+                sub_op = str(spec.get("op") or "add").strip().lower()
+                sub_name = str(
+                    spec.get("name") or (spec.get("target") if sub_op in ("edit", "remove") else "") or ""
+                ).strip()
+                if not sub_name:
+                    continue
+                if sub_op == "remove":
+                    forget_first_seen.update(
+                        self.tree.subtree_names(sub_name) if self.tree.node(sub_name) is not None else (sub_name,)
+                    )
+                elif sub_op == "add":
+                    forget_first_seen.add(sub_name)
+                elif sub_op == "edit" and (spec.get("when") is not None or spec.get("do") is not None):
+                    forget_first_seen.add(sub_name)
         eff_anchor = self._resolve_default_anchor_leaf(chat, request) if op == "add" else None
         try:
             row = self.tree.evolve(
@@ -1992,6 +2031,15 @@ class _LifeTreeMixin:
             if authority not in ("owner", "own"):
                 return {"error": str(error)}
             return {"error": str(error), **self._tree_error_hints()}
+        if op == "batch" and before_names:
+            after_names = {
+                str(n["name"])
+                for n in (self.tree.data.get("nodes") or ())
+                if isinstance(n, dict) and n.get("name")
+            }
+            forget_first_seen.update(before_names - after_names)
+        if forget_first_seen and getattr(self, "maintenance", None) is not None:
+            self.maintenance.forget_leaf_first_seen(forget_first_seen)
         ctx_tree = self.tree.describe_custom_context()
         ctx_extra = {"custom_context_tree": ctx_tree} if ctx_tree else {}
         mem_echo = self._tree_evolve_memory_echo(chat, op, row, before_enabled_refs=before_enabled_refs)

@@ -1679,6 +1679,17 @@ def _number(val: Any) -> float | None:
     return float(val)
 
 
+def origin_born_at(origin: Any) -> float | None:
+    """Return the newest positive creation timestamp recorded on a node's `origin` metadata
+    (`origin.at` from solidified leaves or `origin.time` from `tree_evolve`/compiler/learning)."""
+    if not isinstance(origin, dict):
+        return None
+    return max(
+        (t for t in (_number(origin.get("at")), _number(origin.get("time"))) if t is not None and t > 0.0),
+        default=None,
+    )
+
+
 def _evidence_weight(dynamics_state: dict[str, Any] | None, name: str) -> tuple[float | None, float | None]:
     """`(weight, at)` as last written by a real outcome. This is the stored anchor, not the
     weight after spontaneous recovery: a silent leaf's recovered weight climbs back to baseline
@@ -1718,7 +1729,7 @@ def select_prunable_soft_leaves(
     A leaf that is idle but was useful (hits, outcomes fine, weight fine) is kept: rare is not
     dead. Never returned: hard nodes, seed nodes, owner-authored nodes, selectors, disabled
     leaves, and leaves whose age cannot be established from `leaf_usage` (`last`, else
-    `created`), the node's `origin.at` or the dynamics row."""
+    `created`), the node's `origin.at` / `origin.time`, or the dynamics row."""
     usage = leaf_usage if isinstance(leaf_usage, dict) else {}
     ttl = max(0.0, float(idle_ttl_s))
     picked: list[tuple[float, str]] = []
@@ -1743,7 +1754,12 @@ def select_prunable_soft_leaves(
         last = _number(row.get("last")) or _number(node.get("last"))
         if not last or last <= 0:
             last = None
-        born = _number(row.get("created")) or _number(origin.get("at")) or weight_at
+        made = origin_born_at(origin)
+        created = _number(row.get("created"))
+        born = max(
+            (t for t in (created, made) if t is not None and t > 0.0),
+            default=None,
+        ) or weight_at
         seen = max(t for t in (last, born, 0.0) if t is not None)
         if seen <= 0.0 or float(now) - seen < ttl:
             continue
