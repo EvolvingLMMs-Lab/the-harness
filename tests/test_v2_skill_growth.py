@@ -325,6 +325,20 @@ class SkillGrowthTests(unittest.TestCase):
             self.learn()
         self.assertEqual(len(self.records("skill_crystallized")), 1)
 
+    def test_a_plain_retry_without_a_lookup_is_not_a_recovery(self):
+        failure, lookup, recovery = _trajectory()
+        retry = replace(recovery, seq=2, ts=2, event_id="retry", caused_by={"kind": "event", "ref_id": "failure"})
+        idle = replace(lookup, event_id="idle", uris=(), payload=_receipt(True))  # a success that read nothing
+        retry_after_idle = replace(recovery, caused_by={"kind": "event", "ref_id": "idle"})
+        for trail in ((failure, retry), (failure, idle, retry_after_idle)):
+            with self.subTest(trail=[e.event_id for e in trail]):
+                tree = BehaviorTreeAndSkillGrowth(self.root / f"t{len(trail)}", clock=lambda: 10.0)
+                results = [tree.observe_event(event) for event in trail]
+                self.assertEqual(results, [None] * len(trail))
+        self.assertEqual(self.tree.observe_event(failure), None)
+        self.assertEqual(self.tree.observe_event(lookup), None)
+        self.assertEqual(self.tree.observe_event(recovery), tuple(_EVIDENCE))  # the lookup is what makes it one
+
     def test_wake_siblings_require_shared_task_and_matching_operation(self):
         failed, lookup, recovery = _trajectory()
         for event in (failed, lookup, recovery):
