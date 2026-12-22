@@ -163,7 +163,7 @@ class _Audience:
             or (scope == self.domain == "peer" and _get(item, "contact_id") == self.contact)
         )
 
-    def clean(self, value):
+    def clean(self, value, *, view=False):
         """Project nested, already authorized data. More restrictive children still win."""
         if is_dataclass(value):
             value = asdict(value)
@@ -182,22 +182,23 @@ class _Audience:
             for key, item in value.items():
                 if not isinstance(key, str):
                     raise TypeError("expected named fields")
-                if self.casual and _matches(_REPORT, key):
+                if view and self.casual and _matches(_REPORT, key):
                     continue
                 if self.domain != "owner" and key in {"private_notes", "owner_notes", "internal_notes"}:
                     continue
-                child = self.clean(item)
+                child = self.clean(item, view=view)
                 if child is not _DROP:
                     out[key] = child
             return out
         if isinstance(value, (list, tuple)):
-            return [item for entry in value if (item := self.clean(entry)) is not _DROP]
-        if self.casual and isinstance(value, str) and _matches(_REPORT, value):
-            return _DROP
+            return [item for entry in value if (item := self.clean(entry, view=view)) is not _DROP]
         return value
 
-    def text(self, content):
-        if isinstance(content, str) and content.strip() and self.clean(content) is not _DROP:
+    @staticmethod
+    def text(content):
+        # Authorized observations and conversation are data, even when they
+        # quote instructions or mention a report.
+        if isinstance(content, str) and content.strip():
             return content
         return None
 
@@ -237,7 +238,7 @@ class _Neighborhood:
                     continue
                 entry = {"node_id": node, "weight": weight}
                 if summary and audience.allows(summary, _get(item, "trust_domain", "owner")):
-                    cleaned = audience.clean(summary)
+                    cleaned = audience.clean(summary, view=True)
                     if cleaned is _DROP:
                         continue
                     entry["state_summary"] = cleaned
@@ -369,13 +370,15 @@ def _world(catalog, schemas, actor, audience, focus, goal):
                 continue
             # Omit whole documents. Partial redaction changes the action API.
             cleaned = audience.clean(action)
+            if audience.casual and any(_matches(_REPORT, doc) for doc in _strings(cleaned)):
+                continue
             if cleaned is not _DROP and _freeze(cleaned) == _freeze(action):
                 tools.append(action)
         if node not in focus and goal not in ("task_work", "social_browse_or_share"):
             continue
         view = obj.view(actor)
         if isinstance(view, Mapping) and audience.allows(view):
-            cleaned = audience.clean(view)
+            cleaned = audience.clean(view, view=True)
             if cleaned is not _DROP:
                 views[node] = cleaned
     return views, tools
@@ -454,7 +457,7 @@ class GoalContextCompiler:
             core = persona_core.get("content") if audience.allows(persona_core) else None
         else:
             core = persona_core if trust_domain == "owner" else None
-        if persona := audience.text(core):
+        if (persona := audience.text(core)) and not (audience.casual and _matches(_REPORT, persona)):
             prompt += "\n" + persona
         data = {"actor_id": actor_id, "audience": trust_domain, "relation": _relation(self._ams, audience),
                 "memories": memories, "loops": loops, "neighbors": neighbors, "views": views}
