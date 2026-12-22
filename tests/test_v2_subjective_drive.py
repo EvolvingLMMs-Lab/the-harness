@@ -408,22 +408,29 @@ class HomeostasisTests(Base):
                 by_node[d.winner_node] = by_node.get(d.winner_node, 0) + 1
         cap_h = LAMBDA_CAP * 3600.0
         total = sum(per_hour)
+        excess = {h: sum(per_hour[:h]) - cap_h * h for h in (2, 6, 12, 24)}  # N(T) - lambda_cap * T
         return {"day": total / (cap_h * 24), "steady": sum(per_hour[2:]) / (cap_h * 22), "peak": max(per_hour),
-                "top_share": max(by_node.values()) / total}
+                "top_share": max(by_node.values()) / total, "excess": excess, "total": total}
 
     def test_full_stays_at_the_cap_and_each_ablation_breaks_it(self) -> None:
+        """Contract §8 (A6) items 4a to 4d."""
         full = self.day()
         no_mu = self.day(homeostasis=False)
         no_sat = self.day(beta_fatigue=0.0)
-        # Full: steady state at the capacity ceiling; the first hours' warm-up is the only excess.
+        both = self.day(homeostasis=False, beta_fatigue=0.0)
+        # 4a. Full: hours 2 to 24 at the capacity ceiling; the warm-up excess is paid once and does not grow.
         self.assertLessEqual(full["steady"], 1.05)
         self.assertLessEqual(full["day"], 1.20)
         self.assertLessEqual(full["top_share"], 0.5)
-        # mu = 0: the rate runs away for the whole day.
-        self.assertGreaterEqual(no_mu["steady"], 2.0)
-        # beta_f = 0: every evaluation wakes until the price catches up, and one source takes every wake.
+        for h in (6, 12, 24):
+            self.assertLessEqual(full["excess"][h], full["excess"][2] + 2, (h, full["excess"]))
+        # 4b. mu = 0: the total rate runs away for the whole day.
+        self.assertGreaterEqual(no_mu["steady"], 3.0)
+        # 4c. beta_f = 0 (homeostat on): one source takes every wake and the bursts are not damped.
+        self.assertGreaterEqual(no_sat["top_share"], 0.9)
         self.assertGreaterEqual(no_sat["peak"], 1.5 * full["peak"])
-        self.assertEqual(no_sat["top_share"], 1.0)
+        # 4d. Both off: every evaluation wakes the model.
+        self.assertEqual(both["total"], 24 * 60)
 
 
 class PersistenceTests(Base):
