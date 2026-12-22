@@ -1,8 +1,10 @@
 """Ghost Bot v2 Wave 3 agent kernel: one agent's evaluate, reflex, model and act loop over the seven modules.
 
-This is the composition root of contract §6 (A3, A4). It keeps no record of its own: every trace lands in
-the modules' logs (the substrate's ``events.jsonl``, SDH's ``wakes.jsonl``, BTSG's ``tree_growth_log.jsonl``,
-the ledger's call and start records, AMS's journal). It imports none of the seven modules and no concrete
+This is the composition root of contract §6 (A3, A4). Every trace lands in the modules' logs (the
+substrate's ``events.jsonl``, SDH's ``wakes.jsonl``, BTSG's ``tree_growth_log.jsonl``, the ledger's call and
+start records, AMS's journal). The one file it writes itself is ``kernel_incidents.jsonl`` next to SDH's state:
+an evaluation SDH could not persist (its state write failed) is not acted on, and the stranded ``wake_id`` is
+named there, so a ``wake_model`` row without a call can be told apart from a call that was lost. It imports none of the seven modules and no concrete
 world object. The caller builds them and passes them in, so the gate's DAG is untouched and a scenario
 runner can swap any object for a stand-in. The driver owns the clock and decides when to call in.
 
@@ -55,6 +57,7 @@ class Turn:
     model_called: bool = False
     plan: dict[str, Any] | None = None
     receipts: list[Any] = field(default_factory=list)
+    error: BaseException | None = None
 
 
 class AgentKernel:
@@ -144,8 +147,16 @@ class AgentKernel:
         # The version of the shared field this agent read, so two agents' rows can be paired (fable #884).
         field_hash = None if self.off("SUB") else self.obf.snapshot_hash()
         low = set() if self.off("BTSG") else set(self.btsg.filtered_nodes(self.sdh, now))
-        decision = self.sdh.evaluate_candidates(candidates, now, eval_trigger=dict(trigger),
-                                                open_loops=loops, low_signal_nodes=low, field_hash=field_hash)
+        try:
+            decision = self.sdh.evaluate_candidates(candidates, now, eval_trigger=dict(trigger),
+                                                    open_loops=loops, low_signal_nodes=low, field_hash=field_hash)
+        except OSError as exc:
+            # SDH could not persist this evaluation. If the row reached wakes.jsonl it stands (SDH replays it
+            # on reopen), but the model is not called and nothing is retried in this instant: the incident
+            # file names the stranded wake so "wake_model without a call" can be told apart from a lost call.
+            self._record_incident(now, trigger, exc)
+            turn.error = exc
+            return turn
         turn.rows.append(decision)
         if decision.decision == "zero_llm_reflex":
             # Only when no real source is at the threshold: absorb the filtered one at no wake.
@@ -159,6 +170,20 @@ class AgentKernel:
         if woke:
             self._wake(last.winner_node, last.wake_id, now, loops, turn)
         return turn
+
+    def _record_incident(self, now: float, trigger: Mapping[str, Any], exc: BaseException) -> None:
+        """Append one line to ``<sdh state dir>/kernel_incidents.jsonl`` for an evaluation SDH could not settle."""
+        rows = self.sdh.read_wakes()
+        row = rows[-1] if rows and rows[-1].get("seq") == self.sdh._seq and rows[-1].get("ts") == now else None
+        incident = {
+            "ts": now, "kind": "evaluation_unsettled", "error_type": type(exc).__name__, "trigger": dict(trigger),
+            "wake_id": None if row is None else row["wake_id"],
+            "decision": None if row is None else row["decision"],
+            "handled": "model_not_called",
+        }
+        path = self.sdh.state_dir / "kernel_incidents.jsonl"
+        with path.open("ab") as fh:
+            fh.write((json.dumps(incident, sort_keys=True) + "\n").encode("utf-8"))
 
     def _wake(self, node: str, wake_id: str, now: float, loops: Any, turn: Turn) -> None:
         cause = {"kind": "wake", "ref_id": wake_id}

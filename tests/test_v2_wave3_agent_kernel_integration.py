@@ -383,6 +383,32 @@ class Wave3KernelIntegrationTests(unittest.TestCase):
         self.assertEqual([r["call_id"] for r in k.ledger_starts()], [row["call_id"]])
         self.assertEqual(k.wakes(), [])  # answering the owner is not a wake evaluation
 
+    def test_a_state_write_failure_strands_the_wake_without_a_model_call(self) -> None:
+        """fable #906: SDH journals the row, then its state write fails. The kernel calls no model, retries
+        nothing, and names the stranded wake in kernel_incidents.jsonl; the next evaluation works."""
+        import harness_agent.tree.subjective_drive as sdh_mod
+
+        k = self.build(minutes=0)
+        k.clock.t = T0 + 1.0
+        real = sdh_mod.atomic_write
+        sdh_mod.atomic_write = lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full"))
+        try:
+            turn = k.kernel.on_schedule("check-in", "owner", T0 + 1.0)
+        finally:
+            sdh_mod.atomic_write = real
+        self.assertIsInstance(turn.error, OSError)
+        self.assertFalse(turn.model_called)
+        self.assertEqual((k.policy.calls, k.ledger_rows(), k.ledger_starts()), (0, [], []))
+        (row,) = k.wakes()
+        self.assertEqual(row["decision"], "wake_model")
+        (incident,) = _jsonl(k.root / "agent" / "sdh" / "kernel_incidents.jsonl")
+        self.assertEqual((incident["wake_id"], incident["decision"], incident["handled"]),
+                         (row["wake_id"], "wake_model", "model_not_called"))
+        k.clock.t = T0 + 120.0
+        after = k.kernel.on_schedule("check-in-2", "owner", T0 + 120.0)
+        self.assertIsNone(after.error)
+        self.assertNotEqual(after.rows[-1].wake_id, row["wake_id"])
+
     def test_one_memory_store_serves_drive_and_compiler(self) -> None:
         """Trace 7 (W3A note): the agent's drive and its compiler read the same AMS instance."""
         k = self.build(minutes=0)
