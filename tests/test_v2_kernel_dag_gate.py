@@ -393,6 +393,17 @@ def forbidden_agent_imports(source: str, module: str) -> list[str]:
             if any(name == b or name.startswith(b + ".") for b in banned)]
 
 
+# The integration slice's composition root wires the seven modules together. It sits above them: none of
+# them may import it, and it takes every object as an argument instead of importing a concrete one.
+COMPOSITION_ROOT = "harness_agent.runtime.agent_kernel"
+
+
+def composition_root_imports(source: str, module: str) -> list[str]:
+    return [f"{GATED_KEY.get(module, module)}: imports the composition root {name!r}"
+            for name in sorted(resolve_imports(ast.parse(source), module))
+            if name == COMPOSITION_ROOT or name.startswith(COMPOSITION_ROOT + ".")]
+
+
 def script_literal_violations(source: str, label: str) -> list[str]:
     """Anti-cheat #2 on the kernel's own text: no string literal prescribes behaviour to the model."""
     from harness_agent.runtime.goal_context_compiler import _SCRIPT, _matches
@@ -491,6 +502,30 @@ class TwoTierGateTests(unittest.TestCase):
             edges |= found_edges
         self.assertEqual(problems, [])
         self.assertIsNone(find_cycle(edges | ALLOWED_KERNEL_EDGES))
+
+
+class CompositionRootTests(unittest.TestCase):
+    """The integration wiring (contract §6, A3) depends on the kernel; the kernel never depends on it."""
+
+    def test_no_kernel_module_imports_the_composition_root(self) -> None:
+        problems = []
+        for dotted in present(GATED).values():
+            problems += composition_root_imports(module_file(dotted).read_text(encoding="utf-8"), dotted)
+        self.assertEqual(problems, [])
+
+    def test_composition_root_loads_no_concrete_object_and_has_no_timers(self) -> None:
+        src = module_file(COMPOSITION_ROOT).read_text(encoding="utf-8")
+        self.assertEqual(timer_violations(src, "agent_kernel") + script_literal_violations(src, "agent_kernel"), [])
+        loaded = runtime_loaded_modules(COMPOSITION_ROOT)
+        self.assertIn(COMPOSITION_ROOT, loaded)
+        self.assertEqual(runtime_leaks(loaded, world=False), [])
+        # It wires the modules it is given; it imports none of them itself.
+        self.assertEqual([m for m in loaded if m in set(GATED.values())], [])
+
+    def test_probe_catches_a_kernel_module_importing_it(self) -> None:
+        bad = "from harness_agent.runtime.agent_kernel import AgentKernel\n"
+        self.assertTrue(composition_root_imports(bad, AGENT_LAYER["BTSG"]))
+        self.assertEqual(composition_root_imports("import json\n", AGENT_LAYER["BTSG"]), [])
 
 
 class GateCatchesViolationsTests(unittest.TestCase):
