@@ -380,6 +380,74 @@ class CommonsMetaLostUpdateTests(unittest.TestCase):
         self.assertGreater(nxt["seq"], tail["seq"])
         self.assertEqual(self.a.room_info(self.room)["title"], "Lounge (stale writer)")  # other fields: disk wins
 
+    def test_a_room_deleted_while_another_instance_loads_stays_deleted(self) -> None:
+        self.a.create_room("gone", "Gone")
+        self.a.post_message("gone", "m0", sender_id="a", sender_name="A")
+        real_glob = Path.glob
+        state = {"armed": True}
+        done = threading.Event()
+
+        def delete_now() -> None:
+            self.a.delete_room("gone")
+            done.set()
+
+        def glob(path, pattern, *args, **kwargs):
+            out = list(real_glob(path, pattern, *args, **kwargs))
+            if state["armed"] and pattern == "*.jsonl" and path == self.root / "rooms":
+                state["armed"] = False  # the loader has listed the logs; the delete lands right now
+                threading.Thread(target=delete_now, daemon=True).start()
+                done.wait(0.5)  # the fix makes the delete wait for the loader's lock instead
+            return iter(out)
+
+        with mock.patch.object(Path, "glob", glob):
+            loader = CommonsSpace(self.root, clock=lambda: self.T)
+        self.assertTrue(done.wait(5))
+        self.assertFalse((self.root / "rooms" / "gone.jsonl").exists())
+        fresh = CommonsSpace(self.root, clock=lambda: self.T)
+        self.assertNotIn("gone", {r["id"] for r in fresh.list_rooms()})
+        self.assertNotIn("gone", {r["id"] for r in loader.list_rooms()})  # the loader resyncs and drops it too
+        meta = json.loads((self.root / "rooms.json").read_text(encoding="utf-8"))
+        self.assertNotIn("gone", meta)
+
+    def test_a_load_that_starts_while_a_delete_is_unlinking_does_not_revive_the_room(self) -> None:
+        self.a.create_room("gone", "Gone")
+        self.a.post_message("gone", "m0", sender_id="a", sender_name="A")
+        gone_log = self.root / "rooms" / "gone.jsonl"
+        real_unlink = Path.unlink
+        state = {"armed": True}
+        loaded: list[CommonsSpace] = []
+        done = threading.Event()
+
+        def load_now() -> None:
+            loaded.append(CommonsSpace(self.root, clock=lambda: self.T))
+            done.set()
+
+        def unlink(path, *args, **kwargs):
+            if state["armed"] and path == gone_log:
+                state["armed"] = False  # metadata already says "deleted", the log is still there
+                threading.Thread(target=load_now, daemon=True).start()
+                done.wait(0.5)  # the fix makes the loader wait for the delete's lock instead
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", unlink):
+            self.a.delete_room("gone")
+            self.assertTrue(done.wait(5))
+        self.assertFalse(gone_log.exists())
+        self.assertNotIn("gone", {r["id"] for r in CommonsSpace(self.root, clock=lambda: self.T).list_rooms()})
+        self.assertNotIn("gone", json.loads((self.root / "rooms.json").read_text(encoding="utf-8")))
+
+    def test_a_true_orphan_log_is_still_recovered_with_its_messages(self) -> None:
+        msg = self.a.post_message(self.room, "keep me", sender_id="a", sender_name="A")
+        log = self.root / "rooms" / f"{self.room}.jsonl"
+        orphan = self.root / "rooms" / "stray.jsonl"
+        orphan.write_text(log.read_text(encoding="utf-8").replace(f'"room": "{self.room}"', '"room": "stray"'),
+                          encoding="utf-8")
+        self.assertNotIn("stray", json.loads((self.root / "rooms.json").read_text(encoding="utf-8")))
+        fresh = CommonsSpace(self.root, clock=lambda: self.T)
+        self.assertIn("stray", {r["id"] for r in fresh.list_rooms()})
+        self.assertIn("stray", json.loads((self.root / "rooms.json").read_text(encoding="utf-8")))
+        self.assertEqual([m["id"] for m in fresh.read_room("stray")["messages"]], [msg["id"]])
+
     def test_save_meta_outside_a_transaction_is_refused(self) -> None:
         with self.assertRaises(RuntimeError):
             self.a._save_meta()
