@@ -159,6 +159,23 @@ class SkillGrowthTests(unittest.TestCase):
         self.assertEqual(self.records("skill_crystallized"), [])
         self.assertEqual(self.tree.active_skills_and_rules()["skills"], [])
 
+    def test_observe_event_requires_lookup_in_the_retry_lineage(self):
+        failure, lookup, recovery = _trajectory()
+        retry = replace(recovery, caused_by={"kind": "event", "ref_id": failure.event_id})
+        self.assertIsNone(self.tree.observe_event(failure))
+        self.assertIsNone(self.tree.observe_event(retry))
+        observed = [row["event"]["event_id"] for row in self.records("event_observed")]
+        self.assertEqual(observed, ["failure", "recovery"])
+
+        # A lookup elsewhere in the log does not count unless the retry depends on it.
+        for label, end, expected in (("sibling", retry, None), ("linked", recovery, tuple(_EVIDENCE))):
+            with self.subTest(lineage=label):
+                tree = BehaviorTreeAndSkillGrowth(self.root / label)
+                tree.record_initial_snapshot(0.0)
+                self.assertIsNone(tree.observe_event(failure))
+                self.assertIsNone(tree.observe_event(lookup))
+                self.assertEqual(tree.observe_event(end), expected)
+
     def test_unrelated_successes_are_not_recovery(self):
         fail, lookup, success = _trajectory()
         cases = {
@@ -298,6 +315,11 @@ class SkillGrowthTests(unittest.TestCase):
                 self.assertEqual(before, self.log.read_bytes())
                 self.assertEqual(names, frozenset({"processor"}) if absorbed else frozenset())
                 self.assertNotIn("reference", names)
+                self.assertEqual(self.drive.calls[-1], ("processor", 6.0))
+                result = self.tree.try_zero_llm_reflex(
+                    "processor", {}, self.memory, self.drive, 6.0, wake_id=f"filter-{weight}",
+                )
+                self.assertEqual(result.action, "silent" if absorbed else "escalate_llm")
 
     def test_replayed_wake_cannot_escalate_or_reissue_a_hit(self):
         self.tree.crystallize_noise_filter("processor", 0.4, evidence_wake_ids=_NOISE, now=5.0)
