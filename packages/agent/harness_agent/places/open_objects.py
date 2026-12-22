@@ -2524,6 +2524,43 @@ class OpenObjectRegistry:
                     "kernel": k_res,
                 }
 
+            has_mutation = (
+                any(out.get(k) is not None for k in ("payload", "payload_patch", "refs", "state"))
+                or "expires_at" in out
+            )
+            if not has_mutation and (
+                expected_version is None or int(expected_version) == int(live_ent["version"])
+            ):
+                k_res = self._kernel.record_action(
+                    actor,
+                    target_id=rec.spec.id,
+                    effect=candidate_action.effect,
+                    cost=float(candidate_action.cost),
+                    branch_id=branch_id,
+                    fatigue_delta=float(candidate_action.cost),
+                    allowed_cap=effective_allowed_cap,
+                )
+                if not _kernel_ok(k_res):
+                    return {
+                        "ok": False,
+                        "object_id": rec.spec.id,
+                        "action": candidate_action.name,
+                        "error": "kernel_action_refused",
+                        "reason": str(k_res.get("reason") or k_res.get("error") or "record_action failed"),
+                        "kernel": k_res,
+                    }
+                return {
+                    "ok": True,
+                    "object_id": rec.spec.id,
+                    "action": candidate_action.name,
+                    "effect": candidate_action.effect,
+                    "version": int(live_ent["version"]),
+                    "state": str(live_ent["state"]),
+                    "unchanged": True,
+                    "result": out.get("result"),
+                    "kernel": k_res,
+                }
+
             write_kwargs: dict[str, Any] = {
                 "actor_id": actor,
                 "expected_version": expected_version,

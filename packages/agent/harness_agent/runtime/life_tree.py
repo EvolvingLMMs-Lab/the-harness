@@ -2721,6 +2721,7 @@ class _LifeTreeMixin:
             )
         self.world.subscribe(self.identity.id, self._on_world_rule_event)
         self._sync_world_agent(emit_rules=False)
+        self._init_world_v2()
 
     def _bind_shared_world_engine(self, commons_space) -> None:
         """Switch or bind this `Life` onto `commons_space.world_engine` so co-located agents share one world."""
@@ -2741,6 +2742,67 @@ class _LifeTreeMixin:
             if hasattr(place_obj, "bind_world"):
                 place_obj.bind_world(self.world)
         self._sync_world_agent(emit_rules=False)
+        current = getattr(self, "world_v2", None)
+        if current is None or current.root_dir.resolve() != Path(commons_space.root).resolve():
+            self._init_world_v2()
+
+    # -- Unified world v2 (M4C): runtime adapter, DIY tool surface and ticks ---------------
+
+    WORLD_V2_TICK_S = 30.0
+
+    def _init_world_v2(self) -> None:
+        """Mount `WorldV2Runtime` on the shared Commons root when attached, else on the identity directory.
+
+        A world that cannot be loaded leaves `self.world_v2` as None and the rest of `Life` running.
+        """
+        from harness_agent.runtime.world_runtime import WorldV2Runtime
+
+        space = getattr(self, "commons_space", None)
+        root = Path(space.root) if space is not None else self.identity.directory
+        self._world_v2_last_tick = None
+        self._world_v2_error = None
+        try:
+            self.world_v2 = WorldV2Runtime(root_dir=root, agent_id=self.identity.id, clock=self.clock)
+        except Exception as error:
+            self.world_v2 = None
+            self._world_v2_error = f"{type(error).__name__}: {error}"
+            print(json.dumps({"agent": self.identity.id, "warn": f"world_v2 unavailable: {self._world_v2_error}"}), flush=True)
+        self.hooks["action:world_v2"] = self.world_v2_action
+        self.hooks["tick:world_v2"] = self._world_v2_tick
+
+    def _world_v2_tick(self, now) -> None:
+        """0-LLM world cycle (clock + Tree-First loop step), at most once per `WORLD_V2_TICK_S`."""
+        runtime = getattr(self, "world_v2", None)
+        if runtime is None or self.paused or self.closing.is_set():
+            return
+        last = getattr(self, "_world_v2_last_tick", None)
+        if last is not None and now - last < self.WORLD_V2_TICK_S:
+            return
+        self._world_v2_last_tick = now
+        try:
+            runtime.tick(now=now)
+        except Exception as error:
+            self._world_v2_error = f"{type(error).__name__}: {error}"
+            print(json.dumps({"agent": self.identity.id, "warn": f"world_v2 tick failed: {self._world_v2_error}"}), flush=True)
+
+    def world_v2_action(self, op, request=None, /, **args) -> dict:
+        """DIY world primitives: `world_v2_action(op, **args)`, or through the action hook surface
+        `world_v2_action(chat, {"op": ..., "args": {...}})` (the args may also sit next to `op`)."""
+        if isinstance(request, dict):
+            denied = self._deny_if_worker(str(op or MAIN), "world_v2")
+            if denied is not None:
+                return denied
+            req = dict(request)
+            name = str(req.pop("op", "") or "observe")
+            nested = req.pop("args", None)
+            params = dict(nested) if isinstance(nested, dict) else req
+        else:
+            name = str(op or "")
+            params = args
+        runtime = getattr(self, "world_v2", None)
+        if runtime is None:
+            return {"ok": False, "error": "world_v2_unavailable", "reason": getattr(self, "_world_v2_error", None) or "not initialized"}
+        return runtime.handle_tool_action(op=name, args=params)
 
     def _world_budget_ratio(self) -> float:
         try:
