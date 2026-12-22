@@ -335,6 +335,48 @@ class AtomicMemoryTests(unittest.TestCase):
         self.assertEqual(self.log.read_bytes(), corrupt)
 
 
+    def test_an_edited_but_parseable_journal_row_is_refused(self):
+        self.store.add_memory("fact", "owner-secret", topology_node_ids=["n"], trust_domain="owner")
+        rows = self.log.read_bytes().splitlines(keepends=True)
+        row = json.loads(rows[-1])
+        self.assertEqual(row["trust_domain"], "owner")
+        for field, value in (("trust_domain", "public"), ("status", "inactive"), ("summary", "rewritten")):
+            with self.subTest(field=field):
+                edited = dict(row, **{field: value})  # still valid JSON, record left intact
+                tampered = b"".join(rows[:-1]) + (json.dumps(edited) + "\n").encode()
+                self.log.write_bytes(tampered)
+                with self.assertRaises(ValueError):
+                    AtomicMemoryStore(self.root)
+                self.assertEqual(self.log.read_bytes(), tampered)
+        self.log.write_bytes(b"".join(rows))
+        self.assertEqual(len(AtomicMemoryStore(self.root).recall_by_topology(["n"], None, _T)["memories"]), 1)
+
+    def test_a_snapshot_directory_redirected_outside_the_store_is_refused(self):
+        import os
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        link = self.root / "memory_snapshots"
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(outside.name, str(link))  # a junction is not a symlink to is_symlink()
+        else:
+            os.symlink(outside.name, link, target_is_directory=True)
+        self.store.open_loop("resume", topology_node_ids=["n"])
+        before = self.log.read_bytes()
+        with self.assertRaisesRegex(ValueError, "snapshot directory"):
+            self.store.snapshot("stage", _T)
+        self.assertEqual(list(Path(outside.name).iterdir()), [])
+        self.assertEqual(self.log.read_bytes(), before)
+
+    def test_a_journal_shortened_under_a_live_store_is_refused(self):
+        self.store.add_memory("fact", "first", topology_node_ids=["n"])
+        self.store.add_memory("fact", "second", topology_node_ids=["n"])
+        first = self.log.read_bytes().splitlines(keepends=True)[0]
+        self.log.write_bytes(first)  # the second committed operation disappears behind the store's back
+        with self.assertRaisesRegex(ValueError, "shortened"):
+            self.store.add_memory("fact", "third", topology_node_ids=["n"])
+        self.assertEqual(self.log.read_bytes(), first)
+
     def test_reject_unsafe_snapshot_names_before_commit(self):
         self.store.open_loop("resume", topology_node_ids=["n"])
         before = self.log.read_bytes()
