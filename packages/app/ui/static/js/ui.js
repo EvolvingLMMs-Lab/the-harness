@@ -121,8 +121,8 @@ export function press(node, run) {
 }
 
 // ── buttons ──
-export function ic(name, text, { act: action, keys = '', cls = '', attrs = '' } = {}) {
-    return `<button type="button" class="pg-ic${cls ? ' ' + cls : ''}"${action ? ` data-act="${esc(action)}"` : ''} aria-label="${esc(text)}" data-tip="${esc(text)}"${keys ? ` data-keys="${esc(keys)}"` : ''}${attrs ? ' ' + attrs : ''}>${icon(name)}</button>`
+export function ic(name, text, { act: action, arg, keys = '', cls = '', attrs = '' } = {}) {
+    return `<button type="button" class="pg-ic${cls ? ' ' + cls : ''}"${action ? ` data-act="${esc(action)}"` : ''}${arg != null ? ` data-arg="${esc(arg)}"` : ''} aria-label="${esc(text)}" data-tip="${esc(text)}"${keys ? ` data-keys="${esc(keys)}"` : ''}${attrs ? ' ' + attrs : ''}>${icon(name)}</button>`
 }
 // a two-state switch; `attrs`: further attributes (data-act and its data)
 export function toggle(on, label = '', attrs = '') { return `<button type="button" class="tog${on ? ' on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${esc(label)}"${attrs ? ' ' + attrs : ''}></button>` }

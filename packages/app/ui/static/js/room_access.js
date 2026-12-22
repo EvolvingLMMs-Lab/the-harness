@@ -18,7 +18,7 @@ function accessRecord(data, id) {
     const room = data?.room
     if (!id || room?.id !== id || data.ok === false) return null
     if ('membership_mode' in room) return room
-    if ('membership_mode' in data) return { ...room, membership_mode:data.membership_mode,
+    if ('membership_mode' in data) return { ...room, creator:data.creator ?? room.creator, membership_mode:data.membership_mode,
         members:data.members, workspace:data.workspace, can_manage:data.can_manage }
     return data.rooms?.find(r => r.id === id)
 }
@@ -105,6 +105,10 @@ async function readAccess(api, room) {
     return info
 }
 
+function canEditMember(info, id) {
+    return info.can_manage && info.membership_mode === 'explicit' && id !== 'owner' && id !== info.creator
+}
+
 export async function updateRoom(api, room, action, value) {
     const binding = action === 'set_room_workspace'
     if (!binding && (!['add_room_member','remove_room_member'].includes(action) || !isId(value) || value === 'owner')) {
@@ -112,6 +116,7 @@ export async function updateRoom(api, room, action, value) {
     }
     const current = await readAccess(api, room)
     if (!current.can_manage) throw new Error(tt('没有群管理权限', 'No permission to manage this room'))
+    if (!binding && !canEditMember(current, value)) throw new Error(conflict())
     const change = binding ? { workspace:value?.trim() || null } : { member_id:value }
     const data = receipt(await api.commonsAct(action, { room, ...change }))
     const info = roomAccess(data, room)
@@ -233,7 +238,7 @@ export function manageRoomDialog(app, room, presence, onChanged) {
             const included = open || info.members.includes(p.id)
             if (!included && !info.can_manage) return ''
             const action = included ? tt('移出','Remove') : tt('添加','Add')
-            const control = !info.can_manage ? '' :
+            const control = !canEditMember(info, p.id) ? '' :
                 `<button type="button" data-member="${esc(p.id)}" data-action="${included ? 'remove_room_member' : 'add_room_member'}"
                    aria-label="${action} ${esc(p.name || p.id)}">${action}</button>`
             return `<div>${person(p)}${control}</div>`

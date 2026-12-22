@@ -35,6 +35,36 @@ it('renders a Commons shared preview only for marked messages and keeps web link
     }
 })
 
+it('drops a revoked feed before loading Lounge and keeps it cleared if the fallback fails', async t => {
+    const { agent } = await import('./api.js')
+    const saved = globalThis.document
+    const root = { children: [], querySelector: () => null }
+    const app = { identities: [] }
+    globalThis.document = { documentElement: { dataset: {} }, querySelector: s => s === '.pg-commons' ? root : null }
+    const attempts = []
+    let cleared
+    t.mock.method(agent, 'commons', async (id, options, denied) => {
+        attempts.push(id)
+        if (attempts.length === 1) return { room:{ id:'peers' }, messages:[
+            { id:'private', text:'restricted text', from_owner:true, has_shared_artifact:true },
+        ] }
+        if (id === 'peers') denied?.()
+        else cleared = !commons.getMessageById('private') && !root.innerHTML.includes('restricted text')
+        return null
+    })
+    try {
+        await commons.refresh(app)
+        assert.match(root.innerHTML, /restricted text/)
+        await commons.refresh(app)
+        assert.deepEqual(attempts, ['lounge','peers','lounge'])
+        assert.equal(cleared, true)
+        assert.doesNotMatch(root.innerHTML, /restricted text|data-act="commons-preview"/)
+    } finally {
+        globalThis.document = saved
+    }
+})
+
+
 describe('Commons reaction state', () => {
     const row = { sender: 'owner', reaction: 'ok', name: 'Name', time: 1 }
     const msg = { id: 'm1', reaction_rev: 0, reactions: [] }

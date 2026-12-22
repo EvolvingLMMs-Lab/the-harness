@@ -51,12 +51,14 @@ test('card labels never expose local paths, external web sources remain readable
         const source_ref = { kind:'artifact', title:uri, uri }
         assert.equal(sourceLabel(source_ref), '')
         assert.equal(sourceLabel({ uri }), '')
+        assert.equal(sourceLabel(uri), '')
         for (const kind of ['message', 'moment']) {
             const html = sharedCard(kind, { id:'abc', has_shared_artifact:true, source_ref })
             assert.match(html, /shared-card/)
             assert.doesNotMatch(html, /private/)
         }
     }
+    assert.equal(sourceLabel('https://example.org/weather'), 'https://example.org/weather')
     assert.equal(sourceLabel({ kind:'web', uri:'https://example.org/weather' }), 'https://example.org/weather')
     assert.equal(sourceLabel({ kind:'web', title:'Forecast', uri:'https://example.org' }), 'Forecast')
     assert.match(sharedCard('message', { id:'abc', has_shared_artifact:true, source_ref:{title:'<report>'} }), /&lt;report&gt;/)
