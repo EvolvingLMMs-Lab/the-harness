@@ -27,6 +27,23 @@ from test_embodiment_projection import (  # noqa: E402,F401
     ProjectionContractTests,
     PythonNodeParityTests,
 )
+from test_iris_and_assets import (  # noqa: E402,F401
+    AssetTests,
+    GenomeTests,
+    HygieneTests,
+    LedgerTests,
+    MountTests,
+    SkinTests,
+    StructuredGeometryTests,
+    TrigTableTests,
+)
+# IrisProjectionNodeParityTests (192 full-res matrix + 1024 random-seed differential fuzzing)
+# runs directly via packages/avatar/tests/test_iris_projection.py; fast live Py/Node parity
+# runs in tests/test_v2_m3_integration.py alongside these contract + 48-golden tests.
+from test_iris_projection import (  # noqa: E402,F401
+    IrisProjectionContractTests,
+    IrisProjectionGoldenTests,
+)
 
 
 if __name__ == "__main__":

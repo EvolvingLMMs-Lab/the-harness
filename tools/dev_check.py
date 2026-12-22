@@ -86,6 +86,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_error_traceback_and_none_content",
     "test_avatar_package",
     "test_v2_m2_integration",
+    "test_v2_m3_integration",
     "test_maintainer_digest",
 )
 
