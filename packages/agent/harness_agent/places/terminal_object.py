@@ -33,13 +33,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shlex
 import subprocess
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from harness.sdk import ProcessTree, atomic_write, hidden_window_kwargs
@@ -63,7 +62,33 @@ MAX_LIST_ENTRIES = 500
 MAX_DIFF_URIS = 200
 # Bookkeeping directories that churn on their own; a file diff of them says nothing the agent made.
 SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"})
-_DRIVE_RELATIVE = re.compile(r"^[A-Za-z]:(?![/\\])")
+_ON_WINDOWS = os.name == "nt"
+
+
+def anchor_violation(text: str, *, windows: bool | None = None) -> str | None:
+    """Why `text` cannot be a path on this platform, or `None`. Decided from the string alone, never
+    from the host's `Path` semantics: on POSIX `Path("\\\\server\\share")` is a relative name, so a
+    cwd-joined UNC, device, or drive path would otherwise land inside the roots as an ordinary file."""
+    windows = _ON_WINDOWS if windows is None else windows
+    if text.startswith(("\\\\", "//")):
+        return "UNC and device paths are forbidden"
+    win = PureWindowsPath(text)
+    if win.drive and not win.root:
+        return "drive-relative path is forbidden"
+    if not windows and (win.drive or text.startswith("\\")):
+        return "a Windows drive or root path is not a path on this platform"
+    if windows and win.root and not win.drive:
+        return "drive-root-anchored path without drive letter is forbidden"
+    return None
+
+
+def file_candidate(text: str, cwd: Path, *, windows: bool | None = None) -> str:
+    """What `resolve_uri` receives: a file URI or absolute path as given, anything else under `cwd`."""
+    if text.lower().startswith("file:"):
+        return text
+    windows = _ON_WINDOWS if windows is None else windows
+    absolute = PureWindowsPath(text).is_absolute() if windows else PurePosixPath(text).is_absolute()
+    return text if absolute else f"{cwd}{os.sep}{text}"
 
 
 def _sha(text: str, n: int = 8) -> str:
@@ -337,6 +362,7 @@ class TerminalWorldObject:
     def _resolve_dir(self, raw: Any) -> Path:
         if not isinstance(raw, (str, Path)) or not str(raw).strip():
             raise BoundaryViolationError("cwd must be a non-empty path inside the authorized roots")
+        self._check_anchor(str(raw))
         path = self._substrate.resolve_uri(raw)
         if not path.is_dir():
             raise ValueError(f"not a directory: {path.name}")
@@ -346,10 +372,16 @@ class TerminalWorldObject:
         if not isinstance(raw, (str, Path)) or not str(raw).strip():
             raise BoundaryViolationError("path must be a non-empty path inside the authorized roots")
         text = str(raw)
-        if _DRIVE_RELATIVE.match(text):
-            raise BoundaryViolationError(f"drive-relative path is forbidden: {text!r}")
-        candidate = text if text.lower().startswith("file:") or Path(text).is_absolute() else str(cwd / text)
-        return self._substrate.resolve_uri(candidate)
+        self._check_anchor(text)
+        return self._substrate.resolve_uri(file_candidate(text, cwd))
+
+    @staticmethod
+    def _check_anchor(text: str) -> None:
+        if text.lower().startswith("file:"):
+            return  # resolve_uri owns file URIs: scheme, authority, query, fragment
+        reason = anchor_violation(text)
+        if reason:
+            raise BoundaryViolationError(f"{reason}: {text!r}")
 
     def _root_of(self, path: Path) -> Path:
         for root in (self._substrate.personal_root, *self._substrate.mounted_roots):
