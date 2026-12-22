@@ -527,15 +527,24 @@ class LLMCallLedger:
     Adapters receive keyword arguments system_prompt, messages and tools_schema
     and must return the raw response string. A failed call still consumes its
     id. A torn tail is never silently discarded or joined to a new record.
+
+    Before inference the full call input is appended to ``llm_call_starts.jsonl``
+    and fsynced; if that write fails the adapter is never called. A call that
+    started but has no row in ``llm_calls.jsonl`` (the process died between
+    the two writes) still consumes its id, and ``reconcile()`` records it with
+    ``error_type="OutcomeUnknown"`` once no live call holds its lock.
     """
 
     def __init__(self, persist_dir: str | Path):
         root = Path(persist_dir)
         self.path = root / "llm_calls.jsonl"
+        self.starts_path = root / "llm_call_starts.jsonl"
         self._locks = root / ".llm-call-locks"
         self._locks.mkdir(parents=True, exist_ok=True)
         self._offset = 0
         self._seen = set()
+        self._start_offset = 0
+        self._started: dict[str, dict] = {}
 
     def _sync(self, stream):
         """Consume only unseen committed lines under the journal lock."""
@@ -554,11 +563,34 @@ class LLMCallLedger:
             self._seen.add(key)
             self._offset += len(line)
 
-    def _check(self, row, *, append):
+    def _sync_starts(self):
+        """Consume unseen start lines. Must hold the journal lock."""
+        if not self.starts_path.exists():
+            if self._start_offset:
+                raise ValueError("truncated call start log")
+            return
+        with self.starts_path.open("rb") as stream:
+            if stream.seek(0, os.SEEK_END) < self._start_offset:
+                raise ValueError("truncated call start log")
+            stream.seek(self._start_offset)
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    raise ValueError("incomplete call start line")
+                row = json.loads(line)
+                if not isinstance(row, dict) or row.get("phase") != "start":
+                    raise TypeError("invalid call start entry")
+                key = _id(row.get("call_id"))
+                if key in self._started:
+                    raise ValueError("duplicate in call start log")
+                self._started[key] = row
+                self._start_offset += len(line)
+
+    def _check(self, row, *, append, own_start=False):
         with file_lock(self._locks / "journal"), self.path.open("a+b") as stream:
             self._sync(stream)
+            self._sync_starts()
             key = row["call_id"]
-            if key in self._seen:
+            if key in self._seen or (key in self._started and not own_start):
                 raise ValueError("duplicate call_id")
             if append:
                 line = (_json(row) + "\n").encode("utf-8")
@@ -568,11 +600,28 @@ class LLMCallLedger:
                 self._seen.add(key)
                 self._offset += len(line)
 
-    def _guard(self, key):
+    def _start(self, row):
+        """Durably record that inference is about to begin; raise instead of calling on failure."""
+        with file_lock(self._locks / "journal"), self.path.open("a+b") as stream:
+            self._sync(stream)
+            self._sync_starts()
+            key = row["call_id"]
+            if key in self._seen or key in self._started:
+                raise ValueError("duplicate call_id")
+            line = (_json({**row, "phase": "start"}) + "\n").encode("utf-8")
+            with self.starts_path.open("ab") as starts:
+                if starts.write(line) != len(line):
+                    raise OSError("incomplete call start write")
+                starts.flush()
+                os.fsync(starts.fileno())
+            self._started[key] = {**row, "phase": "start"}
+            self._start_offset += len(line)
+
+    def _guard(self, key, *, blocking=True):
         # Bounded lock files. Concurrent attempts for the same id cannot
         # both reach inference. No journal lock is held during inference.
         bucket = hashlib.sha256(key.encode("utf-8")).hexdigest()[:2]
-        return file_lock(self._locks / bucket)
+        return file_lock(self._locks / bucket, blocking=blocking)
 
     def record(
         self, compiled: CompiledContext, *, call_id: str, wake_id: str | None, model: str,
@@ -594,7 +643,7 @@ class LLMCallLedger:
             raise TypeError("expected callable model adapter")
         row = _call_input(compiled, call_id, wake_id, model, ts, caused_by)
         with self._guard(call_id):
-            self._check(row, append=False)
+            self._start(row)
             try:
                 payload = {k: row[k] for k in ("system_prompt", "messages", "tools_schema")}
                 response = model_fn(**json.loads(_json(payload)))
@@ -603,11 +652,47 @@ class LLMCallLedger:
                 response.encode("utf-8")
             except BaseException as exc:
                 row.update(raw_response="", error_type=type(exc).__name__)
-                self._check(row, append=True)
+                self._check(row, append=True, own_start=True)
                 raise
             row["raw_response"] = response
-            self._check(row, append=True)
+            self._check(row, append=True, own_start=True)
         return response
+
+    def reconcile(self) -> list[str]:
+        """Record every started call that has no outcome and no live owner as OutcomeUnknown.
+
+        A call still in inference holds its id's lock, so it is skipped, not marked.
+        Returns the call ids recorded by this pass.
+        """
+        with file_lock(self._locks / "journal"), self.path.open("a+b") as stream:
+            self._sync(stream)
+            self._sync_starts()
+            pending = [key for key in self._started if key not in self._seen]
+        marked = []
+        for key in pending:
+            try:
+                guard = self._guard(key, blocking=False)
+                guard.__enter__()
+            except BlockingIOError:
+                continue  # a live call (or a sibling in its lock bucket) is in flight
+            try:
+                with file_lock(self._locks / "journal"), self.path.open("a+b") as stream:
+                    self._sync(stream)
+                    if key in self._seen:
+                        continue
+                    start = self._started[key]
+                    row = {k: v for k, v in start.items() if k != "phase"}
+                    row.update(raw_response="", error_type="OutcomeUnknown")
+                    line = (_json(row) + "\n").encode("utf-8")
+                    stream.write(line)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    self._seen.add(key)
+                    self._offset += len(line)
+                    marked.append(key)
+            finally:
+                guard.__exit__(None, None, None)
+        return marked
 
 
 def invoke_logged(model_fn, compiled: CompiledContext, *, ledger: LLMCallLedger, **metadata) -> str:
