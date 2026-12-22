@@ -267,13 +267,17 @@ class ObjectiveBroadcastField:
         """Fold a ``WorldEvent``-shaped event in. Returns whether it touched the field.
 
         An event with an ``action`` and an ``outcome_key`` is an interaction; one without an action
-        but with an ``outcome_key`` is an exogenous change from ``prev_state_key``. ``unprocessed_abs``
-        sets ``u_o``; otherwise ``unprocessed_delta`` moves it (never below 0). Actor identity is ignored.
+        but with an ``outcome_key`` is an exogenous change from ``prev_state_key``. An event whose
+        ``caused_by.kind`` is ``"exogenous"`` is always an exogenous change, even if a producer filled
+        in ``action`` (a feed push never raises empowerment). ``unprocessed_abs`` sets ``u_o``;
+        otherwise ``unprocessed_delta`` moves it (never below 0). Actor identity is ignored.
         """
         obj_id = getattr(ev, "source_id", "")
         if not isinstance(obj_id, str) or not obj_id:
             return False
-        action = str(getattr(ev, "action", "") or "")
+        caused_by = getattr(ev, "caused_by", None)
+        exogenous = isinstance(caused_by, Mapping) and caused_by.get("kind") == "exogenous"
+        action = "" if exogenous else str(getattr(ev, "action", "") or "")
         outcome = str(getattr(ev, "outcome_key", "") or "")
         absolute = getattr(ev, "unprocessed_abs", None)
         delta = getattr(ev, "unprocessed_delta", 0.0) or 0.0
