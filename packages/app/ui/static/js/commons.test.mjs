@@ -9,7 +9,32 @@ const { renderAvatarHtml, resolveGhostColors } = await import('./avatars.js')
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
-const { groupReactions, keepNewerReactions, toggleReaction } = await import('./commons.js')
+const commons = await import('./commons.js')
+const { groupReactions, keepNewerReactions, toggleReaction } = commons
+
+it('renders a Commons shared preview only for marked messages and keeps web links', async () => {
+    const { agent } = await import('./api.js')
+    const original = agent.commons, saved = globalThis.document
+    const root = { children: [], querySelector: () => null }
+    const row = { id: 'm1', from_owner: true, has_shared_artifact: true, target_ids: ['file:///private'] }
+    globalThis.document = { documentElement: { dataset: {} }, querySelector: s => s === '.pg-commons' ? root : null }
+    try {
+        agent.commons = async () => ({ room: { id: 'lounge' }, messages: [
+            row, { ...row, id: 'm2', has_shared_artifact: false, text: 'https://example.org/' },
+            { ...row, id: 'm3', has_shared_artifact: 'true' }, { ...row, id: 'seq:7' },
+        ] })
+        await commons.refresh({ identities: [] })
+        const messages = root.innerHTML.split('<article class="cm-msg').slice(1)
+        assert.deepEqual(messages.map(html => html.includes('data-act="commons-preview"')), [true, false, false, false])
+        assert.ok(root.innerHTML.includes('href="https://example.org/"'))
+        assert.ok(!root.innerHTML.includes('file:///private'))
+        assert.equal(commons.previewMessage('previous-room', row.id), undefined)
+    } finally {
+        agent.commons = original
+        globalThis.document = saved
+    }
+})
+
 describe('Commons reaction state', () => {
     const row = { sender: 'owner', reaction: 'ok', name: 'Name', time: 1 }
     const msg = { id: 'm1', reaction_rev: 0, reactions: [] }

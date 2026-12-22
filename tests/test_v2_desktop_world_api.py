@@ -94,6 +94,7 @@ class DesktopWorldApiTests(TestCase):
         with mock.patch.object(host, "_agent") as lookup:
             for bad in ({}, {"uri": "file:///profile"}, {"moment_id": "m", "message_id": "b"},
                         {"message_id": None}, {"message_id": ["b"]}, {"message_id": "../draft"},
+                        {"message_id": "seq:13"}, {"message_id": "pending:local"},
                         {"message_id": "C:/foo"}, {"moment_id": "x", "uri": "file:///test"},
                         {"message_id": "b", "action": "open_local"}, {"moment_id": "   "}):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -105,6 +106,7 @@ class DesktopWorldApiTests(TestCase):
             key = kind + "_id"
             row = {"ok": True, "source_kind": kind, "source_id": "abc-23", "title": "<img>",
                    "text_excerpt": "<script>abc()</script>" + "x" * 2100,
+                   "canonical_uri": "file:///private/a", "screenshot_uri": "file:///private/b",
                    "opened_by_agent": False, "html": "<iframe>", "content_path": "secret"}
             action = mock.Mock(return_value=row)
             with self.subTest(kind=kind), mock.patch.object(host, "_agent", return_value=action) as lookup:
@@ -116,6 +118,8 @@ class DesktopWorldApiTests(TestCase):
                 self.assertEqual(got["title"], row["title"])
                 self.assertNotIn("html", got)
                 self.assertNotIn("content_path", got)
+                self.assertNotIn("canonical_uri", got)
+                self.assertNotIn("screenshot_uri", got)
                 self.assertFalse(got["opened_by_agent"])
 
     def test_missing_or_denied_preview_never_exposes_stale_content(self):

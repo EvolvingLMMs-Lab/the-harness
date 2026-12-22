@@ -223,6 +223,16 @@ test('findSelectableScope prefers tightest content container over outer feed', (
     assert.deepEqual(findSelectableScope(cmNode), { id: 'cm-feed' })
 })
 
+test('Commons shared preview action requires a true marker and a server message ID', () => {
+    const menu = row => ids(buildContextMenuSpec({ commonsMessage: row })).includes('cm-msg-preview')
+    const shared = { room: 'lounge', id: 'm1', has_shared_artifact: true }
+    assert.ok(menu(shared))
+    for (const flag of [undefined, false, 1, 'true']) {
+        assert.ok(!menu({ ...shared, has_shared_artifact: flag, target_ids: ['file:///private'] }))
+    }
+    for (const id of ['', 'pending:1', 'seq:1', 'file:///private']) assert.ok(!menu({ ...shared, id }))
+})
+
 test('commons room, shared file, and message context menus resolve cleanly with valid flags', () => {
     const customRoom = buildContextMenuSpec({
         commonsRoom: { id: 'design', title: 'Design', canDelete: true },

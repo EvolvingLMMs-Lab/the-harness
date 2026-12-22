@@ -14,6 +14,7 @@ import { menu, copy, copyImage, toast, said } from './ui.js'
 import * as keys from './keys.js'
 import * as composer from './composer.js'
 import * as commons from './commons.js'
+import { previewQuery } from './shared_preview_logic.js'
 import * as panel from './panel.js'
 import { localFileContext, revealInFileManager, revealLabel } from './file-reveal.js'
 
@@ -257,6 +258,9 @@ export function buildContextMenuSpec(ctx = {}) {
         items.push({ id: 'cm-msg-reply', label: tt('回复', 'Reply'), icon: 'chat' })
         if (cm.hasText) {
             items.push({ id: 'cm-msg-copy', label: tt('复制消息', 'Copy message'), icon: 'copy' })
+        }
+        if (previewQuery('message', cm)) {
+            items.push({ id: 'cm-msg-preview', label: tt('预览共享文件', 'Preview shared file'), icon: 'file' })
         }
         if (!cm.fromOwner && (cm.name || cm.sender)) {
             items.push({ id: 'cm-msg-mention', label: tt(`@ 提及 ${cm.name || cm.sender}`, `Mention @${cm.name || cm.sender}`), icon: 'plus' })
@@ -579,11 +583,13 @@ export function mount(app) {
             const mid = cmMsgEl.dataset.mid
             const cmFeed = cmMsgEl.closest('.cm-feed')
             const roomId = (cmFeed && cmFeed.dataset && cmFeed.dataset.room) || 'lounge'
-            cmMsgRec = commons.getMessageById(mid)
+            cmMsgRec = commons.getMessageById(mid, roomId)
             const fallbackText = (cmMsgEl.querySelector('.cm-msg-text') && cmMsgEl.querySelector('.cm-msg-text').textContent) || ''
             commonsMessage = {
                 room: roomId,
                 id: mid,
+                message_id: cmMsgRec?.message_id ?? cmMsgRec?.id,
+                has_shared_artifact: cmMsgRec?.has_shared_artifact,
                 sender: (cmMsgRec && cmMsgRec.sender) || '',
                 name: (cmMsgRec && cmMsgRec.name) || (cmMsgEl.querySelector('.cm-msg-meta b') && cmMsgEl.querySelector('.cm-msg-meta b').textContent) || '',
                 fromOwner: cmMsgRec ? !!cmMsgRec.from_owner : cmMsgEl.classList.contains('from-owner'),
@@ -649,6 +655,7 @@ export function mount(app) {
             'msg-regen': () => message && app.regenerate && app.regenerate(message.seq),
             'msg-rewind': () => message && app.rewindTo && app.rewindTo(message.seq),
             'cm-msg-reply': () => commonsMessage && commons.replyToMessage(commonsMessage.room, commonsMessage.id),
+            'cm-msg-preview': () => commons.previewMessage(commonsMessage.room, commonsMessage.id),
             'cm-msg-copy': () => {
                 const raw = (cmMsgRec && cmMsgRec.text) || (cmMsgEl && cmMsgEl.querySelector('.cm-msg-text') && cmMsgEl.querySelector('.cm-msg-text').textContent) || ''
                 if (raw) copy(raw, tt('已复制', 'Copied'))

@@ -1,14 +1,19 @@
-// Sharing is bound to a server record. A URI may hint at a card, never authorize a read.
-const local = uri => typeof uri === 'string' && /^file:\/\//i.test(uri)
+// The server marks the source. Neither message prose nor a URI grants a preview.
 export function hasSharedArtifact(row) {
-    const ref = row?.source_ref
-    return ref?.kind === 'artifact' || local(ref?.uri)
-        || (Array.isArray(row?.target_ids) && row.target_ids.some(local))
-        || (Array.isArray(row?.media) && row.media.some(item => local(item?.uri)))
+    return row?.has_shared_artifact === true
 }
 
 export function previewQuery(kind, row) {
-    const id = kind === 'moment' ? row?.id : kind === 'message' ? row?.message_id : null
-    if (typeof id !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N}_.:-]{0,255}$/u.test(id)) return null
+    if (!hasSharedArtifact(row)) return null
+    const id = kind === 'moment' ? row.id : kind === 'message' ? row.message_id ?? row.id : null
+    if (typeof id !== 'string' || /^(?:seq|pending):/.test(id)
+        || !/^[\p{L}\p{N}_-][\p{L}\p{N}_.:-]{0,255}$/u.test(id)) return null
     return { viewer:'owner', [kind + '_id']:id }
+}
+
+// Titles may themselves be file paths. Never use the local URI as a display fallback.
+export function sourceLabel(ref) {
+    const title = typeof ref?.title === 'string' ? ref.title.trim() : ''
+    if (title && !/(?:\bfile:|\b[a-z]:[\\/]|\\|^(?:~|\.{0,2})\/)/i.test(title)) return title
+    return typeof ref?.uri === 'string' && /^https?:\/\//i.test(ref.uri) ? ref.uri : ''
 }

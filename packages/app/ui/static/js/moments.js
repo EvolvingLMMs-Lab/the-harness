@@ -3,6 +3,7 @@
 import { agent } from './api.js'
 import { avatarRevision, renderAvatarHtml } from './avatars.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
+import { previewQuery, sourceLabel } from './shared_preview_logic.js'
 import { openAttachmentPreview } from './attachments.js'
 import { tt, esc, when } from './i18n.js'
 import { icon } from './icons.js'
@@ -205,7 +206,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
                 + `${tt('：', ': ')}${esc(c.text)}</button>`
         }).join('')
         const card = sharedCard('moment', p)
-        const source = p.source_ref?.title || p.source_ref?.uri
+        const source = sourceLabel(p.source_ref)
         const stamp = [when(momentSeconds(p.created_at)), p.location].filter(Boolean)
         return `<article class="mom-post" data-moment="${esc(p.id)}">
             <button type="button" class="mom-avatar" data-writer="${esc(author(p))}" aria-label="${esc(by)}">${avatar(author(p), 38)}</button>
@@ -461,6 +462,10 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             if (source.text) items.push({ label: tt('复制', 'Copy'), icon: 'copy', run: () => copy(source.text) })
             items.push({ label: tt('回复', 'Reply'), run: () => startReply(row, post, c) })
             items.push({ label: tt('查看动态', 'View moments'), run: () => openAuthor(author(source)) })
+            if (!c && previewQuery('moment', post)) items.push({
+                label: tt('预览共享文件', 'Preview shared file'), icon: 'file',
+                run: () => { if (row.isConnected) showSharedPreview('moment', postIn(row)) },
+            })
             if (openDirect && !c && !isOwner(author(post))) items.push({
                 label: tt('发消息', 'Message'), icon: 'chat', run: () => direct(post),
             })

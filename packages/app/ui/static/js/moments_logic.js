@@ -14,7 +14,14 @@ export function timeline(data) {
     const rows = data.moments.filter(row => row?.id && row.author_id)
         .sort((a, b) => momentSeconds(b.created_at) - momentSeconds(a.created_at))
     const byId = new Map()
-    for (const row of rows) if (!byId.has(row.id)) byId.set(row.id, row)
+    for (const row of rows) {
+        const newer = byId.get(row.id)
+        if (!newer) byId.set(row.id, row)
+        else if (newer.author_id === row.author_id && !Object.hasOwn(newer, 'has_shared_artifact')
+            && Object.hasOwn(row, 'has_shared_artifact')) {
+            byId.set(row.id, { ...newer, has_shared_artifact: row.has_shared_artifact === true })
+        }
+    }
     const posts = [...byId.values()]
     const count = Number.isSafeInteger(data.unread_count) && data.unread_count >= 0
         ? data.unread_count : posts.filter(p => p.unread && !isOwner(p.author_id)).length

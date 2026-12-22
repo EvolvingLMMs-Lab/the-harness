@@ -4,7 +4,7 @@ import { agent, post } from './api.js'
 import { esc, tt } from './i18n.js'
 import { icon } from './icons.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
-import { hasSharedArtifact, previewQuery } from './shared_preview_logic.js'
+import { previewQuery, sourceLabel } from './shared_preview_logic.js'
 import { ask, confirm, menu, copy, toast, selectTriggerHtml, wireSelect } from './ui.js'
 import { sashHtml } from './sash.js'
 import { renderAvatarHtml } from './avatars.js'
@@ -12,7 +12,7 @@ import { prefs } from './prefs.js'
 import { renderAttachments, isImageAttachment } from './attachments.js'
 import { groupReactions, toggleReaction, highlightMentionsHtml, matchMentionTrigger, mentionCandidates } from './commons.js'
 import { roomAccess, roomLabel, roomPeople, newRoomDialog, manageRoomDialog } from './room_access.js'
-import { directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, mentionAtEnd, dispatch, directRoute, threadKey } from './talk_logic.js'
+import { directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey } from './talk_logic.js'
 
 const clock = ts => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : ''
 const timeLabel = ts => {
@@ -28,7 +28,7 @@ const last = a => a[a.length - 1]
 const nearEnd = feed => feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 48
 const snippet = m => m.task ? tt('[工作区]', '[Workspace]')
     : m.files?.length ? (isImageAttachment(m.files[0]) ? tt('[图片]', '[Image]') : tt('[文件]', '[File]')) + ' ' + m.files[0].name
-        : String(m.text || (hasSharedArtifact(m) ? m.source_ref?.title || tt('[共享文件]', '[Shared file]') : '')).replace(/\s+/g, ' ').slice(0, 120)
+        : String(m.text || (previewQuery('message', m) ? sourceLabel(m.source_ref) || tt('[共享文件]', '[Shared file]') : '')).replace(/\s+/g, ' ').slice(0, 120)
 
 // Keep untouched rows mounted through refresh, including focus, selection and media.
 function reconcile(parent, rows, html) {
@@ -519,7 +519,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             if (t === current) drawFlow()
             return
         }
-        m.serverId = res.data?.message?.id || res.data?.message_id
+        confirmDelivery(t,m,res.data)
+        if (t === current) drawFlow()
         await load(t)
     }
     function send() {
@@ -627,7 +628,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             text && { label:selected ? tt('复制选中','Copy selection') : tt('复制','Copy'), icon:'copy',run:() => copy(text) },
             { label:selected ? tt('引用选中片段','Quote selection') : tt('引用回复','Reply'), icon:'chat',run:quoted },
             previewQuery('message', m) && { label:tt('预览共享文件','Preview shared file'), icon:'file',
-                run:() => { if (t === current) showSharedPreview('message', m) } },
+                run:() => { if (t === current) showSharedPreview('message', t.messages.find(row => row.id === m.id)) } },
             ...(t.group ? ['👍','❤️','😂','😮','🎉'].map(token => ({ label:token,run:() => react(t,m,token) })) : []),
             !t.group && { label:tt('在工作区打开','Open in workspace'),run:() => openWork(t.id,t.chat) },
             t.group && m.mine && { label:tt('删除共享消息','Delete shared message'),danger:true,run:async () => {
