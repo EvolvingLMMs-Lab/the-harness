@@ -8,6 +8,7 @@ drive the real `CognitiveDynamics` homeostat through a simulated clock; nothing 
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import math
 import os
@@ -199,6 +200,50 @@ class DriveEquationTests(Base):
         s.evaluate_candidates(hot_field(1), T0, eval_trigger=ev(1))
         with self.assertRaises(ValueError):
             s.evaluate_candidates(hot_field(1), T0 - 1, eval_trigger=ev(2))
+
+
+class SatiationOrderingTests(Base):
+    """Satiation decides which source a wake goes to, not only how often (astra #856/#858). Three
+    untied sources with dots 1.05 > 1.04 > 1.03, w_slow 1, no tension, no initial fatigue, one
+    evaluation per minute: satiation rotates A, B, C and then falls silent below gamma; without it
+    every wake goes to A. Every name assignment and input order must give the same sequence."""
+
+    DOTS = (1.05, 1.04, 1.03)  # h_exo carries the difference, kappa_ext a common 0.5; both <= 1, so Z_c = 1
+
+    def run_four(self, names: tuple[str, ...], order: tuple[int, ...], beta: float, tag: str) -> list:
+        s = self.sdh({"h_exo": 1.0, "kappa_ext": 1.0}, name=tag, beta_fatigue=beta)
+        field = {names[i]: {"h_exo": round(self.DOTS[i] - 0.5, 10), "kappa_ext": 0.5} for i in order}
+        return [s.evaluate_candidates(field, T0 + 60 * k, eval_trigger=ev(k)) for k in range(4)]
+
+    def test_satiation_rotates_untied_sources_then_goes_silent(self) -> None:
+        n = 0
+        for names in itertools.permutations(("alpha", "mid", "zeta")):
+            for order in itertools.permutations(range(3)):
+                n += 1
+                d = self.run_four(names, order, 0.55, f"on{n}")
+                ctx = f"names={names} order={order}"
+                self.assertEqual([x.winner_node for x in d[:3]], list(names), ctx)
+                self.assertEqual([x.decision for x in d], ["wake_model"] * 3 + ["silent"], ctx)
+                self.assertAlmostEqual(d[0].candidates[names[0]]["dot"], 1.05, places=12, msg=ctx)
+                self.assertEqual({c["w_slow"] for c in d[0].candidates.values()}, {1.0}, ctx)
+                self.assertAlmostEqual(d[3].gamma_t, 0.85, places=2, msg=ctx)
+                self.assertAlmostEqual(d[3].winner_drive, 1.05 - 0.55 * 0.60 * math.exp(-180 / 1800), places=9,
+                                       msg=ctx)  # 0.7514: A, recovered longest, still under gamma
+                self.assertLess(d[3].winner_drive, d[3].gamma_t, ctx)
+        self.assertEqual(n, 36)
+
+    def test_without_satiation_every_wake_goes_to_the_top_source(self) -> None:
+        n = 0
+        for names in itertools.permutations(("alpha", "mid", "zeta")):
+            for order in itertools.permutations(range(3)):
+                n += 1
+                d = self.run_four(names, order, 0.0, f"off{n}")
+                ctx = f"names={names} order={order}"
+                self.assertEqual([x.winner_node for x in d], [names[0]] * 4, ctx)
+                self.assertEqual([x.decision for x in d], ["wake_model"] * 4, ctx)
+                self.assertAlmostEqual(d[3].winner_drive, 1.05, places=12, msg=ctx)
+                self.assertAlmostEqual(d[3].gamma_t, 0.85, places=2, msg=ctx)
+        self.assertEqual(n, 36)
 
 
 class DivergenceTests(Base):
