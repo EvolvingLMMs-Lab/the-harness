@@ -19,6 +19,7 @@ for sub in ("src", "packages/agent", "tests"):
     if str(REPO / sub) not in sys.path:
         sys.path.insert(0, str(REPO / sub))
 
+import harness_agent.places.terminal_object as terminal_object
 from harness_agent.places.event_topology import EventTopologyGraph
 from harness_agent.places.objective_broadcast import ObjectiveBroadcastField
 from harness_agent.places.terminal_object import TerminalWorldObject
@@ -241,6 +242,60 @@ class BoundaryTests(Base):
                 w.term.act("opus", "write_file", {"path": "ran.txt", "content": "x"}, caused_by=bad)
         self.assertFalse(marker.exists())
         self.assertEqual(len(w.disk_events()), n_events)
+        self.assertEqual(w.term.view("")["commands_run"], 0)
+
+
+# Windows-shaped anchors that POSIX `Path` reads as plain relative names.
+FOREIGN_ANCHORS = ("\\\\server\\share", "\\\\server\\share\\x.txt", "//server/share", "\\\\.\\PhysicalDrive0",
+                   "\\\\?\\C:\\x.txt", "\\\\.\\pipe\\p", "C:notes", "C:\\Windows\\x.txt", "c:/Windows/x.txt", "\\Windows")
+
+
+class PlatformIndependentAnchorTests(Base):
+    """The anchor decision reads the string, not the host's `Path`; both platforms are checked on any host."""
+
+    def test_decision_on_both_platforms(self) -> None:
+        for v in FOREIGN_ANCHORS:
+            with self.subTest(vector=v, platform="posix"):
+                self.assertIsNotNone(terminal_object.anchor_violation(v, windows=False))
+        for v in ("\\\\server\\share", "//server/share", "\\\\.\\PhysicalDrive0", "\\\\?\\C:\\x.txt", "C:notes",
+                  "\\Windows", "/etc"):
+            with self.subTest(vector=v, platform="windows"):
+                self.assertIsNotNone(terminal_object.anchor_violation(v, windows=True))
+        for v, windows in (("C:\\Users\\x.txt", True), ("c:/Users/x.txt", True), ("/home/x.txt", False)):
+            with self.subTest(absolute=v):
+                self.assertIsNone(terminal_object.anchor_violation(v, windows=windows))
+        for v in ("x.txt", "demo/plot.html", "sub/../x.txt", "a b/c.txt", ".hidden", ".."):
+            for windows in (True, False):
+                with self.subTest(relative=v, windows=windows):
+                    self.assertIsNone(terminal_object.anchor_violation(v, windows=windows))
+
+    def test_candidate_joins_only_relative_names(self) -> None:
+        cwd = self.root / "cwd"
+        self.assertEqual(terminal_object.file_candidate("a/b.txt", cwd, windows=False), f"{cwd}{os.sep}a/b.txt")
+        self.assertEqual(terminal_object.file_candidate("/srv/x", cwd, windows=False), "/srv/x")
+        self.assertEqual(terminal_object.file_candidate("C:\\x", cwd, windows=True), "C:\\x")
+        self.assertEqual(terminal_object.file_candidate("file:///x", cwd, windows=False), "file:///x")
+
+    def test_posix_host_refuses_windows_anchors_before_anything_runs(self) -> None:
+        # Simulates the Linux CI failure on this host: the platform flag flips to POSIX, so the old
+        # `Path.is_absolute()` join would have turned each vector into a file under the cwd.
+        w = self.world()
+        before = sorted(p.name for p in w.sub.personal_root.rglob("*"))
+        n_events = len(w.disk_events())
+        saved = terminal_object._ON_WINDOWS
+        terminal_object._ON_WINDOWS = False
+        try:
+            for v in FOREIGN_ANCHORS:
+                for action, args in (("write_file", {"path": v, "content": "x"}), ("read_file", {"path": v}),
+                                     ("list_files", {"path": v}), ("run_command", {"argv": py("1"), "cwd": v})):
+                    with self.subTest(vector=v, action=action), self.assertRaises(BoundaryViolationError):
+                        w.term.invoke("opus", action, args)
+            receipt = w.term.act("opus", "write_file", {"path": "notes/ok.txt", "content": "y"}, caused_by=WAKE)
+        finally:
+            terminal_object._ON_WINDOWS = saved
+        self.assertTrue(receipt.ok, receipt.error)
+        self.assertEqual(sorted(p.name for p in w.sub.personal_root.rglob("*")), sorted([*before, "notes", "ok.txt"]))
+        self.assertEqual(len(w.disk_events()), n_events + 1)
         self.assertEqual(w.term.view("")["commands_run"], 0)
 
 
