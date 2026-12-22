@@ -1,0 +1,1228 @@
+"""Tests for Ghost Bot v2 Wave 2 Slice W2A: AppWorldObject, MomentsStore,
+single-room Commons ACLs & workspace bindings, DM moment metadata passthrough,
+Identity M3 Ed25519 iris avatar persistence, and owner artifact_preview bridge.
+"""
+
+from __future__ import annotations
+
+import ast
+import base64
+import json
+import struct
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest import mock
+
+_ROOT = Path(__file__).resolve().parents[1]
+for _rel in ("src", "packages/agent", "packages/avatar"):
+    _p = str((_ROOT / _rel).resolve())
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from harness_agent import host as agent_host
+from harness_agent.memory import state
+from harness_agent.places.app_object import (
+    APP_OBJECT_SCHEMA,
+    DECLARED_ACTIONS,
+    AppWorldObject,
+)
+from harness_agent.places.chats import Chats
+from harness_agent.places.commons import CommonsAccessError, CommonsSpace
+from harness_agent.places.event_topology import EventTopologyGraph
+from harness_agent.places.moments import MAX_MOMENT_IMAGE_BYTES, MomentsStore
+from harness_agent.places.objective_broadcast import ObjectiveBroadcastField
+from harness_agent.places.world_substrate import (
+    BoundaryViolationError,
+    SharedSubstrate,
+    WorldEvent,
+)
+from harness_agent.runtime.session import (
+    Session,
+    pop_pending_message_meta,
+    register_pending_message_meta,
+)
+from harness_avatar import (
+    IrisSkin,
+    MountSpec,
+    Sim3Transform,
+    SkinMountState,
+    create_iris_skin,
+    generate_keypair,
+    mint_asset,
+    mount_asset,
+    project_iris_embodiment,
+    verify_asset,
+    verify_iris_skin,
+)
+
+from harness.sdk import Problem
+
+
+def _make_png_bytes(*, recipe: dict[str, Any] | None = None) -> bytes:
+    """Build a valid 1x1 RGBA PNG, optionally embedding a `gbRC` recipe chunk."""
+
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    sig = b"\x89PNG\r\n\x1a\n"
+    ihdr = _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+    idat = _chunk(b"IDAT", zlib.compress(b"\x00\x20\x80\xff\xff"))
+    extra = (
+        _chunk(b"gbRC", json.dumps(recipe, separators=(",", ":")).encode("utf-8"))
+        if recipe is not None
+        else b""
+    )
+    iend = _chunk(b"IEND", b"")
+    return sig + ihdr + extra + idat + iend
+
+
+_TINY_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+_TINY_GIF = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"
+_TINY_WEBP = b"RIFF\x14\x00\x00\x00WEBPVP8 \x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+
+
+class _Clock:
+    def __init__(self, now: float = 1_700_000_000.0) -> None:
+        self.now = float(now)
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> float:
+        self.now = round(self.now + float(seconds), 3)
+        return self.now
+
+
+class _ReadOnlyPreviewStub:
+    """Contract-faithful read-only BrowserWorldObject preview double matching W2B §3.5 / #758."""
+
+    def __init__(self, substrate: SharedSubstrate, clock: _Clock) -> None:
+        self._substrate = substrate
+        self._clock = clock
+
+    def get_shared_preview(
+        self,
+        *,
+        viewer: str = "owner",
+        moment_id: str | None = None,
+        message_id: str | None = None,
+        uri: str | None = None,
+    ) -> dict[str, Any]:
+        from harness_agent.places.open_objects import is_visible_to
+
+        source_kind, source_id = ("moment", moment_id) if moment_id else ("message", message_id)
+        if not source_id and not uri:
+            return {"ok": False, "error": "a moment_id, message_id or uri is required"}
+        share: WorldEvent | None = None
+        linked: list[str] = []
+        for ev in reversed(self._substrate.events_since(0)):
+            payload = ev.payload or {}
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            sid = payload.get(f"{source_kind}_id") or data.get(f"{source_kind}_id")
+            if sid != source_id:
+                continue
+            if not is_visible_to(viewer, vis=ev.vis):
+                continue
+            locals_ = [u for u in (*ev.uris, *ev.target_ids) if u.startswith("file:")]
+            if locals_:
+                share, linked = ev, locals_
+                break
+        if share is None:
+            return {"ok": False, "error": "no visible share links an authorized local artifact"}
+        try:
+            path = self._substrate.resolve_uri(uri or linked[0])
+            raw_text = path.read_text(encoding="utf-8")
+        except (BoundaryViolationError, OSError, ValueError) as exc:
+            return {"ok": False, "error": f"unreadable artifact: {exc}"}
+        return {
+            "ok": True,
+            "viewer": viewer,
+            "source_kind": source_kind,
+            "source_id": source_id,
+            "canonical_uri": path.as_uri(),
+            "title": path.name,
+            "text_excerpt": raw_text[:2000],
+            "screenshot_uri": None,
+            "preview_event_id": share.event_id,
+            "opened_by_agent": False,
+            "mime": "text/plain",
+            "snapshot_mime": "text/plain; charset=utf-8",
+            "headers": {"X-Content-Type-Options": "nosniff"},
+            "captured_at": self._clock(),
+        }
+
+
+class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
+    """Contract §1, §2.1, §2.2, §2.3, §2.5 on real SharedSubstrate + ETG + OBF."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.clock = _Clock()
+        self.personal_root = self.root / "personal"
+        self.persist_dir = self.root / "world"
+        self.agents_dir = self.root / "agents"
+        self.ident = state.create("carbon", display="Carbon", root=self.agents_dir)
+        self.chats = Chats(self.ident)
+        self.moments = MomentsStore(self.root / "moments", clock=self.clock)
+        self.commons = CommonsSpace(self.root / "commons", clock=self.clock)
+        self.commons.register_member("carbon", "Carbon")
+        self.commons.register_member("astra", "Astra")
+        self.substrate = SharedSubstrate(
+            self.personal_root,
+            persist_dir=self.persist_dir,
+            clock=self.clock,
+        )
+        self.topology = EventTopologyGraph(
+            log_path=self.persist_dir / "topology_log.jsonl",
+            clock=self.clock,
+        )
+        self.obf = ObjectiveBroadcastField()
+        self.substrate.subscribe(self.topology.ingest_event)
+        self.substrate.subscribe(self.obf.ingest_event)
+
+        self.app_obj = AppWorldObject(
+            object_id="app",
+            substrate=self.substrate,
+            persist_dir=self.persist_dir / "app_store",
+            moments=self.moments,
+            commons=self.commons,
+            chats=self.chats,
+            primary_agent_id="carbon",
+            clock=self.clock,
+        )
+        spec = self.substrate.register_object(
+            self.app_obj,
+            caused_by={"kind": "wake", "ref_id": "wake-boot"},
+        )
+        self.obf.register_prior(
+            spec.id,
+            declared_action_count=spec.declared_action_count,
+            kappa_ext=spec.kappa_ext,
+            kappa_write=spec.kappa_write,
+        )
+
+    def tearDown(self) -> None:
+        self.topology.close()
+        self.chats.close()
+        self.commons.close()
+        self._tmp.cleanup()
+
+    def test_zero_sleep_or_periodic_timers_in_w2a_modules(self) -> None:
+        places_dir = _ROOT / "packages" / "agent" / "harness_agent" / "places"
+        for mod_name in ("app_object.py", "moments.py"):
+            source = (places_dir / mod_name).read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=mod_name)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute):
+                    self.assertNotIn(
+                        node.attr,
+                        {"sleep", "Timer"},
+                        f"{mod_name} must not use blocking sleep or built-in periodic Timer",
+                    )
+
+    def test_spec_and_malformed_caused_by_fail_closed_with_zero_side_effects(self) -> None:
+        spec = self.app_obj.spec()
+        self.assertEqual(spec.id, "app")
+        self.assertEqual(spec.kind, "app")
+        self.assertEqual(spec.declared_action_count, len(DECLARED_ACTIONS))
+        self.assertEqual(spec.kappa_ext, 1)
+        self.assertEqual(spec.kappa_write, 1)
+
+        before_events = len(self.substrate.events_since(0))
+        before_msgs = len(self.app_obj.read_chat_messages("main"))
+
+        bad_causes: list[Any] = [
+            "self_wake",
+            {"kind": "unknown_kind", "ref_id": "x"},
+            {"kind": "wake", "ref_id": "   "},
+            {"kind": "timer", "ref_id": "t-1"},
+            {"kind": "timer", "ref_id": "t-1", "created_by": "none"},
+            42,
+        ]
+        for bad in bad_causes:
+            with self.subTest(bad=bad), self.assertRaises((TypeError, ValueError)):
+                self.substrate.invoke_object(
+                    "carbon",
+                    "app",
+                    "send_burst",
+                    {"bubbles": ["should never persist"]},
+                    caused_by=bad,
+                )
+
+        self.assertEqual(len(self.substrate.events_since(0)), before_events)
+        self.assertEqual(len(self.app_obj.read_chat_messages("main")), before_msgs)
+
+    def test_exogenous_arrivals_preserve_invariant_and_feed_h_exo_without_inflating_empowerment(
+        self,
+    ) -> None:
+        prior_vec = self.obf.vector("app")
+        prior_emp = prior_vec["empowerment"]
+
+        for i in range(6):
+            self.clock.advance(5.0)
+            ev_msg = self.app_obj.ingest_incoming_message(
+                sender_id="owner" if i % 2 == 0 else "astra",
+                text=f"external message #{i}",
+                chat_id="main" if i % 2 == 0 else "dm:astra:carbon",
+            )
+            self.assertEqual(ev_msg.kind, "object.exogenous")
+            self.assertEqual(ev_msg.actor_id, "")
+            self.assertEqual(ev_msg.action, "")
+            self.assertEqual(ev_msg.action_kind, "object.exogenous")
+            self.assertEqual(ev_msg.caused_by["kind"], "exogenous")
+            self.assertEqual(ev_msg.payload["exogenous_kind"], "incoming_message")
+            self.assertIn("participants", ev_msg.payload)
+            self.assertGreaterEqual(len(ev_msg.payload["participants"]), 2)
+
+        self.clock.advance(3.0)
+        ev_mom = self.app_obj.ingest_incoming_moment(
+            sender_id="astra",
+            text="peer moment update",
+        )
+        self.assertEqual(ev_mom.kind, "object.exogenous")
+        self.assertEqual(ev_mom.actor_id, "")
+        self.assertEqual(ev_mom.action, "")
+        self.assertEqual(ev_mom.caused_by, {"kind": "exogenous", "ref_id": ev_mom.payload["moment_id"]})
+        self.assertEqual(ev_mom.payload["exogenous_kind"], "incoming_moment")
+
+        self.obf.update_calibration("app")
+        after_exo = self.obf.vector("app")
+        self.assertAlmostEqual(after_exo["empowerment"], prior_emp, places=9)
+        self.assertGreater(after_exo["h_exo"], 0.0)
+
+    def test_multi_bubble_send_burst_emits_one_event_per_bubble_and_survives_reopen(self) -> None:
+        mom = self.moments.publish("owner", text="周末看展")["moment"]
+        self.clock.advance(10.0)
+
+        receipt = self.substrate.invoke_object(
+            "carbon",
+            "app",
+            "send_burst",
+            {
+                "chat_id": "main",
+                "bubbles": ["看到你发的展讯啦", "那组装置光影很棒", "要不要顺路去喝咖啡"],
+                "pacing_s": [0.0, 0.45, 0.9],
+                "source_moment_id": mom["id"],
+            },
+            target_ids=("https://example.org/exhibit",),
+            caused_by={"kind": "wake", "ref_id": "wake-burst-1"},
+        )
+        self.assertTrue(receipt.ok)
+        self.assertTrue(receipt.data["action_key"].startswith("send_burst:main:"))
+        self.assertFalse(receipt.data["has_shared_artifact"])
+        bubbles = receipt.data["bubbles"]
+        self.assertEqual(len(bubbles), 3)
+        bubble_ids = [b["id"] for b in bubbles]
+        self.assertEqual(len(set(bubble_ids)), 3)
+        self.assertTrue(all(bid.startswith("msg-") for bid in bubble_ids))
+        self.assertEqual([b["message_id"] for b in bubbles], bubble_ids)
+        self.assertEqual([b["seq"] for b in bubbles], [1, 2, 3])
+        self.assertEqual([b["burst_index"] for b in bubbles], [0, 1, 2])
+        self.assertTrue(all(b["has_shared_artifact"] is False for b in bubbles))
+        burst_id = receipt.data["burst_id"]
+        self.assertTrue(all(b["burst_id"] == burst_id for b in bubbles))
+        self.assertTrue(all(b["source_moment_id"] == mom["id"] for b in bubbles))
+        self.assertTrue(all("owner" in b["participants"] and "carbon" in b["participants"] for b in bubbles))
+
+        # Audit events.jsonl directly: 1 WorldEvent per bubble, each tracing back to wake-burst-1,
+        # and caller reference target_ids must NOT pollute WorldEvent.uris (#767).
+        events_log = (self.persist_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        parsed_events = [json.loads(line) for line in events_log if line.strip()]
+        bubble_events = [
+            e
+            for e in parsed_events
+            if e.get("action") in ("send_burst", "send_bubble")
+        ]
+        self.assertEqual(len(bubble_events), 3)
+        for bev in bubble_events:
+            self.assertEqual(bev["uris"], [])
+            self.assertIn("https://example.org/exhibit", bev["target_ids"])
+        self.assertEqual(
+            [
+                (e["payload"].get("data") or {}).get("id") or e["payload"].get("id")
+                for e in bubble_events
+            ],
+            bubble_ids,
+        )
+        self.assertEqual(bubble_events[0]["caused_by"], {"kind": "wake", "ref_id": "wake-burst-1"})
+        for comp_ev in bubble_events[1:]:
+            self.assertEqual(
+                comp_ev["caused_by"],
+                {"kind": "event", "ref_id": bubble_events[0]["event_id"]},
+            )
+            chain = self.substrate.causal_chain(comp_ev["event_id"])
+            self.assertEqual(chain[0].caused_by, {"kind": "wake", "ref_id": "wake-burst-1"})
+
+        # Moment -> DM ref edge created in EventTopologyGraph.
+        self.assertGreater(self.topology.channel_weights(mom["id"], "chat:main")["ref"], 0.0)
+
+        # Dedicated react + set_presence events & receipt lookup by event_id and seq.
+        self.clock.advance(2.0)
+        react_rec = self.substrate.invoke_object(
+            "carbon",
+            "app",
+            "react",
+            {"chat_id": "main", "target_message_id": bubble_ids[1], "reaction": "ok"},
+            caused_by={"kind": "wake", "ref_id": "wake-burst-1"},
+        )
+        self.assertTrue(react_rec.ok)
+        pres_rec = self.substrate.invoke_object(
+            "carbon",
+            "app",
+            "set_presence",
+            {"presence_text": "整理看展路线"},
+            caused_by={"kind": "wake", "ref_id": "wake-burst-1"},
+        )
+        self.assertTrue(pres_rec.ok)
+
+        latest_ev = self.substrate.events_since(0)[-1]
+        self.assertEqual(latest_ev.action, "set_presence")
+        by_id = self.app_obj.get_receipt(latest_ev.event_id)
+        by_seq = self.app_obj.get_receipt(latest_ev.seq)
+        self.assertIsNotNone(by_id)
+        self.assertEqual(by_id, by_seq)
+        self.assertEqual(by_id["payload"]["data"]["presence_text"], "整理看展路线")
+
+        # Reopen both Chats SQLite and a fresh AppWorldObject and verify exact IDs & metadata.
+        self.chats.close()
+        reopened_chats = Chats(self.ident)
+        try:
+            sql_rows = [
+                r for r in reopened_chats.read("main", limit=20) if r.get("event") == "reply"
+            ]
+            self.assertEqual([r.get("id") for r in sql_rows], bubble_ids)
+            self.assertEqual([r.get("message_id") for r in sql_rows], bubble_ids)
+            self.assertEqual([r["seq"] for r in sql_rows], [1, 2, 3])
+            self.assertEqual([r.get("burst_index") for r in sql_rows], [0, 1, 2])
+            self.assertTrue(all(r.get("burst_id") == burst_id for r in sql_rows))
+            self.assertTrue(all(r.get("source_moment_id") == mom["id"] for r in sql_rows))
+            self.assertTrue(all(r.get("has_shared_artifact") is False for r in sql_rows))
+
+            reopened_app = AppWorldObject(
+                object_id="app",
+                persist_dir=self.persist_dir / "app_store",
+                moments=self.moments,
+                commons=self.commons,
+                chats=reopened_chats,
+                primary_agent_id="carbon",
+                clock=self.clock,
+            )
+            reopened_msgs = reopened_app.read_chat_messages("main")
+            self.assertEqual([m["id"] for m in reopened_msgs], bubble_ids)
+            self.assertEqual([m["burst_index"] for m in reopened_msgs], [0, 1, 2])
+            self.assertIsNotNone(reopened_app.get_receipt(latest_ev.event_id))
+        finally:
+            self.chats = reopened_chats
+
+    def test_contact_dm_and_moments_struct_links_persist_and_survive_decay(self) -> None:
+        pub = self.substrate.invoke_object(
+            "carbon",
+            "app",
+            "publish_moment",
+            {"text": "深夜调试通过"},
+            caused_by={"kind": "wake", "ref_id": "wake-mom-1"},
+        )
+        mid = pub.data["moment_id"]
+        self.assertGreater(self.topology.channel_weights("chat:main", mid)["struct"], 0.0)
+        self.assertGreater(
+            self.topology.channel_weights("chat:main", "moments:carbon")["struct"],
+            0.0,
+        )
+
+        exo_mom = self.app_obj.ingest_incoming_moment(
+            sender_id="astra",
+            text="UI-2 联调就绪",
+        )
+        peer_mid = exo_mom.payload["moment_id"]
+        peer_dm = self.app_obj.dm_node_for_contact("astra")
+        self.assertEqual(peer_dm, "chat:dm:astra:carbon")
+        self.assertGreater(self.topology.channel_weights(peer_dm, peer_mid)["struct"], 0.0)
+        self.assertGreater(
+            self.topology.channel_weights(peer_dm, "moments:astra")["struct"],
+            0.0,
+        )
+
+        # Advance 100 hours: structural edges survive topology decay.
+        self.clock.advance(100 * 3600.0)
+        self.topology.materialize_decay(self.clock())
+        self.assertGreater(
+            self.topology.channel_weights(peer_dm, "moments:astra")["struct"],
+            0.0,
+        )
+        topo_lines = [
+            json.loads(line)
+            for line in (self.persist_dir / "topology_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line.strip()
+        ]
+        self.assertTrue(any(r.get("channel") == "struct" for r in topo_lines))
+
+    def test_fine_grained_contact_view_tracks_unreads_watermarks_and_rooms(self) -> None:
+        self.commons.create_room(
+            "core-dev",
+            "Core Dev",
+            creator_id="owner",
+            members=["owner", "carbon"],
+            workspace="harness-policy",
+        )
+        self.app_obj.ingest_incoming_message(
+            sender_id="owner",
+            text="帮我看下这段日志",
+            chat_id="main",
+        )
+        mom_ev = self.app_obj.ingest_incoming_moment(
+            sender_id="astra",
+            text="新截图已上传",
+        )
+        mid = mom_ev.payload["moment_id"]
+
+        snap = self.app_obj.view("carbon")
+        self.assertEqual(snap["schema"], APP_OBJECT_SCHEMA)
+        self.assertEqual(snap["contacts"]["owner"]["unread_dm_count"], 1)
+        self.assertIn("帮我看下这段日志", snap["contacts"]["owner"]["last_message_excerpt"])
+        self.assertEqual(snap["contacts"]["astra"]["unread_moments_count"], 1)
+        self.assertEqual(snap["contacts"]["astra"]["latest_moment_id"], mid)
+        self.assertIn("core-dev", snap["contacts"]["owner"]["channel_bounds"]["shared_explicit_rooms"])
+        self.assertNotIn(
+            "core-dev",
+            snap["contacts"]["astra"]["channel_bounds"]["shared_explicit_rooms"],
+        )
+
+        self.substrate.invoke_object(
+            "carbon",
+            "app",
+            "mark_moments_read",
+            {"moment_ids": [mid]},
+            caused_by={"kind": "wake", "ref_id": "wake-read-1"},
+        )
+        snap_after = self.app_obj.view("carbon")
+        self.assertEqual(snap_after["contacts"]["astra"]["unread_moments_count"], 0)
+        self.assertEqual(snap_after["moments"]["watermark"], mid)
+
+
+class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
+    """Contract §2.2, §2.3: MomentsStore media validation, cursor paging, open_dm cancel vs say."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.clock = _Clock()
+        self.store = MomentsStore(self.root / "moments", clock=self.clock)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_publish_validates_four_image_formats_and_rejects_oversize_or_unsafe_uris(self) -> None:
+        png_b64 = base64.b64encode(_make_png_bytes()).decode("ascii")
+        for fmt_label, raw_bytes, mime in (
+            [
+                ("png", _make_png_bytes(), "image/png"),
+                ("jpg", _TINY_JPEG, "image/jpeg"),
+                ("gif", _TINY_GIF, "image/gif"),
+                ("webp", _TINY_WEBP, "image/webp"),
+            ]
+        ):
+            b64 = base64.b64encode(raw_bytes).decode("ascii")
+            res = self.store.publish(
+                "carbon",
+                text=f"image-{fmt_label}",
+                media=[{"kind": "image", "uri": f"data:{mime};base64,{b64}"}],
+            )
+            self.assertTrue(res["ok"])
+            media_entry = res["moment"]["media"][0]
+            self.assertEqual(media_entry["mime"], mime)
+            self.assertTrue(media_entry["uri"].startswith(f"data:{mime};base64,"))
+            saved = self.store.read_media(media_entry["media_file"])
+            self.assertIsNotNone(saved)
+            self.assertEqual(saved[0], raw_bytes)
+            self.clock.advance(1.0)
+
+        # Reject > 4 MB image, corrupt base64, non-image bytes, and executable schemes.
+        oversize = _make_png_bytes() + (b"\x00" * (MAX_MOMENT_IMAGE_BYTES + 32))
+        oversize_b64 = base64.b64encode(oversize).decode("ascii")
+        for bad_media in (
+            [{"kind": "image", "image_b64": oversize_b64}],
+            [{"kind": "image", "image_b64": "%%%not-base64%%%"}],
+            [{"kind": "image", "image_b64": base64.b64encode(b"<html>not image</html>").decode("ascii")}],
+            [{"kind": "link", "uri": "javascript:alert(1)"}],
+            [{"kind": "html", "uri": "data:text/html,<script>alert(1)</script>"}],
+            [{"kind": "image", "uri": f"data:text/plain;base64,{png_b64}"}],
+        ):
+            with self.subTest(bad_media=bad_media), self.assertRaises(ValueError):
+                self.store.publish("carbon", text="bad", media=bad_media)
+
+    def test_cursor_pagination_idempotent_like_comment_and_mark_read(self) -> None:
+        mids: list[str] = []
+        for i in range(5):
+            self.clock.advance(2.0)
+            p = self.store.publish("carbon", text=f"post-{i}")["moment"]
+            mids.append(p["id"])
+
+        page1 = self.store.list_moments(viewer="owner", limit=2)
+        self.assertEqual([m["id"] for m in page1["moments"]], [mids[4], mids[3]])
+        self.assertEqual(page1["unread_count"], 5)
+        self.assertIsNotNone(page1["cursor"])
+
+        page2 = self.store.list_moments(viewer="owner", limit=2, before=page1["cursor"])
+        self.assertEqual([m["id"] for m in page2["moments"]], [mids[2], mids[1]])
+        page3 = self.store.list_moments(viewer="owner", limit=2, before=page2["cursor"])
+        self.assertEqual([m["id"] for m in page3["moments"]], [mids[0]])
+        self.assertIsNone(page3["cursor"])
+
+        # Idempotent like / unlike.
+        target_mid = mids[-1]
+        r1 = self.store.like("owner", target_mid, liked=True)
+        r2 = self.store.like("owner", target_mid, liked=True)
+        self.assertEqual(r1["like_count"], 1)
+        self.assertEqual(r2["like_count"], 1)
+        self.assertTrue(r2["moment"]["liked_by_viewer"])
+
+        u1 = self.store.like("owner", target_mid, liked=False)
+        u2 = self.store.like("owner", target_mid, liked=False)
+        self.assertEqual(u1["like_count"], 0)
+        self.assertEqual(u2["like_count"], 0)
+        self.assertFalse(u2["moment"]["liked_by_viewer"])
+
+        # Comment + mark_read.
+        cmt_res = self.store.comment("owner", target_mid, "赞同这个想法")
+        self.assertEqual(len(cmt_res["moment"]["comments"]), 1)
+        self.assertEqual(cmt_res["moment"]["comments"][0]["text"], "赞同这个想法")
+
+        mr = self.store.mark_read("owner", [mids[4], mids[3]])
+        self.assertEqual(mr["unread_count"], 3)
+        self.assertEqual(mr["watermark"], mids[4])
+
+    def test_open_dm_cancel_produces_zero_messages_and_say_persists_source_moment_id(self) -> None:
+        agents_dir = self.root / "agents"
+        ident = state.create("astra", display="Astra", root=agents_dir)
+        chats = Chats(ident)
+        substrate = SharedSubstrate(self.root / "personal", persist_dir=self.root / "world", clock=self.clock)
+        topology = EventTopologyGraph(
+            log_path=self.root / "world" / "topology_log.jsonl",
+            clock=self.clock,
+        )
+        substrate.subscribe(topology.ingest_event)
+        app_obj = AppWorldObject(
+            substrate=substrate,
+            persist_dir=self.root / "world" / "app_store",
+            moments=self.store,
+            chats=chats,
+            primary_agent_id="astra",
+            clock=self.clock,
+        )
+        substrate.register_object(app_obj, caused_by={"kind": "wake", "ref_id": "wake-init"})
+
+        try:
+            pub = self.store.publish("astra", text="调好明暗主题了")
+            mid = pub["moment_id"]
+
+            # Owner clicks open_dm then cancels without sending: 0 messages, 0 ref edges.
+            dm_route = self.store.dispatch({"op": "open_dm", "actor_id": "owner", "moment_id": mid})
+            self.assertTrue(dm_route["ok"])
+            self.assertEqual(dm_route["chat_id"], "main")
+            self.assertEqual(dm_route["peer_id"], "astra")
+            self.assertEqual(dm_route["source_moment_id"], mid)
+            self.assertEqual(chats.read("main"), [])
+            self.assertEqual(topology.channel_weights(mid, "chat:main")["ref"], 0.0)
+
+            # Now owner actually sends via host.say with source_moment_id:
+            # verify pending metadata stash -> Session record -> SQLite reopen + Moment->DM ref edge.
+            recorded_calls: list[tuple[str, str, str | None]] = []
+
+            class _FakeLife:
+                def __init__(self) -> None:
+                    self.identity = ident
+                    self.chats = chats
+                    self.app_world_object = app_obj
+
+                def say(self, chat_id: str, text: str, *, wait: bool = False, files=(), client_id=None):
+                    del wait, files
+                    recorded_calls.append((chat_id, text, client_id))
+                    meta = pop_pending_message_meta(self.chats, chat_id, client_id)
+                    clean_cid = None if (client_id and str(client_id).startswith("__w2a_meta_")) else client_id
+                    row = self.chats.record(
+                        chat_id,
+                        "user",
+                        text=text,
+                        from_owner=True,
+                        **({"client_id": clean_cid} if clean_cid else {}),
+                        **meta,
+                    )
+                    return {"queued": f"seq:{row['seq']}", "chat": chat_id}
+
+            fake_life = _FakeLife()
+            server = SimpleNamespace(
+                _w2a_moments_store=self.store,
+                _w2a_app_object=app_obj,
+                world_substrate=substrate,
+            )
+            with mock.patch.object(agent_host, "_life", return_value=fake_life):
+                say_res = agent_host.say(
+                    server,
+                    {
+                        "identity": "astra",
+                        "chat": "main",
+                        "text": "这套明暗对比度刚刚好",
+                        "source_moment_id": mid,
+                        "burst_id": "owner-burst-1",
+                        "burst_index": 0,
+                    },
+                )
+            self.assertEqual(say_res["queued"], "seq:1")
+            self.assertTrue(say_res["message_id"].startswith("msg-"))
+            self.assertIs(say_res["has_shared_artifact"], False)
+            self.assertEqual(len(recorded_calls), 1)
+            self.assertGreater(topology.channel_weights(mid, "chat:main")["ref"], 0.0)
+
+            # Owner sends a second DM sharing an in-bounds local artifact file via uris -> has_shared_artifact=True.
+            shared_doc = self.root / "personal" / "draft.md"
+            shared_doc.parent.mkdir(parents=True, exist_ok=True)
+            shared_doc.write_text("# Draft\nShared via say", encoding="utf-8")
+            with mock.patch.object(agent_host, "_life", return_value=fake_life):
+                say_art = agent_host.say(
+                    server,
+                    {
+                        "identity": "astra",
+                        "chat": "main",
+                        "text": "顺手把草稿发你",
+                        "uris": ["draft.md"],
+                    },
+                )
+            self.assertTrue(say_art["message_id"].startswith("msg-"))
+            self.assertIs(say_art["has_shared_artifact"], True)
+
+            # Reopen Chats from SQLite disk and verify source_moment_id / burst_id / burst_index / has_shared_artifact survived.
+            chats.close()
+            reopened = Chats(ident)
+            try:
+                user_rows = [r for r in reopened.read("main") if r.get("event") == "user"]
+                self.assertEqual(len(user_rows), 2)
+                self.assertEqual(user_rows[0]["message_id"], say_res["message_id"])
+                self.assertEqual(user_rows[0]["source_moment_id"], mid)
+                self.assertEqual(user_rows[0]["burst_id"], "owner-burst-1")
+                self.assertEqual(user_rows[0]["burst_index"], 0)
+                self.assertIs(
+                    agent_host._decorate_chat_records_shared_flag([user_rows[0]])[0]["has_shared_artifact"],
+                    False,
+                )
+                self.assertEqual(user_rows[1]["message_id"], say_art["message_id"])
+                self.assertIs(user_rows[1]["has_shared_artifact"], True)
+                self.assertEqual(user_rows[1]["uris"], [shared_doc.resolve().as_uri()])
+            finally:
+                chats = reopened
+        finally:
+            topology.close()
+            chats.close()
+
+    def test_pending_message_meta_survives_disk_reload_and_normalizes_strictly(self) -> None:
+        agents_dir = self.root / "agents"
+        ident = state.create("tester", root=agents_dir)
+        chats1 = Chats(ident)
+        try:
+            meta = Session._normalize_optional_msg_meta(
+                source_moment_id="mom-abc123",
+                burst_id="b-9",
+                burst_index=2,
+            )
+            register_pending_message_meta(chats1, "main", "cid-77", meta)
+        finally:
+            chats1.close()
+
+        chats2 = Chats(ident)
+        try:
+            recovered = pop_pending_message_meta(chats2, "main", "cid-77")
+            self.assertEqual(
+                recovered,
+                {"source_moment_id": "mom-abc123", "burst_id": "b-9", "burst_index": 2},
+            )
+            self.assertEqual(pop_pending_message_meta(chats2, "main", "cid-77"), {})
+        finally:
+            chats2.close()
+
+        with self.assertRaises(ValueError):
+            Session._normalize_optional_msg_meta(burst_index=-1)
+        with self.assertRaises(ValueError):
+            Session._normalize_optional_msg_meta(burst_index=True)  # type: ignore[arg-type]
+
+
+class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
+    """Contract §2.4: atomic explicit rooms, workspace binding, ACLs, and global member isolation."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.clock = _Clock()
+        self.space = CommonsSpace(self.root / "commons", clock=self.clock)
+        self.space.register_member("carbon", "Carbon")
+        self.space.register_member("astra", "Astra")
+        self.space.register_member("opus", "Opus")
+        self.space.register_member("fable", "Fable")
+        self.server = SimpleNamespace(
+            background={"agent": SimpleNamespace(get_commons=lambda: self.space)}
+        )
+
+    def tearDown(self) -> None:
+        self.space.close()
+        self._tmp.cleanup()
+
+    def test_atomic_explicit_room_creation_acl_enforcement_and_global_member_isolation(self) -> None:
+        initial_global_ids = [m["id"] for m in self.space.members()]
+
+        created = agent_host.commons(
+            self.server,
+            {
+                "action": "create_room",
+                "actor_id": "carbon",
+                "room": "w2-review",
+                "title": "W2 Review",
+                "members": ["carbon", "astra"],
+                "workspace": "  harness-policy  ",
+            },
+        )
+        self.assertTrue(created["ok"])
+        self.assertEqual(created["membership_mode"], "explicit")
+        self.assertEqual(created["members"], ["carbon", "astra"])
+        self.assertEqual(created["workspace"], "harness-policy")
+        self.assertTrue(created["can_manage"])
+
+        # Default #lounge remains open_default and visible to non-member fable.
+        fable_view = agent_host.commons(self.server, {"actor_id": "fable"})
+        self.assertEqual(
+            fable_view["capabilities"],
+            {"room_membership": True, "room_workspace": True},
+        )
+        fable_room_ids = [r["id"] for r in fable_view["rooms"]]
+        self.assertIn("lounge", fable_room_ids)
+        self.assertNotIn("w2-review", fable_room_ids)
+
+        # Non-member fable is refused on room_info, read_room, send, react, delete_message.
+        for bad_call in (
+            {"action": "room_info", "room": "w2-review", "actor_id": "fable"},
+            {"action": "send", "room": "w2-review", "text": "peek", "actor_id": "fable"},
+            {"action": "react", "room": "w2-review", "reaction": "ok", "actor_id": "fable"},
+            {"action": "delete_message", "room": "w2-review", "message_id": "m1", "actor_id": "fable"},
+        ):
+            with self.subTest(bad_call=bad_call), self.assertRaises(Problem) as ctx:
+                agent_host.commons(self.server, bad_call)
+            self.assertEqual(ctx.exception.code, "forbidden")
+
+        with self.assertRaises(CommonsAccessError):
+            self.space.read_room("w2-review", actor_id="fable")
+
+        # Member astra can read & post, sees can_manage=False, and cannot alter members or workspace.
+        astra_info = agent_host.commons(
+            self.server,
+            {"action": "room_info", "room": "w2-review", "actor_id": "astra"},
+        )
+        self.assertFalse(astra_info["can_manage"])
+        sent = agent_host.commons(
+            self.server,
+            {"action": "send", "room": "w2-review", "text": "UI-2 ready", "actor_id": "astra"},
+        )
+        self.assertTrue(sent["ok"])
+        self.assertIs(sent["has_shared_artifact"], False)
+        self.assertIs(sent["message"]["has_shared_artifact"], False)
+
+        sent_with_art = agent_host.commons(
+            self.server,
+            {
+                "action": "send",
+                "room": "w2-review",
+                "text": "attached spec",
+                "actor_id": "carbon",
+                "uris": [(self.root / "spec.md").resolve().as_uri()],
+            },
+        )
+        self.assertIs(sent_with_art["has_shared_artifact"], True)
+        self.assertIs(sent_with_art["message"]["has_shared_artifact"], True)
+        room_listing = agent_host.commons(self.server, {"room": "w2-review", "actor_id": "carbon"})
+        self.assertEqual(
+            [m["has_shared_artifact"] for m in room_listing["messages"]],
+            [False, True],
+        )
+
+        for unauthorized_mgmt in (
+            {"action": "add_room_member", "room": "w2-review", "member_id": "opus", "actor_id": "astra"},
+            {"action": "remove_room_member", "room": "w2-review", "member_id": "carbon", "actor_id": "astra"},
+            {"action": "set_room_workspace", "room": "w2-review", "workspace": "other", "actor_id": "astra"},
+            {"action": "rename_room", "room": "w2-review", "title": "Hijack", "actor_id": "astra"},
+            {"action": "delete_room", "room": "w2-review", "actor_id": "astra"},
+        ):
+            with self.subTest(mgmt=unauthorized_mgmt), self.assertRaises(Problem) as ctx:
+                agent_host.commons(self.server, unauthorized_mgmt)
+            self.assertEqual(ctx.exception.code, "forbidden")
+
+        # Creator carbon adds opus, owner removes astra and unbinds workspace via "".
+        added = agent_host.commons(
+            self.server,
+            {"action": "add_room_member", "room": "w2-review", "member_id": "opus", "actor_id": "carbon"},
+        )
+        self.assertEqual(added["members"], ["carbon", "astra", "opus"])
+
+        removed = agent_host.commons(
+            self.server,
+            {"action": "remove_room_member", "room": "w2-review", "member_id": "astra", "actor_id": "owner"},
+        )
+        self.assertEqual(removed["members"], ["carbon", "opus"])
+
+        unbound = agent_host.commons(
+            self.server,
+            {"action": "set_room_workspace", "room": "w2-review", "workspace": "   ", "actor_id": "owner"},
+        )
+        self.assertIsNone(unbound["workspace"])
+
+        # Global resident directory must remain completely untouched by single-room edits.
+        self.assertEqual([m["id"] for m in self.space.members()], initial_global_ids)
+
+        # Disk persistence check across fresh CommonsSpace reload.
+        reloaded = CommonsSpace(self.root / "commons", clock=self.clock)
+        try:
+            info_reloaded = reloaded.room_info("w2-review", actor_id="carbon")
+            self.assertEqual(info_reloaded["membership_mode"], "explicit")
+            self.assertEqual(info_reloaded["members"], ["carbon", "opus"])
+            self.assertIsNone(info_reloaded["workspace"])
+            with self.assertRaises(CommonsAccessError):
+                reloaded.read_room("w2-review", actor_id="astra")
+        finally:
+            reloaded.close()
+
+
+class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):
+    """Contract §2.6 + #756/#757: M3 Ed25519 avatar_iris.json persistence, tamper checks, and non-default mount projection."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.agents_dir = Path(self._tmp.name) / "agents"
+        self._patcher = mock.patch.object(state, "agents_root", lambda root=None: Path(root) if root else self.agents_dir)
+        self._patcher.start()
+
+    def tearDown(self) -> None:
+        self._patcher.stop()
+        self._tmp.cleanup()
+
+    def test_identity_creation_legacy_migration_and_tamper_rejection(self) -> None:
+        ident = state.create("neon", display="Neon", root=self.agents_dir)
+        iris_file = ident.directory / "avatar_iris.json"
+        self.assertTrue(iris_file.is_file())
+        raw_text = iris_file.read_text(encoding="utf-8")
+        self.assertNotIn('"seed"', raw_text)
+
+        info = ident.avatar_info()
+        self.assertEqual(info["avatar_source"], "generated")
+        self.assertEqual(info["iris_mounts"], [])
+        skin = IrisSkin.from_dict(info["iris_skin"])
+        self.assertTrue(verify_iris_skin(skin))
+        self.assertEqual(skin.pubkey_hex, ident.public_key.hex())
+
+        # Legacy identity with plain uploaded PNG vs recipe-chunk generated PNG.
+        legacy_up = state.create("legacy-up", root=self.agents_dir)
+        (legacy_up.directory / "avatar_iris.json").unlink()
+        (legacy_up.directory / "avatar.png").write_bytes(_make_png_bytes())
+        reopened_up = state.Identity("legacy-up", root=self.agents_dir, create=False)
+        self.assertEqual(reopened_up.avatar_info()["avatar_source"], "uploaded")
+
+        legacy_gen = state.create("legacy-gen", root=self.agents_dir)
+        (legacy_gen.directory / "avatar_iris.json").unlink()
+        (legacy_gen.directory / "avatar.png").write_bytes(
+            _make_png_bytes(recipe={"version": 1, "preset": "studio"})
+        )
+        reopened_gen = state.Identity("legacy-gen", root=self.agents_dir, create=False)
+        self.assertEqual(reopened_gen.avatar_info()["avatar_source"], "generated")
+
+        # Reject tampered skin signature and wrong-owner asset via host.api["avatar"].
+        bad_skin = dict(info["iris_skin"])
+        bad_skin["sig_hex"] = "0" * 128
+        with self.assertRaises(Problem) as ctx_skin:
+            agent_host.avatar(None, {"identity": "neon", "iris_skin": bad_skin})
+        self.assertEqual(ctx_skin.exception.code, "invalid_avatar")
+
+        other_seed, _ = generate_keypair()
+        foreign_asset = mint_asset(
+            other_seed,
+            asset_id="foreignHat",
+            descriptor={
+                "layers": [
+                    {
+                        "z": -10.0,
+                        "shapes": [
+                            {"kind": "ellipse", "fill": "#336699", "cx": 0.0, "cy": 0.0, "rx": 80.0, "ry": 80.0}
+                        ],
+                    }
+                ]
+            },
+        )
+        self.assertTrue(verify_asset(foreign_asset))
+        foreign_mount = MountSpec(
+            asset_id="foreignHat",
+            frame_name=skin.skeleton_3d.names[0],
+        )
+        with self.assertRaises(Problem) as ctx_foreign:
+            agent_host.avatar(
+                None,
+                {
+                    "identity": "neon",
+                    "iris_mounts": [
+                        {"asset": foreign_asset.to_dict(), "mount": foreign_mount.to_dict()}
+                    ],
+                },
+            )
+        self.assertEqual(ctx_foreign.exception.code, "invalid_avatar")
+
+    def test_non_default_mount_transform_and_opacity_round_trip_matches_project_iris_embodiment(
+        self,
+    ) -> None:
+        ident = state.create("astra-bot", display="Astra Bot", root=self.agents_dir)
+        seed_bytes = ident._ed25519_seed_bytes()
+        skin = create_iris_skin(seed_bytes)
+        self.assertEqual(skin.pubkey_hex, ident.public_key.hex())
+
+        # Mint a real M3 structured-geometry backing hood asset owned by this identity's Ed25519 key.
+        hood_asset = mint_asset(
+            seed_bytes,
+            asset_id="studioHood",
+            descriptor={
+                "recipe": {"recipe_id": "studio.hood", "recipe_version": "1.0.0"},
+                "layers": [
+                    {
+                        "z": -20.0,
+                        "opacity": 0.95,
+                        "shapes": [
+                            {
+                                "kind": "ellipse",
+                                "fill": "#1e293b",
+                                "cx": 0.0,
+                                "cy": -4.0,
+                                "rx": 180.0,
+                                "ry": 165.0,
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+
+        # Pick a valid skeleton frame and non-default Sim3Transform + opacity + blend_mode (#756/#757).
+        non_root_frames = [n for n in skin.skeleton_3d.names if n not in skin.skeleton_3d.optical_frames]
+        chosen_frame = non_root_frames[-1]
+        custom_spec = MountSpec(
+            asset_id="studioHood",
+            frame_name=chosen_frame,
+            transform=Sim3Transform(
+                x=0.18,
+                y=-0.12,
+                z=0.05,
+                rx_deg=4.5,
+                ry_deg=-6.0,
+                rz_deg=18.25,
+                scale=1.22,
+            ),
+            opacity=0.82,
+            blend_mode="screen",
+        )
+        default_spec = MountSpec(asset_id="studioHood", frame_name=skin.skeleton_3d.names[0])
+
+        expected_state = mount_asset(SkinMountState(skin=skin, mounts=()), hood_asset, custom_spec)
+        default_state = mount_asset(SkinMountState(skin=skin, mounts=()), hood_asset, default_spec)
+        phys = {"target": "projected_2d", "viewport_px": 256, "theme": "dark"}
+        expected_frame = project_iris_embodiment(expected_state.to_dict(), phys)
+        default_frame = project_iris_embodiment(default_state.to_dict(), phys)
+        self.assertNotEqual(expected_frame["projection_hash"], default_frame["projection_hash"])
+
+        # Save via host.api["avatar"] using SkinMountState.to_dict()["mounts"].
+        saved = agent_host.avatar(
+            None,
+            {
+                "identity": "astra-bot",
+                "avatar_source": "generated",
+                "iris_skin": skin.to_dict(),
+                "iris_mounts": expected_state.to_dict()["mounts"],
+            },
+        )
+        self.assertEqual(saved["avatar_source"], "generated")
+        self.assertEqual(len(saved["iris_mounts"]), 1)
+
+        # Fresh Identity reload + host.api["identities"] readback -> assemble frontend SkinMountState dict.
+        rows = agent_host.identities(None, {})
+        bot_row = next(r for r in rows if r["id"] == "astra-bot")
+        self.assertEqual(bot_row["avatar_source"], "generated")
+        reconstructed_payload = {
+            "schema": "skin-mount-v2",
+            "skin": bot_row["iris_skin"],
+            "mounts": bot_row["iris_mounts"],
+        }
+        reloaded_frame = project_iris_embodiment(reconstructed_payload, phys)
+        self.assertEqual(reloaded_frame["projection_hash"], expected_frame["projection_hash"])
+        self.assertEqual(reloaded_frame["layers"], expected_frame["layers"])
+
+
+class ArtifactPreviewHostBridgeTests(unittest.TestCase):
+    """Contract §3.5 + #754/#755/#758: owner-locked api['artifact_preview'] bridge."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.clock = _Clock()
+        self.personal = self.root / "personal"
+        self.personal.mkdir(parents=True, exist_ok=True)
+        self.doc_path = self.personal / "notes" / "architecture.txt"
+        self.doc_path.parent.mkdir(parents=True, exist_ok=True)
+        self.doc_path.write_text("Wave 2 zero-stub architecture summary.", encoding="utf-8")
+
+        self.outside_path = self.root / "outside_secret.txt"
+        self.outside_path.write_text("TOP_SECRET_DO_NOT_LEAK", encoding="utf-8")
+
+        self.substrate = SharedSubstrate(
+            self.personal,
+            persist_dir=self.root / "world",
+            clock=self.clock,
+        )
+        self.commons = CommonsSpace(self.root / "commons", clock=self.clock)
+        self.commons.register_member("carbon", "Carbon")
+        self.commons.register_member("opus", "Opus")
+        self.moments = MomentsStore(self.root / "moments", clock=self.clock)
+        self.app_obj = AppWorldObject(
+            substrate=self.substrate,
+            persist_dir=self.root / "world" / "app_store",
+            moments=self.moments,
+            commons=self.commons,
+            primary_agent_id="carbon",
+            clock=self.clock,
+        )
+        self.substrate.register_object(
+            self.app_obj,
+            caused_by={"kind": "wake", "ref_id": "wake-preview"},
+        )
+        self.preview_stub = _ReadOnlyPreviewStub(self.substrate, self.clock)
+        self.server = SimpleNamespace(
+            world_substrate=self.substrate,
+            _w2a_app_object=self.app_obj,
+            _w2a_moments_store=self.moments,
+            browser_world_object=self.preview_stub,
+            background={"agent": SimpleNamespace(get_commons=lambda: self.commons)},
+        )
+
+    def tearDown(self) -> None:
+        self.commons.close()
+        self._tmp.cleanup()
+
+    def test_rejects_raw_paths_missing_source_or_dual_sources_and_handles_missing_browser(self) -> None:
+        for bad_req in (
+            {},
+            {"uri": self.doc_path.as_uri()},
+            {"path": str(self.doc_path)},
+            {"moment_id": "mom-1", "uri": self.doc_path.as_uri()},
+            {"moment_id": "mom-1", "message_id": "seq:1"},
+        ):
+            with self.subTest(bad_req=bad_req), self.assertRaises(Problem) as ctx:
+                agent_host.artifact_preview(self.server, bad_req)
+            self.assertEqual(ctx.exception.code, "bad_request")
+
+        server_no_browser = SimpleNamespace(
+            world_substrate=self.substrate,
+            _w2a_app_object=self.app_obj,
+            _w2a_moments_store=self.moments,
+        )
+        unavail = agent_host.artifact_preview(server_no_browser, {"moment_id": "mom-missing"})
+        self.assertFalse(unavail["ok"])
+        self.assertFalse(unavail["available"])
+        self.assertEqual(unavail["error"], "browser_object_unavailable")
+
+    def test_moment_and_multi_bubble_message_previews_normalize_local_uris_and_enforce_owner_acl(
+        self,
+    ) -> None:
+        # 1. Agent publishes a Moment referencing a relative workspace path -> canonical file:// in WorldEvent + has_shared_artifact=True.
+        mom_rec = self.substrate.invoke_object(
+            "carbon",
+            "app",
+            "publish_moment",
+            {"text": "刚写完架构笔记", "source_ref": "notes/architecture.txt"},
+            target_ids=("https://example.org/inspo",),
+            caused_by={"kind": "wake", "ref_id": "wake-share-1"},
+        )
+        self.assertIs(mom_rec.data["has_shared_artifact"], True)
+        self.assertIs(mom_rec.data["moment"]["has_shared_artifact"], True)
+        pub_ev = next(
+            e for e in reversed(self.substrate.events_since(0)) if e.action == "publish_moment"
+        )
+        self.assertEqual(pub_ev.uris, (self.doc_path.resolve().as_uri(),))
+        self.assertIn("https://example.org/inspo", pub_ev.target_ids)
+        mid = mom_rec.data["moment_id"]
+        before_ev_count = len(self.substrate.events_since(0))
+
+        res_mom = agent_host.artifact_preview(
+            self.server,
+            {"viewer": "spoofed_peer", "moment_id": mid},
+        )
+        self.assertTrue(res_mom["ok"])
+        self.assertEqual(res_mom["viewer"], "owner")
+        self.assertEqual(res_mom["source_kind"], "moment")
+        self.assertEqual(res_mom["source_id"], mid)
+        self.assertEqual(res_mom["canonical_uri"], self.doc_path.resolve().as_uri())
+        self.assertIn("Wave 2 zero-stub architecture summary.", res_mom["text_excerpt"])
+        self.assertEqual(len(self.substrate.events_since(0)), before_ev_count)
+
+        # 2. Multi-bubble send_burst in main chat: preview works on bubble index 1 (opaque msg-<hex> ID)!
+        burst_rec = self.substrate.invoke_object(
+            "carbon",
+            "app",
+            "send_burst",
+            {
+                "chat_id": "main",
+                "bubbles": ["主人给你看份草稿", "点下面卡片就能只读预览"],
+                "uris": [str(self.doc_path)],
+            },
+            caused_by={"kind": "wake", "ref_id": "wake-share-2"},
+        )
+        second_msg_id = burst_rec.data["bubbles"][1]["id"]
+        self.assertTrue(second_msg_id.startswith("msg-"))
+        res_msg = agent_host.artifact_preview(self.server, {"message_id": second_msg_id})
+        self.assertTrue(res_msg["ok"])
+        self.assertEqual(res_msg["source_kind"], "message")
+        self.assertEqual(res_msg["source_id"], second_msg_id)
+        self.assertEqual(res_msg["canonical_uri"], self.doc_path.resolve().as_uri())
+
+        # 3. Share inside a peer-only explicit Commons room (excluding owner) MUST be denied to owner!
+        self.commons.create_room(
+            "peer-lab",
+            "Peer Lab",
+            creator_id="carbon",
+            members=["carbon", "opus"],
+        )
+        peer_burst = self.substrate.invoke_object(
+            "carbon",
+            "app",
+            "send_burst",
+            {
+                "chat_id": "room:peer-lab",
+                "bubbles": ["peer-only draft"],
+                "uris": [self.doc_path.as_uri()],
+            },
+            caused_by={"kind": "wake", "ref_id": "wake-peer-only"},
+        )
+        peer_room_msg_id = peer_burst.data["id"]
+        denied_room = agent_host.artifact_preview(self.server, {"message_id": peer_room_msg_id})
+        self.assertFalse(denied_room["ok"])
+        self.assertNotIn("Wave 2 zero-stub", json.dumps(denied_room))
+
+        # 4. Malicious Moment pointing outside authorized roots -> blocked with zero byte leakage.
+        evil_ev = self.app_obj.ingest_incoming_moment(
+            sender_id="opus",
+            text="check this out",
+            source_ref=self.outside_path.as_uri(),
+        )
+        evil_mid = evil_ev.payload["moment_id"]
+        denied_outside = agent_host.artifact_preview(self.server, {"moment_id": evil_mid})
+        self.assertFalse(denied_outside["ok"])
+        self.assertNotIn("TOP_SECRET_DO_NOT_LEAK", json.dumps(denied_outside))
+
+
+if __name__ == "__main__":
+    unittest.main()
