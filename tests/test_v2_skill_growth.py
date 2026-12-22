@@ -287,6 +287,18 @@ class SkillGrowthTests(unittest.TestCase):
                 self.tree.crystallize_skill("invalid", _TRIGGER, [step], _EVIDENCE, now=4.0)
         self.assertFalse(self.records("skill_crystallized"))
 
+    def test_filtered_nodes_names_exactly_what_a_reflex_would_absorb(self):
+        """The read-only query the kernel passes to SDH as low_signal_nodes agrees with dispatch, writes nothing."""
+        self.tree.crystallize_noise_filter("processor", 0.4, evidence_wake_ids=_NOISE, now=5.0)
+        for weight, absorbed in ((0.05, False), (0.1, True), (0.39, True), (0.4, False), (0.9, False)):
+            with self.subTest(weight=weight):
+                self.drive.weight = weight
+                before = self.log.read_bytes()
+                names = self.tree.filtered_nodes(self.drive, 6.0)
+                self.assertEqual(before, self.log.read_bytes())
+                self.assertEqual(names, frozenset({"processor"}) if absorbed else frozenset())
+                self.assertNotIn("reference", names)
+
     def test_replayed_wake_cannot_escalate_or_reissue_a_hit(self):
         self.tree.crystallize_noise_filter("processor", 0.4, evidence_wake_ids=_NOISE, now=5.0)
         before = self.log.read_bytes()

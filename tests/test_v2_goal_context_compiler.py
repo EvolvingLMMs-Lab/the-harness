@@ -401,8 +401,9 @@ class TestGoalContextCompiler(unittest.TestCase):
                 self.assertIn(phrase[:12], self.compile(persona_core=phrase).system_prompt)
 
     def test_compact_relation_reader_and_actor_visibility(self):
-        def relation(contact_id, *, trust_domain):
-            self.assertEqual((contact_id, trust_domain), ("ida", "peer"))
+        def relation(contact_id, *, trust_domain, viewer_contact_id):
+            # The compiler names the authenticated contact as the viewer (W3A cold-review note).
+            self.assertEqual((contact_id, trust_domain, viewer_contact_id), ("ida", "peer", "ida"))
             return self.ams.relation
 
         self.ams.get_contact_relation = relation
