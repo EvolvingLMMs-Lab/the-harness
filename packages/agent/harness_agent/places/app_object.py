@@ -609,7 +609,7 @@ class AppWorldObject:
             by_moment_author = moment_summary.get("by_author") or {}
             rooms_list: list[dict[str, Any]] = []
             if self._commons is not None:
-                rooms_list = self._commons.list_rooms(actor_id=viewer if viewer else None)
+                rooms_list = self._commons.list_rooms(actor_id=eff_viewer)
 
             contact_ids: set[str] = set(self._known_contacts) | set(by_moment_author.keys())
             for r in rooms_list:
@@ -643,7 +643,9 @@ class AppWorldObject:
                 shared_explicit = [
                     r["id"]
                     for r in rooms_list
-                    if r.get("membership_mode") == "explicit" and cid in (r.get("members") or ())
+                    if r.get("membership_mode") == "explicit"
+                    and r.get("can_read", True)
+                    and cid in (r.get("members") or ())
                 ]
                 open_rooms = [
                     r["id"] for r in rooms_list if r.get("membership_mode") == "open_default"
@@ -696,6 +698,7 @@ class AppWorldObject:
                         "members": list(r.get("members") or ()),
                         "workspace": r.get("workspace"),
                         "can_manage": bool(r.get("can_manage")),
+                        "can_read": bool(r.get("can_read", True)),
                     }
                     for r in rooms_list
                 ],
