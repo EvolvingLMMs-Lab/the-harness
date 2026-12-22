@@ -485,6 +485,17 @@ def _raw_file_sha256(path: Path) -> tuple[bytes, str]:
     return raw, hashlib.sha256(raw).hexdigest()
 
 
+def _room_log_signature(path: Path) -> tuple[int, int, int] | None:
+    """What a cached room log is compared against: size, mtime in ns and file id. Size alone misses
+    an equal-length rewrite (delete one message, post another of the same length), and a rewrite is
+    an atomic replace, so the file id and mtime change even when the byte count does not."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+
 class CommonsSpace:
     """Persistent zero-config local multi-agent Commons server speaking ASP v0."""
 
@@ -526,7 +537,7 @@ class CommonsSpace:
         self._messages: dict[str, list[dict[str, Any]]] = {}
         self._reaction_revs: dict[str, dict[str, _ReactionRevisions]] = {}
         self._idempotency_index: dict[str, dict[str, dict[str, Any]]] = {}
-        self._room_file_sizes: dict[str, int] = {}
+        self._room_file_sigs: dict[str, tuple[int, int, int] | None] = {}
         self._files_meta: dict[str, dict[str, Any]] = {}
         self._boards: dict[str, dict[str, Any]] = {}
         self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated, body?}
@@ -611,6 +622,18 @@ class CommonsSpace:
             except (OSError, ValueError):
                 pass
 
+    def _disk_high_seq(self, slug: str) -> int:
+        """`high_seq` of `slug` as `rooms.json` holds it now (0 if absent or unreadable)."""
+        try:
+            raw = json.loads(self.meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        info = raw.get(slug) if isinstance(raw, dict) else None
+        try:
+            return max(0, int((info or {}).get("high_seq") or 0)) if isinstance(info, dict) else 0
+        except (TypeError, ValueError):
+            return 0
+
     def _save_meta(self) -> None:
         self._locks_dir.mkdir(parents=True, exist_ok=True)
         with file_lock(self._locks_dir / "rooms-meta.lock"):
@@ -628,12 +651,10 @@ class CommonsSpace:
         path = self.rooms_dir / f"{slug}.jsonl"
         if not path.is_file():
             return
-        try:
-            disk_size = path.stat().st_size
-        except OSError:
+        disk_sig = _room_log_signature(path)
+        if disk_sig is None:
             return
-        known_size = self._room_file_sizes.get(slug, -1)
-        if disk_size == known_size:
+        if disk_sig == self._room_file_sigs.get(slug):
             return
         msgs: list[dict[str, Any]] = []
         reactions: dict[str, dict] = {}
@@ -681,7 +702,7 @@ class CommonsSpace:
         self._reaction_revs[slug] = revisions
         self._messages[slug] = msgs
         self._idempotency_index[slug] = by_idem
-        self._room_file_sizes[slug] = disk_size
+        self._room_file_sigs[slug] = disk_sig
 
     @contextlib.contextmanager
     def _file_lock(self, rel: str):
@@ -1482,10 +1503,7 @@ class CommonsSpace:
         path = self.rooms_dir / f"{slug}.jsonl"
         payload = ("\n".join(lines) + "\n") if lines else ""
         atomic_write(path, payload)
-        try:
-            self._room_file_sizes[slug] = path.stat().st_size
-        except OSError:
-            self._room_file_sizes[slug] = len(payload.encode("utf-8"))
+        self._room_file_sigs[slug] = _room_log_signature(path)
 
     def rename_room(self, room: str, title: str, *, source: str | None = None) -> dict[str, Any]:
         """Rename an existing Commons room's display title (keeping its slug id intact)."""
@@ -1517,7 +1535,7 @@ class CommonsSpace:
                 self._messages.pop(slug, None)
                 self._reaction_revs.pop(slug, None)
                 self._idempotency_index.pop(slug, None)
-                self._room_file_sizes.pop(slug, None)
+                self._room_file_sigs.pop(slug, None)
                 self._room_presence.pop(slug, None)
                 log_path = self.rooms_dir / f"{slug}.jsonl"
                 try:
@@ -1856,7 +1874,9 @@ class CommonsSpace:
                     "name": str(target.get("name") or target.get("sender") or ""),
                     "excerpt": self._reply_excerpt(str(target.get("text") or "")),
                 }
-            high_seq = max(current_seq, int((self._rooms.get(slug) or {}).get("high_seq") or 0))
+            # The deletion high-water mark another instance wrote may be newer than this cache.
+            high_seq = max(current_seq, int((self._rooms.get(slug) or {}).get("high_seq") or 0),
+                           self._disk_high_seq(slug))
             seq = high_seq + 1
             now_ts = self.clock()
             existing_ids = {str(m.get("id") or "") for m in msgs}
@@ -1883,10 +1903,7 @@ class CommonsSpace:
             if idem_key is not None:
                 idem_map[idem_key] = row
             self._append_room_row(slug, row)
-            try:
-                self._room_file_sizes[slug] = (self.rooms_dir / f"{slug}.jsonl").stat().st_size
-            except OSError:
-                pass
+            self._room_file_sigs[slug] = _room_log_signature(self.rooms_dir / f"{slug}.jsonl")
             self.register_member(sender_id, sender_name or sender_id, online=True)
         # Broadcast over ASP v0 so every connected identity's SpacePlace perceives it immediately.
         # Keep `addressed: False` on the broadcast envelope; each receiving Life sets `addressed: True`
@@ -2007,10 +2024,7 @@ class CommonsSpace:
             _replay_reaction(state, rec)
             target["reactions"] = list(state.values())
             target["reaction_rev"] = rec["reaction_rev"]
-            try:
-                self._room_file_sizes[slug] = (self.rooms_dir / f"{slug}.jsonl").stat().st_size
-            except OSError:
-                self._room_file_sizes.pop(slug, None)
+            self._room_file_sigs[slug] = _room_log_signature(self.rooms_dir / f"{slug}.jsonl")
             group_name = f"#{self._rooms[slug]['title']}"
         self._emit_asp(
             "commons.reaction",
