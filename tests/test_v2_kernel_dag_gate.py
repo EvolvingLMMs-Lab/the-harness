@@ -375,6 +375,40 @@ def agent_import_violations(source: str, module: str) -> tuple[list[str], set[tu
     return problems, edges
 
 
+# BTSG learns over ports: it must not reach the tree's own reaction/evolution/settlement machinery or
+# the world loop directly (their closure pulls in places.chats), contract §1.1 / §4.
+AGENT_FORBIDDEN_IMPORTS = {
+    "BTSG": ("harness_agent.tree.reactions", "harness_agent.tree.evolution", "harness_agent.tree.settlement",
+             "harness_agent.runtime.world_loop"),
+}
+# Names in the compiler that hold the scan patterns themselves; their pieces are not instructions.
+SCRIPT_PATTERN_NAMES = ("_SCRIPT", "_REPORT", "_QTY")
+
+
+def forbidden_agent_imports(source: str, module: str) -> list[str]:
+    me = GATED_KEY[module]
+    banned = AGENT_FORBIDDEN_IMPORTS.get(me, ())
+    return [f"{me}: imports {name!r} directly (use a duck-typed port)"
+            for name in sorted(resolve_imports(ast.parse(source), module))
+            if any(name == b or name.startswith(b + ".") for b in banned)]
+
+
+def script_literal_violations(source: str, label: str) -> list[str]:
+    """Anti-cheat #2 on the kernel's own text: no string literal prescribes behaviour to the model."""
+    from harness_agent.runtime.goal_context_compiler import _SCRIPT, _matches
+
+    tree = ast.parse(source)
+    skip: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id.startswith(SCRIPT_PATTERN_NAMES) for t in node.targets):
+            skip.update(id(n) for n in ast.walk(node.value))
+    return [f"{label}: line {node.lineno} reads as a behaviour script: {node.value[:60]!r}"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip
+            and _matches(_SCRIPT, node.value)]
+
+
 # ---------------------------------------------------------------------------
 # The gate on this branch
 # ---------------------------------------------------------------------------
@@ -432,6 +466,21 @@ class TwoTierGateTests(unittest.TestCase):
                     self.assertIn(dotted, loaded)
                     self.assertEqual(runtime_leaks(loaded, world=layer == "world"), [])
 
+    def test_all_four_agent_modules_are_present(self) -> None:
+        self.assertEqual(sorted(present(AGENT_LAYER)), ["AMS", "BTSG", "GCC", "SDH"])
+
+    def test_btsg_reaches_the_tree_only_through_ports(self) -> None:
+        problems = []
+        for key, dotted in present(AGENT_LAYER).items():
+            problems += forbidden_agent_imports(module_file(dotted).read_text(encoding="utf-8"), dotted)
+        self.assertEqual(problems, [])
+
+    def test_no_kernel_string_reads_as_a_behaviour_script(self) -> None:
+        problems = []
+        for key, dotted in present(GATED).items():
+            problems += script_literal_violations(module_file(dotted).read_text(encoding="utf-8"), key)
+        self.assertEqual(problems, [])
+
     def test_agent_tier_follows_the_dag_and_has_no_timers(self) -> None:
         problems: list[str] = []
         edges: set[tuple[str, str]] = set()
@@ -484,6 +533,25 @@ class GateCatchesViolationsTests(unittest.TestCase):
                     "while 1:\n    pass\n"):
             with self.subTest(src=src):
                 self.assertNotEqual(timer_violations(src, "bad"), [])
+
+    def test_btsg_port_rule(self) -> None:
+        btsg = AGENT_LAYER["BTSG"]
+        self.assertEqual(forbidden_agent_imports("from harness_agent.tree.subjective_drive import CHANNELS\n", btsg), [])
+        for src in ("from harness_agent.tree.reactions import Reaction\n", "import harness_agent.tree.settlement\n",
+                    "from ..runtime.world_loop import WorldLoop\n", "from .evolution import evolve\n"):
+            with self.subTest(src=src):
+                self.assertNotEqual(forbidden_agent_imports(src, btsg), [])
+        self.assertEqual(forbidden_agent_imports("from harness_agent.tree.reactions import Reaction\n",
+                                                 AGENT_LAYER["SDH"]), [])
+
+    def test_script_literal_rule(self) -> None:
+        self.assertEqual(script_literal_violations('PROMPT = "Answer briefly and cite sources."\n', "ok"), [])
+        self.assertEqual(script_literal_violations('_SCRIPT = re.compile(r"send two short messages")\n', "ok"), [])
+        for src in ('PROMPT = "Always send two short messages, like WeChat."\n',
+                    'def f():\n    return {"description": "Reply in a few short messages."}\n',
+                    'NOTE = "每天发一条动态"\n'):
+            with self.subTest(src=src):
+                self.assertNotEqual(script_literal_violations(src, "bad"), [])
 
     def test_agent_preference_rules(self) -> None:
         clean = '"""Never reads agent preferences or rewards (docstrings are prose)."""\nx = state.get("kappa_ext")\n'
