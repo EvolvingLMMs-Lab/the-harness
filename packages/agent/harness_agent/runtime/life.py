@@ -357,6 +357,7 @@ class Life(
         self._route_waiting_locks: dict[str, threading.RLock] = {}
         self._departures: dict[str, dict] = {}
         self._settling: set[str] = set()
+        self._pending_turn_settled: set[str] = set()
         self._waiting_for_chat: dict[str, set[str]] = {}
         self.reply_to = {}
         self._auto_upgrade_tree_on_boot()
@@ -3094,11 +3095,17 @@ class Life(
             return
         if not self.scope(chat).autonomous:
             return
+        pending = getattr(self, "_pending_turn_settled", None)
+        if pending is not None:
+            pending.add(chat)
         self.inbox.put(("turn_settled", chat, str(source or "action")))
 
     def _handle_turn_settled(self, chat: str, source: str) -> None:
         """Evaluate the Behavior Tree on `turn.settled` (`thought_momentum` under `paced_own`).
         Yields immediately if the identity is busy or any higher-priority work is pending."""
+        pending = getattr(self, "_pending_turn_settled", None)
+        if pending is not None:
+            pending.discard(chat)
         if self.closing.is_set() or self.paused or self.paused_own:
             return
         if chat != MAIN or self._is_shared_chat(chat):
@@ -3227,7 +3234,7 @@ class Life(
         today = Date.fromtimestamp(now).isoformat()
         if today != self.day:
             self._reset(today)
-        if self.paused:
+        if self.paused or getattr(self, "_settling", None) or getattr(self, "_pending_turn_settled", None):
             return
         self._sleep_check()
         # Scheduled calendar blocks, due intentions, and tick hooks (learning review / dreaming)
@@ -4040,6 +4047,14 @@ class Life(
                         body.release()
                     self._over(chat, job, notify=False)
                     self._settle_departures_for(chat)
+                    if (
+                        settled_source
+                        and not self.closing.is_set()
+                        and not self.paused
+                        and not had_error
+                        and not was_interrupted
+                    ):
+                        self._emit_turn_settled(chat, settled_source)
                 finally:
                     with self._ready:
                         self._settling.discard(chat)
@@ -4066,8 +4081,6 @@ class Life(
                             e.get("scope") == "world" and not e.get("own") for e in (self.waiting.get(place_chat) or ())
                         ):
                             self.inbox.put(("route_waiting", place_chat))
-                    if settled_source:
-                        self._emit_turn_settled(chat, settled_source)
                     if queued_review and self.alive and done_meta.get("kind") in ("new", "sub"):
                         self.inbox.put(("chat_quiet", chat))
                     self.inbox.put(("tick",))   # what the turn changed (spend, reviews, facts): one look
