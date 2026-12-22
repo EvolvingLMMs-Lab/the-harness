@@ -146,6 +146,8 @@ export const agent = {
     // Self-heal and restart the agent background service in-process; diagnose=true runs a Life-free agent turn.
     recover: (identity, diagnose = false) => post('/api/agent/recover', { identity, diagnose: !!diagnose }),
     // Local multi-agent Commons rooms (SSOT across GUI, TUI, CLI).
+    moments: (identity, page = {}) => get('/api/app/moments', { ...page, identity, viewer: 'owner' }),
+    momentsAct: (op, body = {}) => post('/api/app/moments', { ...body, op, actor_id: 'owner', _write: true }),
     commons: (room = 'lounge', more = {}) => get('/api/agent/commons', { room, ...more }),
     commonsAct: (action, body = {}) => post('/api/agent/commons', { action, ...body }),
     // Passive private Showcase works.

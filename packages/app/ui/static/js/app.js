@@ -15,6 +15,8 @@
 // every 250 ms while the open chat is at work or something was just sent, every 1.5 s
 // otherwise. The list, the life and the approvals are asked every 1.5 s; usage and the models
 // every 10 s. With the page closed the life goes on.
+import { mountUnifiedShell } from './unified_shell.js'
+import { SHELL_PAGES } from './shell_logic.js'
 import { get, post, failed, onReach, unreachable, agent, sessionKey } from './api.js'
 import { esc, tt, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
@@ -672,6 +674,7 @@ async function openChat(chat) {
     const prevChat = app.chat
     if (app.view === 'chat') composer.leave(app)
     if (prevChat && prevChat !== chat) clearHandoff(prevChat)
+    app.shell?.show('work')
     app.view = 'chat'; app.chat = chat
     rememberIdentityChat(app.identity && app.identity.id, chat)
     const hit = app.chats.find((c) => c.chat === chat)
@@ -688,7 +691,7 @@ async function openChat(chat) {
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     ensureChatStream()
     loop()
-    if (identityEpoch === myEpoch && app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
+    if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
 }
 app.openChat = openChat
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
@@ -707,6 +710,7 @@ function openCalendar() {
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
+    app.shell?.show('calendar')
     app.view = 'calendar'; root.dataset.view = 'calendar'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
     settings.closeSettings(app); sidebar.draw(app)
@@ -717,6 +721,7 @@ function openCommons(tab = null) {
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
+    app.shell?.show('work')
     app.view = 'commons'; root.dataset.view = 'commons'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
     settings.closeSettings(app); sidebar.draw(app)
@@ -731,10 +736,24 @@ function openCustomizations(tab = null, opts = {}) {
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
+    app.shell?.show('customize', tab || 'tree')
     app.view = 'customizations'; root.dataset.view = 'customizations'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
     settings.closeSettings(app); sidebar.draw(app)
+    if (app.shell && (tab === 'appearance' || tab === 'modules')) return app.shell.drawTab()
     return customizations.open(app, 'tree', opts)
+}
+// Message and moment pages have no active workspace composer or native webview.
+app.openSocial = (page) => {
+    userNavigated = true
+    if (app.view === 'chat') composer.leave(app)
+    closeChatStream()
+    app.view = page
+    $('.app').dataset.view = page
+    $('.app').classList.remove('side-open')
+    settings.closeSettings(app)
+    panel.syncNativeBrowser(app)
+    app.shell.show(page)
 }
 app.openCustomizations = openCustomizations
 app.openCommons = openCommons
@@ -822,6 +841,7 @@ async function newChat({ place = null, isolation = null, loose = false, base_bra
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
     app.draft = nextDraft
+    app.shell?.show('work')
     app.view = 'chat'
     app.chat = DRAFT_CHAT
     app.loaded[DRAFT_CHAT] = true
@@ -965,6 +985,8 @@ async function loadIdentity(preloaded) {
             effort: current.effort || '',
             model_options: current.model_options || null,
             avatar_preset: current.avatar_preset,
+            iris_skin: current.iris_skin,
+            iris_mounts: current.iris_mounts,
             has_avatar: !!current.has_avatar,
             avatar_mtime: current.avatar_mtime || 0,
             moved: !!current.moved,
@@ -976,6 +998,7 @@ async function loadIdentity(preloaded) {
         }
     }
     app.identities = sortIdentities(raw, app.identity.id)
+    app.refreshShell?.()
 }
 
 function idMenu(anchor) {
@@ -1004,7 +1027,7 @@ function idMenu(anchor) {
     })
 }
 
-async function useIdentity(id) {
+async function useIdentity(id, { destination } = {}) {
     const r = await post('/api/agent/identity', { action: 'use', id })
     if (!r.ok) return said(r)
     rememberIdentityChat(app.identity && app.identity.id, app.chat)
@@ -1019,8 +1042,19 @@ async function useIdentity(id) {
     if (identityEpoch !== epoch) return
     plugins.notifyIdentityChanged(app.identity)
     const listTask = refreshList()
-    const chatTask = openChat(savedChat)
+    // An identity change may complete after the user has navigated elsewhere.
+    // Restore the workspace cursor without opening or marking a hidden thread read.
+    const page = destination?.() || 'work'
     slow({ skipIdentities: true })
+    if (page !== 'work') {
+        app.chat = savedChat
+        if (page === 'customize') openCustomizations(app.shell.tab)
+        else if (page === 'calendar') openCalendar()
+        else app.openSocial(page)
+        await listTask
+        return
+    }
+    const chatTask = openChat(savedChat)
     await Promise.all([listTask, chatTask])
     if (identityEpoch !== epoch || app.identity.id !== id || app.chat !== savedChat || savedChat === 'main') return
     if (Array.isArray(app.chats) && app.chats.length > 0 && resolveRestoredChat(savedChat, app.chats, { draftId: DRAFT_CHAT }) !== savedChat) {
@@ -1127,6 +1161,7 @@ async function list() {
     }
     if (chats) app.chats = chats.chats || []
     if (approvals) app.approvals = approvals.pending || []
+    app.shell?.syncApprovals()
     if (more && JSON.stringify(more) === JSON.stringify(sidebar.query())) sidebar.results(app, extra)
     else sidebar.draw(app)
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
@@ -1161,7 +1196,9 @@ async function slow({ skipIdentities = false } = {}) {
     if (idRows) {
         const raw = Array.isArray(idRows) ? idRows : idRows.identities || []
         app.identities = sortIdentities(raw, app.identity.id)
+        app.refreshShell?.()
     }
+    app.shell?.poll()
     const cur = app.identities.find((x) => x.id === id)
     if (cur && app.usage) {
         if (app.usage.budget_available === false || app.usage.today?.budget_available === false) {
@@ -1267,12 +1304,16 @@ app.editingQueueId = (chat = app.chat) => composer.editingQueueId(app, chat)
 // The frame again in the page's language, on the view that was open.
 function redraw() {
     const section = app.section
+    const tab = app.shell?.tab
     if (app.view === 'chat') composer.leave(app)
     frame()
+    if (app.shell) mountUnifiedShell(app)
     composer.show(app)
     sidebar.draw(app); drawChat(); panel.render(app); panel.syncTerminal(app)
     if (app.view === 'calendar') openCalendar()
-    else if (app.view === 'customizations') openCustomizations()
+    else if (app.view === 'customizations') openCustomizations(tab)
+    else if (app.view === 'messages' || app.view === 'moments') app.openSocial(app.view)
+    else if (app.view === 'commons') openCommons()
     if (section) settings.open(app, section)
     update.draw(app)
 }
@@ -1398,7 +1439,7 @@ function commands() {
         ...(inChat && app.busy(app.chat) ? [{ title: tt('停止生成', 'Stop generation'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
         { title: tt('在当前对话中查找', 'Find in this chat'), group: act, icon: 'search', keys: keys.keysOf('find'), run: find },
         { title: tt('搜索对话', 'Search chats'), group: act, icon: 'search', keys: keys.keysOf('search-chats'), run: () => sidebar.search(app) },
-        { title: tt('收件箱（优先事项）', 'Inbox (Priority)'), group: go, icon: 'inbox', keys: keys.keysOf('inbox'), also: 'inbox priority approvals 通知 待批准 收件箱 优先事项', run: () => sidebar.toggleInbox(app) },
+        { title: tt('收件箱（优先事项）', 'Inbox (Priority)'), group: go, icon: 'inbox', keys: keys.keysOf('inbox'), also: 'inbox priority approvals 通知 待批准 收件箱 优先事项', run: () => app.shell?.inbox() },
         { title: tt('切换当前对话模型…', 'Switch conversation model…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
         ...sidebar.commands(app),
         ...buildViewCommands({
@@ -1622,6 +1663,7 @@ function actions() {
 }
 
 function shortcuts() {
+    for (const page of SHELL_PAGES) keys.bind('page-' + page.id, () => app.shell?.go(page.id))
     keys.bind('palette', () => openPalette(commands()))
     keys.bind('shortcuts', openShortcuts)
     keys.bind('settings', () => (app.section ? settings.closeSettings(app) : settings.open(app, 'general')))
@@ -1632,8 +1674,8 @@ function shortcuts() {
     keys.bind('nav-back', () => app.navBack())
     keys.bind('nav-forward', () => app.navForward())
     keys.bind('find', find)
-    keys.bind('search-chats', () => sidebar.search(app))
-    keys.bind('inbox', () => sidebar.toggleInbox(app))
+    keys.bind('search-chats', () => { app.shell?.go('work'); sidebar.search(app) })
+    keys.bind('inbox', () => app.shell?.inbox())
     // Esc, asked in this order: what is open over the page, then what has the keyboard, then
     // the views, and with nothing left the turn at work
     const within = (selector) => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(selector))
@@ -1656,7 +1698,10 @@ function shortcuts() {
 }
 
 async function main() {
-    const [setRaw, idRows] = await Promise.all([get('/api/app/settings'), get('/api/agent/identities')])
+    const [setRaw, idRows, catalog] = await Promise.all([
+        get('/api/app/settings'), get('/api/agent/identities'), get('/api/agent/presets'),
+    ])
+    app.ownerProfile = { owner_name: catalog?.defaults?.owner_name || '' }
     const set = setRaw || {}
     app.values = set.values || {}; app.schema = set.schema || {}; app.uiPlugins = set.ui_plugins || []; app.chatCommands = set.chat_commands || []
     setLanguage((app.values.general || {}).language)
@@ -1686,12 +1731,17 @@ async function main() {
         return
     }
     await tick()
+    mountUnifiedShell(app)
     const view = new URLSearchParams(location.search).get('view')
     const chat = new URLSearchParams(location.search).get('chat')
     if (!userNavigated) {
         const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats, { draftId: DRAFT_CHAT })
-        await openChat(initialChat)
+        if (!chat && (!view || view === 'messages' || view === 'moments')) {
+            app.chat = initialChat
+            app.openSocial(view || 'messages')
+        } else await openChat(initialChat)
         if (view === 'calendar') openCalendar()
+        else if (view === 'customize') openCustomizations('appearance')
         else if (view && view.startsWith('commons')) openCommons(view.split(':')[1] || null)
         else if (view === 'tree' || (view && view.startsWith('customizations'))) openCustomizations(view === 'tree' ? 'tree' : (view.split(':')[1] || null))
         else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')

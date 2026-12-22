@@ -20,6 +20,11 @@ const { findSelectableScope } = await import('./keys.js')
 const ids = (spec) => spec.map((it) => (it === '-' ? '-' : it.id))
 const byId = (spec, id) => spec.find((it) => it && it !== '-' && it.id === id)
 
+// Assertions below check English action labels, independent of the OS locale.
+globalThis.document ??= { documentElement: {} }
+const { setLanguage } = await import('./i18n.js')
+setLanguage('en')
+
 test('terminal context menu follows T3 Code layout and toggles disabled state cleanly', () => {
     const noSel = buildContextMenuSpec({ terminal: { alive: true, hasSelection: false } })
     assert.deepEqual(ids(noSel), [

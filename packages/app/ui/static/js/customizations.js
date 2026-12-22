@@ -509,7 +509,9 @@ const clearOpModeState = () => {
     resetImportDraft({ clearPreview: true })
 }
 
+let treeRequest = 0
 async function renderTree(app, body) {
+    const request = ++treeRequest, identity = app.identity.id
     if (treeOpIdentity && treeOpIdentity !== app.identity.id) {
         clearOpModeState()
         canvasCollapsed = null
@@ -519,6 +521,7 @@ async function renderTree(app, body) {
         get('/api/agent/tree', { identity: app.identity.id, all: 1 }),
         get('/api/agent/state', { identity: app.identity.id }).catch(() => null),
     ])
+    if (request !== treeRequest || identity !== app.identity.id || body.isConnected === false) return
     if (!got) {
         body.innerHTML = `<header class="cu-head bt-head">${headerBaseHtml()}</header><div class="cu-body">${problem(failed.get('/api/agent/tree'), { retry: 'tree' })}</div>`
         return

@@ -1,0 +1,689 @@
+// The owner inbox. A DM maps to exactly one identity and chat. Rooms are
+// shared Commons rooms; their presence list is not a membership ACL.
+import { agent, post } from './api.js'
+import { esc, tt } from './i18n.js'
+import { icon } from './icons.js'
+import { ask, confirm, menu, copy, toast, selectTriggerHtml, wireSelect } from './ui.js'
+import { sashHtml } from './sash.js'
+import { renderAvatarHtml } from './avatars.js'
+import { prefs } from './prefs.js'
+import { renderAttachments, isImageAttachment } from './attachments.js'
+import { groupReactions, toggleReaction, highlightMentionsHtml, matchMentionTrigger, mentionCandidates } from './commons.js'
+import { directMessages, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, mentionAtEnd, dispatch, directRoute, threadKey } from './talk_logic.js'
+
+const clock = ts => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : ''
+const timeLabel = ts => {
+    if (!ts) return ''
+    const date = new Date(ts * 1000)
+    return date.toDateString() === new Date().toDateString() ? clock(ts) : date.toLocaleDateString([], { month: 'short', day: 'numeric' })
+}
+const btn = (command, glyph, title) => `<button type="button" class="tk-icon" data-tk="${command}" title="${esc(title)}" aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
+const report = r => toast(r.error || r.data?.error || tt('请求失败', 'Request failed'), { error: true, fix: r.fix })
+const tile = (row, size) => `<span class="tk-face">${renderAvatarHtml(row, { size })}</span>`
+const label = row => row.name || row.id
+const last = a => a[a.length - 1]
+const nearEnd = feed => feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 48
+const snippet = m => m.task ? tt('[工作区]', '[Workspace]')
+    : m.files?.length ? (isImageAttachment(m.files[0]) ? tt('[图片]', '[Image]') : tt('[文件]', '[File]')) + ' ' + m.files[0].name
+        : (m.text || '').replace(/\s+/g, ' ').slice(0, 120)
+
+// Keep untouched rows mounted through refresh, including focus, selection and media.
+function reconcile(parent, rows, html) {
+    const old = new Map(Array.from(parent.children, el => [el.dataset.tkKey, el]))
+    let here = parent.firstElementChild
+    for (const row of rows) {
+        const key = row.key
+        let el = old.get(key)
+        const markup = html(row)
+        if (!el || el._tkMarkup !== markup) {
+            const template = document.createElement('template')
+            template.innerHTML = markup
+            const next = template.content.firstElementChild
+            next.dataset.tkKey = key
+            next._tkMarkup = markup
+            if (el) {
+                if (here === el) here = next
+                el.replaceWith(next)
+            }
+            el = next
+        }
+        old.delete(key)
+        if (el !== here) parent.insertBefore(el, here)
+        here = el.nextElementSibling
+    }
+    old.forEach(el => el.remove())
+}
+
+export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
+    const find = s => host.querySelector(s)
+    const threads = new Map()
+    const owner = () => app.ownerProfile?.owner_name || tt('主人', 'Owner')
+    const activeAgents = () => app.identities.filter(i => i.id && !i.moved)
+    const byId = id => activeAgents().find(i => i.id === id)
+    const visible = () => host.getClientRects().length && !document.hidden
+    let current, refreshing, poll = 0, previousUnread, mention, ctrlSend = prefs.get('talk.ctrl', false)
+    const ensure = (id, group, name, chat = 'main') => {
+        const key = threadKey(id, group, chat)
+        if (!threads.has(key)) {
+            const saved = prefs.get('talk.' + key, {})
+            threads.set(key, {
+                ...saved,
+                id, key, group, name, chat, messages: [], pending: [], members: [], files: [], draft: saved.draft || '',
+                time: 0, preview: '', unread: 0, generation: 0, limit: 100,
+            })
+        }
+        const t = threads.get(key)
+        t.name = name
+        return t
+    }
+    const save = t => {
+        const { pinned, muted, hidden, flagged, draft, seen } = t
+        prefs.set('talk.' + t.key, { pinned, muted, hidden, flagged, draft, seen })
+    }
+    host.innerHTML = `
+        <aside class="msg-side">
+          <div class="tk-search"><label>${icon('search', 14)}<input class="msg-search-input" type="search" aria-label="${tt('搜索会话','Search chats')}" placeholder="${tt('搜索','Search')}"></label>
+          ${btn('create', 'plus', tt('新建共享群聊', 'New shared room'))}</div>
+          <div class="tk-list"></div>
+        </aside>
+        ${sashHtml('side')}
+        <main class="us-stage-card msg-main-wrap">
+          <div class="tk-column">
+            <header class="tk-head"><button class="msg-head-toggle" type="button" data-act="side-toggle" aria-label="${tt('展开侧栏','Show sidebar')}">${icon('sidebar',16)}</button><strong></strong><small></small>${btn('detail', 'more', tt('聊天详情', 'Chat details'))}</header>
+            <div class="tk-flow"><div class="tk-feed" tabindex="0" role="log"><button class="tk-older" hidden data-tk="older">${tt('更早消息','Older messages')}</button><div class="tk-rows"></div></div>
+              <button data-tk="first" class="tk-first" hidden></button><button data-tk="end" class="tk-end" hidden></button>
+            </div>
+            <div class="tk-compose">
+              <div class="tk-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="${tt('调整输入区', 'Resize composer')}"></div>
+              <div class="tk-strip"></div>
+              <div class="tk-tools">
+                <button type="button" data-tk="emoji" class="tk-icon" aria-label="${tt('表情','Emoji')}">☺</button>
+                ${btn('file','folder',tt('添加附件','Attach file'))}
+                <input type="file" multiple hidden>
+                ${btn('key','keyboard',tt('发送快捷键','Send shortcut'))}
+              </div>
+              <textarea class="msg-textarea" aria-label="${tt('输入消息','Message')}"></textarea>
+              <button class="tk-send" data-tk="send">${tt('发送','Send')}</button>
+              <div class="tk-mentions" hidden></div>
+            </div>
+          </div>
+          <aside class="tk-drawer" hidden>
+            <div class="tk-head"><strong>${tt('聊天详情','Chat details')}</strong>${btn('detail','close',tt('关闭','Close'))}</div>
+            <div class="tk-options"></div>
+            <div class="tk-search"><label>${icon('search',14)}<input type="search" placeholder="${tt('查找聊天记录','Search messages')}" aria-label="${tt('查找聊天记录','Search messages')}"></label></div>
+            ${selectTriggerHtml({ label:tt('全部','All'), value:'all', cls:'tk-type', attrs:'aria-label="' + tt('消息类型','Message type') + '"' })}
+            <div class="tk-results"></div>
+          </aside>
+        </main>`
+    const input = find('.msg-textarea'), search = find('.msg-search-input'), list = find('.tk-list')
+    const feed = find('.tk-feed'), rows = find('.tk-rows'), drawer = find('.tk-drawer')
+    const mentions = find('.tk-mentions'), files = find('[type=file]'), compose = find('.tk-compose')
+    const first = find('.tk-first'), end = find('.tk-end'), strip = find('.tk-strip')
+    host.addEventListener('error', e => {
+        if (e.target.matches?.('.tk-face img')) e.target.replaceWith(document.createTextNode('◇'))
+    }, true)
+
+    function thumb(t) {
+        if (!t.group) return tile(byId(t.id) || t, 38)
+        const people = [...new Set([...t.messages].reverse().filter(m => !m.mine).map(m => m.sender))].slice(0,4)
+        return `<span class="tk-grid">${people.length ? people.map(id => tile(byId(id) || { id }, 18)).join('') : icon('chat', 19)}</span>`
+    }
+
+    function threadRow(t) {
+        const n = unread(t)
+        const intro = t.draft ? tt('[草稿]', '[Draft]') : t.mentioned && n ? tt('[有人@你]', '[Mention]') : ''
+        return `<button type="button" class="tk-thread${t.pinned ? ' tk-pin' : ''}" aria-current="${current === t}">
+            <span class="tk-pic">${thumb(t)}${n && t.muted ? '<i></i>' : ''}</span>
+            <span class="tk-summary">
+              <span><b>${esc(t.name)}</b><time>${esc(timeLabel(t.time))}</time></span>
+              <span><small>${intro ? `<em>${intro} </em>` : ''}${n && t.muted && !intro ? tt('[' + n + '条] ', '[' + n + '] ') : ''}${esc(t.draft || t.preview)}</small>
+              ${t.muted ? '<span class="tk-muted">◌</span>' : n ? `<em class="tk-count">${n > 99 ? '99+' : n}</em>` : ''}</span>
+            </span></button>`
+    }
+
+    function drawList() {
+        const all = [...threads.values()], sorted = visibleThreads(all, search.value)
+        reconcile(list, sorted, threadRow)
+        list.dataset.empty = tt('没有会话', 'No conversations')
+        const total = unreadTotal(all)
+        if (total !== previousUnread) { previousUnread = total; onUnread(total) }
+    }
+
+    function messageHtml({ message: m, date, divider }) {
+        const t = current
+        const who = m.mine ? owner() : m.name || byId(m.sender)?.name || m.sender
+        const av = m.mine ? `<span class="tk-owner">${esc([...owner()][0])}</span>` : tile(byId(m.sender) || { id: m.sender }, 34)
+        const { imagesHtml, filesHtml } = renderAttachments(m.files, 'message', { identity: t.id, chat: t.chat })
+        const reply = m.reply_preview || (m.reply_to && t.messages.find(r => r.id === m.reply_to))
+        const quote = reply ? `<button data-tk="quote" data-ref="${esc(m.reply_to)}" class="tk-quote">${esc(reply.name || reply.sender)} · ${esc((reply.text || reply.excerpt || '').slice(0,96))}</button>` : ''
+        const reactions = groupReactions(m.reactions).map(g => `<button class="tk-reaction${g.mine ? ' mine' : ''}" title="${esc(g.senders.join(', '))}" data-reaction="${esc(g.reaction)}" ${t.group ? '' : 'disabled'}>${esc(g.reaction)} ${g.count}</button>`).join('')
+        return `<div class="tk-entry" data-message="${esc(m.id)}">
+            ${date ? `<time>${esc(date)}</time>` : ''}${divider ? `<div class="tk-divider">${tt('以下为新消息','New messages')}</div>` : ''}
+            <div class="tk-turn${m.mine ? ' tk-mine' : ''}">
+              <span class="tk-author" data-sender="${esc(m.sender)}" title="${esc(who)}">${av}</span>
+              <div class="tk-content">${t.group && !m.mine ? `<small>${esc(who)}</small>` : ''}
+                ${quote}${m.text ? `<div class="tk-bubble">${highlightMentionsHtml(esc(m.text))}</div>` : ''}
+                ${imagesHtml}${filesHtml}
+                ${m.task ? `<button class="tk-task" data-tk="task">${icon('folder',15)}${esc(m.task.title || tt('工作区','Workspace'))}${icon('right',12)}</button>` : ''}
+                ${reactions}
+              </div>
+              ${m.failed ? btn('retry','retry',tt('重试','Retry')) : m.client && m.pending ? icon('clock',13) : ''}
+            </div></div>`
+    }
+
+    function drawFlow({ reset = false, older = false } = {}) {
+        const t = current
+        find('.tk-column').hidden = !t
+        if (!t) { rows.replaceChildren(); return }
+        find('.tk-head strong').textContent = t.name
+        find('.tk-head small').textContent = t.error ? tt('加载失败 · 点击重试','Unable to load · Retry') :
+            t.group ? tt('共享房间','Shared room') : t.live ? tt('正在输入…','Typing…') :
+                t.busy ? tt('专注中','Busy') : t.status || ''
+        const follow = nearEnd(feed)
+        const anchor = !reset && !follow && [...rows.children].find(e => e.getBoundingClientRect().bottom > feed.getBoundingClientRect().top)
+        const offset = anchor && anchor.getBoundingClientRect().top
+        find('.tk-older').hidden = !t.more
+        const data = [...t.messages, ...t.pending]
+        const model = data.map((m,i) => ({
+            key: m.id, message: m, divider: m.id === t.divider,
+            date: m.time && (!i || m.time - data[i-1].time > 300) ? timeLabel(m.time) + (timeLabel(m.time) === clock(m.time) ? '' : ' ' + clock(m.time)) : '',
+        }))
+        reconcile(rows, model, messageHtml)
+        rows.dataset.empty = t.ready ? tt('暂无消息', 'No messages') : ''
+        if (reset && t.divider) jump(t.divider)
+        else if (reset || (!older && follow)) feed.scrollTop = feed.scrollHeight
+        else if (anchor?.isConnected) feed.scrollTop += anchor.getBoundingClientRect().top - offset
+        if (reset) {
+            first.hidden = !t.divider
+            first.textContent = '↑ ' + (t.hadMention ? tt('有人@你','Mention') : tt(t.startCount+' 条新消息', t.startCount+' new'))
+        }
+        updateEnd()
+        if (!drawer.hidden) details()
+    }
+
+    function jump(id) {
+        const el = [...rows.children].find(x => x.dataset.message === id)
+        if (!el) return toast(tt('请先加载更早消息', 'Load earlier messages first'))
+        feed.scrollTop += el.getBoundingClientRect().top - feed.getBoundingClientRect().top - 8
+        el.animate?.([{ opacity:.3 }, { opacity:1 }], { duration:450 })
+    }
+    function updateEnd() {
+        end.hidden = nearEnd(feed)
+        end.textContent = '↓ ' + (current?.unread ? tt(current.unread+' 条新消息', current.unread+' new') : tt('回到底部','Latest'))
+    }
+
+    function mark(t) {
+        const through = last(t.messages)?.seq
+        if (through != null) t.seen = through
+        if (!t.group && t.unread && through === t.lastUnread) {
+            post('/api/agent/opened', { identity:t.id, chat:t.chat, through }).then(r => { if (!r.ok) report(r) })
+        }
+        t.flagged = t.mentioned = false
+        t.unread = 0
+        save(t)
+    }
+
+    async function load(t, supplied, older = false) {
+        const token = ++t.generation
+        const data = supplied || await (t.group
+            ? agent.commons(t.id, { limit:t.limit })
+            : agent.chat(t.id, t.chat, 0, { limit:t.limit, slim:1, background:0 }))
+        if (t.generation !== token || threads.get(t.key) !== t) return
+        const messages = data && (t.group ? groupMessages(data,t.id) : directMessages(data.records,t.id))
+        if (!messages || (!t.group && data.chat !== t.chat)) {
+            t.error = true
+            if (current === t) drawFlow()
+            return
+        }
+        t.error = false
+        t.ready = true
+        t.more = t.group ? messages.length < t.count : !!data.has_more
+        t.members = data.members || []
+        t.live = !!data.live
+        t.busy = !!data.busy
+        t.lastUnread = data.meta?.last_unread_seq
+        t.messages = messages
+        t.pending = t.pending.filter(item => !messages.some(m => m.client === item.client || m.id === item.serverId))
+        const tail = last(messages)
+        t.time = tail?.time || data.room?.created || 0
+        t.preview = tail ? snippet(tail) : ''
+        if (t.seen == null) {
+            const n = data.meta?.unread || 0
+            const firstReply = messages.filter(m => !m.mine).slice(-n)[0]
+            t.seen = n && firstReply ? firstReply.seq - 1 : tail?.seq || 0
+            save(t)
+        }
+        const fresh = newGroupPosts(messages,t.seen)
+        t.unread = fresh.length
+        t.mentioned = t.group && fresh.some(m => m.mentions?.some(id => ['owner','all'].includes(id)) || /(?:^|\s)@(owner|all|主人)(?:\s|$)/i.test(m.text))
+        if (fresh.length && t.hidden) { t.hidden = false; save(t) }
+        if (t === current) {
+            const follow = visible() && nearEnd(feed)
+            drawFlow({ older })
+            if (follow && t.unread && !older && !t.flagged) mark(t)
+        }
+        drawList()
+    }
+
+    async function sync() {
+        const roster = activeAgents()
+        const available = new Set(roster.map(i => threadKey(i.id,false)))
+        const dm = roster.map(i => ensure(i.id, false, label(i)))
+        const rooms = await agent.commons('lounge', { limit:100 })
+        if (rooms) {
+            for (const info of rooms.rooms) {
+                const t = ensure(info.id, true, '#' + (info.title || info.id).replace(/^#/, ''))
+                t.changed = t.count !== info.message_count || t.time !== info.last_at
+                t.count = info.message_count
+                available.add(t.key)
+            }
+            for (const t of dm) {
+                const status = rooms.members.find(m => m.id === t.id)
+                t.status = status ? (status.online ? tt('在线','Online') : tt('离线','Offline')) : ''
+            }
+        }
+        for (const [k,t] of threads) {
+            if (t.group ? rooms && !available.has(k) : !byId(t.id)) {
+                threads.delete(k)
+                if (t === current) select(null)
+            }
+        }
+        drawList()
+        await Promise.all([...threads.values()].filter(t => t === current || !t.ready ||
+            (t.group ? t.changed : poll % 4 === 0)).map(t =>
+            load(t, t.group && rooms?.room?.id === t.id && t.limit === 100 ? rooms : null)))
+        poll++
+        if (!current && visible()) {
+            const restored = threads.get(prefs.get('talk.current'))
+            await select(restored && !restored.hidden ? restored : visibleThreads([...threads.values()])[0])
+        }
+    }
+
+    function refresh() {
+        if (!refreshing) refreshing = sync().finally(() => { refreshing = null })
+        return refreshing
+    }
+
+    function select(t, reference) {
+        drawer.hidden = true
+        hideMentions()
+        current = t
+        input.value = t?.draft || ''
+        if (t) {
+            if (reference) t.reference = reference
+            prefs.set('talk.current',t.key)
+            t.hidden = false
+            t.startCount = t.unread
+            t.hadMention = t.mentioned
+            t.divider = t.unread ? newGroupPosts(t.messages,t.seen)[0]?.id : null
+            if (visible()) mark(t)
+            composeUI()
+        }
+        drawList()
+        drawFlow({ reset:true })
+        if (t) return load(t)
+    }
+
+    function openDirect(id, receipt) {
+        const agentRow = byId(id)
+        if (!agentRow) return toast(tt('伙伴不可用','Partner unavailable'))
+        const route = directRoute(id,receipt)
+        if (!route) return toast(tt('私聊入口无效','Invalid conversation'))
+        search.value = ''
+        const suffix = route.chat === 'main' ? '' : tt(' · 动态',' · Moments')
+        return select(ensure(id,false,label(agentRow) + suffix,route.chat), route.reference)
+    }
+    search.oninput = drawList
+    feed.onscroll = () => {
+        if (visible() && current?.unread && nearEnd(feed)) { mark(current); drawList() }
+        updateEnd()
+    }
+    list.onclick = e => {
+        const t = threads.get(e.target.closest('[data-tk-key]')?.dataset.tkKey)
+        if (!t) return
+        search.value = ''
+        select(t)
+    }
+    const toggle = (t, key) => { t[key] = !t[key]; save(t); drawList(); if (!drawer.hidden) details() }
+    function threadActions(t) {
+        return [
+            { label:t.pinned ? tt('取消置顶','Unpin') : tt('置顶','Pin'), run:() => toggle(t,'pinned') },
+            { label:unread(t) ? tt('标为已读','Mark read') : tt('标为未读','Mark unread'), run:() => {
+                if (unread(t)) mark(t)
+                else toggle(t,'flagged')
+                drawList()
+            } },
+            { label:t.muted ? tt('取消免打扰','Unmute') : tt('消息免打扰','Mute'), run:() => toggle(t,'muted') },
+            '-',
+            { label:tt('不显示','Hide'), run:() => {
+                mark(t)
+                toggle(t,'hidden')
+                if (t === current) select(visibleThreads([...threads.values()])[0])
+            } },
+        ]
+    }
+    function composeUI() {
+        const t = current
+        find('[data-tk=file]').hidden = t.group
+        input.placeholder = ctrlSend ? tt('输入消息，Ctrl+Enter 发送','Message, Ctrl+Enter to send') : tt('输入消息，Enter 发送，Shift+Enter 换行','Message, Enter to send, Shift+Enter for newline')
+        const ref = t.quote || t.reference
+        strip.innerHTML = (ref ? `<button data-tk="unquote">${esc((ref.text || ref.moment_excerpt || tt('来自动态','From Moments')).slice(0,96))} ×</button>` : '')
+            + t.files.map((f,i) => `<button data-drop="${i}">${esc(f.name)} ×</button>`).join('')
+        find('.tk-send').disabled = !!t.uploading || (!input.value.trim() && !t.files.length)
+    }
+    function edited() {
+        current.draft = input.value
+        save(current)
+        composeUI()
+        drawList()
+    }
+    function hideMentions() {
+        mentions.hidden = true
+        mention = null
+    }
+    function insert(text) {
+        input.setRangeText(text,input.selectionStart,input.selectionEnd,'end')
+        input.focus()
+        edited()
+    }
+    function choose(index) {
+        const { range, items } = mention
+        input.setSelectionRange(range.start,range.end)
+        insert('@' + items[index].id + ' ')
+        hideMentions()
+    }
+    function searchMentions() {
+        hideMentions()
+        if (!current?.group) return
+        const range = matchMentionTrigger(input.value,input.selectionStart)
+        if (!range) return
+        const items = mentionCandidates({ identities:[] }, { members:current.members }, range.query)
+        if (!items.length) return
+        mention = { range, items, index:0 }
+        mentions.innerHTML = items.map((m,i) => `<button data-mention="${i}" aria-selected="${!i}">${esc(m.label)} · @${esc(m.id)}</button>`).join('')
+        mentions.hidden = false
+    }
+    mentions.onmousedown = e => e.preventDefault()
+    mentions.onclick = e => { if (e.target.dataset.mention) choose(+e.target.dataset.mention) }
+    input.oninput = () => { edited(); searchMentions() }
+    input.onblur = hideMentions
+    input.onclick = searchMentions
+    input.onkeydown = e => {
+        if (e.isComposing) return
+        if (mention) {
+            if (e.key === 'Escape') { e.preventDefault(); hideMentions(); return }
+            if (e.key === 'Tab' || e.key === 'Enter') { e.preventDefault(); choose(mention.index); return }
+            if (['ArrowDown','ArrowUp'].includes(e.key)) {
+                e.preventDefault()
+                const n = mention.items.length
+                mention.index = (mention.index + n + (e.key === 'ArrowUp' ? -1 : 1)) % n
+                Array.from(mentions.children).forEach((el,i) => el.setAttribute('aria-selected', i === mention.index))
+                mentions.children[mention.index].scrollIntoView({ block:'nearest' })
+                return
+            }
+            if (e.key.startsWith('Arrow')) hideMentions()
+        }
+        if (current?.group && e.key === 'Backspace' && input.selectionStart === input.selectionEnd) {
+            const start = mentionAtEnd(input.value,input.selectionStart,['all',...current.members.map(m => m.id)])
+            if (start != null) {
+                e.preventDefault()
+                input.setSelectionRange(start,input.selectionStart)
+                insert('')
+                hideMentions()
+            }
+        }
+        if (e.key === 'Enter' && !e.shiftKey && (!ctrlSend || e.ctrlKey || e.metaKey)) {
+            e.preventDefault()
+            send()
+        }
+    }
+    async function upload(t, selection) {
+        if (!t || t.group) return
+        t.uploading = (t.uploading || 0) + 1
+        composeUI()
+        try {
+            for (const file of selection) {
+                const data = await new Promise((resolve,reject) => {
+                    const reader = new FileReader()
+                    reader.onload = () => resolve(reader.result.split(',')[1])
+                    reader.onerror = () => reject(reader.error)
+                    reader.readAsDataURL(file)
+                })
+                const res = await agent.attach(t.id,t.chat,{ name:file.name,type:file.type,data })
+                if (res.ok && res.data?.id) t.files.push(res.data)
+                else report(res)
+            }
+        } catch (e) { report(e) }
+        finally { t.uploading--; if (current === t) composeUI() }
+    }
+    files.onchange = () => { upload(current,[...files.files]); files.value = '' }
+    compose.ondragover = e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }
+    compose.ondrop = e => {
+        if (!e.dataTransfer.files.length) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (current.group) toast(tt('共享群聊只支持文字','Shared rooms support text only'))
+        else upload(current,[...e.dataTransfer.files])
+    }
+    input.onpaste = e => {
+        if (e.clipboardData.files.length) {
+            e.preventDefault()
+            e.stopPropagation()
+            if (current.group) toast(tt('共享群聊只支持文字','Shared rooms support text only'))
+            else upload(current,[...e.clipboardData.files])
+        }
+    }
+    async function deliver(t,m) {
+        m.failed = false
+        if (t === current) { drawFlow(); feed.scrollTop = feed.scrollHeight }
+        const res = await dispatch(agent,t,m,owner())
+        if (!res.ok || res.data?.ok === false || res.data?.error || (t.group && !res.data?.message?.id)) {
+            m.failed = true
+            report(res)
+            if (t === current) drawFlow()
+            return
+        }
+        m.serverId = res.data?.message?.id
+        await load(t)
+    }
+    function send() {
+        const t = current
+        if (find('.tk-send').disabled || !t) return
+        const client = crypto.randomUUID()
+        const quote = t.quote && (!t.group || t.quote.partial) ? '> ' + t.quote.text.split('\n').join('\n> ') + '\n\n' : ''
+        const m = {
+            id:'pending:' + client, mine:true, sender:'owner', pending:true, client,
+            text:quote + input.value.trim(), time:Date.now()/1000, files:t.files,
+            reply_to:t.group && t.quote?.id,
+            source_moment_id:t.reference?.source_moment_id,
+        }
+        t.pending.push(m)
+        t.files = []
+        t.quote = t.reference = null
+        input.value = ''
+        hideMentions()
+        edited()
+        input.focus()
+        deliver(t,m)
+    }
+
+    function results() {
+        const q = drawer.querySelector('input').value.trim().toLowerCase()
+        const kind = drawer.querySelector('.tk-type').dataset.value
+        const subset = current.messages.filter(m => ({
+            all:true, image:m.files.some(isImageAttachment), file:m.files.some(f => !isImageAttachment(f)),
+            link:/https?:\/\//i.test(m.text), task:!!m.task,
+        })[kind] && [m.text, snippet(m), m.task?.title].some(s => s?.toLowerCase().includes(q)))
+        reconcile(find('.tk-results'), subset.reverse().map(m => ({ ...m, key:m.id })), m =>
+            `<button data-ref="${esc(m.id)}" data-tk="quote"><small>${esc(timeLabel(m.time))} · ${esc(m.mine ? owner() : m.name || byId(m.sender)?.name || m.sender)}</small>${esc(snippet(m))}</button>`)
+    }
+    function details() {
+        const t = current
+        const people = t.group ? t.members : [byId(t.id)].filter(Boolean)
+        const actions = threadActions(t)
+        const content = `<div class="tk-people">${people.map(p => `<button data-person="${esc(p.id)}" title="${esc(p.presence || p.id)}">${tile(byId(p.id) || p,34)}<span>${esc(label(p))}</span></button>`).join('')}</div>
+            ${t.group ? `<button data-tk="rename">${tt('修改共享房间名','Rename shared room')}</button>` : ''}
+            <button data-tk="pin">${esc(actions[0].label)}</button><button data-tk="mute">${esc(actions[2].label)}</button>
+            ${t.group ? '' : `<button data-tk="workspace">${icon('folder',14)}${tt('在工作区打开','Open in workspace')}</button>`}`
+        const options = find('.tk-options')
+        if (options._tkMarkup !== content) { options.innerHTML = content; options._tkMarkup = content }
+        results()
+    }
+    drawer.querySelector('input').oninput = results
+    wireSelect(drawer.querySelector('.tk-type'), {
+        options:['all','image','file','link','task'].map((value,i) => ({
+            value, label:tt(['全部','图片','文件','链接','工作区'][i],['All','Images','Files','Links','Workspace'][i]),
+        })),
+        onChange:results,
+    })
+
+    async function roomName(t) {
+        const name = await ask({
+            title:t ? tt('修改共享房间名','Rename shared room') : tt('新建共享群聊','New shared room'),
+            label:tt('群聊名称','Room name'),
+            value:t ? t.name.slice(1) : '',
+            note:t ? '' : tt('此房间向本机 Commons 全体成员开放。','All local Commons members can access this room.'),
+        })
+        if (!name) return
+        const res = await agent.commonsAct(t ? 'rename_room' : 'create_room', { room:t?.id || name, title:name })
+        if (!res.ok || !res.data?.room?.id) return report(res)
+        const info = res.data.room
+        const target = ensure(info.id,true,'#' + info.title)
+        if (!t) { search.value = ''; await select(target) }
+        else { drawList(); drawFlow() }
+        refresh()
+    }
+    async function react(t,m,token) {
+        if (!t.group || !m || m.pending) return
+        const error = await toggleReaction(t.id,m,token,agent.commonsAct,() => load(t))
+        if (error) toast(error,{ error:true })
+    }
+    const personActions = id => {
+        const row = byId(id)
+        return [
+            current.group && { label:'@' + id, run:() => insert('@' + id + ' ') },
+            row && current.group && { label:tt('发消息','Message'), run:() => openDirect(id) },
+            row && { label:tt('查看伙伴档案','View profile'), run:() => openProfile(id) },
+            row && { label:tt('在工作区打开','Open in workspace'), run:() => openWork(id,'main') },
+        ].filter(Boolean)
+    }
+    function messageActions(t,m,node) {
+        const selection = window.getSelection()
+        const selected = selection && node.contains(selection.anchorNode) && node.contains(selection.focusNode) ? selection.toString() : ''
+        const text = selected || m.text
+        const quoted = () => { t.quote = { id:m.id, text:text || snippet(m), partial:!!selected }; composeUI(); input.focus() }
+        return [
+            text && { label:selected ? tt('复制选中','Copy selection') : tt('复制','Copy'), icon:'copy',run:() => copy(text) },
+            { label:selected ? tt('引用选中片段','Quote selection') : tt('引用回复','Reply'), icon:'chat',run:quoted },
+            ...(t.group ? ['👍','❤️','😂','😮','🎉'].map(token => ({ label:token,run:() => react(t,m,token) })) : []),
+            !t.group && { label:tt('在工作区打开','Open in workspace'),run:() => openWork(t.id,t.chat) },
+            t.group && m.mine && { label:tt('删除共享消息','Delete shared message'),danger:true,run:async () => {
+                if (!await confirm({ title:tt('从共享房间永久删除此消息？','Delete this message from the shared room permanently?'),danger:true })) return
+                const r = await agent.commonsAct('delete_message',{ room:t.id,message_id:m.id })
+                if (!r.ok) report(r)
+                else await load(t)
+            } },
+        ]
+    }
+    host.addEventListener('contextmenu', e => {
+        const row = e.target.closest('.tk-thread')
+        const node = e.target.closest('.tk-entry')
+        const sender = e.target.closest('[data-sender]')?.dataset.sender
+        if (e.target.closest('[data-act], a, img[data-att-img]')) return
+        const m = node && current.messages.find(m => m.id === node.dataset.message)
+        const items = row ? threadActions(threads.get(row.dataset.tkKey)) :
+            sender && sender !== 'owner' ? personActions(sender) :
+            m ? messageActions(current,m,node) : null
+        if (!items?.length) return
+        e.preventDefault()
+        e.stopPropagation()
+        menu(row || node,items,{ point:{ x:e.clientX,y:e.clientY }, cls: m && !sender && current.group ? 'tk-reactions-menu' : '' })
+    })
+
+    host.addEventListener('click', e => {
+        const b = e.target.closest('button')
+        if (!b) return
+        const t = current, id = b.closest('[data-message]')?.dataset.message
+        if (b.dataset.drop) { t.files.splice(+b.dataset.drop,1); composeUI() }
+        if (b.dataset.reaction) react(t, t.messages.find(m => m.id === id), b.dataset.reaction)
+        if (b.dataset.person) {
+            const items = personActions(b.dataset.person)
+            if (items.length) menu(b,items)
+        }
+        switch (b.dataset.tk) {
+            case 'create': return roomName(null)
+            case 'detail':
+                drawer.hidden = !drawer.hidden
+                if (!drawer.hidden) details()
+                return
+            case 'older': t.limit += 100; return load(t,null,true)
+            case 'rename': return roomName(t)
+            case 'workspace': return openWork(t.id,t.chat)
+            case 'task': {
+                const m = t.messages.find(m => m.id === id)
+                if (m && !t.group) return openWork(t.id,m.task.chat || m.task.chat_id || t.chat)
+                return
+            }
+            case 'pin': return toggle(t,'pinned')
+            case 'mute': return toggle(t,'muted')
+            case 'send': return send()
+            case 'retry': {
+                const m = t.pending.find(m => m.id === id)
+                if (m?.failed) deliver(t,m)
+                return
+            }
+            case 'file': files.click(); return
+            case 'end': feed.scrollTop = feed.scrollHeight; return
+            case 'first': jump(t.divider); first.hidden = true; return
+            case 'quote': return jump(b.dataset.ref)
+            case 'unquote': t.quote = t.reference = null; return composeUI()
+            case 'key':
+                return menu(b,[false,true].map(value => ({ label:value ? 'Ctrl + Enter' : 'Enter',checked:value === ctrlSend, run:() => {
+                    prefs.set('talk.ctrl', value)
+                    ctrlSend = value
+                    composeUI()
+                } })), { side:'top' })
+            case 'emoji':
+                return menu(b,['😀','😄','😅','🥹','🤔','😮','🥳','🤗','👍','🙏','👏','🙌','🎉','🍀','✨','❤️','☕','🌙'].map(token =>
+                    ({ label:token,run:() => { if (t === current) insert(token) } })),{ side:'top',cls:'tk-emoji-menu' })
+        }
+    })
+    find('.tk-head small').onclick = () => { if (current?.error) load(current) }
+    const grip = find('.tk-grip')
+    function height(h) {
+        const v = Math.max(100,Math.min(360,h))
+        compose.style.setProperty('--tk-height',v + 'px')
+        grip.setAttribute('aria-valuenow',v)
+        prefs.set('talk.height',v)
+    }
+    height(prefs.get('talk.height',110))
+    grip.onpointerdown = e => {
+        const y = e.clientY, start = compose.clientHeight
+        grip.setPointerCapture(e.pointerId)
+        grip.onpointermove = ev => height(start + y - ev.clientY)
+        grip.onlostpointercapture = () => { grip.onpointermove = null }
+    }
+    grip.onkeydown = e => {
+        if (/^Arrow(Up|Down)$/.test(e.key)) {
+            e.preventDefault()
+            height(compose.clientHeight + (e.key === 'ArrowUp' ? 12 : -12))
+        }
+    }
+    grip.ondblclick = () => height(110)
+    host.addEventListener('keydown',e => {
+        if (e.key === 'Escape' && !e.defaultPrevented && !drawer.hidden) drawer.hidden = true
+    })
+    return {
+        refresh, openDirect,
+        nextUnread() {
+            const all = visibleThreads([...threads.values()])
+            const start = all.indexOf(current)+1
+            const next = [...all.slice(start), ...all.slice(0,start)].find(t => unread(t) && !t.muted)
+            if (next) { search.value = ''; select(next); list.querySelector('[aria-current=true]')?.scrollIntoView({ block:'nearest' }) }
+        },
+        markAllRead() {
+            for (const t of threads.values()) if (unread(t)) mark(t)
+            drawList()
+        },
+    }
+}
