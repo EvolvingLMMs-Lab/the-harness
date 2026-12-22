@@ -35,15 +35,12 @@ if str(AVATAR_PKG) not in sys.path:
 
 import harness_avatar  # noqa: E402
 from harness_avatar import (  # noqa: E402
-    ATLAS_ID,
-    ATLAS_SPEC_SHA256,
     BLEND_MODES,
     IRIS_PROJECTION_SCHEMA,
     IRIS_SELF_OBS_SCHEMA,
     IRIS_TARGETS,
     MOUNT_STATE_SCHEMA,
     SKIN_MOUNT_SCHEMA,
-    TRIG_LUT_SHA256,
     AssetError,
     AssetLedger,
     IrisSkin,
