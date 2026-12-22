@@ -207,6 +207,26 @@ class TestGoalContextCompiler(unittest.TestCase):
         self.assertEqual(self.graph.calls, [("prism", 31.5)])
         self.assertEqual(self.obj.readers, ["luna"])
 
+    def test_casual_report_words_in_data_survive_in_the_call_log(self):
+        turns = [{"role": "user", "content": text} for text in ("给我一份进度汇报", "吃了吗")]
+        self.ams.memories[0]["content"] = "旅行前核对检查清单"
+        self.ams.loops[0]["summary"] = "Ask about telemetry"
+        self.obj.summary["posts"] = [{"title": "my checklist", "task_board": "internal-only"}]
+        ctx = self.compile(persona_core="Live Task Board", recent_turns=turns, turn_limit=2)
+        with tempfile.TemporaryDirectory() as root:
+            LLMCallLedger(Path(root)).record(
+                ctx, raw_response="ok", call_id="chat-1", model="offline", ts=32.0,
+                wake_id=None, caused_by={"kind": "owner", "ref_id": "turn-2"},
+            )
+            row = json.loads((Path(root) / "llm_calls.jsonl").read_bytes())
+        self.assertEqual(row["messages"][1:], turns)
+        facts = json.loads(row["messages"][0]["content"])
+        self.assertIn("mem-shared", row["recalled_memory_ids"])
+        self.assertEqual(facts["memories"][0]["content"], "旅行前核对检查清单")
+        self.assertEqual(facts["loops"][0]["summary"], "Ask about telemetry")
+        self.assertEqual(facts["views"]["prism"]["posts"], [{"title": "my checklist"}])
+        self.assertNotIn("Live Task Board", row["system_prompt"])
+
     def test_casual_strips_board_and_telemetry_fields_from_visible_state(self):
         self.obj.summary.update({
             "task_board": {"title": "Live Task Board", "item": "work-item-private"},
