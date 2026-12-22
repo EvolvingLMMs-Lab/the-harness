@@ -634,7 +634,7 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
             self.assertEqual(topology.channel_weights(mid, "chat:main")["ref"], 0.0)
 
             # Now owner actually sends via host.say with source_moment_id:
-            # verify pending metadata stash -> Session record -> SQLite reopen + Moment->DM ref edge.
+            # verify pre-persisted user row + pending metadata stash -> SQLite reopen + Moment->DM ref edge.
             recorded_calls: list[tuple[str, str, str | None]] = []
 
             class _FakeLife:
@@ -646,17 +646,7 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
                 def say(self, chat_id: str, text: str, *, wait: bool = False, files=(), client_id=None):
                     del wait, files
                     recorded_calls.append((chat_id, text, client_id))
-                    meta = pop_pending_message_meta(self.chats, chat_id, client_id)
-                    clean_cid = None if (client_id and str(client_id).startswith("__w2a_meta_")) else client_id
-                    row = self.chats.record(
-                        chat_id,
-                        "user",
-                        text=text,
-                        from_owner=True,
-                        **({"client_id": clean_cid} if clean_cid else {}),
-                        **meta,
-                    )
-                    return {"queued": f"seq:{row['seq']}", "chat": chat_id}
+                    return {"queued": f"job-{len(recorded_calls)}", "chat": chat_id}
 
             fake_life = _FakeLife()
             server = SimpleNamespace(
@@ -676,7 +666,7 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
                         "burst_index": 0,
                     },
                 )
-            self.assertEqual(say_res["queued"], "seq:1")
+            self.assertEqual(say_res["queued"], "job-1")
             self.assertTrue(say_res["message_id"].startswith("msg-"))
             self.assertIs(say_res["has_shared_artifact"], False)
             self.assertEqual(len(recorded_calls), 1)
@@ -751,6 +741,221 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
             Session._normalize_optional_msg_meta(burst_index=-1)
         with self.assertRaises(ValueError):
             Session._normalize_optional_msg_meta(burst_index=True)  # type: ignore[arg-type]
+
+    def test_say_pre_persists_user_row_when_model_fails_before_session_turn(self) -> None:
+        from harness_agent.runtime.life import Life
+
+        agents_dir = self.root / "agents_nomodel"
+        ident = state.create("astra-nomodel", display="Astra", root=agents_dir)
+        personal_dir = self.root / "personal_nomodel"
+        personal_dir.mkdir(parents=True, exist_ok=True)
+        shared_doc = personal_dir / "notes.txt"
+        shared_doc.write_text("Persisted across unconfigured model failure.", encoding="utf-8")
+
+        substrate = SharedSubstrate(
+            personal_dir,
+            persist_dir=self.root / "world_nomodel",
+            clock=self.clock,
+        )
+        topology = EventTopologyGraph(
+            log_path=self.root / "world_nomodel" / "topology_log.jsonl",
+            clock=self.clock,
+        )
+        substrate.subscribe(topology.ingest_event)
+        preview_stub = _ReadOnlyPreviewStub(substrate, self.clock)
+
+        life_obj = Life(ident, model=None, clock=self.clock, orient_on_start=False)
+        app_obj = AppWorldObject(
+            substrate=substrate,
+            persist_dir=self.root / "world_nomodel" / "app_store",
+            moments=self.store,
+            chats=life_obj.chats,
+            primary_agent_id=ident.id,
+            clock=self.clock,
+        )
+        substrate.register_object(app_obj, caused_by={"kind": "wake", "ref_id": "wake-nomodel"})
+        server = SimpleNamespace(
+            _w2a_moments_store=self.store,
+            _w2a_app_object=app_obj,
+            world_substrate=substrate,
+            browser_world_object=preview_stub,
+        )
+        try:
+            pub = self.store.publish(ident.id, text="动态转私聊无模型压测")
+            mid = pub["moment_id"]
+
+            # open_dm + cancel -> 0 messages, 0 ref edges.
+            self.store.dispatch({"op": "open_dm", "actor_id": "owner", "moment_id": mid})
+            self.assertEqual(life_obj.chats.read("main"), [])
+            self.assertEqual(topology.channel_weights(mid, "chat:main")["ref"], 0.0)
+
+            # Confirm send via host.say(wait=True): life._model fails BEFORE Session.turn runs.
+            with mock.patch.object(agent_host, "_life", return_value=life_obj):
+                say_res = agent_host.say(
+                    server,
+                    {
+                        "identity": ident.id,
+                        "chat": "main",
+                        "text": "无模型时刷新也不丢消息",
+                        "source_moment_id": mid,
+                        "burst_id": "nomodel-burst-1",
+                        "burst_index": 0,
+                        "uris": ["notes.txt"],
+                        "wait": True,
+                    },
+                )
+            msg_id = say_res["message_id"]
+            self.assertTrue(msg_id.startswith("msg-"))
+            self.assertIs(say_res["has_shared_artifact"], True)
+
+            records_now = life_obj.chats.read("main")
+            user_rows = [r for r in records_now if r.get("event") == "user"]
+            error_rows = [r for r in records_now if r.get("event") == "error"]
+            self.assertEqual(len(user_rows), 1)
+            self.assertGreaterEqual(len(error_rows), 1)
+            self.assertEqual(user_rows[0]["id"], msg_id)
+            self.assertEqual(user_rows[0]["message_id"], msg_id)
+            self.assertEqual(user_rows[0]["source_moment_id"], mid)
+            self.assertIs(user_rows[0]["has_shared_artifact"], True)
+
+            # Verify SharedSubstrate incoming_message & ref events match exact persisted msg_id.
+            inc_ev = next(
+                e
+                for e in reversed(substrate.events_since(0))
+                if e.kind == "object.exogenous"
+                and (e.payload or {}).get("exogenous_kind") == "incoming_message"
+            )
+            self.assertEqual(inc_ev.payload["message_id"], msg_id)
+            self.assertEqual(inc_ev.caused_by, {"kind": "exogenous", "ref_id": msg_id})
+            self.assertGreater(topology.channel_weights(mid, "chat:main")["ref"], 0.0)
+
+            # Owner preview by original msg-<12hex> works even though model never started.
+            prev_res = agent_host.artifact_preview(server, {"message_id": msg_id})
+            self.assertTrue(prev_res["ok"])
+            self.assertEqual(prev_res["source_id"], msg_id)
+            self.assertIn("Persisted across unconfigured model failure.", prev_res["text_excerpt"])
+        finally:
+            life_obj.close()
+            life_obj.chats.close()
+            topology.close()
+
+        # Fresh SQLite reopen after refresh/restart still returns the exact msg-<12hex> user row.
+        reopened = Chats(ident)
+        try:
+            reopened_users = [r for r in reopened.read("main") if r.get("event") == "user"]
+            self.assertEqual(len(reopened_users), 1)
+            self.assertEqual(reopened_users[0]["id"], msg_id)
+            self.assertEqual(reopened_users[0]["message_id"], msg_id)
+            self.assertEqual(reopened_users[0]["source_moment_id"], mid)
+            self.assertIs(reopened_users[0]["has_shared_artifact"], True)
+        finally:
+            reopened.close()
+
+    def test_say_followed_by_real_session_turn_writes_single_user_row_without_duplication(
+        self,
+    ) -> None:
+        from harness_agent.runtime.life import Life
+
+        class _StubModelReply:
+            def __init__(self, text: str) -> None:
+                self.text = text
+                self.reasoning = ""
+                self.tool_calls: list[Any] = []
+                self.usage = {"input_tokens": 12, "output_tokens": 6, "cost_usd": 0.0}
+                self.seconds = 0.01
+
+        class _StubChatModel:
+            model = "stub-scripted"
+            images = False
+            uses_native_tools = False
+
+            def __init__(self, replies: list[str]) -> None:
+                self._replies = list(replies)
+                self.calls = 0
+
+            def complete(self, system: str, messages: list[dict[str, Any]]) -> _StubModelReply:
+                del system, messages
+                idx = min(self.calls, len(self._replies) - 1)
+                self.calls += 1
+                return _StubModelReply(self._replies[idx])
+
+        agents_dir = self.root / "agents_dedup"
+        ident = state.create("astra-dedup", display="Astra", root=agents_dir)
+        stub_model = _StubChatModel(["收到明暗对比反馈", "直调回复也正常"])
+        substrate = SharedSubstrate(
+            self.root / "personal_dedup",
+            persist_dir=self.root / "world_dedup",
+            clock=self.clock,
+        )
+        topology = EventTopologyGraph(
+            log_path=self.root / "world_dedup" / "topology_log.jsonl",
+            clock=self.clock,
+        )
+        substrate.subscribe(topology.ingest_event)
+        life_obj = Life(
+            ident,
+            model=lambda *_a, **_kw: stub_model,
+            clock=self.clock,
+            orient_on_start=False,
+        )
+        app_obj = AppWorldObject(
+            substrate=substrate,
+            persist_dir=self.root / "world_dedup" / "app_store",
+            moments=self.store,
+            chats=life_obj.chats,
+            primary_agent_id=ident.id,
+            clock=self.clock,
+        )
+        substrate.register_object(app_obj, caused_by={"kind": "wake", "ref_id": "wake-dedup"})
+        server = SimpleNamespace(
+            _w2a_moments_store=self.store,
+            _w2a_app_object=app_obj,
+            world_substrate=substrate,
+        )
+        try:
+            pub = self.store.publish(ident.id, text="真实 Session 去重联测")
+            mid = pub["moment_id"]
+
+            with mock.patch.object(agent_host, "_life", return_value=life_obj):
+                say_res = agent_host.say(
+                    server,
+                    {
+                        "identity": ident.id,
+                        "chat": "main",
+                        "text": "真实 Session 跑通绝不双写 user 行",
+                        "source_moment_id": mid,
+                        "burst_id": "dedup-burst-1",
+                        "burst_index": 0,
+                        "wait": True,
+                    },
+                )
+            self.assertEqual(say_res["answer"], "收到明暗对比反馈")
+            msg_id = say_res["message_id"]
+            self.assertTrue(msg_id.startswith("msg-"))
+
+            rows = life_obj.chats.read("main")
+            user_rows = [r for r in rows if r.get("event") == "user"]
+            reply_rows = [r for r in rows if r.get("event") == "reply"]
+            self.assertEqual(len(user_rows), 1)
+            self.assertEqual(len(reply_rows), 1)
+            self.assertEqual(user_rows[0]["id"], msg_id)
+            self.assertEqual(user_rows[0]["message_id"], msg_id)
+            self.assertEqual(user_rows[0]["source_moment_id"], mid)
+            self.assertEqual(user_rows[0]["burst_id"], "dedup-burst-1")
+            self.assertEqual(user_rows[0]["burst_index"], 0)
+            self.assertEqual(user_rows[0]["msg_index"], 0)
+            self.assertGreater(topology.channel_weights(mid, "chat:main")["ref"], 0.0)
+
+            # Direct Life.say / Session.turn without host.say still writes its user row normally.
+            direct_res = life_obj.say("main", "不经 host.say 直接发送", wait=True)
+            self.assertEqual(direct_res["answer"], "直调回复也正常")
+            rows_after = life_obj.chats.read("main")
+            self.assertEqual(len([r for r in rows_after if r.get("event") == "user"]), 2)
+            self.assertEqual(len([r for r in rows_after if r.get("event") == "reply"]), 2)
+        finally:
+            life_obj.close()
+            life_obj.chats.close()
+            topology.close()
 
 
 class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
@@ -893,6 +1098,402 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
                 reloaded.read_room("w2-review", actor_id="astra")
         finally:
             reloaded.close()
+
+    def test_explicit_room_can_read_flag_and_non_member_manager_activity_redaction(self) -> None:
+        self.space.register_member("reed", "Reed")
+        self.space.register_member("luna", "Luna")
+        created_ts = self.clock()
+
+        created = agent_host.commons(
+            self.server,
+            {
+                "action": "create_room",
+                "actor_id": "reed",
+                "room": "peers",
+                "title": "Peers Only",
+                "members": ["reed", "luna"],
+                "workspace": "harness-policy",
+            },
+        )
+        self.assertTrue(created["ok"])
+        self.assertTrue(created["can_manage"])
+        self.assertTrue(created["can_read"])
+        self.assertTrue(created["room"]["can_read"])
+
+        self.clock.advance(42.0)
+        msg_res = agent_host.commons(
+            self.server,
+            {
+                "action": "send",
+                "actor_id": "reed",
+                "owner_name": "Reed",
+                "room": "peers",
+                "text": "TOP_SECRET_PEER_SUMMARY",
+            },
+        )
+        msg_ts = msg_res["message"]["time"]
+        self.assertGreater(msg_ts, created_ts)
+
+        # Unauthenticated / empty actor_id must NOT bypass explicit room membership.
+        for empty_actor in (None, ""):
+            self.assertNotIn(
+                "peers",
+                [r["id"] for r in self.space.list_rooms(actor_id=empty_actor)],
+            )
+            with self.assertRaises(CommonsAccessError):
+                self.space.read_room("peers", actor_id=empty_actor)
+            with self.assertRaises(CommonsAccessError):
+                self.space.room_info("peers", actor_id=empty_actor)
+            with self.assertRaises(CommonsAccessError):
+                self.space.ensure_room("peers", actor_id=empty_actor)
+
+        # Owner has management rights (can_manage=True) but is NOT in explicit members:
+        # can_read MUST be False and 100% of message activity MUST be redacted to 0-message defaults!
+        owner_rooms = self.space.list_rooms(actor_id="owner")
+        lounge_row = next(r for r in owner_rooms if r["id"] == "lounge")
+        peers_row = next(r for r in owner_rooms if r["id"] == "peers")
+        self.assertTrue(lounge_row["can_read"])
+        self.assertTrue(peers_row["can_manage"])
+        self.assertFalse(peers_row["can_read"])
+        self.assertEqual(peers_row["members"], ["reed", "luna"])
+        self.assertEqual(peers_row["workspace"], "harness-policy")
+        self.assertEqual(peers_row["message_count"], 0)
+        self.assertEqual(peers_row["last_at"], created_ts)
+        self.assertIsNone(peers_row["last_speaker"])
+        self.assertEqual(peers_row["last_preview"], "")
+        self.assertNotIn("high_seq", peers_row)
+        self.assertNotIn("TOP_SECRET_PEER_SUMMARY", json.dumps(owner_rooms))
+
+        owner_info = self.space.room_info("peers", actor_id="owner")
+        self.assertTrue(owner_info["can_manage"])
+        self.assertFalse(owner_info["can_read"])
+        self.assertNotIn("high_seq", owner_info)
+        self.assertEqual(
+            self.space.room_relay_state("peers", identity_id="owner"),
+            {"status": "empty", "new_after_me": 0, "addressed_after_me": 0, "summary": ""},
+        )
+
+        # Host GET without room selects readable #lounge while listing redacted peers;
+        # explicit GET ?room=peers for non-member owner raises forbidden!
+        owner_overview = agent_host.commons(self.server, {"actor_id": "owner"})
+        self.assertEqual(owner_overview["room"]["id"], "lounge")
+        overview_peers = next(r for r in owner_overview["rooms"] if r["id"] == "peers")
+        self.assertFalse(overview_peers["can_read"])
+        self.assertEqual(overview_peers["last_preview"], "")
+        with self.assertRaises(Problem) as ctx_forbid:
+            agent_host.commons(self.server, {"room": "peers", "actor_id": "owner"})
+        self.assertEqual(ctx_forbid.exception.code, "forbidden")
+
+        # Adding owner makes can_read=True and reveals activity; removing owner redacts again!
+        added_owner = agent_host.commons(
+            self.server,
+            {"action": "add_room_member", "room": "peers", "member_id": "owner", "actor_id": "owner"},
+        )
+        self.assertTrue(added_owner["can_manage"])
+        self.assertTrue(added_owner["can_read"])
+        peers_readable = next(r for r in added_owner["rooms"] if r["id"] == "peers")
+        self.assertTrue(peers_readable["can_read"])
+        self.assertEqual(peers_readable["message_count"], 1)
+        self.assertEqual(peers_readable["last_speaker"], "Reed")
+        self.assertEqual(peers_readable["last_preview"], "TOP_SECRET_PEER_SUMMARY")
+        self.assertEqual(peers_readable["last_at"], msg_ts)
+
+        removed_owner = agent_host.commons(
+            self.server,
+            {"action": "remove_room_member", "room": "peers", "member_id": "owner", "actor_id": "owner"},
+        )
+        self.assertTrue(removed_owner["can_manage"])
+        self.assertFalse(removed_owner["can_read"])
+        peers_redacted_again = next(r for r in removed_owner["rooms"] if r["id"] == "peers")
+        self.assertFalse(peers_redacted_again["can_read"])
+        self.assertEqual(peers_redacted_again["message_count"], 0)
+        self.assertEqual(peers_redacted_again["last_at"], created_ts)
+        self.assertIsNone(peers_redacted_again["last_speaker"])
+        self.assertEqual(peers_redacted_again["last_preview"], "")
+
+    def test_same_life_instance_revocation_immediately_hides_room_and_denies_all_room_ops(
+        self,
+    ) -> None:
+        from harness_agent.runtime.life import Life
+
+        agents_dir = self.root / "agents_live_revoke"
+        reed_ident = state.create("reed", display="Reed", root=agents_dir)
+        luna_ident = state.create("luna", display="Luna", root=agents_dir)
+        carbon_ident = state.create("carbon", display="Carbon", root=agents_dir)
+
+        commons_dir = self.root / "commons_live_revoke"
+        # Use separate CommonsSpace instances pointing at the exact same directory to mirror
+        # an HTTP host endpoint mutating rooms.json while an already-running Life holds its instance!
+        http_space = CommonsSpace(commons_dir, clock=self.clock)
+        reed_space = CommonsSpace(commons_dir, clock=self.clock)
+        luna_space = CommonsSpace(commons_dir, clock=self.clock)
+        carbon_space = CommonsSpace(commons_dir, clock=self.clock)
+
+        reed_life = Life(
+            reed_ident,
+            clock=self.clock,
+            orient_on_start=False,
+            commons_space=reed_space,
+        )
+        luna_life = Life(
+            luna_ident,
+            clock=self.clock,
+            orient_on_start=False,
+            commons_space=luna_space,
+        )
+        carbon_life = Life(
+            carbon_ident,
+            clock=self.clock,
+            orient_on_start=False,
+            commons_space=carbon_space,
+        )
+        try:
+            # 1. Reed creates restricted room `peers` (members=["reed", "luna"]) via Life commons_action.
+            create_res = reed_life.commons_action(
+                "main",
+                {
+                    "op": "create_room",
+                    "room": "peers",
+                    "title": "Peers Restricted",
+                    "members": ["reed", "luna"],
+                },
+            )
+            self.assertTrue(create_res["ok"])
+            self.assertEqual(create_res["room"]["creator"], "reed")
+            self.assertEqual(create_res["room"]["members"], ["reed", "luna"])
+
+            # Reed posts a test share message and a shared file via HTTP CommonsSpace.
+            shared_msg = http_space.post_message(
+                "peers",
+                "peer-only test share before revocation",
+                sender_id="reed",
+                sender_name="Reed",
+            )
+            shared_msg_id = shared_msg["id"]
+            http_space.write_file(
+                "peers/notes.md",
+                "initial peer note",
+                sender_id="luna",
+                sender_name="Luna",
+            )
+
+            room_seat = "place-commons-room-peers"
+            luna_life.chats.ensure(
+                room_seat,
+                kind="place",
+                title="Commons · #Peers Restricted",
+                place="commons",
+                thing="room:peers",
+            )
+
+            # 2. While Luna is a member, Luna's Life lists `peers`, reads the exact message ID,
+            #    and succeeds across all 4 file-op contexts (i..iv); non-member Carbon is denied.
+            luna_rooms_before = luna_life.commons_action("main", {"op": "rooms"})["rooms"]
+            luna_peers_before = next(
+                (r for r in luna_rooms_before if r["id"] == "peers"),
+                None,
+            )
+            self.assertIsNotNone(luna_peers_before)
+            assert luna_peers_before is not None
+            self.assertTrue(luna_peers_before["can_read"])
+            self.assertEqual(luna_peers_before["message_count"], 1)
+
+            luna_read_before = luna_life.commons_action(
+                "main",
+                {"op": "read", "room": "peers"},
+            )
+            self.assertEqual(
+                [m["id"] for m in luna_read_before["messages"]],
+                [shared_msg_id],
+            )
+
+            for ctx_chat, ctx_extra in (
+                (room_seat, {"room": "peers"}),  # (i) in-room explicit room
+                (room_seat, {}),                 # (ii) in-room omitted room
+                ("main", {"room": "peers"}),     # (iii) private main explicit room
+                ("main", {}),                    # (iv) private main omitted room (global control)
+            ):
+                self.assertIn(
+                    "peers/notes.md",
+                    [
+                        f["path"]
+                        for f in luna_life.commons_action(
+                            ctx_chat, {"op": "files", **ctx_extra}
+                        )["files"]
+                    ],
+                )
+                rf_ok = luna_life.commons_action(
+                    ctx_chat, {"op": "read_file", "path": "peers/notes.md", **ctx_extra}
+                )
+                self.assertTrue(rf_ok.get("ok"))
+
+            carbon_rooms = carbon_life.commons_action("main", {"op": "rooms"})["rooms"]
+            self.assertNotIn("peers", [r["id"] for r in carbon_rooms])
+            carbon_read = carbon_life.commons_action("main", {"op": "read", "room": "peers"})
+            self.assertFalse(carbon_read.get("ok", True))
+            self.assertIn("not a member", str(carbon_read.get("error") or ""))
+
+            # 3. Reed removes Luna via HTTP CommonsSpace (`remove_room_member`).
+            rev_res = http_space.remove_room_member("peers", "luna", actor_id="reed")
+            self.assertEqual(rev_res["members"], ["reed"])
+            self.assertNotIn("peers", [r["id"] for r in http_space.list_rooms(actor_id="luna")])
+
+            # 4. Pause queue consumption (`luna_life.pause()`) per #808 and verify on the
+            #    EXACT SAME already-running `luna_life` instance:
+            #    - `rooms` immediately stops listing `peers`
+            #    - `read` & `room_info` deny access
+            #    - `send` & `react` from private `main` specify `room="peers"` reject BEFORE
+            #      enqueueing (pending queue delta == 0, waiting delta == 0, room msg delta == 0!)
+            #    - room-seat `send` / `react` deny access
+            #    - file ops (`files`, `read_file`, `write_file`, `delete_file`) reject in contexts
+            #      (i), (ii), (iii) with 0 queue delta, while global control (iv) stays allowed!
+            luna_life.pause()
+            queued_before = len(luna_life._queued)
+            seat_q_before = len(luna_life.queues.get(room_seat) or ())
+            waiting_before = len(luna_life.waiting.get(room_seat) or ())
+            handoffs_before = len(luna_life._pending_room_handoffs.get(room_seat) or ())
+            seat_records_before = len(luna_life.chats.read(room_seat))
+            room_msgs_before = len(http_space.read_room("peers", actor_id="reed")["messages"])
+
+            luna_rooms_after = luna_life.commons_action("main", {"op": "rooms"})["rooms"]
+            self.assertNotIn("peers", [r["id"] for r in luna_rooms_after])
+
+            luna_read_after = luna_life.commons_action(
+                "main",
+                {"op": "read", "room": "peers"},
+            )
+            self.assertNotIn("messages", luna_read_after)
+            self.assertFalse(luna_read_after.get("ok", True))
+            self.assertIn("not a member", str(luna_read_after.get("error") or ""))
+            self.assertNotIn("peer-only test share", json.dumps(luna_read_after))
+
+            luna_info_after = luna_life.commons_action(
+                "main",
+                {"op": "room_info", "room": "peers"},
+            )
+            self.assertFalse(luna_info_after.get("ok", True))
+            self.assertIn("error", luna_info_after)
+
+            luna_ws_send = luna_life.commons_action(
+                "main",
+                {"op": "send", "room": "peers", "text": "attempt from main after revoke"},
+            )
+            self.assertFalse(luna_ws_send.get("ok", True))
+            self.assertIn("not a member", str(luna_ws_send.get("error") or ""))
+
+            luna_ws_react = luna_life.commons_action(
+                "main",
+                {"op": "react", "room": "peers", "message_id": shared_msg_id, "reaction": "ok"},
+            )
+            self.assertFalse(luna_ws_react.get("ok", True))
+            self.assertIn("not a member", str(luna_ws_react.get("error") or ""))
+
+            for seat_res in (
+                luna_life.commons_action(
+                    room_seat,
+                    {"op": "send", "room": "peers", "text": "attempt in seat after revoke"},
+                ),
+                luna_life.send_message(room_seat, {"text": "direct send after revoke"}),
+                luna_life.commons_action(
+                    room_seat,
+                    {"op": "react", "room": "peers", "message_id": shared_msg_id, "reaction": "ok"},
+                ),
+                luna_life.react_message(
+                    room_seat,
+                    {"message_id": shared_msg_id, "reaction": "ok"},
+                ),
+            ):
+                self.assertFalse(seat_res.get("ok", True))
+                self.assertIn("not a member", str(seat_res.get("error") or ""))
+
+            # File ops in contexts (i), (ii), and (iii) MUST all reject after revocation!
+            for denied_chat, denied_extra in (
+                (room_seat, {"room": "peers"}),  # (i) in-room explicit room
+                (room_seat, {}),                 # (ii) in-room omitted room
+                ("main", {"room": "peers"}),     # (iii) private main explicit room
+            ):
+                for file_req in (
+                    {"op": "files", **denied_extra},
+                    {"op": "read_file", "path": "peers/notes.md", **denied_extra},
+                    {
+                        "op": "write_file",
+                        "path": "peers/notes.md",
+                        "content": "\nblocked",
+                        "append": True,
+                        **denied_extra,
+                    },
+                    {"op": "delete_file", "path": "peers/notes.md", **denied_extra},
+                ):
+                    f_res = luna_life.commons_action(denied_chat, file_req)
+                    self.assertFalse(f_res.get("ok", True), (denied_chat, file_req, f_res))
+                    self.assertIn("not a member", str(f_res.get("error") or ""))
+
+            # Strict pre-enqueue zero-delta assertions (#808)!
+            self.assertEqual(len(luna_life._queued), queued_before)
+            self.assertEqual(len(luna_life.queues.get(room_seat) or ()), seat_q_before)
+            self.assertEqual(len(luna_life.waiting.get(room_seat) or ()), waiting_before)
+            self.assertEqual(len(luna_life._pending_room_handoffs.get(room_seat) or ()), handoffs_before)
+            self.assertEqual(len(luna_life.chats.read(room_seat)), seat_records_before)
+            self.assertEqual(
+                len(http_space.read_room("peers", actor_id="reed")["messages"]),
+                room_msgs_before,
+            )
+
+            # Context (iv) global control: private `main` WITHOUT `room` still accesses global files!
+            global_files = luna_life.commons_action("main", {"op": "files"})
+            self.assertIn("peers/notes.md", [f["path"] for f in global_files["files"]])
+            global_read = luna_life.commons_action(
+                "main", {"op": "read_file", "path": "peers/notes.md"}
+            )
+            self.assertTrue(global_read["ok"])
+            global_write = luna_life.commons_action(
+                "main",
+                {
+                    "op": "write_file",
+                    "path": "global/status.md",
+                    "content": "global workspace file ok",
+                },
+            )
+            self.assertTrue(global_write["ok"])
+            global_del = luna_life.commons_action(
+                "main",
+                {"op": "delete_file", "path": "global/status.md"},
+            )
+            self.assertTrue(global_del["ok"])
+
+            # 5. Re-add Luna via HTTP CommonsSpace -> same `luna_life` immediately regains access!
+            readd_res = http_space.add_room_member("peers", "luna", actor_id="reed")
+            self.assertEqual(readd_res["members"], ["reed", "luna"])
+            self.assertIn(
+                "peers",
+                [r["id"] for r in luna_life.commons_action("main", {"op": "rooms"})["rooms"]],
+            )
+            self.assertEqual(
+                [
+                    m["id"]
+                    for m in luna_life.commons_action(
+                        "main", {"op": "read", "room": "peers"}
+                    )["messages"]
+                ],
+                [shared_msg_id],
+            )
+            readd_read_file = luna_life.commons_action(
+                "main",
+                {"op": "read_file", "room": "peers", "path": "peers/notes.md"},
+            )
+            self.assertTrue(readd_read_file["ok"])
+            readd_ws_send = luna_life.commons_action(
+                "main",
+                {"op": "send", "room": "peers", "text": "back in peers after re-add"},
+            )
+            self.assertTrue(readd_ws_send["ok"])
+            self.assertTrue(readd_ws_send["routed_to_room_seat"])
+        finally:
+            for lf in (reed_life, luna_life, carbon_life):
+                lf.close()
+                lf.chats.close()
+            for sp in (http_space, reed_space, luna_space, carbon_space):
+                sp.close()
 
 
 class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):

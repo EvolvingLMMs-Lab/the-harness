@@ -683,8 +683,9 @@ def _merge_commons_room_history(found, name: str, records: list[dict], *, limit:
     room = room_of(name)
     if not room:
         return records
+    ident_id = str(getattr(getattr(found, "identity", None), "id", "") or "").strip() or None
     try:
-        room_data = space.read_room(room, limit=0)
+        room_data = space.read_room(room, limit=0, actor_id=ident_id)
     except Exception:
         return records
     messages = room_data.get("messages") or []
@@ -1137,22 +1138,56 @@ def _prepare_message_meta_for_chat(server, found, chat_id: str, body: dict) -> t
         )
     except (ValueError, TypeError) as err:
         raise Problem(str(err), "provide valid source_moment_id / burst_id / burst_index", code="bad_request") from None
-    has_non_default = bool(
-        meta.get("source_moment_id")
-        or meta.get("burst_id")
-        or "burst_index" in meta
-        or meta.get("has_shared_artifact")
-        or meta.get("uris")
-        or meta.get("source_ref") is not None
-    )
-    if eff_cid or has_non_default:
+    chats_obj = getattr(found, "chats", None)
+    if chats_obj is not None:
         if not eff_cid:
             eff_cid = f"__w2a_meta_{uuid.uuid4().hex[:12]}"
         stashed_meta = {"id": msg_id, "message_id": msg_id, **meta}
-        chats_obj = getattr(found, "chats", None)
-        if chats_obj is not None:
-            register_pending_message_meta(chats_obj, chat_id, eff_cid, stashed_meta)
+        register_pending_message_meta(chats_obj, chat_id, eff_cid, stashed_meta)
     return eff_cid, msg_id, meta, resolved_uris, norm_sref, has_art
+
+
+def _pre_persist_owner_user_message(
+    found,
+    *,
+    chat_id: str,
+    text,
+    raw_files,
+    eff_cid: str | None,
+    msg_id: str,
+    msg_meta: dict,
+    has_art: bool,
+) -> dict | None:
+    """Persist the inbound owner `user` message into `chats.db` with its opaque `msg-<12hex>` ID
+    prior to emitting `WorldEvent`s or waking the model (`life._model` / `Session.turn`).
+
+    Validates the exact preconditions `Life.say` / `Life.steer` enforce (`text`/`files`,
+    `chat_id in chats.ids()`, valid `attachments`) so invalid requests fail closed with zero DB rows.
+    """
+    from harness_agent.places.chats import Chats
+    from harness_agent.runtime.session import Session
+
+    files_seq = list(raw_files or ())
+    if not isinstance(text, str) or (not text.strip() and not files_seq):
+        return None
+    chats_obj = getattr(found, "chats", None)
+    if not isinstance(chats_obj, Chats):
+        return None
+    if chat_id not in chats_obj.ids():
+        return None
+    attached = chats_obj.attachments(chat_id, files_seq) if files_seq else []
+    clean_cid = None if (eff_cid and eff_cid.startswith("__w2a_meta_")) else eff_cid
+    record_fields = {
+        **msg_meta,
+        "text": text,
+        "from_owner": True,
+        "id": msg_id,
+        "message_id": msg_id,
+        "has_shared_artifact": has_art,
+        **({"client_id": clean_cid} if clean_cid else {}),
+        **({"files": Session._serialize_user_files(attached)} if attached else {}),
+    }
+    return chats_obj.record(chat_id, "user", **record_fields)
 
 
 def _emit_owner_say_world_event(
@@ -1165,6 +1200,7 @@ def _emit_owner_say_world_event(
     uris: list[str] | None = None,
     source_ref=None,
     queued_id: str | None = None,
+    server_ts: float | None = None,
 ) -> None:
     import contextlib
 
@@ -1186,6 +1222,7 @@ def _emit_owner_say_world_event(
             burst_index=int(msg_meta.get("burst_index") or 0),
             source_ref=source_ref,
             uris=tuple(uris or ()),
+            server_ts=server_ts,
             persist_chat=False,
         )
 
@@ -1196,30 +1233,55 @@ def say(server, body):
     chat (attach), given to the model with the message."""
     found = _life(server, body)
     chat_id = str(body.get("chat") or "main").strip() or "main"
-    text = body["text"]
-    if body.get("place"):
+    raw_text = body["text"]
+    raw_files = body.get("files") or ()
+    text = raw_text
+    if body.get("place") and isinstance(raw_text, str) and (raw_text.strip() or bool(raw_files)):
         # The composer's choice of where the work is done (the main conversation's picker).
-        text = f"{text}\n\n(Work in the place {body['place']}.)"
+        text = f"{raw_text}\n\n(Work in the place {body['place']}.)"
     eff_cid, msg_id, msg_meta, resolved_uris, norm_sref, has_art = _prepare_message_meta_for_chat(
         server, found, chat_id, body
     )
+    pre_row = _pre_persist_owner_user_message(
+        found,
+        chat_id=chat_id,
+        text=text,
+        raw_files=raw_files,
+        eff_cid=eff_cid,
+        msg_id=msg_id,
+        msg_meta=msg_meta,
+        has_art=has_art,
+    )
+    if pre_row is not None:
+        _emit_owner_say_world_event(
+            server,
+            found,
+            chat_id=chat_id,
+            text=str(text or ""),
+            msg_meta=msg_meta,
+            uris=resolved_uris,
+            source_ref=norm_sref,
+            queued_id=msg_id,
+            server_ts=pre_row.get("time") if isinstance(pre_row, dict) else None,
+        )
     res = found.say(
         chat_id,
         text,
         wait=bool(body.get("wait")),
-        files=body.get("files") or (),
+        files=raw_files,
         client_id=eff_cid,
     )
-    _emit_owner_say_world_event(
-        server,
-        found,
-        chat_id=chat_id,
-        text=str(text or ""),
-        msg_meta=msg_meta,
-        uris=resolved_uris,
-        source_ref=norm_sref,
-        queued_id=msg_id,
-    )
+    if pre_row is None:
+        _emit_owner_say_world_event(
+            server,
+            found,
+            chat_id=chat_id,
+            text=str(text or ""),
+            msg_meta=msg_meta,
+            uris=resolved_uris,
+            source_ref=norm_sref,
+            queued_id=msg_id,
+        )
     if isinstance(res, dict):
         return {**res, "message_id": msg_id, "has_shared_artifact": has_art}
     return res
@@ -1231,25 +1293,50 @@ def steer(server, body):
     falls back to queuing if idle."""
     found = _life(server, body)
     chat_id = str(body.get("chat") or "main").strip() or "main"
+    raw_text = body["text"]
+    raw_files = body.get("files") or ()
     eff_cid, msg_id, msg_meta, resolved_uris, norm_sref, has_art = _prepare_message_meta_for_chat(
         server, found, chat_id, body
     )
-    res = found.steer(
-        chat_id,
-        body["text"],
-        files=body.get("files") or (),
-        client_id=eff_cid,
-    )
-    _emit_owner_say_world_event(
-        server,
+    pre_row = _pre_persist_owner_user_message(
         found,
         chat_id=chat_id,
-        text=str(body.get("text") or ""),
+        text=raw_text,
+        raw_files=raw_files,
+        eff_cid=eff_cid,
+        msg_id=msg_id,
         msg_meta=msg_meta,
-        uris=resolved_uris,
-        source_ref=norm_sref,
-        queued_id=msg_id,
+        has_art=has_art,
     )
+    if pre_row is not None:
+        _emit_owner_say_world_event(
+            server,
+            found,
+            chat_id=chat_id,
+            text=str(raw_text or ""),
+            msg_meta=msg_meta,
+            uris=resolved_uris,
+            source_ref=norm_sref,
+            queued_id=msg_id,
+            server_ts=pre_row.get("time") if isinstance(pre_row, dict) else None,
+        )
+    res = found.steer(
+        chat_id,
+        raw_text,
+        files=raw_files,
+        client_id=eff_cid,
+    )
+    if pre_row is None:
+        _emit_owner_say_world_event(
+            server,
+            found,
+            chat_id=chat_id,
+            text=str(raw_text or ""),
+            msg_meta=msg_meta,
+            uris=resolved_uris,
+            source_ref=norm_sref,
+            queued_id=msg_id,
+        )
     if isinstance(res, dict):
         return {**res, "message_id": msg_id, "has_shared_artifact": has_art}
     return res
@@ -2207,7 +2294,15 @@ def commons(server, body):
             except ValueError as err:
                 raise Problem(str(err), "pick an existing file in the Commons shared directory", code="no_file") from None
         rooms = space.list_rooms(actor_id=actor_id)
-        target = room if any(r["id"] == room for r in rooms) else (rooms[0]["id"] if rooms else "lounge")
+        readable_ids = [r["id"] for r in rooms if r.get("can_read", True)]
+        if raw_room:
+            slug_cand = space._resolve_room_slug(raw_room)
+            with space._lock:
+                space._sync_rooms_meta_from_disk_unlocked()
+                exists_on_space = slug_cand in space._rooms
+            target = slug_cand if exists_on_space else (readable_ids[0] if readable_ids else "lounge")
+        else:
+            target = room if room in readable_ids else (readable_ids[0] if readable_ids else "lounge")
         try:
             detail = space.read_room(
                 target,
@@ -2255,6 +2350,7 @@ def commons(server, body):
             "members": info["members"],
             "workspace": info["workspace"],
             "can_manage": info["can_manage"],
+            "can_read": info["can_read"],
             "rooms": space.list_rooms(actor_id=actor_id),
         }
     if action == "room_info":

@@ -648,6 +648,7 @@ class CommonsSpace:
         self._reaction_revs: dict[str, dict[str, _ReactionRevisions]] = {}
         self._idempotency_index: dict[str, dict[str, dict[str, Any]]] = {}
         self._room_file_sizes: dict[str, int] = {}
+        self._last_meta_bytes: bytes | None = None
         self._files_meta: dict[str, dict[str, Any]] = {}
         self._boards: dict[str, dict[str, Any]] = {}
         self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated, body?}
@@ -702,43 +703,78 @@ class CommonsSpace:
 
     # -- persistence ---------------------------------------------------------------------
 
+    def _parse_rooms_meta_bytes(self, raw_bytes: bytes) -> dict[str, dict[str, Any]] | None:
+        try:
+            raw = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None
+        if not isinstance(raw, dict):
+            return None
+        parsed: dict[str, dict[str, Any]] = {}
+        for rid, info in raw.items():
+            if not isinstance(info, dict):
+                continue
+            slug = slugify_room(rid)
+            raw_mode = str(info.get("membership_mode") or "").strip().lower()
+            mode = raw_mode if raw_mode in ROOM_MEMBERSHIP_MODES else "open_default"
+            creator = str(info.get("creator") or "owner").strip() or "owner"
+            raw_members = info.get("members")
+            norm_members = (
+                _normalize_room_members(raw_members, creator_id="")
+                if mode == "explicit" and isinstance(raw_members, list)
+                else []
+            )
+            raw_ws = info.get("workspace")
+            norm_ws = (
+                _normalize_room_workspace(raw_ws)
+                if isinstance(raw_ws, str)
+                else None
+            )
+            room_entry: dict[str, Any] = {
+                "id": slug,
+                "title": str(info.get("title") or slug),
+                "created": float(info.get("created") or self.clock()),
+                "creator": creator,
+                "membership_mode": mode,
+                "members": norm_members,
+                "workspace": norm_ws,
+            }
+            if int(info.get("high_seq") or 0) > 0:
+                room_entry["high_seq"] = int(info["high_seq"])
+            parsed[slug] = room_entry
+        return parsed
+
+    def _sync_rooms_meta_from_disk_unlocked(self) -> None:
+        """Reload `rooms.json` if another `CommonsSpace` instance or process mutated room rosters/metadata.
+
+        Must be called while holding `self._lock`."""
+        if not self.meta_path.is_file():
+            return
+        try:
+            raw_bytes = self.meta_path.read_bytes()
+        except OSError:
+            return
+        if raw_bytes == self._last_meta_bytes:
+            return
+        parsed = self._parse_rooms_meta_bytes(raw_bytes)
+        if parsed is None:
+            return
+        self._last_meta_bytes = raw_bytes
+        for gone_slug in [s for s in list(self._rooms.keys()) if s not in parsed]:
+            self._rooms.pop(gone_slug, None)
+            self._messages.pop(gone_slug, None)
+            self._reaction_revs.pop(gone_slug, None)
+            self._idempotency_index.pop(gone_slug, None)
+            self._room_file_sizes.pop(gone_slug, None)
+            self._room_presence.pop(gone_slug, None)
+        for slug, disk_entry in parsed.items():
+            self._rooms[slug] = disk_entry
+            self._messages.setdefault(slug, [])
+
     def _load(self) -> None:
-        if self.meta_path.is_file():
-            try:
-                raw = json.loads(self.meta_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    for rid, info in raw.items():
-                        if isinstance(info, dict):
-                            slug = slugify_room(rid)
-                            raw_mode = str(info.get("membership_mode") or "").strip().lower()
-                            mode = raw_mode if raw_mode in ROOM_MEMBERSHIP_MODES else "open_default"
-                            creator = str(info.get("creator") or "owner").strip() or "owner"
-                            raw_members = info.get("members")
-                            norm_members = (
-                                _normalize_room_members(raw_members, creator_id="")
-                                if mode == "explicit" and isinstance(raw_members, list)
-                                else []
-                            )
-                            raw_ws = info.get("workspace")
-                            norm_ws = (
-                                _normalize_room_workspace(raw_ws)
-                                if isinstance(raw_ws, str)
-                                else None
-                            )
-                            room_entry: dict[str, Any] = {
-                                "id": slug,
-                                "title": str(info.get("title") or slug),
-                                "created": float(info.get("created") or self.clock()),
-                                "creator": creator,
-                                "membership_mode": mode,
-                                "members": norm_members,
-                                "workspace": norm_ws,
-                            }
-                            if int(info.get("high_seq") or 0) > 0:
-                                room_entry["high_seq"] = int(info["high_seq"])
-                            self._rooms[slug] = room_entry
-            except (OSError, ValueError):
-                pass
+        with self._lock:
+            self._sync_rooms_meta_from_disk_unlocked()
+        added_orphan_room = False
         for path in sorted(self.rooms_dir.glob("*.jsonl")):
             slug = slugify_room(path.stem)
             if slug not in self._rooms:
@@ -751,8 +787,12 @@ class CommonsSpace:
                     "members": [],
                     "workspace": None,
                 }
+                added_orphan_room = True
             with self._lock, self._room_lock(slug):
                 self._sync_room_from_disk_unlocked(slug)
+        if added_orphan_room:
+            with self._lock:
+                self._save_meta()
         if self.files_meta_path.is_file():
             try:
                 raw_f = json.loads(self.files_meta_path.read_text(encoding="utf-8"))
@@ -765,8 +805,10 @@ class CommonsSpace:
 
     def _save_meta(self) -> None:
         self._locks_dir.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(self._rooms, ensure_ascii=False, indent=2)
         with file_lock(self._locks_dir / "rooms-meta.lock"):
-            atomic_write(self.meta_path, json.dumps(self._rooms, ensure_ascii=False, indent=2))
+            atomic_write(self.meta_path, payload)
+            self._last_meta_bytes = payload.encode("utf-8")
 
     def _save_files_meta(self) -> None:
         self._locks_dir.mkdir(parents=True, exist_ok=True)
@@ -1300,9 +1342,12 @@ class CommonsSpace:
             pass
 
     def _observe(self, ctx) -> dict[str, Any]:
+        obs_actor: str | None = None
+        if getattr(ctx, "presence", None) is not None:
+            obs_actor, _sname, _src = self._caller_identity(ctx, {})
         with self._lock:
             things: list[dict[str, Any]] = []
-            for r in self.list_rooms():
+            for r in self.list_rooms(actor_id=obs_actor):
                 things.append({"id": f"room:{r['id']}", "type": "commons.room", **r})
             for m in self.members():
                 things.append({"id": f"member:{m['id']}", "type": "commons.member", **m})
@@ -1534,6 +1579,7 @@ class CommonsSpace:
             return DEFAULT_ROOM
         slug = slugify_room(norm)
         with self._lock:
+            self._sync_rooms_meta_from_disk_unlocked()
             if slug in self._rooms and slug == norm.lower():
                 return slug
             cf = norm.casefold()
@@ -1576,7 +1622,9 @@ class CommonsSpace:
             mode = "open_default"
         members = list(info.get("members") or ()) if mode == "explicit" else []
         workspace = info.get("workspace")
-        eff_actor = "owner" if actor_id is None else str(actor_id).strip()
+        can_read = self._can_access_room_info(info, actor_id)
+        can_manage = self._can_manage_room_info(info, actor_id)
+        expose_config = can_read or can_manage
         out: dict[str, Any] = {
             "id": slug,
             "room": slug,
@@ -1584,29 +1632,28 @@ class CommonsSpace:
             "created": float(info.get("created") or 0.0),
             "creator": str(info.get("creator") or "owner"),
             "membership_mode": mode,
-            "members": members,
-            "workspace": workspace if isinstance(workspace, str) and workspace else None,
-            "can_manage": self._can_manage_room_info(info, eff_actor),
+            "members": members if expose_config else [],
+            "workspace": (workspace if isinstance(workspace, str) and workspace else None) if expose_config else None,
+            "can_manage": can_manage,
+            "can_read": can_read,
         }
-        if int(info.get("high_seq") or 0) > 0:
+        if can_read and int(info.get("high_seq") or 0) > 0:
             out["high_seq"] = int(info["high_seq"])
         return out
 
     def _require_room_access_unlocked(self, slug: str, actor_id: str | None, *, op: str = "access") -> dict[str, Any]:
+        self._sync_rooms_meta_from_disk_unlocked()
         info = self._rooms.get(slug)
         if info is None:
             raise ValueError(f"unknown room {slug!r}")
-        if (
-            str(info.get("membership_mode") or "open_default") == "explicit"
-            and actor_id is not None
-            and not self._can_access_room_info(info, actor_id)
-        ):
+        if not self._can_access_room_info(info, actor_id):
             raise CommonsAccessError(
-                f"actor {str(actor_id)!r} is not a member of explicit room {slug!r} ({op} denied)"
+                f"actor {str(actor_id or '')!r} is not a member of explicit room {slug!r} ({op} denied)"
             )
         return info
 
     def _require_room_manage_unlocked(self, slug: str, actor_id: str | None, *, op: str = "manage") -> dict[str, Any]:
+        self._sync_rooms_meta_from_disk_unlocked()
         info = self._rooms.get(slug)
         if info is None:
             raise ValueError(f"unknown room {slug!r}")
@@ -1639,6 +1686,7 @@ class CommonsSpace:
         )
         created = False
         with self._lock:
+            self._sync_rooms_meta_from_disk_unlocked()
             existing = self._rooms.get(slug)
             matched_slug: str | None = None
             if existing is not None:
@@ -1686,12 +1734,12 @@ class CommonsSpace:
                     if workspace is not None or _workspace_provided:
                         existing_row["workspace"] = norm_ws
                     self._save_meta()
-                elif eff_actor is not None and not (
+                elif str(existing_row.get("membership_mode") or "open_default") == "explicit" and not (
                     self._can_access_room_info(existing_row, eff_actor)
                     or self._can_manage_room_info(existing_row, eff_actor)
                 ):
                     raise CommonsAccessError(
-                        f"actor {str(eff_actor)!r} is not a member of explicit room {slug!r}"
+                        f"actor {str(eff_actor or '')!r} is not a member of explicit room {slug!r}"
                     )
                 return self._project_room_info_unlocked(slug, existing_row, actor_id=eff_actor)
 
@@ -1746,14 +1794,14 @@ class CommonsSpace:
         )
 
     def room_info(self, room: str, *, actor_id: str | None = "owner") -> dict[str, Any]:
-        """Return single-room membership mode, explicit members, workspace binding, and ``can_manage``."""
-        eff_actor = "owner" if actor_id is None else str(actor_id).strip()
+        """Return single-room membership mode, explicit members, workspace binding, ``can_manage``, and ``can_read``."""
+        eff_actor = str(actor_id or "").strip()
         with self._lock:
+            self._sync_rooms_meta_from_disk_unlocked()
             slug = self._require_existing_room_unlocked(room)
             raw_info = self._rooms[slug]
             if (
                 str(raw_info.get("membership_mode") or "open_default") == "explicit"
-                and actor_id is not None
                 and not (
                     self._can_access_room_info(raw_info, eff_actor)
                     or self._can_manage_room_info(raw_info, eff_actor)
@@ -1843,6 +1891,7 @@ class CommonsSpace:
     def _require_existing_room_unlocked(self, room: str) -> str:
         """Resolve an existing room strictly (never silently falling back to `lounge`).
         Must be called while holding `self._lock`."""
+        self._sync_rooms_meta_from_disk_unlocked()
         norm = str(room or "").strip()
         if not norm:
             raise ValueError("room is required")
@@ -1963,8 +2012,7 @@ class CommonsSpace:
             raise ValueError("message_id is required")
         with self._lock:
             slug = self._require_existing_room_unlocked(room)
-            if actor_id is not None:
-                self._require_room_access_unlocked(slug, actor_id, op="delete_message")
+            self._require_room_access_unlocked(slug, actor_id, op="delete_message")
             with self._room_lock(slug):
                 self._sync_room_from_disk_unlocked(slug)
                 msgs = list(self._messages.get(slug) or ())
@@ -1994,26 +2042,37 @@ class CommonsSpace:
 
     def list_rooms(self, *, actor_id: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
+            self._sync_rooms_meta_from_disk_unlocked()
             out = []
             for slug, info in self._rooms.items():
+                can_read = self._can_access_room_info(info, actor_id)
+                can_manage = self._can_manage_room_info(info, actor_id)
                 if (
-                    actor_id is not None
-                    and str(info.get("membership_mode") or "open_default") == "explicit"
-                    and not (
-                        self._can_access_room_info(info, actor_id)
-                        or self._can_manage_room_info(info, actor_id)
-                    )
+                    str(info.get("membership_mode") or "open_default") == "explicit"
+                    and not (can_read or can_manage)
                 ):
                     continue
-                msgs = self._messages.get(slug) or []
-                last = msgs[-1] if msgs else None
                 projected = self._project_room_info_unlocked(slug, info, actor_id=actor_id)
+                if can_read:
+                    with self._room_lock(slug):
+                        self._sync_room_from_disk_unlocked(slug)
+                    msgs = self._messages.get(slug) or []
+                    last = msgs[-1] if msgs else None
+                    message_count = len(msgs)
+                    last_at = float(last["time"]) if last else float(info["created"])
+                    last_speaker = (last.get("name") or last.get("sender")) if last else None
+                    last_preview = str(last.get("text") or "")[:120] if last else ""
+                else:
+                    message_count = 0
+                    last_at = float(info["created"])
+                    last_speaker = None
+                    last_preview = ""
                 out.append({
                     **projected,
-                    "message_count": len(msgs),
-                    "last_at": float(last["time"]) if last else float(info["created"]),
-                    "last_speaker": (last.get("name") or last.get("sender")) if last else None,
-                    "last_preview": str(last.get("text") or "")[:120] if last else "",
+                    "message_count": message_count,
+                    "last_at": last_at,
+                    "last_speaker": last_speaker,
+                    "last_preview": last_preview,
                 })
             out.sort(key=lambda r: (r["id"] != DEFAULT_ROOM, -r["last_at"]))
             return out
@@ -2031,7 +2090,13 @@ class CommonsSpace:
         id_cf = str(identity_id or "").strip().casefold()
         name_cf = str(identity_name or "").strip().casefold()
         with self._lock:
-            msgs = list(self._messages.get(slug) or ())
+            self._sync_rooms_meta_from_disk_unlocked()
+            info = self._rooms.get(slug)
+            if info is not None and not self._can_access_room_info(info, identity_id):
+                return {"status": "empty", "new_after_me": 0, "addressed_after_me": 0, "summary": ""}
+            with self._room_lock(slug):
+                self._sync_room_from_disk_unlocked(slug)
+                msgs = list(self._messages.get(slug) or ())
         if not msgs:
             return {"status": "empty", "new_after_me": 0, "addressed_after_me": 0, "summary": ""}
 
@@ -2124,11 +2189,11 @@ class CommonsSpace:
     ) -> dict[str, Any]:
         slug = self._resolve_room_slug(room)
         with self._lock, self._room_lock(slug):
+            self._sync_rooms_meta_from_disk_unlocked()
             info = self._rooms.get(slug)
             if info is None:
                 raise ValueError(f"unknown room {slug!r}")
-            if actor_id is not None:
-                self._require_room_access_unlocked(slug, actor_id, op="read")
+            self._require_room_access_unlocked(slug, actor_id, op="read")
             self._sync_room_from_disk_unlocked(slug)
             msgs = [m for m in (self._messages.get(slug) or []) if int(m.get("seq") or 0) > int(after_seq or 0)]
             if limit and limit > 0:
@@ -2148,12 +2213,16 @@ class CommonsSpace:
         if not target_id:
             return None
         with self._lock:
+            self._sync_rooms_meta_from_disk_unlocked()
             if room:
                 slugs = [self._resolve_room_slug(room)]
             else:
-                slugs = list(self._messages.keys())
+                slugs = list(self._rooms.keys())
             for slug in slugs:
-                for m in reversed(self._messages.get(slug) or ()):
+                with self._room_lock(slug):
+                    self._sync_room_from_disk_unlocked(slug)
+                    room_msgs = list(self._messages.get(slug) or ())
+                for m in reversed(room_msgs):
                     if str(m.get("id") or "") == target_id:
                         row = dict(m)
                         row.setdefault("room", slug)
@@ -2169,7 +2238,9 @@ class CommonsSpace:
         target_id = str(message_id or "").strip()
         if not target_id:
             return None
-        with self._lock:
+        with self._lock, self._room_lock(slug):
+            self._sync_rooms_meta_from_disk_unlocked()
+            self._sync_room_from_disk_unlocked(slug)
             msgs = list(self._messages.get(slug) or ())
         for m in reversed(msgs):
             if str(m.get("id") or "") == target_id:
@@ -2216,13 +2287,23 @@ class CommonsSpace:
             return clean
         return clean[: limit - 1].rstrip() + "…"
 
-    def find_by_idempotency_key(self, room: str, idempotency_key: str | None) -> dict[str, Any] | None:
+    def find_by_idempotency_key(
+        self,
+        room: str,
+        idempotency_key: str | None,
+        *,
+        actor_id: str | None = None,
+    ) -> dict[str, Any] | None:
         """Look up a previously persisted message in `room` by server-side `idempotency_key`."""
         idem_key = normalize_idempotency_key(idempotency_key)
         if not idem_key:
             return None
         slug = self._resolve_room_slug(room)
-        with self._lock:
+        with self._lock, self._room_lock(slug):
+            self._sync_rooms_meta_from_disk_unlocked()
+            if slug in self._rooms:
+                self._require_room_access_unlocked(slug, actor_id, op="read")
+            self._sync_room_from_disk_unlocked(slug)
             existing = (self._idempotency_index.get(slug) or {}).get(idem_key)
             return dict(existing) if existing is not None else None
 
@@ -2267,6 +2348,7 @@ class CommonsSpace:
         reply_id = str(reply_to or "").strip() or None
         mentions = self.parse_mentions(body)
         with self._lock, self._room_lock(slug):
+            self._sync_rooms_meta_from_disk_unlocked()
             if slug not in self._rooms:
                 self.ensure_room(room, creator_id=sender_id, actor_id=sender_id)
             else:
@@ -2416,6 +2498,7 @@ class CommonsSpace:
         if not token or len(token) > REACTION_MAX_LEN:
             raise ValueError(f"reaction must be 1..{REACTION_MAX_LEN} characters")
         with self._lock, self._room_lock(slug):
+            self._sync_rooms_meta_from_disk_unlocked()
             if slug in self._rooms:
                 self._require_room_access_unlocked(slug, sender_id, op="set_reaction")
             self._sync_room_from_disk_unlocked(slug)
@@ -2852,8 +2935,12 @@ class CommonsSpace:
         raw_p = getattr(ctx, "presence", None)
         pid = str(getattr(raw_p, "id", None) or raw_p or "").strip()
         mapped = self._presence_map.get(pid)
-        sid = str(args.get("sender_id") or (mapped[0] if mapped else pid) or "agent")
-        sname = str(args.get("sender_name") or (mapped[1] if mapped else sid) or sid)
+        if mapped:
+            sid = str(mapped[0])
+            sname = str(mapped[1] or sid)
+        else:
+            sid = str(args.get("sender_id") or pid or "agent")
+            sname = str(args.get("sender_name") or sid)
         src = f"presence/{pid}" if pid else None
         return sid, sname, src
 
@@ -2960,7 +3047,13 @@ class CommonsSpace:
             raise Refused("commons.forbidden", str(exc)) from None
         except ValueError as exc:
             raise Refused("commons.bad_room", str(exc)) from None
-        return {"result": {"ok": True, "room": info, **{k: info[k] for k in ("membership_mode", "members", "workspace", "can_manage")}}}
+        return {
+            "result": {
+                "ok": True,
+                "room": info,
+                **{k: info[k] for k in ("membership_mode", "members", "workspace", "can_manage", "can_read")},
+            }
+        }
 
     async def _verb_room_info(self, ctx):
         args = getattr(ctx, "args", None) or {}
