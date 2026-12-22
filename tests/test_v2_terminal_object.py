@@ -94,7 +94,7 @@ class CommandTests(Base):
         self.assertIn("made it", receipt.data["stdout_excerpt"])
         self.assertEqual(receipt.data["file_diff"], {"created": [created], "modified": [], "deleted": []})
         self.assertEqual(receipt.data["cwd"], w.sub.personal_root.as_uri())
-        self.assertEqual(receipt.data["action_key"], f"run_command:{PROGRAM}")
+        self.assertTrue(receipt.data["action_key"].startswith(f"run_command:{PROGRAM}:"))
         ev = w.disk_events()[-1]
         self.assertEqual((ev["kind"], ev["action"], ev["actor_id"], ev["source_id"], ev["action_kind"]),
                          ("object.invoked", "run_command", "opus", "terminal", "object.invoked:run_command"))
@@ -127,7 +127,7 @@ class CommandTests(Base):
         self.assertTrue(receipt.ok, receipt.error)
         self.assertIn("hello-terminal", receipt.data["stdout_excerpt"])
         self.assertEqual(receipt.data["cwd"], (w.sub.personal_root / "sub").as_uri())
-        self.assertEqual(receipt.data["action_key"], "run_command:echo")
+        self.assertTrue(receipt.data["action_key"].startswith("run_command:echo:"))
 
     def test_timeout_kills_the_process_tree(self) -> None:
         w = self.world()
@@ -307,6 +307,14 @@ class KernelSeamTests(Base):
         w.obf.update_calibration("terminal")
         self.assertEqual(w.obf.vector("terminal")["h_exo"], 0.0)
         self.assertEqual(w.obf.vector("terminal")["kappa_write"], 1.0)
+
+    def test_action_key_is_the_whole_command(self) -> None:
+        w = self.world()
+        keys = [w.term.act("opus", "run_command", {"argv": py(code)}, caused_by=WAKE).data["action_key"]
+                for code in ("print(1)", "print(2)", "print(1)")]
+        self.assertEqual(keys[0], keys[2])  # the same choice
+        self.assertNotEqual(keys[0], keys[1])  # a different command is a different choice
+        self.assertTrue(all(k.startswith(f"run_command:{PROGRAM}:") for k in keys))
 
     def test_background_exits_feed_the_exogenous_track(self) -> None:
         w = self.world()
