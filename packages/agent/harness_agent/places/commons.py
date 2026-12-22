@@ -812,8 +812,11 @@ class CommonsSpace:
                 self._meta_txn_depth = 0
 
     def _load(self) -> None:
-        logs = sorted(self.rooms_dir.glob("*.jsonl"))
         with self._lock, self._meta_txn():
+            # List the logs under the metadata lock: `delete_room` drops a room's metadata and unlinks
+            # its log inside one metadata transaction, so a listing taken here can never see a log
+            # whose room was already deleted (it would come back as an empty "orphan").
+            logs = sorted(self.rooms_dir.glob("*.jsonl"))
             orphans = [slug for slug in dict.fromkeys(slugify_room(p.stem) for p in logs) if slug not in self._rooms]
             for slug in orphans:
                 self._rooms[slug] = {
@@ -827,10 +830,10 @@ class CommonsSpace:
                 }
             if orphans:
                 self._save_meta()
-        for path in logs:
-            slug = slugify_room(path.stem)
+        for slug in dict.fromkeys(slugify_room(p.stem) for p in logs):
             with self._lock, self._room_lock(slug):
-                self._sync_room_from_disk_unlocked(slug)
+                if slug in self._rooms:  # deleted since the listing: nothing to load
+                    self._sync_room_from_disk_unlocked(slug)
         if self.files_meta_path.is_file():
             try:
                 raw_f = json.loads(self.files_meta_path.read_text(encoding="utf-8"))
