@@ -23,6 +23,7 @@ from harness.sdk import (
     Preempted,
     SpendingLimit,
     TaskConfig,
+    atomic_write,
     file_lock,
     sha256,
     stream_reply_text,
@@ -44,6 +45,82 @@ IMAGE_BYTES = ATTACHMENT_BYTES
 DEFAULT_HIBERNATE_SECONDS = 300.0
 
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_PENDING_MSG_META_LOCK = threading.RLock()
+_PENDING_MSG_META_MAX = 256
+
+
+def _pending_meta_path(chats, chat_id: str):
+    root = getattr(chats, "root", None)
+    if root is None:
+        return None
+    folder = root / str(chat_id or "main")
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / "pending_msg_meta.json"
+
+
+def register_pending_message_meta(chats, chat_id: str, client_id: str, meta: dict) -> None:
+    """Stash validated optional W2A user-message metadata (`source_moment_id`, `burst_id`,
+    `burst_index`) keyed by `(chat_id, client_id)` until `Session.turn` or `Session.steer` records
+    the `user` row into `chats.db`."""
+    if chats is None or not client_id or not isinstance(meta, dict) or not meta:
+        return
+    clean_chat = str(chat_id or "main").strip() or "main"
+    clean_cid = str(client_id).strip()
+    if not clean_cid:
+        return
+    lock = getattr(chats, "_lock", None) or _PENDING_MSG_META_LOCK
+    with lock:
+        mem = getattr(chats, "_w2a_pending_msg_meta", None)
+        if not isinstance(mem, dict):
+            mem = {}
+            chats._w2a_pending_msg_meta = mem
+        bucket = mem.setdefault(clean_chat, {})
+        bucket[clean_cid] = dict(meta)
+        if len(bucket) > _PENDING_MSG_META_MAX:
+            for stale_k in list(bucket.keys())[: len(bucket) - _PENDING_MSG_META_MAX]:
+                bucket.pop(stale_k, None)
+        meta_path = _pending_meta_path(chats, clean_chat)
+        if meta_path is not None:
+            on_disk = read(meta_path, {})
+            if not isinstance(on_disk, dict):
+                on_disk = {}
+            on_disk[clean_cid] = dict(meta)
+            if len(on_disk) > _PENDING_MSG_META_MAX:
+                for stale_k in list(on_disk.keys())[: len(on_disk) - _PENDING_MSG_META_MAX]:
+                    on_disk.pop(stale_k, None)
+            atomic_write(meta_path, json.dumps(on_disk, ensure_ascii=False) + "\n")
+
+
+def pop_pending_message_meta(chats, chat_id: str, client_id: str) -> dict:
+    """Consume and remove stashed W2A user-message metadata for `(chat_id, client_id)`."""
+    if chats is None or not client_id:
+        return {}
+    clean_chat = str(chat_id or "main").strip() or "main"
+    clean_cid = str(client_id).strip()
+    if not clean_cid:
+        return {}
+    lock = getattr(chats, "_lock", None) or _PENDING_MSG_META_LOCK
+    with lock:
+        found: dict | None = None
+        mem = getattr(chats, "_w2a_pending_msg_meta", None)
+        if isinstance(mem, dict):
+            bucket = mem.get(clean_chat)
+            if isinstance(bucket, dict) and clean_cid in bucket:
+                raw_mem = bucket.pop(clean_cid, None)
+                if isinstance(raw_mem, dict):
+                    found = dict(raw_mem)
+        meta_path = _pending_meta_path(chats, clean_chat)
+        if meta_path is not None and meta_path.is_file():
+            on_disk = read(meta_path, {})
+            if isinstance(on_disk, dict) and clean_cid in on_disk:
+                raw_disk = on_disk.pop(clean_cid, None)
+                if found is None and isinstance(raw_disk, dict):
+                    found = dict(raw_disk)
+                if on_disk:
+                    atomic_write(meta_path, json.dumps(on_disk, ensure_ascii=False) + "\n")
+                else:
+                    meta_path.unlink(missing_ok=True)
+        return found or {}
 
 
 def _format_clock(ts: float | None = None) -> str:
@@ -4508,6 +4585,105 @@ class Session:
             for row in files
         ]
 
+    @staticmethod
+    def _normalize_optional_msg_meta(
+        *,
+        source_moment_id: str | None = None,
+        burst_id: str | None = None,
+        burst_index: int | None = None,
+        has_shared_artifact: bool | None = None,
+        uris: list[str] | tuple[str, ...] | None = None,
+        source_ref=None,
+    ) -> dict:
+        meta: dict = {}
+        if source_moment_id is not None and str(source_moment_id).strip():
+            smid = str(source_moment_id).strip()
+            if "\x00" in smid or any(ord(ch) < 32 for ch in smid):
+                raise ValueError("source_moment_id contains control characters")
+            meta["source_moment_id"] = smid
+        if burst_id is not None and str(burst_id).strip():
+            bid = str(burst_id).strip()
+            if "\x00" in bid or any(ord(ch) < 32 for ch in bid):
+                raise ValueError("burst_id contains control characters")
+            meta["burst_id"] = bid
+        if burst_index is not None:
+            if isinstance(burst_index, bool) or not isinstance(burst_index, int) or burst_index < 0:
+                raise ValueError("burst_index must be a non-negative integer")
+            meta["burst_index"] = int(burst_index)
+        clean_uris = [str(u).strip() for u in (uris or ()) if isinstance(u, str) and str(u).strip()]
+        if clean_uris:
+            meta["uris"] = clean_uris
+        if source_ref is not None:
+            meta["source_ref"] = source_ref
+        if has_shared_artifact is not None:
+            if not isinstance(has_shared_artifact, bool):
+                raise TypeError("has_shared_artifact must be a boolean")
+            meta["has_shared_artifact"] = has_shared_artifact
+        elif any(u.lower().startswith("file://") for u in clean_uris):
+            meta["has_shared_artifact"] = True
+        return meta
+
+    def _consume_pending_msg_meta(self, client_id: str | None) -> dict:
+        if not client_id or self.chats is None:
+            return {}
+        return pop_pending_message_meta(self.chats, self.id, client_id)
+
+    def _claim_pre_persisted_user_row(
+        self,
+        target_msg_id: str | None,
+        *,
+        extra_fields: dict | None = None,
+    ) -> dict | None:
+        """If `host.say` / `host.steer` already persisted the inbound `user` row with
+        `target_msg_id` into `self.chats`, enrich it in-place with runtime turn metadata
+        (`msg_index`, `job`, `command`, `channel`, `steered`) and return that existing row
+        so `Session.turn` / `Session.steer` never writes a duplicate second `user` row."""
+        mid = str(target_msg_id or "").strip()
+        if not mid or not isinstance(self.chats, Chats):
+            return None
+        updates = {k: v for k, v in (extra_fields or {}).items() if v is not None}
+        with self.chats._lock:
+            self.chats._ensure_migrated(self.id)
+            conn = self.chats._db()
+            recent_users = conn.execute(
+                "SELECT seq, time, payload FROM records "
+                "WHERE chat = ? AND event = 'user' ORDER BY seq DESC LIMIT 64",
+                (self.id,),
+            ).fetchall()
+            matched_seq: int | None = None
+            matched_row: dict | None = None
+            for r_seq, r_time, r_payload in recent_users:
+                try:
+                    parsed = json.loads(r_payload)
+                except ValueError:
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                if str(parsed.get("message_id") or parsed.get("id") or "").strip() == mid:
+                    matched_seq = int(r_seq)
+                    matched_row = dict(parsed)
+                    matched_row.setdefault("seq", matched_seq)
+                    if "time" not in matched_row and isinstance(r_time, (int, float)):
+                        matched_row["time"] = float(r_time)
+                    break
+            if matched_seq is None or matched_row is None:
+                return None
+            changed = False
+            for k, v in updates.items():
+                if matched_row.get(k) != v:
+                    matched_row[k] = v
+                    changed = True
+            if changed:
+                encoded = json.dumps(matched_row, ensure_ascii=False)
+                self.chats._run_write(
+                    lambda wconn: wconn.execute(
+                        "UPDATE records SET payload = ? WHERE chat = ? AND seq = ?",
+                        (encoded, self.id, matched_seq),
+                    )
+                )
+                self.chats.notify(self.id)
+            return matched_row
+
     def turn(
         self,
         text,
@@ -4520,12 +4696,20 @@ class Session:
         from_owner: bool = True,
         sender: str | None = None,
         from_chat: str | None = None,
+        source_moment_id: str | None = None,
+        burst_id: str | None = None,
+        burst_index: int | None = None,
     ):
         """One direct turn in this chat (owner message or delegated task prompt): single-brain execution, direct reply."""
         if not isinstance(text, str) or (not text.strip() and not files):
             raise ValueError("say something to the agent")
         if self.stopping:
             raise Interrupted(self.stopping)
+        direct_meta = self._normalize_optional_msg_meta(
+            source_moment_id=source_moment_id,
+            burst_id=burst_id,
+            burst_index=burst_index,
+        )
         self._job_kind = "owner" if from_owner else "delegated"
         self._wake_restart_resume = False
         self._wake_restart_self_update = False
@@ -4537,21 +4721,44 @@ class Session:
                 raise Interrupted(self.stopping)
             msg_index = len(self.state.get("messages") or ())
             cid = str(client_id).strip() if client_id else None
+            pending_meta = self._consume_pending_msg_meta(cid)
+            merged_meta = {"has_shared_artifact": False, **pending_meta, **direct_meta}
+            clean_cid = None if (cid and cid.startswith("__w2a_meta_")) else cid
             job_obj = getattr(self, "job", None)
             job_id = str(getattr(job_obj, "id", "") or "").strip() or None
-            user_row = self._event(
-                "user",
-                text=text,
-                from_owner=bool(from_owner),
-                msg_index=msg_index,
-                **({"job": job_id} if job_id else {}),
-                **({"delegated": True} if not from_owner else {}),
-                **({"sender": str(sender).strip()} if sender else {}),
-                **({"from_chat": str(from_chat).strip()} if from_chat else {}),
-                **({"client_id": cid} if cid else {}),
-                **({"command": command} if command else {}),
-                **({"channel": channel} if channel else {}),
-                **({"files": self._serialize_user_files(files)} if files else {}),
+            serialized_files = self._serialize_user_files(files) if files else None
+            pre_claimed = self._claim_pre_persisted_user_row(
+                merged_meta.get("message_id") or merged_meta.get("id"),
+                extra_fields={
+                    "msg_index": msg_index,
+                    **({"job": job_id} if job_id else {}),
+                    **({"delegated": True} if not from_owner else {}),
+                    **({"sender": str(sender).strip()} if sender else {}),
+                    **({"from_chat": str(from_chat).strip()} if from_chat else {}),
+                    **({"client_id": clean_cid} if clean_cid else {}),
+                    **({"command": command} if command else {}),
+                    **({"channel": channel} if channel else {}),
+                    **({"files": serialized_files} if serialized_files else {}),
+                },
+            )
+            user_row = (
+                pre_claimed
+                if pre_claimed is not None
+                else self._event(
+                    "user",
+                    text=text,
+                    from_owner=bool(from_owner),
+                    msg_index=msg_index,
+                    **({"job": job_id} if job_id else {}),
+                    **({"delegated": True} if not from_owner else {}),
+                    **({"sender": str(sender).strip()} if sender else {}),
+                    **({"from_chat": str(from_chat).strip()} if from_chat else {}),
+                    **({"client_id": clean_cid} if clean_cid else {}),
+                    **({"command": command} if command else {}),
+                    **({"channel": channel} if channel else {}),
+                    **({"files": serialized_files} if serialized_files else {}),
+                    **merged_meta,
+                )
             )
             if self.stopping:
                 raise Interrupted(self.stopping)
@@ -4956,7 +5163,16 @@ class Session:
             self._current_wake_events = []
             self._current_action = None
 
-    def steer(self, text: str, *, files=(), client_id=None) -> bool:
+    def steer(
+        self,
+        text: str,
+        *,
+        files=(),
+        client_id=None,
+        source_moment_id: str | None = None,
+        burst_id: str | None = None,
+        burst_index: int | None = None,
+    ) -> bool:
         """Deliver a live mid-turn user message straight into the running TaskRun's Notices
         queue without killing running programs or losing context. Returns True if delivered
         into an active turn, False if no turn is running."""
@@ -4966,10 +5182,37 @@ class Session:
         text = str(text or "").strip()
         if not text and not files:
             return False
+        direct_meta = self._normalize_optional_msg_meta(
+            source_moment_id=source_moment_id,
+            burst_id=burst_id,
+            burst_index=burst_index,
+        )
         cid = str(client_id).strip() if client_id else None
-        user_row = self._event("user", text=text, from_owner=True, steered=True,
-                               **({"client_id": cid} if cid else {}),
-                               **({"files": self._serialize_user_files(files)} if files else {}))
+        pending_meta = self._consume_pending_msg_meta(cid)
+        merged_meta = {"has_shared_artifact": False, **pending_meta, **direct_meta}
+        clean_cid = None if (cid and cid.startswith("__w2a_meta_")) else cid
+        serialized_files = self._serialize_user_files(files) if files else None
+        pre_claimed = self._claim_pre_persisted_user_row(
+            merged_meta.get("message_id") or merged_meta.get("id"),
+            extra_fields={
+                "steered": True,
+                **({"client_id": clean_cid} if clean_cid else {}),
+                **({"files": serialized_files} if serialized_files else {}),
+            },
+        )
+        user_row = (
+            pre_claimed
+            if pre_claimed is not None
+            else self._event(
+                "user",
+                text=text,
+                from_owner=True,
+                steered=True,
+                **({"client_id": clean_cid} if clean_cid else {}),
+                **({"files": serialized_files} if serialized_files else {}),
+                **merged_meta,
+            )
+        )
         file_paths, file_notes = self._prepare_attachments(files)
         ts_val = user_row.get("time") if isinstance(user_row, dict) else None
         if self.experience is not None and text:

@@ -18,6 +18,7 @@ from harness_agent.memory.task_board import (
 from harness_agent.places import places as places_module
 from harness_agent.places.chats import MAIN
 from harness_agent.places.commons import (
+    CommonsAccessError,
     CommonsFileConflict,
     CommonsSpace,
     CommonsStaleConflict,
@@ -57,6 +58,8 @@ class _LifeCommonsMixin:
                 pass
         if self.commons_space is not None:
             room = self._commons_room_of(chat)
+            if room and not self._can_read_commons_room(room):
+                room = None
             try:
                 self.commons_space.update_resident_body(
                     self.identity.id,
@@ -421,10 +424,88 @@ class _LifeCommonsMixin:
         ordered = sorted(items_by_aid.values(), key=lambda item: float(item.get("queued_at") or 0.0))
         return ordered[-max(1, int(limit or 8)):]
 
+    def _can_read_commons_room(self, room: str | None) -> bool:
+        """Return True iff this identity is permitted to read `room` right now."""
+        if not room or self.commons_space is None:
+            return False
+        try:
+            info = self.commons_space.room_info(room, actor_id=self.identity.id)
+            return bool(info.get("can_read", False))
+        except (CommonsAccessError, ValueError, TypeError, KeyError, OSError):
+            return False
+
+    def _check_existing_room_member_pre_enqueue(
+        self,
+        room_name: str,
+        *,
+        actor_id: str | None = None,
+        op: str = "access",
+        require_exists: bool = False,
+    ) -> dict | None:
+        """Fail-closed pre-enqueue membership check against synced `CommonsSpace` metadata.
+
+        Returns `None` when allowed, or `{"ok": False, "error": ...}` BEFORE any approval gate,
+        outbox claim, pending handoff registration, or queue/waiting insertion."""
+        if self.commons_space is None:
+            return {"ok": False, "error": "local Commons space is not attached"}
+        eff_actor = self.identity.id if actor_id is None else actor_id
+        slug = self.commons_space._resolve_room_slug(room_name)
+        with self.commons_space._lock:
+            self.commons_space._sync_rooms_meta_from_disk_unlocked()
+            if slug not in self.commons_space._rooms:
+                if require_exists:
+                    return {"ok": False, "error": f"unknown room {room_name!r}"}
+                return None
+            try:
+                self.commons_space._require_room_access_unlocked(slug, eff_actor, op=op)
+            except CommonsAccessError as err:
+                return {"ok": False, "error": str(err)}
+        return None
+
+    def _check_commons_context_room_access(self, chat: str, req: dict, *, op: str) -> dict | None:
+        """Enforce room membership across all 4 calling contexts for shared Commons resources
+        (`files`, `read_file`, `write_file`, `delete_file`):
+        (i) inside room session with explicit `room` -> verify `current_room` & reject mismatch;
+        (ii) inside room session omitting `room` -> verify `current_room` membership;
+        (iii) from private `main` with explicit `room` -> verify explicit `room` membership;
+        (iv) from private `main` omitting `room` -> allowed (global space-wide control case)."""
+        current_room = self._commons_room_of(chat)
+        raw_room = str(req.get("room") or "").strip()
+        if current_room is not None:
+            cur_denied = self._check_existing_room_member_pre_enqueue(
+                current_room,
+                op=op,
+                require_exists=True,
+            )
+            if cur_denied is not None:
+                return cur_denied
+            if raw_room:
+                target_slug = self.commons_space._resolve_room_slug(raw_room)
+                if target_slug != current_room:
+                    ext_denied = self._check_existing_room_member_pre_enqueue(
+                        raw_room,
+                        op=op,
+                        require_exists=True,
+                    )
+                    if ext_denied is not None:
+                        return ext_denied
+                    return {
+                        "ok": False,
+                        "error": f"a room window can only access its own room (#{current_room}, not #{target_slug})",
+                    }
+            return None
+        if raw_room:
+            return self._check_existing_room_member_pre_enqueue(
+                raw_room,
+                op=op,
+                require_exists=True,
+            )
+        return None
+
     def _verify_commons_owner_message(self, chat: str, message_id: str) -> dict | None:
         """Host-verified lookup confirming `message_id` in `chat`'s Commons room has `from_owner=True`."""
         room = self._commons_room_of(chat)
-        if not room or self.commons_space is None:
+        if not room or self.commons_space is None or not self._can_read_commons_room(room):
             return None
         try:
             return self.commons_space.verify_owner_message(room, str(message_id or "").strip())
@@ -546,6 +627,15 @@ class _LifeCommonsMixin:
 
     def _coalesce_waiting_for(self, chat: str) -> int:
         """Apply observed-seq watermark skipping and same-room/kind batch coalescing to `self.waiting[chat]`."""
+        room_slug = self._commons_room_of(chat)
+        if room_slug and self.commons_space is not None and not self._can_read_commons_room(room_slug):
+            with self._lock:
+                removed = len(self.waiting.pop(chat, ()) or ())
+                self._cooldown_recheck_at.pop(chat, None)
+                self._bt_cooldown_at.pop(chat, None)
+            if removed > 0:
+                self._persist()
+            return removed
         dropped = 0
         changed = False
         with self._lock:
@@ -602,7 +692,9 @@ class _LifeCommonsMixin:
         is_reciprocating = False
         if self.commons_space is not None:
             try:
-                latest_msgs = (self.commons_space.read_room(slug, limit=1) or {}).get("messages") or []
+                latest_msgs = (
+                    self.commons_space.read_room(slug, limit=1, actor_id=self.identity.id) or {}
+                ).get("messages") or []
             except Exception:
                 latest_msgs = []
             if latest_msgs:
@@ -655,7 +747,13 @@ class _LifeCommonsMixin:
             return position
         try:
             newer = (
-                self.commons_space.read_room(room, limit=0, after_seq=position["read_seq"]) or {}
+                self.commons_space.read_room(
+                    room,
+                    limit=0,
+                    after_seq=position["read_seq"],
+                    actor_id=self.identity.id,
+                )
+                or {}
             ).get("messages") or []
         except Exception:
             return position
@@ -687,7 +785,9 @@ class _LifeCommonsMixin:
         if baseline is None:
             return None
         try:
-            msgs = (self.commons_space.read_room(room, limit=20) or {}).get("messages") or []
+            msgs = (
+                self.commons_space.read_room(room, limit=20, actor_id=self.identity.id) or {}
+            ).get("messages") or []
         except Exception:
             return None
         newer = [
@@ -1454,6 +1554,9 @@ class _LifeCommonsMixin:
             return {"error": "send requires non-empty text"}
         commons_room = self._commons_room_of(chat)
         if commons_room and self.commons_space is not None:
+            room_denied = self._check_existing_room_member_pre_enqueue(commons_room, op="post_message")
+            if room_denied is not None:
+                return room_denied
             denied = self._gate_commons_action(
                 chat,
                 op="send",
@@ -1479,7 +1582,13 @@ class _LifeCommonsMixin:
             already_committed = None
             if idem_key:
                 try:
-                    already_committed = self.commons_space.find_by_idempotency_key(commons_room, idem_key)
+                    already_committed = self.commons_space.find_by_idempotency_key(
+                        commons_room,
+                        idem_key,
+                        actor_id=self.identity.id,
+                    )
+                except CommonsAccessError as err:
+                    return {"ok": False, "error": str(err)}
                 except ValueError as err:
                     return {"error": str(err)}
             outreach_auto = False
@@ -1510,6 +1619,8 @@ class _LifeCommonsMixin:
                 )
             except CommonsStaleConflict as conflict:
                 return conflict.to_dict()
+            except CommonsAccessError as err:
+                return {"ok": False, "error": str(err)}
             except ValueError as err:
                 return {"error": str(err)}
             self._commit_task_commons_send(guard_ctx, commons_room, msg)
@@ -1600,6 +1711,13 @@ class _LifeCommonsMixin:
         sender = str(req.get("sender") or ("owner" if from_owner else self.identity.name)).strip()
         commons_room = self._commons_room_of(chat)
         if commons_room and self.commons_space is not None:
+            room_denied = self._check_existing_room_member_pre_enqueue(
+                commons_room,
+                actor_id="owner" if from_owner else self.identity.id,
+                op="set_reaction",
+            )
+            if room_denied is not None:
+                return room_denied
             if not from_owner:
                 denied = self._gate_commons_action(
                     chat,
@@ -1625,6 +1743,8 @@ class _LifeCommonsMixin:
                     from_owner=from_owner,
                     source=src,
                 )
+            except CommonsAccessError as err:
+                return {"ok": False, "error": str(err)}
             except ValueError as err:
                 return {"error": str(err)}
             return {
@@ -2076,14 +2196,21 @@ class _LifeCommonsMixin:
 
         if op == "rooms":
             return {
-                "rooms": self.commons_space.list_rooms(),
+                "rooms": self.commons_space.list_rooms(actor_id=self.identity.id),
                 "members": self.commons_space.members(),
                 "files": self.commons_space.list_files(),
                 "policy": self.commons_policy(),
             }
         if op == "read":
             try:
-                res = self.commons_space.read_room(room, limit=int(req.get("limit") or 30))
+                res = self.commons_space.read_room(
+                    room,
+                    limit=int(req.get("limit") or 30),
+                    after_seq=int(req.get("after_seq") or req.get("after") or 0),
+                    actor_id=self.identity.id,
+                )
+            except CommonsAccessError as err:
+                return {"ok": False, "error": str(err)}
             except ValueError as err:
                 return {"error": str(err)}
             msgs = res.get("messages") or []
@@ -2092,9 +2219,22 @@ class _LifeCommonsMixin:
                 if max_seq > 0:
                     self._mark_commons_seen(chat, room, max_seq)
             return res
+        if op == "room_info":
+            try:
+                return self.commons_space.room_info(room, actor_id=self.identity.id)
+            except CommonsAccessError as err:
+                return {"ok": False, "error": str(err)}
+            except ValueError as err:
+                return {"error": str(err)}
         if op == "files":
+            ctx_denied = self._check_commons_context_room_access(chat, req, op="files")
+            if ctx_denied is not None:
+                return ctx_denied
             return {"files": self.commons_space.list_files(str(req.get("prefix") or ""))}
         if op == "read_file":
+            ctx_denied = self._check_commons_context_room_access(chat, req, op="read_file")
+            if ctx_denied is not None:
+                return ctx_denied
             try:
                 return {"ok": True, "file": self.commons_space.read_file(str(req.get("path") or ""))}
             except ValueError as err:
@@ -2144,6 +2284,9 @@ class _LifeCommonsMixin:
         if op == "write_file":
             if session is not None and getattr(session, "_silent_only", False):
                 return {"error": "this quiet review turn does not write shared files"}
+            ctx_denied = self._check_commons_context_room_access(chat, req, op="write_file")
+            if ctx_denied is not None:
+                return ctx_denied
             path_arg = str(req.get("path") or "").strip()
             if not path_arg:
                 return {"error": "write_file requires a non-empty 'path'"}
@@ -2194,6 +2337,9 @@ class _LifeCommonsMixin:
                 return {"error": str(err)}
             return {"ok": True, "file": row}
         if op == "delete_file":
+            ctx_denied = self._check_commons_context_room_access(chat, req, op="delete_file")
+            if ctx_denied is not None:
+                return ctx_denied
             path_arg = str(req.get("path") or "").strip()
             if not path_arg:
                 return {"error": "delete_file requires a non-empty 'path'"}
@@ -2240,8 +2386,54 @@ class _LifeCommonsMixin:
             )
             if denied:
                 return {"error": denied}
-            info = self.commons_space.ensure_room(room, str(req.get("title") or ""))
+            try:
+                info = self.commons_space.ensure_room(
+                    room,
+                    str(req.get("title") or ""),
+                    creator_id=self.identity.id,
+                    actor_id=self.identity.id,
+                    members=req.get("members"),
+                    workspace=req.get("workspace"),
+                    _workspace_provided=("workspace" in req),
+                )
+            except CommonsAccessError as err:
+                return {"ok": False, "error": str(err)}
+            except (ValueError, TypeError) as err:
+                return {"error": str(err)}
             return {"ok": True, "room": info}
+        if op in ("add_room_member", "remove_room_member", "set_room_workspace"):
+            if self.levels.get(chat) == "other":
+                return {"error": "other participants cannot manage rooms"}
+            denied = self._gate_commons_action(
+                chat,
+                op=op,
+                target=f"#{room}",
+                summary=f"Manage Commons room #{room} ({op})",
+            )
+            if denied:
+                return {"error": denied}
+            try:
+                if op == "add_room_member":
+                    return self.commons_space.add_room_member(
+                        room,
+                        str(req.get("member_id") or ""),
+                        actor_id=self.identity.id,
+                    )
+                if op == "remove_room_member":
+                    return self.commons_space.remove_room_member(
+                        room,
+                        str(req.get("member_id") or ""),
+                        actor_id=self.identity.id,
+                    )
+                return self.commons_space.set_room_workspace(
+                    room,
+                    req.get("workspace"),
+                    actor_id=self.identity.id,
+                )
+            except CommonsAccessError as err:
+                return {"ok": False, "error": str(err)}
+            except (ValueError, TypeError) as err:
+                return {"error": str(err)}
         if op == "send":
             if session is not None and getattr(session, "_silent_only", False):
                 return {"error": "this quiet review turn does not send messages"}
@@ -2259,6 +2451,9 @@ class _LifeCommonsMixin:
                 return {"error": f"a room window can only post in its own room (#{current_room}, not #{slug})"}
             if current_room is None and is_shared_caller:
                 return {"error": "shared or non-owner conversations cannot send into a Commons room"}
+            room_denied = self._check_existing_room_member_pre_enqueue(slug, op="post_message")
+            if room_denied is not None:
+                return room_denied
             explicit_hid = req.get("handoff_id") or req.get("action_id")
             pre_gate_policy = self.commons_policy()
             denied = self._gate_commons_action(
@@ -2289,7 +2484,13 @@ class _LifeCommonsMixin:
                 already_committed = None
                 if idem_key:
                     try:
-                        already_committed = self.commons_space.find_by_idempotency_key(slug, idem_key)
+                        already_committed = self.commons_space.find_by_idempotency_key(
+                            slug,
+                            idem_key,
+                            actor_id=self.identity.id,
+                        )
+                    except CommonsAccessError as err:
+                        return {"ok": False, "error": str(err)}
                     except ValueError as err:
                         return {"error": str(err)}
                 outreach_auto = False
@@ -2316,6 +2517,8 @@ class _LifeCommonsMixin:
                     )
                 except CommonsStaleConflict as conflict:
                     return conflict.to_dict()
+                except CommonsAccessError as err:
+                    return {"ok": False, "error": str(err)}
                 except ValueError as err:
                     return {"error": str(err)}
                 self._commit_task_commons_send(guard_ctx, slug, msg)
@@ -2361,7 +2564,20 @@ class _LifeCommonsMixin:
                 }
             # Single-Voice Shared Room: workspace updates transition into the room so the agent
             # reads the latest room messages first and speaks in one continuous first-person voice.
-            room_info = self.commons_space.ensure_room(slug)
+            try:
+                room_info = self.commons_space.ensure_room(
+                    slug,
+                    creator_id=self.identity.id,
+                    actor_id=self.identity.id,
+                )
+                if not room_info.get("can_read", True):
+                    raise CommonsAccessError(
+                        f"actor {self.identity.id!r} is not a member of explicit room {slug!r} (post_message denied)"
+                    )
+            except CommonsAccessError as err:
+                return {"ok": False, "error": str(err)}
+            except ValueError as err:
+                return {"error": str(err)}
             room_title = str(room_info.get("title") or slug.replace("-", " ").title())
             reply_to = str(req.get("reply_to") or "").strip() or None
             action_id = f"#handoff-{secrets.token_hex(3)}"
@@ -2522,6 +2738,9 @@ class _LifeCommonsMixin:
             )
             if current_room is not None and current_room != slug:
                 return {"error": f"a room window can only react in its own room (#{current_room}, not #{slug})"}
+            room_denied = self._check_existing_room_member_pre_enqueue(slug, op="set_reaction")
+            if room_denied is not None:
+                return room_denied
             if current_room is None:
                 if is_shared_caller:
                     return {"error": "shared or non-owner conversations cannot react in a Commons room"}
@@ -2552,6 +2771,8 @@ class _LifeCommonsMixin:
                     sender_name=self.identity.name,
                     source=src,
                 )
+            except CommonsAccessError as err:
+                return {"ok": False, "error": str(err)}
             except ValueError as err:
                 return {"error": str(err)}
             return {"ok": True, "reaction": rec}
@@ -2851,6 +3072,8 @@ class _LifeCommonsMixin:
         pres_id = getattr(place_obj, "presence", None)
         src = f"presence/{pres_id}" if pres_id else None
         if away:
+            if not self._can_read_commons_room(slug):
+                return None
             prev_text: str | None = None
             try:
                 cur_members = self.commons_space.members(room=slug)

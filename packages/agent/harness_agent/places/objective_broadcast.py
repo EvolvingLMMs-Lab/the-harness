@@ -269,8 +269,11 @@ class ObjectiveBroadcastField:
         An event with an ``action`` and an ``outcome_key`` is an interaction; one without an action
         but with an ``outcome_key`` is an exogenous change from ``prev_state_key``. An event whose
         ``caused_by.kind`` is ``"exogenous"`` is always an exogenous change, even if a producer filled
-        in ``action`` (a feed push never raises empowerment). ``unprocessed_abs`` sets ``u_o``;
-        otherwise ``unprocessed_delta`` moves it (never below 0). Actor identity is ignored.
+        in ``action`` (a feed push never raises empowerment). An interaction is counted under
+        ``payload["data"]["action_key"]`` when the object's receipt names one: the agent's actual
+        choice (``"open_url:<address>"`` under ``action="self_browse"``), since an action name alone
+        hides the choice in its arguments and would measure no control. ``unprocessed_abs`` sets
+        ``u_o``; otherwise ``unprocessed_delta`` moves it (never below 0). Actor identity is ignored.
         """
         obj_id = getattr(ev, "source_id", "")
         if not isinstance(obj_id, str) or not obj_id:
@@ -278,6 +281,12 @@ class ObjectiveBroadcastField:
         caused_by = getattr(ev, "caused_by", None)
         exogenous = isinstance(caused_by, Mapping) and caused_by.get("kind") == "exogenous"
         action = "" if exogenous else str(getattr(ev, "action", "") or "")
+        if action:
+            payload = getattr(ev, "payload", None)
+            data = payload.get("data") if isinstance(payload, Mapping) else None
+            key = data.get("action_key") if isinstance(data, Mapping) else None
+            if isinstance(key, str) and key:
+                action = key
         outcome = str(getattr(ev, "outcome_key", "") or "")
         absolute = getattr(ev, "unprocessed_abs", None)
         delta = getattr(ev, "unprocessed_delta", 0.0) or 0.0

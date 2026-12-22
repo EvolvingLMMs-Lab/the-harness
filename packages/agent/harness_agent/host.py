@@ -183,24 +183,65 @@ def _decode_avatar_png(raw_b64) -> bytes | None:
 
 def avatar(server, body):
     """GET {identity}: serve `agents/<id>/avatar.png` as image/png (404 when none).
-    POST {identity, avatar_preset?, avatar_png_b64?, clear?}: update preset ghost or uploaded PNG."""
+    POST {identity, avatar_preset?, avatar_png_b64?, avatar_source?, iris_skin?, iris_mounts?,
+    mount_asset?, unmount_asset_id?, clear_mounts?, clear?}: update preset, PNG, or verified M3 iris state."""
     from http import HTTPStatus
     import json as _json
 
-    is_write = any(k in body for k in ("avatar_preset", "avatar_png_b64", "clear"))
+    write_keys = (
+        "avatar_preset",
+        "avatar_png_b64",
+        "clear",
+        "avatar_source",
+        "iris_skin",
+        "iris_mounts",
+        "mount_asset",
+        "unmount_asset_id",
+        "clear_mounts",
+    )
+    is_write = any(k in body for k in write_keys)
     target = _identity(body, allow_retired=not is_write)
     if is_write:
-        if body.get("clear"):
-            target.clear_avatar()
-        if body.get("avatar_preset"):
-            target.set_avatar_preset(
-                str(body["avatar_preset"]),
-                clear_custom=not bool(body.get("avatar_png_b64")),
+        raw_src = body.get("avatar_source")
+        avatar_src = str(raw_src).strip() if raw_src is not None and str(raw_src).strip() else None
+        try:
+            if body.get("clear"):
+                target.clear_avatar()
+            if body.get("avatar_preset"):
+                target.set_avatar_preset(
+                    str(body["avatar_preset"]),
+                    clear_custom=not bool(body.get("avatar_png_b64")),
+                    avatar_source=avatar_src if not body.get("avatar_png_b64") else None,
+                )
+            if body.get("avatar_png_b64"):
+                blob = _decode_avatar_png(body.get("avatar_png_b64"))
+                if blob is not None:
+                    target.save_avatar_png(blob, avatar_source=avatar_src)
+            has_iris_mutation = any(
+                k in body
+                for k in ("iris_skin", "iris_mounts", "mount_asset", "unmount_asset_id", "clear_mounts")
+            ) or (
+                avatar_src is not None
+                and not body.get("avatar_png_b64")
+                and not body.get("avatar_preset")
             )
-        if body.get("avatar_png_b64"):
-            blob = _decode_avatar_png(body.get("avatar_png_b64"))
-            if blob is not None:
-                target.save_avatar_png(blob)
+            if has_iris_mutation:
+                target.update_iris_avatar(
+                    avatar_source=avatar_src,
+                    iris_skin=body.get("iris_skin"),
+                    iris_mounts=body.get("iris_mounts"),
+                    mount_asset_item=body.get("mount_asset"),
+                    unmount_asset_id=body.get("unmount_asset_id"),
+                    clear_mounts=bool(body.get("clear_mounts")),
+                )
+        except Problem:
+            raise
+        except (state.IdentityError, ValueError, TypeError, KeyError, OSError) as err:
+            raise Problem(
+                str(err),
+                "provide a valid avatar_source ('generated'|'uploaded'|'preset') and verified M3 iris skin/mounts",
+                code="invalid_avatar",
+            ) from None
         return {"identity": target.id, **target.avatar_info()}
 
     avatar_path = target.directory / "avatar.png"
@@ -415,21 +456,35 @@ def identity_change(server, body):
     )
     avatar_preset = str(body.get("avatar_preset") or "").strip() or None
     avatar_bytes = _decode_avatar_png(body.get("avatar_png_b64"))
+    raw_avatar_src = body.get("avatar_source")
+    avatar_source = (
+        str(raw_avatar_src).strip()
+        if raw_avatar_src is not None and str(raw_avatar_src).strip()
+        else None
+    )
+    iris_mounts = body.get("iris_mounts")
 
     if action == "new":
         init_settings = _extract_init_settings(body)
-        created = state.create(
-            name,
-            display=body.get("name"),
-            source=body.get("from") or None,
-            clone=body.get("clone") if isinstance(body.get("clone"), dict) else None,
-            settings=init_settings or None,
-            soul=body.get("soul"),
-            user=combined_user or None,
-            avatar_preset=avatar_preset,
-            avatar_bytes=avatar_bytes,
-            access_mode=body.get("access_mode"),
-        )
+        try:
+            created = state.create(
+                name,
+                display=body.get("name"),
+                source=body.get("from") or None,
+                clone=body.get("clone") if isinstance(body.get("clone"), dict) else None,
+                settings=init_settings or None,
+                soul=body.get("soul"),
+                user=combined_user or None,
+                avatar_preset=avatar_preset,
+                avatar_bytes=avatar_bytes,
+                avatar_source=avatar_source,
+                iris_mounts=iris_mounts,
+                access_mode=body.get("access_mode"),
+            )
+        except state.IdentityError:
+            raise
+        except (ValueError, TypeError, KeyError, OSError) as err:
+            raise Problem(str(err), "check avatar_source and iris_mounts", code="invalid_avatar") from None
         if body.get("name") or body.get("soul") or combined_user:
             state.save(created.directory / "named.json", {"at": _time.time(), "source": "new"})
         _orient_after_setup(server, created.id, proactive=str(init_settings.get("agent.proactive") or ""))
@@ -461,6 +516,8 @@ def identity_change(server, body):
                 user=combined_user or None,
                 avatar_preset=avatar_preset,
                 avatar_bytes=avatar_bytes,
+                avatar_source=avatar_source,
+                iris_mounts=iris_mounts,
             )
             state.use(new_id)
             if _is_untouched_default(cur_id):
@@ -476,9 +533,17 @@ def identity_change(server, body):
             if combined_user:
                 state.write_persona_md(target.directory, "USER.md", combined_user)
             if avatar_preset:
-                target.set_avatar_preset(avatar_preset, clear_custom=avatar_bytes is None and bool(body.get("clear_avatar")))
+                target.set_avatar_preset(
+                    avatar_preset,
+                    clear_custom=avatar_bytes is None and bool(body.get("clear_avatar")),
+                    avatar_source=avatar_source if avatar_bytes is None else None,
+                )
             if avatar_bytes is not None:
-                target.save_avatar_png(avatar_bytes)
+                target.save_avatar_png(avatar_bytes, avatar_source=avatar_source)
+            elif avatar_source is not None or iris_mounts is not None:
+                target.update_iris_avatar(avatar_source=avatar_source, iris_mounts=iris_mounts)
+            if iris_mounts is not None and avatar_bytes is not None:
+                target.update_iris_avatar(iris_mounts=iris_mounts)
             if init_settings:
                 _apply_identity_settings(target, init_settings)
         if display or new_id or soul or combined_user or avatar_preset or avatar_bytes is not None:
@@ -618,8 +683,9 @@ def _merge_commons_room_history(found, name: str, records: list[dict], *, limit:
     room = room_of(name)
     if not room:
         return records
+    ident_id = str(getattr(getattr(found, "identity", None), "id", "") or "").strip() or None
     try:
-        room_data = space.read_room(room, limit=0)
+        room_data = space.read_room(room, limit=0, actor_id=ident_id)
     except Exception:
         return records
     messages = room_data.get("messages") or []
@@ -761,6 +827,7 @@ def chat(server, body):
     newest_seq = page["newest_seq"]
     if after <= 0 and before is None:
         records = _merge_commons_room_history(found, name, records, limit=limit)
+    records = _decorate_chat_records_shared_flag(records)
     complete = after <= 0 and before is None and not has_more
     resp = {
         "chat": name,
@@ -887,6 +954,7 @@ def stream(server, body):
                     pending_live_deadline = None
                     if records:
                         cursor = records[-1]["seq"]
+                        records = _decorate_chat_records_shared_flag(records)
                     need_full_ctx = first or bool(records) or ctx_sig != last_ctx or last_ctx_payload is None
                     if need_full_ctx:
                         last_ctx_payload = found.context(name)
@@ -955,23 +1023,323 @@ def background_stop(server, body):
     )
 
 
+def _decorate_chat_records_shared_flag(records: list[dict]) -> list[dict]:
+    """Ensure every private-chat `user` / `reply` record carries `has_shared_artifact: bool` (#770/#772)."""
+    if not records:
+        return records
+    out: list[dict] = []
+    for rec in records:
+        if isinstance(rec, dict) and rec.get("event") in ("user", "reply") and "has_shared_artifact" not in rec:
+            has_art = any(
+                isinstance(u, str) and u.strip().lower().startswith("file://")
+                for u in (rec.get("uris") or ())
+            )
+            if not has_art:
+                sref = rec.get("source_ref")
+                if isinstance(sref, str) and sref.strip().lower().startswith("file://"):
+                    has_art = True
+                elif isinstance(sref, dict) and str(sref.get("uri") or "").strip().lower().startswith("file://"):
+                    has_art = True
+            out.append({**rec, "has_shared_artifact": has_art})
+        else:
+            out.append(rec)
+    return out
+
+
+def _resolve_substrate_for(server, found=None):
+    for holder in (found, server, (getattr(server, "background", None) or {}).get("agent")):
+        if holder is None:
+            continue
+        sub = getattr(holder, "world_substrate", None) or getattr(holder, "substrate", None)
+        if sub is not None and callable(getattr(sub, "resolve_uri", None)):
+            return sub
+        app_obj = getattr(holder, "app_world_object", None) or getattr(holder, "_w2a_app_object", None)
+        if app_obj is not None:
+            sub = getattr(app_obj, "_substrate", None)
+            if sub is not None and callable(getattr(sub, "resolve_uri", None)):
+                return sub
+    return None
+
+
+def _extract_and_resolve_shared_uris(server, found, body: dict) -> tuple[list[str], object, bool]:
+    """Collect optional `uris`/`artifact_uris`/`shared_uris`/`source_ref`, resolve local paths to
+    canonical `file://` URIs via `SharedSubstrate.resolve_uri().as_uri()` when mounted, and compute
+    `has_shared_artifact: bool`."""
+    from harness_agent.places.world_substrate import BoundaryViolationError
+
+    substrate = _resolve_substrate_for(server, found)
+    raw_uris: list[str] = []
+    for key in ("uris", "artifact_uris", "shared_uris"):
+        val = body.get(key)
+        if isinstance(val, str) and val.strip():
+            raw_uris.append(val.strip())
+        elif isinstance(val, list | tuple):
+            for item in val:
+                if isinstance(item, str) and item.strip():
+                    raw_uris.append(item.strip())
+
+    def _canon(u: str) -> str:
+        clean = u.strip()
+        low = clean.lower()
+        if low.startswith(("http://", "https://", "data:")):
+            return clean
+        if substrate is not None:
+            try:
+                return substrate.resolve_uri(clean).as_uri()
+            except BoundaryViolationError as err:
+                raise Problem(str(err), "choose a file within authorized workspace bounds", code="forbidden") from None
+        return clean
+
+    resolved_uris: list[str] = []
+    for raw_u in raw_uris:
+        cu = _canon(raw_u)
+        if cu and cu not in resolved_uris:
+            resolved_uris.append(cu)
+
+    raw_sref = body.get("source_ref")
+    norm_sref = raw_sref
+    if isinstance(raw_sref, str) and raw_sref.strip():
+        cu = _canon(raw_sref)
+        norm_sref = cu
+        if cu not in resolved_uris:
+            resolved_uris.insert(0, cu)
+    elif isinstance(raw_sref, dict) and str(raw_sref.get("uri") or "").strip():
+        cu = _canon(str(raw_sref["uri"]))
+        norm_sref = {**raw_sref, "uri": cu}
+        if cu not in resolved_uris:
+            resolved_uris.insert(0, cu)
+
+    explicit_flag = body.get("has_shared_artifact")
+    has_art = (
+        bool(explicit_flag)
+        if isinstance(explicit_flag, bool)
+        else any(u.lower().startswith("file://") for u in resolved_uris)
+    )
+    return resolved_uris, norm_sref, has_art
+
+
+def _prepare_message_meta_for_chat(server, found, chat_id: str, body: dict) -> tuple[str | None, str, dict, list[str], object, bool]:
+    import uuid
+
+    from harness_agent.runtime.session import Session, register_pending_message_meta
+
+    msg_id = f"msg-{uuid.uuid4().hex[:12]}"
+    raw_cid = body.get("client_id")
+    eff_cid = str(raw_cid).strip() if raw_cid is not None and str(raw_cid).strip() else None
+    resolved_uris, norm_sref, has_art = _extract_and_resolve_shared_uris(server, found, body)
+    try:
+        meta = Session._normalize_optional_msg_meta(
+            source_moment_id=body.get("source_moment_id"),
+            burst_id=body.get("burst_id"),
+            burst_index=body.get("burst_index"),
+            has_shared_artifact=has_art,
+            uris=resolved_uris or None,
+            source_ref=norm_sref,
+        )
+    except (ValueError, TypeError) as err:
+        raise Problem(str(err), "provide valid source_moment_id / burst_id / burst_index", code="bad_request") from None
+    chats_obj = getattr(found, "chats", None)
+    if chats_obj is not None:
+        if not eff_cid:
+            eff_cid = f"__w2a_meta_{uuid.uuid4().hex[:12]}"
+        stashed_meta = {"id": msg_id, "message_id": msg_id, **meta}
+        register_pending_message_meta(chats_obj, chat_id, eff_cid, stashed_meta)
+    return eff_cid, msg_id, meta, resolved_uris, norm_sref, has_art
+
+
+def _pre_persist_owner_user_message(
+    found,
+    *,
+    chat_id: str,
+    text,
+    raw_files,
+    eff_cid: str | None,
+    msg_id: str,
+    msg_meta: dict,
+    has_art: bool,
+) -> dict | None:
+    """Persist the inbound owner `user` message into `chats.db` with its opaque `msg-<12hex>` ID
+    prior to emitting `WorldEvent`s or waking the model (`life._model` / `Session.turn`).
+
+    Validates the exact preconditions `Life.say` / `Life.steer` enforce (`text`/`files`,
+    `chat_id in chats.ids()`, valid `attachments`) so invalid requests fail closed with zero DB rows.
+    """
+    from harness_agent.places.chats import Chats
+    from harness_agent.runtime.session import Session
+
+    files_seq = list(raw_files or ())
+    if not isinstance(text, str) or (not text.strip() and not files_seq):
+        return None
+    chats_obj = getattr(found, "chats", None)
+    if not isinstance(chats_obj, Chats):
+        return None
+    if chat_id not in chats_obj.ids():
+        return None
+    attached = chats_obj.attachments(chat_id, files_seq) if files_seq else []
+    clean_cid = None if (eff_cid and eff_cid.startswith("__w2a_meta_")) else eff_cid
+    record_fields = {
+        **msg_meta,
+        "text": text,
+        "from_owner": True,
+        "id": msg_id,
+        "message_id": msg_id,
+        "has_shared_artifact": has_art,
+        **({"client_id": clean_cid} if clean_cid else {}),
+        **({"files": Session._serialize_user_files(attached)} if attached else {}),
+    }
+    return chats_obj.record(chat_id, "user", **record_fields)
+
+
+def _emit_owner_say_world_event(
+    server,
+    found,
+    *,
+    chat_id: str,
+    text: str,
+    msg_meta: dict,
+    uris: list[str] | None = None,
+    source_ref=None,
+    queued_id: str | None = None,
+    server_ts: float | None = None,
+) -> None:
+    import contextlib
+
+    app_obj = _resolve_app_world_object(server, found)
+    if app_obj is None:
+        return
+    ident_id = str(getattr(getattr(found, "identity", None), "id", "") or "").strip()
+    participants = ["owner", ident_id] if ident_id else ["owner"]
+    with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):
+        app_obj.ingest_incoming_message(
+            sender_id="owner",
+            sender_role="owner",
+            text=text,
+            chat_id=chat_id,
+            participants=participants,
+            message_id=queued_id,
+            source_moment_id=msg_meta.get("source_moment_id"),
+            burst_id=msg_meta.get("burst_id"),
+            burst_index=int(msg_meta.get("burst_index") or 0),
+            source_ref=source_ref,
+            uris=tuple(uris or ()),
+            server_ts=server_ts,
+            persist_chat=False,
+        )
+
+
 def say(server, body):
-    """POST {chat, text, files}: the owner's words join the identity's one queue; answered in
-    the record. `files`: ids of attachments of that chat (attach), given to the model with
-    the message."""
+    """POST {chat, text, files, source_moment_id?, burst_id?, burst_index?, uris?}: the owner's words
+    join the identity's one queue; answered in the record. `files`: ids of attachments of that
+    chat (attach), given to the model with the message."""
     found = _life(server, body)
-    text = body["text"]
-    if body.get("place"):
+    chat_id = str(body.get("chat") or "main").strip() or "main"
+    raw_text = body["text"]
+    raw_files = body.get("files") or ()
+    text = raw_text
+    if body.get("place") and isinstance(raw_text, str) and (raw_text.strip() or bool(raw_files)):
         # The composer's choice of where the work is done (the main conversation's picker).
-        text = f"{text}\n\n(Work in the place {body['place']}.)"
-    return found.say(body.get("chat") or "main", text, wait=bool(body.get("wait")), files=body.get("files") or (), client_id=body.get("client_id"))
+        text = f"{raw_text}\n\n(Work in the place {body['place']}.)"
+    eff_cid, msg_id, msg_meta, resolved_uris, norm_sref, has_art = _prepare_message_meta_for_chat(
+        server, found, chat_id, body
+    )
+    pre_row = _pre_persist_owner_user_message(
+        found,
+        chat_id=chat_id,
+        text=text,
+        raw_files=raw_files,
+        eff_cid=eff_cid,
+        msg_id=msg_id,
+        msg_meta=msg_meta,
+        has_art=has_art,
+    )
+    if pre_row is not None:
+        _emit_owner_say_world_event(
+            server,
+            found,
+            chat_id=chat_id,
+            text=str(text or ""),
+            msg_meta=msg_meta,
+            uris=resolved_uris,
+            source_ref=norm_sref,
+            queued_id=msg_id,
+            server_ts=pre_row.get("time") if isinstance(pre_row, dict) else None,
+        )
+    res = found.say(
+        chat_id,
+        text,
+        wait=bool(body.get("wait")),
+        files=raw_files,
+        client_id=eff_cid,
+    )
+    if pre_row is None:
+        _emit_owner_say_world_event(
+            server,
+            found,
+            chat_id=chat_id,
+            text=str(text or ""),
+            msg_meta=msg_meta,
+            uris=resolved_uris,
+            source_ref=norm_sref,
+            queued_id=msg_id,
+        )
+    if isinstance(res, dict):
+        return {**res, "message_id": msg_id, "has_shared_artifact": has_art}
+    return res
 
 
 def steer(server, body):
-    """POST {chat, text, files}: deliver a live mid-turn message directly into the running
-    chat brain without killing active programs; falls back to queuing if idle."""
+    """POST {chat, text, files, source_moment_id?, burst_id?, burst_index?, uris?}: deliver a live
+    mid-turn message directly into the running chat brain without killing active programs;
+    falls back to queuing if idle."""
     found = _life(server, body)
-    return found.steer(body.get("chat") or "main", body["text"], files=body.get("files") or (), client_id=body.get("client_id"))
+    chat_id = str(body.get("chat") or "main").strip() or "main"
+    raw_text = body["text"]
+    raw_files = body.get("files") or ()
+    eff_cid, msg_id, msg_meta, resolved_uris, norm_sref, has_art = _prepare_message_meta_for_chat(
+        server, found, chat_id, body
+    )
+    pre_row = _pre_persist_owner_user_message(
+        found,
+        chat_id=chat_id,
+        text=raw_text,
+        raw_files=raw_files,
+        eff_cid=eff_cid,
+        msg_id=msg_id,
+        msg_meta=msg_meta,
+        has_art=has_art,
+    )
+    if pre_row is not None:
+        _emit_owner_say_world_event(
+            server,
+            found,
+            chat_id=chat_id,
+            text=str(raw_text or ""),
+            msg_meta=msg_meta,
+            uris=resolved_uris,
+            source_ref=norm_sref,
+            queued_id=msg_id,
+            server_ts=pre_row.get("time") if isinstance(pre_row, dict) else None,
+        )
+    res = found.steer(
+        chat_id,
+        raw_text,
+        files=raw_files,
+        client_id=eff_cid,
+    )
+    if pre_row is None:
+        _emit_owner_say_world_event(
+            server,
+            found,
+            chat_id=chat_id,
+            text=str(raw_text or ""),
+            msg_meta=msg_meta,
+            uris=resolved_uris,
+            source_ref=norm_sref,
+            queued_id=msg_id,
+        )
+    if isinstance(res, dict):
+        return {**res, "message_id": msg_id, "has_shared_artifact": has_art}
+    return res
 
 
 def attach(server, body):
@@ -1901,16 +2269,20 @@ def _commons_space(server):
 def commons(server, body):
     """GET {room?, limit?, after?, identity?, path?}: list rooms, members/presence, shared files,
     active identity Commons policy, and selected room messages (or read one shared file when `path` is set).
-    POST {action: send | react | create_room | rename_room | delete_room | delete_message | read_file | write_file | delete_file | set_policy, ...}:
-    owner actions in the shared local multi-agent Commons."""
+    POST {action|op: send | react | create_room | room_info | add_room_member | remove_room_member |
+    set_room_workspace | rename_room | delete_room | delete_message | read_file | write_file |
+    delete_file | set_policy, ...}: owner/participant actions in the shared local multi-agent Commons."""
+    from harness_agent.places.commons import CommonsAccessError
+
     space = _commons_space(server)
-    action = str(_one(body.get("action")) or "").strip().lower()
+    action = str(_one(body.get("action") if body.get("action") is not None else body.get("op")) or "").strip().lower()
     raw_room = str(_one(body.get("room")) or "").strip()
     room = raw_room or "lounge"
+    actor_id = str(_one(body.get("actor_id")) or "owner").strip() or "owner"
     life_obj = None
     try:
         life_obj = _life(server, body)
-    except Exception:
+    except (Problem, state.IdentityError, ValueError, KeyError, OSError, AttributeError):
         life_obj = None
     policy = life_obj.commons_policy() if life_obj is not None and hasattr(life_obj, "commons_policy") else "do"
 
@@ -1921,34 +2293,122 @@ def commons(server, body):
                 return {"file": space.read_file(file_path), "files_dir": str(space.files_dir)}
             except ValueError as err:
                 raise Problem(str(err), "pick an existing file in the Commons shared directory", code="no_file") from None
-        rooms = space.list_rooms()
-        target = room if any(r["id"] == room for r in rooms) else (rooms[0]["id"] if rooms else "lounge")
-        detail = space.read_room(target, limit=int(_one(body.get("limit")) or 60), after_seq=int(_one(body.get("after")) or 0))
+        rooms = space.list_rooms(actor_id=actor_id)
+        readable_ids = [r["id"] for r in rooms if r.get("can_read", True)]
+        if raw_room:
+            slug_cand = space._resolve_room_slug(raw_room)
+            with space._lock:
+                space._sync_rooms_meta_from_disk_unlocked()
+                exists_on_space = slug_cand in space._rooms
+            target = slug_cand if exists_on_space else (readable_ids[0] if readable_ids else "lounge")
+        else:
+            target = room if room in readable_ids else (readable_ids[0] if readable_ids else "lounge")
+        try:
+            detail = space.read_room(
+                target,
+                limit=int(_one(body.get("limit")) or 60),
+                after_seq=int(_one(body.get("after")) or 0),
+                actor_id=actor_id,
+            )
+        except CommonsAccessError as err:
+            raise Problem(str(err), "join the room or ask its creator/owner for access", code="forbidden") from None
         return {
             "rooms": rooms,
             "room": detail["room"],
-            "messages": [{"reaction_rev": 0, **msg} for msg in detail["messages"]],
+            "messages": [
+                {
+                    "reaction_rev": 0,
+                    "has_shared_artifact": bool(msg.get("has_shared_artifact", False)),
+                    **msg,
+                }
+                for msg in detail["messages"]
+            ],
             "members": detail["members"],
             "files": space.list_files(),
             "files_dir": str(space.files_dir),
             "policy": policy,
+            "capabilities": {"room_membership": True, "room_workspace": True},
         }
     if action == "create_room":
-        info = space.ensure_room(raw_room or str(body.get("title") or "room"), str(body.get("title") or ""))
-        return {"ok": True, "room": info, "rooms": space.list_rooms()}
+        try:
+            info = space.create_room(
+                raw_room or str(body.get("title") or "room"),
+                str(body.get("title") or ""),
+                creator_id=actor_id,
+                actor_id=actor_id,
+                members=body.get("members"),
+                workspace=body.get("workspace"),
+            )
+        except CommonsAccessError as err:
+            raise Problem(str(err), "only the room creator or owner may reconfigure this room", code="forbidden") from None
+        except (ValueError, TypeError) as err:
+            raise Problem(str(err), "check room name, members list, and workspace identifier", code="bad_room") from None
+        return {
+            "ok": True,
+            "room": info,
+            "membership_mode": info["membership_mode"],
+            "members": info["members"],
+            "workspace": info["workspace"],
+            "can_manage": info["can_manage"],
+            "can_read": info["can_read"],
+            "rooms": space.list_rooms(actor_id=actor_id),
+        }
+    if action == "room_info":
+        if not raw_room:
+            raise Problem("room is required", "specify the room id to inspect", code="bad_room")
+        try:
+            return space.room_info(raw_room, actor_id=actor_id)
+        except CommonsAccessError as err:
+            raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
+        except ValueError as err:
+            raise Problem(str(err), "pick an existing room", code="bad_room") from None
+    if action == "add_room_member":
+        if not raw_room:
+            raise Problem("room is required", "specify the room id", code="bad_room")
+        try:
+            res = space.add_room_member(raw_room, str(body.get("member_id") or ""), actor_id=actor_id)
+        except CommonsAccessError as err:
+            raise Problem(str(err), "only the room creator or owner may manage room members", code="forbidden") from None
+        except ValueError as err:
+            raise Problem(str(err), "provide an existing room and valid member_id", code="bad_room") from None
+        return {**res, "rooms": space.list_rooms(actor_id=actor_id)}
+    if action == "remove_room_member":
+        if not raw_room:
+            raise Problem("room is required", "specify the room id", code="bad_room")
+        try:
+            res = space.remove_room_member(raw_room, str(body.get("member_id") or ""), actor_id=actor_id)
+        except CommonsAccessError as err:
+            raise Problem(str(err), "only the room creator or owner may manage room members", code="forbidden") from None
+        except ValueError as err:
+            raise Problem(str(err), "provide an existing explicit room and removable member_id", code="bad_room") from None
+        return {**res, "rooms": space.list_rooms(actor_id=actor_id)}
+    if action == "set_room_workspace":
+        if not raw_room:
+            raise Problem("room is required", "specify the room id", code="bad_room")
+        try:
+            res = space.set_room_workspace(raw_room, body.get("workspace"), actor_id=actor_id)
+        except CommonsAccessError as err:
+            raise Problem(str(err), "only the room creator or owner may set the room workspace", code="forbidden") from None
+        except (ValueError, TypeError) as err:
+            raise Problem(str(err), "provide an existing room and valid workspace identifier", code="bad_room") from None
+        return {**res, "rooms": space.list_rooms(actor_id=actor_id)}
     if action == "rename_room":
         if not raw_room:
             raise Problem("room is required", "specify the room id to rename", code="bad_room")
         try:
-            info = space.rename_room(raw_room, str(body.get("title") or ""))
+            info = space.rename_room(raw_room, str(body.get("title") or ""), actor_id=actor_id)
+        except CommonsAccessError as err:
+            raise Problem(str(err), "only the room creator or owner may rename this room", code="forbidden") from None
         except ValueError as err:
             raise Problem(str(err), "provide an existing room and a non-empty title", code="bad_room") from None
-        return {"ok": True, "room": info, "rooms": space.list_rooms()}
+        return {"ok": True, "room": info, "rooms": space.list_rooms(actor_id=actor_id)}
     if action == "delete_room":
         if not raw_room:
             raise Problem("room is required", "specify a non-default room id to delete", code="bad_room")
         try:
-            res = space.delete_room(raw_room)
+            res = space.delete_room(raw_room, actor_id=actor_id)
+        except CommonsAccessError as err:
+            raise Problem(str(err), "only the room creator or owner may delete this room", code="forbidden") from None
         except ValueError as err:
             raise Problem(str(err), "pick an existing non-default room to delete", code="bad_room") from None
         return {"ok": True, **res}
@@ -1957,7 +2417,9 @@ def commons(server, body):
             raise Problem("room is required", "specify the room containing the message", code="bad_room")
         mid = str(body.get("message_id") or "").strip()
         try:
-            res = space.delete_message(raw_room, mid)
+            res = space.delete_message(raw_room, mid, actor_id=actor_id)
+        except CommonsAccessError as err:
+            raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
         except ValueError as err:
             raise Problem(str(err), "provide an existing room and message_id to delete", code="no_message") from None
         return {"ok": True, **res}
@@ -1967,31 +2429,52 @@ def commons(server, body):
         text = str(body.get("text") or "").strip()
         if not text:
             raise Problem("message text is required", "type a message to post in Commons", code="empty_message")
-        owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
+        owner_name = str(body.get("owner_name") or ("Owner" if actor_id == "owner" else actor_id)).strip()[:80] or "Owner"
+        resolved_uris, norm_sref, has_art = _extract_and_resolve_shared_uris(server, life_obj, body)
         try:
             msg = space.post_message(
                 room,
                 text,
-                sender_id="owner",
+                sender_id=actor_id,
                 sender_name=owner_name,
-                from_owner=True,
+                from_owner=(actor_id == "owner"),
                 reply_to=body.get("reply_to"),
                 idempotency_key=body.get("idempotency_key"),
                 expected_seq=body.get("expected_seq"),
+                has_shared_artifact=has_art,
+                uris=resolved_uris or None,
             )
+        except CommonsAccessError as err:
+            raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
         except CommonsStaleConflict as conflict:
             return conflict.to_dict()
         except ValueError as err:
             raise Problem(str(err), "pick an existing message to reply to", code="bad_reply") from None
+        app_obj = _resolve_app_world_object(server, life_obj)
+        if app_obj is not None and not msg.get("deduplicated"):
+            import contextlib
+
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):
+                app_obj.ingest_incoming_message(
+                    sender_id=actor_id,
+                    sender_role="owner" if actor_id == "owner" else "peer",
+                    text=text,
+                    chat_id=f"room:{msg['room']}",
+                    message_id=str(msg["id"]),
+                    source_ref=norm_sref,
+                    uris=tuple(resolved_uris),
+                    persist_chat=False,
+                )
         return {
             "ok": True,
+            "has_shared_artifact": bool(msg.get("has_shared_artifact", False)),
             **({"deduplicated": True} if msg.get("deduplicated") else {}),
             "message": msg,
         }
     if action == "react":
         from harness_agent.places.commons import StaleReaction
 
-        owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
+        owner_name = str(body.get("owner_name") or ("Owner" if actor_id == "owner" else actor_id)).strip()[:80] or "Owner"
         try:
             rec = space.set_reaction(
                 room,
@@ -2000,10 +2483,12 @@ def commons(server, body):
                 target_seq=body.get("target_seq"),
                 active=body.get("active", True),
                 expected_reaction_rev=body.get("expected_reaction_rev"),
-                sender_id="owner",
+                sender_id=actor_id,
                 sender_name=owner_name,
-                from_owner=True,
+                from_owner=(actor_id == "owner"),
             )
+        except CommonsAccessError as err:
+            raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
         except StaleReaction as err:
             raise Problem(str(err), "refresh the message and check your reaction", code="stale_reaction") from None
         except ValueError as err:
@@ -2446,8 +2931,297 @@ def access(server, body):
     }
 
 
+def _moments_store(server):
+    from harness_agent.places.moments import MomentsStore, default_moments_root
+
+    app_obj = _resolve_app_world_object(server)
+    if app_obj is not None and isinstance(getattr(app_obj, "moments", None), MomentsStore):
+        return app_obj.moments
+    cached = getattr(server, "_w2a_moments_store", None) if server is not None else None
+    if isinstance(cached, MomentsStore) and (
+        not getattr(server, "_w2a_moments_store_auto", False) or cached.root == default_moments_root()
+    ):
+        return cached
+    target_root = default_moments_root()
+    store = MomentsStore(target_root)
+    if server is not None:
+        import contextlib
+
+        with contextlib.suppress(AttributeError, TypeError):
+            server._w2a_moments_store = store
+            server._w2a_moments_store_auto = True
+    return store
+
+
+def _resolve_app_world_object(server, found=None):
+    for holder in (found, server, (getattr(server, "background", None) or {}).get("agent")):
+        if holder is None:
+            continue
+        direct = getattr(holder, "app_world_object", None) or getattr(holder, "_w2a_app_object", None)
+        if direct is not None and callable(getattr(direct, "ingest_incoming_message", None)):
+            return direct
+        substrate = getattr(holder, "world_substrate", None) or getattr(holder, "substrate", None)
+        if substrate is not None and callable(getattr(substrate, "get_object", None)):
+            cand = substrate.get_object("app")
+            if cand is not None and callable(getattr(cand, "ingest_incoming_message", None)):
+                return cand
+    return None
+
+
+def _resolve_browser_world_object(server, found=None):
+    for holder in (found, server, (getattr(server, "background", None) or {}).get("agent")):
+        if holder is None:
+            continue
+        direct = getattr(holder, "browser_world_object", None) or getattr(holder, "browser_object", None)
+        if direct is not None and callable(getattr(direct, "get_shared_preview", None)):
+            return direct
+        substrate = getattr(holder, "world_substrate", None) or getattr(holder, "substrate", None)
+        if substrate is not None:
+            if callable(getattr(substrate, "get_object", None)):
+                for oid in ("browser", "phone_browser"):
+                    cand = substrate.get_object(oid)
+                    if cand is not None and callable(getattr(cand, "get_shared_preview", None)):
+                        return cand
+            if callable(getattr(substrate, "list_objects", None)):
+                for spec in substrate.list_objects():
+                    cand = substrate.get_object(spec.id)
+                    if cand is not None and callable(getattr(cand, "get_shared_preview", None)):
+                        return cand
+    return None
+
+
+def moments(server, body):
+    """GET {viewer?, identity?, before?, limit?}: shared bidirectional Moments timeline.
+    POST {op: publish | like | comment | mark_read | open_dm, actor_id?, ...}: Moments actions."""
+    store = _moments_store(server)
+    req = dict(body or {})
+    req.pop("_write", None)
+    try:
+        result = store.dispatch(req)
+    except KeyError as err:
+        raise Problem(str(err), "refresh Moments and pick an existing post", code="no_moment") from None
+    except (TypeError, ValueError) as err:
+        raise Problem(str(err), "check the Moments operation and parameters", code="bad_moment") from None
+
+    op = str(req.get("op") or "").strip()
+    if op == "publish" and isinstance(result, dict) and isinstance(result.get("moment"), dict):
+        app_obj = _resolve_app_world_object(server)
+        if app_obj is not None:
+            import contextlib
+
+            moment_row = result["moment"]
+            author_id = str(moment_row.get("author_id") or req.get("actor_id") or "owner")
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):
+                app_obj.ingest_incoming_moment(
+                    sender_id=author_id,
+                    sender_role="owner" if author_id == "owner" else "peer",
+                    moment_id=str(moment_row["id"]),
+                    publish_to_store=False,
+                )
+    return result
+
+
+def _owner_is_member_of_room(space, slug: str) -> bool:
+    from harness_agent.places.commons import CommonsAccessError
+
+    try:
+        info = space.room_info(slug, actor_id="owner")
+    except (CommonsAccessError, ValueError, KeyError):
+        return False
+    return info.get("membership_mode") != "explicit" or "owner" in (info.get("members") or ())
+
+
+def _owner_can_access_message_share(
+    server,
+    found,
+    *,
+    message_id: str,
+    chat_hint: str | None = None,
+    browser_obj=None,
+) -> tuple[bool, str | None]:
+    """Verify whether `viewer='owner'` is authorized to see `message_id` and extract any linked URI."""
+    resolved_uri: str | None = None
+    space = None
+    try:
+        space = _commons_space(server)
+    except (OSError, ValueError, KeyError, RuntimeError, AttributeError):
+        space = None
+
+    if chat_hint and chat_hint.startswith("room:") and space is not None:
+        slug = chat_hint.split(":", 1)[1]
+        if not _owner_is_member_of_room(space, slug):
+            return False, None
+
+    # Check Commons rooms directly so restricted peer-only room shares are never visible to owner.
+    if space is not None:
+        try:
+            with space._lock:
+                room_slugs = list(space._rooms.keys())
+        except (AttributeError, TypeError, RuntimeError):
+            room_slugs = []
+        for slug in room_slugs:
+            msg_row = space.get_message(message_id, room=slug)
+            if msg_row is not None:
+                if not _owner_is_member_of_room(space, slug):
+                    return False, None
+                break
+
+    # Check AppWorldObject persisted messages if mounted.
+    app_obj = _resolve_app_world_object(server, found)
+    if app_obj is not None:
+        app_msg = getattr(app_obj, "_messages_by_id", {}).get(message_id)
+        if isinstance(app_msg, dict):
+            m_chat = str(app_msg.get("chat_id") or "")
+            m_parts = list(app_msg.get("participants") or ())
+            if m_chat.startswith("room:") and space is not None:
+                if not _owner_is_member_of_room(space, m_chat.split(":", 1)[1]):
+                    return False, None
+            elif m_parts and "owner" not in m_parts:
+                return False, None
+            src_ref = app_msg.get("source_ref")
+            if isinstance(src_ref, str) and src_ref.strip():
+                resolved_uri = src_ref.strip()
+            elif isinstance(src_ref, dict) and str(src_ref.get("uri") or "").strip():
+                resolved_uri = str(src_ref["uri"]).strip()
+            elif app_msg.get("uris"):
+                resolved_uri = str(app_msg["uris"][0]).strip() or None
+
+    # Check SharedSubstrate event stream for chat/room ACL metadata on this message_id.
+    substrate = getattr(browser_obj, "_substrate", None)
+    if substrate is None and app_obj is not None:
+        substrate = getattr(app_obj, "_substrate", None)
+    if substrate is not None and callable(getattr(substrate, "events_since", None)):
+        for ev in reversed(substrate.events_since(0)):
+            payload = getattr(ev, "payload", None) or {}
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            ev_mid = payload.get("message_id") or data.get("message_id")
+            if ev_mid != message_id:
+                continue
+            ev_chat = str(payload.get("chat_id") or data.get("chat_id") or "")
+            ev_parts = payload.get("participants") or data.get("participants") or ()
+            if ev_chat.startswith("room:") and space is not None:
+                if not _owner_is_member_of_room(space, ev_chat.split(":", 1)[1]):
+                    return False, None
+            elif isinstance(ev_parts, list | tuple) and ev_parts and "owner" not in ev_parts:
+                return False, None
+            if not resolved_uri:
+                for u in (*getattr(ev, "uris", ()), *getattr(ev, "target_ids", ())):
+                    if isinstance(u, str) and u.startswith("file:"):
+                        resolved_uri = u
+                        break
+            break
+
+    return True, resolved_uri
+
+
+def artifact_preview(server, body):
+    """GET {moment_id | message_id, viewer?}: read-only owner artifact preview bridge
+    (§3.5 + #754/#755/#758). Forces `viewer='owner'`, rejects bare paths or ambiguous dual
+    sources, enforces owner room/conversation visibility, and duck-type delegates to
+    `BrowserWorldObject.get_shared_preview`."""
+    import inspect as _inspect
+
+    if not isinstance(body, dict):
+        raise Problem("invalid preview request", "pass moment_id or message_id", code="bad_request")
+    forbidden_keys = {"uri", "url", "path", "file", "action", "op"} & set(body.keys())
+    if forbidden_keys:
+        raise Problem(
+            "raw URI/path parameters are forbidden on artifact_preview",
+            "pass only moment_id or message_id",
+            code="bad_request",
+        )
+
+    raw_moment_id = _one(body.get("moment_id"))
+    raw_message_id = _one(body.get("message_id"))
+    moment_id = str(raw_moment_id).strip() if raw_moment_id is not None and str(raw_moment_id).strip() else None
+    message_id = str(raw_message_id).strip() if raw_message_id is not None and str(raw_message_id).strip() else None
+    if bool(moment_id) == bool(message_id):
+        raise Problem(
+            "exactly one of moment_id or message_id is required for artifact_preview",
+            "open preview from a single shared Moment or chat message",
+            code="bad_request",
+        )
+
+    found = None
+    if body.get("identity"):
+        try:
+            found = _life(server, body)
+        except (Problem, state.IdentityError, ValueError, KeyError, OSError, AttributeError):
+            found = None
+
+    source_kind = "moment" if moment_id else "message"
+    source_id = moment_id or message_id or ""
+    browser_obj = _resolve_browser_world_object(server, found)
+    resolved_uri: str | None = None
+
+    if moment_id:
+        app_obj = _resolve_app_world_object(server, found)
+        mom_store = getattr(app_obj, "moments", None) or _moments_store(server)
+        moment_row = mom_store.get_moment(moment_id, viewer="owner")
+        if moment_row is not None:
+            src_ref = moment_row.get("source_ref")
+            if isinstance(src_ref, str) and src_ref.strip():
+                resolved_uri = src_ref.strip()
+            elif isinstance(src_ref, dict) and str(src_ref.get("uri") or "").strip():
+                resolved_uri = str(src_ref["uri"]).strip()
+            else:
+                for item in moment_row.get("media") or ():
+                    if isinstance(item, dict):
+                        u = str(item.get("uri") or "").strip()
+                        if u and not u.lower().startswith("data:"):
+                            resolved_uri = u
+                            break
+    else:
+        if not message_id:
+            raise Problem("message_id is required", "pass message_id", code="bad_request")
+        chat_hint = str(_one(body.get("chat")) or "").strip() or None
+        allowed, msg_uri = _owner_can_access_message_share(
+            server,
+            found,
+            message_id=message_id,
+            chat_hint=chat_hint,
+            browser_obj=browser_obj,
+        )
+        if not allowed:
+            return {
+                "ok": False,
+                "error": "forbidden: message is not visible to owner",
+                "source_kind": source_kind,
+                "source_id": source_id,
+            }
+        resolved_uri = msg_uri
+
+    if browser_obj is None:
+        return {
+            "ok": False,
+            "available": False,
+            "error": "browser_object_unavailable",
+            "source_kind": source_kind,
+            "source_id": source_id,
+            "canonical_uri": resolved_uri,
+        }
+
+    preview_fn = browser_obj.get_shared_preview
+    call_kwargs: dict = {"viewer": "owner"}
+    try:
+        params = _inspect.signature(preview_fn).parameters
+        accepts_var_kw = any(p.kind == _inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        accepts_var_kw = True
+    for k, v in (("moment_id", moment_id), ("message_id", message_id)):
+        if v is not None and (accepts_var_kw or k in params):
+            call_kwargs[k] = v
+    try:
+        return preview_fn(**call_kwargs)
+    except PermissionError as err:
+        return {"ok": False, "error": f"forbidden: {err}"}
+    except ValueError as err:
+        return {"ok": False, "error": str(err)}
+
+
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "access": access, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "world": world, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "showcase": showcase, "feeds": feeds, "opened": opened,
+       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "world": world, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "moments": moments, "artifact_preview": artifact_preview, "showcase": showcase, "feeds": feeds, "opened": opened,
        "queue": queue, "stop": stop, "background/stop": background_stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}

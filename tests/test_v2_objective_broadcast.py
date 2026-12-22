@@ -71,6 +71,7 @@ class Event:  # the WorldEvent fields the field reads
     unprocessed_delta: float = 0.0
     unprocessed_abs: float | None = None
     caused_by: dict | None = None
+    payload: dict | None = None
 
 
 def seeded_field(rnd: random.Random, topo: RandomTopology, k: int = 8) -> ObjectiveBroadcastField:
@@ -354,6 +355,35 @@ class EventAndPersistenceTests(unittest.TestCase):
         self.assertEqual((dump["window_actions"], dump["window_exo"]), ([["send", "ok"]], [["0", "1"]]))
         with self.assertRaises(ValueError):
             field.ingest_event(Event(source_id="app", unprocessed_abs=-1.0))
+
+    def test_action_key_carries_the_choice_hidden_in_the_arguments(self) -> None:
+        # One action name, sixteen addresses, each always giving its own page: the choice of address is
+        # control. Counted under the action name alone it measures nothing.
+        keyed, named = ObjectiveBroadcastField(), ObjectiveBroadcastField()
+        for f in (keyed, named):
+            f.register_prior("web", declared_action_count=6, kappa_ext=1, kappa_write=0)
+        for rep in range(8):
+            for i in range(16):
+                data = {"action_key": f"open_url:https://site/{i}"}
+                keyed.ingest_event(Event(source_id="web", action="self_browse", outcome_key=f"page:{i}",
+                                         payload={"data": data}))
+                named.ingest_event(Event(source_id="web", action="self_browse", outcome_key=f"page:{i}"))
+        self.assertEqual(keyed.to_dict()["objects"]["web"]["window_actions"][0], ["open_url:https://site/0", "page:0"])
+        for f in (keyed, named):
+            f.update_calibration("web")
+        # One window: 0.4 * prior (0.5 log2 6) + 0.6 * (4 bits - Miller-Madow 15*15 / (2*128 ln 2)) = 2.156.
+        expected = 0.4 * 0.5 * math.log2(6) + 0.6 * (4.0 - 225 / (256 * math.log(2)))
+        self.assertAlmostEqual(keyed.vector("web")["empowerment"], expected, places=9)
+        self.assertLess(named.vector("web")["empowerment"], 0.6)  # the prior decaying toward MI = 0
+        # A key never lifts an exogenous event onto the interaction track, and a non-string key is ignored.
+        guard = ObjectiveBroadcastField()
+        guard.ingest_event(Event(source_id="web", action="feed_push", outcome_key="p", prev_state_key="x",
+                                 caused_by={"kind": "exogenous", "ref_id": "f"}, payload={"data": {"action_key": "k"}}))
+        guard.ingest_event(Event(source_id="web", action="self_browse", outcome_key="p", payload={"data": {"action_key": 7}}))
+        guard.ingest_event(Event(source_id="web", action="self_browse", outcome_key="p", payload={"data": "x"}))
+        dump = guard.to_dict()["objects"]["web"]
+        self.assertEqual(dump["window_exo"], [["x", "p"]])
+        self.assertEqual(dump["window_actions"], [["self_browse", "p"], ["self_browse", "p"]])
 
     def test_exogenous_cause_never_counts_as_an_interaction(self) -> None:
         # wave2_contracts section 1.2: feed pushes and other arrivals carry caused_by.kind == "exogenous".
