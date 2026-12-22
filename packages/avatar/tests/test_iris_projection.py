@@ -248,6 +248,19 @@ class IrisProjectionContractTests(unittest.TestCase):
                     with self.subTest(shape=name, t=t, dy=dy):
                         self.assertEqual(bool(hit) and hit["asset_id"] == name, inside)
 
+    def test_bound_medium_uri_is_a_string_or_absent_never_truthiness(self):
+        # Missing or null: no uri. Anything else must be a string; [] / {} / 0 / false are rejected on both sides alike.
+        def with_uri(**uri) -> dict:
+            st = state(REGULAR)
+            st["skin"]["bound_asset_opt"] = {"render": {"mime": "image/png", "sha256": "ab" * 32, **uri}}
+            return st
+        for label, kw in (("missing", {}), ("null", {"uri": None}), ("empty", {"uri": ""}), ("path", {"uri": "a/eye.png"})):
+            with self.subTest(uri=label):
+                self.assertEqual(project(with_uri(**kw), target="iris_disc", viewport_px=34)["tier"], "bound_asset")
+        for label, bad in (("list", []), ("object", {}), ("zero", 0), ("false", False), ("number", 7)):
+            with self.subTest(uri=label), self.assertRaises(ValueError):
+                project(with_uri(uri=bad), target="iris_disc", viewport_px=34)
+
     def test_iris_disc_keeps_the_true_rare_pupil_and_has_no_light(self):
         f = project(state(HEART), target="iris_disc", viewport_px=256)
         gem = f["eyes"][0]["gem"]

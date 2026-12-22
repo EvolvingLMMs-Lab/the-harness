@@ -1350,8 +1350,9 @@ function boundMedium(raw) {
     rejectUnknown(medium, ["mime", "sha256", "uri"], `skin.bound_asset_opt.${name}`);
     const mime = get(medium, "mime", null);
     const sha = hex64(get(medium, "sha256", null));
-    const uri = get(medium, "uri", null) || "";
-    if (uri) checkStr(uri, `skin.bound_asset_opt.${name}.uri`);
+    const rawUri = get(medium, "uri", null);
+    // Missing or null means no uri; anything else must be a string (no truthiness folding: [] and {} differ in Python).
+    const uri = rawUri === null ? "" : checkStr(rawUri, `skin.bound_asset_opt.${name}.uri`);
     if (typeof mime === "string" && SAFE_ASSET_MIMES.has(mime) && sha) {
       return { medium: checkStr(name, "skin.bound_asset_opt key", { limit: ID_LIMIT }), mime, sha256: sha, uri: uri && SAFE_URI.test(uri) ? uri : "" };
     }

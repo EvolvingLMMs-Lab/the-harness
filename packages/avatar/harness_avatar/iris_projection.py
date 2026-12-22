@@ -1492,9 +1492,9 @@ def _bound_medium(raw: Any) -> dict[str, str] | None:
         if not isinstance(medium, Mapping):
             raise ValueError(f"skin.bound_asset_opt.{name}: expected a mapping")
         _reject_unknown(medium, ("mime", "sha256", "uri"), f"skin.bound_asset_opt.{name}")
-        mime, sha, uri = medium.get("mime"), _hex64(medium.get("sha256")), medium.get("uri") or ""
-        if uri:
-            _check_str(uri, f"skin.bound_asset_opt.{name}.uri")
+        mime, sha, uri = medium.get("mime"), _hex64(medium.get("sha256")), medium.get("uri")
+        # Missing or null means no uri; anything else must be a string (no truthiness folding: [] and {} differ in JS).
+        uri = "" if uri is None else _check_str(uri, f"skin.bound_asset_opt.{name}.uri")
         if isinstance(mime, str) and mime in SAFE_ASSET_MIMES and sha:
             return {"medium": _check_str(name, "skin.bound_asset_opt key", limit=_ID_LIMIT), "mime": mime, "sha256": sha,
                     "uri": uri if uri and _SAFE_URI.fullmatch(uri) else ""}
