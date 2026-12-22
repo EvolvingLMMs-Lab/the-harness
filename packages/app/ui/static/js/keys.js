@@ -13,7 +13,10 @@ import { tt } from './i18n.js'
 
 export const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '')
 
+import { SHELL_PAGES } from './shell_logic.js'
+
 export const SHORTCUTS = [
+    ...SHELL_PAGES.map(p => ({ ...p, id: 'page-' + p.id, where: 'app', group: 'general' })),
     { id: 'palette', keys: ['mod+k', 'mod+p'], where: 'app', group: 'general', zh: '命令面板', en: 'Command palette' },
     { id: 'shortcuts', keys: ['mod+/'], where: 'app', group: 'general', zh: '快捷键', en: 'Keyboard shortcuts' },
     { id: 'settings', keys: ['mod+,'], where: 'app', group: 'general', zh: '设置', en: 'Settings' },

@@ -22,6 +22,10 @@ const {
     _registerWidgetFrameForTest,
 } = await import('./widget.js')
 
+// Assertions below check English action labels, independent of the OS locale.
+const { setLanguage } = await import('./i18n.js')
+setLanguage('en')
+
 test('sandbox and CSP strictly isolate interactive widgets from host origin and external network', () => {
     assert.equal(WIDGET_SANDBOX, 'allow-scripts')
     assert.doesNotMatch(WIDGET_SANDBOX, /allow-same-origin/i)

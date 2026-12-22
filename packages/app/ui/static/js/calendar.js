@@ -12,6 +12,8 @@
 // refused, and when it was asleep, told apart at a glance; and today's budget. An entry put
 // at a time already past was never due: it is "missed", drawn and worded as that. A calendar
 // with nothing on it is an ordinary empty calendar.
+import { mountPicker } from './agent_picker.js'
+import { calendarScope } from './shell_logic.js'
 import { sashHtml } from './sash.js'
 import { esc, tt, pauseOwnLabel, outcome, usd } from './i18n.js'
 import { get, post, failed } from './api.js'
@@ -100,7 +102,7 @@ const stretch = () => { const [from, to] = range(); return { from: from.toISOStr
 
 // The picker changes what is displayed, never the active identity. Only the active
 // identity's own calendar accepts changes. The empty selection overlays all calendars.
-let source, picker, roster = []
+let source, calendarFor, roster = []
 const readOnly = () => source !== app.identity.id
 const sources = () => calendarSources(app.identities || [app.identity])
 
@@ -117,22 +119,20 @@ function selectSource(id, list = sources()) {
 
 function updatePicker() {
     const list = sources()
-    const available = source ? list.some(s => s.id === source) : list.length > 1
+    const available = !source || list.some(s => s.id === source)
     // A query can outlive a rename, retirement or creation. Drop the old results
     // (and any pending search) before reading from the new set of calendars.
     const changed = list.length !== roster.length || list.some((s, i) => s.id !== roster[i].id || s.label !== roster[i].label)
-    if (!available || (changed && readOnly())) {
+    if (!available || changed) {
         selectSource(available ? source : app.identity.id, list)
         draw()
     }
-    const status = tt('只读', 'Read only')
-    picker.setOptions([
-        { value: '', label: tt('所有身份', 'All identities'), right: status },
-        ...list.map(({ id, label }) => ({ value: id, label, right: id === app.identity.id ? '' : status })),
-    ], source)
-    const trigger = $('.pc-source')
-    trigger.hidden = list.length < 2
-    trigger.dataset.tip = [picker.selected?.label, readOnly() && status].filter(Boolean).join(' · ')
+    mountPicker($('.pc-agent-slot'), app, { calendar: true, selected: source, onSelect(id) {
+        selectSource(id)
+        draw()
+        load()
+        if (query) search()
+    } })
 }
 
 async function readRange(params) {
@@ -144,7 +144,7 @@ async function readRange(params) {
         const names = result.unavailable.join(tt('、', ', '))
         return { error: tt(`无法加载日历：${names}`, `Could not load calendars: ${names}`) }
     }
-    return result
+    return { entries: calendarScope(result.entries, source === null) }
 }
 
 // ── the frame ──
@@ -168,13 +168,14 @@ export function frameHtml() {
         .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
     <div class="pc-own"><label><span>${pauseOwnLabel()}</span><input class="tog" type="checkbox" role="switch" data-own disabled></label></div>
     <div class="pc-budget"><b>${tt('今日自主预算', "Today's budget")}</b><div class="ubar"><i></i></div><small></small></div>
+    <div class="pc-agent-slot"></div>
   </div>
-  ${sashHtml('calendar')}
+  ${sashHtml('side')}
   <div class="pc-content">
     <div class="pc-head">
       <button type="button" class="pc-today" data-act="cal-today" data-tip="${tt('回到今天', 'Go to today')}" data-keys="T">${tt('今天', 'Today')}</button>${ic('left', tt('上一段', 'Previous'), { act: 'cal-step', keys: 'K', cls: 'prev', attrs: 'data-arg="-1"' })}${ic('right', tt('下一段', 'Next'), { act: 'cal-step', keys: 'J', cls: 'next', attrs: 'data-arg="1"' })}<h2></h2>
       <input type="search" class="pc-find" placeholder="${tt('搜索日历', 'Search calendar')}" aria-label="${tt('搜索日历', 'Search calendar')}" data-tip="${tt('搜索', 'Search')}" data-keys="/">
-      ${selectTriggerHtml({ cls: 'pc-source', attrs: `aria-label="${tt('日历身份', 'Calendar identity')}"` })}
+
       <span class="pc-views seg" role="radiogroup" aria-label="${tt('视图', 'View')}">${VIEWS.map(([k, z, e, key]) => `<button type="button" role="radio" aria-checked="${k === view}" data-act="cal-view" data-arg="${k}" data-tip="${tt(z + '视图', e + ' view')}" data-keys="${key.toUpperCase()}">${tt(z, e)}</button>`).join('')}</span>
       ${selectTriggerHtml({ cls: 'pc-views-sel', value: view, label: (() => { const cur = VIEWS.find(([k]) => k === view) || VIEWS[0]; return tt(cur[1], cur[2]) })(), attrs: `aria-label="${esc(tt('切换视图', 'Switch view'))}"` })}</div>
     <div class="pc-body">${loading()}</div>
@@ -183,12 +184,15 @@ export function frameHtml() {
 }
 
 function wireFrame(host) {
+    // Reuse the shared header control inside the calendar toolbar.
+    const toggle = host.querySelector('.cu-head [data-act="side-toggle"]')
+    toggle.classList.remove('show-side')
+    toggle.dataset.tip = tt('切换左栏', 'Toggle sidebar')
+    toggle.setAttribute('aria-label', toggle.dataset.tip)
+    host.querySelector('.pc-head').prepend(toggle)
     $$('[data-cal]', host).forEach((box) => { box.onchange = () => { SHOW[box.dataset.cal] = box.checked; draw() } })
-    selectSource(app.identity.id)
-    picker = wireSelect(host.querySelector('.pc-source'), {
-        align: 'end',
-        onChange: id => { selectSource(id); draw(); load() },
-    })
+    selectSource(calendarFor === app.identity.id ? source : app.identity.id)
+    calendarFor = app.identity.id
     const viewSel = host.querySelector('.pc-views-sel')
     if (viewSel) {
         wireSelect(viewSel, {

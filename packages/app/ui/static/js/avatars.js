@@ -76,6 +76,38 @@ export function avatarUrl(identity) {
     return `/api/app/avatar?${q.toString()}`
 }
 
+// Load the native #866 projector only when the host supplies a skin. A missing
+// runtime or invalid projection leaves the legacy preset intact. Never bind a
+// late result by identity alone: a new selection may already have replaced it.
+let projector, loadingProjector, nextSlot = 0
+function irisAvatar(identity, size, fallback) {
+    const raw = identity.iris_skin
+    const state = raw.skin ? raw : { skin: raw, mounts: identity.iris_mounts || [] }
+    const render = runtime => {
+        try {
+            const frame = runtime.projectIrisEmbodiment(state, {
+                target: 'projected_2d', viewport_px: Math.min(2048, Math.max(16, Math.round(size))),
+                theme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+            })
+            const svg = runtime.renderIrisSvg(frame)
+            return `<img class="gh-img" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}" width="${size}" height="${size}" alt="">`
+        } catch { return fallback }
+    }
+    if (projector) return render(projector)
+    const slot = ++nextSlot
+    loadingProjector ||= import('/api/app/iris_projection_runtime.mjs')
+        .then(module => (projector = module), () => null)
+    loadingProjector.then(runtime => {
+        if (!runtime) return
+        requestAnimationFrame(() => {
+            for (const el of document.querySelectorAll(`[data-iris-slot="${slot}"]`)) {
+                el.outerHTML = render(runtime)
+            }
+        })
+    })
+    return `<span data-iris-slot="${slot}">${fallback}</span>`
+}
+
 export function renderAvatarHtml(identity, { size = 26, previewDataUrl = '' } = {}) {
     if (previewDataUrl) {
         return `<img class="gh-img" src="${esc(previewDataUrl)}" width="${size}" height="${size}" alt="">`
@@ -85,7 +117,8 @@ export function renderAvatarHtml(identity, { size = 26, previewDataUrl = '' } = 
         return `<img class="gh-img" src="${esc(url)}" width="${size}" height="${size}" alt="">`
     }
     const preset = (identity && identity.avatar_preset) || defaultPresetForId(identity && identity.id)
-    return ghostSvg(preset, size)
+    const fallback = ghostSvg(preset, size)
+    return identity?.iris_skin ? irisAvatar(identity, size, fallback) : fallback
 }
 
 // Center-crop any user-selected image (PNG/JPEG/WebP/GIF) onto a 256x256 PNG data URL

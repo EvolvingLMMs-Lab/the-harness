@@ -1,0 +1,460 @@
+import { Face } from './partner_face.js'
+import { initialFace, newId, portraitPng, readRecipe, switchFace, validUpload } from './partner_recipe.js'
+import { esc, tt, language } from './i18n.js'
+import { post, agent } from './api.js'
+import { closeDialog, refocus, toast } from './ui.js'
+import { avatarUrl, imageFileToPngDataUrl } from './avatars.js'
+import * as models from './models.js'
+
+const nameOf = item => tt(item.zh, item.en)
+const label = (action, title, extra = '') =>
+    `<button type="button" class="btn quiet" data-ps="${action}" ${extra}>${title}</button>`
+const uploadInput = '<input type="file" hidden accept="image/png,image/jpeg,image/webp" data-ps-upload>'
+const palette = ['#242533','#53443f','#a77052','#eda868','#ffe3b5','#f9f3df','#ffc7c8','#d85558','#ac5373','#714478','#aa8cdf','#4b61af','#649cde','#9ec8f0','#429e9a','#9ab26f']
+const modelName = m => m?.model || m?.model_name || m?.id || m?.provider || ''
+const uploadError = () => tt('请选择 8 MB 以内的 PNG、JPEG 或 WebP', 'Choose a PNG, JPEG or WebP up to 8 MB')
+const randomize = (face, model) => model === undefined
+    ? Face.random(face, crypto.randomUUID())
+    : { ...initialFace(model), birthSeed: face.birthSeed }
+const sources = new Map()
+
+// Inputs and actions belong to this mount, including after an identity switch.
+// A draft becomes visible elsewhere only after the host confirms its write.
+function editor(host, state, { title, onChange, onBack, onSave, existing = false }) {
+    const view = document.createElement('section')
+    view.className = 'ps-studio'
+    const $ = selector => view.querySelector(selector)
+    let pending = false, ticket = 0
+    const active = () => host.contains(view)
+    const refresh = (face, upload = '') => {
+        ++ticket
+        state.face = face
+        state.upload = upload
+        state.manual = true
+        onChange?.()
+        draw()
+    }
+    const draw = () => {
+        const { tab, face, upload, filter } = state
+        const colors = Face.colors(face, tab)
+        const tintedEyes = tab === 'eyes' && (face.colors['eyes.left'] || face.colors['eyes.right'])
+        const color = colors.find(v => v.id === state.channel) || colors[0]
+        const scroll = $('.ps-options')?.scrollTop || 0
+        const current = document.activeElement
+        const focus = current && view.contains(current) ? [...view.querySelectorAll('button')].indexOf(current) : -1
+        const tabsLeft = $('.ps-controls nav')?.scrollLeft || 0
+        const opts = Face.options(face, tab)
+            .filter(v => tab !== 'hair' || !filter || v.family === filter)
+        const group = (what, rows, value) => rows.map(v =>
+            label(what, esc(nameOf(v)), `data-value="${esc(v.id)}" aria-pressed="${v.id === value}"`)).join('')
+        const src = upload || Face.url(face, 384, document.documentElement.dataset.theme === 'dark')
+        view.innerHTML = `<header><strong>${esc(title)}</strong>
+            ${label('back', existing ? tt('还原','Revert') : tt('返回','Back'), 'data-cancel')}
+            <button class="btn" type="button" data-ps="save" ${existing && !state.manual ? 'disabled' : ''}>${existing ? tt('保存','Save') : tt('完成','Done')}</button>
+            </header>
+            <div class="ps-columns">
+              <div class="ps-preview">
+                <img src="${esc(src)}" alt="${tt('当前形象','Current look')}">
+                <div>${label('random',tt('随机形象','Randomize'))} ${label('upload',tt('上传','Upload'))}${uploadInput}</div>
+                <div class="ps-status" role="status"></div>
+              </div>
+              <div class="ps-controls">
+                <nav>${group('tab', Face.tabs, tab)}</nav>
+                ${tab !== 'hair' ? '' : `<nav class="ps-filter">${group('filter', [
+                    {id:'',zh:'全部',en:'All'}, {id:'long',zh:'长发',en:'Long'},
+                    {id:'short',zh:'短发',en:'Short'}, {id:'tied',zh:'扎发',en:'Tied'},
+                ],filter)}</nav>`}
+                <div class="ps-options" data-tab="${tab}">${opts.map((item, index) =>
+                    `<button type="button" data-ps="pick" data-value="${esc(item.id)}" aria-pressed="${!upload && !tintedEyes && item.selected}">
+                     <span><img alt="" data-index="${index}"></span><small>${esc(nameOf(item))}</small></button>`).join('')}</div>
+                ${!color ? '' : `<div class="ps-colors">
+                  <nav>${colors.map(c => label('channel', `<i style="background:${c.value}"></i>${esc(nameOf(c))}`,
+                    `data-value="${esc(c.id)}" aria-pressed="${c.id === color.id}"`)).join('')}</nav>
+                  <div class="ps-inks">${palette.map(hex => label('color','',`title="${hex}" aria-label="${hex}" data-value="${hex}" style="background:${hex}" aria-pressed="${hex === color.value}"`)).join('')}
+                    <input type="color" value="${color.value}" aria-label="${tt('自定义颜色','Custom color')}">
+                  </div></div>`}
+              </div>
+            </div>`
+        if (focus >= 0) view.querySelectorAll('button')[focus]?.focus({ preventScroll: true })
+        $('.ps-options').scrollTop = scroll
+        $('.ps-controls nav').scrollLeft = tabsLeft
+        const channel = $('.ps-colors [aria-pressed=true]')
+        if (channel) channel.parentElement.scrollLeft = channel.offsetLeft - channel.parentElement.offsetLeft - 20
+        // Yield during large accessory sheets. Detached tiles cannot update the next tab.
+        const images = [...view.querySelectorAll('[data-index]')]
+        const paint = () => {
+            if (!images[0]?.isConnected) return
+            const start = performance.now()
+            do {
+                const img = images.shift()
+                const item = opts[Number(img.dataset.index)]
+                const candidate = item.selected && !tintedEyes ? face : Face.pick(face, tab, item.id)
+                img.src = Face.url(candidate, 132, document.documentElement.dataset.theme === 'dark')
+            } while (images.length && performance.now() - start < 9)
+            if (images.length) requestAnimationFrame(paint)
+        }
+        requestAnimationFrame(paint)
+        const tint = value => refresh(Face.tint(face, tab, color.id, value))
+        if (color) $('input[type=color]').onchange = e => tint(e.target.value)
+        $('[data-ps-upload]').onchange = async e => {
+            const file = e.target.files[0]
+            if (!file) return
+            const id = ++ticket
+            try {
+                if (!validUpload(file)) throw new Error(uploadError())
+                const png = await imageFileToPngDataUrl(file, 512)
+                if (active() && id === ticket && !pending) refresh(face, png)
+            } catch (err) { if (active() && id === ticket) $('.ps-status').textContent = err.message }
+        }
+        view.onclick = async e => {
+            const button = e.target.closest('[data-ps]')
+            if (!button || pending) return
+            const { ps, value } = button.dataset
+            if (ps === 'back') return onBack()
+            if (ps === 'save') {
+                if (existing && !state.manual) return
+                pending = true
+                view.inert = true
+                ++ticket
+                $('.ps-status').textContent = tt('保存中…', 'Saving…')
+                try {
+                    await onSave()
+                    if (active()) {
+                        button.disabled = existing && !state.manual
+                        $('.ps-status').textContent = tt('已保存', 'Saved')
+                    }
+                } catch (err) {
+                    if (active()) $('.ps-status').textContent = err.message || tt('保存失败，请重试','Could not save. Try again')
+                } finally {
+                    pending = false
+                    view.inert = false
+                }
+                return
+            }
+            if (ps === 'random') return refresh(randomize(face))
+            if (ps === 'upload') return $('[data-ps-upload]').click()
+            if (ps === 'pick') {
+                if (tab !== 'decor' && face[tab] === value && !tintedEyes) {
+                    if (upload) refresh(face)
+                    return
+                }
+                const picked = Face.pick(face, tab, value)
+                const channels = Face.colors(picked, tab)
+                state.channel = channels.find(c => !colors.some(o => o.id === c.id))?.id
+                    || channels.find(c => c.id === state.channel)?.id || channels[0]?.id || ''
+                return refresh(picked)
+            }
+            if (ps === 'color') return tint(value)
+            if (ps === 'tab' || ps === 'filter') $('.ps-options').scrollTop = 0
+            if (ps === 'tab') {
+                state.filter = ''
+                if (![tab, value].every(t => t === 'hair' || t === 'bangs')) state.channel = ''
+            }
+            if (['tab', 'filter', 'channel'].includes(ps)) state[ps] = value
+            draw()
+        }
+    }
+    host.replaceChildren(view)
+    draw()
+}
+
+const fresh = (face, upload = '') => ({ face, upload, tab:'hair', channel:'', filter:'', manual:false })
+
+export async function mountAppearance(app, host) {
+    const identity = app.identity
+    if (!identity?.id) return
+    const { id } = identity
+    let key = id + '/' + (identity.avatar_mtime || 0)
+    const loading = document.createElement('span')
+    loading.textContent = tt('加载中…', 'Loading…')
+    host.replaceChildren(loading)
+    let state = structuredClone(sources.get(key))
+    if (!state) {
+        const url = avatarUrl(identity)
+        let face = null
+        if (url) {
+            try {
+                const r = await fetch(url, { credentials: 'same-origin' })
+                if (!r.ok) throw new Error()
+                face = readRecipe(new Uint8Array(await r.arrayBuffer()))
+            } catch {
+                if (!host.contains(loading)) return
+                loading.textContent = tt('头像加载失败 ', 'Avatar unavailable ')
+                const retry = document.createElement('button')
+                retry.type = 'button'
+                retry.className = 'btn quiet'
+                retry.textContent = tt('重试','Retry')
+                retry.onclick = () => mountAppearance(app, host)
+                loading.append(retry)
+                return
+            }
+        }
+        if (!host.contains(loading) || app.identity?.id !== id) return
+        const model = app.models?.find?.(m => m.id === identity.model)
+        const seed = [...id].reduce((h, c) => (31 * h + c.codePointAt(0)) >>> 0, 17).toString(16)
+        state = fresh(face || initialFace(modelName(model) || identity.model, seed), face ? '' : url)
+        // A legacy preset remains active until its owner elects to save the editable look.
+        state.manual = !url
+    }
+    editor(host, state, {
+        title: identity.name || id,
+        existing: true,
+        onChange: () => sources.set(key, structuredClone(state)),
+        onBack: () => {
+            sources.delete(key)
+            return mountAppearance(app, host)
+        },
+        onSave: async () => {
+            const png = state.upload || await portraitPng(state.face)
+            if (!png.startsWith('data:image/png;base64,')) throw new Error(tt('请重新选图', 'Choose another image'))
+            const result = await post('/api/app/avatar', { identity: id, avatar_png_b64: png })
+            if (!result.ok) throw new Error(result.error || tt('保存失败，请重试', 'Save failed. Try again'))
+            state.manual = false
+            sources.delete(key)
+            key = id + '/' + (result.data?.avatar_mtime || 0)
+            await app.reloadIdentities?.()
+            app.refreshShell?.()
+        },
+    })
+}
+
+
+export function mountNewPartner(app, d, {
+    initial, allModels, llm, defaultModelLabel, onAddProvider, proactive, reopen,
+}) {
+    const $ = selector => d.querySelector(selector)
+    const model = () => draft.modelId
+        ? allModels.find(m => m.id === draft.modelId) || { id: draft.modelId }
+        : models.resolveDefaultEntry(allModels, { llm })
+    const draft = {
+        name: initial.name || '', modelId: initial.modelId || '', soul: initial.soul || '',
+        folder: initial.folder || '',
+    }
+    let state = initial.appearance || fresh(initialFace(modelName(model())))
+    state.face = switchFace(state.face, modelName(model()), state.manual)
+    let busy = false, created = '', targetId = '', revision = 0
+    const capture = () => ({ ...draft, appearance: state })
+    const finish = async () => {
+        if (d.isConnected) closeDialog()
+        toast(tt(`已创建 ${draft.name.trim()}`, `Created ${draft.name.trim()}`))
+        if (app.switchIdentity) await app.switchIdentity(created)
+        else await app.reloadIdentities?.()
+    }
+    const submit = async () => {
+        if (busy || !d.isConnected) return
+        if (!draft.name.trim()) return $('[data-name]').focus()
+        const result = $('.ps-status')
+        ++revision
+        busy = true
+        d.inert = true
+        result.textContent = tt('正在保存…', 'Saving…')
+        try {
+            if (!created) {
+                targetId ||= newId(draft.name, app.identities || [])
+                const png = state.upload || await portraitPng(state.face)
+                if (!d.isConnected) return
+                const response = await post('/api/agent/identity', {
+                    action: 'new', id: targetId, name: draft.name.trim(),
+                    avatar_png_b64: png, lang: language(), proactive, improvement_program: false,
+                    ...(draft.modelId ? { model: draft.modelId } : {}),
+                    ...(draft.soul.trim() ? { soul: draft.soul.trim() } : {}),
+                })
+                if (!response.ok) throw new Error([response.error, response.fix].filter(Boolean).join(' '))
+                created = targetId
+            }
+            if (draft.folder) {
+                const linked = await agent.places(created, { action: 'project', folder: draft.folder })
+                if (!linked.ok) throw new Error(linked.error || tt('未能关联项目', 'Could not link project'))
+            }
+            if (d.isConnected) await finish()
+            else await app.reloadIdentities?.()
+        } catch (err) {
+            if (!d.isConnected) return toast(err.message)
+            if (created) {
+                $('.ps-body').inert = true
+                result.textContent = tt('伙伴已创建，项目关联失败。', 'Partner created. Project not linked. ') + err.message
+                $('[data-create]').textContent = tt('重试关联','Retry link')
+                $('[data-cancel]').textContent = tt('暂不关联','Skip')
+            } else result.textContent = err.message || tt('创建失败，请重试','Could not create. Try again')
+        } finally {
+            busy = false
+            d.inert = false
+        }
+    }
+    let miniChoice = ''
+    const render = (show = false) => {
+        const colors = Face.tabs.filter(t => t.id !== 'bangs')
+            .flatMap(t => Face.colors(state.face, t.id).map(v => ({ ...v, tab: t.id })))
+        const color = colors.find(c => c.tab + '.' + c.id === miniChoice) || colors[0]
+        ++revision
+        const m = model()
+        d.classList.remove('bw-dlg', 'ps-wide')
+        d.classList.add('ps-card')
+        d.setAttribute('aria-label', tt('新建伙伴', 'New partner'))
+        d.innerHTML = `<h5>${tt('新建伙伴','New partner')}</h5>
+          <div class="ps-body">
+            <label><span>${tt('模型','Model')}</span>${models.modelTriggerHtml({
+                label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
+                attrs: `data-model data-value="${esc(draft.modelId)}"`,
+            })}</label>
+            <div class="ps-name">
+              <button type="button" data-portrait aria-label="${tt('更换头像','Change avatar')}" aria-expanded="false">
+                <img alt="" src="${esc(state.upload || Face.url(state.face, 132, document.documentElement.dataset.theme === 'dark'))}">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>
+              </button>
+              <div class="ps-pop" hidden>
+                <div class="ps-mini">${label('free',tt('随机形象','Shuffle'))}
+                  <img alt="" src="${esc(state.upload || Face.url(state.face, 180, document.documentElement.dataset.theme === 'dark'))}">${label('done',tt('完成','Done'))}</div>
+                ${!state.upload && color ? `<nav>${colors.map(v => label('mini', esc(nameOf(v)),
+                    `data-value="${v.tab}.${v.id}" aria-pressed="${v===color}"`)).join('')}</nav>
+                  <div class="ps-inks">${palette.map(hex => label('tint','',`data-value="${hex}" aria-label="${hex}" style="background:${hex}"`)).join('')}
+                  <input type="color" value="${color.value}" aria-label="${tt('自定义颜色','Custom color')}"></div>` : ''}
+                <footer>${label('upload',tt('上传','Upload'))}${label('random',tt('生成','Generate'))}${label('edit',tt('装扮','Customize'))}${uploadInput}</footer>
+              </div>
+              <input class="field" data-name maxlength="80" value="${esc(draft.name)}" aria-label="${tt('名字','Name')}" placeholder="${tt('伙伴的名字','Partner name')}">
+            </div>
+            <label class="ps-soul"><span>${tt('性格','Personality')}</span>
+              <textarea class="field" rows="3" data-soul placeholder="${tt('可选，描述一下 TA 的个性和工作习惯','Optional personality and habits')}">${esc(draft.soul)}</textarea></label>
+            <div class="ps-project">${label('folder', esc(draft.folder || tt('＋ 关联项目','＋ Link project')))}
+              ${draft.folder ? label('unlink', '×', `aria-label="${tt('取消关联','Unlink')}"`) : ''}
+            </div>
+            <div class="ps-extra">${app.identities?.length ? label('clone', tt('从伙伴复制', 'Clone partner')) : ''}${label('import', tt('导入','Import'))}</div>
+          </div>
+          <div class="ps-status" role="status"></div>
+          <div class="ps-foot">
+            ${label('cancel', tt('取消','Cancel'), 'data-cancel')}
+            <button type="button" class="btn" data-create ${draft.name.trim() ? '' : 'disabled'}>${tt('创建','Create')}</button>
+          </div>`
+        const pop = $('.ps-pop')
+        const toggle = open => {
+            pop.hidden = !open
+            if (open) {
+                const trigger = $('[data-portrait]').getBoundingClientRect()
+                const bounds = d.getBoundingClientRect()
+                const h = pop.getBoundingClientRect().height
+                const top = Math.max(bounds.top + 6, Math.min(trigger.bottom + 6, bounds.bottom - h - 6))
+                pop.style.top = (top - trigger.top) + 'px'
+                pop.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest', inline:'nearest'})
+            }
+            $('[data-portrait]').setAttribute('aria-expanded', String(open))
+        }
+        if (show) {
+            toggle(true)
+            pop.querySelector('[data-ps=done]').focus({ preventScroll: true })
+        } else $('[data-name]').focus({ preventScroll: true })
+        const tint = value => {
+            state.face = Face.tint(state.face, color.tab, color.id, value)
+            state.manual = true
+            render(true)
+        }
+        if (pop.querySelector('input[type=color]')) pop.querySelector('input[type=color]').onchange = e => tint(e.target.value)
+        $('[data-name]').oninput = e => {
+            draft.name = e.target.value
+            targetId = ''
+            $('[data-create]').disabled = !draft.name.trim()
+        }
+        $('[data-soul]').oninput = e => { draft.soul = e.target.value }
+        $('[data-ps-upload]').onchange = async e => {
+            const file = e.target.files[0]
+            if (!file) return
+            const id = ++revision
+            try {
+                if (!validUpload(file)) throw new Error(uploadError())
+                const png = await imageFileToPngDataUrl(file, 512)
+                if (d.isConnected && id === revision) {
+                    state.upload = png
+                    state.manual = true
+                    render()
+                }
+            } catch (err) {
+                if (d.isConnected && id === revision) $('.ps-status').textContent = err.message
+            }
+        }
+        const modelBtn = $('[data-model]')
+        modelBtn.onclick = () => models.openModelPicker(modelBtn, {
+            modelsList: allModels, selectedId: draft.modelId, defaultId: llm.id || '',
+            defaultLabel: defaultModelLabel, allowDefault: true,
+            onCatalogModels: list => { allModels = list },
+            onBrowseMore: (provider, source, current) => models.more(provider, source, {
+                current, onCancel: () => reopen(capture()),
+                then: kept => reopen({ ...capture(), modelId: kept?.id || draft.modelId }),
+            }),
+            onAddProvider: () => onAddProvider?.(capture()),
+            onSelect: (chosen, updated) => {
+                if (Array.isArray(updated)) allModels = updated
+                draft.modelId = chosen?.id || ''
+                state.face = switchFace(state.face, modelName(model()), state.manual)
+                render()
+                $('[data-model]').focus()
+            },
+        })
+        d.onkeydown = e => {
+            if (e.key === 'Enter') {
+                e.stopPropagation()
+                if ((e.metaKey || e.ctrlKey) && !e.isComposing) {
+                    e.preventDefault()
+                    submit()
+                }
+            }
+            if (e.key === 'Escape' && !pop.hidden) {
+                e.stopPropagation()
+                toggle(false)
+                $('[data-portrait]').focus()
+            }
+        }
+        d.onclick = async e => {
+            if (busy) return
+            if (e.target.closest('[data-portrait]')) return toggle(pop.hidden)
+            if (!pop.contains(e.target)) toggle(false)
+            if (e.target.closest('[data-create]')) return submit()
+            const action = e.target.closest('[data-ps]')?.dataset.ps
+            if (action === 'cancel') return created ? finish() : closeDialog()
+            if (action === 'mini') {
+                miniChoice = e.target.closest('button').dataset.value
+                return render(true)
+            }
+            if (action === 'tint') return tint(e.target.closest('button').dataset.value)
+            if (action === 'done') {
+                toggle(false)
+                return $('[data-portrait]').focus()
+            }
+            if (action === 'edit') {
+                ++revision
+                d.classList.replace('ps-card', 'ps-wide')
+                d.onclick = null
+                d.onkeydown = null
+                const copy = structuredClone(state)
+                editor(d, copy, {
+                    title: draft.name.trim() || tt('装扮','Customize'),
+                    onSave: () => { state = copy; render() }, onBack: render,
+                })
+                return refocus(d)
+            }
+            if (action === 'random' || action === 'free') {
+                state = { ...fresh(randomize(state.face, action === 'free' ? undefined : modelName(model()))), manual: true }
+                return render(true)
+            }
+            if (action === 'upload') {
+                toggle(false)
+                return $('[data-ps-upload]').click()
+            }
+            if (action === 'folder') {
+                const id = ++revision
+                const picked = await post('/api/app/pick_folder', draft.folder ? { initial: draft.folder } : {})
+                if (!d.isConnected || id !== revision) return
+                if (!picked.ok) $('.ps-status').textContent = picked.error || ''
+                else if (picked.data?.path) {
+                    draft.folder = picked.data.path
+                    render()
+                }
+            }
+            if (action === 'unlink') {
+                draft.folder = ''
+                render()
+            }
+            if (action === 'clone' || action === 'import') reopen({ startFrom: action })
+        }
+    }
+    render()
+    return d
+}

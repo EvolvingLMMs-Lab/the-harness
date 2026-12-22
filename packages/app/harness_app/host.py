@@ -121,6 +121,37 @@ def avatar(server, body):
     return fn(server, body)
 
 
+def moments(server, body):
+    """Pass owner requests to the installed agent. GET supplies string parameters only."""
+    request = dict(body)
+    writing = request.pop("_write", None) is True
+    if writing:
+        if request.get("op") not in ("publish", "like", "comment", "mark_read", "open_dm"):
+            raise ValueError("unknown moments operation")
+        request["actor_id"] = "owner"
+    else:
+        if set(request) - {"viewer", "identity", "before", "limit"}:
+            raise ValueError("use a JSON POST to change moments")
+        request["viewer"] = "owner"
+    fn = _agent("moments")
+    if fn is None:
+        if writing:
+            raise ValueError("moments service is unavailable")
+        return {"available": False}
+    return fn(server, request)
+
+
+def _runtime_asset(filename):
+    """Only trusted, installed renderer code. No request parameter selects a path."""
+    def serve(server, body):
+        runtime = Path(__file__).resolve().parents[2] / "avatar" / "runtime"
+        path = runtime / filename
+        if not path.is_file() or path.resolve() != path:
+            raise ValueError("avatar renderer is unavailable")
+        return file_response(path.read_bytes(), "text/javascript; charset=utf-8", filename)
+    return serve
+
+
 def skill(server, body):
     """GET {identity?, scope?, name}: the files of a bot-learned skill or a global/package skill."""
     raw_name = str(_one(body, "name") or "").strip()
@@ -1808,7 +1839,10 @@ def background(server):
     return _AppBackgroundService(server)
 
 
-api = {"elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": rules, "skill": skill, "place": place,
+api = {"moments": moments,
+       "iris_projection_runtime.mjs": _runtime_asset("iris_projection_runtime.mjs"),
+       "embodiment_runtime.mjs": _runtime_asset("embodiment_runtime.mjs"),
+       "elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": rules, "skill": skill, "place": place,
        "place_tree": place_tree, "place_file": place_file, "place_search": place_search,
        "place_changes": place_changes, "terminal": terminal, "previews": previews,
        "open_path": open_path, "pick_folder": pick_folder,

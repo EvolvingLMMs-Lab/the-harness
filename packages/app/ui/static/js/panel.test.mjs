@@ -222,6 +222,10 @@ function deferred() {
     return { promise, resolve }
 }
 
+// Assertions below check English action labels, independent of the OS locale.
+const { setLanguage } = await import('./i18n.js')
+setLanguage('en')
+
 test('switching to already-open tabs and opening newtab never flashes loading when cached or local', async () => {
     const app = makeApp('chat-cache-test')
     const overviewSnap = {
