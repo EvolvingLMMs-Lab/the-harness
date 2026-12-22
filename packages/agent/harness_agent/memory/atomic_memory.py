@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from harness.sdk import atomic_write, file_lock
+from harness_agent.places.event_topology import EventTopologyGraph
 
 TrustDomain = Literal["owner", "peer", "public"]
 MemoryKind = Literal["fact", "preference", "boundary", "episode", "skill_hint", "relation_note"]
@@ -599,9 +600,10 @@ def _neighbors(topology, cue: str, anchors: set[str], now: float):
     Wave 1 ETG.expose_neighbors(u, k, t) journals threshold crossings and
     can call object views. Its pure edge_weight and vis_threshold give the
     same untruncated neighbor weights restricted to authorized anchors.
-    Lightweight recall ports instead expose_neighbors(node_id, now).
+    Adapters own their visibility rules. Always honor their two-argument
+    expose_neighbors(node_id, now), even if they also expose raw weights.
     """
-    if hasattr(topology, "edge_weight") and hasattr(topology, "vis_threshold"):
+    if type(topology) is EventTopologyGraph:
         minimum = _number(topology.vis_threshold, "visibility threshold")
         for node in sorted(anchors - {cue}):
             weight = _number(topology.edge_weight(cue, node, t=now), "edge weight")
