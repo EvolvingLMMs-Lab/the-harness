@@ -12,7 +12,9 @@ mounted in a `SharedSubstrate`; the world kernel never imports it.
   control at), the canonical address, the title and up to 2,000 characters of readable text. Every address opened (a web URL, or the
   `file://` URI that `SharedSubstrate.resolve_uri()` returns for a local path) becomes an event
   `uri` and `target_id`, so pages are topology nodes and a local page matches a Terminal
-  `file_diff` URI character for character.
+  `file_diff` URI character for character. A caller's references (a thought, an earlier page)
+  travel in `invoke_object(..., target_ids=...)`, which `act()` fills from `args["target_ids"]`:
+  they become `target_ids` (reference edges) and never pose as addresses the browser opened.
 * Feed arrivals are exogenous: `ingest_feed_update` emits `kind="object.exogenous"`,
   `actor_id=""`, `action=""`, `caused_by={"kind": "exogenous", "ref_id": feed_id}` and
   `payload.browse_mode="feed_push"`. They never go through `invoke_object` and never touch tabs.
@@ -224,8 +226,11 @@ class BrowserWorldObject:
         """`SharedSubstrate.invoke_object(..., "self_browse", {"op": op, ...})`; a self-browse must name its cause."""
         if not isinstance(caused_by, Mapping) or not caused_by:
             raise ValueError("self-browsing requires a structured caused_by pointer")
-        return self._substrate.invoke_object(actor_id, self._spec.id, ACTION, {**dict(args or {}), "op": op},
-                                             caused_by=dict(caused_by), target_ids=tuple(target_ids))
+        call = {**dict(args or {}), "op": op}
+        refs = tuple(dict.fromkeys((*target_ids, *self._passthrough(call))))
+        call.pop("target_ids", None)
+        return self._substrate.invoke_object(actor_id, self._spec.id, ACTION, call, caused_by=dict(caused_by),
+                                             target_ids=refs)
 
     # -- actions ---------------------------------------------------------------
 
@@ -263,7 +268,7 @@ class BrowserWorldObject:
         if added:
             self._bookmarks.append({"url": url, "title": title, "ts": self._clock()})
         return self._receipt(ACTION, ok=True, outcome="bookmark:added" if added else "bookmark:kept",
-                             artifacts=(url, *self._passthrough(args)), changed=added,
+                             artifacts=(url,), changed=added,
                              data={"browse_mode": SELF_BROWSE, "op": "bookmark", "action_key": f"bookmark:{url}",
                                    "url": url, "canonical_uri": url, "title": title, "bookmarks": len(self._bookmarks)})
 
@@ -274,7 +279,6 @@ class BrowserWorldObject:
         if self._active == tab["id"]:
             self._active = self._tabs[-1]["id"] if self._tabs else None
         return self._receipt(ACTION, ok=True, outcome="tab:closed", changed=True,
-                             artifacts=self._passthrough(args),
                              data={"browse_mode": SELF_BROWSE, "op": "close_tab", "action_key": "close_tab",
                                    "closed_tab": tab["id"], "url": tab["url"], "tabs": len(self._tabs)})
 
@@ -433,7 +437,7 @@ class BrowserWorldObject:
             data["content_path"] = str(path)
         # The outcome is the page as read: a page that changes between visits is less controllable.
         return self._receipt(ACTION, ok=True, outcome=f"page:{_sha(canonical + _sha(doc['text']), 8)}", changed=True,
-                             artifacts=(canonical, *self._passthrough(args)), data=data, ts=now)
+                             artifacts=(canonical,), data=data, ts=now)
 
     def _tab(self, tab_id: Any) -> dict[str, Any]:
         wanted = tab_id or self._active

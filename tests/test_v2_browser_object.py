@@ -139,7 +139,8 @@ class SelfBrowseTests(Base):
     def test_self_browse_event_on_disk(self) -> None:
         web = StubWeb({"https://example.org/a": page("A", "alpha")})
         w = World(self.root, web=web)
-        w.browser.act("opus", "open_url", {"url": "https://example.org/a", "target_ids": ["thought-7"]},
+        w.browser.act("opus", "open_url", {"url": "https://example.org/a",
+                                                "target_ids": ["thought-7", "https://example.org/earlier"]},
                       caused_by=WAKE)
         ev = w.disk_events()[-1]
         self.assertEqual((ev["kind"], ev["action"], ev["actor_id"], ev["source_id"]),
@@ -153,6 +154,8 @@ class SelfBrowseTests(Base):
         self.assertIn("https://example.org/a", ev["uris"])
         self.assertIn("https://example.org/a", ev["target_ids"])
         self.assertIn("thought-7", ev["target_ids"])  # caller target_ids pass through
+        self.assertIn("https://example.org/earlier", ev["target_ids"])
+        self.assertEqual(ev["uris"], ["https://example.org/a"])  # and never pose as opened addresses
         self.assertTrue(ev["event_id"] and ev["seq"] > 0)
         self.assertEqual(w.sub.get_event(ev["event_id"]).payload["data"]["title"], "A")
 
