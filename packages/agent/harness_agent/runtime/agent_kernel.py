@@ -8,12 +8,14 @@ runner can swap any object for a stand-in. The driver owns the clock and decides
 
 Wiring order:
 
-1. **Field.** OBF diffuses over ETG at ``now``; each registered object's broadcast is a candidate.
+1. **Field.** OBF diffuses over ETG at ``now``; each registered object's broadcast is a candidate, and the
+   row records the field's ``snapshot_hash()`` as ``field_hash``. ``now`` always comes from the driver
+   (a scenario clock in tests, whatever the runner passes in Wave 4); the kernel never reads the wall clock.
 2. **Filtered sources cost no wake.** Before SDH evaluates, BTSG names the sources its noise filters absorb
-   right now (``filtered_nodes``); they go to SDH as ``low_signal_nodes``. If one wins, SDH writes
-   ``zero_llm_reflex`` and charges no wake and no satiation, and BTSG records the hit under that row's
-   ``wake_id``. The kernel then evaluates the remaining sources under the same trigger, so a loud filtered
-   source cannot keep a real one from winning. Each of these evaluations is its own ``wakes.jsonl`` row.
+   right now (``filtered_nodes``); they go to SDH as ``low_signal_nodes``. SDH never lets one of them take
+   the wake from a real source at or above the threshold, and leaves them out of the next scheduled
+   crossing. When a filtered source wins anyway (nothing real is at the threshold), the row is
+   ``zero_llm_reflex``, no wake or satiation is charged, and BTSG records the hit under that ``wake_id``.
 3. **Skills and boundaries.** A ``wake_model`` row goes to BTSG first. A reused skill's steps run as
    WorldObject calls with ``caused_by = {kind: wake, ref_id: wake_id}`` (A3); a boundary block ends there.
    Neither calls the model.
@@ -22,7 +24,7 @@ Wiring order:
 5. **Act.** The model's plan is at most one WorldObject call, caused by the same wake. Its receipt
    settles the slow weight (``record_outcome``) and, if it targeted an open loop, resolves that loop with
    the invocation's event as evidence.
-6. **Threshold crossings are scheduled from the row.** The last row of every evaluation gives
+6. **Threshold crossings are scheduled from the row.** The row of every evaluation gives
    ``due() == (next_wakeup_time, wake_id)``. ``on_due`` evaluates with
    ``{kind: threshold_crossing, from_wake_id, scheduled_at}`` copied from that row, never recomputed.
 
@@ -139,20 +141,20 @@ class AgentKernel:
         turn = Turn()
         loops = None if self.off("AMS") else self.ams
         candidates = self.broadcast(now)
+        # The version of the shared field this agent read, so two agents' rows can be paired (fable #884).
+        field_hash = None if self.off("SUB") else self.obf.snapshot_hash()
         low = set() if self.off("BTSG") else set(self.btsg.filtered_nodes(self.sdh, now))
-        for _ in range(len(candidates) + 1):  # each pass removes one absorbed source, so this ends
-            decision = self.sdh.evaluate_candidates(candidates, now, eval_trigger=dict(trigger),
-                                                    open_loops=loops, low_signal_nodes=low)
-            turn.rows.append(decision)
-            if decision.decision != "zero_llm_reflex":
-                break
-            # A filtered source won: absorb it at no wake, then let the others compete.
+        decision = self.sdh.evaluate_candidates(candidates, now, eval_trigger=dict(trigger),
+                                                open_loops=loops, low_signal_nodes=low, field_hash=field_hash)
+        turn.rows.append(decision)
+        if decision.decision == "zero_llm_reflex":
+            # Only when no real source is at the threshold: absorb the filtered one at no wake.
             turn.reflex = self.btsg.try_zero_llm_reflex(decision.winner_node, {"action_kind": "wake_model"},
                                                         loops, self.sdh, now, wake_id=decision.wake_id)
-            candidates = {k: v for k, v in candidates.items() if k != decision.winner_node}
-        last = turn.rows[-1]
+        last = decision
         self._due = None if last.next_wakeup_time is None else (last.next_wakeup_time, last.wake_id)
-        woke = last.woke if not self.off("SDH") else last.winner_node is not None
+        # With SDH off any winner wakes the model, except one a filter already absorbed in this row.
+        woke = last.woke if not self.off("SDH") else last.winner_node is not None and turn.reflex is None
         turn.woke = bool(woke)
         if woke:
             self._wake(last.winner_node, last.wake_id, now, loops, turn)

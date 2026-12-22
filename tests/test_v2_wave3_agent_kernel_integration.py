@@ -56,7 +56,7 @@ from harness_agent.tree.subjective_drive import (
 T0 = 1_800_000_000.0
 AGENT = "opus"
 MINUTES = 240
-COLD_START_HOURS = [10, 2, 2, 1]  # model wakes per hour of the episode; cap is 7.2/h
+COLD_START_HOURS = [10, 2, 0, 0]  # model wakes per hour; from hour 3 the filtered sources are absorbed at no wake
 
 
 class _Clock:
@@ -288,8 +288,7 @@ class Wave3KernelIntegrationTests(unittest.TestCase):
         by_id = {r["wake_id"]: r for r in rows}
         crossings = [r for r in rows if r["eval_trigger"]["kind"] == "threshold_crossing"]
         self.assertTrue(crossings)
-        # One evaluation may write several rows (a filtered winner, then the rest): count instants.
-        self.assertEqual(len({(r["ts"], r["eval_trigger"]["from_wake_id"]) for r in crossings}), k.due_evaluations)
+        self.assertEqual(len(crossings), k.due_evaluations)  # one row per evaluation
         for row in rows:
             trigger = row["eval_trigger"]
             with self.subTest(wake=row["wake_id"]):
@@ -302,24 +301,38 @@ class Wave3KernelIntegrationTests(unittest.TestCase):
                     self.assertLess(origin["ts"], row["ts"])
                     self.assertGreaterEqual(row["ts"], trigger["scheduled_at"])
 
+    def test_every_row_names_the_field_it_read(self) -> None:
+        """fable #884: rows carry the shared field's snapshot hash; rows with the same hash read the same field."""
+        k = self.episode()
+        rows = k.wakes()
+        self.assertTrue(all(len(r.get("field_hash", "")) == 64 for r in rows))
+        by_hash: dict[str, dict] = {}
+        for r in rows:
+            first = by_hash.setdefault(r["field_hash"], r)
+            self.assertEqual({v: c["s_raw"] for v, c in r["candidates"].items()},
+                             {v: c["s_raw"] for v, c in first["candidates"].items()})
+
     def test_a_filtered_source_costs_no_wake_and_does_not_crowd_out_the_rest(self) -> None:
-        """Trace 5 (fable #867): filter hits join to zero_llm_reflex rows, never to wake_model rows, and the
-        rest of the field is evaluated in the same instant."""
+        """Trace 5 (fable #867): filter hits join to zero_llm_reflex rows, never to wake_model rows; a hit
+        happens only when no real source was at the threshold; and absorbing costs the homeostat nothing."""
         k = self.episode()
         rows = k.wakes()
         by_id = {r["wake_id"]: r for r in rows}
         hits = k.growth("zero_llm_filter_hit")
         self.assertTrue(hits)
+        filtered = {h["node_id"] for h in hits}
         for hit in hits:
             row = by_id[hit["wake_id"]]
             with self.subTest(wake=hit["wake_id"]):
                 self.assertEqual(row["decision"], "zero_llm_reflex")
                 self.assertEqual(row["winner_node"], hit["node_id"])
-                following = rows[rows.index(row) + 1]
-                # Same instant, same trigger, the absorbed source gone, and no wake charged for it.
-                self.assertEqual((following["ts"], following["eval_trigger"]), (row["ts"], row["eval_trigger"]))
-                self.assertNotIn(row["winner_node"], following["candidates"])
-                self.assertEqual(following["lambda_t"], row["lambda_t"])
+                real = [c["drive"] for v, c in row["candidates"].items() if v not in filtered]
+                self.assertTrue(all(d < row["gamma_t"] for d in real), real)  # nothing real was crowded out
+                following = rows[rows.index(row) + 1] if rows.index(row) + 1 < len(rows) else None
+                if following is not None and following["ts"] == row["ts"]:
+                    self.assertEqual(following["lambda_t"], row["lambda_t"])
+        # The homeostat counted exactly the wakes that reached the model or a skill, none of the hits.
+        self.assertEqual(k.sdh.dynamics._eq.wake_count, sum(r["decision"] == "wake_model" for r in rows))
 
     def test_skill_reuse_acts_through_the_world_caused_by_its_wake(self) -> None:
         """Trace 4 (A3): a reused skill's object call carries the wake as its cause and calls no model."""
