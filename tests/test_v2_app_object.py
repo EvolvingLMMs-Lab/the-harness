@@ -854,15 +854,12 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
     def test_say_followed_by_real_session_turn_writes_single_user_row_without_duplication(
         self,
     ) -> None:
+        from harness.runtime.decision.model import ChatReply
         from harness_agent.runtime.life import Life
 
-        class _StubModelReply:
-            def __init__(self, text: str) -> None:
-                self.text = text
-                self.reasoning = ""
-                self.tool_calls: list[Any] = []
-                self.usage = {"input_tokens": 12, "output_tokens": 6, "cost_usd": 0.0}
-                self.seconds = 0.01
+        def _StubModelReply(text: str) -> ChatReply:  # the real reply type, so the stub cannot drift
+            return ChatReply(text=text, usage={"input_tokens": 12, "output_tokens": 6, "cost_usd": 0.0},
+                             seconds=0.01)
 
         class _StubChatModel:
             model = "stub-scripted"
@@ -873,7 +870,7 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
                 self._replies = list(replies)
                 self.calls = 0
 
-            def complete(self, system: str, messages: list[dict[str, Any]]) -> _StubModelReply:
+            def complete(self, system: str, messages: list[dict[str, Any]]) -> ChatReply:
                 del system, messages
                 idx = min(self.calls, len(self._replies) - 1)
                 self.calls += 1
@@ -1168,6 +1165,17 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
         self.assertTrue(owner_info["can_manage"])
         self.assertFalse(owner_info["can_read"])
         self.assertNotIn("high_seq", owner_info)
+
+        # A deleted message leaves its seq in the room metadata (high_seq): members see it, the
+        # non-member manager must not, or deletions would leak the room's activity.
+        doomed = agent_host.commons(
+            self.server,
+            {"action": "send", "actor_id": "reed", "owner_name": "Reed", "room": "peers", "text": "to delete"},
+        )
+        self.space.delete_message("peers", doomed["message"]["id"], actor_id="reed")
+        self.assertGreater(self.space.room_info("peers", actor_id="reed").get("high_seq", 0), 0)
+        self.assertNotIn("high_seq", self.space.room_info("peers", actor_id="owner"))
+        self.assertNotIn("high_seq", next(r for r in self.space.list_rooms(actor_id="owner") if r["id"] == "peers"))
         self.assertEqual(
             self.space.room_relay_state("peers", identity_id="owner"),
             {"status": "empty", "new_after_me": 0, "addressed_after_me": 0, "summary": ""},
@@ -1438,6 +1446,20 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
                 len(http_space.read_room("peers", actor_id="reed")["messages"]),
                 room_msgs_before,
             )
+
+            # A restricted room another instance creates after this Life last synced is refused
+            # before enqueueing too: the pre-enqueue check must read the roster from disk, not
+            # treat a room missing from its stale cache as open.
+            http_space.ensure_room("inner", "Inner", creator_id="reed", actor_id="reed", members=["reed"])
+            for main_req in (
+                {"op": "send", "room": "inner", "text": "into a room created behind my back"},
+                {"op": "files", "room": "inner"},
+            ):
+                late_res = luna_life.commons_action("main", main_req)
+                self.assertFalse(late_res.get("ok", True), (main_req, late_res))
+                self.assertIn("not a member", str(late_res.get("error") or ""))
+            self.assertEqual(len(luna_life._queued), queued_before)
+            self.assertEqual(len(http_space.read_room("inner", actor_id="reed")["messages"]), 0)
 
             # Context (iv) global control: private `main` WITHOUT `room` still accesses global files!
             global_files = luna_life.commons_action("main", {"op": "files"})
