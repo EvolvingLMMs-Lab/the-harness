@@ -7,7 +7,7 @@ from unittest import TestCase, mock
 import helpers
 
 sys.path.insert(0, str(helpers.ROOT / "packages" / "app"))
-from harness_app import host  # noqa: E402
+from harness_app import host
 
 
 class DesktopWorldApiTests(TestCase):
@@ -76,7 +76,9 @@ class DesktopWorldApiTests(TestCase):
         name = "iris_projection_runtime.mjs"
         source = Path(host.__file__).resolve()
         other = source.parent / name
-        with mock.patch.object(Path, "is_file", return_value=True), \
-                mock.patch.object(Path, "resolve", side_effect=[source, other]):
-            with self.assertRaisesRegex(ValueError, "unavailable"):
-                host.api[name](self.server, {})
+        with (
+            mock.patch.object(Path, "is_file", return_value=True),
+            mock.patch.object(Path, "resolve", side_effect=[source, other]),
+            self.assertRaisesRegex(ValueError, "unavailable"),
+        ):
+            host.api[name](self.server, {})
