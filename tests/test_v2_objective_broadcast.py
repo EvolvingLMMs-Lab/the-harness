@@ -70,6 +70,7 @@ class Event:  # the WorldEvent fields the field reads
     prev_state_key: str = ""
     unprocessed_delta: float = 0.0
     unprocessed_abs: float | None = None
+    caused_by: dict | None = None
 
 
 def seeded_field(rnd: random.Random, topo: RandomTopology, k: int = 8) -> ObjectiveBroadcastField:
@@ -353,6 +354,31 @@ class EventAndPersistenceTests(unittest.TestCase):
         self.assertEqual((dump["window_actions"], dump["window_exo"]), ([["send", "ok"]], [["0", "1"]]))
         with self.assertRaises(ValueError):
             field.ingest_event(Event(source_id="app", unprocessed_abs=-1.0))
+
+    def test_exogenous_cause_never_counts_as_an_interaction(self) -> None:
+        # wave2_contracts section 1.2: feed pushes and other arrivals carry caused_by.kind == "exogenous".
+        # A producer that also fills `action` must not turn a push stream into empowerment.
+        pushed, clean = ObjectiveBroadcastField(), ObjectiveBroadcastField()
+        for f in (pushed, clean):
+            f.register_prior("web", declared_action_count=4, kappa_ext=1, kappa_write=0)
+        rnd = random.Random(3)
+        for i in range(400):
+            a, y = f"nav{i % 4}", f"p{rnd.randrange(64)}"
+            cause = {"kind": "exogenous", "ref_id": "feed-1"}
+            self.assertTrue(pushed.ingest_event(Event(source_id="web", action=a, prev_state_key="x", outcome_key=y,
+                                                      caused_by=cause)))
+            clean.ingest_event(Event(source_id="web", prev_state_key="x", outcome_key=y, caused_by=cause))
+        for f in (pushed, clean):
+            f.update_calibration("web")
+        self.assertEqual(pushed.to_dict()["objects"]["web"]["window_actions"], [])
+        self.assertEqual(pushed.vector("web"), clean.vector("web"))
+        self.assertLess(pushed.vector("web")["empowerment"], 0.5 * math.log2(4) + 1e-12)  # only the prior decays
+        self.assertGreater(pushed.vector("web")["h_exo"], 3.0)
+        # Any other cause (an agent's own wake, an owner message) keeps the interaction track.
+        acted = ObjectiveBroadcastField()
+        acted.ingest_event(Event(source_id="web", action="nav0", outcome_key="p0", caused_by={"kind": "wake", "ref_id": "w1"}))
+        acted.ingest_event(Event(source_id="web", action="nav1", outcome_key="p1", caused_by=None))
+        self.assertEqual(acted.to_dict()["objects"]["web"]["window_actions"], [["nav0", "p0"], ["nav1", "p1"]])
 
     def test_observations_before_declaration_are_kept(self) -> None:
         field = ObjectiveBroadcastField()
