@@ -660,6 +660,7 @@ class CommonsSpace:
         self._idempotency_index: dict[str, dict[str, dict[str, Any]]] = {}
         self._room_file_sigs: dict[str, tuple[int, int, int] | None] = {}
         self._last_meta_bytes: bytes | None = None
+        self._meta_txn_depth = 0  # >0 while this instance holds `rooms-meta.lock` (see `_meta_txn`)
         self._files_meta: dict[str, dict[str, Any]] = {}
         self._boards: dict[str, dict[str, Any]] = {}
         self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated, body?}
@@ -779,16 +780,42 @@ class CommonsSpace:
             self._room_file_sigs.pop(gone_slug, None)
             self._room_presence.pop(gone_slug, None)
         for slug, disk_entry in parsed.items():
+            # A room's high-water mark only rises: a stale writer elsewhere must not lower it here.
+            mem_high = int((self._rooms.get(slug) or {}).get("high_seq") or 0)
+            if mem_high > int(disk_entry.get("high_seq") or 0):
+                disk_entry["high_seq"] = mem_high
             self._rooms[slug] = disk_entry
             self._messages.setdefault(slug, [])
 
+    @contextlib.contextmanager
+    def _meta_txn(self):
+        """Hold `rooms-meta.lock` from reading the latest `rooms.json` to writing it back.
+
+        Every change to room metadata runs inside one: it starts from what is on disk now, so a
+        concurrent change by another instance or process (a new room, a raised `high_seq`) is
+        never overwritten by a stale copy. Re-entrant within the holder. Must be called while
+        holding `self._lock`; take it innermost, after any `_room_lock`."""
+        if self._meta_txn_depth:
+            self._meta_txn_depth += 1
+            try:
+                yield
+            finally:
+                self._meta_txn_depth -= 1
+            return
+        self._locks_dir.mkdir(parents=True, exist_ok=True)
+        with file_lock(self._locks_dir / "rooms-meta.lock"):
+            self._meta_txn_depth = 1
+            try:
+                self._sync_rooms_meta_from_disk_unlocked()
+                yield
+            finally:
+                self._meta_txn_depth = 0
+
     def _load(self) -> None:
-        with self._lock:
-            self._sync_rooms_meta_from_disk_unlocked()
-        added_orphan_room = False
-        for path in sorted(self.rooms_dir.glob("*.jsonl")):
-            slug = slugify_room(path.stem)
-            if slug not in self._rooms:
+        logs = sorted(self.rooms_dir.glob("*.jsonl"))
+        with self._lock, self._meta_txn():
+            orphans = [slug for slug in dict.fromkeys(slugify_room(p.stem) for p in logs) if slug not in self._rooms]
+            for slug in orphans:
                 self._rooms[slug] = {
                     "id": slug,
                     "title": slug.capitalize(),
@@ -798,12 +825,12 @@ class CommonsSpace:
                     "members": [],
                     "workspace": None,
                 }
-                added_orphan_room = True
+            if orphans:
+                self._save_meta()
+        for path in logs:
+            slug = slugify_room(path.stem)
             with self._lock, self._room_lock(slug):
                 self._sync_room_from_disk_unlocked(slug)
-        if added_orphan_room:
-            with self._lock:
-                self._save_meta()
         if self.files_meta_path.is_file():
             try:
                 raw_f = json.loads(self.files_meta_path.read_text(encoding="utf-8"))
@@ -827,11 +854,12 @@ class CommonsSpace:
             return 0
 
     def _save_meta(self) -> None:
-        self._locks_dir.mkdir(parents=True, exist_ok=True)
+        """Write `self._rooms` to `rooms.json`; only inside the `_meta_txn` that read it."""
+        if not self._meta_txn_depth:
+            raise RuntimeError("_save_meta outside _meta_txn would overwrite concurrent room changes")
         payload = json.dumps(self._rooms, ensure_ascii=False, indent=2)
-        with file_lock(self._locks_dir / "rooms-meta.lock"):
-            atomic_write(self.meta_path, payload)
-            self._last_meta_bytes = payload.encode("utf-8")
+        atomic_write(self.meta_path, payload)
+        self._last_meta_bytes = payload.encode("utf-8")
 
     def _save_files_meta(self) -> None:
         self._locks_dir.mkdir(parents=True, exist_ok=True)
@@ -1706,8 +1734,7 @@ class CommonsSpace:
             _normalize_room_members(members, creator_id=eff_creator) if members is not None else None
         )
         created = False
-        with self._lock:
-            self._sync_rooms_meta_from_disk_unlocked()
+        with self._lock, self._meta_txn():
             existing = self._rooms.get(slug)
             matched_slug: str | None = None
             if existing is not None:
@@ -1845,7 +1872,7 @@ class CommonsSpace:
         clean_member = str(member_id or "").strip()
         if not clean_member or "\x00" in clean_member or any(ord(ch) < 32 for ch in clean_member) or len(clean_member) > 80:
             raise ValueError("member_id must be a non-empty printable string <= 80 chars")
-        with self._lock:
+        with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
             raw_info = self._require_room_manage_unlocked(slug, actor_id, op="add_room_member")
             cur_mode = str(raw_info.get("membership_mode") or "open_default")
@@ -1875,7 +1902,7 @@ class CommonsSpace:
         clean_member = str(member_id or "").strip()
         if not clean_member:
             raise ValueError("member_id is required")
-        with self._lock:
+        with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
             raw_info = self._require_room_manage_unlocked(slug, actor_id, op="remove_room_member")
             cur_mode = str(raw_info.get("membership_mode") or "open_default")
@@ -1901,7 +1928,7 @@ class CommonsSpace:
     ) -> dict[str, Any]:
         """Bind or clear (``None`` / ``""``) a workspace identifier on a single Commons room."""
         norm_ws = _normalize_room_workspace(workspace)
-        with self._lock:
+        with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
             raw_info = self._require_room_manage_unlocked(slug, actor_id, op="set_room_workspace")
             raw_info["workspace"] = norm_ws
@@ -1967,7 +1994,7 @@ class CommonsSpace:
             raise ValueError("room title must be non-empty")
         if len(clean_title) > 120:
             raise ValueError("room title must be <= 120 characters")
-        with self._lock:
+        with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
             if actor_id is not None:
                 self._require_room_manage_unlocked(slug, actor_id, op="rename_room")
@@ -1995,7 +2022,7 @@ class CommonsSpace:
                 raise ValueError(f"cannot delete default room {DEFAULT_ROOM!r}")
             if actor_id is not None:
                 self._require_room_manage_unlocked(slug, actor_id, op="delete_room")
-            with self._room_lock(slug):
+            with self._room_lock(slug), self._meta_txn():
                 self._rooms.pop(slug, None)
                 self._messages.pop(slug, None)
                 self._reaction_revs.pop(slug, None)
@@ -2046,9 +2073,11 @@ class CommonsSpace:
                     if ik and ik not in new_idem:
                         new_idem[ik] = m
                 self._idempotency_index[slug] = new_idem
-                if deleted_seq > int(self._rooms[slug].get("high_seq") or 0):
-                    self._rooms[slug]["high_seq"] = deleted_seq
-                    self._save_meta()
+                with self._meta_txn():
+                    row = self._rooms.get(slug)
+                    if row is not None and deleted_seq > int(row.get("high_seq") or 0):
+                        row["high_seq"] = deleted_seq
+                        self._save_meta()
                 self._rewrite_room_log_unlocked(slug, remaining)
                 self._reaction_revs.get(slug, {}).pop(target_id, None)
         self._emit_asp(
