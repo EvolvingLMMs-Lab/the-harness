@@ -19,6 +19,7 @@ Every rule is also run against synthetic violating sources, so the gate is shown
 from __future__ import annotations
 
 import ast
+import itertools
 import re
 import sys
 import tempfile
@@ -44,8 +45,28 @@ FORBIDDEN_CALLS = {
     "time.sleep", "asyncio.sleep", "threading.Timer", "sched.scheduler", "signal.alarm", "signal.setitimer",
 }
 FORBIDDEN_MODULES = {"sched", "asyncio"}
-AGENT_STATE_NAME = re.compile(
-    r"(?i)(prefer|personality|persona|reward|mood|satiat|satiety|slow_weight|homeostat|subjective|tension|\bw_i\b)")
+# Anti-cheat 3 matches whole words of an identifier (split on `_`, punctuation and camelCase), never
+# substrings: `personal_root` is a path, not a persona, and `file_extension` holds no tension.
+AGENT_STATE_WORDS = frozenset({
+    "prefer", "prefers", "preferred", "preference", "preferences",
+    "persona", "personas", "personality", "personalities",
+    "reward", "rewards", "mood", "moods",
+    "satiate", "satiated", "satiation", "satiety",
+    "homeostat", "homeostasis", "homeostatic",
+    "subjective", "tension", "tensions",
+})
+AGENT_STATE_PHRASES = frozenset({("slow", "weight"), ("w", "i")})
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def identifier_words(name: str) -> list[str]:
+    """`agent_personaTraits` -> ['agent', 'persona', 'traits']; `HTTPServer2` -> ['http', 'server', '2']."""
+    return [w.lower() for w in _WORD.findall(name)]
+
+
+def names_agent_state(name: str) -> bool:
+    words = identifier_words(name)
+    return any(w in AGENT_STATE_WORDS for w in words) or bool(set(itertools.pairwise(words)) & AGENT_STATE_PHRASES)
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +210,7 @@ def agent_state_violations(source: str, label: str) -> list[str]:
               and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
             names.append((node.args[0].value, node.lineno))
         out.extend(f"{label}:{line}: reads {name!r} (agent preference / reward state)"
-                   for name, line in names if AGENT_STATE_NAME.search(name))
+                   for name, line in names if names_agent_state(name))
     return out
 
 
@@ -300,9 +321,24 @@ class GateCatchesViolationsTests(unittest.TestCase):
         self.assertEqual(agent_state_violations(clean, "ok"), [])
         for src in ("score = agent.preferences['terminal']\n", "w = cfg.get('personality')\n",
                     "def f(reward):\n    return reward\n", "m = self.mood\n", "w_i = weights\n",
-                    "field(slow_weight=0.5)\n"):
+                    "field(slow_weight=0.5)\n", "p = agent_persona\n", "t = self.personaTraits\n",
+                    "def f(preference_weight):\n    return preference_weight\n", "x = d['moodLevel']\n",
+                    "class RewardModel:\n    pass\n", "y = cfg.get('homeostatic-set-point')\n"):
             with self.subTest(src=src):
                 self.assertNotEqual(agent_state_violations(src, "bad"), [])
+
+    def test_agent_preference_rules_match_whole_words_not_substrings(self) -> None:
+        # Path and file names that merely contain a forbidden word as a substring are not agent state
+        # (W1A's `personal_root` directory boundary tripped the earlier substring match).
+        for src in ("def __init__(self, personal_root):\n    self._personal_root = personal_root\n",
+                    "r = self.personal_root\n", "x = obj.personalRoot\n", "e = path.file_extension\n",
+                    "def f(*, intension, item_count):\n    return intension\n", "s = d['personalization']\n",
+                    "k = window_index\n", "a = raw_input\n"):
+            with self.subTest(src=src):
+                self.assertEqual(agent_state_violations(src, "ok"), [])
+        self.assertEqual(identifier_words("agent_personaTraits"), ["agent", "persona", "traits"])
+        self.assertEqual(identifier_words("_personal_root"), ["personal", "root"])
+        self.assertEqual(identifier_words("HTTPServer2"), ["http", "server", "2"])
 
     def test_closure_follows_project_imports(self) -> None:
         # The real world primitives are clean, so a kernel module that composes them stays clean.
