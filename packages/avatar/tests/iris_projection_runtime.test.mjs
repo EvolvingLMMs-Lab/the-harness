@@ -254,6 +254,18 @@ test("curve hits follow the true bezier, not a polyline", () => {
   }
 });
 
+test("bound medium uri is a string or absent, never truthiness", () => {
+  const withUri = (uri) => {
+    const st = state(REGULAR);
+    st.skin.bound_asset_opt = { render: { mime: "image/png", sha256: "ab".repeat(32), ...uri } };
+    return st;
+  };
+  for (const ok of [{}, { uri: null }, { uri: "" }, { uri: "a/eye.png" }]) {
+    assert.equal(project(withUri(ok), { target: "iris_disc", viewport_px: 34 }).tier, "bound_asset");
+  }
+  for (const bad of [[], {}, 0, false, 7]) assert.throws(() => project(withUri({ uri: bad }), { target: "iris_disc", viewport_px: 34 }));
+});
+
 test("rejections fail closed: markup, unknown keys, prototypes, accessors, sparse arrays, budgets, forbidden fields", () => {
   const layer = (extra = {}) => ({ z: 0, shapes: [ellipse(0, 0, 1, 1)], ...extra });
   const badLayers = [
