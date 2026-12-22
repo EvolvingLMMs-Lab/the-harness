@@ -22,14 +22,63 @@ describe('Talk conversations', () => {
     it('preserves a shared file without a caption and rejects empty non-shares', () => {
         const attachment = { uri:'file:///shared/card.html', kind:'file' }
         const rows = directMessages([
-            { event:'reply',id:'file',seq:1,media:[attachment] },
-            { event:'reply',id:'target',seq:2,target_ids:[attachment.uri] },
+            { event:'reply',id:'file',seq:1,media:[attachment],has_shared_artifact:true },
+            { event:'reply',id:'target',seq:2,has_shared_artifact:true },
             { event:'reply',id:'empty',seq:3,target_ids:['hidden'] },
-            { event:'reply',seq:4,source_ref:{ kind:'artifact' } },
+            { event:'reply',seq:4,has_shared_artifact:true },
+            { event:'reply',id:'old',seq:5,target_ids:[attachment.uri] },
+            { event:'reply',id:'other',seq:6,has_shared_artifact:'true',source_ref:{ kind:'artifact' } },
         ],'peer')
         assert.deepEqual(rows.map(m=>m.id),['file','target'])
         assert.deepEqual(rows[0].media,[attachment])
         assert.equal(groupMessages({ room:{ id:'r' }, error:'denied' },'r'),null)
+    })
+    it('retains a share through sparse SSE updates only for the same real ID, and honors explicit clearing', () => {
+        const msg = { event:'reply', seq:3, message_id:'msg-3', text:'caption', has_shared_artifact:true }
+        const t = { id:'reed', messages:[] }
+        const update = { event:'reply', message_id:msg.message_id, reactions:[{ reaction:'!' }] }
+        Object.assign(t,directPage(t,{ records:[msg] },0))
+        assert.equal(t.messages[0].has_shared_artifact,true)
+        Object.assign(t,directPage(t,{ records:[update, { ...update, text:'edited' },
+            { ...update, message_id:'msg-4', text:'edited', seq:4 }] }))
+        assert.equal(t.messages.length,2)
+        assert.equal(t.messages[0].has_shared_artifact,true)
+        assert.equal(t.messages[0].seq,3)
+        assert.equal(t.messages[0].text,'edited')
+        assert.notEqual(t.messages[1].has_shared_artifact,true)
+        for (const value of [false, 'true', null]) {
+            const records = [{ ...update,has_shared_artifact:value }]
+            const page = directPage(t,{ records })
+            assert.notEqual(page.messages[0].has_shared_artifact,true)
+            assert.equal(page.messages[0].text,'edited')
+        }
+        assert.notEqual(directPage(t,{ records:[{ ...update, text:'reset' }] },4).messages[0].has_shared_artifact,true)
+        const burst = directMessages([msg, { ...update,text:'last' }], 'reed')
+        assert.equal(burst[0].has_shared_artifact,true)
+        const group = groupMessages({ room:{ id:'r' }, messages:[msg,{ ...update,text:'last' }] },'r')
+        assert.equal(group[0].has_shared_artifact,true)
+    })
+    it('links a share receipt to its own server ID, never to a client key or an unrelated reply', async () => {
+        const { confirmDelivery } = await import('./talk_logic.js')
+        for (const data of [{ message_id:'s',has_shared_artifact:true },
+            { message:{ id:'s',has_shared_artifact:true } }]) {
+            const m = { id:'pending:abc', client:'abc', pending:true, mine:true, text:'Hello' }
+            const t = { messages:[],pending:[m] }
+            confirmDelivery(t,m,data)
+            assert.equal(t.messages[0].message_id,'s')
+            assert.equal(t.messages[0].has_shared_artifact,true)
+            assert.equal(t.pending.length,0)
+            confirmDelivery(t,m,data)
+            assert.equal(t.messages.length,1)
+        }
+        const m = { id:'pending:c',client:'c',mine:true }
+        const t = { messages:[{ id:'prior',mine:true,has_shared_artifact:false }], pending:[m] }
+        confirmDelivery(t,m,{ queued:'job',has_shared_artifact:true })
+        assert.equal(t.messages.length,1)
+        assert.equal(t.pending.length,1)
+        assert.notEqual(m.has_shared_artifact,true)
+        confirmDelivery(t,m,{ message_id:'prior',has_shared_artifact:true })
+        assert.equal(t.messages[0].has_shared_artifact,false)
     })
     it('retains arriving bubbles when a prior history request finishes late and honors later rewinds', () => {
         const a = { event:'reply', seq:2, id:'a', ts:80, text:'yes', burst_id:'b', burst_index:0, reactions:[{ reaction:'!' }] }

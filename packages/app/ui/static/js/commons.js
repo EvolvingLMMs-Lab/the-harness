@@ -10,6 +10,7 @@ import { renderMarkdown } from './markdown.js'
 import { avatarRevision, renderAvatarHtml } from './avatars.js'
 import { roomAccess, roomPeople, spaceWide, newRoomDialog, manageRoomDialog } from './room_access.js'
 import { pageHeader } from './page-header.js'
+import { sharedCard, showSharedPreview } from './shared_preview.js'
 
 export const TABS = [
     ['commons', '房间', 'Rooms', 'chat'],
@@ -826,6 +827,7 @@ function renderMessageHtml(app, curRoomId, m, byId = null) {
                     </div>
                     ${replyHtml}
                     <div class="cm-msg-text md">${highlightMentionsHtml(renderMarkdown(String(m.text || '')))}</div>
+                    ${sharedCard('message', m, 'commons-preview')}
                     ${pills ? `<div class="pe-reacts">${pills}</div>` : ''}
                   </div>
                 </article>`
@@ -1145,9 +1147,17 @@ export function getRoomById(roomId) {
     return rooms.find((r) => r && String(r.id) === String(roomId)) || null
 }
 
-export function getMessageById(mid) {
+export function getMessageById(mid, roomId) {
+    if (roomId !== undefined && (roomId !== activeRoom || roomId !== commonsData?.room?.id)) return null
     const msgs = (commonsData && commonsData.messages) || []
     return msgs.find((m) => m && String(m.id) === String(mid)) || null
+}
+
+// Both entry points re-read the current room in case the menu outlived its message.
+export function previewMessage(roomId, mid) {
+    if (!roomId || !mid || activeTab !== 'commons' || selectedFilePath) return
+    const msg = getMessageById(mid, roomId)
+    if (msg) return showSharedPreview('message', msg)
 }
 
 export function getFileByPath(path) {
@@ -1779,6 +1789,7 @@ export function actions(app) {
         const error = await toggleReaction(room, msg, reaction, agent.commonsAct, id => reloadReactions(app, id))
         if (error) toast(error)
     })
+    on('commons-preview', n => previewMessage(n.closest('.cm-feed')?.dataset.room, n.closest('.cm-msg')?.dataset.mid))
     on('commons-msg-copy', (n) => {
         const mid = n && n.dataset && n.dataset.mid
         const found = getMessageById(mid)

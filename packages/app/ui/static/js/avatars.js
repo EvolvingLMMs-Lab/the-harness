@@ -197,14 +197,21 @@ export function renderAvatarHtml(identity, { size = 26, previewDataUrl = '' } = 
     return `<span data-iris-slot="${slot}">${fallback}</span>`
 }
 
-// Repaint mounted images without rebuilding an open composition or chat.
+// Each theme change supersedes all pending repaints, including for identities
+// that now use a saved picture. A connected node may also have been repurposed.
+let portraitRefresh = 0
 export function refreshPortraitTheme(identities) {
+    const request = ++portraitRefresh
     for (const img of document.querySelectorAll('img[data-iris-id]')) {
-        const row = identities.find(item => item.id === img.dataset.irisId)
+        const id = img.dataset.irisId
+        const row = identities.find(item => item.id === id)
         if (!canProject(row)) continue
+        const previous = img.src
         const size = Number(img.getAttribute('width')) || 384
         currentPortraitUrl(row, size).then(src => {
-            if (src && img.isConnected) img.src = src
+            if (!src || request !== portraitRefresh || !img.isConnected) return
+            if (img.dataset.irisId !== id || img.src !== previous || row.id !== id || !canProject(row)) return
+            img.src = src
         })
     }
 }

@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import { webcrypto } from 'node:crypto'
 import assert from 'node:assert/strict'
 import * as runtime from '../../../../avatar/runtime/iris_projection_runtime.mjs'
@@ -11,7 +12,9 @@ import { addRecipe, initialFace, readRecipe } from './partner_recipe.js'
 globalThis.location = { search: '' }
 globalThis.navigator ??= { language: 'en' }
 globalThis.crypto ??= webcrypto
-const { avatarPayload, avatarRevision, renderAvatarHtml, portraitUrl, currentPortraitUrl, mountFingerprint } = await import('./avatars.js')
+const {
+    avatarPayload, avatarRevision, renderAvatarHtml, portraitUrl, currentPortraitUrl, mountFingerprint, refreshPortraitTheme,
+} = await import('./avatars.js')
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 
 // Public gallery fixture. Issuance and signature verification belong to the host.
@@ -96,4 +99,108 @@ test('a studio save survives reopening, and moving a mount revives the live port
     assert.match(renderAvatarHtml(next, { size: 34 }), /src="data:image\/svg\+xml.*data-iris-id="river"/)
     assert.equal(await currentPortraitUrl(who, 34, runtime), '')
     assert.equal(fetchPng.mock.callCount(), 2)
+})
+
+// Start a real lazy load before the DOM requests the same portrait. Holding
+// its PNG response lets a newer request finish first, without wall-clock races.
+function holdPortrait(t, row) {
+    let resume
+    const wait = new Promise(resolve => { resume = resolve })
+    t.mock.method(globalThis, 'fetch', async () => { await wait; return new Response(png) })
+    const pending = currentPortraitUrl(row, 34, runtime)
+    return async () => {
+        resume()
+        await pending
+        await setImmediate()
+    }
+}
+
+function mountedImage(t, id) {
+    const writes = []
+    const img = {
+        dataset: { irisId: id }, isConnected: true,
+        getAttribute: name => name === 'width' ? '34' : null,
+        get src() { return writes.at(-1) || 'previous' },
+        set src(url) { writes.push(url) },
+    }
+    const dataset = { theme: 'dark' }
+    globalThis.document = { documentElement: { dataset }, querySelectorAll: () => [img] }
+    t.after(() => { delete globalThis.document })
+    return { img, dataset, writes }
+}
+
+test('rapid theme changes only apply the last mounted image', async t => {
+    const who = { ...outfit(), id: 'cached', has_avatar: false }
+    const { img, dataset, writes } = mountedImage(t, who.id)
+    const dark = await currentPortraitUrl(who, 34, runtime)
+    const light = portraitUrl(runtime, who, 34, 'light')
+    assert.ok(dark && light && dark !== light)
+    for (const theme of ['dark', 'light', 'dark', 'light']) {
+        dataset.theme = theme
+        refreshPortraitTheme([who])
+        await Promise.resolve() // projection ready, DOM write still pending
+    }
+    await setImmediate()
+    assert.equal(writes.length, 1)
+    assert.ok(img.src === light)
+})
+
+test('a slow mount revision cannot overwrite a newer portrait on the same node', async t => {
+    const who = { ...outfit(), id: 'late' }
+    const { img, dataset, writes } = mountedImage(t, who.id)
+    const release = holdPortrait(t, who)
+    refreshPortraitTheme([who])
+    dataset.theme = 'light'
+    const next = { ...structuredClone(who), has_avatar: false }
+    next.iris_mounts[0].mount.opacity = 0.45
+    const expected = await currentPortraitUrl(next, 34, runtime)
+    assert.ok(expected && expected !== portraitUrl(runtime, who, 34, 'light'))
+    refreshPortraitTheme([next])
+    await setImmediate()
+    assert.ok(img.src === expected)
+    await release()
+    assert.ok(img.src === expected)
+    assert.equal(writes.length, 1)
+})
+
+test('a pending theme update leaves a reused node or manual picture alone', async t => {
+    const who = { ...outfit(), id: 'reused', has_avatar: false }
+    const { img, writes } = mountedImage(t, who.id)
+    await currentPortraitUrl(who, 34, runtime)
+    refreshPortraitTheme([who])
+    img.dataset.irisId = 'other'
+    await setImmediate()
+    assert.equal(writes.length, 0)
+    img.dataset.irisId = who.id
+    refreshPortraitTheme([who])
+    img.src = 'uploaded'
+    await setImmediate()
+    assert.ok(img.src === 'uploaded')
+    for (const avatar_source of ['uploaded', undefined]) {
+        refreshPortraitTheme([who])
+        refreshPortraitTheme([{ ...who, avatar_source }])
+        await setImmediate()
+        assert.ok(img.src === 'uploaded')
+    }
+})
+
+test('lazy first paint uses the current theme and only fills its own slot', async t => {
+    const who = { ...outfit(), id: 'first-paint' }
+    const { dataset } = mountedImage(t, who.id)
+    const release = holdPortrait(t, who)
+    const slot = () => renderAvatarHtml(who, { size: 34 }).match(/data-iris-slot="(\d+)"/)[1]
+    const replaced = slot(), live = slot()
+    assert.notEqual(replaced, live)
+    const fills = []
+    const target = { set outerHTML(html) { fills.push(html) } }
+    document.querySelectorAll = selector => selector === `[data-iris-slot="${live}"]` ? [target] : []
+    const frames = []
+    globalThis.requestAnimationFrame = fn => frames.push(fn)
+    t.after(() => { delete globalThis.requestAnimationFrame })
+    await release()
+    dataset.theme = 'light'
+    for (const draw of frames) draw()
+    const expected = portraitUrl(runtime, who, 34, 'light')
+    assert.equal(fills.length, 1)
+    assert.ok(expected && fills[0].includes(expected))
 })

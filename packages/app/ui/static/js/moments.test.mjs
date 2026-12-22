@@ -28,6 +28,16 @@ test('opaque IDs, duplicate rows and mixed timestamp formats preserve chronologi
     assert.deepEqual(filterMomentsByAuthor(result.posts, null), result.posts)
 })
 
+test('duplicate moment pages retain a missing marker without overriding a newer explicit false', () => {
+    const a = row('A', 'x', 3)
+    const shared = { ...a, created_at:2, has_shared_artifact:true }
+    const get = newer => timeline({ moments:[newer, shared] }).posts[0]
+    assert.equal(get(a).has_shared_artifact, true)
+    assert.equal(get({ ...a, has_shared_artifact:false }).has_shared_artifact, false)
+    assert.notEqual(get({ ...a, author_id:'B' }).has_shared_artifact, true)
+    assert.equal(a.has_shared_artifact, undefined)
+})
+
 test('latest row reflects read watermark, viewing pins an author and new posts reappear', () => {
     const stream = [row('owner', 'o', 3), row('A', 'a', 2, false), row('A', 'b', 1)]
     assert.deepEqual(authors(stream), [])

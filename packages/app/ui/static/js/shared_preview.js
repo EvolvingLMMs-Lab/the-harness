@@ -2,12 +2,12 @@ import { get } from './api.js'
 import { esc, tt } from './i18n.js'
 import { dialog, closeDialog } from './ui.js'
 import { icon } from './icons.js'
-import { hasSharedArtifact, previewQuery } from './shared_preview_logic.js'
+import { previewQuery, sourceLabel } from './shared_preview_logic.js'
 
-export function sharedCard(kind, row) {
-    if (!hasSharedArtifact(row) || !previewQuery(kind, row)) return ''
-    const label = row.source_ref?.title || tt('共享文件', 'Shared file')
-    return `<button type="button" class="shared-card" data-tk="preview">
+export function sharedCard(kind, row, action) {
+    if (!previewQuery(kind, row)) return ''
+    const label = sourceLabel(row.source_ref) || tt('共享文件', 'Shared file')
+    return `<button type="button" class="shared-card" ${action ? `data-act="${esc(action)}"` : 'data-tk="preview"'}>
         ${icon('file', 16)}<span>${esc(label)}</span><small>${tt('预览', 'Preview')}</small>${icon('right', 12)}</button>`
 }
 
@@ -30,6 +30,7 @@ export async function showSharedPreview(kind, row) {
         return
     }
     // Never navigate to the file or load screenshot_uri, even for an authorized share.
-    if (answer.title) d.querySelector('h5').textContent = answer.title
+    const title = sourceLabel(answer)
+    if (title) d.querySelector('h5').textContent = title
     body.textContent = answer.text_excerpt || tt('暂无文字摘要', 'No text preview')
 }

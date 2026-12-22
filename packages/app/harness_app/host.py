@@ -149,19 +149,20 @@ def artifact_preview(server, body):
         raise ValueError("expected one share source")
     key = fields.pop()
     ref = body[key]
-    if not isinstance(ref, str) or not re.fullmatch(r"[\w-][\w.:-]{0,255}", ref):
+    if (not isinstance(ref, str) or ref.startswith(("seq:", "pending:"))
+            or not re.fullmatch(r"[\w-][\w.:-]{0,255}", ref)):
         raise ValueError("invalid share ID")
 
     lookup = _agent("artifact_preview")
     result = lookup(server, {"viewer": "owner", key: ref}) if lookup else None
-    # Keep raw HTML, file bodies and internal error details out of the desktop response.
+    # Keep local URIs, raw HTML, file bodies and internal error details out of the desktop response.
     data = {"ok": False}
     if not isinstance(result, dict) or result.get("error") == "browser_object_unavailable":
         data["available"] = False
     elif (result.get("ok") is True and result.get("source_kind") == key.removesuffix("_id")
           and result.get("source_id") == ref):
-        data = {k: result[k] for k in ("ok", "source_kind", "source_id", "canonical_uri", "title",
-                                      "screenshot_uri", "preview_event_id", "opened_by_agent", "mime", "captured_at")
+        data = {k: result[k] for k in ("ok", "source_kind", "source_id", "title",
+                                      "preview_event_id", "opened_by_agent", "mime", "captured_at")
                 if k in result and isinstance(result[k], (str, bool, int, float, type(None)))}
         data["text_excerpt"] = str(result.get("text_excerpt") or "")[:2000]
     return (json.dumps(data, allow_nan=False).encode(), "application/json; charset=utf-8",
