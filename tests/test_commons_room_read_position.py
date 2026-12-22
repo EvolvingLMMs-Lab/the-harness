@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -289,6 +290,99 @@ class CommonsCrossInstanceSeqTests(unittest.TestCase):
         self.assertGreater(nxt["seq"], tail["seq"])
         self.assertEqual([m["id"] for m in self.b.read_room(self.room, after_seq=reader_saw)["messages"]],
                          [nxt["id"]])
+
+
+class CommonsMetaLostUpdateTests(unittest.TestCase):
+    """`rooms.json` is read, changed and written back under one cross-process lock, so one instance's
+    room-metadata change never overwrites another's that landed in between (#849)."""
+
+    T = 1_800_000_000.0
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.pause = None  # set to a callable: A's next clock() runs it mid-change, as a slow writer would
+        self.a = CommonsSpace(self.root, clock=self._clock_a)
+        self.b = CommonsSpace(self.root, clock=lambda: self.T)
+        from harness_agent.places.commons import DEFAULT_ROOM
+        self.room = DEFAULT_ROOM
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _clock_a(self) -> float:
+        hook, self.pause = self.pause, None
+        if hook is not None:
+            hook()
+        return self.T
+
+    def while_a_is_mid_change(self, other) -> threading.Thread:
+        """Run `other` on its own thread while A is inside a metadata change; wait until it is done or
+        stays blocked (the fix makes it wait for A's lock), then let A finish."""
+        done = threading.Event()
+        worker = threading.Thread(target=lambda: (other(), done.set()), daemon=True)
+
+        def hook() -> None:
+            worker.start()
+            done.wait(0.5)
+
+        self.pause = hook
+        return worker
+
+    def test_a_raised_high_seq_survives_a_concurrent_room_creation(self) -> None:
+        self.a.post_message(self.room, "x0", sender_id="a", sender_name="A")
+        tail = self.b.post_message(self.room, "x1", sender_id="b", sender_name="B")
+        worker = self.while_a_is_mid_change(lambda: self.b.delete_message(self.room, tail["id"]))
+        self.a.create_room("side", "Side")  # A pauses on its clock with the metadata it read before B's delete
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        meta = json.loads((self.root / "rooms.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta[self.room].get("high_seq"), tail["seq"])
+        self.assertIn("side", meta)
+        c = CommonsSpace(self.root, clock=lambda: self.T)
+        nxt = c.post_message(self.room, "x2", sender_id="c", sender_name="C")
+        self.assertGreater(nxt["seq"], tail["seq"])
+        self.assertEqual([m["id"] for m in self.b.read_room(self.room, after_seq=tail["seq"])["messages"]],
+                         [nxt["id"]])
+
+    def test_two_instances_creating_rooms_at_once_keep_both(self) -> None:
+        worker = self.while_a_is_mid_change(lambda: self.b.create_room("beta", "Beta"))
+        self.a.create_room("alpha", "Alpha")
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        fresh = CommonsSpace(self.root, clock=lambda: self.T)
+        ids = {r["id"] for r in fresh.list_rooms()}
+        self.assertTrue({"alpha", "beta"} <= ids, ids)
+
+    def test_a_rename_does_not_undo_another_instances_new_members(self) -> None:
+        self.a.create_room("crew", "Crew", creator_id="owner", members=["owner", "x"])
+        self.b.room_info("crew")
+        worker = self.while_a_is_mid_change(lambda: self.b.add_room_member("crew", "y"))
+        self.a.ensure_room("crew2", "Crew Two")  # any change by A that reads the clock mid-transaction
+        worker.join(5)
+        self.a.rename_room("crew", "Crew Renamed")
+        fresh = CommonsSpace(self.root, clock=lambda: self.T)
+        info = fresh.room_info("crew")
+        self.assertEqual(info["title"], "Crew Renamed")
+        self.assertIn("y", info["members"])
+        self.assertIn("crew2", {r["id"] for r in fresh.list_rooms()})
+
+    def test_a_writer_without_the_lock_cannot_lower_a_known_high_seq(self) -> None:
+        self.a.post_message(self.room, "x0", sender_id="a", sender_name="A")
+        tail = self.a.post_message(self.room, "x1", sender_id="a", sender_name="A")
+        self.a.delete_message(self.room, tail["id"])
+        meta_path = self.root / "rooms.json"
+        stale = json.loads(meta_path.read_text(encoding="utf-8"))
+        stale[self.room].pop("high_seq", None)  # an older process writes back its stale copy
+        stale[self.room]["title"] = "Lounge (stale writer)"
+        meta_path.write_text(json.dumps(stale), encoding="utf-8")
+        nxt = self.a.post_message(self.room, "x2", sender_id="a", sender_name="A")
+        self.assertGreater(nxt["seq"], tail["seq"])
+        self.assertEqual(self.a.room_info(self.room)["title"], "Lounge (stale writer)")  # other fields: disk wins
+
+    def test_save_meta_outside_a_transaction_is_refused(self) -> None:
+        with self.assertRaises(RuntimeError):
+            self.a._save_meta()
 
 
 if __name__ == "__main__":
