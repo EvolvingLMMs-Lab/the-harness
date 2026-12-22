@@ -1344,8 +1344,11 @@ class Identity:
         config.update({"format": FORMAT, "public_key": base64.b64encode(public).decode(),
                        "model": config.get("model")})
         save(self.directory / "identity.json", config)
+        self.config = config
         if not (self.directory / "MEMORY.md").exists():
             self._index(self._entries())
+        if not (self.directory / "avatar_iris.json").is_file():
+            self._ensure_avatar_iris()
 
     def _migrate(self, root):
         """An earlier version's identity: instructions into SOUL.md, memory.json into
@@ -1483,7 +1486,233 @@ class Identity:
         stored = normalize_avatar_preset(self.config.get("avatar_preset"))
         return stored or default_avatar_for_id(self.id)
 
-    def set_avatar_preset(self, preset: str, *, clear_custom: bool = False) -> str:
+    @staticmethod
+    def _load_avatar_kernel():
+        try:
+            from harness_avatar import assets as avatar_assets
+            from harness_avatar import iris as avatar_iris
+        except ModuleNotFoundError:
+            avatar_pkg = Path(__file__).resolve().parents[3] / "avatar"
+            if (avatar_pkg / "harness_avatar").is_dir() and str(avatar_pkg) not in sys.path:
+                sys.path.insert(0, str(avatar_pkg))
+            from harness_avatar import assets as avatar_assets
+            from harness_avatar import iris as avatar_iris
+        return avatar_iris, avatar_assets
+
+    @staticmethod
+    def _png_has_recipe_chunk(png_bytes: bytes) -> bool:
+        """Detect embedded `gbRC` recipe chunk written by `partner_studio.js` / `partner_recipe.js`."""
+        import struct
+        import zlib
+
+        if not isinstance(png_bytes, bytes | bytearray) or not bytes(png_bytes).startswith(b"\x89PNG\r\n\x1a\n"):
+            return False
+        data_bytes = bytes(png_bytes)
+        offset = 8
+        total = len(data_bytes)
+        while offset + 12 <= total:
+            length = struct.unpack(">I", data_bytes[offset : offset + 4])[0]
+            chunk_end = offset + 8 + length
+            if chunk_end + 4 > total:
+                return False
+            ctype = data_bytes[offset + 4 : offset + 8]
+            cdata = data_bytes[offset + 8 : chunk_end]
+            expected_crc = struct.unpack(">I", data_bytes[chunk_end : chunk_end + 4])[0]
+            if (zlib.crc32(ctype + cdata) & 0xFFFFFFFF) != expected_crc:
+                return False
+            if ctype == b"gbRC" and length > 0:
+                try:
+                    parsed = json.loads(cdata.decode("utf-8"))
+                    return isinstance(parsed, dict)
+                except (UnicodeDecodeError, ValueError):
+                    return False
+            if ctype == b"IEND":
+                break
+            offset = chunk_end + 4
+        return False
+
+    @staticmethod
+    def _normalize_avatar_source(value) -> str:
+        clean = str(value or "").strip().lower()
+        if clean not in ("generated", "uploaded", "preset"):
+            raise ValueError(
+                f"avatar_source must be 'generated', 'uploaded', or 'preset' (got {value!r})"
+            )
+        return clean
+
+    def _ed25519_seed_bytes(self) -> bytes:
+        key_path = self.root / ".keys" / f"{self.id}.json"
+        stored = read(key_path, None)
+        if isinstance(stored, dict) and stored.get("seed"):
+            return base64.b64decode(stored["seed"])
+        iris_key_path = self.root / ".keys" / f"{self.id}.iris.json"
+        stored_iris = read(iris_key_path, None)
+        if isinstance(stored_iris, dict) and stored_iris.get("seed"):
+            return base64.b64decode(stored_iris["seed"])
+        seed, public = keys.generate()
+        iris_key_path.parent.mkdir(parents=True, exist_ok=True)
+        save(
+            iris_key_path,
+            {
+                "type": "ed25519",
+                "id": self.id,
+                "seed": base64.b64encode(seed).decode(),
+                "public_key": base64.b64encode(public).decode(),
+            },
+        )
+        return seed
+
+    def _infer_default_avatar_source(self) -> str:
+        avatar_path = self.directory / "avatar.png"
+        if avatar_path.is_file():
+            try:
+                raw_png = avatar_path.read_bytes()
+            except OSError:
+                raw_png = b""
+            return "generated" if self._png_has_recipe_chunk(raw_png) else "uploaded"
+        cfg = getattr(self, "config", None)
+        if not isinstance(cfg, dict):
+            cfg = read(self.directory / "identity.json", {})
+        if cfg.get("avatar_preset"):
+            return "preset"
+        return "generated"
+
+    def _write_avatar_iris_unlocked(self, mount_state, avatar_source: str) -> dict:
+        state_dict = mount_state.to_dict()
+        payload = {
+            "schema": "avatar-iris-store-v1",
+            "identity_id": self.id,
+            "pubkey_hex": mount_state.skin.pubkey_hex,
+            "avatar_source": avatar_source,
+            "skin_mount_state": state_dict,
+            "updated_at": round(time.time(), 3),
+        }
+        target = self.directory / "avatar_iris.json"
+        atomic_write(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        return {
+            "avatar_source": avatar_source,
+            "iris_skin": state_dict["skin"],
+            "iris_mounts": state_dict["mounts"],
+        }
+
+    def _ensure_avatar_iris(self, *, default_source: str | None = None, force_remint: bool = False) -> dict:
+        avatar_iris, avatar_assets = self._load_avatar_kernel()
+        lock_path = self.directory / ".avatar-iris.lock"
+        target = self.directory / "avatar_iris.json"
+        with file_lock(lock_path):
+            if not force_remint and target.is_file():
+                raw = read(target, None)
+                if isinstance(raw, dict) and isinstance(raw.get("skin_mount_state"), dict):
+                    try:
+                        mount_state = avatar_assets.SkinMountState.from_dict(raw["skin_mount_state"])
+                        src = self._normalize_avatar_source(
+                            raw.get("avatar_source") or self._infer_default_avatar_source()
+                        )
+                        cfg = getattr(self, "config", None)
+                        if not isinstance(cfg, dict):
+                            cfg = read(self.directory / "identity.json", {})
+                        expected_pub = (
+                            self.public_key.hex() if cfg.get("public_key") else None
+                        )
+                        if expected_pub is None or mount_state.skin.pubkey_hex == expected_pub:
+                            state_dict = mount_state.to_dict()
+                            return {
+                                "avatar_source": src,
+                                "iris_skin": state_dict["skin"],
+                                "iris_mounts": state_dict["mounts"],
+                            }
+                    except (ValueError, TypeError, KeyError, OSError) as exc:
+                        _log.debug("Re-initializing avatar_iris.json for %s: %s", self.id, exc)
+            seed = self._ed25519_seed_bytes()
+            skin = avatar_iris.create_iris_skin(seed)
+            if not avatar_iris.verify_iris_skin(skin):
+                raise ValueError("minted iris_skin failed Ed25519 verification")
+            mount_state = avatar_assets.SkinMountState(skin=skin, mounts=())
+            eff_source = (
+                self._normalize_avatar_source(default_source)
+                if default_source is not None
+                else self._infer_default_avatar_source()
+            )
+            return self._write_avatar_iris_unlocked(mount_state, eff_source)
+
+    def update_iris_avatar(
+        self,
+        *,
+        avatar_source: str | None = None,
+        iris_skin: dict | None = None,
+        iris_mounts: list | None = None,
+        mount_asset_item: dict | None = None,
+        unmount_asset_id: str | None = None,
+        clear_mounts: bool = False,
+    ) -> dict:
+        """Validate with M3 `verify_iris_skin` / `SkinMountState` and atomically persist `avatar_iris.json`."""
+        avatar_iris, avatar_assets = self._load_avatar_kernel()
+        current = self._ensure_avatar_iris()
+        lock_path = self.directory / ".avatar-iris.lock"
+        with file_lock(lock_path):
+            cfg = getattr(self, "config", None)
+            if not isinstance(cfg, dict):
+                cfg = read(self.directory / "identity.json", {})
+            expected_pub = (
+                self.public_key.hex()
+                if cfg.get("public_key")
+                else current["iris_skin"]["pubkey_hex"]
+            )
+            if iris_skin is not None:
+                skin_obj = avatar_iris.IrisSkin.from_dict(iris_skin)
+                if not avatar_iris.verify_iris_skin(skin_obj):
+                    raise ValueError("iris_skin failed M3 signature verification")
+                if skin_obj.pubkey_hex != expected_pub:
+                    raise ValueError("iris_skin pubkey_hex does not match this identity's Ed25519 key")
+            else:
+                skin_obj = avatar_iris.IrisSkin.from_dict(current["iris_skin"])
+
+            eff_mounts_raw = [] if clear_mounts else (
+                iris_mounts if iris_mounts is not None else current["iris_mounts"]
+            )
+            if not isinstance(eff_mounts_raw, list):
+                raise TypeError("iris_mounts must be a list of {asset, mount} entries")
+            mount_state = avatar_assets.SkinMountState.from_dict(
+                {
+                    "schema": "skin-mount-v2",
+                    "skin": skin_obj.to_dict(),
+                    "mounts": eff_mounts_raw,
+                }
+            )
+            if mount_asset_item is not None:
+                if not isinstance(mount_asset_item, Mapping):
+                    raise TypeError("mount_asset must be an asset or {asset, mount} object")
+                if "asset" in mount_asset_item:
+                    asset_obj = avatar_assets.UniqueDigitalAsset.from_dict(mount_asset_item["asset"])
+                    raw_mspec = mount_asset_item.get("mount")
+                    mspec_obj = (
+                        avatar_assets.MountSpec.from_dict(raw_mspec)
+                        if raw_mspec is not None
+                        else None
+                    )
+                else:
+                    asset_obj = avatar_assets.UniqueDigitalAsset.from_dict(mount_asset_item)
+                    mspec_obj = None
+                mount_state = avatar_assets.mount_asset(mount_state, asset_obj, mspec_obj)
+            if unmount_asset_id is not None and str(unmount_asset_id).strip():
+                mount_state = avatar_assets.unmount_asset(
+                    mount_state,
+                    str(unmount_asset_id).strip(),
+                )
+            eff_source = (
+                self._normalize_avatar_source(avatar_source)
+                if avatar_source is not None
+                else current["avatar_source"]
+            )
+            return self._write_avatar_iris_unlocked(mount_state, eff_source)
+
+    def set_avatar_preset(
+        self,
+        preset: str,
+        *,
+        clear_custom: bool = False,
+        avatar_source: str | None = None,
+    ) -> str:
         from harness_agent.identity.presets import normalize_avatar_preset
 
         chosen = normalize_avatar_preset(preset)
@@ -1492,23 +1721,37 @@ class Identity:
         self.config["avatar_preset"] = chosen
         save(self.directory / "identity.json", self.config)
         if clear_custom:
-            self.clear_avatar()
+            (self.directory / "avatar.png").unlink(missing_ok=True)
+            self.update_iris_avatar(avatar_source=avatar_source or "preset")
+        elif avatar_source is not None:
+            self.update_iris_avatar(avatar_source=avatar_source)
+        elif not (self.directory / "avatar.png").is_file():
+            self.update_iris_avatar(avatar_source="preset")
         return chosen
 
-    def save_avatar_png(self, png_bytes: bytes) -> Path:
+    def save_avatar_png(self, png_bytes: bytes, *, avatar_source: str | None = None) -> Path:
         """Persist a validated PNG avatar at `agents/<id>/avatar.png` (<= 2 MB)."""
         if not isinstance(png_bytes, (bytes, bytearray)) or len(png_bytes) < 24:
             raise IdentityError("avatar image must be a valid PNG")
         if len(png_bytes) > 2 * 1024 * 1024:
             raise IdentityError("avatar image exceeds 2 MB limit")
-        if not bytes(png_bytes).startswith(b"\x89PNG\r\n\x1a\n"):
+        raw_png = bytes(png_bytes)
+        if not raw_png.startswith(b"\x89PNG\r\n\x1a\n"):
             raise IdentityError("avatar image must be a PNG file")
+        eff_source = (
+            self._normalize_avatar_source(avatar_source)
+            if avatar_source is not None
+            else ("generated" if self._png_has_recipe_chunk(raw_png) else "uploaded")
+        )
         target = self.directory / "avatar.png"
-        atomic_write(target, bytes(png_bytes))
+        atomic_write(target, raw_png)
+        self.update_iris_avatar(avatar_source=eff_source)
         return target
 
     def clear_avatar(self) -> None:
         (self.directory / "avatar.png").unlink(missing_ok=True)
+        fallback_source = "preset" if self.config.get("avatar_preset") else "generated"
+        self.update_iris_avatar(avatar_source=fallback_source)
 
     def avatar_info(self) -> dict:
         avatar_path = self.directory / "avatar.png"
@@ -1519,10 +1762,14 @@ class Identity:
                 mtime = round(avatar_path.stat().st_mtime, 3)
             except OSError:
                 has_custom = False
+        iris_data = self._ensure_avatar_iris()
         return {
             "avatar_preset": self.avatar_preset,
             "has_avatar": has_custom,
             "avatar_mtime": mtime,
+            "avatar_source": iris_data["avatar_source"],
+            "iris_skin": iris_data["iris_skin"],
+            "iris_mounts": iris_data["iris_mounts"],
         }
 
     def apply_card(self, path) -> dict:
@@ -1533,6 +1780,7 @@ class Identity:
         if card["avatar"] is not None:
             shutil.copyfile(card["avatar"], self.directory / "avatar.png")
             avatar = "avatar.png"
+            self.update_iris_avatar(avatar_source="uploaded")
         atomic_write(self.directory / "IDENTITY.md", _identity_md(card["name"], avatar))
         text = cards.soul(card)
         if text:
@@ -5110,7 +5358,8 @@ def write_persona_md(directory: Path, filename: str, text: str) -> None:
 
 
 def create(name, *, display=None, source=None, card=None, root=None, clone=None, settings=None,
-           soul=None, user=None, avatar_preset=None, avatar_bytes=None, access_mode=None) -> Identity:
+           soul=None, user=None, avatar_preset=None, avatar_bytes=None, avatar_source=None,
+           iris_mounts=None, access_mode=None) -> Identity:
     """A new identity `name`: display name `display`, optionally cloned from `source`
     (`clone` toggles {persona, skills, memory}; default copies persona + skills, not memory),
     or from a character `card`, with optional initial identity-scoped `settings`, `soul`,
@@ -5198,9 +5447,15 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
         if user is not None and str(user).strip():
             write_persona_md(identity.directory, "USER.md", str(user))
         if norm_avatar is not None:
-            identity.set_avatar_preset(norm_avatar)
+            identity.set_avatar_preset(norm_avatar, avatar_source=avatar_source if avatar_bytes is None else None)
         if avatar_bytes is not None:
-            identity.save_avatar_png(bytes(avatar_bytes))
+            identity.save_avatar_png(bytes(avatar_bytes), avatar_source=avatar_source)
+        elif avatar_source is not None or iris_mounts is not None:
+            identity.update_iris_avatar(avatar_source=avatar_source, iris_mounts=iris_mounts)
+        elif (identity.directory / "avatar.png").is_file() and source is not None:
+            identity.update_iris_avatar(avatar_source=identity._infer_default_avatar_source())
+        if iris_mounts is not None and avatar_bytes is not None:
+            identity.update_iris_avatar(iris_mounts=iris_mounts)
         if display:
             identity.rename(display)
         for section_name, key, checked_value in checked_settings:
