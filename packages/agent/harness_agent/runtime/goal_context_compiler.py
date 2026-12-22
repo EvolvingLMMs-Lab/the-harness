@@ -292,7 +292,7 @@ def _relation(ams, audience):
     reader = getattr(ams, "get_contact_relation", None)
     if not reader or not audience.contact:
         return None
-    relation = reader(audience.contact, trust_domain=audience.domain)
+    relation = reader(audience.contact, trust_domain=audience.domain, viewer_contact_id=audience.contact)
     if (not relation or _get(relation, "contact_id") != audience.contact
             or not audience.allows(relation)
             or (_get(relation, "role") == "owner" and audience.domain != "owner")):

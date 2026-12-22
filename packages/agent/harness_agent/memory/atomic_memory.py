@@ -507,12 +507,14 @@ class AtomicMemoryStore:
     def get_contact_relation(
         self, contact_id: str, *, trust_domain: str = "owner", viewer_contact_id: str | None = None,
     ) -> ContactRelation | None:
-        """In a peer context, contact_id is the authenticated contact by default.
+        """A peer lookup must name the authenticated viewer; it is never inferred from the target.
 
-        When looking up a different target, pass the authenticated viewer separately.
+        Without that, a peer context asking about someone else would read their notes as if it were them.
         """
         key = _id(contact_id, "contact_id")
-        viewer = key if viewer_contact_id is None else viewer_contact_id
+        if trust_domain == "peer" and viewer_contact_id is None:
+            raise ValueError("a peer lookup needs viewer_contact_id")
+        viewer = viewer_contact_id
         _scope(trust_domain, viewer)
         with self._lock:
             item = self._state.contacts.get(key)

@@ -108,6 +108,10 @@ class AtomicMemoryTests(unittest.TestCase):
         self.assertIsNone(store.get_contact_relation("person-b", **alice))
         self.assertIsNone(store.get_contact_relation("owner", **alice))
         self.assertIsNone(store.get_contact_relation("person-a", trust_domain="public"))
+        # A peer lookup without a viewer is refused rather than read as the target itself.
+        with self.assertRaises(ValueError):
+            store.get_contact_relation("person-a", trust_domain="peer")
+        self.assertIsNone(store.get_contact_relation("person-a", trust_domain="peer", viewer_contact_id="person-b"))
         self.assertEqual(store.get_contact_relation("group-g", trust_domain="public").boundaries, ("boundary-notice",))
 
     def test_decay_uses_last_transition_and_sums_distinct_loops(self):

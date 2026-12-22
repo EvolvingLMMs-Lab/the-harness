@@ -216,6 +216,11 @@ def _weight(sdh, node, now):
     return None
 
 
+def _live_filter(rule, weight):
+    """A noise filter absorbs its source while trust has dropped below its threshold but not to zero."""
+    return weight is not None and 0.1 <= weight < rule["min_slow_weight_threshold"]
+
+
 def _boundaries(ams, node, now):
     """Prefer a complete read port for global boundaries. AMS recall is node-local."""
     if hasattr(ams, "active_boundary_ids"):
@@ -489,6 +494,17 @@ class BehaviorTreeAndSkillGrowth:
         with self._lock:
             return deepcopy(self._index.definitions())
 
+    def filtered_nodes(self, sdh: Any, now: float) -> frozenset[str]:
+        """Sources a crystallized noise filter would absorb at ``now``. Read-only: records nothing.
+
+        Ask before evaluating and pass the result to SDH as ``low_signal_nodes``, so a filtered winner is
+        written as ``zero_llm_reflex`` and costs no wake; then dispatch it here with that row's ``wake_id``.
+        """
+        now = _number(now)
+        with self._lock:
+            rules = [dict(r) for r in self._index.noise.values()]
+        return frozenset(r["source_id"] for r in rules if _live_filter(r, _weight(sdh, r["source_id"], now)))
+
     def observe_event(self, event) -> tuple[str, ...] | None:
         """Return the verified evidence triple at recovery. Observation alone creates no rule."""
         item = _observation(event)
@@ -601,7 +617,7 @@ class BehaviorTreeAndSkillGrowth:
             if filters:
                 weight = _weight(sdh, node_id, now)
                 for rule in filters:
-                    if weight is not None and 0.1 <= weight < rule["min_slow_weight_threshold"]:
+                    if _live_filter(rule, weight):
                         action = rule["default_action"]
                         guard = blocked({"action_kind": action})
                         if guard:
