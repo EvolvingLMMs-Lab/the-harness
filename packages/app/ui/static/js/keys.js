@@ -27,6 +27,7 @@ export const SHORTCUTS = [
     { id: 'inbox', keys: ['mod+shift+i'], where: 'app', group: 'general', zh: '收件箱（优先事项）', en: 'Inbox (Priority)' },
     { id: 'escape', keys: ['escape'], where: 'app', group: 'general', zh: '关闭弹窗或取消；无弹窗时停止生成', en: 'Close or cancel; stop generation if idle' },
     { id: 'send', keys: ['enter'], where: 'composer', group: 'chat', zh: '发送（运行中时加入队列）', en: 'Send (queues while busy)' },
+    { id: 'voice', keys: ['mod+shift+d'], where: 'app', group: 'chat', zh: '语音听写', en: 'Voice dictation' },
     { id: 'newline', keys: ['shift+enter'], where: 'composer', group: 'chat', zh: '换行', en: 'New line' },
     { id: 'history', keys: ['up', 'down'], where: 'composer', group: 'chat', zh: '空输入框时浏览历史发送记录', en: 'Recall sent messages when input is empty' },
     { id: 'find', keys: ['mod+f'], where: 'app', group: 'chat', zh: '在当前对话中查找', en: 'Find in conversation' },
@@ -72,7 +73,9 @@ export function keysOf(id) {
 export const nameOf = (s) => tt(s.zh, s.en)
 
 const bound = new Map()
+const boundUp = new Map()
 export function bind(id, run) { bound.set(id, run) }
+export function bindKeyUp(id, run) { boundUp.set(id, run) }
 export function run(id) { const f = bound.get(id); return f ? f() : undefined }
 
 // What Esc does, asked in order: the first part that had something to close or cancel
@@ -165,6 +168,20 @@ export function start({ blocked }) {
         if (!found || !bound.has(found.id)) return
         e.preventDefault() // also keeps the browser's own Ctrl+F, Ctrl+P and Ctrl+J away
         if (blocked(found.id)) return
-        bound.get(found.id)()
+        bound.get(found.id)(e)
+    })
+    document.addEventListener('keyup', (e) => {
+        if (!boundUp.size) return
+        const raw = (e.key || '').toLowerCase()
+        for (const [id, fn] of boundUp.entries()) {
+            const spec = SHORTCUTS.find((s) => s.id === id)
+            if (!spec) continue
+            const matches = spec.keys.some((k) => {
+                const parts = k.split('+')
+                const main = parts[parts.length - 1]
+                return raw === main || (parts.includes('mod') && (raw === 'meta' || raw === 'control')) || (parts.includes('shift') && raw === 'shift')
+            })
+            if (matches) fn(e)
+        }
     })
 }
