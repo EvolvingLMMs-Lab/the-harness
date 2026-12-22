@@ -15,8 +15,9 @@ workspaces. It implements the `WorldObject` protocol of `world_substrate.py`, is
   travel in `invoke_object(..., target_ids=...)`, which `act()` fills from `args["target_ids"]`,
   so they become `target_ids` (reference edges) without posing as files the terminal touched.
 * Receipts carry `command`, `cwd`, `exit_code`, `ts`, `stdout_excerpt`, `stderr_excerpt`,
-  `file_diff`, and an `action_key` naming the actual choice (`"run_command:<program>"`), the
-  granularity the broadcast field measures control at.
+  `file_diff`, and an `action_key` naming the actual choice, the granularity the broadcast field
+  measures control at: the whole command (`"run_command:<program>:<hash of the command>"`), as
+  the browser keys on the whole address, so different commands count as different choices.
 * A background process that exits on its own is exogenous: `kind="object.exogenous"`,
   `actor_id=""`, `action=""`, `caused_by={"kind": "exogenous", "ref_id": proc_id}`,
   `payload.exogenous_kind="bg_exit"`. One waiting thread per live process reports it (no
@@ -164,7 +165,7 @@ class TerminalWorldObject:
         data = {
             "command": label, "cwd": cwd.as_uri(), "exit_code": exit_code, "timed_out": timed_out,
             "duration_s": round(time.monotonic() - started, 3), "stdout_excerpt": _excerpt(out),
-            "stderr_excerpt": _excerpt(err), "file_diff": diff, "action_key": f"run_command:{self._program(argv, shell)}",
+            "stderr_excerpt": _excerpt(err), "file_diff": diff, "action_key": self._command_key("run_command", argv, shell, label),
         }
         outcome = "timeout" if timed_out else f"exit:{exit_code}:{_sha(_excerpt(out))}"
         return self._receipt("run_command", ok=exit_code == 0 and not timed_out, outcome=outcome, data=data,
@@ -195,7 +196,7 @@ class TerminalWorldObject:
             self._waiters[proc_id] = waiter
         waiter.start()
         data = {"command": label, "cwd": cwd.as_uri(), "proc_id": proc_id, "pid": proc.pid,
-                "action_key": f"start_background:{record['program']}"}
+                "action_key": self._command_key("start_background", argv, shell, label)}
         return self._receipt("start_background", ok=True, outcome="started", data=data, changed=True)
 
     def _do_poll_background(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
@@ -367,6 +368,10 @@ class TerminalWorldObject:
         if not isinstance(command, str) or not command.strip():
             raise ValueError("a command string or an argv list is required")
         return command, True, command
+
+    @classmethod
+    def _command_key(cls, op: str, argv: list[str] | str, shell: bool, label: str) -> str:
+        return f"{op}:{cls._program(argv, shell)}:{_sha(label)}"
 
     @staticmethod
     def _program(argv: list[str] | str, shell: bool) -> str:
