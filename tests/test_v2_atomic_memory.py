@@ -222,6 +222,25 @@ class AtomicMemoryTests(unittest.TestCase):
         self.assertCountEqual(calls, [("x", _T + 0.25), ("y", _T + 0.25)])
         self.assertEqual(result["recalled_loop_ids"], [{"loop_id": loop.loop_id, "status": "open"}])
 
+    def test_recall_port_visibility_precedes_raw_edge_weights(self):
+        class FilteredPort:
+            vis_threshold = 0.05
+
+            def expose_neighbors(self, node_id, now):
+                return [{"node_id": "published", "weight": 0.7}]
+
+            def edge_weight(self, u, v, *, t):
+                # The raw graph contains a stronger edge hidden by the port.
+                return 1.0 if v == "filtered" else 0.7
+
+        for node in ("published", "filtered"):
+            self.store.add_memory("fact", node, memory_id=node, topology_node_ids=[node])
+        self.store.open_loop("hidden", topology_node_ids=["filtered"])
+        result = self.store.recall_by_topology(["cue"], FilteredPort(), _T)
+        self.assertEqual(result["recalled_memory_ids"], ["published"])
+        self.assertEqual(result["recalled_loop_ids"], [])
+        self.assertNotIn("filtered", json.dumps(result))
+
     def test_context_free_restart_recalls_anchors_and_excludes_closed_items(self):
         graph = EventTopologyGraph(persist_dir=self.root)
         for i in range(5):
