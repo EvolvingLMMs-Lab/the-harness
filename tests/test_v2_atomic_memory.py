@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 import tempfile
 import unittest
@@ -36,6 +37,16 @@ def _link(graph: EventTopologyGraph, seq: int, src: str, *targets: str) -> None:
         seq=seq, ts=_T, kind="object.invoked", actor_id=f"actor-{seq}", source_id=src,
         target_ids=targets, caused_by={"kind": "wake", "ref_id": f"wake-{seq}"},
     ))
+
+
+def _redirect_directory(link: Path, outside: Path) -> None:
+    if os.name == "nt":
+        import _winapi
+
+        # Directory junctions resolve outside the root without being symlinks.
+        _winapi.CreateJunction(str(outside), str(link))
+    else:
+        link.symlink_to(outside, target_is_directory=True)
 
 
 class AtomicMemoryTests(unittest.TestCase):
@@ -338,7 +349,6 @@ class AtomicMemoryTests(unittest.TestCase):
             AtomicMemoryStore(self.root)
         self.assertEqual(self.log.read_bytes(), corrupt)
 
-
     def test_an_edited_but_parseable_journal_row_is_refused(self):
         self.store.add_memory("fact", "owner-secret", topology_node_ids=["n"], trust_domain="owner")
         rows = self.log.read_bytes().splitlines(keepends=True)
@@ -356,15 +366,10 @@ class AtomicMemoryTests(unittest.TestCase):
         self.assertEqual(len(AtomicMemoryStore(self.root).recall_by_topology(["n"], None, _T)["memories"]), 1)
 
     def test_a_snapshot_directory_redirected_outside_the_store_is_refused(self):
-        import os
         outside = tempfile.TemporaryDirectory()
         self.addCleanup(outside.cleanup)
         link = self.root / "memory_snapshots"
-        if os.name == "nt":
-            import _winapi
-            _winapi.CreateJunction(outside.name, str(link))  # a junction is not a symlink to is_symlink()
-        else:
-            os.symlink(outside.name, link, target_is_directory=True)
+        _redirect_directory(link, Path(outside.name))
         self.store.open_loop("resume", topology_node_ids=["n"])
         before = self.log.read_bytes()
         with self.assertRaisesRegex(ValueError, "snapshot directory"):
@@ -380,6 +385,66 @@ class AtomicMemoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shortened"):
             self.store.add_memory("fact", "third", topology_node_ids=["n"])
         self.assertEqual(self.log.read_bytes(), first)
+
+    def test_replay_rejects_valid_json_disagreeing_with_record(self):
+        item = self.store.open_loop("pending", topology_node_ids=["n"], trust_domain="owner")
+        self.store.transition_loop(item.loop_id, "active")
+        original = self.log.read_bytes()
+        checkpoint = self.state.read_bytes()
+        for field, value in (("trust_domain", "public"), ("status", "resolved")):
+            with self.subTest(field=field):
+                first, second = original.splitlines(keepends=True)
+                row = json.loads(second)
+                row[field] = value
+                corrupt = first + json.dumps(row).encode() + b"\n"
+                self.log.write_bytes(corrupt)
+                with self.assertRaisesRegex(ValueError, "invalid memory journal at seq 2"):
+                    AtomicMemoryStore(self.root)
+                self.assertEqual(self.log.read_bytes(), corrupt)
+                self.assertEqual(self.state.read_bytes(), checkpoint)
+        self.log.write_bytes(original)
+        restored = AtomicMemoryStore(self.root)
+        self.assertEqual(restored.open_loops_for_node("n", _T)[0].status, "active")
+        self.assertEqual(restored.open_loops_for_node("n", _T, trust_domain="public"), [])
+
+    def test_snapshot_directory_cannot_redirect_writes_or_recovery_outside_store(self):
+        root = self.root / "agent"
+        outside = self.root / "outside"
+        outside.mkdir()
+        store = AtomicMemoryStore(root)
+        store.add_memory("fact", "private", topology_node_ids=["n"], now=_T)
+        stage = store.snapshot("before", _T)
+        before = store.log_path.read_bytes()
+        link = stage.parent
+        link.rename(root / "original")
+        _redirect_directory(link, outside)
+        self.assertEqual(link.resolve(), outside.resolve())
+        with self.assertRaisesRegex(ValueError, "invalid snapshot directory"):
+            store.snapshot("after", _T)
+        with self.assertRaisesRegex(ValueError, "invalid snapshot directory"):
+            AtomicMemoryStore(root)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual(store.log_path.read_bytes(), before)
+
+    def test_live_writer_rejects_shortened_log_even_with_matching_old_checkpoint(self):
+        memory = self.store.add_memory("fact", "obsolete", topology_node_ids=["n"])
+        prefix = self.log.read_bytes()
+        stale = self.state.read_bytes()
+        self.store.deactivate_memory(memory.memory_id)
+        committed = self.log.read_bytes()
+        # Both projections agree on the old prefix. Only this live writer knows it lost a row.
+        self.log.write_bytes(prefix)
+        self.state.write_bytes(stale)
+        with self.assertRaisesRegex(ValueError, "memory journal was shortened"):
+            self.store.load()
+        with self.assertRaisesRegex(ValueError, "memory journal was shortened"):
+            self.store.add_memory("fact", "later", topology_node_ids=["n"])
+        self.assertEqual(self.log.read_bytes(), prefix)
+        self.assertEqual(self.state.read_bytes(), stale)
+        self.assertEqual(self.store.recall_by_topology(["n"], None, _T)["memories"], [])
+        self.log.write_bytes(committed)
+        self.store.add_memory("fact", "later", topology_node_ids=["n"])
+        self.assertEqual([row["seq"] for row in self.audit()], [1, 2, 3])
 
     def test_reject_unsafe_snapshot_names_before_commit(self):
         self.store.open_loop("resume", topology_node_ids=["n"])

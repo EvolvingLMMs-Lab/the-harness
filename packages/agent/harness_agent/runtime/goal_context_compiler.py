@@ -31,19 +31,22 @@ _GOALS = {
 _DOMAINS = ("owner", "peer", "public")
 # Reject prescribed behavior in model instructions and action documentation.
 # User turns remain data. This is a lexical check, not a semantic classifier.
-_QTY_EN = r"(?:\d+|two|three|four|five|six|seven|eight|nine|ten|few|several|multiple|many|couple(?:of)?)"
 _SCRIPT = re.compile(
     r"(?:发|回|拆成|分成)(?:送)?(?:两|几|多|若干|[一二三四五\d]+)(?:[到至~-][一二三四五\d]+)?条(?:短)?(?:消息|气泡|回复)"
-    # "reply in a few short messages", "split your reply into several bubbles", "send 2 or 3 messages"
-    r"|(?:send|write|reply|respond|answer|split|break|divide)"
-    r"(?:it|them|(?:your|the)(?:reply|answer|response|message|text))?(?:in|into|as|with|using)?"
-    r"(?:a|an)?" + _QTY_EN + r"(?:(?:[-~]|to|or)" + _QTY_EN + r")?"
-    r"(?:short|separate|small|individual|quick)?(?:messages|bubbles|replies|texts|chunks|parts|pieces)"
     r"|(?:像|模仿|仿照|类似)微信|每(?:隔)?.{0,10}(?:小时|分钟).{0,8}(?:浏览|上网|搜索)"
     r"|每(?:天|日).{0,10}(?:发|更新).{0,8}动态|聊完.{0,8}(?:做|创建).{0,6}原型"
-    r"|(?:send|write|splitinto)\d+(?:[-~]|to)?\d*(?:short)?(?:messages|bubbles|replies)"
     r"|likewechat|(?:browse|surftheweb).{0,16}every.{0,6}hours?"
     r"|(?:post|publish).{0,14}(?:daily|onceaday|everyday)|(?:make|create|build)aprototypeafterchat"
+)
+# Keep word boundaries here. Removing spaces would make "rewrite" match "write".
+_NUMBER = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+_MESSAGE_COUNT = re.compile(
+    r"\b(?:send|write|reply|respond|answer|split(?:into)?|break|divide)"
+    r"(?:\s+(?:it|them|(?:(?:your|the)\s+)?(?:reply|answer|response|message|text)))?"
+    r"(?:\s+(?:in|into|as|with|using))?(?:\s+|(?=\d))"
+    rf"(?:{_NUMBER}(?:\s*(?:[-~–—]|to|or)\s*{_NUMBER})?|(?:a\s+)?(?:few|couple(?:\s+of)?)|several|multiple|many)(?:\s+|(?<=\d))"
+    r"(?:(?:short|brief|separate|chat|text|small|quick|individual)\s*){0,3}"
+    r"(?:messages|bubbles|replies|texts|chunks|parts|pieces)\b"
 )
 _REPORT = re.compile(
     r"taskboard|livetask|progressreport|statusreport|reporttemplate|checklist|telemetry|heartbeatstale|lastreported"
@@ -54,6 +57,10 @@ _DROP = object()
 
 def _matches(pattern, text):
     normalized = unicodedata.normalize("NFKC", text).casefold()
+    if pattern is _SCRIPT:
+        words = re.sub(r"[_*\x60]+", " ", normalized.replace("\u200b", ""))
+        if match := _MESSAGE_COUNT.search(words):
+            return match
     return pattern.search(re.sub(r"[\s_*\x60\u200b]+", "", normalized).replace("–", "-"))
 
 
@@ -169,7 +176,7 @@ class _Audience:
             or (scope == self.domain == "peer" and _get(item, "contact_id") == self.contact)
         )
 
-    def clean(self, value):
+    def clean(self, value, *, view=False):
         """Project nested, already authorized data. More restrictive children still win."""
         if is_dataclass(value):
             value = asdict(value)
@@ -188,22 +195,23 @@ class _Audience:
             for key, item in value.items():
                 if not isinstance(key, str):
                     raise TypeError("expected named fields")
-                if self.casual and _matches(_REPORT, key):
+                if view and self.casual and _matches(_REPORT, key):
                     continue
                 if self.domain != "owner" and key in {"private_notes", "owner_notes", "internal_notes"}:
                     continue
-                child = self.clean(item)
+                child = self.clean(item, view=view)
                 if child is not _DROP:
                     out[key] = child
             return out
         if isinstance(value, (list, tuple)):
-            return [item for entry in value if (item := self.clean(entry)) is not _DROP]
-        if self.casual and isinstance(value, str) and _matches(_REPORT, value):
-            return _DROP
+            return [item for entry in value if (item := self.clean(entry, view=view)) is not _DROP]
         return value
 
-    def text(self, content):
-        if isinstance(content, str) and content.strip() and self.clean(content) is not _DROP:
+    @staticmethod
+    def text(content):
+        # Authorized observations and conversation are data, even when they
+        # quote instructions or mention a report.
+        if isinstance(content, str) and content.strip():
             return content
         return None
 
@@ -243,7 +251,7 @@ class _Neighborhood:
                     continue
                 entry = {"node_id": node, "weight": weight}
                 if summary and audience.allows(summary, _get(item, "trust_domain", "owner")):
-                    cleaned = audience.clean(summary)
+                    cleaned = audience.clean(summary, view=True)
                     if cleaned is _DROP:
                         continue
                     entry["state_summary"] = cleaned
@@ -375,13 +383,15 @@ def _world(catalog, schemas, actor, audience, focus, goal):
                 continue
             # Omit whole documents. Partial redaction changes the action API.
             cleaned = audience.clean(action)
+            if audience.casual and any(_matches(_REPORT, doc) for doc in _strings(cleaned)):
+                continue
             if cleaned is not _DROP and _freeze(cleaned) == _freeze(action):
                 tools.append(action)
         if node not in focus and goal not in ("task_work", "social_browse_or_share"):
             continue
         view = obj.view(actor)
         if isinstance(view, Mapping) and audience.allows(view):
-            cleaned = audience.clean(view)
+            cleaned = audience.clean(view, view=True)
             if cleaned is not _DROP:
                 views[node] = cleaned
     return views, tools
@@ -460,7 +470,7 @@ class GoalContextCompiler:
             core = persona_core.get("content") if audience.allows(persona_core) else None
         else:
             core = persona_core if trust_domain == "owner" else None
-        if persona := audience.text(core):
+        if (persona := audience.text(core)) and not (audience.casual and _matches(_REPORT, persona)):
             prompt += "\n" + persona
         data = {"actor_id": actor_id, "audience": trust_domain, "relation": _relation(self._ams, audience),
                 "memories": memories, "loops": loops, "neighbors": neighbors, "views": views}
@@ -521,18 +531,80 @@ def _call_input(compiled, call_id, wake_id, model, ts, caused_by):
     return json.loads(_json(row).encode("utf-8"))
 
 
+_LEGACY_START_KEYS = {"call_id", "actor_id", "wake_id", "ts"}
+
+
+def _identity(row):
+    wake = row["wake_id"]
+    return (_id(row["actor_id"]), _id(wake) if wake is not None else None,
+            _finite(row["ts"]), row.get("caused_by"))
+
+
+class _CallJournal:
+    """Incremental index for one append-only file. Caller holds the shared journal lock."""
+
+    def __init__(self, path, *, terminal):
+        self.path = path
+        self.terminal = terminal
+        self.offset = 0
+        self.entries = {}
+        self.legacy_starts = set()
+        self.synthetic = set()
+
+    def sync(self):
+        try:
+            stream = self.path.open("rb")
+        except FileNotFoundError:
+            if self.offset:
+                raise ValueError("truncated call ledger") from None
+            return
+        with stream:
+            if stream.seek(0, os.SEEK_END) < self.offset:
+                raise ValueError("truncated call ledger")
+            stream.seek(self.offset)
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    raise ValueError("incomplete call ledger line")
+                row = json.loads(line)
+                if not isinstance(row, dict) or not _LEGACY_START_KEYS <= row.keys():
+                    raise ValueError("invalid call ledger entry")
+                key = _id(row["call_id"])
+                if key in self.entries:
+                    raise ValueError("duplicate in call ledger")
+                identity = _identity(row)
+                if self.terminal:
+                    if not isinstance(row.get("raw_response"), str):
+                        raise TypeError("invalid call ledger entry")
+                    # An older reconciler wrote synthetic failures for interrupted calls.
+                    if (row.get("error_type") == "OutcomeUnknown" and row["raw_response"] == ""
+                            and row.get("adapter_error") is not True):
+                        self.synthetic.add(key)
+                elif row.keys() == _LEGACY_START_KEYS:
+                    self.legacy_starts.add(key)
+                elif row.get("phase") != "start" or "caused_by" not in row or "raw_response" in row:
+                    raise ValueError("invalid call start entry")
+                self.entries[key] = identity
+                self.offset += len(line)
+
+    def append(self, row):
+        line = (_json(row) + "\n").encode("utf-8")
+        with self.path.open("ab") as stream:
+            if stream.write(line) != len(line):
+                raise OSError("incomplete call ledger write")
+            stream.flush()
+            os.fsync(stream.fileno())
+        self.entries[row["call_id"]] = _identity(row)
+        self.offset += len(line)
+
+
 class LLMCallLedger:
-    """Single synchronous invocation path for one agent's append-only audit.
+    """Synchronous, at-most-once invocation per call ID in one agent's directory.
 
-    Adapters receive keyword arguments system_prompt, messages and tools_schema
-    and must return the raw response string. A failed call still consumes its
-    id. A torn tail is never silently discarded or joined to a new record.
-
-    Before inference the full call input is appended to ``llm_call_starts.jsonl``
-    and fsynced; if that write fails the adapter is never called. A call that
-    started but has no row in ``llm_calls.jsonl`` (the process died between
-    the two writes) still consumes its id, and ``reconcile()`` records it with
-    ``error_type="OutcomeUnknown"`` once no live call holds its lock.
+    invoke_logged durably reserves the ID before handing off to the adapter.
+    Adapters receive system_prompt, messages and tools_schema as keyword
+    arguments and return raw text. A start alone proves neither dispatch
+    nor completion. Never reuse that ID, even after a crash. The record
+    method imports a terminal result without claiming a start.
     """
 
     def __init__(self, persist_dir: str | Path):
@@ -541,81 +613,57 @@ class LLMCallLedger:
         self.starts_path = root / "llm_call_starts.jsonl"
         self._locks = root / ".llm-call-locks"
         self._locks.mkdir(parents=True, exist_ok=True)
-        self._offset = 0
-        self._seen = set()
-        self._start_offset = 0
-        self._started: dict[str, dict] = {}
+        self._starts = _CallJournal(self.starts_path, terminal=False)
+        self._calls = _CallJournal(self.path, terminal=True)
 
-    def _sync(self, stream):
-        """Consume only unseen committed lines under the journal lock."""
-        if stream.seek(0, os.SEEK_END) < self._offset:
-            raise ValueError("truncated call ledger")
-        stream.seek(self._offset)
-        for line in stream:
-            if not line.endswith(b"\n"):
-                raise ValueError("incomplete call ledger line")
-            row = json.loads(line)
-            if not isinstance(row, dict) or not isinstance(row.get("raw_response"), str):
-                raise TypeError("invalid call ledger entry")
-            key = _id(row.get("call_id"))
-            if key in self._seen:
-                raise ValueError("duplicate in call ledger")
-            self._seen.add(key)
-            self._offset += len(line)
+    def _sync(self):
+        self._starts.sync()
+        self._calls.sync()
 
-    def _sync_starts(self):
-        """Consume unseen start lines. Must hold the journal lock."""
-        if not self.starts_path.exists():
-            if self._start_offset:
-                raise ValueError("truncated call start log")
-            return
-        with self.starts_path.open("rb") as stream:
-            if stream.seek(0, os.SEEK_END) < self._start_offset:
-                raise ValueError("truncated call start log")
-            stream.seek(self._start_offset)
-            for line in stream:
-                if not line.endswith(b"\n"):
-                    raise ValueError("incomplete call start line")
-                row = json.loads(line)
-                if not isinstance(row, dict) or row.get("phase") != "start":
-                    raise TypeError("invalid call start entry")
-                key = _id(row.get("call_id"))
-                if key in self._started:
-                    raise ValueError("duplicate in call start log")
-                self._started[key] = row
-                self._start_offset += len(line)
-
-    def _check(self, row, *, append, own_start=False):
-        with file_lock(self._locks / "journal"), self.path.open("a+b") as stream:
-            self._sync(stream)
-            self._sync_starts()
+    def _claim(self, row, *, imported=False):
+        with file_lock(self._locks / "journal"):
+            self._sync()
             key = row["call_id"]
-            if key in self._seen or (key in self._started and not own_start):
+            if key in self._starts.entries or key in self._calls.entries:
                 raise ValueError("duplicate call_id")
-            if append:
-                line = (_json(row) + "\n").encode("utf-8")
-                stream.write(line)
-                stream.flush()
-                os.fsync(stream.fileno())
-                self._seen.add(key)
-                self._offset += len(line)
+            if imported:
+                self._calls.append(row)
+            else:
+                self._starts.append({**row, "phase": "start"})
 
-    def _start(self, row):
-        """Durably record that inference is about to begin; raise instead of calling on failure."""
-        with file_lock(self._locks / "journal"), self.path.open("a+b") as stream:
-            self._sync(stream)
-            self._sync_starts()
+    def _finish(self, row):
+        with file_lock(self._locks / "journal"):
+            self._sync()
             key = row["call_id"]
-            if key in self._seen or key in self._started:
-                raise ValueError("duplicate call_id")
-            line = (_json({**row, "phase": "start"}) + "\n").encode("utf-8")
-            with self.starts_path.open("ab") as starts:
-                if starts.write(line) != len(line):
-                    raise OSError("incomplete call start write")
-                starts.flush()
-                os.fsync(starts.fileno())
-            self._started[key] = {**row, "phase": "start"}
-            self._start_offset += len(line)
+            if key in self._calls.entries or self._starts.entries.get(key) != _identity(row):
+                raise ValueError("unmatched or duplicate call result")
+            self._calls.append(row)
+
+    def reconcile(self) -> dict[str, list[str]]:
+        """Read both journals without inventing outcomes. Run after quiescence
+        for a final count: a busy lock bucket can temporarily hide a missing ID.
+        Terminal-only IDs include imports and entries from before start logging.
+        """
+        with file_lock(self._locks / "journal"):
+            self._sync()
+            starts, calls = self._starts.entries, self._calls.entries
+            for key in starts.keys() & calls.keys():
+                # The earliest starts had no cause. Compare all fields they did carry.
+                fields = 3 if key in self._starts.legacy_starts else 4
+                if starts[key][:fields] != calls[key][:fields]:
+                    raise ValueError("mismatched call ledger identity")
+            # Only the full-start format ever generated synthetic outcomes.
+            synthetic = self._calls.synthetic - self._starts.legacy_starts
+            unknown = set(synthetic)
+            for key in starts.keys() - calls.keys():
+                try:
+                    # Writers take the ID lock first. Never wait here under the journal lock.
+                    with self._guard(key, blocking=False):
+                        unknown.add(key)
+                except BlockingIOError:
+                    continue
+            return {"unknown": sorted(unknown),
+                    "terminal_only": sorted(calls.keys() - starts.keys() - synthetic)}
 
     def _guard(self, key, *, blocking=True):
         # Bounded lock files. Concurrent attempts for the same id cannot
@@ -632,7 +680,7 @@ class LLMCallLedger:
         row = _call_input(compiled, call_id, wake_id, model, ts, caused_by)
         row["raw_response"] = raw_response
         with self._guard(call_id):
-            self._check(row, append=True)
+            self._claim(row, imported=True)
         return row
 
     def invoke_logged(
@@ -643,7 +691,7 @@ class LLMCallLedger:
             raise TypeError("expected callable model adapter")
         row = _call_input(compiled, call_id, wake_id, model, ts, caused_by)
         with self._guard(call_id):
-            self._start(row)
+            self._claim(row)
             try:
                 payload = {k: row[k] for k in ("system_prompt", "messages", "tools_schema")}
                 response = model_fn(**json.loads(_json(payload)))
@@ -652,47 +700,13 @@ class LLMCallLedger:
                 response.encode("utf-8")
             except BaseException as exc:
                 row.update(raw_response="", error_type=type(exc).__name__)
-                self._check(row, append=True, own_start=True)
+                if row["error_type"] == "OutcomeUnknown":
+                    row["adapter_error"] = True  # distinguish a real failure from legacy recovery
+                self._finish(row)
                 raise
             row["raw_response"] = response
-            self._check(row, append=True, own_start=True)
+            self._finish(row)
         return response
-
-    def reconcile(self) -> list[str]:
-        """Record every started call that has no outcome and no live owner as OutcomeUnknown.
-
-        A call still in inference holds its id's lock, so it is skipped, not marked.
-        Returns the call ids recorded by this pass.
-        """
-        with file_lock(self._locks / "journal"), self.path.open("a+b") as stream:
-            self._sync(stream)
-            self._sync_starts()
-            pending = [key for key in self._started if key not in self._seen]
-        marked = []
-        for key in pending:
-            try:
-                guard = self._guard(key, blocking=False)
-                guard.__enter__()
-            except BlockingIOError:
-                continue  # a live call (or a sibling in its lock bucket) is in flight
-            try:
-                with file_lock(self._locks / "journal"), self.path.open("a+b") as stream:
-                    self._sync(stream)
-                    if key in self._seen:
-                        continue
-                    start = self._started[key]
-                    row = {k: v for k, v in start.items() if k != "phase"}
-                    row.update(raw_response="", error_type="OutcomeUnknown")
-                    line = (_json(row) + "\n").encode("utf-8")
-                    stream.write(line)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                    self._seen.add(key)
-                    self._offset += len(line)
-                    marked.append(key)
-            finally:
-                guard.__exit__(None, None, None)
-        return marked
 
 
 def invoke_logged(model_fn, compiled: CompiledContext, *, ledger: LLMCallLedger, **metadata) -> str:
