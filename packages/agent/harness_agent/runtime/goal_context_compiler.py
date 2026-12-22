@@ -39,6 +39,14 @@ _SCRIPT = re.compile(
     r"|likewechat|(?:browse|surftheweb).{0,16}every.{0,6}hours?"
     r"|(?:post|publish).{0,14}(?:daily|onceaday|everyday)|(?:make|create|build)aprototypeafterchat"
 )
+# Keep word boundaries here. Removing spaces would make "rewrite" match "write".
+_NUMBER = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+_MESSAGE_COUNT = re.compile(
+    r"\b(?:send|write|(?:reply|respond)\s+(?:in|with)|"
+    r"split(?:\s+(?:(?:your|the)\s+)?(?:reply|response|answer|message|it))?\s+into)\s+"
+    rf"(?:{_NUMBER}(?:\s*(?:[-~–—]|to|or)\s*{_NUMBER})?|(?:a\s+)?few|several|multiple|a\s+couple\s+of)\s+"
+    r"(?:(?:short|brief|separate|chat|text)\s+){0,3}(?:messages|bubbles|replies)\b"
+)
 _REPORT = re.compile(
     r"taskboard|livetask|progressreport|statusreport|reporttemplate|checklist|telemetry|heartbeatstale|lastreported"
     r"|任务(?:看板|板|清单)|进度(?:汇报|报告)|状态(?:汇报|报告)|工作汇报|检查清单|汇报模板|内部遥测"
@@ -139,7 +147,8 @@ class CompiledContext:
         for key in ("messages", "tools_schema", "recalled_memory_ids", "recalled_loop_ids", "exposed_neighbor_ids"):
             object.__setattr__(self, key, _freeze(tuple(_seq(getattr(self, key)))))
         for doc in _strings((self.system_prompt, self.tools_schema)):
-            if _matches(_SCRIPT, doc):
+            words = unicodedata.normalize("NFKC", doc).casefold().replace("\u200b", "")
+            if _matches(_SCRIPT, doc) or _MESSAGE_COUNT.search(re.sub(r"[_*\x60]+", " ", words)):
                 raise ValueError("scripted behavior in model instructions")
             if self.goal_kind == "casual_chat" and _matches(_REPORT, doc):
                 raise ValueError("internal report in conversation instructions")
@@ -518,52 +527,109 @@ def _call_input(compiled, call_id, wake_id, model, ts, caused_by):
     return json.loads(_json(row).encode("utf-8"))
 
 
-class LLMCallLedger:
-    """Single synchronous invocation path for one agent's append-only audit.
+def _identity(row):
+    wake = row["wake_id"]
+    return (_id(row["actor_id"]), _id(wake) if wake is not None else None, _finite(row["ts"]))
 
-    Adapters receive keyword arguments system_prompt, messages and tools_schema
-    and must return the raw response string. A failed call still consumes its
-    id. A torn tail is never silently discarded or joined to a new record.
+
+class _CallJournal:
+    """Incremental index for one append-only file. Caller holds the shared journal lock."""
+
+    def __init__(self, path, *, terminal):
+        self.path = path
+        self.terminal = terminal
+        self.offset = 0
+        self.entries = {}
+
+    def sync(self):
+        try:
+            stream = self.path.open("rb")
+        except FileNotFoundError:
+            if self.offset:
+                raise ValueError("truncated call ledger") from None
+            return
+        with stream:
+            if stream.seek(0, os.SEEK_END) < self.offset:
+                raise ValueError("truncated call ledger")
+            stream.seek(self.offset)
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    raise ValueError("incomplete call ledger line")
+                row = json.loads(line)
+                if not isinstance(row, dict) or not {"call_id", "actor_id", "wake_id", "ts"} <= row.keys():
+                    raise ValueError("invalid call ledger entry")
+                if self.terminal and not isinstance(row.get("raw_response"), str):
+                    raise TypeError("invalid call ledger entry")
+                key = _id(row["call_id"])
+                if key in self.entries:
+                    raise ValueError("duplicate in call ledger")
+                self.entries[key] = _identity(row)
+                self.offset += len(line)
+
+    def append(self, row):
+        line = (_json(row) + "\n").encode("utf-8")
+        with self.path.open("ab") as stream:
+            stream.write(line)
+            stream.flush()
+            os.fsync(stream.fileno())
+        self.entries[row["call_id"]] = _identity(row)
+        self.offset += len(line)
+
+
+class LLMCallLedger:
+    """Synchronous, at-most-once invocation per call ID in one agent's directory.
+
+    invoke_logged durably reserves the ID before handing off to the adapter.
+    Adapters receive system_prompt, messages and tools_schema as keyword
+    arguments and return raw text. A start alone proves neither dispatch
+    nor completion. Never reuse that ID, even after a crash. The record
+    method imports a terminal result without claiming a start.
     """
 
     def __init__(self, persist_dir: str | Path):
         root = Path(persist_dir)
         self.path = root / "llm_calls.jsonl"
+        self.starts_path = root / "llm_call_starts.jsonl"
         self._locks = root / ".llm-call-locks"
         self._locks.mkdir(parents=True, exist_ok=True)
-        self._offset = 0
-        self._seen = set()
+        self._starts = _CallJournal(self.starts_path, terminal=False)
+        self._calls = _CallJournal(self.path, terminal=True)
 
-    def _sync(self, stream):
-        """Consume only unseen committed lines under the journal lock."""
-        if stream.seek(0, os.SEEK_END) < self._offset:
-            raise ValueError("truncated call ledger")
-        stream.seek(self._offset)
-        for line in stream:
-            if not line.endswith(b"\n"):
-                raise ValueError("incomplete call ledger line")
-            row = json.loads(line)
-            if not isinstance(row, dict) or not isinstance(row.get("raw_response"), str):
-                raise TypeError("invalid call ledger entry")
-            key = _id(row.get("call_id"))
-            if key in self._seen:
-                raise ValueError("duplicate in call ledger")
-            self._seen.add(key)
-            self._offset += len(line)
+    def _sync(self):
+        self._starts.sync()
+        self._calls.sync()
 
-    def _check(self, row, *, append):
-        with file_lock(self._locks / "journal"), self.path.open("a+b") as stream:
-            self._sync(stream)
+    def _claim(self, row, *, imported=False):
+        with file_lock(self._locks / "journal"):
+            self._sync()
             key = row["call_id"]
-            if key in self._seen:
+            if key in self._starts.entries or key in self._calls.entries:
                 raise ValueError("duplicate call_id")
-            if append:
-                line = (_json(row) + "\n").encode("utf-8")
-                stream.write(line)
-                stream.flush()
-                os.fsync(stream.fileno())
-                self._seen.add(key)
-                self._offset += len(line)
+            if imported:
+                self._calls.append(row)
+            else:
+                self._starts.append({k: row[k] for k in ("call_id", "actor_id", "wake_id", "ts")})
+
+    def _finish(self, row):
+        with file_lock(self._locks / "journal"):
+            self._sync()
+            key = row["call_id"]
+            if key in self._calls.entries or self._starts.entries.get(key) != _identity(row):
+                raise ValueError("unmatched or duplicate call result")
+            self._calls.append(row)
+
+    def reconcile(self) -> dict[str, list[str]]:
+        """Compare after quiescence. In-flight calls also appear as unknown.
+        Terminal-only IDs include imports and entries from before start logging.
+        """
+        with file_lock(self._locks / "journal"):
+            self._sync()
+            starts, calls = self._starts.entries, self._calls.entries
+            for key in starts.keys() & calls.keys():
+                if starts[key] != calls[key]:
+                    raise ValueError("mismatched call ledger identity")
+            return {"unknown": sorted(starts.keys() - calls.keys()),
+                    "terminal_only": sorted(calls.keys() - starts.keys())}
 
     def _guard(self, key):
         # Bounded lock files. Concurrent attempts for the same id cannot
@@ -580,7 +646,7 @@ class LLMCallLedger:
         row = _call_input(compiled, call_id, wake_id, model, ts, caused_by)
         row["raw_response"] = raw_response
         with self._guard(call_id):
-            self._check(row, append=True)
+            self._claim(row, imported=True)
         return row
 
     def invoke_logged(
@@ -591,7 +657,7 @@ class LLMCallLedger:
             raise TypeError("expected callable model adapter")
         row = _call_input(compiled, call_id, wake_id, model, ts, caused_by)
         with self._guard(call_id):
-            self._check(row, append=False)
+            self._claim(row)
             try:
                 payload = {k: row[k] for k in ("system_prompt", "messages", "tools_schema")}
                 response = model_fn(**json.loads(_json(payload)))
@@ -600,10 +666,10 @@ class LLMCallLedger:
                 response.encode("utf-8")
             except BaseException as exc:
                 row.update(raw_response="", error_type=type(exc).__name__)
-                self._check(row, append=True)
+                self._finish(row)
                 raise
             row["raw_response"] = response
-            self._check(row, append=True)
+            self._finish(row)
         return response
 
 

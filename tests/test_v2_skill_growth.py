@@ -159,6 +159,23 @@ class SkillGrowthTests(unittest.TestCase):
         self.assertEqual(self.records("skill_crystallized"), [])
         self.assertEqual(self.tree.active_skills_and_rules()["skills"], [])
 
+    def test_observe_event_requires_lookup_in_the_retry_lineage(self):
+        failure, lookup, recovery = _trajectory()
+        retry = replace(recovery, caused_by={"kind": "event", "ref_id": failure.event_id})
+        self.assertIsNone(self.tree.observe_event(failure))
+        self.assertIsNone(self.tree.observe_event(retry))
+        observed = [row["event"]["event_id"] for row in self.records("event_observed")]
+        self.assertEqual(observed, ["failure", "recovery"])
+
+        # A lookup elsewhere in the log does not count unless the retry depends on it.
+        for label, end, expected in (("sibling", retry, None), ("linked", recovery, tuple(_EVIDENCE))):
+            with self.subTest(lineage=label):
+                tree = BehaviorTreeAndSkillGrowth(self.root / label)
+                tree.record_initial_snapshot(0.0)
+                self.assertIsNone(tree.observe_event(failure))
+                self.assertIsNone(tree.observe_event(lookup))
+                self.assertEqual(tree.observe_event(end), expected)
+
     def test_unrelated_successes_are_not_recovery(self):
         fail, lookup, success = _trajectory()
         cases = {

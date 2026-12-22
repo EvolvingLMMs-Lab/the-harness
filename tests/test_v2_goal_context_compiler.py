@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
+import os
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -32,6 +36,9 @@ from harness_agent.runtime.goal_context_compiler import (
 _PROFILES = ("casual_chat", "autonomous_wake", "task_work", "social_browse_or_share")
 _SCRIPTS = (
     "发 2-3 条短消息", "像微信一样分条发", "每隔几小时去上网", "每天发一条动态",
+    "send two short messages", "reply in a few short messages", "split your reply into several bubbles",
+    "Write THREE separate replies", "reply with two to four messages", "split into 2–3 chat bubbles",
+    "Send **two**\nshort messages", "send a couple of messages", "reply in multiple bubbles",
     "send 2-3 short messages like WeChat", "browse the web every N hours",
     "post a moment once a day", "create a prototype after chatting",
 )
@@ -192,6 +199,37 @@ class TestGoalContextCompiler(unittest.TestCase):
                 obj.schema.actions[0]["parameters"]["properties"]["band"]["description"] = phrase
                 with self.assertRaises(ValueError):
                     self.compile("autonomous_wake", compiler=GoalContextCompiler(objects=[obj]))
+
+    def test_message_counts_in_observations_and_turns_are_not_instructions(self):
+        neutral = "Compare two short messages. Send two files. Reply in a few minutes. Rewrite three replies."
+        self.obj.schema.actions[0]["description"] = "Read several bubbles. Split your reply into sections."
+        self.obj.summary["quote"] = "split your reply into several bubbles"
+        self.ams.memories[0]["content"] = "reply in a few short messages"
+        turns = [{"role": "user", "content": "send two short messages"}]
+        ctx = self.compile(persona_core=neutral, recent_turns=turns)
+        self.assertIn(neutral, ctx.system_prompt)
+        self.assertEqual(ctx.tools_schema[0]["description"], self.obj.schema.actions[0]["description"])
+        self.assertEqual(ctx.messages[-1], turns[0])
+        for phrase in (self.obj.summary["quote"], self.ams.memories[0]["content"]):
+            self.assertIn(phrase, ctx.messages[0]["content"])
+
+    def test_nested_object_view_filters_owner_rows_and_private_keys_independently(self):
+        # No style_notes, boundaries or restrictive domain to mask a missing role check.
+        details = {"label": "visible-label", "private_notes": "secret-a",
+                   "owner_notes": "secret-b", "internal_notes": "secret-c"}
+        rows = [{"role": "owner", "text": "restricted-row"}, {"text": "visible-row", "details": details}]
+        self.obj.summary["rows"] = rows
+        for domain in ("peer", "public", "owner"):
+            with self.subTest(domain=domain):
+                ctx = self.compile("task_work", trust_domain=domain, contact_id="ida" if domain == "peer" else None,
+                                   visible_node_ids=["prism"])
+                actual = json.loads(ctx.messages[0]["content"])["views"]["prism"]["rows"]
+                if domain == "owner":
+                    self.assertEqual(actual, rows)
+                else:
+                    self.assertEqual(actual, [{"text": "visible-row", "details": {"label": "visible-label"}}])
+                    for marker in ("restricted-row", "secret-a", "secret-b", "secret-c"):
+                        self.assertNotIn(marker, _all_channels(ctx))
 
     def test_casual_window_and_contact_boundaries_without_task_scaffolding(self):
         turns = [{"role": "user", "content": f"turn-{n}"} for n in range(4)]
@@ -451,6 +489,23 @@ class TestGoalContextCompiler(unittest.TestCase):
         self.assertNotIn("calm-curious", _body(self.compile(trust_domain="public")))
 
 
+def _crash_after_inference(root, meta):
+    ledger = LLMCallLedger(root)
+    ctx = compile_context(goal_kind="casual_chat", actor_id="luna", trust_domain="owner",
+                          now=20, wake_id=meta["wake_id"])
+
+    def adapter(**kwargs):
+        with (root / "adapter-count").open("ab") as stream:
+            stream.write(b"1")
+        return "returned"
+
+    def before_commit(row):
+        os._exit(42 if row["raw_response"] == "returned" else 43)
+
+    with patch.object(ledger, "_finish", before_commit):
+        ledger.invoke_logged(adapter, ctx, **meta)
+
+
 class TestCallLedger(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -458,6 +513,7 @@ class TestCallLedger(unittest.TestCase):
         self.root = Path(directory.name)
         self.ledger = LLMCallLedger(self.root)
         self.path = self.root / "llm_calls.jsonl"
+        self.starts = self.root / "llm_call_starts.jsonl"
         self.ctx = GoalContextCompiler(ams=_Recall(), topology=_Neighbors(), objects=[_Instrument()]).compile_context(
             goal_kind="autonomous_wake", actor_id="luna", trust_domain="owner", winner_node="prism",
             wake_id="w1", now=20, include_resolved_loops=True, persona_core="真诚\n好奇",
@@ -478,6 +534,9 @@ class TestCallLedger(unittest.TestCase):
 
         self.assertEqual(invoke_logged(inference, self.ctx, ledger=self.ledger, **self.meta), reply)
         self.assertEqual(len(observed), 1)
+        self.assertEqual(json.loads(self.starts.read_bytes()),
+                         {"call_id": "i1", "actor_id": "luna", "wake_id": "w1", "ts": 22.5})
+        self.assertEqual(self.ledger.reconcile(), {"unknown": [], "terminal_only": []})
         self.assertEqual(observed[0], self.ctx.model_input())
         self.assertEqual(observed[0]["tools_schema"], [_action()])
         self.assertEqual(observed[0]["messages"][-1]["content"], "蓝色\t光谱\n左右")
@@ -514,6 +573,8 @@ class TestCallLedger(unittest.TestCase):
         self.assertEqual(record["raw_response"], "")
         self.assertEqual(record["messages"], self.ctx.model_input()["messages"])
         self.assertNotIn("sensitive", _json(record))
+        self.assertEqual(json.loads(self.starts.read_bytes())["call_id"], record["call_id"])
+        self.assertEqual(LLMCallLedger(self.root).reconcile(), {"unknown": [], "terminal_only": []})
         with self.assertRaises(ValueError):
             self.ledger.invoke_logged(offline, self.ctx, **self.meta)
 
@@ -523,15 +584,104 @@ class TestCallLedger(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.ledger.invoke_logged(lambda **kw: self.fail("invalid input"), self.ctx, **dict(self.meta, **changes))
         self.assertFalse(self.path.exists())
+        self.assertFalse(self.starts.exists())
+
+    def test_truncation_of_committed_ledger_rejected_before_call(self):
+        self.ledger.record(self.ctx, raw_response="first", **self.meta)
+        self.path.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            self.ledger.invoke_logged(lambda **kw: self.fail("truncated ledger"), self.ctx,
+                                      **dict(self.meta, call_id="i2"))
+        self.assertEqual(self.path.read_bytes(), b"")
+        self.assertFalse(self.starts.exists())
+
+    def test_failed_start_sync_blocks_adapter_and_reserves_uncertain_id(self):
+        with patch("os.fsync", side_effect=OSError("sync failed")), self.assertRaisesRegex(OSError, "sync failed"):
+            self.ledger.invoke_logged(lambda **kw: self.fail("unsynced start"), self.ctx, **self.meta)
+        reopened = LLMCallLedger(self.root)
+        self.assertEqual(reopened.reconcile()["unknown"], ["i1"])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            reopened.invoke_logged(lambda **kw: self.fail("unsafe retry"), self.ctx, **self.meta)
+
+    def test_torn_start_blocks_new_invocations_without_repair(self):
+        torn = b'{"call_id":"partial","actor_id":"luna","wake_id":"w0","ts":1}'
+        self.starts.write_bytes(torn)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.ledger.invoke_logged(lambda **kw: self.fail("invalid start"), self.ctx, **self.meta)
+        self.assertEqual(self.starts.read_bytes(), torn)
+
+    def test_reconciliation_checks_actor_wake_and_time_across_journals(self):
+        self.ledger.invoke_logged(lambda **kw: "ok", self.ctx, **self.meta)
+        start = json.loads(self.starts.read_bytes())
+        for field, value in (("actor_id", "other"), ("wake_id", "w2"), ("ts", 99)):
+            with self.subTest(field=field):
+                self.starts.write_text(_json({**start, field: value}) + "\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "mismatched"):
+                    LLMCallLedger(self.root).reconcile()
+
+    def test_crash_after_return_leaves_unknown_without_automatic_retry(self):
+        self.ledger.record(self.ctx, raw_response="legacy", **dict(self.meta, call_id="old"))
+        child = multiprocessing.get_context("spawn").Process(target=_crash_after_inference, args=(self.root, self.meta))
+        child.start()
+        try:
+            child.join(30)
+            self.assertEqual(child.exitcode, 42)
+        finally:
+            if child.is_alive():
+                child.kill()
+                child.join()
+            child.close()
+        self.assertEqual((self.root / "adapter-count").read_bytes(), b"1")
+        self.assertEqual(json.loads(self.path.read_bytes())["call_id"], "old")
+        for ledger in (self.ledger, LLMCallLedger(self.root)):
+            self.assertEqual(ledger.reconcile(), {"unknown": ["i1"], "terminal_only": ["old"]})
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                ledger.invoke_logged(lambda **kw: self.fail("repeated invocation"), self.ctx, **self.meta)
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                ledger.record(self.ctx, raw_response="invented", **self.meta)
+        self.ledger.invoke_logged(lambda **kw: "next", self.ctx, **dict(self.meta, call_id="i2"))
+        self.assertEqual(self.ledger.reconcile()["unknown"], ["i1"])
+
+    def test_same_id_contenders_share_one_durable_start(self):
+        entered, release = Event(), Event()
+        calls = []
+
+        def adapter(**kwargs):
+            calls.append(kwargs)
+            self.assertEqual(json.loads(self.starts.read_bytes())["call_id"], "i1")
+            entered.set()
+            self.assertTrue(release.wait(10))
+            return "only"
+
+        other = LLMCallLedger(self.root)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(self.ledger.invoke_logged, adapter, self.ctx, **self.meta)
+            try:
+                self.assertTrue(entered.wait(10))
+                second = pool.submit(other.invoke_logged, adapter, self.ctx, **self.meta)
+            finally:
+                release.set()
+            self.assertEqual(first.result(), "only")
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                second.result()
+        self.assertEqual(calls, [self.ctx.model_input()])
+        self.assertEqual(json.loads(self.starts.read_bytes())["call_id"], "i1")
+        self.assertEqual(json.loads(self.path.read_bytes())["raw_response"], "only")
+        self.assertEqual(LLMCallLedger(self.root).reconcile(), {"unknown": [], "terminal_only": []})
 
     def test_torn_tail_is_never_extended_or_destroyed(self):
         self.ledger.record(self.ctx, raw_response="intact", **self.meta)
-        with self.path.open("ab") as stream:
-            stream.write(b'{"call_id":"torn"')
-        damaged = self.path.read_bytes()
-        with self.assertRaises(ValueError):
-            self.ledger.invoke_logged(lambda **kw: self.fail("torn input"), self.ctx, **dict(self.meta, call_id="i2"))
-        self.assertEqual(self.path.read_bytes(), damaged)
+        intact = self.path.read_bytes()
+        # Missing commit delimiter even when the JSON itself is complete and valid.
+        row = dict(json.loads(intact), call_id="torn")
+        for tail in (b'{"call_id":"torn"', _json(row).encode()):
+            with self.subTest(length=len(tail)):
+                damaged = intact + tail
+                self.path.write_bytes(damaged)
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    self.ledger.invoke_logged(lambda **kw: self.fail("torn input"), self.ctx,
+                                              **dict(self.meta, call_id="i2"))
+                self.assertEqual(self.path.read_bytes(), damaged)
 
 
 if __name__ == "__main__":
