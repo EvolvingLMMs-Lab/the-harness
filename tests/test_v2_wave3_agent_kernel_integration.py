@@ -56,6 +56,7 @@ from harness_agent.tree.subjective_drive import (
 T0 = 1_800_000_000.0
 AGENT = "opus"
 MINUTES = 240
+DUE_LATENCY_S = 0.5
 COLD_START_HOURS = [10, 2, 0, 0]  # model wakes per hour; from hour 3 the filtered sources are absorbed at no wake
 
 
@@ -177,9 +178,10 @@ class Episode:
         for k in range(1, self.minutes + 1):
             arrival = T0 + 60.0 * k
             # Threshold crossings the last evaluation scheduled, if they come before the next arrival.
-            while (due := self.kernel.due()) is not None and due[0] < arrival:
-                self.clock.t = due[0]
-                self.woken += self.kernel.on_due(due[0]).woke
+            # A host timer fires a little after the scheduled time, so scheduled_at and ts differ in the row.
+            while (due := self.kernel.due()) is not None and due[0] + DUE_LATENCY_S < arrival:
+                self.clock.t = due[0] + DUE_LATENCY_S
+                self.woken += self.kernel.on_due(self.clock.t).woke
                 self.due_evaluations += 1
             self.clock.t = arrival
             self.woken += self.kernel.on_event(self.feed(k).event_id, arrival).woke
