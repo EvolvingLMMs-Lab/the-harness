@@ -191,16 +191,27 @@ def _validate_caused_by(raw: Any) -> dict[str, Any] | None:
     cleaned["kind"] = kind
     cleaned["ref_id"] = raw_ref.strip()
 
-    if "created_by" in cleaned and cleaned["created_by"] is not None:
+    if kind == "timer":
+        raw_creator = cleaned.get("created_by")
+        if not isinstance(raw_creator, str) or not raw_creator.strip():
+            raise ValueError(
+                f"caused_by.created_by is required for kind='timer' and must be one of {sorted(_TIMER_CREATORS)}"
+            )
+        creator = raw_creator.strip()
+        if creator not in _TIMER_CREATORS:
+            raise ValueError(
+                f"caused_by.created_by {creator!r} must be one of {sorted(_TIMER_CREATORS)}"
+            )
+        cleaned["created_by"] = creator
+    elif "created_by" in cleaned and cleaned["created_by"] is not None:
         raw_creator = cleaned["created_by"]
         is_creator_str = isinstance(raw_creator, str)
         if not is_creator_str:
             raise ValueError("caused_by.created_by must be a string when provided")
         creator = raw_creator.strip()
-        allowed_creators = _TIMER_CREATORS if kind == "timer" else SCHEDULE_CREATORS
-        if creator not in allowed_creators:
+        if creator not in SCHEDULE_CREATORS:
             raise ValueError(
-                f"caused_by.created_by {creator!r} must be one of {sorted(allowed_creators)}"
+                f"caused_by.created_by {creator!r} must be one of {sorted(SCHEDULE_CREATORS)}"
             )
         cleaned["created_by"] = creator
 
@@ -833,6 +844,8 @@ class SharedSubstrate:
         spec = obj.spec()
         if not isinstance(spec, WorldObjectSpec):
             raise TypeError("obj.spec() must return a WorldObjectSpec")
+        norm_caused_by = _validate_caused_by(caused_by)
+        norm_links = _normalize_struct_links(struct_links)
 
         with self._lock:
             self._objects[spec.id] = obj
@@ -871,10 +884,10 @@ class SharedSubstrate:
                     kind="object.registered",
                     actor_id=ev_actor,
                     source_id=spec.id,
-                    struct_links=tuple(struct_links),
+                    struct_links=norm_links,
                     outcome_key="registered",
                     vis=spec.vis,
-                    caused_by=caused_by,
+                    caused_by=norm_caused_by,
                     payload={"spec": spec.to_dict(), "view": obj_view},
                 )
             )
@@ -887,6 +900,7 @@ class SharedSubstrate:
         actor_id: str = "substrate",
         caused_by: dict[str, Any] | None = None,
     ) -> bool:
+        norm_caused_by = _validate_caused_by(caused_by)
         with self._lock:
             obj = self._objects.pop(obj_id, None)
             if obj is None:
@@ -909,7 +923,7 @@ class SharedSubstrate:
                     source_id=obj_id,
                     outcome_key="unregistered",
                     vis=spec.vis,
-                    caused_by=caused_by,
+                    caused_by=norm_caused_by,
                     payload={"object_id": obj_id},
                 )
             )
@@ -949,6 +963,16 @@ class SharedSubstrate:
     ) -> WorldReceipt:
         act_name = _require_non_empty_str(action, "action")
         call_args = _normalize_json_dict(args, "args") if args is not None else {}
+        norm_caused_by = _validate_caused_by(caused_by)
+        norm_target_ids = _normalize_str_tuple(target_ids, "target_ids")
+        norm_uris = _normalize_str_tuple(uris, "uris")
+        norm_struct_links = _normalize_struct_links(struct_links)
+        u_delta = _require_finite_float(unprocessed_delta, "unprocessed_delta")
+        u_abs: float | None = None
+        if unprocessed_abs is not None:
+            u_abs = _require_finite_float(unprocessed_abs, "unprocessed_abs")
+            if u_abs < 0.0:
+                raise ValueError("unprocessed_abs must be >= 0.0")
 
         with self._lock:
             obj = self._objects.get(obj_id)
@@ -1002,10 +1026,10 @@ class SharedSubstrate:
                     )
 
             merged_targets = _dedup_preserve(
-                (*target_ids, *(a for a in receipt.artifacts if a != obj_id))
+                (*norm_target_ids, *(a for a in receipt.artifacts if a != obj_id))
             )
             merged_uris = _dedup_preserve(
-                (*uris, *(a for a in receipt.artifacts if _looks_like_uri_or_path(a)))
+                (*norm_uris, *(a for a in receipt.artifacts if _looks_like_uri_or_path(a)))
             )
 
             self.emit_event(
@@ -1017,14 +1041,14 @@ class SharedSubstrate:
                     source_id=obj_id,
                     target_ids=merged_targets,
                     uris=merged_uris,
-                    struct_links=tuple(struct_links),
+                    struct_links=norm_struct_links,
                     action=act_name,
                     outcome_key=receipt.outcome_key,
                     prev_state_key=prev_state_key,
-                    unprocessed_delta=unprocessed_delta,
-                    unprocessed_abs=unprocessed_abs,
+                    unprocessed_delta=u_delta,
+                    unprocessed_abs=u_abs,
                     vis=spec.vis,
-                    caused_by=caused_by,
+                    caused_by=norm_caused_by,
                     payload={
                         "ok": receipt.ok,
                         "args": call_args,

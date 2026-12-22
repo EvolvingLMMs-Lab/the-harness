@@ -51,6 +51,7 @@ class _DummyCounterObject:
             cap=cap,
         )
         self._count = 0
+        self.call_count = 0
         self._clock = clock_fn or (lambda: 1000.0)
 
     def spec(self) -> WorldObjectSpec:
@@ -62,6 +63,7 @@ class _DummyCounterObject:
 
     def invoke(self, actor_id: str, action: str, args: Mapping[str, Any]) -> WorldReceipt:
         del actor_id
+        self.call_count += 1
         ts = float(self._clock())
         if action == "inc":
             step = int(args.get("step", 1))
@@ -404,6 +406,9 @@ class TestWorldSubstrateContracts(unittest.TestCase):
                 {"kind": "wake", "ref_id": "   "},
                 {"kind": "event"},
                 {"kind": "owner", "ref_id": ""},
+                {"kind": "timer", "ref_id": "t-1"},
+                {"kind": "timer", "ref_id": "t-1", "created_by": ""},
+                {"kind": "timer", "ref_id": "t-1", "created_by": None},
                 {"kind": "timer", "ref_id": "t-1", "created_by": "invalid_creator"},
                 {"kind": "timer", "ref_id": "t-1", "created_by": "none"},
             ):
@@ -522,6 +527,84 @@ class TestWorldSubstrateContracts(unittest.TestCase):
             )
             self.assertEqual(ev6.seq, 6)
             self.assertEqual(ev6.event_id, "ev-00000006")
+
+    def test_invoke_object_validates_caused_by_before_side_effects_and_requires_timer_creator(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            p_root = base / "personal"
+            s_dir = base / "persist"
+            now_box = [3000.0]
+            sub = SharedSubstrate(p_root, persist_dir=s_dir, clock=lambda: now_box[0])
+            obj = _DummyCounterObject("obj.side_effect", clock_fn=lambda: now_box[0])
+            sub.register_object(obj)
+
+            events_before = len(sub.events_since(0))
+            log_file = s_dir / "events.jsonl"
+            lines_before = len(log_file.read_text(encoding="utf-8").splitlines())
+
+            # All 6 malformed caused_by classes MUST fail before obj.invoke() runs (0 side effects, 0 events).
+            malformed_cases: list[tuple[str, Any]] = [
+                ("bare_string", "self_wake"),
+                ("non_dict_list", ["wake", "wk-1"]),
+                ("non_dict_int", 42),
+                ("unknown_kind", {"kind": "cron", "ref_id": "c-1"}),
+                ("unknown_kind_self_wake", {"kind": "self_wake", "ref_id": "wk-1"}),
+                ("missing_ref_id", {"kind": "wake"}),
+                ("empty_ref_id", {"kind": "wake", "ref_id": "   "}),
+                ("timer_missing_created_by", {"kind": "timer", "ref_id": "t-1"}),
+                ("timer_none_created_by", {"kind": "timer", "ref_id": "t-1", "created_by": None}),
+                ("timer_empty_created_by", {"kind": "timer", "ref_id": "t-1", "created_by": "  "}),
+                ("timer_invalid_created_by_cron", {"kind": "timer", "ref_id": "t-1", "created_by": "cron"}),
+                ("timer_invalid_created_by_none", {"kind": "timer", "ref_id": "t-1", "created_by": "none"}),
+            ]
+            for label, bad_cause in malformed_cases:
+                with self.subTest(case=label):
+                    with self.assertRaises(ValueError):
+                        sub.invoke_object(
+                            "agent_1",
+                            "obj.side_effect",
+                            "inc",
+                            {"step": 1},
+                            caused_by=bad_cause,
+                        )
+                    self.assertEqual(obj.call_count, 0, f"obj.invoke ran on malformed caused_by ({label})")
+                    self.assertEqual(obj.view("")["count"], 0)
+                    self.assertEqual(len(sub.events_since(0)), events_before)
+                    self.assertEqual(
+                        len(log_file.read_text(encoding="utf-8").splitlines()),
+                        lines_before,
+                    )
+
+            # register_object and unregister_object also reject malformed caused_by before mutating state.
+            other = _DummyCounterObject("obj.never_registered", clock_fn=lambda: now_box[0])
+            with self.assertRaises(ValueError):
+                sub.register_object(other, caused_by={"kind": "timer", "ref_id": "t-reg"})
+            self.assertIsNone(sub.get_object("obj.never_registered"))
+            self.assertEqual(len(sub.events_since(0)), events_before)
+
+            with self.assertRaises(ValueError):
+                sub.unregister_object("obj.side_effect", caused_by="self_wake")  # type: ignore[arg-type]
+            self.assertIsNotNone(sub.get_object("obj.side_effect"))
+            self.assertEqual(len(sub.events_since(0)), events_before)
+
+            # Valid timer caused_by with required created_by executes once and persists 1 event.
+            now_box[0] = 3010.0
+            rec = sub.invoke_object(
+                "agent_1",
+                "obj.side_effect",
+                "inc",
+                {"step": 4},
+                caused_by={"kind": "timer", "ref_id": "sched-42", "created_by": "agent"},
+            )
+            self.assertTrue(rec.ok)
+            self.assertEqual(obj.call_count, 1)
+            self.assertEqual(obj.view("")["count"], 4)
+            self.assertEqual(len(sub.events_since(0)), events_before + 1)
+            last_ev = sub.events_since(0)[-1]
+            self.assertEqual(
+                last_ev.caused_by,
+                {"kind": "timer", "ref_id": "sched-42", "created_by": "agent"},
+            )
 
 
 if __name__ == "__main__":
