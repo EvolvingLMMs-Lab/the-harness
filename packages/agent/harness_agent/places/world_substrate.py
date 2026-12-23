@@ -10,6 +10,8 @@ Composes ``WorldKernel`` (``world_kernel.py``) and ``OpenObjectRegistry``
 4. What an action left behind and what it used, as its object declares them (``data["wrote"]``,
    ``data["wrote_in"]``, ``data["used"]``), and the judgement of which later records are follow-ups
    of a write, from the records alone (``world_writes``, ``follow_ups``, ``write_follow_up_counts``).
+5. Who can see a record, as the object that made it says (``WorldReceipt.vis``), and what an object says
+   can be done with it (``DeclaresActions``).
 """
 
 from __future__ import annotations
@@ -121,14 +123,6 @@ def _normalize_str_tuple(values: Any, name: str, *, allow_empty: bool = True) ->
     if not allow_empty and not items:
         raise ValueError(f"{name} must not be empty")
     return items
-
-
-def _caller_references(target_ids: tuple[str, ...], args: Mapping[str, Any]) -> tuple[str, ...]:
-    """The existing things a caller cites with an action: ``target_ids``, beside its arguments or among them."""
-    raw = args.get("target_ids")
-    listed = raw if isinstance(raw, (list, tuple)) else () if raw is None else (raw,)
-    given = [t for t in listed if not isinstance(t, str) or t.strip()]
-    return _dedup_preserve((*target_ids, *_normalize_str_tuple(given, "args['target_ids']")))
 
 
 def _normalize_struct_links(values: Any) -> tuple[tuple[str, str], ...]:
@@ -366,7 +360,10 @@ class WorldObjectSpec:
 
 @dataclass(frozen=True)
 class WorldReceipt:
-    """Objective execution receipt returned by ``WorldObject.invoke``."""
+    """Objective execution receipt returned by ``WorldObject.invoke``.
+
+    ``vis`` is who can see the record of the action; ``None`` is everyone who can see the object.
+    """
 
     ok: bool
     object_id: str
@@ -377,6 +374,7 @@ class WorldReceipt:
     artifacts: tuple[str, ...] = ()
     error: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+    vis: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ok, bool):
@@ -393,6 +391,10 @@ class WorldReceipt:
             raise TypeError("WorldReceipt.error must be a string")
         norm_data = _normalize_json_dict(self.data, "WorldReceipt.data")
         _validate_declarations(norm_data, "WorldReceipt.data")
+        if self.vis is not None:
+            object.__setattr__(
+                self, "vis", _normalize_str_tuple(self.vis, "WorldReceipt.vis", allow_empty=False)
+            )
         object.__setattr__(self, "object_id", oid)
         object.__setattr__(self, "action", act)
         object.__setattr__(self, "ts", ts_val)
@@ -410,6 +412,7 @@ class WorldReceipt:
             "artifacts": list(self.artifacts),
             "error": self.error,
             "data": copy.deepcopy(self.data),
+            **({} if self.vis is None else {"vis": list(self.vis)}),
         }
 
     @classmethod
@@ -426,6 +429,7 @@ class WorldReceipt:
             artifacts=tuple(raw.get("artifacts", ())),
             error=str(raw.get("error", "")),
             data=dict(raw.get("data") or {}),
+            vis=None if raw.get("vis") is None else tuple(raw["vis"]),
         )
 
 
@@ -608,8 +612,6 @@ class WorldObject(Protocol):
       action read in or cited: the file it read, the page it opened, the things a message refers to.
       Absent when it used none. Acting on a thing (changing, overwriting, marking, reacting to or
       removing it) is not using it, and an action that cannot know what it read declares nothing.
-      The references a caller passes along with an action, in ``target_ids``, are not the object's
-      to declare: ``invoke_object`` adds them, for every action of every object.
 
     What to declare as left:
 
@@ -624,6 +626,17 @@ class WorldObject(Protocol):
     arrived from outside, what a process left when it ended on its own) carries the same fields in
     ``payload["data"]``. ``world_writes`` and ``follow_ups`` read these fields and nothing specific
     to any object.
+
+    Who can see what is the object's to say too:
+
+    * ``WorldReceipt.vis`` lists the ids of those who can see the record of that action, when they are
+      fewer than those who can see the object; a record the object emits itself carries the same list
+      in ``vis``. Follow-ups and the readings are worked out from every record, whoever can see it.
+    * ``view(actor_id)`` holds only what that actor can see, and ``view("")`` only what everyone who
+      sees the object can. A block of it (any mapping inside it) that not everyone who sees the object
+      can see carries the ids of those who can, as a list under the key ``vis``.
+
+    An object may also list its actions, by implementing ``DeclaresActions``.
     """
 
     def spec(self) -> WorldObjectSpec: ...
@@ -631,6 +644,20 @@ class WorldObject(Protocol):
     def view(self, actor_id: str) -> dict[str, Any]: ...
 
     def invoke(self, actor_id: str, action: str, args: Mapping[str, Any]) -> WorldReceipt: ...
+
+
+@runtime_checkable
+class DeclaresActions(Protocol):
+    """The optional part of ``WorldObject``: the actions ``invoke`` takes from an actor.
+
+    Each is a mapping with exactly three keys. ``action`` is the name ``invoke`` takes. ``description``
+    is one sentence saying what the action leaves or reads. ``parameters`` is a JSON Schema of type
+    ``object`` over ``invoke``'s ``args``, written with ``type``, ``properties``, ``required``,
+    ``items``, ``enum``, ``description`` and ``additionalProperties`` only. The texts are put in front
+    of a model: they state facts, never whether, when, how often or in what style to act.
+    """
+
+    def declared_actions(self, actor_id: str) -> list[dict[str, Any]]: ...
 
 
 # -- writes and their follow-ups, judged from the records alone --------------------------
@@ -1098,14 +1125,6 @@ class SharedSubstrate:
                 return True
         return False
 
-    def _reference_address(self, token: str) -> str:
-        """A reference as other records spell it: a file that is there by its address, anything else as given."""
-        try:
-            path = self.resolve_uri(token)
-            return path.as_uri() if path.is_file() else token
-        except (BoundaryViolationError, OSError):
-            return token
-
     def guard_action(
         self,
         actor_id: str,
@@ -1322,7 +1341,6 @@ class SharedSubstrate:
         call_args = _normalize_json_dict(args, "args") if args is not None else {}
         norm_caused_by = _validate_caused_by(caused_by)
         norm_target_ids = _normalize_str_tuple(target_ids, "target_ids")
-        references = _caller_references(norm_target_ids, call_args)
         norm_uris = _normalize_str_tuple(uris, "uris")
         norm_struct_links = _normalize_struct_links(struct_links)
         u_delta = _require_finite_float(unprocessed_delta, "unprocessed_delta")
@@ -1356,13 +1374,9 @@ class SharedSubstrate:
             pre_view = _normalize_json_dict(obj.view(actor_id), f"{obj_id}.view")
             prev_state_key = _canonical_state_hash(pre_view)
 
-            cited = [self._reference_address(t) for t in references]  # as things stand before the action
             receipt = obj.invoke(actor_id, act_name, copy.deepcopy(call_args))
             if not isinstance(receipt, WorldReceipt):
                 raise TypeError(f"{obj_id}.invoke() must return a WorldReceipt")
-            if cited:
-                used = _dedup_preserve((*receipt.data.get(USED, ()), *cited))
-                receipt = replace(receipt, data={**receipt.data, USED: list(used)})
 
             post_view = _normalize_json_dict(obj.view(""), f"{obj_id}.view")
             existing = self._kernel.get_entity(obj_id)
@@ -1409,7 +1423,7 @@ class SharedSubstrate:
                     prev_state_key=prev_state_key,
                     unprocessed_delta=u_delta,
                     unprocessed_abs=u_abs,
-                    vis=spec.vis,
+                    vis=spec.vis if receipt.vis is None else receipt.vis,
                     caused_by=norm_caused_by,
                     payload={
                         "ok": receipt.ok,
@@ -1594,6 +1608,7 @@ __all__ = [
     "WROTE",
     "WROTE_IN",
     "BoundaryViolationError",
+    "DeclaresActions",
     "SharedSubstrate",
     "WorldEvent",
     "WorldObject",

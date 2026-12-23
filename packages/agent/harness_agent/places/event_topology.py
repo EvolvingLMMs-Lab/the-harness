@@ -566,7 +566,9 @@ class EventTopologyGraph:
             }
             if ev.uris:
                 src_summary["uris"] = list(ev.uris)
-            self._ensure_node_locked(ev.source_id, vis=ev.vis, summary_update=src_summary)
+            # Whoever could already see the node still can: a record fewer can see does not hide it.
+            seen_by = dict.fromkeys((*self._node_vis.get(ev.source_id, ()), *ev.vis))
+            self._ensure_node_locked(ev.source_id, vis=tuple(seen_by), summary_update=src_summary)
 
             for target in ev.target_ids:
                 self._ensure_node_locked(

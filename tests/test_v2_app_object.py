@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ for _rel in ("src", "packages/agent", "packages/avatar"):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from declared_action_checks import check_calls, check_form
 from harness_agent import host as agent_host
 from harness_agent.memory import state
 from harness_agent.places.app_object import (
@@ -36,8 +38,10 @@ from harness_agent.places.commons import CommonsAccessError, CommonsSpace
 from harness_agent.places.event_topology import EventTopologyGraph
 from harness_agent.places.moments import MAX_MOMENT_IMAGE_BYTES, MomentsStore
 from harness_agent.places.objective_broadcast import ObjectiveBroadcastField
+from harness_agent.places.open_objects import is_visible_to
 from harness_agent.places.world_substrate import (
     BoundaryViolationError,
+    DeclaresActions,
     SharedSubstrate,
     WorldEvent,
     declared_write,
@@ -118,8 +122,6 @@ class _ReadOnlyPreviewStub:
         message_id: str | None = None,
         uri: str | None = None,
     ) -> dict[str, Any]:
-        from harness_agent.places.open_objects import is_visible_to
-
         source_kind, source_id = ("moment", moment_id) if moment_id else ("message", message_id)
         if not source_id and not uri:
             return {"ok": False, "error": "a moment_id, message_id or uri is required"}
@@ -517,7 +519,7 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
             "w-1",
         )
         mid = pub.data["moment_id"]
-        self.assertEqual(pub.data["used"], [shared_uri, "thought-1"])
+        self.assertEqual(pub.data["used"], ["thought-1", shared_uri])
         plain, _ = self._act("carbon", "publish_moment", {"text": "nothing cited"}, "w-1")
         self.assertNotIn("used", plain.data)
 
@@ -528,7 +530,7 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
              "uris": [str(shared)]},
             "w-2",
         )
-        self.assertEqual(sent.data["used"], [mid, shared_uri, "thought-2"])
+        self.assertEqual(sent.data["used"], [mid, "thought-2", shared_uri])
         bare, _ = self._act("astra", "send_burst", {"chat_id": "main", "bubbles": ["one", "two"]}, "w-2")
         self.assertNotIn("used", bare.data)
 
@@ -971,15 +973,15 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
 
         snap = self.app_obj.view("carbon")
         self.assertEqual(snap["schema"], APP_OBJECT_SCHEMA)
-        self.assertEqual(snap["contacts"]["owner"]["unread_dm_count"], 1)
-        self.assertIn("帮我看下这段日志", snap["contacts"]["owner"]["last_message_excerpt"])
+        self.assertEqual(snap["contacts"]["owner"]["direct"]["unread_dm_count"], 1)
+        self.assertIn("帮我看下这段日志", snap["contacts"]["owner"]["direct"]["last_message_excerpt"])
         self.assertEqual(snap["contacts"]["astra"]["unread_moments_count"], 1)
         self.assertEqual(snap["contacts"]["astra"]["latest_moment_id"], mid)
-        self.assertIn("core-dev", snap["contacts"]["owner"]["channel_bounds"]["shared_explicit_rooms"])
-        self.assertNotIn(
-            "core-dev",
-            snap["contacts"]["astra"]["channel_bounds"]["shared_explicit_rooms"],
+        self.assertEqual(
+            snap["contacts"]["owner"]["channel_bounds"]["shared_explicit_rooms"],
+            [{"room": "core-dev", "vis": ["owner", "carbon"]}],
         )
+        self.assertEqual(snap["contacts"]["astra"]["channel_bounds"]["shared_explicit_rooms"], [])
 
         self.substrate.invoke_object(
             "carbon",
@@ -991,6 +993,176 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         snap_after = self.app_obj.view("carbon")
         self.assertEqual(snap_after["contacts"]["astra"]["unread_moments_count"], 0)
         self.assertEqual(snap_after["moments"]["watermark"], mid)
+
+    def _new_records(self, seen: int) -> list[tuple[str, str, tuple[str, ...]]]:
+        return [(ev.kind, ev.action, tuple(sorted(ev.vis))) for ev in self.substrate.events_since(seen)]
+
+    def _last_seq(self) -> int:
+        return self.substrate.events_since(0)[-1].seq
+
+    def test_a_private_conversation_is_visible_to_its_two_participants_and_to_nobody_else(self) -> None:
+        mid = self.moments.publish("carbon", text="a public post")["moment"]["id"]
+        start, dm, both = self._last_seq(), "dm:astra:luna", ("astra", "luna")
+        sent, _ = self._act(
+            "astra", "send_burst", {"chat_id": dm, "bubbles": ["SECRET-1", "SECRET-2"], "source_moment_id": mid}, "w-1"
+        )
+        self._act("luna", "react", {"chat_id": dm, "target_message_id": sent.data["id"], "reaction": "ok"}, "w-2")
+        self._act("luna", "send_message", {"chat_id": dm, "text": "SECRET-3", "participants": ["reed"]}, "w-2")
+        self.app_obj.ingest_incoming_message(sender_id="luna", text="SECRET-4", chat_id=dm, source_moment_id=mid)
+        self.assertCountEqual(self._new_records(start), [
+            ("object.invoked", "send_burst", both), ("object.invoked", "send_bubble", both), ("object.reference", "", both),
+            ("object.invoked", "react", both), ("object.invoked", "send_message", both),
+            ("object.exogenous", "", both), ("object.reference", "", both),
+        ])
+        for other in ("carbon", "owner", "reed"):  # this app's own agent and the owner are not in it either
+            self.assertEqual([ev for ev in self.substrate.events_since(start) if is_visible_to(other, vis=ev.vis)], [])
+            self.assertEqual(self.substrate.events_since(start, actor_id=other), [])
+        for other in ("carbon", "owner", "reed", ""):
+            shown = json.dumps(self.app_obj.view(other))
+            self.assertNotIn("SECRET", shown)
+            self.assertNotIn("luna", shown)  # not even that she is there: nothing public says so
+        for one, peer in (both, both[::-1]):
+            contacts = self.app_obj.view(one)["contacts"]
+            block = contacts[peer]["direct"]
+            self.assertEqual((block["last_message_excerpt"], sorted(block["vis"])), ("SECRET-4", list(both)))
+            # Astra is a member of the space, luna is known from this conversation alone.
+            self.assertEqual(contacts[peer].get("vis"), {"luna": ["astra", "luna"]}.get(peer))
+            self.assertNotIn("SECRET", json.dumps({**contacts[peer], "direct": None}))
+            self.assertNotIn("SECRET", json.dumps({c: v for c, v in contacts.items() if c != peer}))
+        # The moment it was written from is still everyone's.
+        self.assertIn(mid, [n.node_id for n in self.topology.expose_neighbors("app", k=9, vis_filter="reed")])
+
+    def test_the_owners_conversation_is_visible_to_the_owner_and_its_agent_only(self) -> None:
+        start = self._last_seq()
+        self.app_obj.ingest_incoming_message(sender_id="owner", text="SECRET-1", chat_id="main")
+        self._act("carbon", "send_message", {"text": "SECRET-2"}, "w-1")
+        self.assertEqual({vis for _, _, vis in self._new_records(start)}, {("carbon", "owner")})
+        for one, peer in (("carbon", "owner"), ("owner", "carbon")):
+            block = self.app_obj.view(one)["contacts"][peer]["direct"]
+            self.assertEqual((block["last_message_excerpt"], sorted(block["vis"])), ("SECRET-2", ["carbon", "owner"]))
+        for other in ("astra", ""):
+            self.assertNotIn("SECRET", json.dumps(self.app_obj.view(other)))
+        # What is recorded for everyone when the object is mounted again holds none of it.
+        self.substrate.register_object(self.app_obj)
+        mounted = self.substrate.events_since(0)[-1]
+        self.assertEqual((mounted.kind, mounted.vis), ("object.registered", ("*",)))
+        self.assertNotIn("SECRET", json.dumps(mounted.to_dict()))
+
+    def test_a_message_the_host_says_is_between_the_owner_and_another_agent_stays_between_them(self) -> None:
+        start = self._last_seq()
+        arrived = self.app_obj.ingest_incoming_message(
+            sender_id="owner", text="SECRET", chat_id="main", participants=["owner", "astra"]
+        )
+        self._act("astra", "react", {"target_message_id": arrived.payload["message_id"], "reaction": "ok"}, "w-1")
+        self.assertEqual({vis for _, _, vis in self._new_records(start)}, {("astra", "owner")})
+        self.assertNotIn("SECRET", json.dumps(self.app_obj.view("carbon")))
+        self.assertEqual(self.app_obj.view("astra")["contacts"]["owner"]["direct"]["last_message_excerpt"], "SECRET")
+
+    def test_what_is_in_a_room_is_visible_to_those_the_room_store_lets_read_it(self) -> None:
+        start = self._last_seq()
+        self._act("astra", "create_room", {"room": "lab", "title": "Lab", "members": ["astra", "luna"]}, "w-1")
+        said, _ = self._act("astra", "send_message", {"chat_id": "room:Lab", "text": "SECRET", "participants": ["reed"]}, "w-1")
+        self._act("luna", "react", {"chat_id": "room:lab", "target_message_id": said.data["id"], "reaction": "ok"}, "w-2")
+        self._act("luna", "room_info", {"room": "lab"}, "w-2")
+        self._act("astra", "set_room_workspace", {"room": "lab", "workspace": "ws"}, "w-2")
+        self.app_obj.ingest_incoming_message(sender_id="luna", text="SECRET", chat_id="room:lab", persist_chat=False)
+        self.assertEqual({vis for _, _, vis in self._new_records(start)}, {("astra", "luna")})
+        for other in ("carbon", "reed", ""):
+            self.assertNotIn("lab", json.dumps(self.app_obj.view(other)))
+        view = self.app_obj.view("luna")
+        self.assertEqual([r["vis"] for r in view["rooms"] if r["room"] == "lab"], [["astra", "luna"]])
+        self.assertEqual(view["contacts"]["astra"]["channel_bounds"]["shared_explicit_rooms"],
+                         [{"room": "lab", "vis": ["astra", "luna"]}])
+
+        start = self._last_seq()  # a record is visible to the members there are when it is made
+        self._act("astra", "add_room_member", {"room": "lab", "member_id": "reed"}, "w-3")
+        self._act("astra", "remove_room_member", {"room": "lab", "member_id": "luna"}, "w-3")
+        self.assertEqual([vis for _, _, vis in self._new_records(start)],
+                         [("astra", "luna", "reed"), ("astra", "reed")])
+
+        start = self._last_seq()  # a room without a member list can be read by everyone, and so can its records
+        self._act("astra", "create_room", {"room": "square", "title": "Square"}, "w-4")
+        self._act("astra", "send_message", {"chat_id": "room:square", "text": "hello all"}, "w-4")
+        self.assertEqual({vis for _, _, vis in self._new_records(start)}, {("*",)})
+        square = next(r for r in self.app_obj.view("reed")["rooms"] if r["room"] == "square")
+        self.assertNotIn("vis", square)
+
+    def test_moments_and_presence_are_visible_to_everyone_and_reading_marks_to_the_reader(self) -> None:
+        start = self._last_seq()
+        mid = self._act("carbon", "publish_moment", {"text": "a public post"}, "w-1")[0].data["moment_id"]
+        self._act("astra", "comment_moment", {"moment_id": mid, "text": "nice"}, "w-2")
+        self._act("astra", "like_moment", {"moment_id": mid}, "w-2")
+        self._act("astra", "set_presence", {"presence_text": "busy"}, "w-2")
+        self.app_obj.ingest_incoming_moment(sender_id="luna", text="another")
+        records = self._new_records(start)
+        self.assertEqual(len(records), 6)  # with the structural one of the moment
+        self.assertEqual({vis for _, _, vis in records}, {("*",)})
+        start = self._last_seq()
+        self._act("astra", "mark_moments_read", {"moment_ids": [mid]}, "w-3")
+        self._act("astra", "open_dm", {"moment_id": mid}, "w-3")
+        self.assertEqual({vis for _, _, vis in self._new_records(start)}, {("astra",)})
+
+    def test_a_private_reply_is_a_follow_up_and_counts_in_the_reading_though_others_cannot_see_it(self) -> None:
+        dm = "dm:astra:luna"
+        _, said = self._act("astra", "send_message", {"chat_id": dm, "text": "are you there?"}, "w-1")
+        _, reply = self._act("luna", "send_message", {"chat_id": dm, "text": "yes"}, "w-2")
+        events = self.substrate.events_since(0)
+        self.assertEqual(follow_ups(events, said), (reply,))
+        counts = write_follow_up_counts(events)
+        self.assertEqual(counts, {"app": (2, 1)})
+        as_public = [replace(ev, vis=("*",)) for ev in events]
+        self.assertEqual(write_follow_up_counts(as_public), counts)
+        readings = []
+        for records in (events, as_public):
+            field = ObjectiveBroadcastField()
+            field.register_prior(self.app_obj.spec())
+            for ev in records:
+                field.ingest_event(ev)
+            field.set_write_counts("app", *write_follow_up_counts(records)["app"])
+            field.update_calibration("app")
+            readings.append(field.vector("app"))
+        self.assertEqual(readings[0], readings[1])
+        self.assertEqual(readings[0]["follow_up"], 0.5)
+
+    def test_every_action_is_declared_and_every_declaration_is_accepted(self) -> None:
+        self.assertIsInstance(self.app_obj, DeclaresActions)
+        parameters = check_form(self, self.app_obj.declared_actions("carbon"))
+        self.assertEqual(set(parameters), set(DECLARED_ACTIONS))
+        self.assertEqual(len(parameters), self.app_obj.spec().declared_action_count)
+        with self.assertRaises(ValueError):
+            self.substrate.invoke_object("carbon", "app", "fly", {})
+        page, cites = "https://example.org/a", ["thought-1"]
+        mid = self._act("astra", "publish_moment", {"text": "a post"}, "w-1")[0].data["moment_id"]
+        cmt = self._act("astra", "comment_moment", {"moment_id": mid, "text": "more"}, "w-1")[0].data["comment"]["id"]
+        note = self._act("astra", "send_message", {"chat_id": "main", "text": "hi"}, "w-1")[0].data["id"]
+        sending = {"chat_id": "main", "source_moment_id": mid, "source_ref": page, "uris": [page], "target_ids": cites}
+        media = [{"kind": "link", "uri": page, "title": "A", "mime": "text/html"}]
+        calls = [
+            ("send_burst", {**sending, "bubbles": ["one", "two"], "pacing_s": [0, 1.5]}),
+            ("send_message", {**sending, "text": "one", "pacing_s": 1}),
+            ("react", {"chat_id": "main", "target_message_id": note, "reaction": "ok", "active": True, "target_ids": cites}),
+            ("react", {"chat_id": "main", "target_seq": 1, "reaction": "+1"}),
+            ("set_presence", {"presence_text": "busy", "target_ids": cites}),
+            ("publish_moment", {"text": "a", "media": media, "source_ref": page, "uris": [page], "target_ids": cites}),
+            ("like_moment", {"moment_id": mid, "liked": True, "target_ids": cites}),
+            ("comment_moment", {"moment_id": mid, "text": "nice", "reply_to_id": cmt, "target_ids": cites}),
+            ("mark_moments_read", {"moment_ids": [mid]}),
+            ("open_dm", {"moment_id": mid, "chat_id": "main"}),
+            ("create_room", {"room": "lab", "title": "Lab", "members": ["carbon"], "workspace": "ws"}),
+            ("room_info", {"room": "lab"}),
+            ("add_room_member", {"room": "lab", "member_id": "astra"}),
+            ("remove_room_member", {"room": "lab", "member_id": "astra"}),
+            ("set_room_workspace", {"room": "lab", "workspace": None}),
+        ]
+        check_calls(self, parameters, calls)
+        for action, args in calls:
+            with self.subTest(action=action):
+                self.assertTrue(self._act("carbon", action, args, "w-2")[0].ok)
+            for name in parameters[action].get("required", ()):
+                # These three do something else without it: a title names the room, nothing is marked, a workspace is unbound.
+                if action not in ("create_room", "mark_moments_read", "set_room_workspace"):
+                    with self.subTest(action=action, without=name), self.assertRaises((TypeError, ValueError, KeyError)):
+                        self._act("carbon", action, {k: v for k, v in args.items() if k != name}, "w-2")
 
 
 class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
