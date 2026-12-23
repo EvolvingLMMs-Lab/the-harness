@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from harness_agent.runtime.core_model import ClaudeCommand, ModelCallError, body_with_actions
+from harness_agent.runtime.core_model import ClaudeCommand, ModelCallError
+from harness_agent.runtime.model_front import DeclaredAction, Identity, Shown, build_model_input, read_answer
 
 MODEL = "claude-opus-5-6"
 # Says back what it was given, the way the command prints a result; `{change}` makes it say something else.
@@ -51,19 +52,31 @@ class ClaudeCommandTests(unittest.TestCase):
     def test_the_body_goes_in_on_standard_input_and_the_answer_comes_back_as_it_is(self):
         body = "一段很长的描述\n" * 20000  # longer than any Windows command line
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "x", "ANTHROPIC_API_KEY": "k"}):
-            given = json.loads(self.model()("系统说的话", body, [{"action": "看"}]))
-        self.assertEqual(given["stdin"], body_with_actions(body, [{"action": "看"}]))
-        self.assertTrue(given["stdin"].startswith(body))
-        self.assertIn('{"action": "看"}', given["stdin"])
+            given = json.loads(self.model()("系统说的话", body, '[{"action": "看"}]'))
+        self.assertEqual(given["stdin"], body + '\n\n[{"action": "看"}]')
         self.assertEqual((given["system"], given["files"], given["env"]), ("系统说的话", [], []))
         self.assertNotIn("描述", " ".join(given["argv"]))
         self.assertEqual(given["argv"][given["argv"].index("--model") + 1], MODEL)
         self.assertEqual(given["argv"][given["argv"].index("--tools") + 1], "")
 
+    def test_a_model_input_goes_through_unchanged_and_the_answer_is_read_against_it(self):
+        put = DeclaredAction("架子", "put_note", "Leaves a note.", {
+            "type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
+        given = build_model_input(Identity("ada", "Ada", "我叫 Ada。"), Shown("架子", {"格子": ["一"]}, ("*",)), actions=[put])
+        answer = json.dumps([{"object": "架子", "action": "put_note", "arguments": {"text": "在"}, "references": []}])
+        got = self.folder / "got.json"
+        model = self.model(f"open({str(got)!r}, 'w', encoding='utf-8').write(json.dumps(given)); out['result'] = {answer!r}")
+        text = model(given.system, given.description, given.actions)
+        seen = json.loads(got.read_text(encoding="utf-8"))
+        self.assertEqual((seen["system"], seen["stdin"]), (given.system, f"{given.description}\n\n{given.actions}"))
+        read = read_answer(text, given.offered)
+        self.assertIsNone(read.rejection)
+        self.assertEqual([(a.object_id, a.action, a.arguments) for a in read.actions], [("架子", "put_note", {"text": "在"})])
+
     def test_every_call_is_a_line_in_the_log(self):
-        self.model()("s", "b", [])
+        self.model()("s", "b", "[]")
         with self.assertRaises(ModelCallError):
-            self.model("out['is_error'] = True; out['result'] = 'overloaded'")("s", "b", [])
+            self.model("out['is_error'] = True; out['result'] = 'overloaded'")("s", "b", "[]")
         good, bad = self.log()
         self.assertEqual((good["ok"], good["model"], good["cost_usd"], good["usage"]["output_tokens"], good["agent"]),
                          (True, [MODEL], 0.02, 5, "ada"))
@@ -77,17 +90,17 @@ class ClaudeCommandTests(unittest.TestCase):
                        "out['modelUsage']['claude-haiku-4-5'] = {}", "out = ['not', 'a', 'result']",
                        "sys.stderr.write('please log in'); sys.exit(1)"):
             with self.subTest(change=change), self.assertRaises(ModelCallError):
-                self.model(change)("s", "b", [])
+                self.model(change)("s", "b", "[]")
         self.assertEqual([row["ok"] for row in self.log()], [False] * 9)
 
     def test_a_call_that_hangs_is_given_up_and_one_in_progress_ends_with_the_life(self):
         with self.assertRaisesRegex(ModelCallError, "no answer after"):
-            self.model("time.sleep(60)", timeout_s=1.0)("s", "b", [])
+            self.model("time.sleep(60)", timeout_s=1.0)("s", "b", "[]")
         model, raised = self.model("time.sleep(60)"), []
 
         def call():
             try:
-                model("s", "b", [])
+                model("s", "b", "[]")
             except ModelCallError as error:
                 raised.append(str(error))
 
@@ -99,19 +112,19 @@ class ClaudeCommandTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertIn("stopped", raised[0])
         with self.assertRaises(ModelCallError):
-            model("s", "b", [])
+            model("s", "b", "[]")
 
     def test_nothing_runs_when_no_call_may_be_made_or_the_directory_is_not_empty(self):
         def refuse():
             raise RuntimeError("the limit")
 
         with self.assertRaisesRegex(RuntimeError, "the limit"):
-            self.model(before=refuse)("s", "b", [])
+            self.model(before=refuse)("s", "b", "[]")
         self.assertFalse((self.folder / "model" / "calls.jsonl").exists())
         (self.folder / "model" / "empty").mkdir(parents=True)
         (self.folder / "model" / "empty" / "CLAUDE.md").write_text("do this", encoding="utf-8")
         with self.assertRaisesRegex(ModelCallError, "not empty"):
-            self.model()("s", "b", [])
+            self.model()("s", "b", "[]")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
-"""The model of an identity on the new core: `model(system_text, body_text, actions) -> str`.
+"""The model of an identity on the new core: `model(system_text, body_text, actions_text) -> str`,
+called with the `system`, `description` and `actions` of a `model_front.ModelInput`.
 
 `ClaudeCommand` asks the Claude command line of this computer, under the login it has. One call is one
 process: the system text replaces the tool's own, the body goes in on standard input, the tool has no
@@ -40,12 +41,12 @@ class ModelCallError(RuntimeError):
     """The model gave no answer."""
 
 
-def body_with_actions(body_text: str, actions: Sequence[Any]) -> str:
-    """What the model reads: the body, then the actions in the form the reader of its answer expects.
+def body_with_actions(body_text: str, actions_text: str) -> str:
+    """What the model reads: the body, then the list of actions, both as `model_front.ModelInput` has them.
 
-    THE SEAM for that form: the action list becomes text here and nowhere else.
+    The form of that list is the front's, which also reads the answer (`read_answer`); no other is made here.
     """
-    return f"{body_text}\n\n{json.dumps(list(actions), ensure_ascii=False)}"
+    return f"{body_text}\n\n{actions_text}"
 
 
 def claude_executable() -> str:
@@ -78,9 +79,9 @@ class ClaudeCommand:
         self._running: ProcessTree | None = None
         self._closed = False
 
-    def __call__(self, system_text: str, body_text: str, actions: Sequence[Any]) -> str:
+    def __call__(self, system_text: str, body_text: str, actions_text: str) -> str:
         self._before()
-        body = body_with_actions(body_text, actions).encode("utf-8")
+        body = body_with_actions(body_text, actions_text).encode("utf-8")
         argv = self._argv(system_text)
         at, started = self._clock(), time.monotonic()
         reported: dict[str, Any] = {}
