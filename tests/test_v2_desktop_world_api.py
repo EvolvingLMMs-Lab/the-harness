@@ -56,11 +56,11 @@ class DesktopWorldApiTests(TestCase):
 
     def test_only_named_runtime_modules_are_served_and_paths_cannot_be_changed(self):
         with TemporaryDirectory() as tmp:
-            packages = Path(tmp) / "packages"
-            runtime = packages / "avatar" / "runtime"
+            folder = Path(tmp).resolve() / "avatar" / "0.1.0-abc"
+            runtime = folder / "runtime"
             runtime.mkdir(parents=True)
-            source = packages / "app" / "harness_app" / "host.py"
-            with mock.patch.object(host, "__file__", str(source)):
+            with mock.patch.object(host.sdk, "packages", return_value=[mock.Mock(path=folder)], create=True) as found:
+                found.return_value[0].name = "avatar"
                 for name in ("iris_projection_runtime.mjs", "embodiment_runtime.mjs"):
                     route = host.api[name]
                     with self.assertRaisesRegex(ValueError, "unavailable"):
@@ -75,11 +75,13 @@ class DesktopWorldApiTests(TestCase):
     def test_runtime_redirected_outside_installed_package_is_unavailable(self):
         # Simulate a directory junction even on hosts without symlink privileges.
         name = "iris_projection_runtime.mjs"
-        source = Path(host.__file__).resolve()
-        other = source.parent / name
+        folder = Path(host.__file__).resolve().parent
+        package = mock.Mock(path=folder)
+        package.name = "avatar"
         with (
+            mock.patch.object(host.sdk, "packages", return_value=[package], create=True),
             mock.patch.object(Path, "is_file", return_value=True),
-            mock.patch.object(Path, "resolve", side_effect=[source, other]),
+            mock.patch.object(Path, "resolve", side_effect=[folder, folder.parent / name]),
             self.assertRaisesRegex(ValueError, "unavailable"),
         ):
             host.api[name](self.server, {})
