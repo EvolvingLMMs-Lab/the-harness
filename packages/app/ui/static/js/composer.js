@@ -22,6 +22,7 @@ import { label } from './keys.js'
 import * as models from './models.js'
 import * as onboarding from './onboarding.js'
 import * as plugins from './plugins.js'
+import * as voice from './voice.js'
 
 const drafts = perChat('draft')
 const state = new Map() // "identity/chat" -> {files: [attachment], editing: queued id | null}
@@ -37,11 +38,12 @@ let sources = { status: null, models: [], found: null, read: false } // what the
 
 export function frameHtml() {
     return `<div class="pg-queue" hidden></div><div class="pg-approval-bar" hidden></div>
-    <form class="pg-compose"><div class="pg-atts" hidden></div><div class="pg-ac" hidden role="listbox"></div><textarea rows="1" placeholder="${tt('输入消息，@ 引用上下文，/ 调起命令…', 'Ask anything, @ to mention, / for actions…')}" aria-label="${tt('消息', 'Message')}"></textarea>
+    <form class="pg-compose"><div class="pg-atts" hidden></div><div class="pg-ac" hidden role="listbox"></div>${voice.voiceBarHtml()}<textarea rows="1" placeholder="${tt('输入消息，@ 引用上下文，/ 调起命令…', 'Ask anything, @ to mention, / for actions…')}" aria-label="${tt('消息', 'Message')}"></textarea>
       <div class="pg-tools">${ic('plus', tt('添加文件', 'Attach files'), { act: 'attach' })}<input type="file" multiple hidden tabindex="-1" aria-hidden="true">`
         + `<button type="button" class="pick model" data-act="model-pick" data-tip="${tt('模型', 'Model')}"></button><button type="button" class="pick effort" data-act="effort-pick" data-tip="${tt('思考强度', 'Reasoning effort')}" hidden></button>`
         + `<span class="grow"></span>`
         + `<button type="button" class="pick mode" data-act="mode-pick" data-tip="${tt('权限模式', 'Permission mode')}"></button>`
+        + `<button type="button" class="voice-mic" data-act="voice-mic" aria-label="${tt('语音输入（点击开始/结束）', 'Voice dictation (click or ⌥Space)')}" data-tip="${tt('语音输入（点击开始/结束）', 'Voice dictation (click or ⌥Space)')}" data-keys="⌥Space" aria-pressed="false">${icon('mic')}</button>`
         + `<button type="button" class="stop" data-act="turn-stop" aria-label="${tt('停止', 'Stop')}" data-tip="${tt('停止', 'Stop')}" data-keys="Esc" hidden>${icon('stop')}</button>`
         + `<button type="submit" class="send" disabled aria-label="${tt('发送', 'Send')}" data-tip="${tt('发送', 'Send')}" data-keys="${label('enter')}">${icon('send')}</button></div></form>`
 }
@@ -797,6 +799,76 @@ export function mount(app) {
         if (e.target.tagName !== 'TEXTAREA' || e.isComposing || e.keyCode === 229) return
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); queueSave(app) }
     })
+
+    // ── Desktop voice input (ChatGPT Desktop / Doubao Desktop style):
+    // Click mic or press Option+Space to toggle inline waveform dictation -> transcribes into composer textarea;
+    // click ✓ or Option+Space to finish, ✕ or Esc to cancel. ──
+    const insertVoiceText = (text) => {
+        if (!text) return
+        insertText(text)
+    }
+    const sendVoiceText = async (text) => {
+        if (!text) return
+        const existing = area().value.trim()
+        const combined = existing ? `${existing} ${text}` : text
+        await send(app, combined)
+    }
+    const toggleDictation = () => {
+        if (voice.isRecording()) voice.stopRecording({ onTranscript: insertVoiceText })
+        else if (!voice.isTranscribing()) voice.startRecording(insertVoiceText)
+    }
+    const micBtn = form.querySelector('.voice-mic')
+    const cancelBtn = form.querySelector('.vb-cancel')
+    const doneBtn = form.querySelector('.vb-done')
+    const sendVoiceBtn = form.querySelector('.vb-send')
+    if (micBtn) {
+        micBtn.addEventListener('click', (e) => {
+            e.preventDefault()
+            toggleDictation()
+        })
+    }
+    if (cancelBtn) {
+        cancelBtn.addEventListener('click', (e) => {
+            e.preventDefault()
+            voice.stopRecording({ cancel: true })
+            focus()
+        })
+    }
+    if (doneBtn) {
+        doneBtn.addEventListener('click', (e) => {
+            e.preventDefault()
+            voice.stopRecording({ onTranscript: insertVoiceText })
+        })
+    }
+    if (sendVoiceBtn) {
+        sendVoiceBtn.addEventListener('click', (e) => {
+            e.preventDefault()
+            voice.stopRecording({ onTranscript: sendVoiceText })
+        })
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && voice.isRecording()) {
+                e.preventDefault()
+                voice.stopRecording({ cancel: true })
+                focus()
+                return
+            }
+            if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && voice.isRecording()) {
+                e.preventDefault()
+                voice.stopRecording({ onTranscript: sendVoiceText })
+                return
+            }
+            if (e.altKey && e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                if (e.repeat) { e.preventDefault(); return }
+                e.preventDefault()
+                toggleDictation()
+            }
+        })
+    }
+    voice.onVoiceState(() => voice.syncComposerButtons())
+    voice.syncComposerButtons()
+    voice.warmUp()
 }
 
 // The chat that is open changed: its own draft and attachments.
