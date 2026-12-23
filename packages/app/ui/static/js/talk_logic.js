@@ -19,6 +19,15 @@ function ordered(messages) {
     })
 }
 
+// A message's words on one line of a list, without the marks its bubble draws from.
+export const plain = text => String(text || '')
+    .replace(/```[^\n]*\n?/g, '')
+    .replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, '$1')
+    .replace(/`([^`\n]*)`/g, '$1')
+    .replace(/(\*\*|~~)(?=\S)(.+?)\1/g, '$2')
+    .replace(/^\s*(?:#{1,6}|>|[-*+])\s+/gm, '')
+    .replace(/\s+/g, ' ').trim()
+
 // The public conversation contains only exchanges visible to the owner.
 // Tool traces, background records and reasoning belong to the workspace.
 export function directMessages(rows, id, previous = []) {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 globalThis.location = { search: '' }
 const {
-    roomAccess, roomPeople, roomWorkspaces, createRoom, updateRoom,
+    roomAccess, roomPeople, roomWorkspaces, createRoom, updateRoom, roomTitle, removable, canAdd,
 } = await import('./room_access.js')
 
 const lobby = {
@@ -146,5 +146,20 @@ describe('Room-specific access', () => {
             commonsAct: async () => ack(blue),
         }
         await assert.rejects(createRoom(api, { title:'Blue', members:['a','b'], workspace:'repo' }))
+    })
+    it('names an unnamed room by who is in it, and never like one that exists', () => {
+        const people = ['a','b','c','d'].map(id => ({ id, name:id.toUpperCase() }))
+        const two = roomTitle(people.slice(0,2), false)
+        assert.match(two, /^A.+B$/)
+        assert.notEqual(roomTitle(people, false), roomTitle(people.slice(0,3), false))
+        assert.equal(roomTitle(people.slice(0,2), false, [two.toLowerCase(), two + ' 2']), two + ' 3')
+        assert.equal(roomTitle([], false), '')
+        assert.ok(roomTitle([], true))
+    })
+    it('offers in and out only where the room takes it', () => {
+        const info = { ...blue, creator:'a', members:['owner','a','b'] }
+        assert.deepEqual(removable(info), ['b'])
+        assert.deepEqual([canAdd(info), canAdd(lobby), canAdd({ ...info, can_manage:false }), canAdd(null)], [true,false,false,false])
+        assert.deepEqual(removable({ ...info, can_manage:false }), [])
     })
 })

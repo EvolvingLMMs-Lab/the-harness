@@ -1303,11 +1303,9 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .dlg .eff-custom { display: flex; align-items: center; gap: 10px; margin: 4px 0 2px; font-size: var(--fs-13); color: var(--ar-muted); }
 .dlg .eff-custom > span { flex: none; min-width: 60px; }
 .dlg .eff-custom input.field { flex: 1; min-width: 0; font-family: var(--ar-mono); font-size: var(--fs-13); }
-.dlg .row { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
-.dlg .res { font: 400 var(--fs-13) var(--ar-mono); color: var(--ar-muted); min-width: 0; overflow-wrap: anywhere; }
+.dlg .row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+.dlg .res { margin-right: auto; font: 400 var(--fs-13) var(--ar-mono); color: var(--ar-muted); min-width: 0; overflow-wrap: anywhere; }
 .btn { padding: 7px 16px; background: var(--ar-accent); color: var(--on-accent); font: 600 var(--fs-13) var(--ar-body); }
-.dlg .btn { margin-left: auto; }
-.dlg .btn.quiet { margin-left: 0; }
 .btn.quiet { background: none; color: var(--ar-muted); border: 1px solid var(--line-card); padding: 6px 15px; }
 .btn.quiet:hover:not(:disabled) { color: var(--ar-fg); border-color: var(--ar-fg); }
 .btn.danger { background: var(--ar-outcome-failed); color: var(--on-danger); }

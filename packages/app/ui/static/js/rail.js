@@ -103,7 +103,7 @@ export function mountRail(app, body, go, openWork) {
             <button class="b" data-jump>${tt('查看对话', 'Open thread')}</button>
             <button class="b" data-deny>${tt('拒绝', 'Deny')}</button>
             <button class="b" data-allow>${tt('批准一次', 'Allow once')}</button></section>`).join('')
-            || `<p>${tt('没有待审批的请求', 'No pending requests')}</p>`)
+            || `<p>${tt('空', 'Empty')}</p>`)
         panel.querySelectorAll('section').forEach((section, index) => {
             const { i, item } = rows[index]
             section.onclick = async e => {

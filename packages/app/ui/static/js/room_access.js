@@ -1,13 +1,13 @@
 // The owner manages a single Commons room. Presence is not a membership grant.
 import { agent } from './api.js'
 import { esc, tt } from './i18n.js'
-import { dialog, closeDialog, radios, selectTriggerHtml, wireSelect } from './ui.js'
+import { dialog, closeDialog, selectTriggerHtml, wireSelect } from './ui.js'
+import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
 
 const unsupported = () => tt('请更新服务端以指定成员或绑定工作区', 'Update the host to select members or link a workspace')
 const conflict = () => tt('群设置已变更，请重新打开核对', 'Room settings changed. Reopen to check.')
 const everyone = () => tt('全体成员', 'Everyone')
-const selected = () => tt('指定成员', 'Selected members')
 const noWorkspace = () => tt('未绑定', 'Not linked')
 const names = ids => [...new Set(ids.filter(id => id !== 'owner'))]
 const isId = id => typeof id === 'string' && !!id.trim()
@@ -139,8 +139,11 @@ function roster(app, presence, members = []) {
     return [...people.values()]
 }
 
+const face = p => `<i class="ra-face">${renderAvatarHtml(p,{ size:32 })}</i>`
+const nameOf = p => p.name || p.id
+
 function person(p) {
-    return `${renderAvatarHtml(p,{ size:30 })}<span>${esc(p.name || p.id)}</span>`
+    return `${face(p)}<span>${esc(nameOf(p))}</span>`
 }
 
 function workspaceField(value = '', disabled = false) {
@@ -152,57 +155,110 @@ function workspaceField(value = '', disabled = false) {
 
 function footer(action) {
     return `<div role="alert" class="ra-error"></div>
-        <div class="row"><button class="btn quiet" data-no>${action ? tt('取消','Cancel') : tt('完成','Done')}</button>
-        ${action ? `<button class="btn" data-yes data-default disabled>${action}</button>` : ''}</div>`
+        <div class="row"><button type="button" class="btn quiet" data-no>${action ? tt('取消','Cancel') : tt('完成','Done')}</button>
+        ${action ? `<button type="button" class="btn" data-yes data-default disabled>${action}</button>` : ''}</div>`
 }
 
-export function newRoomDialog(app) {
+// Who is in it when nobody names the room: the first three, and how many when there are more.
+export function roomTitle(people, everybody, taken = []) {
+    const names = people.map(nameOf)
+    const base = everybody ? everyone() : names.length <= 3 ? names.join(tt('、', ', '))
+        : tt(`${names.slice(0,3).join('、')}等 ${names.length} 人`, `${names.slice(0,3).join(', ')} +${names.length - 3}`)
+    const used = new Set(taken.filter(Boolean).map(s => s.toLowerCase()))
+    let title = base.slice(0,110), n = 1
+    while (title && used.has(title.toLowerCase())) title = `${base.slice(0,110)} ${++n}`
+    return title
+}
+
+// Who is chosen sits in the field as names; everyone who fits what is typed after them is listed
+// below. `all`: a first row that stands for everybody, those who come later too.
+function peoplePicker(host, { people, chosen = [], all = false, onChange }) {
+    const search = tt('搜索伙伴','Search partners')
+    const picked = new Set(chosen)
+    let everybody = false
+    host.innerHTML = `<div class="ra-tokens"><input type="text" autocomplete="off" spellcheck="false" aria-label="${search}"></div>
+        <div class="ra-members" role="listbox" aria-multiselectable="true" aria-label="${tt('伙伴','Partners')}"></div>`
+    const field = host.querySelector('.ra-tokens'), list = host.querySelector('.ra-members'), find = host.querySelector('input')
+    const row = (id, on, html, off) => `<button type="button" role="option" data-pick="${esc(id)}" aria-selected="${on}"${off ? ' disabled' : ''}>${html}<b class="ra-tick">${on ? icon('check',14) : ''}</b></button>`
+    const token = (id, name, html) => `<button type="button" class="ra-token" data-pick="${esc(id)}" aria-label="${tt('移除','Remove')} ${esc(name)}">${html}<span>${esc(name)}</span>${icon('close',9)}</button>`
+    const group = `<i class="ra-face">${icon('users',14)}</i>`
+    function draw() {
+        const q = find.value.trim().toLowerCase()
+        const shown = people.filter(p => [p.name,p.id].some(s => String(s || '').toLowerCase().includes(q)))
+        const focus = list.contains(document.activeElement) ? document.activeElement.dataset.pick : null
+        const top = list.scrollTop
+        list.innerHTML = (all && !q ? row('', everybody, `${group}<span>${everyone()}</span>`) : '')
+            + shown.map(p => row(p.id, everybody || picked.has(p.id), person(p), everybody)).join('')
+            || `<div class="ra-none">${tt('空','Empty')}</div>`
+        list.scrollTop = top
+        if (focus !== null) [...list.children].find(b => b.dataset.pick === focus)?.focus({ preventScroll:true })
+        for (const old of field.querySelectorAll('.ra-token')) old.remove()
+        find.insertAdjacentHTML('beforebegin', everybody ? token('', everyone(), group)
+            : [...picked].map(id => people.find(p => p.id === id)).filter(Boolean).map(p => token(p.id, nameOf(p), face(p))).join(''))
+        find.placeholder = everybody || picked.size ? '' : search
+        field.scrollTop = field.scrollHeight
+        onChange()
+    }
+    function flip(id) {
+        if (!id) everybody = !everybody
+        else if (!picked.delete(id)) picked.add(id)
+        draw()
+    }
+    find.oninput = draw
+    find.onkeydown = e => {
+        if (e.isComposing) return
+        if (e.key === 'Backspace' && !find.value && (everybody || picked.size)) return flip(everybody ? '' : [...picked].pop())
+        if (e.key !== 'Enter' || !find.value.trim()) return
+        e.preventDefault()
+        e.stopPropagation()
+        list.querySelector('[data-pick]:not(:disabled)')?.click()
+    }
+    host.addEventListener('click', e => {
+        const b = e.target.closest('[data-pick]')
+        if (!b) return e.target === field && find.focus()
+        const typed = !!find.value
+        find.value = ''
+        flip(b.dataset.pick)
+        if (typed || field.contains(e.target) || !b.isConnected && document.activeElement === document.body) find.focus()
+    })
+    return { draw, find, get everybody() { return everybody },
+        get people() { return everybody ? people : people.filter(p => picked.has(p.id)) } }
+}
+
+// `members`: who is chosen when it opens.
+export function newRoomDialog(app, { members = [] } = {}) {
     return new Promise(resolve => {
-        let answer = null, busy = false
-        const d = dialog(`<h5>${tt('新建共享群聊','New shared room')}</h5>
-            <label><span>${tt('群聊名称','Room name')}</span><input class="field" maxlength="120" autocomplete="off" autofocus></label>
-            <div class="ra-mode" role="radiogroup" aria-label="${tt('可见范围','Who has access')}">
-                <button type="button" role="radio" aria-checked="true" data-mode="explicit">${selected()}</button>
-                <button type="button" role="radio" aria-checked="false" data-mode="open_default">${everyone()}</button>
-            </div>
-            <div class="ra-members"></div>
-            <div class="ra-state" role="status">${tt('加载中…','Loading…')}</div>
-            ${workspaceField('', true)}
+        let answer = null, busy = false, ready = false, supported = false, picker, taken = []
+        const d = dialog(`<h5>${tt('新建群聊','New group')}</h5>
+            <div class="ra-body"><div class="ra-none">${tt('加载中…','Loading…')}</div></div>
             ${footer(tt('创建','Create'))}`, { onClose:() => resolve(answer) })
         d.classList.add('ra-dialog')
-        const submit = d.querySelector('[data-yes]'), name = d.querySelector('.field')
-        const group = d.querySelector('.ra-members'), state = d.querySelector('.ra-state')
-        const error = d.querySelector('.ra-error')
-        const workspace = wireSelect(d.querySelector('.ra-workspace'), { options:roomWorkspaces(app.life?.places) })
-        const restricted = () => d.querySelector('[aria-checked=true]').dataset.mode === 'explicit'
-        const chosen = () => [...group.querySelectorAll('input:checked')].map(el => el.value)
-        let ready = false, supported = false
+        const submit = d.querySelector('[data-yes]'), error = d.querySelector('.ra-error'), box = d.querySelector('.ra-body')
+        let name, workspace
         function update() {
-            const count = chosen().length
-            group.hidden = !supported || !restricted()
-            if (ready) state.textContent = restricted()
-                ? !supported ? unsupported() : !group.children.length ? tt('暂无伙伴','No partners') : tt(`已选 ${count} 人`, `${count} selected`)
-                : tt('本机公共空间全员可见','Visible to everyone in local Commons')
-            submit.disabled = busy || !ready || !name.value.trim() || restricted() && (!supported || !count)
+            const people = picker.people
+            name.placeholder = roomTitle(people, picker.everybody, taken) || tt('群聊名称','Group name')
+            submit.disabled = busy || !ready || !people.length || !picker.everybody && !supported
         }
         d.querySelector('[data-no]').onclick = closeDialog
-        radios(d.querySelector('.ra-mode'), update)
-        d.oninput = update
         agent.commons('lounge', { limit:1 }).then(data => {
             if (!d.isConnected) return
-            if (!data?.room?.id) { state.textContent = tt('群聊服务未连接','Rooms unavailable'); return }
+            if (!data?.room?.id) { box.innerHTML = `<div class="ra-none">${tt('群聊服务未连接','Rooms unavailable')}</div>`; return }
             supported = !!roomAccess(data)
+            taken = (data.rooms || []).flatMap(r => [r.id,r.title])
+            const title = tt('群聊名称','Group name')
+            box.innerHTML = `<label class="ra-field"><span>${title}</span><input class="field ra-name" maxlength="120" autocomplete="off"></label><div class="ra-pick"></div>${workspaceField('', !supported)}`
+            name = box.querySelector('.ra-name')
+            picker = peoplePicker(box.querySelector('.ra-pick'), { people:roster(app, data.members), chosen:members, all:true, onChange:() => picker && update() })
+            workspace = wireSelect(box.querySelector('.ra-workspace'), { options:roomWorkspaces(app.life?.places) })
             ready = true
-            if (supported) {
-                group.innerHTML = roster(app, data.members).map(p =>
-                    `<label class="check"><input type="checkbox" value="${esc(p.id)}">${person(p)}</label>`).join('')
-                workspace.setDisabled(false)
-            }
-            update()
+            picker.draw()
+            if (!supported) error.textContent = unsupported()
+            picker.find.focus()
         })
         submit.onclick = async () => {
             if (submit.disabled || busy) return
-            const input = { title:name.value, members:restricted() ? chosen() : null, workspace:workspace.value }
+            const input = { title:name.value.trim() || name.placeholder, members:picker.everybody ? null : picker.people.map(p => p.id), workspace:workspace.value }
             busy = true
             error.textContent = ''
             d.inert = true
@@ -218,6 +274,36 @@ export function newRoomDialog(app) {
             }
         }
     })
+}
+
+export const canAdd = info => !!info?.can_manage && info.membership_mode === 'explicit'
+export const removable = info => info ? info.members.filter(id => canEditMember(info,id)) : []
+
+// Each is a write of its own, so who went in stays when a later one is refused.
+export function addMembersDialog(app, room, info, presence, onChanged) {
+    const inside = new Set(info.members)
+    const people = roster(app, presence, info.members).filter(p => !inside.has(p.id))
+    const d = dialog(`<h5>${tt('添加成员','Add members')}</h5><div class="ra-pick"></div>${footer(tt('添加','Add'))}`)
+    d.classList.add('ra-dialog')
+    const submit = d.querySelector('[data-yes]'), error = d.querySelector('.ra-error')
+    const picker = peoplePicker(d.querySelector('.ra-pick'), { people, onChange:() => { if (picker) submit.disabled = !picker.people.length } })
+    picker.draw()
+    picker.find.focus()
+    d.querySelector('[data-no]').onclick = closeDialog
+    submit.onclick = async () => {
+        if (d.inert || submit.disabled) return
+        d.inert = true
+        error.textContent = ''
+        try {
+            for (const p of picker.people) await updateRoom(agent, room, 'add_room_member', p.id)
+            if (d.isConnected) closeDialog()
+        } catch (e) {
+            error.textContent = e.message
+        } finally {
+            d.inert = false
+            onChanged()
+        }
+    }
 }
 
 export function manageRoomDialog(app, room, presence, onChanged) {
