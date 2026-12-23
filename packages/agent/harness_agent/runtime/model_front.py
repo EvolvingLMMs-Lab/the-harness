@@ -10,20 +10,28 @@ itself to it; the records that arrived there since it last looked, with who did 
 its own things there that nothing has followed yet; the recent content of the conversation, when it is
 in one; the actions declared there.
 
-What may appear for the audience at hand (``may_appear``). The only information used is the visibility
-the records and views carry, a list of party ids or ``"*"``:
+What may appear in front of whom (``may_appear``), one rule for a thing, a neighbour with its actions, a
+record, an own thing, and any part of a view or a record that carries its own ``vis``:
 
 * the audience at hand is everyone but the agent who can see the conversation it is in; there is none
   when it is in no conversation or in one that everybody can see;
-* public content (``"*"``) always may appear;
-* content the agent itself cannot see never may;
-* content only the agent is party to may appear;
-* any other content may appear only when every member of the audience at hand was a party to it, that is,
-  could see it or did it. Without an audience at hand it may not.
+* public content (``"*"``) always may appear, and content the agent itself cannot see never may;
+* content nobody but the agent is party to may appear, unless it was put into another place. Who did a
+  record is a party to it and to every part of it, listed or not; when that is not known, content that lists
+  nobody but the agent stays out;
+* content that others are party to is private to them. It may appear only when it belongs to the very
+  conversation the agent is in and everyone in the audience at hand is party to it.
 
-It applies to the thing, each neighbour with its actions, each record, each own thing, and to any part of
-a view or a record that carries its own ``vis``. A part without one is as visible as the whole it is in,
-so content is only as well kept apart as the visibility its object wrote on it.
+Where content belongs: a record says so by the place it declares it wrote in. A record that declares none, a
+neighbour, or a part of a view has no such field; it is taken to belong to the conversation only when it names
+that conversation's id and exactly the same parties are party to it. What cannot be told stays out.
+
+A record is judged by every visibility written on it as a whole (the event's, its payload's, its arguments',
+its result's, its receipt's): each has to allow it, or nothing of the record appears. When only a part of a
+record is kept out, the ids, addresses and error text that cannot be told apart from that part go with it, and
+the id of a place whose record was kept out, or of a neighbour that was, is not written anywhere else either.
+With no conversation at hand, a record someone else left for the agent in a private place is one line: who,
+and the id of the place.
 """
 
 from __future__ import annotations
@@ -33,14 +41,15 @@ import math
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from harness_agent.places.world_substrate import USED, WROTE, WROTE_IN, WorldEvent, WorldWrite, declared_use, declared_write
 
 EVERYONE = "*"
 
-# The most characters of conversation put in front of the model. A resource limit, not a behaviour: it is
+# The most characters of each part that grows with time: the conversation, what arrived since the agent last
+# looked, and its own things not used yet, each on its own. A resource limit, not a behaviour: it is
 # the runtime's own size for the recent part of a conversation that stays in a prompt, KEEP_MIN_TOKENS
 # (10,000 tokens, harness/runtime/decision/loop.py), at the 4 characters a token the runtime estimates
 # with (harness/runtime/decision/messages.py). Text of about one token a character stays within that
@@ -70,7 +79,7 @@ _WORDS: dict[str, dict[str, str]] = {
         "own": "你自己留下、还没被用上的东西", "conversation": "这段对话最近的内容",
         "name": "名字", "id": "编号", "you": "你", "unknown": "不清楚是谁", "failed": "没有做成", "left": "留下了",
         "left_in": "留在", "used": "用到了", "about": "有关的", "empty": "空", "yes": "是", "no": "否",
-        "cut": "（前面略去）", "colon": "：", "comma": "，", "semi": "；", "open": "（", "close": "）",
+        "cut": "（前面略去）", "arrived_in": "在 {place} 来了东西", "colon": "：", "comma": "，", "semi": "；", "open": "（", "close": "）",
     },
     "en": {
         "identity": "Who you are", "place": "Where you are", "arrived": "What arrived here since you last looked",
@@ -78,7 +87,8 @@ _WORDS: dict[str, dict[str, str]] = {
         "conversation": "Recent content of this conversation",
         "name": "Name", "id": "Id", "you": "you", "unknown": "unknown", "failed": "failed", "left": "Left",
         "left_in": "Left in", "used": "Used", "about": "About", "empty": "empty", "yes": "yes", "no": "no",
-        "cut": "(earlier part left out) ", "colon": ": ", "comma": ", ", "semi": "; ", "open": " (", "close": ")",
+        "cut": "(earlier ones left out) ", "arrived_in": "something arrived in {place}",
+        "colon": ": ", "comma": ", ", "semi": "; ", "open": " (", "close": ")",
     },
 }
 
@@ -109,10 +119,11 @@ class Shown:
 
 @dataclass(frozen=True)
 class Arrival:
-    """A record, and the party that did it (an id; ``""`` when the records do not say)."""
+    """A record, and the party that did it: an id, ``""`` when the records do not say, ``None`` when it came from
+    outside and from no party (``world_substrate.who_did``)."""
 
     event: WorldEvent
-    who: str
+    who: str | None
 
 
 @dataclass(frozen=True)
@@ -126,7 +137,10 @@ class Said:
 
 @dataclass(frozen=True)
 class Conversation:
-    """The conversation the agent is in: its id, who can see it, and its messages, oldest first."""
+    """The conversation the agent is in: its id, who can see it, and its messages, oldest first.
+
+    ``id`` is the one records declare as the place they wrote in (``wrote_in``).
+    """
 
     id: str
     vis: tuple[str, ...]
@@ -181,7 +195,6 @@ class Answer:
 
 
 REJECTED_UNPARSEABLE = "unparseable"
-REJECTED_EXTRA_TEXT = "text_around_the_list"
 REJECTED_FORM = "wrong_form"
 REJECTED_NOT_OFFERED = "not_offered"
 REJECTED_ARGUMENTS = "wrong_arguments"
@@ -199,29 +212,123 @@ def audience_at_hand(agent_id: str, conversation: Conversation | None) -> frozen
     return frozenset(conversation.vis) - {agent_id}
 
 
-def may_appear(vis: Iterable[str], agent_id: str, audience: frozenset[str], *, who: str | None = None) -> bool:
+def _parties(vis: Iterable[str], agent_id: str, who: str | None) -> frozenset[str]:
+    """Who besides the agent is party to content: those who can see it and whoever did it."""
+    return (frozenset(vis) | ({who} if who else frozenset())) - {agent_id}
+
+
+def may_appear(vis: Iterable[str], agent_id: str, audience: frozenset[str], *, who: str | None = None,
+               here: bool | None = None) -> bool:
     """Whether content with this visibility may be put in front of the agent for this audience (module docstring).
 
-    ``who`` did it: a party to it even when the visibility does not list them. ``None`` for a thing, which
-    nobody did; ``""`` when it is not known who did it, and then content that lists nobody but the agent
-    stays out, since whose it was cannot be told.
+    ``who`` did it; ``None`` for a thing, which nobody did, and ``""`` when it is not known. ``here`` is whether
+    it belongs to the conversation at hand: ``False`` when it belongs to another place, ``None`` when it does
+    not say.
     """
-    parties = set(vis)
-    if EVERYONE in parties:
+    listed = frozenset(vis)
+    if EVERYONE in listed:
         return True
-    if agent_id not in parties and who != agent_id:
+    if here is False or (agent_id not in listed and who != agent_id):
         return False
-    others = (parties | ({who} if who else set())) - {agent_id}
+    others = _parties(listed, agent_id, who)
     if not others:
         return who != ""
-    return bool(audience) and audience <= others
+    return here is True and bool(audience) and audience <= others
+
+
+def _strings(value: Any) -> Iterable[str]:
+    """Every string in a structure, the names of its fields included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for key, part in value.items():
+            yield from _strings(key)
+            yield from _strings(part)
+    elif isinstance(value, (list, tuple)):
+        for part in value:
+            yield from _strings(part)
+
+
+def _readable(vis: Any) -> bool:
+    return isinstance(vis, (list, tuple)) and all(isinstance(v, str) for v in vis)
+
+
+def _visibilities(ev: WorldEvent) -> list[Any]:
+    """Every visibility written on a record as a whole, in whichever of its layers."""
+    receipt = ev.payload.get("receipt")
+    layers = [ev.payload, ev.payload.get("args"), ev.payload.get("data"), receipt]
+    if isinstance(receipt, Mapping):
+        layers.append(receipt.get("data"))
+    return [ev.vis, *(layer["vis"] for layer in layers if isinstance(layer, Mapping) and "vis" in layer)]
+
+
+@dataclass(frozen=True)
+class _AtHand:
+    """Where the agent is, and the rule of ``may_appear`` applied to each kind of content there."""
+
+    agent_id: str
+    audience: frozenset[str]
+    conversation_id: str  # "" when it is in none
+    place_id: str
+
+    def _same_parties(self, vis: Iterable[str], who: str | None) -> bool:
+        return bool(self.audience) and _parties(vis, self.agent_id, who) == self.audience
+
+    def _names_it(self, strings: Iterable[str]) -> bool:
+        return bool(self.conversation_id) and self.conversation_id in strings
+
+    def shows_thing(self, shown: Shown) -> bool:
+        same = self._same_parties(shown.vis, None)
+        # The thing it went to is where it is; of another thing, only the conversation itself is.
+        here = shown.id == self.conversation_id or (
+            same and (shown.id == self.place_id or self._names_it(_strings(shown.view))))
+        return may_appear(shown.vis, self.agent_id, self.audience, here=here or None)
+
+    def shows_part(self, part: Mapping[str, Any], who: str | None, inside: bool) -> bool:
+        """``part`` carries its own ``vis``; ``inside`` is whether what it is in belongs to the conversation."""
+        vis = part["vis"]
+        if not _readable(vis):
+            return False
+        here = self._same_parties(vis, who) and (inside or self._names_it(_strings(part)))
+        return may_appear(vis, self.agent_id, self.audience, who=who, here=here or None)
+
+    def belongs(self, ev: WorldEvent, who: str) -> bool | None:
+        """Whether a record belongs to the conversation at hand; ``None`` when it does not say where it belongs."""
+        wrote, wrote_in = declared_write(ev) or ((), "")
+        if self._names_it((wrote_in, *wrote)) or wrote_in == self.place_id:
+            return True
+        if wrote_in:
+            return False
+        return (self._same_parties(ev.vis, who) and self._names_it(ev.target_ids)) or None
+
+    def shows_record(self, ev: WorldEvent, who: str) -> bool:
+        here = self.belongs(ev, who)
+        return all(_readable(vis) and may_appear(vis, self.agent_id, self.audience, who=who, here=here)
+                   for vis in _visibilities(ev))
+
+    def announced_place(self, ev: WorldEvent, who: str) -> str:
+        """The private place a kept-out record was left in for the agent, when that is to be said; else ``""``."""
+        if self.conversation_id or who in ("", self.agent_id):
+            return ""
+        addressed = all(_readable(vis) and not {self.agent_id, EVERYONE}.isdisjoint(vis) for vis in _visibilities(ev))
+        return (declared_write(ev) or ((), ""))[1] if addressed else ""
+
+
+def _at_hand(agent_id: str, place_id: str, conversation: Conversation | None) -> _AtHand:
+    return _AtHand(agent_id, audience_at_hand(agent_id, conversation), conversation.id if conversation is not None else "",
+                   place_id)
+
+
+def record_appears(ev: WorldEvent, who: str | None, agent_id: str, place_id: str, conversation: Conversation | None) -> bool:
+    """Whether ``build_model_input`` writes a record that arrived, for an agent at ``place_id`` in ``conversation``."""
+    return _at_hand(agent_id, place_id, conversation).shows_record(ev, who)
 
 
 # -- instructions about behaviour -----------------------------------------------------------
 
 
 class BehaviourInstructionError(ValueError):
-    """A system text or an action description tells the agent what to do, how often, or in what style."""
+    """A system text or an action's declaration tells the agent what to do, how often, or in what style."""
 
 
 # This check can only be lexical: it knows phrasings, not meanings. It cannot prove a text free of
@@ -261,26 +368,34 @@ _INSTRUCTIONS: dict[str, re.Pattern[str]] = {
 }
 
 
+def _as_words(name: str) -> str:
+    """An identifier as the words it is made of: ``youShould_reply`` reads as "you Should reply"."""
+    return re.sub(r"[_\-]+", " ", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name))
+
+
 def refuse_behaviour_instructions(system: str, actions: Iterable[DeclaredAction]) -> None:
-    """Raise ``BehaviourInstructionError`` when the system text or an action's prose tells the agent how to behave."""
+    """Raise ``BehaviourInstructionError`` when the system text or any string of a declaration, the names
+    included, tells the agent how to behave."""
     texts = [("the system text", system)]
     for a in actions:
-        texts += [(f"action {a.action!r} of {a.object_id!r}", prose) for prose in (a.description, *_prose(a.parameters))]
+        texts += [(f"action {a.action!r} of {a.object_id!r}", text)
+                  for text in (a.object_id, a.action, a.description, *_strings(a.parameters))]
     for where, text in texts:
-        plain = " ".join(unicodedata.normalize("NFKC", text).replace("’", "'").casefold().split())
-        for kind, pattern in _INSTRUCTIONS.items():
-            found = pattern.search(plain)
-            if found:
-                raise BehaviourInstructionError(f"{where} contains an instruction about {kind}: {found.group()!r}")
+        for reading in dict.fromkeys((text, _as_words(text))):
+            plain = " ".join(unicodedata.normalize("NFKC", reading).replace("’", "'").casefold().split())
+            for kind, pattern in _INSTRUCTIONS.items():
+                found = pattern.search(plain)
+                if found:
+                    raise BehaviourInstructionError(f"{where} contains an instruction about {kind}: {found.group()!r}")
 
 
 # -- declarations: the part of JSON Schema an action's parameters may use ----------------------
 
 _ANNOTATIONS = frozenset({"title", "description", "default", "examples"})
-_CONSTRAINTS = frozenset({
-    "type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf",
-    "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems", "pattern",
-})
+_LIMITS = frozenset({"minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems"})
+_CONSTRAINTS = _LIMITS | {
+    "type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf", "pattern",
+}
 _TYPES = {
     "object": lambda v: isinstance(v, dict),
     "array": lambda v: isinstance(v, list),
@@ -307,18 +422,20 @@ def _types(schema: Mapping[str, Any]) -> list[str]:
     return [named] if isinstance(named, str) else list(named)
 
 
-def _prose(schema: Mapping[str, Any]) -> list[str]:
-    own = [schema[key] for key in ("title", "description") if key in schema]
-    return own + [text for sub in _subschemas(schema) for text in _prose(sub)]
-
-
 def _check_declaration(schema: Any, where: str) -> None:
-    """Refuse a declaration the reader could not hold an answer to: an unknown keyword or type."""
+    """Refuse a declaration the reader could not hold an answer to: an unknown keyword or type, a bad limit."""
     if not isinstance(schema, Mapping):
         raise TypeError(f"{where}: a parameter schema must be a mapping")
     unknown = sorted(set(schema) - _ANNOTATIONS - _CONSTRAINTS)
     if unknown or not set(_types(schema)) <= set(_TYPES):
         raise ValueError(f"{where}: unsupported schema keywords {unknown} or type {schema.get('type')!r}")
+    limits = [schema[key] for key in _LIMITS if key in schema]
+    if not all(map(_TYPES["number"], limits)) or not all(isinstance(name, str) for name in schema.get("required", ())):
+        raise ValueError(f"{where}: a limit must be a number and a required field a name")
+    try:
+        re.compile(schema.get("pattern", ""))
+    except re.error as exc:
+        raise ValueError(f"{where}: pattern {schema['pattern']!r} cannot be used: {exc}") from exc
     for sub in _subschemas(schema):
         _check_declaration(sub, where)
 
@@ -371,12 +488,11 @@ def _misfit(value: Any, schema: Mapping[str, Any], at: str) -> str:
 
 # -- writing --------------------------------------------------------------------------------
 
-# The bookkeeping names of the generic shapes (event, receipt, spec): never written, unless an action
-# takes an argument of that name.
+# The bookkeeping names of the generic shapes (event, receipt, spec, view): never written, at any depth.
 _BOOKKEEPING = frozenset({
     "schema", "seq", "ts", "event_id", "outcome_key", "prev_state_key", "delta_hash", "action_key", "unprocessed_delta",
     "unprocessed_abs", "vis", "caused_by", "struct_links", "cap", "kappa_ext", "kappa_write",
-    "declared_action_count", "spec", "receipt", WROTE, WROTE_IN, USED,
+    "declared_action_count", "spec", "receipt", "object_id", "actor_id", "agent_id", "action_kind", WROTE, WROTE_IN, USED,
 })
 # What a payload wraps an action's arguments and result in; ``_record`` unwraps it.
 _ENVELOPE = frozenset({"ok", "error", "args", "data", "receipt", "artifacts"})
@@ -388,38 +504,50 @@ def _language(text: str) -> str:
     return "zh" if han > len(re.findall(r"[A-Za-z]+", text)) else "en"
 
 
+def _one_line(text: str) -> str:
+    """An id or a name with its line breaks and control characters as spaces, so that it stays on its line."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", text)
+
+
 @dataclass(frozen=True)
 class _Writer:
     """Writes structured content as readable lines, leaving out what may not appear and what is internal."""
 
-    agent_id: str
-    audience: frozenset[str]
+    at: _AtHand
     words: Mapping[str, str]
-    # Names of the arguments the offered actions take: kept as they are, since acting needs them.
-    argument_names: frozenset[str] = field(default_factory=frozenset)
+    # Names of the arguments the offered actions take: spelled as they are, since acting needs them.
+    argument_names: frozenset[str]
+    # The ids of the other places that were kept out, or whose records were.
+    kept_out_places: frozenset[str]
 
     def section(self, title: str, lines: Sequence[str]) -> str:
         return "\n".join([f"## {title}", *lines])
 
-    def who(self, who: str) -> str:
-        return self.words["you"] if who == self.agent_id else who or self.words["unknown"]
+    def heading(self, title: str, of: str) -> str:
+        return f"{title}{self.words['colon']}{_one_line(of)}"
+
+    def who(self, who: str | None) -> str:
+        return self.words["you"] if who == self.at.agent_id else _one_line(who or "") or self.words["unknown"]
 
     def _label(self, key: str) -> str:
-        return key if key in self.argument_names else key.replace("_", " ").strip()
+        return _one_line(key if key in self.argument_names else key.replace("_", " ").strip())
 
-    def kept(self, value: Any) -> Any:
-        """``value`` without internal fields, empty parts, and parts whose own visibility keeps them out."""
+    def kept(self, value: Any, *, who: str | None = None, inside: bool = False, kept_out: list[Any] | None = None) -> Any:
+        """``value`` with its fields in a fixed order, without internal fields, empty parts, and parts whose own
+        visibility keeps them out; those are added to ``kept_out``."""
         if isinstance(value, Mapping):
-            if "vis" in value and "vis" not in self.argument_names:
-                vis = value["vis"]
-                listed = isinstance(vis, (list, tuple)) and all(isinstance(v, str) for v in vis)
-                if not listed or not may_appear(vis, self.agent_id, self.audience):
-                    return None
-            parts = {str(k): self.kept(v) for k, v in value.items() if k in self.argument_names or k not in _BOOKKEEPING}
+            if "vis" in value and not self.at.shows_part(value, who, inside):
+                if kept_out is not None:
+                    kept_out.append(value)
+                return None
+            parts = {str(k): self.kept(v, who=who, inside=inside, kept_out=kept_out)
+                     for k, v in sorted(value.items(), key=lambda field: str(field[0]))
+                     if k not in _BOOKKEEPING and k not in self.kept_out_places}
             return {k: v for k, v in parts.items() if v is not None} or None
         if isinstance(value, (list, tuple)):
-            return [v for v in map(self.kept, value) if v is not None] or None
-        return None if value == "" else value
+            parts = [self.kept(v, who=who, inside=inside, kept_out=kept_out) for v in value]
+            return [v for v in parts if v is not None] or None
+        return None if value == "" or (isinstance(value, str) and value in self.kept_out_places) else value
 
     def _scalar(self, value: Any) -> str:
         return self.words["yes" if value else "no"] if isinstance(value, bool) else str(value)
@@ -457,49 +585,64 @@ class _Writer:
         return " ".join(self._scalar(value).split())
 
     def state(self, shown: Shown) -> Any:
-        """What a thing shows, without its echo of who asked which thing."""
-        return self.kept({k: v for k, v in shown.view.items() if k not in ("object_id", "actor_id")})
+        """What a thing shows."""
+        return self.kept(shown.view, inside=shown.id == self.at.conversation_id)
 
-    def record(self, ev: WorldEvent, head: str) -> list[str]:
+    def record(self, ev: WorldEvent, head: str, who: str) -> tuple[str, str]:
         """A record under ``head``: what was asked, what came of it, and the ids and addresses it concerns."""
         w, payload = self.words, ev.payload
         args = payload.get("args") if isinstance(payload.get("args"), Mapping) else {}
         data = payload.get("data") if isinstance(payload.get("data"), Mapping) else {}
-        content = {**{k: v for k, v in payload.items() if k not in _ENVELOPE}, **data, **args}
-        out = [head]
+        # The record as a whole was judged by every ``vis`` at this level; what is left to judge is its parts.
+        content = {k: v for k, v in {**{k: v for k, v in payload.items() if k not in _ENVELOPE}, **data, **args}.items()
+                   if k != "vis"}
+        inside, kept_out = self.at.belongs(ev, who) is True, []
+        kept = self.kept(content, who=who, inside=inside, kept_out=kept_out)
+        out: list[str] = []
         if payload.get("ok") is False:
-            out.append(f"  - {w['failed']}" + (f"{w['colon']}{self.inline(payload['error'])}" if payload.get("error") else ""))
-        kept = self.kept(content)
+            error = self.kept(payload.get("error"), who=who, inside=inside, kept_out=kept_out)
+            told = error is not None and not kept_out
+            out.append(f"  - {w['failed']}" + (f"{w['colon']}{self.inline(error)}" if told else ""))
         if kept is not None:
             out += self.lines(kept, "  ")
-        wrote, wrote_in = declared_write(ev) or ((), "")
-        used = declared_use(ev)
-        named = {*wrote, wrote_in, *used}
-        about = [t for t in dict.fromkeys((*ev.target_ids, *ev.uris)) if t not in named]
-        for label, ids in (("left", wrote), ("left_in", (wrote_in,) if wrote_in else ()), ("used", used), ("about", about)):
-            if ids:
-                out.append(f"  - {w[label]}{w['colon']}{w['comma'].join(ids)}")
-        return out
+        if not kept_out:
+            wrote, wrote_in = declared_write(ev) or ((), "")
+            used = declared_use(ev)
+            named = {*wrote, wrote_in, *used}
+            about = [t for t in dict.fromkeys((*ev.target_ids, *ev.uris)) if t not in named]
+            for label, ids in (("left", wrote), ("left_in", (wrote_in,)), ("used", used), ("about", about)):
+                written = [_one_line(i) for i in ids if i and i not in self.kept_out_places]
+                if written:
+                    out.append(f"  - {w[label]}{w['colon']}{w['comma'].join(written)}")
+        return head, "".join("\n" + line for line in out)
 
-    def conversation(self, messages: Sequence[Said]) -> list[str]:
-        """The messages that fit in ``CONVERSATION_MAX_CHARS`` as written; the oldest text goes first."""
-        blocks: list[str] = []
-        room = CONVERSATION_MAX_CHARS
-        for said in reversed(messages):
-            ident = f"{self.words['open']}{said.id}{self.words['close']}" if said.id else ""
-            head = f"- {self.who(said.who)}{ident}{self.words['colon']}"
-            body = "\n".join(self.text(said.text, "  ")).strip()
-            separator = len("\n") if blocks else 0
-            if len(head) + len(body) + separator <= room:
-                blocks.append(head + body)
-                room -= len(head) + len(body) + separator
-                continue
-            head += self.words["cut"]
-            left = room - separator - len(head)
+    def message(self, said: Said) -> tuple[str, str]:
+        ident = f"{self.words['open']}{_one_line(said.id)}{self.words['close']}" if said.id else ""
+        return f"- {self.who(said.who)}{ident}{self.words['colon']}", "\n".join(self.text(said.text, "  ")).strip()
+
+    def recent(self, blocks: Sequence[tuple[str, str]]) -> list[str]:
+        """The blocks, each a head and a body, that fit in ``CONVERSATION_MAX_CHARS`` as written; the oldest
+        text goes first, and a mark stands where it was."""
+        fitting: list[tuple[str, str]] = []  # newest first
+        room = CONVERSATION_MAX_CHARS + len("\n")  # each block is counted with one line break, the last has none
+        older = list(blocks)
+        while older and len(older[-1][0]) + len(older[-1][1]) + len("\n") <= room:
+            head, body = older.pop()
+            fitting.append((head, body))
+            room -= len(head) + len(body) + len("\n")
+        written = [head + body for head, body in fitting]
+        while older:  # the newest one that does not fit is cut; the mark takes the place of what is cut
+            head, body = older.pop()
+            head += ("" if head.endswith((" ", "：")) else " ") + self.words["cut"]
+            left = room - len("\n") - len(head)
             if left > 0:
-                blocks.append(head + body[-left:])
-            break
-        return blocks[::-1]
+                return [head + body[-left:], *written[::-1]]
+            if not fitting:
+                return [f"- {self.words['cut'].strip()}"]
+            older = [fitting.pop()]  # no room for the mark: the one after it is cut instead
+            written.pop()
+            room += len(older[0][0]) + len(older[0][1]) + len("\n")
+        return written[::-1]
 
 
 # -- putting it together --------------------------------------------------------------------
@@ -524,7 +667,7 @@ def build_model_input(
     """What the model is given, from the seven inputs of the design and nothing else.
 
     ``own_writes`` may be any writes: only this agent's own, without a follow-up, that touch the place or a
-    neighbour are written. Raises ``BehaviourInstructionError`` when the system text or an action's prose
+    neighbour are written. Raises ``BehaviourInstructionError`` when the system text or an action's declaration
     contains an instruction about behaviour, and ``ValueError`` for an action of another object, one declared
     twice, or one whose parameters the reader could not check.
     """
@@ -545,47 +688,55 @@ def build_model_input(
     system = SYSTEM_TEXT[language]
     refuse_behaviour_instructions(system, actions)
 
-    me, audience = identity.id, audience_at_hand(identity.id, conversation)
-    shown_ids = {s.id for s in (place, *neighbours) if may_appear(s.vis, me, audience)}
+    me = identity.id
+    at = _at_hand(me, place.id, conversation)
+    shown_ids = {s.id for s in (place, *neighbours) if at.shows_thing(s)}
     offered = tuple(a for a in actions if a.object_id in shown_ids)
     w = _WORDS[language]
-    writer = _Writer(me, audience, w, frozenset(name for a in offered for name in a.parameters.get("properties", {})))
+    given = [*((a.event, a.who) for a in arrived), *((own.event, own.writer) for own in own_writes)]
+    places = {(declared_write(ev) or ((), ""))[1] for ev, who in given if at.conversation_id and not at.shows_record(ev, who)}
+    places |= {n.id for n in neighbours if n.id not in shown_ids}
+    writer = _Writer(at, w, frozenset(name for a in offered for name in a.parameters["properties"]), frozenset(places - {"", at.conversation_id, at.place_id}))
 
     sections = [writer.section(w["identity"], [
-        f"{w['name']}{w['colon']}{identity.name}", f"{w['id']}{w['colon']}{me}", identity.description,
+        writer.heading(w["name"], identity.name), writer.heading(w["id"], me), identity.description,
     ])]
     if place.id in shown_ids:
         state = writer.state(place)
-        sections.append(writer.section(f"{w['place']}{w['colon']}{place.id}",
+        sections.append(writer.section(writer.heading(w["place"], place.id),
                                        [w["empty"]] if state is None else writer.lines(state)))
-    lines: list[str] = []
+    blocks: list[tuple[str, str]] = []
     for a in arrived:
-        if may_appear(a.event.vis, me, audience, who=a.who):
-            did = f"{w['colon']}{a.event.action}" if a.event.action else ""
-            lines += writer.record(a.event, f"- {writer.who(a.who)}{did}")
-    if lines:
-        sections.append(writer.section(w["arrived"], lines))
-    lines = []
+        if at.shows_record(a.event, a.who):
+            did = f"{w['colon']}{_one_line(a.event.action)}" if a.event.action else ""
+            blocks.append(writer.record(a.event, f"- {writer.who(a.who)}{did}", a.who))
+        elif left_in := at.announced_place(a.event, a.who):
+            line = (f"- {writer.who(a.who)}{w['colon']}{w['arrived_in'].format(place=_one_line(left_in))}", "")
+            blocks = [*(b for b in blocks if b != line), line]  # said once, where the latest stands
+    if blocks:
+        sections.append(writer.section(w["arrived"], writer.recent(blocks)))
+    lines: list[str] = []
     for n in neighbours:
-        if n.id in shown_ids:
+        if n.id in shown_ids and n.id not in writer.kept_out_places:
             state = writer.state(n)
-            lines.append(f"- {n.id}" + ("" if state is None else f"{w['colon']}{writer.inline(state)}"))
+            lines.append(f"- {_one_line(n.id)}" + ("" if state is None else f"{w['colon']}{writer.inline(state)}"))
     if lines:
         sections.append(writer.section(w["nearby"], lines))
-    lines = []
+    blocks = []
     for own in own_writes:
-        if (own.writer == me and own.followed_since is None and _touches(own, nearby)
-                and may_appear(own.event.vis, me, audience, who=me)):
-            lines += writer.record(own.event, f"- {own.event.source_id}{w['colon']}{own.event.action}".rstrip(w["colon"]))
-    if lines:
-        sections.append(writer.section(w["own"], lines))
+        if own.writer == me and own.followed_since is None and _touches(own, nearby) and at.shows_record(own.event, me):
+            did = f"{w['colon']}{_one_line(own.event.action)}" if own.event.action else ""
+            blocks.append(writer.record(own.event, f"- {_one_line(own.event.source_id)}{did}", me))
+    if blocks:
+        sections.append(writer.section(w["own"], writer.recent(blocks)))
     if conversation is not None and conversation.messages:
-        sections.append(writer.section(f"{w['conversation']}{w['colon']}{conversation.id}",
-                                       writer.conversation(conversation.messages)))
+        sections.append(writer.section(writer.heading(w["conversation"], conversation.id),
+                                       writer.recent([writer.message(said) for said in conversation.messages])))
 
     declared = [{"object": a.object_id, "action": a.action, "description": a.description, "parameters": a.parameters}
                 for a in offered]
-    return ModelInput(system, "\n\n".join(sections), json.dumps(declared, ensure_ascii=False, allow_nan=False), offered)
+    return ModelInput(system, "\n\n".join(sections),
+                      json.dumps(declared, ensure_ascii=False, allow_nan=False, sort_keys=True), offered)
 
 
 # -- reading the answer ---------------------------------------------------------------------
@@ -618,17 +769,10 @@ def _distinct(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 _JSON = json.JSONDecoder(object_pairs_hook=_distinct, parse_constant=_no_constant, parse_float=_finite)
 
 
-def _holds_a_list(text: str) -> bool:
-    """Whether a JSON list stands somewhere in a text that is not itself JSON. Only names the reason."""
-    for found in re.finditer(r"\[", text):
-        try:
-            _JSON.raw_decode(text, found.start())
-        except ValueError:
-            continue
-        except RecursionError:
-            return False
-        return True
-    return False
+def _is_reference(value: Any) -> bool:
+    """Whether a value is a clean identifier: not empty, nothing around it, and only characters ids are made of."""
+    return (isinstance(value, str) and bool(value) and value == value.strip()
+            and not any(unicodedata.category(ch) in ("Cc", "Cs", "Zl", "Zp") for ch in value))
 
 
 def read_answer(text: str, offered: Iterable[DeclaredAction]) -> Answer:
@@ -636,13 +780,14 @@ def read_answer(text: str, offered: Iterable[DeclaredAction]) -> Answer:
 
     The answer is one JSON list, possibly empty, of objects with exactly the fields ``object``, ``action``,
     ``arguments`` and ``references``. Anything else, in any one item, makes the whole answer do nothing and
-    comes back as a rejection with its reason; nothing is guessed at, repaired or partly taken.
+    comes back as a rejection with its reason; nothing is guessed at, repaired or partly taken, and nothing
+    raises. Text that is not JSON as a whole is unparseable, whatever stands inside it.
     """
+    if not isinstance(text, str):
+        return _reject(REJECTED_UNPARSEABLE, "the answer is not text")
     try:
         items = _JSON.decode(text)
     except (ValueError, RecursionError) as exc:
-        if _holds_a_list(text):
-            return _reject(REJECTED_EXTRA_TEXT, "the answer is not only the list")
         return _reject(REJECTED_UNPARSEABLE, str(exc))
     if not isinstance(items, list):
         return _reject(REJECTED_FORM, "the answer is not a list")
@@ -655,12 +800,16 @@ def read_answer(text: str, offered: Iterable[DeclaredAction]) -> Answer:
         object_id, action, arguments, references = (item[name] for name in _FIELDS)
         if not isinstance(object_id, str) or not isinstance(action, str) or not isinstance(arguments, dict):
             return _reject(REJECTED_FORM, f"{at}: object and action are strings, arguments is an object")
-        if not isinstance(references, list) or not all(isinstance(r, str) and r.strip() for r in references):
+        if not isinstance(references, list) or not all(map(_is_reference, references)):
             return _reject(REJECTED_FORM, f"{at}: references is a list of ids")
         declaration = declared.get((object_id, action))
         if declaration is None:
             return _reject(REJECTED_NOT_OFFERED, f"{at}: {action!r} of {object_id!r} was not offered")
-        if problem := _misfit(arguments, declaration.parameters, "arguments"):
+        try:
+            problem = _misfit(arguments, declaration.parameters, "arguments")
+        except RecursionError:  # deeper than any reader of it could follow, whether or not its type is restricted
+            problem = "arguments are nested too deeply"
+        if problem:
             return _reject(REJECTED_ARGUMENTS, f"{at}: {problem}")
         chosen.append(ChosenAction(object_id, action, arguments, tuple(references)))
     return Answer(tuple(chosen))
@@ -669,7 +818,6 @@ def read_answer(text: str, offered: Iterable[DeclaredAction]) -> Answer:
 __all__ = [
     "CONVERSATION_MAX_CHARS",
     "REJECTED_ARGUMENTS",
-    "REJECTED_EXTRA_TEXT",
     "REJECTED_FORM",
     "REJECTED_NOT_OFFERED",
     "REJECTED_UNPARSEABLE",
@@ -689,5 +837,6 @@ __all__ = [
     "build_model_input",
     "may_appear",
     "read_answer",
+    "record_appears",
     "refuse_behaviour_instructions",
 ]

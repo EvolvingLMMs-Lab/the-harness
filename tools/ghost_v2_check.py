@@ -47,8 +47,10 @@ from harness_agent.places.world_substrate import (  # noqa: E402
 from harness_agent.runtime.model_front import (  # noqa: E402
     EVERYONE,
     BehaviourInstructionError,
+    Conversation,
     DeclaredAction,
-    may_appear,
+    audience_at_hand,
+    record_appears,
     refuse_behaviour_instructions,
 )
 
@@ -227,17 +229,16 @@ def _stands_in(piece: str, text: str) -> bool:
         + (r"(?!\w)" if piece[-1].isalnum() and len(piece) < PROBE_CHARS else ""), text) is not None
 
 
-def _present(logs: Logs, agent: str, conversation: str | None, before: int) -> set[str]:
-    """Who, beside the agent, can see the conversation it was in, from the last record written into it."""
+def _conversation(logs: Logs, agent: str, conversation: str | None, before: int) -> Conversation | None:
+    """The conversation it was in and who can see it, from the last record written into it."""
     if conversation is None:
-        return set()
+        return None
     there = []
     for ev in logs.events:
         wrote, wrote_in = declared_write(ev) or ((), "")
-        if ev.seq < before and can_see(agent, ev) and conversation in (wrote_in, ev.event_id, *wrote):
+        if ev.seq < before and can_see(agent, ev) and conversation in (wrote_in, *wrote):
             there.append(ev)
-    vis = set(there[-1].vis) if there else set()
-    return set() if EVERYONE in vis else vis - {agent}
+    return Conversation(conversation, there[-1].vis if there else (agent,), ())
 
 
 def check_nothing_unseen(logs: Logs) -> Verdict:
@@ -249,16 +250,16 @@ def check_nothing_unseen(logs: Logs) -> Verdict:
         me = logged.agent
         for row in (row for row in logged.uses if row["op"] == "asked"):
             seen += 1
-            name, present = f"{row['thought']} of {me}", frozenset(row["present"])
-            expected = _present(logs, me, row["conversation"], row["look"])
-            if expected != present:
-                bad.append(f"{name}: present were {sorted(expected)}, and it took {sorted(present)} to be")
-                present = frozenset(expected)
+            name = f"{row['thought']} of {me}"
+            conversation = _conversation(logs, me, row["conversation"], row["look"])
+            present = audience_at_hand(me, conversation)
+            if present != set(row["present"]):
+                bad.append(f"{name}: present were {sorted(present)}, and it took {row['present']} to be")
             allowed, kept_out = [], []
             for ev in (ev for ev in logs.events if ev.seq < row["look"]):
                 # That an object was put in the world is the host's record: it is about no party.
                 who = None if ev.kind in BOOKKEEPING_KINDS else logs.who[ev.event_id]
-                fits = can_see(me, ev) and may_appear(ev.vis, me, present, who=who)
+                fits = can_see(me, ev) and record_appears(ev, who, me, row["thing"], conversation)
                 (allowed if fits else kept_out).append(ev)
             fitting = {ev.seq for ev in allowed}
             for seq in row["arrived"]:

@@ -93,7 +93,7 @@ class DriverCase(unittest.TestCase):
                       mock.patch("time.time", self.clock)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.drivers, self.models, self.dynamics, self.cursors = {}, {}, {}, {}
+        self.drivers, self.models, self.dynamics, self.cursors, self.chats = {}, {}, {}, {}, {}
 
     def shared_world(self) -> SharedWorld:
         self.world = SharedWorld(self.data / "core", commons=None, clock=self.clock)
@@ -103,7 +103,7 @@ class DriverCase(unittest.TestCase):
     def live(self, name, *answers, only=None, quota=None, soul="") -> None:
         """Put an agent in the world, with every thing of its own or `only` those of some kinds."""
         identity = state.create(name, display=name.title(), soul=soul)
-        chats = Chats(identity)
+        chats = self.chats[name] = Chats(identity)
         self.addCleanup(chats.close)
         resident = self.world.join(identity, chats)
         objects = {k: o for k, o in resident.objects.items() if only is None or o.spec().kind in only}
@@ -118,7 +118,10 @@ class DriverCase(unittest.TestCase):
         self.build(name)
 
     def build(self, name) -> None:
+        if name in self.drivers:
+            self.drivers[name].close()  # the end of a process gives up what it holds
         self.drivers[name] = make_driver(**self.given[name])
+        self.addCleanup(self.drivers[name].close)
         self.cursors[name] = 0
 
     def hand_over(self, name="ada") -> None:
@@ -257,23 +260,24 @@ class TheLoop(DriverCase):
         self.assertEqual([row["accepted"] for row in rows], [[], [], []])
         self.assertEqual([(row["rejection"] or {}).get("reason") for row in rows], [None, "unparseable", "not_offered"])
 
-    def test_a_failing_model_does_nothing_is_logged_and_is_not_asked_again_at_once(self) -> None:
+    def test_a_failing_model_does_nothing_is_logged_and_was_a_use(self) -> None:
         self.shared_world()
-        self.live("ada", RuntimeError("no answer"), only={"app"}, quota={"threshold_gain": 0.0, "capacity_rate": 1 / 600})
+        self.live("ada", RuntimeError("no answer"), only={"app"})
+        dynamics = self.dynamics["ada"]
+        with mock.patch.object(dynamics, "record_wake", wraps=dynamics.record_wake) as told:
+            self.turn()
+        self.assertEqual([ev.kind for ev in self.records(actor_id="ada")], [LOOKED])
+        self.assertEqual([row["error"] for row in self.log("uses.jsonl", op="failed")], ["RuntimeError: no answer"])
+        self.assertEqual(told.call_count, 1)
+        self.assertEqual(self.drivers["ada"]._state.history("app").pending, 1)
+
+    def test_an_answer_the_records_have_no_form_for_does_nothing(self) -> None:
+        self.shared_world()
+        self.live("ada", '[{"object": "app", "action": "send_message", "arguments": {"text": "\\ud800"}, "references": []}]',
+                  only={"app"})
         self.turn()
         self.assertEqual([ev.kind for ev in self.records(actor_id="ada")], [LOOKED])
-        (failed,) = self.log("uses.jsonl", op="failed")
-        self.assertEqual(failed["error"], "RuntimeError: no answer")
-        self.assertFalse(self.turn())  # its own look is no reason to ask again
-        due = self.drivers["ada"].due()
-        self.assertAlmostEqual(due, self.log("thoughts.jsonl")[0]["ts"] + 600, places=2)  # the quota of one use is back
-        self.build("ada")
-        self.assertEqual(self.drivers["ada"].due(), due)
-        self.clock.t += 601
-        self.assertTrue(self.turn())
-        self.assertFalse(self.turn())
-        self.owner_says("are you there?")  # something new is a reason
-        self.assertTrue(self.turn())
+        self.assertEqual(self.log("uses.jsonl", op="answered")[0]["rejection"]["reason"], "wrong_arguments")
 
     def test_one_use_is_told_to_the_quota_once_and_the_price_goes_up(self) -> None:
         self.shared_world()
@@ -305,16 +309,6 @@ class TheLoop(DriverCase):
         self.assertEqual(went.call_count, 1)
         self.assertEqual(self.evaluations()[-1]["trigger"]["kind"], "price")
         self.assertEqual(len(self.evaluations()), 3)
-
-    def test_quota_that_comes_back_early_brings_the_moment_forward(self) -> None:
-        self.shared_world()
-        self.live("ada", only={"app"}, quota=STEEP)
-        self.turn()
-        self.clock.t += 60
-        self.turn()
-        before = self.drivers["ada"].due()
-        self.dynamics["ada"].target_wake_rate = 1.0
-        self.assertLess(self.drivers["ada"].due(), before)
 
     def test_what_an_object_refuses_is_a_result_the_agent_can_read(self) -> None:
         self.shared_world()
@@ -349,6 +343,22 @@ class WhatIsInFrontOfIt(DriverCase):
         self.assertNotIn("the owner's secret", second)
         self.turn()
         self.assertEqual(self.row("app")["changes"], 0)
+
+    def test_another_conversation_with_the_same_person_is_another_conversation(self) -> None:
+        self.shared_world()
+        self.live("ada", only={"app"})
+        self.chats["ada"].ensure("side", kind="new", title="side")
+        self.owner_says("in the main one")
+        self.world.app.ingest_incoming_message(sender_id="owner", text="on the side", chat_id="side",
+                                               participants=["owner", "ada"])
+        self.turn()
+        self.turn()
+        first, second = (given[1] for given in self.models["ada"].given)
+        self.assertIn("in the main one", first)
+        self.assertNotIn("on the side", first)
+        self.assertIn("on the side", second)
+        self.assertNotIn("in the main one", second)
+        self.assertEqual([v.offending for v in ghost_v2_check.check(self.data)], [[]] * 5)
 
     def test_what_everyone_can_see_is_shown_beside_a_private_conversation(self) -> None:
         self.shared_world()
@@ -485,7 +495,7 @@ class Tray:
     """A thing that looks the same whatever was put in it; what is put in is put where others put theirs."""
 
     def __init__(self, oid: str, clock: Clock) -> None:
-        self.oid, self.put, self.clock = oid, 0, clock
+        self.oid, self.put, self.clock, self.keeps = oid, 0, clock, True
 
     def spec(self) -> WorldObjectSpec:
         return WorldObjectSpec(self.oid, "tray", 2, 0, 1)
@@ -501,7 +511,7 @@ class Tray:
         self.put += 1
         thing = f"{self.oid}/{self.put}"
         return WorldReceipt(True, self.oid, action, action, f"d{self.put}", self.clock(), artifacts=(thing,),
-                            data={"id": thing, "text": args["text"], "wrote": [thing], "wrote_in": self.oid})
+                            data={"id": thing, "text": args["text"], "wrote": [thing], "wrote_in": self.oid} if self.keeps else {})
 
 
 
@@ -521,6 +531,7 @@ class WithoutTheModel(DriverCase):
             agent_id="ada", name="Ada", self_description="", substrate=self.substrate, topology=topology, field=field,
             objects={"tray:1": self.trays["tray:1"]}, dynamics=CognitiveDynamics(**FREE), model=self.model,
             state_dir=root / "agents" / "ada" / "driver", clock=self.clock)
+        self.addCleanup(self.driver.close)
         self.substrate.subscribe(self.driver.on_record)
         self.field, self.topology = field, topology
         # What is put there gets answered: see `warm`.
@@ -590,6 +601,25 @@ class WithoutTheModel(DriverCase):
         self.cy_puts()
         self.turn()
         self.assertEqual(len(self.model.given), asked + 1)
+        self.assertEqual(len(self.log("replays.jsonl", op="replayed")), 1)
+
+    def test_a_replay_that_left_nothing_has_nothing_to_be_given_up_and_keeps_its_way(self) -> None:
+        self.learn()
+        self.trays["tray:1"].keeps = False
+        self.turn()
+        self.clock.t += 600
+        for _ in range(2):
+            self.arrives("tray:2")
+            self.turn()
+        self.assertEqual(self.log("replays.jsonl", op="settled"), [])
+        self.assertTrue(self.driver._ways.ways()[0].active)
+
+    def test_a_way_that_could_not_be_written_is_told_again_and_kept(self) -> None:
+        self.learn()
+        with mock.patch("harness_agent.memory.learned_ways.open", side_effect=OSError("disk"), create=True), \
+                self.assertRaises(OSError):
+            self.turn()
+        self.assertTrue(self.turn())
         self.assertEqual(len(self.log("replays.jsonl", op="replayed")), 1)
 
     def test_a_replay_that_is_followed_keeps_its_way(self) -> None:
