@@ -109,7 +109,7 @@ class EstimatorTests(unittest.TestCase):
             field.register_prior(f"o{count}", declared_action_count=count, kappa_ext=0, kappa_write=1)
             self.assertEqual(field.vector(f"o{count}")["empowerment"], prior)
         spec = Spec("browser", "browser", declared_action_count=64, kappa_ext=1, kappa_write=0)
-        self.assertEqual(field.register_prior(spec), (3.0, 0.0, 1.0, 0.0, 0.0))
+        self.assertEqual(field.register_prior(spec), (3.0, 0.0, 1.0, 0.0, 0.0, 0.0))
         for bad in ({"declared_action_count": 0, "kappa_ext": 0, "kappa_write": 0},
                     {"declared_action_count": 2, "kappa_ext": 2, "kappa_write": 0},
                     {"declared_action_count": 2, "kappa_ext": 0, "kappa_write": True},
@@ -151,7 +151,7 @@ class DiffusionTheoremTests(unittest.TestCase):
                     if gamma == 0.35:
                         err = math.fsum(abs(three[v][c] - star[v][c]) for v in nodes for c in CHANNELS)
                         worst_field_error = max(worst_field_error, err / math.fsum(masses.values()))
-        self.assertLess(worst_field_error, 0.01)  # the whole five-channel field, K = 3, gamma = 0.35
+        self.assertLess(worst_field_error, 0.01)  # the whole field, K = 3, gamma = 0.35
 
     def test_each_step_contracts_by_gamma(self) -> None:
         rnd = random.Random(11)

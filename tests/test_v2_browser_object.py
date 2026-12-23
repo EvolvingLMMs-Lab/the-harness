@@ -179,6 +179,25 @@ class SelfBrowseTests(Base):
         self.assertEqual({o for _, o, _ in rows}, set(OPS) - {"open_local"})
         self.assertEqual({m for _, _, m in rows}, {SELF_BROWSE})
 
+    def test_reading_a_page_leaves_nothing_and_a_newly_saved_bookmark_is_declared(self) -> None:
+        web = StubWeb({"https://example.org/a": page("A", "alpha", '<a href="/b">b</a>'),
+                       "https://example.org/b": page("B", "beta")})
+        w = World(self.root, web=web)
+        w.write("notes.html", page("Notes", "n"))
+        for op, args in (("open_url", {"url": "https://example.org/a"}), ("follow_link", {"href": "/b"}),
+                         ("read_page", {}), ("open_local", {"path": "notes.html"}), ("close_tab", {}),
+                         ("open_url", {"url": "https://example.org/missing"})):
+            with self.subTest(op=op):
+                self.assertNotIn("wrote", w.browser.act("opus", op, args, caused_by=WAKE).data)
+        saved = w.browser.act("opus", "bookmark", {}, caused_by=WAKE)
+        self.assertEqual(saved.data["wrote"], ["bookmark:https://example.org/b"])
+        self.assertNotIn("wrote_in", saved.data)
+        kept = w.browser.act("opus", "bookmark", {}, caused_by=WAKE)  # already saved: nothing new is left
+        self.assertEqual(kept.outcome_key, "bookmark:kept")
+        self.assertNotIn("wrote", kept.data)
+        pushed = w.browser.ingest_feed_update("hn", {"id": "1", "title": "t", "link": "https://news.example/1"})
+        self.assertNotIn("wrote", pushed.payload["data"])
+
     def test_tabs_bookmarks_history_and_feeds_survive_a_restart(self) -> None:
         web = StubWeb({"https://example.org/a": page("A", "alpha")})
         w = World(self.root, web=web)

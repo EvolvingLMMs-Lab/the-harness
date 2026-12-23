@@ -40,6 +40,9 @@ from harness_agent.places.world_substrate import (
     BoundaryViolationError,
     SharedSubstrate,
     WorldEvent,
+    declared_write,
+    follow_ups,
+    write_follow_up_counts,
 )
 from harness_agent.runtime.session import (
     Session,
@@ -420,6 +423,101 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
             self.assertIsNotNone(reopened_app.get_receipt(latest_ev.event_id))
         finally:
             self.chats = reopened_chats
+
+    def _act(self, actor: str, action: str, args: dict[str, Any], wake: str) -> tuple[Any, WorldEvent]:
+        """Invoke the app and return the receipt with the event `invoke_object` recorded for it."""
+        receipt = self.substrate.invoke_object(
+            actor, "app", action, args, caused_by={"kind": "wake", "ref_id": wake}
+        )
+        recorded = [
+            ev
+            for ev in self.substrate.events_since(0)
+            if ev.kind == "object.invoked" and ev.action == action
+        ][-1]
+        return receipt, recorded
+
+    def test_actions_that_leave_something_declare_what_and_where_and_the_rest_declare_nothing(self) -> None:
+        burst, burst_ev = self._act(
+            "carbon", "send_burst", {"chat_id": "main", "bubbles": ["one", "two", "three"]}, "w-1"
+        )
+        ids = [b["id"] for b in burst.data["bubbles"]]
+        self.assertEqual(declared_write(burst_ev), (tuple(ids), "chat:main"))
+        per_bubble = [ev for ev in self.substrate.events_since(0) if ev.action == "send_bubble"]
+        self.assertEqual([declared_write(ev) for ev in per_bubble], [None, None])  # the receipt declared all three
+
+        one, one_ev = self._act("carbon", "send_message", {"chat_id": "dm:astra:carbon", "text": "hi"}, "w-1")
+        self.assertEqual(declared_write(one_ev), ((one.data["id"],), "chat:dm:astra:carbon"))
+
+        _, react_ev = self._act(
+            "astra", "react", {"chat_id": "main", "target_message_id": ids[0], "reaction": "ok"}, "w-2"
+        )
+        self.assertEqual(declared_write(react_ev), ((f"reaction:{ids[0]}:astra:ok",), "chat:main"))
+
+        _, presence_ev = self._act("carbon", "set_presence", {"presence_text": "reading"}, "w-1")
+        self.assertEqual(declared_write(presence_ev), (("presence:carbon",), ""))
+        _, cleared_ev = self._act("carbon", "set_presence", {"presence_text": ""}, "w-1")
+        self.assertIsNone(declared_write(cleared_ev))  # clearing leaves nothing
+
+        pub, pub_ev = self._act("carbon", "publish_moment", {"text": "late night"}, "w-1")
+        mid = pub.data["moment_id"]
+        self.assertEqual(declared_write(pub_ev), ((mid,), ""))
+        _, like_ev = self._act("astra", "like_moment", {"moment_id": mid}, "w-2")
+        self.assertEqual(declared_write(like_ev), ((f"like:{mid}:astra",), mid))
+        _, relike_ev = self._act("astra", "like_moment", {"moment_id": mid}, "w-2")
+        self.assertIsNone(declared_write(relike_ev))  # already liked: nothing new is left
+        _, unlike_ev = self._act("astra", "like_moment", {"moment_id": mid, "liked": False}, "w-2")
+        self.assertIsNone(declared_write(unlike_ev))
+        cmt, cmt_ev = self._act("astra", "comment_moment", {"moment_id": mid, "text": "nice"}, "w-2")
+        self.assertEqual(declared_write(cmt_ev), ((cmt.data["comment"]["id"],), mid))
+
+        _, room_ev = self._act(
+            "carbon", "create_room", {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}, "w-1"
+        )
+        self.assertEqual(declared_write(room_ev), (("room:lab", "chat:room:lab"), ""))
+        _, in_room = self._act("astra", "send_message", {"chat_id": "room:lab", "text": "here"}, "w-2")
+        self.assertEqual(follow_ups(self.substrate.events_since(0), room_ev), (in_room,))
+        for action, args in (
+            ("mark_moments_read", {"moment_id": mid}),
+            ("open_dm", {"moment_id": mid}),
+            ("room_info", {"room": "lab"}),
+            ("set_room_workspace", {"room": "lab", "workspace": None}),
+        ):
+            with self.subTest(action=action):
+                self.assertIsNone(declared_write(self._act("carbon", action, args, "w-1")[1]))
+
+        incoming = self.app_obj.ingest_incoming_message(sender_id="owner", text="got it", chat_id="main")
+        self.assertEqual(declared_write(incoming), ((incoming.payload["message_id"],), "chat:main"))
+        moment_in = self.app_obj.ingest_incoming_moment(sender_id="astra", text="from outside")
+        self.assertIsNone(declared_write(moment_in))
+
+    def test_follow_ups_of_messages_and_moments_come_from_others_or_from_a_later_burst(self) -> None:
+        def events() -> list[WorldEvent]:
+            return self.substrate.events_since(0)
+
+        said, said_ev = self._act("carbon", "send_message", {"chat_id": "main", "text": "are you there?"}, "w-1")
+        self._act("carbon", "send_message", {"chat_id": "main", "text": "hello?"}, "w-2")  # the same writer again
+        self.assertEqual(follow_ups(events(), said_ev), ())
+        self.assertEqual(write_follow_up_counts(events()), {"app": (2, 0)})
+
+        reply = self.app_obj.ingest_incoming_message(sender_id="owner", text="yes", chat_id="main")
+        self.assertEqual([ev.event_id for ev in follow_ups(events(), said_ev)], [reply.event_id])
+        self.assertEqual(write_follow_up_counts(events()), {"app": (2, 2)})  # the arrival itself is not counted
+
+        pub, pub_ev = self._act("carbon", "publish_moment", {"text": "built a thing"}, "w-3")
+        mid = pub.data["moment_id"]
+        _, own_like = self._act("carbon", "like_moment", {"moment_id": mid}, "w-3")  # her own next step
+        self.assertEqual(follow_ups(events(), pub_ev), ())
+        _, read_ev = self._act("astra", "mark_moments_read", {"moment_id": mid}, "w-4")
+        _, cmt_ev = self._act("astra", "comment_moment", {"moment_id": mid, "text": "show me"}, "w-4")
+        self.assertEqual(
+            [ev.event_id for ev in follow_ups(events(), pub_ev)], [read_ev.event_id, cmt_ev.event_id]
+        )
+        # Astra's comment under the moment is content from someone else where Carbon's like sits.
+        self.assertEqual([ev.event_id for ev in follow_ups(events(), own_like)], [cmt_ev.event_id])
+        _, react_ev = self._act(
+            "astra", "react", {"chat_id": "main", "target_message_id": said.data["id"], "reaction": "ok"}, "w-4"
+        )
+        self.assertIn(react_ev.event_id, [ev.event_id for ev in follow_ups(events(), said_ev)])
 
     def test_contact_dm_and_moments_struct_links_persist_and_survive_decay(self) -> None:
         pub = self.substrate.invoke_object(

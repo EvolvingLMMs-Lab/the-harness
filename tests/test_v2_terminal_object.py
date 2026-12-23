@@ -23,7 +23,7 @@ import harness_agent.places.terminal_object as terminal_object
 from harness_agent.places.event_topology import EventTopologyGraph
 from harness_agent.places.objective_broadcast import ObjectiveBroadcastField
 from harness_agent.places.terminal_object import TerminalWorldObject
-from harness_agent.places.world_substrate import BoundaryViolationError, SharedSubstrate
+from harness_agent.places.world_substrate import BoundaryViolationError, SharedSubstrate, world_writes
 
 T0 = 1_800_000_000.0
 WAKE = {"kind": "wake", "ref_id": "wake-1"}
@@ -155,6 +155,37 @@ class CommandTests(Base):
         listing = w.term.act("opus", "list_files", {"path": "notes"}, caused_by=WAKE)
         self.assertEqual([e["name"] for e in listing.data["entries"]], ["idea.md"])
         self.assertEqual([e["uris"] for e in w.disk_events()[-4:-2]], [[uri], [uri]])
+
+    def test_actions_that_leave_files_declare_them_and_reading_declares_nothing(self) -> None:
+        w = self.world()
+        note, made = w.uri("notes/idea.md"), w.uri("out.txt")
+        first = w.term.act("opus", "write_file", {"path": "notes/idea.md", "content": "v1"}, caused_by=WAKE)
+        self.assertEqual(first.data["wrote"], [note])  # created
+        self.assertNotIn("wrote_in", first.data)
+        again = w.term.act("opus", "write_file", {"path": "notes/idea.md", "content": "v2"}, caused_by=WAKE)
+        self.assertEqual(again.data["wrote"], [note])  # modified
+        ran = w.term.act("opus", "run_command", {"argv": py(
+            "open('out.txt', 'w').write('x'); open('notes/idea.md', 'a').write('!')")}, caused_by=WAKE)
+        self.assertEqual(ran.data["wrote"], [made, note])  # created, then modified
+        (w.sub.personal_root / "old.txt").write_text("x", encoding="utf-8")
+        for action, args in (("run_command", {"argv": py("print('nothing left')")}),
+                             ("run_command", {"argv": py("import os; os.remove('old.txt')")}),
+                             ("read_file", {"path": "notes/idea.md"}), ("list_files", {"path": "notes"}),
+                             ("write_file", {"path": "notes", "content": "not a file"})):
+            with self.subTest(action=action, args=args):
+                self.assertNotIn("wrote", w.term.act("opus", action, args, caused_by=WAKE).data)
+        self.assertEqual([e["payload"]["data"].get("wrote") for e in w.disk_events()[-8:-5]],
+                         [[note], [note], [made, note]])
+
+    def test_a_file_is_followed_up_when_a_later_burst_reads_it_not_by_the_burst_that_wrote_it(self) -> None:
+        w = self.world()
+        w.term.act("opus", "write_file", {"path": "plan.md", "content": "v1"}, caused_by=WAKE)
+        w.term.act("opus", "read_file", {"path": "plan.md"}, caused_by=WAKE)  # the same wake
+        self.assertEqual([x.first_follow_up for x in world_writes(w.sub.events_since())], [None])
+        w.term.act("opus", "read_file", {"path": "plan.md"}, caused_by={"kind": "wake", "ref_id": "wake-2"})
+        (write,) = world_writes(w.sub.events_since())
+        self.assertEqual((write.wrote, write.wrote_in), ((w.uri("plan.md"),), ""))
+        self.assertEqual(write.first_follow_up.seq, w.disk_events()[-1]["seq"])
 
     def test_malformed_requests_are_recorded_and_run_nothing(self) -> None:
         w = self.world()

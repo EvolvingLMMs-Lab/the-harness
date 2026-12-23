@@ -16,6 +16,10 @@ Key contracts enforced (``wave2_contracts.md`` Frozen v1.5):
 - Dedicated ``object.invoked`` events for ``set_presence`` and ``react`` (§2.1).
 - Intrinsic ``struct_links`` between each contact's DM chat node and Moments node (§2.3).
 - Fine-grained per-contact ``view(actor_id)`` and ``event_id``/``seq``-indexed receipts (§1.4, §2.5).
+- An action that leaves something declares it in its receipt (``data["wrote"]``, and
+  ``data["wrote_in"]`` when it sits in a conversation or under a moment): messages, an added
+  reaction, a presence line, a moment, a new like, a comment, a room. An incoming message declares
+  the same two fields. Reading, routing and room settings declare nothing.
 """
 
 from __future__ import annotations
@@ -36,6 +40,8 @@ from harness.sdk import atomic_write, file_lock
 from harness_agent.places.commons import CommonsAccessError, CommonsSpace, slugify_room
 from harness_agent.places.moments import MomentsStore
 from harness_agent.places.world_substrate import (
+    WROTE,
+    WROTE_IN,
     BoundaryViolationError,
     SharedSubstrate,
     WorldEvent,
@@ -964,6 +970,8 @@ class AppWorldObject:
             **({"source_ref": norm_source_ref} if norm_source_ref is not None else {}),
             **({"uris": list(caller_uris)} if caller_uris else {}),
             "bubbles": persisted_bubbles,
+            WROTE: [b["id"] for b in persisted_bubbles],
+            WROTE_IN: f"chat:{chat_id}",
         }
         delta_hash = _canonical_hash({"burst_id": burst_id, "ids": [b["id"] for b in persisted_bubbles]})
         return WorldReceipt(
@@ -1055,6 +1063,11 @@ class AppWorldObject:
             if not _looks_like_uri_or_path_token(t)
         ]
         artifacts = _clean_str_list([target_msg_id, f"chat:{chat_id}", *caller_targets])
+        left = (
+            {WROTE: [f"reaction:{target_msg_id}:{actor_id}:{reaction}"], WROTE_IN: f"chat:{chat_id}"}
+            if args.get("active", True)
+            else {}
+        )
         return WorldReceipt(
             ok=True,
             object_id=self._object_id,
@@ -1063,7 +1076,7 @@ class AppWorldObject:
             delta_hash=_canonical_hash(rec),
             ts=now_ts,
             artifacts=tuple(artifacts),
-            data=rec,
+            data={**rec, **left},
         )
 
     def _exec_set_presence(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
@@ -1110,7 +1123,7 @@ class AppWorldObject:
             delta_hash=_canonical_hash(data),
             ts=now_ts,
             artifacts=tuple(caller_targets),
-            data=data,
+            data={**data, **({WROTE: [f"presence:{actor_id}"]} if clean_text else {})},
         )
 
     def _exec_publish_moment(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
@@ -1162,6 +1175,7 @@ class AppWorldObject:
             "moment_id": mid,
             "has_shared_artifact": bool(moment.get("has_shared_artifact", False)),
             "action_key": f"publish_moment:{m_sig}",
+            WROTE: [mid],
         }
         return WorldReceipt(
             ok=True,
@@ -1179,10 +1193,12 @@ class AppWorldObject:
         liked = args.get("liked", True)
         if not isinstance(liked, bool):
             raise TypeError("liked must be a boolean")
+        before = self._moments.get_moment(mid, viewer=actor_id) if mid else None
         res = self._moments.like(actor_id, mid, liked=liked)
         now_ts = self._now()
         caller_targets = _clean_str_list(args.get("target_ids"))
         artifacts = _clean_str_list([mid, *caller_targets])
+        newly_liked = liked and before is not None and actor_id not in (before.get("likes") or ())
         return WorldReceipt(
             ok=True,
             object_id=self._object_id,
@@ -1191,7 +1207,11 @@ class AppWorldObject:
             delta_hash=_canonical_hash({"moment_id": mid, "actor_id": actor_id, "liked": liked}),
             ts=now_ts,
             artifacts=tuple(artifacts),
-            data={**res, "action_key": f"like_moment:{mid}:{liked}"},
+            data={
+                **res,
+                "action_key": f"like_moment:{mid}:{liked}",
+                **({WROTE: [f"like:{mid}:{actor_id}"], WROTE_IN: mid} if newly_liked else {}),
+            },
         )
 
     def _exec_comment_moment(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
@@ -1215,7 +1235,7 @@ class AppWorldObject:
             delta_hash=_canonical_hash(cmt),
             ts=ts_val,
             artifacts=tuple(artifacts),
-            data={**res, "action_key": f"comment_moment:{mid}"},
+            data={**res, "action_key": f"comment_moment:{mid}", WROTE: [str(cmt["id"])], WROTE_IN: mid},
         )
 
     def _exec_mark_moments_read(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
@@ -1283,7 +1303,14 @@ class AppWorldObject:
                     delta_hash=_canonical_hash(info),
                     ts=now_ts,
                     artifacts=(f"room:{slug}",),
-                    data={"ok": True, **info, "room": slug, "action_key": f"create_room:{slug}"},
+                    data={
+                        "ok": True,
+                        **info,
+                        "room": slug,
+                        "action_key": f"create_room:{slug}",
+                        # The room under both names this object's events use for it.
+                        WROTE: [f"room:{slug}", f"chat:room:{slug}"],
+                    },
                 )
             if action_name == "room_info":
                 info = self._commons.room_info(str(args.get("room") or ""), actor_id=actor_id)
@@ -1640,6 +1667,7 @@ class AppWorldObject:
                 **({"source_ref": norm_source_ref} if norm_source_ref is not None else {}),
                 **({"uris": list(norm_uris)} if norm_uris else {}),
                 **({"burst_id": burst_id, "burst_index": int(burst_index)} if burst_id else {}),
+                "data": {WROTE: [msg_id], WROTE_IN: f"chat:{clean_chat}"},
             },
         )
         return substrate.emit_event(ev)

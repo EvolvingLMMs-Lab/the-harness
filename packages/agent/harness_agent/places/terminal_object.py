@@ -11,9 +11,11 @@ workspaces. It implements the `WorldObject` protocol of `world_substrate.py`, is
   mutable one diffs the authorized root it touched before and after and reports
   `file_diff = {created, modified, deleted}` as canonical `file://` URIs (exactly
   `resolve_uri(path).as_uri()`, the string the browser reports for the same file). Created and
-  modified files become event `uris` and `target_ids`. A caller's references (a page, a thought)
-  travel in `invoke_object(..., target_ids=...)`, which `act()` fills from `args["target_ids"]`,
-  so they become `target_ids` (reference edges) without posing as files the terminal touched.
+  modified files become event `uris` and `target_ids`, and the receipt declares them as what the
+  action left (`data["wrote"]`); reading and listing declare nothing. A caller's references (a
+  page, a thought) travel in `invoke_object(..., target_ids=...)`, which `act()` fills from
+  `args["target_ids"]`, so they become `target_ids` (reference edges) without posing as files the
+  terminal touched.
 * Receipts carry `command`, `cwd`, `exit_code`, `ts`, `stdout_excerpt`, `stderr_excerpt`,
   `file_diff`, and an `action_key` naming the actual choice, the granularity the broadcast field
   measures control at: the whole command (`"run_command:<program>:<hash of the command>"`), as
@@ -43,6 +45,7 @@ from typing import Any
 
 from harness.sdk import ProcessTree, atomic_write, hidden_window_kwargs
 from harness_agent.places.world_substrate import (
+    WROTE,
     BoundaryViolationError,
     SharedSubstrate,
     WorldEvent,
@@ -193,8 +196,9 @@ class TerminalWorldObject:
             "stderr_excerpt": _excerpt(err), "file_diff": diff, "action_key": self._command_key("run_command", argv, shell, label),
         }
         outcome = "timeout" if timed_out else f"exit:{exit_code}:{_sha(_excerpt(out))}"
+        produced = (*diff["created"], *diff["modified"])
         return self._receipt("run_command", ok=exit_code == 0 and not timed_out, outcome=outcome, data=data,
-                             artifacts=(*diff["created"], *diff["modified"]),
+                             artifacts=produced, wrote=produced,
                              changed=True, error="" if exit_code == 0 and not timed_out else
                              ("timed out" if timed_out else f"exit code {exit_code}"))
 
@@ -246,12 +250,13 @@ class TerminalWorldObject:
         _, tree, waiter = live
         tree.terminate(force=True)
         waiter.join(timeout=10)  # the waiter records the exit; it emits nothing for an agent stop
+        diff = record.get("file_diff", {})
+        produced = (*diff.get("created", ()), *diff.get("modified", ()))
         return self._receipt("stop_background", ok=True, outcome="stopped", changed=True,
                              data={"proc_id": proc_id, "status": record["status"], "exit_code": record["exit_code"],
-                                   "command": record["command"], "file_diff": record.get("file_diff", {}),
+                                   "command": record["command"], "file_diff": diff,
                                    "action_key": "stop_background"},
-                             artifacts=(*record.get("file_diff", {}).get("created", ()),
-                                        *record.get("file_diff", {}).get("modified", ())))
+                             artifacts=produced, wrote=produced)
 
     def _do_write_file(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
         del actor_id
@@ -268,7 +273,7 @@ class TerminalWorldObject:
         return self._receipt("write_file", ok=True, outcome="modified" if existed else "created", changed=True,
                              data={"path": uri, "bytes": len(content.encode("utf-8")), "file_diff": diff,
                                    "action_key": f"write_file:{uri}"},
-                             artifacts=(uri,))
+                             artifacts=(uri,), wrote=(uri,))
 
     def _do_read_file(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
         del actor_id
@@ -459,9 +464,11 @@ class TerminalWorldObject:
         return tuple(str(t) for t in raw if str(t).strip())
 
     def _receipt(self, action: str, *, ok: bool, outcome: str, error: str = "", data: Mapping[str, Any] | None = None,
-                 artifacts: Sequence[str] = (), changed: bool = False) -> WorldReceipt:
+                 artifacts: Sequence[str] = (), changed: bool = False, wrote: Sequence[str] = ()) -> WorldReceipt:
         payload = dict(data or {})
         payload.setdefault("ts", self._clock())
+        if wrote:  # the files this action created or modified
+            payload[WROTE] = list(dict.fromkeys(wrote))
         return WorldReceipt(ok=ok, object_id=self._spec.id, action=action, outcome_key=outcome,
                             delta_hash=self._state_hash() if changed else "", ts=payload["ts"],
                             artifacts=tuple(dict.fromkeys(artifacts)), error=error, data=payload)
