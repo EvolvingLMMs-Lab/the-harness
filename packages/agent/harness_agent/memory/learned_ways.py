@@ -25,6 +25,7 @@ model is needed there.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
@@ -54,6 +55,15 @@ RETIRED = "retired"
 def _require_id(value: Any, name: str) -> None:
     if not isinstance(value, str) or not value or value != value.strip():
         raise ValueError(f"{name} must be a non-empty string without surrounding whitespace")
+    _require_writable(value, name)
+
+
+def _require_writable(text: str, name: str) -> None:
+    """The files are UTF-8, which has no form for a surrogate character."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{name} holds a surrogate character, which cannot be written as UTF-8") from exc
 
 
 def _require_state(state: Any) -> None:
@@ -99,11 +109,13 @@ class WayAction:
             raise ValueError("WayAction.args must be a mapping")
         if isinstance(self.target_ids, str):
             raise ValueError("WayAction.target_ids must be a sequence of identifiers")
+        object.__setattr__(self, "target_ids", tuple(self.target_ids))  # first: it may be readable only once
         for target in self.target_ids:
             _require_id(target, "WayAction.target_ids entries")
         # A copy of its own, exactly as a reload would give it back.
-        object.__setattr__(self, "args", json.loads(json.dumps(dict(self.args), allow_nan=False)))
-        object.__setattr__(self, "target_ids", tuple(self.target_ids))
+        args = json.dumps(dict(self.args), ensure_ascii=False, allow_nan=False)
+        _require_writable(args, "WayAction.args")
+        object.__setattr__(self, "args", json.loads(args))
 
 
 @dataclass(frozen=True)
@@ -139,8 +151,14 @@ class LearnedWays:
 
     ``ways_log.jsonl`` gets one row for every change and is only ever appended to; ``ways.json`` holds
     the ways as they stand and is replaced whole. The row is written first, so a change is there once
-    its row is; opening the store applies the rows a stop kept from reaching ``ways.json``. One object
-    owns the directory at a time.
+    its row is; opening the store applies the rows a stop kept from reaching ``ways.json``.
+
+    When writing a row fails, how much of it reached the log is not known here. This object then refuses
+    every further change and keeps showing the ways as they were before that one. Opening the store again
+    settles it as after a crash: a whole row is a change that happened, a cut off one never did.
+
+    One object owns the directory, from its opening until ``close`` or the end of its process; opening a
+    second one meanwhile raises ``BlockingIOError``.
     """
 
     def __init__(self, directory: str | Path, agent: str, *, clock: Callable[[], float] = time.time) -> None:
@@ -153,9 +171,18 @@ class LearnedWays:
         self._ways: dict[str, Way] = {}  # by thought_id, in the order stored
         self._active: dict[Situation, str] = {}
         self._seq = 0  # of the last row applied
+        self._refusal = ""  # why this object takes no more changes
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._files():
+        with contextlib.ExitStack() as held:  # released here only if the store cannot be opened
+            held.enter_context(file_lock(self._path.with_name(self._path.name + ".lock"), blocking=False))
             self._load()
+            self._held = held.pop_all()
+
+    def close(self) -> None:
+        """Give the directory up, so that it can be opened again; this object takes no more changes."""
+        with self._lock:
+            self._refusal = "it is closed"
+            self._held.close()
 
     def lookup(self, situation: Situation) -> Way | None:
         """The active way for exactly this situation, or ``None``: the situation needs thought."""
@@ -186,7 +213,14 @@ class LearnedWays:
             return copy.deepcopy(known)
 
     def replay_settled(self, thought_id: str, burst: str, state: str) -> bool:
-        """Told how a burst that replayed the way of ``thought_id`` was settled; whether that retired the way."""
+        """Told how a burst that replayed the way of ``thought_id`` was settled; whether that retired the way.
+
+        The rule its caller must follow: a replay is judged only on whether what it left was given up
+        after waiting to the end. ``NOT_SHUANG`` is told then and only then; until then the replay is
+        ``PENDING``. A replay is not a use of the model, so it is never settled as a use that "was not
+        needed": that no model was needed is what a way is for. A way retired after its replay was given
+        up stays retired, also if a follow-up on what the replay left arrives later.
+        """
         _require_state(state)
         _require_id(burst, "burst")
         with self._lock:
@@ -202,9 +236,6 @@ class LearnedWays:
             return copy.deepcopy(list(self._ways.values()))
 
     # -- the two files -----------------------------------------------------------------
-
-    def _files(self):
-        return file_lock(self._path.with_name(self._path.name + ".lock"))
 
     def _apply(self, row: Mapping[str, Any]) -> None:
         if row["op"] == STORED:
@@ -224,15 +255,19 @@ class LearnedWays:
             del self._active[way.situation]
 
     def _commit(self, change: Mapping[str, Any]) -> None:
+        if self._refusal:
+            raise RuntimeError(f"the store in {self._path.parent} takes no more changes: {self._refusal}")
         row = {"seq": self._seq + 1, "ts": self._clock(), "agent": self.agent, **change}
         line = json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
-        with self._files():
-            with open(self._log_path, "ab") as fh:
-                fh.write(line.encode("utf-8"))
-                fh.flush()
-                os.fsync(fh.fileno())
-            self._apply(row)
-            self._save()
+        data = line.encode("utf-8")  # whatever cannot be written is refused before the log is touched
+        self._refusal = "writing a row of its log failed; open it again"  # unless the row gets there
+        with open(self._log_path, "ab") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        self._refusal = ""
+        self._apply(row)
+        self._save()
 
     def _save(self) -> None:
         doc = {"schema": SCHEMA, "agent": self.agent, "seq": self._seq,
