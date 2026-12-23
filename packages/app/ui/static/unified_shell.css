@@ -245,22 +245,13 @@
     overflow: hidden;
 }
 
-/* ── Page 2: Workspace (.pg-side -> L2 rounded .pg-main) Refinements ── */
+/* ── Page 2: Workspace. Its bar lies on the L1 plane; the conversation and the side panel are each one L2 frame (app.css .pg-canvas, .pg-panel-stage) ── */
 .app[data-unified-page="work"]:not(.side-hidden) .pg-side {
     display: flex;
     flex-direction: column;
-    padding: 10px 8px;
+    padding: 7px 8px 10px;
 }
-.app[data-unified-page="work"] .pg-main {
-    border-radius: var(--stage-radius);
-    border: 1px solid var(--line-card);
-    background: var(--ar-bg);
-    margin: var(--stage-gap, 8px) var(--stage-gap, 8px) var(--stage-gap, 8px) 0;
-    overflow: hidden;
-}
-.app.side-hidden[data-unified-page="work"] .pg-main {
-    margin-left: var(--stage-gap, 8px);
-}
+.app[data-unified-page="work"] .pg-side .pg-top { margin-bottom: 7px; }
 .app[data-unified-page="work"] .pg-side .pg-top .inbox-btn,
 .app[data-unified-page="work"] .pg-side .pg-nav .cal,
 .app[data-unified-page="work"] .pg-side .pg-nav .commons,
@@ -466,7 +457,7 @@
 .app[data-unified-page] .pg-settings { left: var(--rail-w); }
 .app[data-unified-page] .pg-side .pg-foot { display: contents; }
 .app[data-unified-page] .pg-foot :is(.pg-me,.set) { display: none; }
-.app[data-unified-page] :is(.pg-canvas,.pc-main,.cust-stage .cu-body,.pg-panel-stage) {
+.app[data-unified-page] :is(.pc-main,.cust-stage .cu-body) {
     border: 0;
     border-radius: 0;
     margin: 0;
@@ -514,7 +505,7 @@
     .app[data-unified-page].side-open :is(.cust-nav-col,.pc-left,.pg-side,.msg-side) { display:flex !important; }
     .app[data-unified-page] .cust-stage:not([data-tab="tree"]) .cust-restore { display:flex; padding:2px 4px; }
     .app[data-unified-page] .msg-head-toggle { display:inline-grid !important; }
-    .app[data-unified-page] :is(.us-stage-card,.pc-content,.pg-main) { margin:4px; }
+    .app[data-unified-page] :is(.us-stage-card,.pc-content,.pg-canvas,.pg-panel-stage) { margin:4px; }
     .app[data-unified-page] .pc-head { gap:2px; padding:0 4px; }
     .app[data-unified-page] .pc-head h2 { min-width:0; overflow:hidden; text-overflow:ellipsis; }
     .app[data-unified-page] .pc-find:not(:focus) { width:24px; min-width:0; }

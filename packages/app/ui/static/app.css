@@ -68,7 +68,7 @@ button[aria-busy="true"]::after { content: ''; position: absolute; right: 3px; t
 .b:hover { border-color: var(--ar-accent); }
 .b:disabled { opacity: .5; border-color: var(--ar-line); }
 /* the host does not answer: said across the top of the chat while the page keeps asking */
-.pg-reach { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 18px; background: color-mix(in srgb, var(--ar-outcome-failed) 14%, var(--ar-bg)); border-bottom: 1px solid var(--ar-outcome-failed); font-size: var(--fs-13); color: var(--ar-fg); }
+.pg-reach { flex: none; display: flex; align-items: center; gap: 10px; margin: 0 var(--stage-gap, 8px) var(--stage-gap, 8px) 0; padding: 8px 14px; background: color-mix(in srgb, var(--ar-outcome-failed) 14%, var(--ar-bg)); border: 1px solid color-mix(in srgb, var(--ar-outcome-failed) 50%, transparent); border-radius: var(--r-md); font-size: var(--fs-13); color: var(--ar-fg); }
 .pg-reach .i { color: var(--ar-outcome-failed); }
 .pg-reach span { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--ar-muted); } .pg-reach span b { color: var(--ar-fg); font-weight: 500; }
 
@@ -106,7 +106,7 @@ button[aria-busy="true"]::after { content: ''; position: absolute; right: 3px; t
 	margin: 0 var(--stage-gap, 8px) var(--stage-gap, 8px) 0;
 }
 .pg-settings .pane { margin-top: var(--stage-gap, 8px); }
-.app.side-hidden .pg-canvas, .app.side-hidden .pc-main, .app.side-hidden .cu-body, .app.side-hidden .cm-body,
+.app.side-hidden .pg-canvas, .app.side-hidden .pg-reach, .app.side-hidden .pc-main, .app.side-hidden .cu-body, .app.side-hidden .cm-body,
 .app.side-hidden .pg-main.panel-expanded .pg-panel-stage { margin-left: var(--stage-gap, 8px); }
 
 /* ── the left column ── */
@@ -235,7 +235,7 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .pg-canvas { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
 .pg-center { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .pg-chatarea { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
-.pg-bar { display: flex; align-items: center; gap: 6px; padding: 0 14px; background: var(--ar-bg); border-bottom: 1px solid var(--line-soft); min-width: 0; }
+.pg-bar { display: flex; align-items: center; gap: 6px; padding: 0 14px 0 6px; min-width: 0; }
 .pg-crumb { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .crumb-proj { font: 500 var(--fs-14) var(--ar-display); color: var(--ar-muted); white-space: nowrap; flex: none; }
 .crumb-sep { color: var(--ar-dim); font-size: var(--fs-13); flex: none; }
@@ -2695,13 +2695,14 @@ details.act[open] + .task-live { display: none; }
 		z-index: var(--z-drawer, 30); background: var(--ar-surface); border-left: 1px solid var(--line-soft);
 		box-shadow: -10px 0 30px rgba(0, 0, 0, 0.28);
 	}
+	.pg-panel.open .pg-panel-stage { margin-left: var(--stage-gap, 8px); }
 	.pc-left { display: none; }
 }
 
 @media (max-width: 699px) {
 	:root { --chat-pad-x: 16px; }
 	.sash { display: none !important; }
-	.pg-canvas, .pg-panel-stage, .pc-main, .cu-body, .cm-body, .pg-settings .pane { margin: 0; border-radius: 0; border-inline: 0; border-bottom: 0; }
+	.pc-main, .cu-body, .cm-body, .pg-settings .pane { margin: 0; border-radius: 0; border-inline: 0; border-bottom: 0; }
 	.pg-side { position: absolute; left: 0; top: 0; bottom: 0; width: min(280px, 86vw); z-index: var(--z-drawer, 30); transform: translateX(-100%); transition: transform var(--t-panel) var(--ease); box-shadow: 8px 0 24px rgba(0,0,0,.2); border-right: 1px solid var(--line-soft); }
 	.app.side-open .pg-side { transform: none; }
 	.app.side-hidden .pg-side { display: flex; }
