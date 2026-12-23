@@ -12,6 +12,7 @@ import inspect
 import json
 import math
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -111,14 +112,34 @@ class WantTests(unittest.TestCase):
 
     def test_a_never_visited_thing_starts_as_7_4_states(self) -> None:
         fresh = want_of(sd.ThingHistory(), changes=0, h=0.0, e=0.0)
-        self.assertEqual((fresh.p_changed, fresh.p_need, fresh.start, fresh.p_used, fresh.want), (1.0, 1.0, None, 0.5, 0.5))
+        self.assertEqual((fresh.p_changed, fresh.p_need, fresh.start, fresh.p_used, fresh.want), (1.0, 1.0, 0.5, 0.5, 0.5))
+        # The start is counted by the same rule over everyone's writes: (followed + 1) / (writes + 2).
         started = want_of(sd.ThingHistory(), writes=8, followed=6)
-        self.assertEqual((started.start, started.p_used, started.want), (0.75, 0.75, 0.75))
-        self.assertEqual(want_of(sd.ThingHistory(), writes=5, followed=0).want, 0.0)
+        self.assertEqual((started.start, started.p_used, started.want), (0.7, 0.7, 0.7))
+        self.assertEqual(want_of(sd.ThingHistory(), writes=1, followed=0).start, 1 / 3)
+        self.assertEqual(want_of(sd.ThingHistory(), writes=5, followed=0).want, 1 / 7)
         # The rule and its variant: (s + 1) / (n + 2); (s + 2 p0) / (n + 2) — the start worth two experiences.
         self.assertEqual(sd.estimate(3, 4), 4 / 6)
         self.assertEqual(sd.estimate(3, 4, 0.25), 3.5 / 6)
-        self.assertEqual(want_of(looked(visits=2, needed=2, shuang=2), writes=4, followed=1).p_used, 2.5 / 4)
+        self.assertEqual(want_of(looked(visits=2, needed=2, shuang=2), writes=4, followed=1).p_used, (2 + 2 / 3) / 4)
+
+    def test_a_first_write_with_no_follow_up_yet_does_not_shut_the_thing(self) -> None:
+        state = sd.DriveState(None, agent_id="a")
+        state.record_look("x", position=1)
+        state.record_thought_needed("t1", "x")  # it thought there, wrote once; nobody answered yet
+        w = sd.want(sd.Candidate("x", readings(), 0, writes=1, followed=0), state.history("x"))
+        self.assertEqual(w.p_pending, 1.0)
+        self.assertGreater(w.want, 0.0)
+        for position in range(2, 12):  # however often it goes back
+            state.record_look("x", position=position)
+            self.assertGreater(sd.want(sd.Candidate("x", readings(), 0, 1, 0), state.history("x")).want, 0.0)
+
+    def test_the_count_of_changes_is_not_capped(self) -> None:
+        for h, a in ((0.001, 1000), (0.0001, 100_000), (1e-6, 3_000_000)):
+            with self.subTest(a=a):
+                self.assertAlmostEqual(want_of(looked(), changes=a, h=h).p_changed, 1 - 2 ** -(h * a), places=12)
+        tiny = [want_of(looked(), changes=a, h=0.001).p_changed for a in (10, 100, 1000, 10_000)]
+        self.assertEqual(tiny, sorted(set(tiny)))
 
     def test_the_three_sources_of_the_unseen_combine_as_7_4_states(self) -> None:
         w = want_of(looked(visits=3, needed=1), changes=1, h=1.0, e=2.0)
@@ -152,6 +173,25 @@ class StateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sd.DriveState(path, agent_id="b")
 
+    def test_state_is_on_disk_after_every_kind_of_update(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / sd.STATE_FILENAME
+            state = sd.DriveState(path, agent_id="a")
+            for update in (lambda: state.record_look("x", position=1),
+                           lambda: state.record_thought_needed("t1", "x"),
+                           lambda: state.record_thought_touched("t1", "y"),
+                           lambda: state.record_thought_state("t1", sd.SHUANG)):
+                update()
+                self.assertEqual(sd.DriveState(path, agent_id="a").to_dict(), state.to_dict())
+
+    def test_a_thought_already_shuang_counts_as_shuang_where_it_acts_later(self) -> None:
+        state = sd.DriveState(None, agent_id="a")
+        state.record_look("x", position=1)
+        state.record_thought_needed("t1", "x")
+        state.record_thought_state("t1", sd.SHUANG)
+        state.record_thought_touched("t1", "y")
+        self.assertEqual(state.history("y"), sd.ThingHistory(None, 0, 0, 1, 0, 0))
+
     def test_state_refuses_what_the_design_rules_out(self) -> None:
         state = sd.DriveState(None, agent_id="a")
         with self.assertRaises(ValueError):
@@ -178,14 +218,17 @@ class PriceTests(unittest.TestCase):
         # The price can rise above every want, so a quota under pressure stops every use.
         self.assertGreater(dyn.threshold_max - dyn.threshold_min, 1.0)
 
-    def test_model_use_stays_within_the_real_quota_under_constant_high_readings(self) -> None:
+    def test_model_use_settles_at_the_real_quota_under_constant_high_readings(self) -> None:
+        """The price paces use to the quota's ceiling in the long run. It rises only as uses accumulate, so it
+        lets the first burst run ahead of the ceiling (7.4): that excess is measured and reported here, not
+        allowed for; the quota's hard limit, enforced outside this module, is what stops it."""
         dyn = CognitiveDynamics(None, capacity_rate=CAP)
         with tempfile.TemporaryDirectory() as tmp:
             state = sd.DriveState(None, agent_id="a")
             drive = sd.SubjectiveDrive(state, dyn, tmp)
             turn = 1.0 / dyn.equilibrium_state(T0)["lambda_cap"] / 10.0  # each use takes a tenth of the ceiling's spacing
             t, position, uses, trigger = T0, 0, 0, sd.RecordTrigger(0)
-            end = T0 + 5 * 86400.0
+            end, day, times, excess = T0 + 5 * 86400.0, 86400.0, [], 0.0
             while t < end:
                 cands = [sd.Candidate(k, readings(8.0, 8.0), 1, 10, 9) for k in ("x", "y", "z")]
                 ev = drive.evaluate(now=t, trigger=trigger, candidates=cands)
@@ -193,9 +236,11 @@ class PriceTests(unittest.TestCase):
                 if isinstance(trigger, sd.PriceTrigger):
                     self.assertEqual(ev.decision, sd.GO)  # the computed moment is the one the price got there
                 if ev.decision == sd.GO:
-                    self.assertGreaterEqual(ev.table[0].want, 0.9)
+                    self.assertGreaterEqual(ev.table[0].want, 10 / 12)  # start (9 + 1) / (10 + 2) at worst
                     dyn.record_wake(t, woke=True, persist=False)
                     uses += 1
+                    times.append(t)
+                    excess = max(excess, uses - CAP * (t - T0))
                     position += 1
                     state.record_look(ev.winner, position=position)
                     state.record_thought_needed(f"t{uses}", ev.winner)
@@ -206,13 +251,18 @@ class PriceTests(unittest.TestCase):
                 else:
                     self.assertGreater(ev.next_look, t)
                     t, trigger = ev.next_look, sd.PriceTrigger()
-                eq = dyn.equilibrium_state(t)
-                # Uses so far never exceed the ceiling times the time elapsed, plus what the quota's own
-                # homeostat still carries: its shadow price and its recent-use rate (no rest on its upper bound).
-                allowed = CAP * (t - T0) + eq["mu"] / dyn.threshold_gain + dyn.tau_wake_rate * eq["lambda"]
-                self.assertLessEqual(uses, allowed + 1e-9)
-                self.assertLess(eq["gamma"], dyn.threshold_max)
-            self.assertGreater(uses, CAP * (end - T0) * 0.9)  # it does use what the quota allows
+            # From the second day on, every day uses exactly what the ceiling allows: the long-run rate.
+            per_day = [sum(T0 + d * day <= u < T0 + (d + 1) * day for u in times) for d in range(5)]
+            for d in range(1, 5):
+                self.assertLessEqual(per_day[d], math.ceil(CAP * day), per_day)
+            later = [u for u in times if u >= T0 + day]
+            self.assertLessEqual(len(later), CAP * (end - T0 - day) + 1)
+            self.assertGreaterEqual(len(later), CAP * (end - T0 - day) - 1)
+            # The first burst runs ahead of the ceiling: reported, not folded into what is allowed.
+            first_hour = sum(u < T0 + 3600.0 for u in times)
+            print(f"\nquota {CAP * day:.0f}/day; uses per day {per_day}; first hour {first_hour}; "
+                  f"largest lead over the ceiling {excess:.1f}", file=sys.stderr)
+            self.assertGreater(excess, 0.0)
 
     def test_no_price_crossing_is_missed(self) -> None:
         cases = [(60, 0.4, 900.0), (60, 0.95, 4000.0), (400, 0.3, 600.0), (400, 0.99, 20000.0), (15, 0.05, 300.0)]
@@ -235,6 +285,41 @@ class PriceTests(unittest.TestCase):
         burst(dyn, 60)
         self.assertIsNone(sd.next_price_moment(dyn, T0 + 900.0, 0.0))
         self.assertEqual(sd.next_price_moment(dyn, T0, 0.5), T0)  # already below: now
+
+
+    def test_a_price_that_does_not_move_gives_no_moment(self) -> None:
+        dyn = CognitiveDynamics(None, capacity_rate=CAP, threshold_gain=0.0, threshold_initial=1.0)
+        self.assertAlmostEqual(sd.price(dyn, T0), 0.4)
+        self.assertEqual(sd.price_moment(dyn, T0, 0.3), (None, sd.DOES_NOT_MOVE))
+        self.assertEqual(sd.price_moment(dyn, T0, 0.5), (T0, None))
+        self.assertEqual(sd.price_moment(dyn, T0, 0.0)[0], None)
+
+    def test_a_ceiling_of_zero_is_read_as_the_minimum_capacity(self) -> None:
+        dyn = CognitiveDynamics(None, capacity_rate=CAP)
+        burst(dyn, 5)
+        dyn.target_wake_rate = 0.0
+        self.assertEqual(dyn.equilibrium_state(T0)["lambda_cap"], 0.0)
+        now = T0 + 600.0
+        level = sd.price(dyn, now) / 2.0
+        moment = sd.next_price_moment(dyn, now, level)
+        self.assertIsNotNone(moment)
+        self.assertLess(dyn.shadow_price(moment), level)
+        self.assertGreaterEqual(dyn.shadow_price(math.nextafter(moment, -math.inf)), level)
+
+    def test_a_clock_set_back_gives_no_moment_and_never_raises(self) -> None:
+        dyn = CognitiveDynamics(None, capacity_rate=CAP)
+        burst(dyn, 80)
+        dyn.record_wake(T0 + 7200.0, woke=False, persist=False)  # the class has advanced its state to T0 + 7200
+        self.assertGreater(sd.price(dyn, T0 + 7200.0), 0.9)
+        moment, why = sd.price_moment(dyn, T0 + 7200.0 - 36000.0, 0.5)
+        self.assertEqual((moment, why), (None, sd.NOT_WITHIN_BOUND))
+        with tempfile.TemporaryDirectory() as tmp:
+            drive = sd.SubjectiveDrive(sd.DriveState(None, agent_id="a"), dyn, tmp)
+            ev = drive.evaluate(now=T0 + 7200.0 - 36000.0, trigger=sd.RecordTrigger(1),
+                                candidates=[sd.Candidate("x", readings(), 0, 1, 0)])
+            self.assertEqual((ev.decision, ev.next_look, ev.no_moment), (sd.NOTHING, None, sd.NOT_WITHIN_BOUND))
+            self.assertEqual(json.loads(Path(tmp, sd.LOG_FILENAME).read_text(encoding="utf-8"))["no_moment"],
+                             sd.NOT_WITHIN_BOUND)
 
 
 class DriveTests(unittest.TestCase):
@@ -267,7 +352,8 @@ class DriveTests(unittest.TestCase):
         self.assertEqual((empty.winner, empty.decision, empty.next_look), (None, sd.NOTHING, None))
         logged = [json.loads(line) for line in (self.tmp / sd.LOG_FILENAME).read_text(encoding="utf-8").splitlines()]
         self.assertEqual([e["number"] for e in logged], [1, 2, 3])
-        self.assertEqual(set(logged[1]), {"number", "agent", "now", "trigger", "price", "table", "winner", "decision", "next_look"})
+        self.assertEqual(set(logged[1]), {"number", "agent", "now", "trigger", "price", "table", "winner", "decision", "next_look",
+                                         "no_moment"})
         self.assertEqual(logged[1]["trigger"], {"kind": "record", "position": 2})
         self.assertEqual(drive.evaluations()[1], ev)
 
@@ -289,6 +375,51 @@ class DriveTests(unittest.TestCase):
         self.assertIsNone(restarted.evaluate(now=moment, trigger=sd.PriceTrigger(), candidates=self.world()))
         self.assertIsNone(restarted.evaluate(now=moment, trigger=sd.RecordTrigger(5), candidates=self.world()))
         self.assertEqual([e.number for e in restarted.evaluations()], [1, 2])
+
+    def test_a_change_of_the_quota_voids_the_computed_moment(self) -> None:
+        state, dyn, drive = self.build(self.tmp)
+        dyn.target_wake_rate = 24 / 86400.0  # 24 uses a day
+        burst(dyn, 60, at=T0)
+        first = drive.evaluate(now=T0 + 1200.0, trigger=sd.RecordTrigger(1), candidates=self.world())
+        self.assertEqual(first.decision, sd.NOTHING)
+        self.assertIsNone(drive.evaluate(now=T0 + 1300.0, trigger=sd.PriceTrigger(), candidates=self.world()))
+        dyn.record_wake(T0 + 1300.0, woke=False, persist=False)  # the class advances itself to the change
+        dyn.target_wake_rate = 2400 / 86400.0  # the limit is raised part-way
+        widened = drive.evaluate(now=T0 + 1300.0, trigger=sd.QuotaTrigger(), candidates=self.world())
+        self.assertEqual(widened.trigger, {"kind": "quota"})
+        self.assertEqual(widened.decision, sd.NOTHING)
+        self.assertEqual(widened.next_look, sd.next_price_moment(dyn, T0 + 1300.0, widened.table[0].want))
+        self.assertLess(widened.next_look, first.next_look)
+        self.assertEqual(drive.next_look, widened.next_look)
+        again = drive.evaluate(now=T0 + 1300.0, trigger=sd.QuotaTrigger(), candidates=self.world())
+        self.assertEqual(again.number, widened.number + 1)  # a change of the quota is accepted at any time
+        at = drive.evaluate(now=widened.next_look, trigger=sd.PriceTrigger(), candidates=self.world())
+        self.assertEqual(at.decision, sd.GO)
+        self.assertEqual([e.trigger["kind"] for e in drive.evaluations()], ["record", "quota", "quota", "price"])
+
+    def test_no_floor_is_added_to_the_want(self) -> None:
+        state, dyn, drive = self.build(self.tmp)
+        for position in range(1, 11):
+            state.record_look("x", position=position)
+        state.record_thought_needed("t1", "x")
+        state.record_thought_state("t1", sd.NOT_SHUANG)
+        ev = drive.evaluate(now=T0, trigger=sd.RecordTrigger(11), candidates=[sd.Candidate("x", readings(2.0, 0.1))])
+        self.assertLess(ev.table[0].want, 0.05)
+        self.assertGreater(ev.table[0].want, ev.price)
+        self.assertEqual(ev.decision, sd.GO)
+
+    def test_the_same_thing_cannot_be_a_candidate_twice(self) -> None:
+        state, dyn, drive = self.build(self.tmp)
+        with self.assertRaises(ValueError):
+            drive.evaluate(now=T0, trigger=sd.RecordTrigger(1),
+                           candidates=[sd.Candidate("x", readings()), sd.Candidate("x", readings(), 3)])
+        self.assertEqual(drive.evaluations(), [])
+
+    def test_another_agents_clock_file_is_refused(self) -> None:
+        state, dyn, drive = self.build(self.tmp)
+        drive.evaluate(now=T0, trigger=sd.RecordTrigger(1), candidates=self.world())
+        with self.assertRaises(ValueError):
+            sd.SubjectiveDrive(sd.DriveState(None, agent_id="b"), dyn, self.tmp)
 
     def test_the_decision_is_identical_after_a_restart(self) -> None:
         state, dyn, drive = self.build(self.tmp)
