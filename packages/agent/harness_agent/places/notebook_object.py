@@ -15,7 +15,7 @@ the Terminal; the world kernel never imports it.
   nothing, and neither does an action that failed.
 * A note's id is unique among the notes of all agents and is not given again after the note is removed.
 * The notes are kept one file per agent under a directory of the system's own. A directory inside the
-  personal root or a mounted root, where agents write, is refused.
+  personal root, any actor's own space or a mounted root, where agents write, is refused.
 """
 
 from __future__ import annotations
@@ -87,9 +87,13 @@ class NotebookWorldObject:
         object_id: str = "notebook",
         vis: Sequence[str] = ("*",),
         clock: Callable[[], float] | None = None,
+        space_of: str = "",
     ) -> None:
+        """``space_of``: the actor whose personal space the addresses in its notes are resolved in
+        (``SharedSubstrate.give_space``)."""
+        self._space_of = space_of
         self._dir = Path(os.path.realpath(directory))
-        for root in (substrate.personal_root, *substrate.mounted_roots):
+        for root in dict.fromkeys((substrate.personal_root, *substrate.roots_of(""))):
             if self._dir.is_relative_to(root):
                 raise ValueError(f"the notebook directory {self._dir} is inside {root}, where agents write")
         self._substrate = substrate
@@ -189,7 +193,7 @@ class NotebookWorldObject:
     def _canonical(self, ref: str) -> str:
         if ref.lower().startswith("file:") or Path(ref).is_absolute():
             try:
-                return self._substrate.resolve_uri(ref).as_uri()
+                return self._substrate.resolve_uri(ref, self._space_of).as_uri()
             except BoundaryViolationError:  # only named here, never opened
                 return ref
         return ref

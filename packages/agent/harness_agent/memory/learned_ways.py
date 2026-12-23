@@ -7,11 +7,11 @@ returns that way and the model is not needed. When a burst that replayed a way i
 
 A ``Situation`` is three things, compared for equality and nothing else (``situation_of``):
 
-* ``thing``: the thing the burst went to, the ``source_id`` of its first action there;
+* ``thing``: the thing the burst went to, the ``source_id`` of its look at it or its first action there;
 * ``trigger``: the kind of record that set the burst off, that record's ``action_kind`` (its ``kind``,
   with its ``action`` when it has one). Which record it was, what it said and whom it came from are
   not part of it;
-* ``look``: the look of the thing at that moment, the ``prev_state_key`` of that same first action,
+* ``look``: the look of the thing at that moment, the ``prev_state_key`` of that same record,
   which the substrate computes from everything the thing showed the agent just before it. The
   ``prev_state_key`` of the trigger is not used: on a record an object emits itself it is whatever the
   object chose to write there, not a look.
@@ -36,14 +36,12 @@ from pathlib import Path
 from typing import Any
 
 from harness.sdk import atomic_read_text, atomic_write, file_lock
-from harness_agent.places.world_substrate import WorldEvent
+from harness_agent.memory.thought_states import NOT_SHUANG, PENDING, SHUANG
+from harness_agent.places.world_substrate import LOOKED, WorldEvent
 
 SCHEMA = "learned-ways-v1"
 
 # How a use of the model, or a replay of a way, stands.
-PENDING = "pending"
-SHUANG = "shuang"
-NOT_SHUANG = "not_shuang"
 _STATES = frozenset({PENDING, SHUANG, NOT_SHUANG})
 
 # What a row of the log says happened to a way.
@@ -75,9 +73,9 @@ class Situation:
 
 
 def situation_of(agent: str, trigger: WorldEvent, first: WorldEvent) -> Situation:
-    """The situation of a burst of ``agent``: the record that set it off and the record of its first action on the thing."""
-    if first.kind != "object.invoked" or first.actor_id != agent:
-        raise ValueError(f"record {first.event_id!r} is not an action of {agent!r} on an object")
+    """The situation of a burst of ``agent``: the record that set it off, and that of its look at the thing or first action on it."""
+    if first.kind not in ("object.invoked", LOOKED) or first.actor_id != agent:
+        raise ValueError(f"record {first.event_id!r} is not a look or an action of {agent!r} on an object")
     if trigger.seq >= first.seq:
         raise ValueError(f"record {trigger.event_id!r} is not earlier than the action it is said to have set off")
     return Situation(first.source_id, trigger.action_kind, first.prev_state_key)

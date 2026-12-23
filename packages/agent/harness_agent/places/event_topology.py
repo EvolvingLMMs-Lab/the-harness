@@ -641,6 +641,12 @@ class EventTopologyGraph:
         chs = self.channel_weights(u, v, t=t)
         return float(chs["ref"] + chs["co"] + chs["struct"])
 
+    def vis_of(self, node_id: str) -> tuple[str, ...]:
+        """Who can see a node: for a registered object its own ``vis``, otherwise what was said of the node."""
+        obj = self._substrate.get_object(node_id) if self._substrate is not None else None
+        with self._lock:
+            return obj.spec().vis if obj is not None else self._node_vis.get(node_id, ("*",))
+
     def _node_visible_to(
         self,
         node_id: str,

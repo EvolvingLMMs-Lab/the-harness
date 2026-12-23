@@ -32,11 +32,8 @@ from pathlib import Path
 from typing import Any
 
 from harness.sdk import file_lock
+from harness_agent.memory.thought_states import NOT_SHUANG, PENDING, SHUANG
 from harness_agent.places.world_substrate import WorldEvent, WorldWrite, world_writes
-
-PENDING = "pending"
-SHUANG = "shuang"
-NOT_SHUANG = "not_shuang"
 
 # What a change of state was decided by.
 BY_EVENT = "event"  # the event record ``ref_id``

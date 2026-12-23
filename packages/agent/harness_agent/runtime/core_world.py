@@ -6,9 +6,9 @@ the same field.
 
 * **The App is one object for all.** Its state is the people's: moments, rooms, who said what to whom.
   `WorldApp` keeps each conversation in the store the desktop shows it from.
-* **The Terminal and the Browser are one object per identity**, `terminal:<id>` and `browser:<id>`, seen
-  by that identity alone. Each opens files in one personal space, its identity's, and what arrives at a
-  browser from a subscription is visible to everyone who can see that browser.
+* **The Terminal, the Browser and the notebook are one object per identity**, `terminal:<id>`, `browser:<id>`
+  and `notebook:<id>`, seen by that identity alone. Each resolves files in one personal space, its
+  identity's, and what arrives at a browser from a subscription is visible to everyone who can see that browser.
 
 Everything the world keeps for itself is under the directory it is given (`core/` in the host's data
 folder): `world/` the records, the kernel, the last topology and field; `objects/` each object's own
@@ -34,23 +34,24 @@ from harness_agent.places.app_object import AppWorldObject, _chats_storage_id
 from harness_agent.places.browser_object import BrowserWorldObject
 from harness_agent.places.event_topology import EventTopologyGraph
 from harness_agent.places.moments import MomentsStore, default_moments_root
+from harness_agent.places.notebook_object import NotebookWorldObject
 from harness_agent.places.objective_broadcast import ObjectiveBroadcastField
 from harness_agent.places.terminal_object import TerminalWorldObject
 from harness_agent.places.world_substrate import (
+    BOOKKEEPING_KINDS,
     BoundaryViolationError,
     SharedSubstrate,
     WorldEvent,
     WorldObject,
     WorldObjectSpec,
     WorldReceipt,
+    declared_write,
     write_follow_up_counts,
 )
 
 OWNER = "owner"
 MAIN = "main"
 EVERYONE = "*"
-# What is in the records about an object without being something that happened at it.
-_BOOKKEEPING_KINDS = frozenset({"object.registered", "object.unregistered"})
 
 
 class WritableSystemFiles(RuntimeError):
@@ -280,6 +281,7 @@ class Resident:
     agent_id: str
     terminal: TerminalWorldObject
     browser: BrowserWorldObject
+    notebook: NotebookWorldObject
     objects: Mapping[str, WorldObject]
     state_dir: Path
 
@@ -313,7 +315,8 @@ class SharedWorld:
         self._records: list[WorldEvent] = []
         self._counted = 0
         self._samples: dict[str, int] = {}  # object -> observations in its closed windows
-        self._node_vis: dict[str, frozenset[str]] = {}
+        self._node_vis: dict[str, frozenset[str]] = {}  # of who can see a record that is about the node
+        self._place_vis: dict[str, frozenset[str]] = {}  # of who can see something written into it
         self._residents: dict[str, Resident] = {}
         self._listeners: list[Callable[[], None]] = []
         self._arrived.update((ev.seq, ev) for ev in self.substrate.events_since(0))
@@ -332,7 +335,8 @@ class SharedWorld:
     # -- who is in it --------------------------------------------------------------------
 
     def join(self, identity: Any, chats: Any) -> Resident:
-        """Put an identity in: a space, a terminal and a browser of its own, and its conversations in the App."""
+        """Put an identity in: a space, a terminal, a browser and a notebook of its own, and its conversations in
+        the App."""
         agent_id = identity.id
         if agent_id == OWNER:
             raise ValueError("an identity called 'owner' cannot be told from the owner in the records")
@@ -348,12 +352,15 @@ class SharedWorld:
         browser = BrowserWorldObject(self.substrate, object_id=f"browser:{agent_id}", vis=(agent_id,),
                                      state_path=kept / f"browser-{agent_id}.json",
                                      content_dir=kept / f"browser-{agent_id}-pages", space_of=agent_id)
+        notebook = NotebookWorldObject(self.substrate, kept / f"notebook-{agent_id}", object_id=f"notebook:{agent_id}",
+                                       vis=(agent_id,), space_of=agent_id)
         self.app.join(agent_id, chats)
-        for obj in (terminal, browser):
+        for obj in (terminal, browser, notebook):
             self.substrate.register_object(obj)
         state_dir = self.root / "agents" / agent_id
         state_dir.mkdir(parents=True, exist_ok=True)
-        resident = Resident(agent_id, terminal, browser, {o.spec().id: o for o in (self.app, terminal, browser)}, state_dir)
+        resident = Resident(agent_id, terminal, browser, notebook,
+                            {o.spec().id: o for o in (self.app, terminal, browser, notebook)}, state_dir)
         self._residents[agent_id] = resident
         return resident
 
@@ -402,7 +409,7 @@ class SharedWorld:
     def _fold(self, ev: WorldEvent) -> None:
         self.topology.ingest_event(ev)
         self._name_nodes(ev)
-        if ev.kind in _BOOKKEEPING_KINDS:  # the host set the object up; nothing changed at it
+        if ev.kind in BOOKKEEPING_KINDS:  # the host set the object up; nothing changed at it
             if ev.kind == "object.registered":
                 self.field.register_prior(WorldObjectSpec.from_dict(ev.payload["spec"]))
             return
@@ -410,10 +417,20 @@ class SharedWorld:
         self._close_window(ev.source_id)
 
     def _name_nodes(self, ev: WorldEvent) -> None:
-        """A thing is as visible in the topology as the most visible record that names it."""
-        for node in {*ev.target_ids, *(n for link in ev.struct_links for n in link)}:
-            vis = self._node_vis.get(node, frozenset()) | frozenset(ev.vis)
-            self._node_vis[node] = vis
+        """Say who can see each thing the record names.
+
+        A place where parties add content is as visible as what was written into it, whoever names it
+        elsewhere: a public post does not show everyone the name of a private conversation. Any other
+        thing is as visible as the most visible record that is about it. One that has only been linked to
+        is visible to nobody but itself.
+        """
+        place = (declared_write(ev) or ((), ""))[1]
+        if place:
+            self._place_vis[place] = self._place_vis.get(place, frozenset()) | frozenset(ev.vis)
+        for node in ev.target_ids:
+            self._node_vis[node] = self._node_vis.get(node, frozenset()) | frozenset(ev.vis)
+        for node in {*ev.target_ids, *(n for link in ev.struct_links for n in link), *([place] if place else ())}:
+            vis = self._place_vis.get(node) or self._node_vis.get(node) or frozenset({node})
             self.topology.ensure_node(node, vis=(EVERYONE,) if EVERYONE in vis else sorted(vis))
 
     def _close_window(self, object_id: str) -> None:

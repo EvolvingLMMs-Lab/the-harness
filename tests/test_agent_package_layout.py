@@ -56,10 +56,10 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
                        "subjective_drive"}),
     "runtime": frozenset(
         {"life", "session", "worker", "maintenance", "recover", "scope", "world_loop", "world_runtime",
-         "core_life", "core_model", "core_world", "model_front"}
+         "core_driver", "core_life", "core_model", "core_world", "model_front"}
         | set(LIFE_MIXIN_MODULES)
     ),
-    "memory": frozenset({"state", "experience", "learning", "sources", "task_board", "thought_settlement", "learned_ways"}),
+    "memory": frozenset({"state", "experience", "learning", "sources", "task_board", "thought_settlement", "thought_states", "learned_ways"}),
     "places": frozenset({
         "places", "chats", "commons", "channels", "feeds", "calendar", "showcase",
         "world_engine", "world_kernel", "open_objects", "seed_objects",
@@ -76,8 +76,8 @@ SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
     "world_substrate", "event_topology", "objective_broadcast",
     "moments", "app_object", "browser_object", "terminal_object", "notebook_object",
     "world_loop", "world_runtime",
-    "core_life", "core_model", "core_world", "model_front",
-    "thought_settlement", "learned_ways", "subjective_drive",
+    "core_driver", "core_life", "core_model", "core_world", "model_front",
+    "thought_settlement", "thought_states", "learned_ways", "subjective_drive",
 }) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {

@@ -15,6 +15,7 @@ thread, one after the other; what the driver itself causes in `on_due` reaches i
 from __future__ import annotations
 
 import importlib
+import json
 import threading
 import traceback
 import uuid
@@ -33,10 +34,13 @@ from harness_agent.tree.dynamics import CognitiveDynamics
 from harness_agent.tree.policy_compiler import classify_error
 
 V2 = "v2"
-# THE PLACE where the real driver is plugged in: "module:function" of its `make_driver`.
+# Where the driver comes from: "module:function" of its `make_driver`.
 DRIVER_FACTORY = "harness_agent.runtime.core_driver:make_driver"
 # Seconds a closing life waits for what its driver is in the middle of (a page being fetched).
 CLOSE_WAIT_S = 30.0
+# Every change of the identity's limits, a line each, beside what its driver keeps: what a use of the model is
+# held against can be read next to the uses themselves.
+LIMITS_FILENAME = "limits.jsonl"
 
 
 class CoreDriverPort(Protocol):
@@ -99,6 +103,7 @@ class CoreLife:
         self._news = False  # something changed since then
         self._spoken_to = False  # the owner said something to it since then
         self._gate: tuple | None = None
+        self._limits_noted: dict | None = None
         self._told = threading.Event()  # a look is queued already
         self._unlisten: Callable[[], None] | None = None
 
@@ -181,6 +186,7 @@ class CoreLife:
         gate = self._limits()
         if gate != self._gate:
             self._gate, self._news = gate, True
+            self._note_limits(now)
         self._hand_over_records()
         due = self._due()
         if due is None or due > now or life.closing.is_set():
@@ -204,9 +210,12 @@ class CoreLife:
 
     def _due(self) -> float | None:
         """The driver's next moment, or None while there is none to serve: the owner paused the identity, or
-        told it to do nothing of its own (then a moment is served only after the owner spoke to it), or this
-        very moment was served and nothing has changed since."""
+        told it to do nothing of its own (then a moment is served only after the owner spoke to it), or
+        today's limit is used up and it is asleep until there is quota again, or this very moment was served
+        and nothing has changed since."""
         if self.driver is None or self.life.paused or not (self.life.proactive_allows() or self._spoken_to):
+            return None
+        if self.life.may_wake("own"):
             return None
         due = self.driver.due()
         return None if due is None or (due == self._served and not self._news) else float(due)
@@ -217,6 +226,13 @@ class CoreLife:
         limits = self.identity.account().limits()
         return (limits["daily_budget"], limits["daily_calls"], limits["reserve"], self.life.day,
                 self.life.paused, self.life.proactive_allows())
+
+    def _note_limits(self, now: float) -> None:
+        limits = {k: self.identity.account().limits()[k] for k in ("daily_budget", "daily_calls", "reserve")}
+        if limits != self._limits_noted:
+            self._limits_noted = limits
+            with (self.resident.state_dir / LIMITS_FILENAME).open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"ts": now, **limits}) + "\n")
 
     def spent_today(self) -> dict:
         """The account's day with its calls at what they cost. The Claude command line works under the

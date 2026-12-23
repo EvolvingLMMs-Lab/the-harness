@@ -12,6 +12,9 @@ Composes ``WorldKernel`` (``world_kernel.py``) and ``OpenObjectRegistry``
    of a write, from the records alone (``world_writes``, ``follow_ups``, ``write_follow_up_counts``).
 5. Who can see a record, as the object that made it says (``WorldReceipt.vis``), and what an object says
    can be done with it (``DeclaresActions``).
+6. A look at an object as a record of its own (``SharedSubstrate.look``), and what any reader of the record
+   can tell of a record without knowing the object: who did it (``who_did``), whether something changed
+   (``is_change``), what was written (``written_texts``).
 """
 
 from __future__ import annotations
@@ -55,6 +58,11 @@ _TIMER_CREATORS: frozenset[str] = frozenset({"owner", "agent", "host", "scenario
 WROTE = "wrote"
 WROTE_IN = "wrote_in"
 USED = "used"
+
+# A record of an actor looking at an object (``SharedSubstrate.look``).
+LOOKED = "object.looked"
+# What is in the record about an object without being something that happened at it: it was set up or taken down.
+BOOKKEEPING_KINDS: frozenset[str] = frozenset({"object.registered", "object.unregistered"})
 
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
 _WIN_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]")
@@ -627,6 +635,14 @@ class WorldObject(Protocol):
     ``payload["data"]``. ``world_writes`` and ``follow_ups`` read these fields and nothing specific
     to any object.
 
+    Whom and what a record is of, for a reader that does not know the object:
+
+    * A record of something a person outside did names that person's id in ``payload["sender_id"]``. Without
+      it, what arrived came from no party.
+    * The words of a thing an action left are the ``text`` beside its ``id``, in any mapping of the payload;
+      the words of the only thing a record left may also be the ``text`` of the payload, its ``data`` or its
+      ``args``.
+
     Who can see what is the object's to say too:
 
     * ``WorldReceipt.vis`` lists the ids of those who can see the record of that action, when they are
@@ -674,6 +690,12 @@ _OUTSIDE: _Doer = ("outside", "")
 _Trace = tuple[_Doer | None, str | None]
 
 
+def can_see(actor_id: str, ev: WorldEvent) -> bool:
+    """Whether an actor can see a record: one everyone or it can see, and any record of its own doing."""
+    return PUBLIC_VIS in ev.vis or actor_id == ev.actor_id or is_visible_to(
+        actor_id, vis=ev.vis, owner="", entity_id=ev.source_id)
+
+
 def declared_write(ev: WorldEvent) -> tuple[tuple[str, ...], str] | None:
     """``(wrote, wrote_in)`` as the record's object declared them, or ``None`` when it declared nothing left.
 
@@ -689,6 +711,40 @@ def declared_use(ev: WorldEvent) -> tuple[str, ...]:
     """The existing things the record's object declared the action used; empty when it declared none."""
     data = ev.payload.get("data")
     return tuple(data.get(USED, ())) if isinstance(data, Mapping) else ()
+
+
+def is_change(ev: WorldEvent) -> bool:
+    """Whether the record says that something changed at the object it is about.
+
+    An action changed it when its receipt says so (``delta_hash``): reading does not. Any other record
+    does when it carries an outcome or something left. Setting an object up and looking at it do not.
+    """
+    if ev.kind in BOOKKEEPING_KINDS or ev.kind == LOOKED:
+        return False
+    if ev.action:
+        return bool(ev.payload.get("delta_hash"))
+    return bool(ev.outcome_key) or declared_write(ev) is not None
+
+
+def written_texts(ev: WorldEvent) -> list[tuple[str, str]]:
+    """``(id, text)`` of each thing the record says was left that has words, in the order left."""
+    wrote, _ = declared_write(ev) or ((), "")
+    found: dict[str, str] = {}
+    pending: list[Any] = [ev.payload]
+    while pending:
+        part = pending.pop()
+        if isinstance(part, Mapping):
+            if part.get("id") in wrote and isinstance(part.get("text"), str):
+                found.setdefault(part["id"], part["text"])
+            pending.extend(part.values())
+        elif isinstance(part, list):
+            pending.extend(part)
+    if len(wrote) == 1 and not found:
+        for part in (ev.payload, ev.payload.get("data"), ev.payload.get("args")):
+            if isinstance(part, Mapping) and isinstance(part.get("text"), str):
+                found[wrote[0]] = part["text"]
+                break
+    return [(thing, found[thing]) for thing in wrote if found.get(thing)]
 
 
 @dataclass(frozen=True)
@@ -755,6 +811,22 @@ def _traces(ordered: Sequence[WorldEvent]) -> dict[str, _Trace]:
     for ev in ordered:
         traces[ev.event_id] = _extend(ev, traces.get(_cited(ev)))
     return traces
+
+
+def who_did(events: Iterable[WorldEvent]) -> dict[str, str | None]:
+    """Who did each record, by its id: a party's id, ``None`` for what came from outside and from no party
+    its object names, ``""`` when the records do not say."""
+    ordered = sorted(events, key=lambda e: e.seq)
+    out: dict[str, str | None] = {}
+    for ev, (doer, _) in zip(ordered, _traces(ordered).values()):
+        if doer is None:
+            out[ev.event_id] = ""
+        elif doer != _OUTSIDE:
+            out[ev.event_id] = doer[1]
+        else:
+            sender = ev.payload.get("sender_id")
+            out[ev.event_id] = sender if isinstance(sender, str) and sender else out.get(_cited(ev))
+    return out
 
 
 def _can_follow(write: WorldEvent, ev: WorldEvent, traces: Mapping[str, _Trace]) -> bool:
@@ -1464,6 +1536,19 @@ class SharedSubstrate:
             )
             return receipt
 
+    def look(self, actor_id: str, obj_id: str, *, caused_by: dict[str, Any]) -> tuple[dict[str, Any], WorldEvent]:
+        """What the object shows ``actor_id``, and the record that it looked, visible to it alone.
+
+        The record's ``prev_state_key`` is the key of what was shown, the one an action of the same actor
+        at that moment would carry. Nothing is asked of the object but its view.
+        """
+        with self._lock:
+            self.guard_action(actor_id, obj_id, effect="read")
+            view = _normalize_json_dict(self._objects[obj_id].view(actor_id), f"{obj_id}.view")
+            return view, self.emit_event(WorldEvent(
+                seq=0, ts=self.now(), kind=LOOKED, actor_id=_require_identifier(actor_id, "actor_id"),
+                source_id=obj_id, prev_state_key=_canonical_state_hash(view), vis=(actor_id,), caused_by=caused_by))
+
     # -- append-only event stream & causality tracing ----------------------------------
 
     def _load_persisted_events(self) -> None:
@@ -1574,12 +1659,7 @@ class SharedSubstrate:
             for ev in self._events:
                 if ev.seq <= cursor:
                     continue
-                if (
-                    actor_id is not None
-                    and PUBLIC_VIS not in ev.vis
-                    and actor_id != ev.actor_id
-                    and not is_visible_to(actor_id, vis=ev.vis, owner="", entity_id=ev.source_id)
-                ):
+                if actor_id is not None and not can_see(actor_id, ev):
                     continue
                 out.append(ev)
             return out
@@ -1627,7 +1707,9 @@ class SharedSubstrate:
 
 
 __all__ = [
+    "BOOKKEEPING_KINDS",
     "CAUSED_BY_KINDS",
+    "LOOKED",
     "SCHEDULE_CREATORS",
     "SUBSTRATE_SCHEMA",
     "USED",
@@ -1641,9 +1723,13 @@ __all__ = [
     "WorldObjectSpec",
     "WorldReceipt",
     "WorldWrite",
+    "can_see",
     "declared_use",
     "declared_write",
     "follow_ups",
+    "is_change",
+    "who_did",
     "world_writes",
     "write_follow_up_counts",
+    "written_texts",
 ]

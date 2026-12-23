@@ -47,6 +47,7 @@ class FakeDriver:
         self.moments: list[float] = []
         self.threads: set[str] = set()
         self.at: float | None = None
+        self.asked = 0
         self.act = lambda driver, now: None
         self.closed = 0
 
@@ -55,7 +56,9 @@ class FakeDriver:
         self.records.append(event)
 
     def due(self):
-        return self.at
+        at = self.at
+        self.asked += 1
+        return at
 
     def on_due(self, now):
         self.threads.add(threading.current_thread().name)
@@ -175,7 +178,7 @@ class TheHandOver(ServiceCase):
         self.assertEqual((given["name"], given["self_description"]), ("Ada", "I like maps."))
         world = self.service.core_world()
         self.assertIs(given["substrate"], world.substrate)
-        self.assertEqual(set(given["objects"]), {"app", "terminal:ada", "browser:ada"})
+        self.assertEqual(set(given["objects"]), {"app", "terminal:ada", "browser:ada", "notebook:ada"})
         self.assertIsNot(given["dynamics"], life.tree.dynamics)
         self.assertTrue(Path(given["state_dir"]).is_relative_to(self.data / "core"))
         self.assertIs(self.service.life("ada"), life)
@@ -222,6 +225,9 @@ class TheHandOver(ServiceCase):
     def test_a_moment_that_stays_is_served_once_until_something_changes(self):
         self.life("ada")
         driver = self.driver()
+        # The loop asks when it plans, in the look the start wants, and when it plans again. Only after that
+        # look is a moment set: before, the look could serve it and the push below serve it once more.
+        wait_for(lambda: driver.asked >= 3)
 
         def stay(d, now):
             d.at = 1.0
@@ -526,6 +532,21 @@ class TheLimits(ServiceCase):
                 with self.assertRaises(core_life.SpendingLimit):
                     core._may_call()
                 wait_for(lambda life=life: life.status()["asleep"])
+
+    def test_with_today_s_limit_used_up_no_moment_is_served_until_there_is_quota_again(self):
+        core = self.life("ada", daily_calls=1).core
+        driver = self.driver()
+        core._called(self.REPORTED, 3.0, None)
+        driver.at = 1.0
+        host.say(self.server, {"identity": "ada", "text": "are you there?"})
+        wait_for(lambda: driver.records)
+        time.sleep(0.1)
+        self.assertEqual(driver.moments, [])
+        core.identity.set_setting("daily_calls", 5)
+        host.say(self.server, {"identity": "ada", "text": "and now?"})
+        wait_for(lambda: driver.moments)
+        rows = [json.loads(line) for line in (core.resident.state_dir / "limits.jsonl").read_text().splitlines()]
+        self.assertEqual([row["daily_calls"] for row in rows], [1, 5])
 
     def test_the_capacity_follows_the_identity_s_limits(self):
         core = self.life("ada", daily_calls=24).core

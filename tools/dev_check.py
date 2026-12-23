@@ -209,6 +209,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_v2_wave2_integration",
     "test_v2_core_model",
     "test_v2_core_wiring",
+    "test_v2_core_driver",
     "test_v2_subjective_drive",
 )
 

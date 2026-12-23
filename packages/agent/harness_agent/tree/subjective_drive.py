@@ -37,13 +37,10 @@ from pathlib import Path
 from typing import Any
 
 from harness.sdk import atomic_read_text, atomic_write
+from harness_agent.memory.thought_states import NOT_SHUANG, PENDING, SHUANG
 from harness_agent.places.objective_broadcast import CHANNELS
 from harness_agent.tree.dynamics import MIN_CAPACITY_RATE, CognitiveDynamics
 
-# The three states of a thought (design 7.3), spelled as the settlement spells them.
-PENDING = "pending"
-SHUANG = "shuang"
-NOT_SHUANG = "not_shuang"
 THOUGHT_STATES = (PENDING, SHUANG, NOT_SHUANG)
 # A pending thought is settled once; one that came out 不爽 may still turn 爽; 爽 never changes.
 _ALLOWED_CHANGES = {(PENDING, SHUANG), (PENDING, NOT_SHUANG), (NOT_SHUANG, SHUANG)}
@@ -504,7 +501,7 @@ class SubjectiveDrive:
     """Decides, for one agent, whether to go somewhere, and when to look again (C, D), and logs it (E).
 
     An evaluation happens once per moment. A record is a moment once: a ``RecordTrigger`` at a position
-    already decided is not decided again. The price moment is the one the last evaluation computed: a
+    already decided is not decided again. The price moment is the one the last evaluation left (``moment``): a
     ``PriceTrigger`` before it, or after it has been decided, is not a moment. Either way ``evaluate``
     returns ``None`` and writes nothing.
 
@@ -537,8 +534,24 @@ class SubjectiveDrive:
 
     @property
     def next_look(self) -> float | None:
-        """The price moment to look again at, if no record comes first."""
+        """The price moment the last evaluation computed."""
         return self._last.next_look if self._last else None
+
+    @property
+    def decided(self) -> int:
+        """The place in the event record up to which records have been decided on; 0 before the first."""
+        return self._last_position or 0
+
+    def moment(self) -> float | None:
+        """The price moment to look again at, if no record comes first, as the quota stands now.
+
+        The last evaluation computed it for the quota as it was then. A limit that was raised, or one that
+        came back at midnight, moves it: it is solved again on the trajectory the quota is on.
+        """
+        last = self._last
+        if last is None or last.next_look is None:
+            return None
+        return next_price_moment(self.dynamics, max(last.now, self.dynamics.anchored_at), last.table[0].want)
 
     def evaluate(self, *, now: float, trigger: RecordTrigger | PriceTrigger,
                  candidates: Iterable[Candidate]) -> Evaluation | None:
@@ -551,9 +564,10 @@ class SubjectiveDrive:
                 cause = {"kind": "record", "position": position}
             elif isinstance(trigger, PriceTrigger):
                 position = self._last_position
-                if self.next_look is None or now < self.next_look:
+                moment = self.moment()
+                if moment is None or now < moment:
                     return None
-                cause = {"kind": "price", "moment": self.next_look}
+                cause = {"kind": "price", "moment": moment}
             else:
                 raise TypeError("trigger must be a RecordTrigger or a PriceTrigger")
             items = list(candidates)
