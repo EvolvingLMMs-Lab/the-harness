@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Face } from './partner_face.js'
-import { addRecipe, readRecipe, initialFace, switchFace, validUpload, newId } from './partner_recipe.js'
+import { faceModel, addRecipe, readRecipe, initialFace, switchFace, validUpload, newId } from './partner_recipe.js'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 const seed = '12345678-0000-4000-a000-123456789abc'
@@ -88,4 +88,14 @@ test('eight families produce distinct but reproducible model previews without a 
         assert.equal(shuffle.birthSeed, face.birthSeed)
         assert.notEqual(shuffle.hair, 'bare')
     }
+})
+
+test('a model is known by its own short name, and an unnamed one by the plan it comes from', () => {
+    const family = (...names) => Face.family(faceModel(names))
+    for (const name of ['opus', 'Opus 5.5', 'claude-sonnet-5-6', 'haiku', 'fable']) assert.equal(family(name), Face.family('claude'), name)
+    assert.equal(family('o3'), Face.family('gpt-5'))
+    assert.equal(family('default', undefined, 'Claude Code', 'acp:claude-acp'), Face.family('claude'))
+    assert.equal(family('opus', 'Opus', 'acp:cursor'), Face.family('claude'))
+    assert.equal(family('gemini-3-pro', 'acp:claude-acp'), Face.family('gemini'))
+    for (const name of ['octopus', 'magnum-opusculum', 'glm-5', 'default']) assert.equal(Face.template(faceModel([name])), -1, name)
 })

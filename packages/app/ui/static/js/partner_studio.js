@@ -1,5 +1,5 @@
 import { Face } from './partner_face.js'
-import { birthFace, initialFace, newId, portraitPng, readRecipe, switchFace, validUpload } from './partner_recipe.js'
+import { birthFace, faceModel, initialFace, newId, portraitPng, readRecipe, switchFace, validUpload } from './partner_recipe.js'
 import { esc, tt, language } from './i18n.js'
 import { post, agent } from './api.js'
 import { closeDialog, ic, menu, refocus, toast } from './ui.js'
@@ -11,7 +11,8 @@ const label = (action, title, extra = '') =>
     `<button type="button" class="btn quiet" data-ps="${action}" ${extra}>${title}</button>`
 const uploadInput = '<input type="file" hidden accept="image/png,image/jpeg,image/webp" data-ps-upload>'
 const palette = ['#242533','#53443f','#a77052','#eda868','#ffe3b5','#f9f3df','#ffc7c8','#d85558','#ac5373','#714478','#aa8cdf','#4b61af','#649cde','#9ec8f0','#429e9a','#9ab26f']
-const modelName = m => m?.model || m?.model_name || m?.id || m?.provider || ''
+// The name the look is drawn from: a plan may call its model "default", and is then known by the plan.
+const modelName = m => faceModel([m?.model, m?.model_name, m?.name, models.isAgent(m) && m.provider])
 const uploadError = () => tt('请选择 8 MB 以内的 PNG、JPEG 或 WebP', 'Choose a PNG, JPEG or WebP up to 8 MB')
 const randomize = (face, model) => model === undefined
     ? Face.random(face, crypto.randomUUID())
@@ -241,7 +242,10 @@ export function mountNewPartner(app, d, {
     const finish = async () => {
         if (d.isConnected) closeDialog()
         toast(tt(`已创建 ${draft.name.trim()}`, `Created ${draft.name.trim()}`))
-        if (app.switchIdentity) await app.switchIdentity(created)
+        if (app.shell?.page === 'messages') {
+            await app.reloadIdentities()
+            app.shell.openDirect(created)
+        } else if (app.switchIdentity) await app.switchIdentity(created)
         else await app.reloadIdentities?.()
     }
     const submit = async () => {
@@ -298,10 +302,6 @@ export function mountNewPartner(app, d, {
         d.setAttribute('aria-label', tt('新建伙伴', 'New partner'))
         d.innerHTML = `<h5><span>${tt('新建伙伴','New partner')}</span>${ic('moreVert', tt('更多', 'More'), { attrs: 'data-ps="more"' })}</h5>
           <div class="ps-body">
-            <label><span>${tt('模型','Model')}</span>${models.modelTriggerHtml({
-                label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
-                attrs: `data-model data-value="${esc(draft.modelId)}"`,
-            })}</label>
             <div class="ps-name">
               <button type="button" data-portrait aria-label="${tt('更换头像','Change avatar')}" aria-expanded="false">
                 <img alt="" src="${esc(state.upload || Face.url(state.face, 132, document.documentElement.dataset.theme === 'dark'))}">
@@ -318,10 +318,14 @@ export function mountNewPartner(app, d, {
               </div>
               <input class="field" data-name maxlength="80" value="${esc(draft.name)}" aria-label="${tt('名字','Name')}" placeholder="${tt('伙伴的名字','Partner name')}">
             </div>
+            <label><span>${tt('模型','Model')}</span>${models.modelTriggerHtml({
+                label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
+                attrs: `data-model data-value="${esc(draft.modelId)}"`,
+            })}</label>
             <label class="ps-soul"><span>${tt('性格','Personality')}</span>
               <textarea class="field" rows="3" data-soul placeholder="${tt('可选，描述一下 TA 的个性和工作习惯','Optional personality and habits')}">${esc(draft.soul)}</textarea></label>
-            <div class="ps-project">${label('folder', esc(draft.folder || tt('＋ 关联项目','＋ Link project')))}
-              ${draft.folder ? label('unlink', '×', `aria-label="${tt('取消关联','Unlink')}"`) : ''}
+            <div class="ps-project"><span>${tt('项目','Project')}</span>${label('folder', esc(draft.folder || tt('选择文件夹…','Choose folder…')))}
+              ${draft.folder ? ic('close', tt('取消关联','Unlink'), { attrs: 'data-ps="unlink"' }) : ''}
             </div>
           </div>
           <div class="ps-status" role="status"></div>

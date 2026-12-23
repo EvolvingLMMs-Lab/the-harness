@@ -1,4 +1,4 @@
-// What the messages page sends besides words: a sticker, a pat, and messages passed on.
+// What the messages page sends besides words: a sticker, a wave, and messages passed on.
 import { esc, tt } from './i18n.js'
 import { dialog, closeDialog, el, overlayHost } from './ui.js'
 import { icon } from './icons.js'
@@ -13,9 +13,11 @@ const STICKERS = [
 const PREFIX = 'sticker-'
 export const isSticker = file => !!file && String(file.name || '').startsWith(PREFIX) && /\.webp$/.test(file.name)
 
-// A pat is a message of its own, so the partner reads it like any other; the page shows it as a line.
-export const PAT = '👋 拍了拍你'
-export const isPat = m => m.text === PAT
+// A wave is a message of its own, so the partner reads it like any other; the page shows it as a line.
+// The second is what it said before, in conversations that hold it.
+const WAVES = ['👋 向你挥了挥手', '👋 拍了拍你']
+export const WAVE = WAVES[0]
+export const isWave = m => WAVES.includes(m.text)
 
 const base64 = blob => new Promise((resolve, reject) => {
     const reader = new FileReader()

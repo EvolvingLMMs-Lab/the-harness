@@ -5,17 +5,19 @@ import { esc, tt, when } from './i18n.js'
 import { icon } from './icons.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
 import { previewQuery, sourceLabel } from './shared_preview_logic.js'
-import { ask, confirm, menu, copy, toast, selectTriggerHtml, toggle as toggleHtml, wireSelect } from './ui.js'
+import { ask, confirm, menu, menuOpen, dialogOpen, copy, toast } from './ui.js'
 import { sashHtml } from './sash.js'
 import { renderAvatarHtml } from './avatars.js'
 import { prefs } from './prefs.js'
 import { renderMarkdown } from './markdown.js'
 import { capture } from './capture.js'
-import { REACTIONS, PAT, isPat, isSticker, stickerFile, filePayload, pickExpression, mergedText, forwardDialog } from './talk_extras.js'
+import { REACTIONS, WAVE, isWave, isSticker, stickerFile, filePayload, pickExpression, mergedText, forwardDialog } from './talk_extras.js'
 import { renderAttachments, isImageAttachment, attachmentUrl } from './attachments.js'
 import { groupReactions, toggleReaction, highlightMentionsHtml, matchMentionTrigger, mentionCandidates } from './commons.js'
-import { roomAccess, roomPeople, newRoomDialog, manageRoomDialog } from './room_access.js'
-import { directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey } from './talk_logic.js'
+import { modelLabel } from './models.js'
+import { roomAccess, roomPeople, roomWorkspaces, newRoomDialog, addMembersDialog, updateRoom, canAdd, removable } from './room_access.js'
+import { historyDialog } from './talk_history.js'
+import { plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey } from './talk_logic.js'
 
 const btn = (command, glyph, title) => `<button type="button" class="tk-icon" data-tk="${command}" title="${esc(title)}" aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
 const report = r => toast(r.error || r.data?.error || tt('请求失败', 'Request failed'), { error: true, fix: r.fix })
@@ -23,10 +25,10 @@ const tile = (row, size) => `<span class="tk-face" style="width:${size}px;height
 const label = row => row.name || row.id
 const last = a => a[a.length - 1]
 const nearEnd = feed => feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 48
-const snippet = m => m.task ? tt('[工作区]', '[Workspace]')
+const snippet = m => isWave(m) ? WAVE : m.task ? tt('[工作区]', '[Workspace]')
     : isSticker(m.files?.[0]) ? tt('[表情]', '[Sticker]')
     : m.files?.length ? (isImageAttachment(m.files[0]) ? tt('[图片]', '[Image]') : tt('[文件]', '[File]')) + ' ' + m.files[0].name
-        : String(m.text || (previewQuery('message', m) ? sourceLabel(m.source_ref) || tt('[共享文件]', '[Shared file]') : '')).replace(/\s+/g, ' ').slice(0, 120)
+        : (plain(m.text) || (previewQuery('message', m) ? sourceLabel(m.source_ref) || tt('[共享文件]', '[Shared file]') : '')).slice(0, 120)
 
 // Keep untouched rows mounted through refresh, including focus, selection and media.
 function reconcile(parent, rows, html) {
@@ -87,13 +89,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     host.innerHTML = `
         <aside class="msg-side">
           <div class="tk-search"><label>${icon('search', 14)}<input class="msg-search-input" type="search" aria-label="${tt('搜索会话','Search chats')}" placeholder="${tt('搜索','Search')}"></label>
-          ${btn('create', 'plus', tt('新建共享群聊', 'New shared room'))}</div>
+          ${btn('create', 'plus', tt('新建', 'New'))}</div>
           <div class="tk-list"></div>
         </aside>
         ${sashHtml('side')}
         <main class="us-stage-card msg-main-wrap">
           <div class="tk-column">
-            <header class="tk-head"><button class="msg-head-toggle" type="button" data-act="side-toggle" aria-label="${tt('展开侧栏','Show sidebar')}">${icon('sidebar',16)}</button><strong></strong><small></small>${btn('detail', 'more', tt('聊天详情', 'Chat details'))}</header>
+            <header class="tk-head"><button class="msg-head-toggle" type="button" data-act="side-toggle" aria-label="${tt('展开侧栏','Show sidebar')}">${icon('sidebar',16)}</button><strong></strong><small></small>${btn('detail', 'more', tt('详情', 'Details'))}</header>
             <div class="tk-flow"><div class="tk-feed" tabindex="0" role="log"><button class="tk-older" hidden data-tk="older">${tt('更早消息','Older messages')}</button><div class="tk-rows"></div></div>
               <button data-tk="first" class="tk-first" hidden></button><button data-tk="end" class="tk-end" hidden></button>
             </div>
@@ -113,18 +115,12 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             </div>
             <div class="tk-picking" hidden></div>
           </div>
-          <aside class="tk-drawer" hidden>
-            <div class="tk-head"><strong>${tt('聊天详情','Chat details')}</strong>${btn('detail','close',tt('关闭','Close'))}</div>
-            <div class="tk-options"></div>
-            <div class="tk-search"><label>${icon('search',14)}<input type="search" placeholder="${tt('查找聊天记录','Search messages')}" aria-label="${tt('查找聊天记录','Search messages')}"></label></div>
-            ${selectTriggerHtml({ label:tt('全部','All'), value:'all', cls:'tk-type', attrs:'aria-label="' + tt('消息类型','Message type') + '"' })}
-            <div class="tk-results"></div>
-          </aside>
+          <aside class="tk-drawer" role="dialog" aria-label="${tt('详情','Details')}" tabindex="-1" hidden></aside>
         </main>`
     const input = find('.msg-textarea'), search = find('.msg-search-input'), list = find('.tk-list')
     const feed = find('.tk-feed'), rows = find('.tk-rows'), drawer = find('.tk-drawer')
     const mentions = find('.tk-mentions'), files = find('[type=file]'), compose = find('.tk-compose')
-    const first = find('.tk-first'), end = find('.tk-end'), strip = find('.tk-strip')
+    const first = find('.tk-first'), end = find('.tk-end'), strip = find('.tk-strip'), detail = find('[data-tk=detail]')
     host.addEventListener('error', e => {
         if (e.target.matches?.('.tk-face img')) e.target.parentElement.innerHTML = icon('user', 16)
     }, true)
@@ -138,13 +134,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     function threadRow(t) {
         const n = unread(t)
-        const intro = t.draft ? tt('[草稿]', '[Draft]') : t.mentioned && n ? tt('[有人@你]', '[Mention]') : ''
+        const intro = t.draft ? tt('[草稿]', '[Draft]') : t.mentioned && n ? tt('@你', '@you') : ''
         return `<button type="button" class="tk-thread${t.pinned ? ' tk-pin' : ''}" aria-current="${current === t}">
             <span class="tk-pic">${thumb(t)}${n && t.muted ? '<i></i>' : ''}</span>
             <span class="tk-summary">
               <span><b>${esc(t.name)}</b><time>${esc(when(t.time, { age: true, brief: true }))}</time></span>
               <span><small>${intro ? `<em>${intro} </em>` : ''}${n && t.muted && !intro ? tt('[' + n + '条] ', '[' + n + '] ') : ''}${esc(t.draft || t.preview)}</small>
-              ${t.muted ? `<span class="tk-muted" role="img" aria-label="${tt('免打扰','Muted')}">${icon('mute', 13)}</span>` : n ? `<em class="tk-count">${n > 99 ? '99+' : n}</em>` : ''}</span>
+              ${t.muted ? `<span class="tk-muted" role="img" aria-label="${tt('已静音','Muted')}">${icon('mute', 13)}</span>` : n ? `<em class="tk-count">${n > 99 ? '99+' : n}</em>` : ''}</span>
             </span></button>`
     }
 
@@ -156,10 +152,11 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (total !== previousUnread) { previousUnread = total; onUnread(total) }
     }
 
+    const named = text => text.replace(/@([\w-]+)/g, (all,id) => id === 'owner' ? '@' + owner() : byId(id)?.name ? '@' + byId(id).name : all)
     // Tools, thinking and other records never come here: only what was said (talk_logic.js).
     function body(m) {
         if (!m.text) return ''
-        const text = current.group ? m.text.replace(/@([\w-]+)/g, (all,id) => id === 'owner' ? '@' + owner() : byId(id)?.name ? '@' + byId(id).name : all) : m.text
+        const text = current.group ? named(m.text) : m.text
         const html = m.mine ? esc(text) : renderMarkdown(text)
         return `<div class="tk-bubble${m.mine ? '' : ' md'}">${current.group ? highlightMentionsHtml(html) : html}</div>`
     }
@@ -169,9 +166,9 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const head = (date ? `<time>${esc(date)}</time>` : '') + (divider ? `<div class="tk-divider">${tt('以下为新消息','New messages')}</div>` : '')
         if (notice) return `<div class="tk-entry tk-notice">${head}<p>${tt('你撤回了一条消息','You recalled a message')}${notice.text ? `<button data-tk="reedit">${tt('重新编辑','Edit again')}</button>` : ''}</p></div>`
         const at = `data-message="${esc(m.id)}" data-time="${esc(m.time ?? '')}"`
-        if (isPat(m)) return `<div class="tk-entry tk-notice" ${at}>${head}<p>${esc(m.mine
-            ? t.group ? tt('你拍了拍大家','You gave everyone a pat') : tt(`你拍了拍${t.name}`,`You patted ${t.name}`)
-            : tt(`${nameOf(m)}拍了拍你`,`${nameOf(m)} patted you`))}</p></div>`
+        if (isWave(m)) return `<div class="tk-entry tk-notice" ${at}>${head}<p>${esc(m.mine
+            ? t.group ? tt('你向大家挥了挥手','You waved to everyone') : tt(`你向${t.name}挥了挥手`,`You waved to ${t.name}`)
+            : tt(`${nameOf(m)}向你挥了挥手`,`${nameOf(m)} waved to you`))}</p></div>`
         const who = nameOf(m)
         const av = joined ? '' : m.mine ? `<span class="tk-owner">${esc([...owner()][0])}</span>` : tile(byId(m.sender) || { id: m.sender, name: m.name }, 34)
         const sticker = isSticker(m.files?.[0]) && m.files.length === 1 && !m.text
@@ -216,8 +213,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             const before = data[i-1], divider = m.id === t.divider
             const date = m.time && (!i || m.time - before.time > 300) ? when(m.time) : ''
             return { key: m.id, message: m, divider, date,
-                joined: !!before && !date && !divider && !isPat(before) && before.sender === m.sender && before.mine === m.mine,
-                picking: !!picked && !m.pending && !isPat(m), checked: !!picked?.has(m.id) }
+                joined: !!before && !date && !divider && !isWave(before) && before.sender === m.sender && before.mine === m.mine,
+                picking: !!picked && !m.pending && !isWave(m), checked: !!picked?.has(m.id) }
         })
         if (t.recalled) model.push({ key:'recalled', notice:t.recalled, message:{} })
         reconcile(rows, model, messageHtml)
@@ -252,7 +249,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
     function updateEnd() {
         end.hidden = nearEnd(feed)
-        end.textContent = '↓ ' + (current?.unread ? tt(current.unread+' 条新消息', current.unread+' new') : tt('回到底部','Latest'))
+        const n = current?.unread
+        const label = n ? tt(n + ' 条新消息', n + ' new') : ''
+        if (end._tkLabel === label) return
+        end._tkLabel = label
+        end.innerHTML = icon('latest',16) + label
+        end.classList.toggle('tk-new', !!n)
+        end.setAttribute('aria-label', label || tt('回到底部','Latest'))
     }
 
     function mark(t) {
@@ -312,7 +315,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         t.pending = t.pending.filter(item => !messages.some(m => m.mine && (m.client === item.client || m.id === item.serverId)))
         const tail = last(messages)
         t.time = tail?.time || data.room?.created || 0
-        t.preview = tail ? snippet(tail) : ''
+        t.preview = !tail ? '' : t.group ? (tail.mine || isWave(tail) ? '' : nameOf(tail) + tt('：',': ')) + named(snippet(tail)) : snippet(tail)
         if (t.seen == null) {
             const n = data.meta?.unread || 0
             const firstReply = messages.filter(m => !m.mine).slice(-n)[0]
@@ -389,7 +392,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     function select(t, reference) {
         if (t !== current) stream.pause()
-        drawer.hidden = true
+        openDetails(false)
         hideMentions()
         pick(null)
         current = t
@@ -413,6 +416,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (t) return load(t)
     }
 
+    const showCurrent = () => list.querySelector('[aria-current=true]')?.scrollIntoView({ block:'nearest' })
     function openDirect(id, receipt) {
         const agentRow = byId(id)
         if (!agentRow) return toast(tt('伙伴不可用','Partner unavailable'))
@@ -421,6 +425,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         search.value = ''
         const suffix = route.chat === 'main' ? '' : tt(' · 动态',' · Moments')
         const loaded = select(ensure(id,false,label(agentRow) + suffix,route.chat), route.reference)
+        showCurrent()
         input.focus()
         return loaded
     }
@@ -444,17 +449,19 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 else toggle(t,'flagged')
                 drawList()
             } },
-            { label:t.muted ? tt('取消免打扰','Unmute') : tt('消息免打扰','Mute'), run:() => toggle(t,'muted') },
+            { label:t.muted ? tt('取消静音','Unmute') : tt('静音','Mute'), run:() => toggle(t,'muted') },
             '-',
             { label:tt('不显示','Hide'), run:() => {
                 mark(t)
                 toggle(t,'hidden')
                 if (t === current) select(visibleThreads([...threads.values()])[0])
             } },
-            !t.group && { label:tt('清空聊天记录','Clear history'), danger:true, disabled:!t.messages.length, run:() => clear(t) },
-            t.group && t.access?.can_manage && { label:tt('删除群聊','Delete room'), danger:true, run:() => removeRoom(t) },
+            !t.group && { label:tt('清空对话','Clear chat'), danger:true, disabled:!t.messages.length, run:() => clear(t) },
+            deletable(t) && { label:tt('删除群聊','Delete room'), danger:true, run:() => removeRoom(t) },
         ].filter(Boolean)
     }
+    // The first room is the host's own and stays.
+    const deletable = t => t.group && t.access?.can_manage && t.id !== 'lounge'
     async function clear(t) {
         if (!await confirm({ title:tt(`清空与${t.name}的聊天记录？`,`Clear the history with ${t.name}?`), text:tt('双方的记录都会删除，不能恢复。','It is removed for both of you and cannot be restored.'), yes:tt('清空','Clear'), danger:true })) return
         if (await rewind(t)) { t.recalled = null; load(t) }
@@ -557,7 +564,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             await postNow(t, { files:[res.data] })
         } catch (e) { report({ error:e.message }) }
     }
-    const pat = t => postNow(t, { text:PAT })
+    const wave = t => postNow(t, { text:WAVE })
     function screenshot() {
         const t = current
         return capture({ insert:t && !t.group && visible() ? file => upload(t,[file]) : undefined })
@@ -703,57 +710,110 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         deliver(t,m)
     }
 
-    function results() {
-        const q = drawer.querySelector('input').value.trim().toLowerCase()
-        const kind = drawer.querySelector('.tk-type').dataset.value
-        const subset = current.messages.filter(m => ({
-            all:true, image:m.files.some(isImageAttachment), file:m.files.some(f => !isImageAttachment(f)),
-            link:/https?:\/\//i.test(m.text), task:!!m.task,
-        })[kind] && [m.text, snippet(m), m.task?.title].some(s => s?.toLowerCase().includes(q)))
-        reconcile(find('.tk-results'), subset.reverse().map(m => ({ ...m, key:m.id })), m =>
-            `<button data-ref="${esc(m.id)}" data-tk="quote"><small>${esc(when(m.time))} · ${esc(nameOf(m))}</small>${esc(snippet(m))}</button>`)
-    }
     function details() {
-        const t = current
-        const people = t.group ? t.members : [byId(t.id)].filter(Boolean)
-        const workspace = t.access?.workspace
-        const workspaceName = app.life?.places?.find(p => p.id === workspace)?.title || workspace
-        const settings = t.group && t.access ? `<div class="ra-summary">
-              <span>${icon('folder',14)} ${esc(workspaceName || tt('未绑定工作区','No workspace linked'))}</span></div>
-              ${t.access.can_manage ? `<button data-tk="room-access">${icon('settings',14)}${tt('群成员与工作区','Members & workspace')}</button>` : ''}` : ''
-        const content = `<div class="tk-people">${people.map(p => `<button data-person="${esc(p.id)}" title="${esc(p.presence || label(p))}">${tile(byId(p.id) || p,34)}<span>${esc(label(p))}</span></button>`).join('')}</div>
-            ${settings}
-            ${t.group && t.access?.can_manage !== false ? `<button data-tk="rename">${tt('修改共享房间名','Rename shared room')}</button>` : ''}
-            <div class="tk-switch"><span>${tt('置顶','Pin')}</span>${toggleHtml(t.pinned,tt('置顶','Pin'),'data-tk="pin"')}</div>
-            <div class="tk-switch"><span>${tt('消息免打扰','Mute')}</span>${toggleHtml(t.muted,tt('消息免打扰','Mute'),'data-tk="mute"')}</div>
-            ${t.group ? '' : `<button data-tk="workspace">${icon('folder',14)}${tt('在工作区打开','Open in workspace')}</button>
-            <button data-tk="clear" class="danger" ${t.messages.length ? '' : 'disabled'}>${icon('trash',14)}${tt('清空聊天记录','Clear history')}</button>`}`
-        const options = find('.tk-options')
-        if (options._tkMarkup !== content) { options.innerHTML = content; options._tkMarkup = content }
-        results()
+        const t = current, bot = byId(t.id), workspace = t.access?.workspace
+        const go = (command, glyph, name, value = '', attrs = '') => `<button type="button" class="tk-go" data-tk="${command}" ${attrs}>${icon(glyph,15)}<span>${name}</span><em>${esc(value)}</em></button>`
+        const key = (command, glyph, name, on) => `<button type="button" data-tk="${command}"${on == null ? '' : ` aria-pressed="${!!on}"`}>${icon(glyph,16)}<span>${name}</span></button>`
+        const kinds = (t.group ? [['link','link',tt('链接','Links')]]
+            : [['image','image',tt('图片','Images')],['file','file',tt('文件','Files')],['link','link',tt('链接','Links')]])
+            .map(([kind,glyph,name]) => go('history',glyph,name,'',`data-kind="${kind}"`)).join('')
+        const inside = t.group ? t.members : [], out = new Set(removable(t.access))
+        const member = p => {
+            const me = p.id === 'owner', row = byId(p.id) || p, name = me ? owner() : label(p)
+            return `<li><button type="button"${me ? ' disabled' : ` data-person="${esc(p.id)}"`}>${me ? `<span class="tk-owner">${esc([...name][0])}</span>` : tile(row,28)}<span>${esc(name)}</span></button>
+                ${out.has(p.id) ? `<button type="button" class="tk-icon" data-expel="${esc(p.id)}" aria-label="${tt('移出','Remove')} ${esc(name)}">${icon('close',11)}</button>` : ''}</li>`
+        }
+        const about = t.group ? tt(`${inside.length} 人`,`${inside.length} members`) : bot ? modelLabel({ provider:bot.model_provider, model:bot.model, model_name:bot.model_name }) : ''
+        const rename = t.group && t.access && t.access.can_manage !== false
+        const parts = [
+            `<div class="tk-card">${t.group ? `<span class="tk-pic">${thumb(t)}</span>` : tile(bot || t,56)}
+              <div><strong>${esc(t.name)}</strong><small>${esc(about)}</small></div>
+              ${rename ? btn('rename','edit',tt('重命名','Rename')) : ''}</div>
+             <div class="tk-keys">${key('history','search',tt('搜索','Search'))}${key('mute','mute',tt('静音','Mute'),t.muted)}${key('pin','pin',tt('置顶','Pin'),t.pinned)}${t.group ? '' : key('workspace','folder',tt('工作区','Workspace'))}</div>`,
+            kinds + (t.group ? t.access?.can_manage ? go('bind','folder',tt('工作区','Workspace'),app.life?.places?.find(p => p.id === workspace)?.title || workspace || tt('未绑定','Not linked')) : ''
+                : go('profile','user',tt('档案','Profile')) + go('invite','userPlus',tt('新建群聊','New group'))),
+            t.group ? `<header><span>${tt('成员','Members')}</span>${canAdd(t.access) ? btn('invite','plus',tt('添加成员','Add members')) : ''}</header><ul>${inside.map(member).join('')}</ul>` : '',
+            !t.group ? go('clear','trash',tt('清空对话','Clear chat'),'',t.messages.length ? '' : 'disabled')
+                : deletable(t) ? go('delete-room','trash',tt('删除群聊','Delete room')) : '',
+        ]
+        const content = parts.filter(Boolean).map(p => `<section>${p}</section>`).join('')
+        if (drawer._tkMarkup === content) return
+        const held = drawer.contains(document.activeElement) && document.activeElement.dataset.tk
+        drawer.innerHTML = drawer._tkMarkup = content
+        if (held) drawer.querySelector(`[data-tk="${held}"]`)?.focus({ preventScroll:true })
     }
-    drawer.querySelector('input').oninput = results
-    wireSelect(drawer.querySelector('.tk-type'), {
-        options:['all','image','file','link','task'].map((value,i) => ({
-            value, label:tt(['全部','图片','文件','链接','工作区'][i],['All','Images','Files','Links','Workspace'][i]),
-        })),
-        onChange:results,
-    })
+    // Over the conversation, and gone with the next click elsewhere or Esc.
+    let watching
+    function openDetails(open) {
+        if (open === !drawer.hidden) return
+        drawer.hidden = !open
+        detail.setAttribute('aria-expanded', open)
+        watching?.abort()
+        if (!open) return
+        details()
+        drawer.scrollTop = 0
+        drawer.focus({ preventScroll:true })
+        watching = new AbortController()
+        const options = { capture:true, signal:watching.signal }
+        document.addEventListener('pointerdown', e => {
+            if (!menuOpen() && !dialogOpen() && !drawer.contains(e.target) && !detail.contains(e.target)) openDetails(false)
+        }, options)
+        document.addEventListener('keydown', e => {
+            if (e.key !== 'Escape' || e.isComposing || menuOpen() || dialogOpen()) return
+            e.preventDefault()
+            e.stopPropagation()
+            openDetails(false)
+            detail.focus()
+        }, options)
+    }
+    function searchHistory(t, kind) {
+        historyDialog({
+            group:t.group, kind,
+            load:async () => {
+                const data = await (t.group ? agent.commons(t.id, { limit:100000 })
+                    : agent.chat(t.id, t.chat, 0, { limit:0, slim:1, background:0 }))
+                const rows = t.group ? groupMessages(data,t.id) : Array.isArray(data?.records) ? directMessages(data.records,t.id) : null
+                return rows && rows.filter(m => !isWave(m))
+            },
+            row:m => ({ face:m.mine ? `<span class="tk-face tk-owner">${esc([...owner()][0])}</span>` : tile(byId(m.sender) || { id:m.sender, name:m.name },34),
+                name:nameOf(m), time:when(m.time), text:m.text ? named(plain(m.text)) : snippet(m) }),
+            picture:f => attachmentUrl(f,{ identity:t.id, chat:t.chat }),
+            onPick:async id => {
+                if (t !== current) return
+                openDetails(false)
+                await locate(t, m => m.id === id)
+            },
+        })
+    }
+    async function newRoom(members) {
+        const info = await newRoomDialog(app, { members })
+        if (!info) return
+        // An older room listing must not evict the newly created thread.
+        if (refreshing) await refreshing
+        search.value = ''
+        await select(ensure(info.id,true,'#' + (info.title || info.id)))
+        showCurrent()
+        return refresh()
+    }
+    async function bind(t, workspace) {
+        try { await updateRoom(agent, t.id, 'set_room_workspace', workspace) }
+        catch (e) { report({ error:e.message }) }
+        load(t)
+    }
+
+    async function expel(t, id) {
+        const name = label(byId(id) || { id })
+        if (!await confirm({ title:tt(`移出${name}？`,`Remove ${name}?`), yes:tt('移出','Remove'), danger:true })) return
+        try { await updateRoom(agent, t.id, 'remove_room_member', id) }
+        catch (e) { report({ error:e.message }) }
+        load(t)
+    }
 
     async function roomName(t) {
-        if (!t) {
-            const info = await newRoomDialog(app)
-            if (!info) return
-            // An older room listing must not evict the newly created thread.
-            if (refreshing) await refreshing
-            search.value = ''
-            await select(ensure(info.id,true,'#' + (info.title || info.id)))
-            return refresh()
-        }
         if (!t.group || t.access?.can_manage === false) return
         const name = await ask({
-            title:tt('修改共享房间名','Rename shared room'),
-            label:tt('群聊名称','Room name'),
+            title:tt('群聊名称','Group name'),
+            label:tt('名称','Name'),
             value:t.name.slice(1),
         })
         if (!name) return
@@ -779,7 +839,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         return [
             current.group && { label:'@' + id, run:() => insert('@' + id + ' ') },
             row && current.group && { label:tt('发消息','Message'), run:() => openDirect(id) },
-            row && !current.group && { label:tt('拍一拍','Pat'), run:() => pat(current) },
+            row && !current.group && { label:tt('挥挥手','Wave'), run:() => wave(current) },
             row && { label:tt('查看伙伴档案','View profile'), run:() => openProfile(id) },
             row && { label:tt('在工作区打开','Open in workspace'), run:() => openWork(id,'main') },
         ].filter(Boolean)
@@ -821,7 +881,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const sender = e.target.closest('.tk-author')?.dataset.sender
         if (!sender || sender === 'owner' || picked || current.group) return
         window.getSelection()?.removeAllRanges()
-        pat(current)
+        wave(current)
     })
     host.addEventListener('click', e => {
         const row = picked && e.target.closest('.tk-pickable')
@@ -831,6 +891,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const t = current, id = b.closest('[data-message]')?.dataset.message
         if (b.dataset.drop) { t.files.splice(+b.dataset.drop,1); composeUI() }
         if (b.dataset.reaction) react(t, t.messages.find(m => m.id === id), b.dataset.reaction)
+        if (b.dataset.expel) return expel(t,b.dataset.expel)
         if (b.dataset.person) {
             const items = personActions(b.dataset.person)
             if (items.length) menu(b,items)
@@ -841,16 +902,22 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 if (item) return showSharedPreview('message', item)
                 return
             }
-            case 'create': return roomName(null)
-            case 'detail':
-                drawer.hidden = !drawer.hidden
-                if (!drawer.hidden) details()
-                return
+            case 'create': return menu(b,[
+                { label:tt('新建群聊','New group'), icon:'chat', run:() => newRoom() },
+                { label:tt('新建伙伴','New partner'), icon:'userPlus', run:() => app.newIdentity() },
+            ], { align:'end', label:tt('新建','New') })
+            case 'detail': return openDetails(drawer.hidden)
+            case 'history': return searchHistory(t,b.dataset.kind)
+            case 'profile': return openProfile(t.id)
+            case 'invite':
+                if (!t.group) return newRoom([t.id])
+                return addMembersDialog(app,t.id,t.access,t.members,() => load(t))
+            case 'bind': return menu(b, roomWorkspaces(app.life?.places).map(w => ({
+                label:w.label, sub:w.sub, checked:w.value === (t.access.workspace || ''), run:() => bind(t,w.value),
+            })), { align:'end' })
+            case 'delete-room': return removeRoom(t)
             case 'older': t.limit += 100; return load(t,null,true)
             case 'rename': return roomName(t)
-            case 'room-access':
-                if (t.group && t.access?.can_manage) manageRoomDialog(app,t.id,t.members,() => load(t))
-                return
             case 'workspace': return openWork(t.id,t.chat)
             case 'task': {
                 const m = t.messages.find(m => m.id === id)
@@ -937,7 +1004,6 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (e.key !== 'Escape' || e.defaultPrevented) return
         if (picked) { e.preventDefault(); return pick(null) }
         if (current?.quote) { e.preventDefault(); current.quote = null; return composeUI() }
-        if (!drawer.hidden) { e.preventDefault(); drawer.hidden = true }
     })
     return {
         refresh, openDirect, screenshot, pause:stream.pause,
@@ -957,7 +1023,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             const all = visibleThreads([...threads.values()])
             const start = all.indexOf(current)+1
             const next = [...all.slice(start), ...all.slice(0,start)].find(t => unread(t) && !t.muted)
-            if (next) { search.value = ''; select(next); list.querySelector('[aria-current=true]')?.scrollIntoView({ block:'nearest' }) }
+            if (next) { search.value = ''; select(next); showCurrent() }
         },
         markAllRead() {
             for (const t of threads.values()) if (unread(t)) mark(t)

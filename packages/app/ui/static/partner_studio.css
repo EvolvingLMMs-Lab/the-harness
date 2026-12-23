@@ -26,9 +26,9 @@
 .ps-name [data-portrait] img { display: block; width: 100%; height: 100%; border-radius: inherit }
 .ps-name [data-portrait] svg { position: absolute; right: -3px; bottom: -3px; color: white; background: #293242; padding: 3px; box-sizing: border-box; border-radius: 50% }
 .ps-pop:not([hidden]) { position: absolute; top: 54px; left: 0;  z-index: 4;  padding: 7px; gap: 4px; max-width: 100%; flex-wrap: wrap }
-.dlg.ps-card .ps-foot .btn { margin-left: 0 }
-.ps-project button.btn { color: var(--ar-muted); font-size: var(--fs-12); padding: 4px 7px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.ps-project button.btn:first-child { color: var(--ar-accent); max-width: 86%; display: block }
+.ps-project { font-size: var(--fs-13); gap: 14px }
+.ps-project > span { min-width: 48px; color: var(--ar-muted) }
+.dlg.ps-card .ps-project button.btn { flex: 1; display: block; min-width: 0; text-align: left; font-weight: 400; color: var(--ar-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .ps-foot { justify-content: flex-end; padding-top: 18px; border-top: 1px solid var(--ps-line); margin-top: 18px }
 .ps-status { font-size: var(--fs-12); line-height: 1.4; color: var(--ar-muted); overflow-wrap: anywhere }
 .ps-status:not(:empty) { margin-top: 10px }

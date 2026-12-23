@@ -2263,7 +2263,7 @@ function ridge6(g,decoration,ridge){const {add,rx,ry,cy,cream,soft,H,S,L,ink,gol
 const entry=(id,zh,en)=>({id:String(id),zh,en})
 const group=(values,zn,en)=>values.map((v,i)=>entry(v,zn.split(' ')[i],en.split('|')[i]))
 const tabs=group(['hair','bangs','wear','decor','face','eyes'],'发型 刘海 服装 配饰 脸型 瞳色','Hair|Bangs|Clothes|Accessories|Face|Eyes')
-const models=[/deep[\s_-]*seek|深度求索/i,/claude|anthropic/i,/gpt|openai/i,/gemini/i,/grok/i,/qwen|千问/i,/kimi|moonshot/i,/豆包|doubao|dou-bao/i]
+const models=[/deep[\s_-]*seek|深度求索/i,/claude|anthropic|(?<![a-z])(?:opus|sonnet|haiku|fable)(?![a-z])/i,/gpt|openai|codex|(?<![a-z\d])o\d(?![a-z\d])/i,/gemini/i,/grok/i,/qwen|千问/i,/kimi|moonshot/i,/豆包|doubao|dou-bao/i]
 const preset=i=>'p'+i
 const baseCodes=R.map((r,i)=>preset(i))
 const cuts=[...long6,...crops6,'bare']

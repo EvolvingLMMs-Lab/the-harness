@@ -2,8 +2,11 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
     directMessages, directPage, directRoute, directStream, dispatch, groupMessages, mentionAtEnd,
-    newGroupPosts, threadKey, unreadTotal, visibleThreads,
+    newGroupPosts, plain, threadKey, unreadTotal, visibleThreads,
 } from './talk_logic.js'
+
+globalThis.location = { search: '' }
+const { found } = await import('./talk_history.js')
 
 describe('Talk conversations', () => {
     it('keeps actual IDs and timestamps, including repeats of the same words, and excludes anonymous rows', () => {
@@ -205,5 +208,25 @@ describe('Talk conversations', () => {
         const item = { text:'ok', files:[], client:'k', reply_to:'1', source_moment_id:'x', moment_excerpt:'private' }
         assert.throws(() => dispatch(agent,target,{ ...item,files:[{ id:'f' }] },'Alex'))
         assert.deepEqual(dispatch(agent,target,item,'Alex'),['send',{ room:'r', text:'ok', owner_name:'Alex', idempotency_key:'k', reply_to:'1' }])
+    })
+    it('shows a message on one line without its marks, and leaves the words alone', () => {
+        assert.equal(plain('## Done\n- **two** `a_b` ~~old~~\n> see [the PR](https://x.y/1)'), 'Done two a_b old see the PR')
+        assert.equal(plain('```python\nx = 1\n```'), 'x = 1')
+        assert.equal(plain('2 * 3 * 4, snake_case, a ** b'), '2 * 3 * 4, snake_case, a ** b')
+        assert.equal(plain(null), '')
+    })
+    it('searches what is said and attached, by kind, newest first', () => {
+        const file = { name:'plan.pdf', mime:'application/pdf' }, image = { name:'cat.png', mime:'image/png' }
+        const messages = [
+            { id:'1', text:'the **cursor** moved', files:[] },
+            { id:'2', text:'', files:[file] },
+            { id:'3', text:'Cursor https://x.y', files:[image] },
+            { id:'4', text:'', files:[], task:{ title:'Fix cursor' } },
+        ]
+        const ids = (kind, words = '') => found(messages,kind,words).map(m => m.id)
+        assert.deepEqual(ids('all','CURSOR'),['4','3','1'])
+        assert.deepEqual(ids('all','plan'),['2'])
+        assert.deepEqual([ids('image'),ids('file'),ids('link'),ids('task')],[['3'],['2'],['3'],['4']])
+        assert.deepEqual(ids('image','nothing'),[])
     })
 })

@@ -12,6 +12,12 @@ export function newId(name, identities) {
 export const validUpload = file => file?.size > 0 && file.size <= 8 * 1024 ** 2
     && ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)
 
+// The first of a model's names that belongs to a family with a look of its own.
+export function faceModel(names) {
+    const known = names.filter(Boolean)
+    return known.find(name => Face.template(name) >= 0) || known[0] || ''
+}
+
 export function initialFace(model, seed = crypto.randomUUID()) {
     const face = Face.make(model, seed)
     face.model = Face.template(model) < 0 ? '' : Face.family(model)
