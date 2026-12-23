@@ -266,13 +266,16 @@ AGENT_LAYER: dict[str, str] = {
     "SDH": "harness_agent.tree.subjective_drive",
     "BTSG": "harness_agent.tree.skill_growth",
     "GCC": "harness_agent.runtime.goal_context_compiler",
+    "WAYS": "harness_agent.memory.learned_ways",
 }
 LAYERS = {"world": WORLD_LAYER, "agent": AGENT_LAYER}
 GATED = {**WORLD_LAYER, **AGENT_LAYER}
 GATED_KEY = {dotted: key for key, dotted in GATED.items()}
 # The 7-module Hasse DAG: GCC -> BTSG -> {SDH, AMS}, SDH -> OBF, AMS -> ETG, OBF -> ETG -> SUB (+ read-only GCC/AMS uses).
+# The learned ways read the event record only: WAYS -> SUB.
 ALLOWED_AGENT_EDGES = {("GCC", "BTSG"), ("GCC", "AMS"), ("GCC", "ETG"), ("GCC", "SUB"), ("BTSG", "SDH"),
-                       ("BTSG", "AMS"), ("SDH", "OBF"), ("AMS", "ETG"), ("AMS", "SUB")}
+                       ("BTSG", "AMS"), ("SDH", "OBF"), ("AMS", "ETG"), ("AMS", "SUB"),
+                       ("WAYS", "SUB")}
 # Concrete world objects and the chat/legacy places no kernel module may reach, statically or at runtime.
 CONCRETE_LEAVES = frozenset({"app_object", "browser_object", "terminal_object", "moments", "chats", "seed_objects"})
 RUNTIME_FORBIDDEN_EXACT = frozenset({
