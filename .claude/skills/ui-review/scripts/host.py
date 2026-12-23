@@ -1,0 +1,84 @@
+"""Serve this checkout's app from a throwaway folder, filled with content that breaks layouts.
+
+    python .claude/skills/ui-review/scripts/host.py [--port N] [--language zh|en]
+
+No model is called and nothing of the user's is read: the folder is new and removed at the end.
+"""
+import argparse
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[4]
+LONG = "负责跨时区发布与回归验证以及所有人都不想接的那些事的伙伴"
+SOLID = "bartholomew.fitzgerald@northwind-industries-holdings-international.example.com"
+PEOPLE = [("j", "J"), ("long", LONG), ("solid", SOLID), ("markup", "<b>Bold</b> & **stars**"),
+          ("emoji", "👩🏽‍💻 Priya"), ("accents", "Đặng Thị Ngọc Hân"), ("empty", "Nothing said yet"),
+          *((f"p{n}", f"Partner {n}") for n in range(1, 9))]
+SAID = ["好", "https://example.com/workspaces/acme/projects/q3-launch/docs/" + "9f8e7d6c5b4a" * 12,
+        "**重点**：`cursor.next()`\n\n- 一\n- 二\n\n| 文件 | 改动 |\n|---|---|\n| " + "very_long_file_name_" * 5 + ".py | +1 −1 |",
+        "<script>alert(1)</script> &amp; literal", "长段落" * 160,
+        "```python\n" + "value = " + " + ".join(f"term_{n}" for n in range(60)) + "\n```", "👍"]
+
+
+def fill(server):
+    import harness_agent.host as agent
+
+    for name, title in PEOPLE:
+        agent.identity_change(server, {"action": "new", "id": name, "name": title, "owner_name": "Alex", "soul": title})
+    lives = server.background["agent"]
+    for name, count in (("long", 600), ("solid", 14), ("markup", 14), ("j", 1)):
+        chats = lives.life(name).chats
+        for n in range(count):
+            chats.record("main", "user" if n % 2 else "reply", text=SAID[n % len(SAID)])
+    for room, title, members in (("two", "J", ["owner", "j"]), ("many", LONG * 2, ["owner", *(p for p, _ in PEOPLE)])):
+        agent.commons(server, {"action": "create_room", "room": room, "title": title, "members": members, "actor_id": "owner"})
+
+
+def main():
+    options = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    options.add_argument("--port", type=int, default=0)
+    options.add_argument("--language", choices=("zh", "en"), default="zh")
+    chosen = options.parse_args()
+    with tempfile.TemporaryDirectory(prefix="ui-review-", ignore_cleanup_errors=True) as folder:
+        for name in list(os.environ):
+            if name.startswith("HARNESS_") or name.endswith(("_API_KEY", "_TOKEN")):
+                del os.environ[name]
+        os.environ.update(HARNESS_HOME=f"{folder}/home", HARNESS_DATA=f"{folder}/data")
+        sys.path[:0] = [str(ROOT / "src"), *(str(p) for p in (ROOT / "packages").iterdir() if p.is_dir())]
+
+        import harness
+        from harness.host.server import HostServer, TaskHost, free_port, mark_data
+        from harness.paths import data
+        from harness.settings import Settings, change
+        from harness_agent.runtime.life import Life
+
+        # The partners stay still: a turn would ask a model, and their background loops would only
+        # slow the start. Nothing here has to survive a power cut either.
+        Life._run = lambda self, chat, job: {"chat": chat}
+        Life._loop = lambda self: None
+        os.fsync = lambda fd: None
+        data().mkdir(parents=True)
+        model = {"provider": "acp:claude-acp", "model": "default"}
+        (data() / "models.json").write_text(json.dumps([{**model, "base_url": None, "name": "Claude Code", "enabled": True}]))
+        (data() / "onboarded.json").write_text(json.dumps({"at": time.time(), "version": harness.__version__}))
+        Settings(data()).update({"general": {"language": chosen.language}})
+        change(data(), lambda s: s.setdefault("model", {}).update(model))
+        app = TaskHost(data())
+        mark_data(app.directory)
+        with HostServer(("127.0.0.1", chosen.port or free_port()), app, token="ui-review", idle=10**9) as server:
+            server.start_background()
+            fill(server)
+            print(f"data in {folder}")
+            print(f"http://127.0.0.1:{server.server_address[1]}/?token=ui-review", flush=True)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+
+
+if __name__ == "__main__":
+    main()

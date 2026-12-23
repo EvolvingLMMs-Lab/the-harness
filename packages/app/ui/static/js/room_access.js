@@ -143,7 +143,7 @@ const face = p => `<i class="ra-face">${renderAvatarHtml(p,{ size:32 })}</i>`
 const nameOf = p => p.name || p.id
 
 function person(p) {
-    return `${face(p)}<span>${esc(nameOf(p))}</span>`
+    return `${face(p)}<span title="${esc(nameOf(p))}">${esc(nameOf(p))}</span>`
 }
 
 function workspaceField(value = '', disabled = false) {
