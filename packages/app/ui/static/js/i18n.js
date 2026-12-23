@@ -110,14 +110,24 @@ export const EVIDENCE = { proposed: ['提议', 'proposed', 'prop'], own_test: ['
     private: ['私人', 'private', 'private'], chat: ['本对话', 'this chat', 'chat'] }
 export const evidence = (e) => { const v = EVIDENCE[e]; return v ? { text: tt(v[0], v[1]), cls: v[2] } : { text: e || '—', cls: 'none' } }
 
-export function when(seconds, { day = true } = {}) {
+// One way to write a time, everywhere. The plain form names a moment: 17:59, 昨天 17:59, 12月21日 17:59.
+// `age` counts the last hour instead (for a list that keeps itself fresh), `brief` leaves the clock
+// off another day (for a narrow row), and `day: false` is the clock alone.
+export function when(seconds, { day = true, age = false, brief = false, now = new Date() } = {}) {
     if (!seconds) return ''
-    const d = new Date(seconds * 1000), now = new Date()
+    const d = new Date(seconds * 1000)
     const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-    if (d.toDateString() === now.toDateString()) return now - d >= 0 && now - d < 60000 ? tt('刚刚', 'now') : hm
-    const y = new Date(now); y.setDate(now.getDate() - 1)
-    if (d.toDateString() === y.toDateString()) return tt('昨天', 'yesterday')
-    return day ? `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : hm
+    if (!day) return hm
+    const past = (now - d) / 60000
+    if (age && past > -1 && past < 1) return tt('刚刚', 'Now')
+    if (age && past >= 1 && past < 60) return tt(`${Math.floor(past)} 分钟前`, `${Math.floor(past)}m ago`)
+    const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate())
+    const days = Math.round((midnight(d) - midnight(now)) / 86400000)
+    if (!days) return hm
+    const month = d.toLocaleDateString('en', { month: 'short' }), sameYear = d.getFullYear() === now.getFullYear()
+    const name = days === -1 ? tt('昨天', 'Yesterday') : days === 1 ? tt('明天', 'Tomorrow')
+        : tt(`${sameYear ? '' : `${d.getFullYear()}年`}${d.getMonth() + 1}月${d.getDate()}日`, `${month} ${d.getDate()}${sameYear ? '' : `, ${d.getFullYear()}`}`)
+    return brief ? name : `${name} ${hm}`
 }
 export const usd = (v) => {
     const n = Number(v) || 0

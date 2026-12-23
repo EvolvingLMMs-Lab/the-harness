@@ -79,19 +79,17 @@ test('folds strictly per category and never mixes owner tasks into autonomous or
     assert.deepEqual(grouped.find((g) => g.category === 'learn').group.map((e) => e.id), ['learn-1', 'learn-2', 'learn-3'])
 })
 
-test('Google Calendar cascading overlap keeps staggered cards wide and splits co-starting cards side-by-side', () => {
+test('entries that overlap stand side by side, never one over another', () => {
     const staggered = layout([
         item('first', 100, 160, 1, false, 'owner'),
         item('second', 118, 178, 1, false, 'owner'),
         item('third', 136, 196, 1, false, 'owner'),
-    ], 1)
-    assert.equal(staggered.length, 3)
-    const [a, b, c] = staggered
-    assert.equal(a.leftPct, 0)
-    assert.ok(a.widthPct >= 88, `earlier staggered card stays wide, got ${a.widthPct}`)
-    assert.ok(b.leftPct > a.leftPct && b.widthPct >= 75, `second card cascades cleanly, got left=${b.leftPct} width=${b.widthPct}`)
-    assert.ok(c.leftPct > b.leftPct && c.widthPct >= 65, `third card cascades cleanly, got left=${c.leftPct} width=${c.widthPct}`)
-    assert.ok(a.zIndex < b.zIndex && b.zIndex < c.zIndex)
+        item('late', 170, 210, 1, false, 'owner'),
+    ], 3)
+    for (const a of staggered) for (const b of staggered) {
+        if (a === b || a.top >= b.bottom || b.top >= a.bottom) continue
+        assert.ok(a.leftPct + a.widthPct <= b.leftPct + 0.01 || b.leftPct + b.widthPct <= a.leftPct + 0.01)
+    }
 
     const coStart = layout([
         item('left', 200, 240, 1, false, 'owner'),

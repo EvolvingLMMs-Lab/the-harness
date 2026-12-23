@@ -1,29 +1,123 @@
+import { hasSharedArtifact, previewQuery } from './shared_preview_logic.js'
+
+// SQLite seq is the paging cursor. Only use it as a UI key for pre-ID chats.
+function envelope(r, previous) {
+    const id = [r.message_id, r.id].find(x => typeof x === 'string' && x.trim())
+    const old = id && previous?.get(id)
+    return {
+        has_shared_artifact: Object.hasOwn(r,'has_shared_artifact') ? hasSharedArtifact(r) : old?.has_shared_artifact,
+        id: id || (Number.isSafeInteger(r.seq) ? 'seq:' + r.seq : undefined),
+        message_id: id, seq: r.seq, time: r.ts ?? r.server_ts ?? r.time,
+    }
+}
+
+function ordered(messages) {
+    return [...messages.values()].sort((a,b) => {
+        if (a.seq != null && b.seq != null) return a.seq - b.seq
+        if (a.burst_id && a.burst_id === b.burst_id) return a.burst_index - b.burst_index
+        return a.time - b.time
+    })
+}
+
+// A message's words on one line of a list, without the marks its bubble draws from.
+export const plain = text => String(text || '')
+    .replace(/```[^\n]*\n?/g, '')
+    .replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, '$1')
+    .replace(/`([^`\n]*)`/g, '$1')
+    .replace(/(\*\*|~~)(?=\S)(.+?)\1/g, '$2')
+    .replace(/^\s*(?:#{1,6}|>|[-*+])\s+/gm, '')
+    .replace(/\s+/g, ' ').trim()
+
 // The public conversation contains only exchanges visible to the owner.
 // Tool traces, background records and reasoning belong to the workspace.
-export function directMessages(rows, id) {
-    return (rows || []).flatMap(r => {
+export function directMessages(rows, id, previous = []) {
+    const messages = new Map(previous.map(m => [m.id,m]))
+    for (const r of rows || []) {
         const mine = r.event === 'user' && !r.delegated && r.from_owner !== false
-        if (!mine && r.event !== 'reply') return []
-        if (!r.text && !r.files?.length && !r.task_ref) return []
-        return [{
-            id: 'seq:' + r.seq, seq: r.seq, mine, sender: mine ? 'owner' : id,
-            time: r.time, text: r.text || '', client: r.client_id,
-            task: r.task_ref, reactions: r.reactions,
-            burst_id:r.burst_id, burst_index:r.burst_index, source_moment_id:r.source_moment_id,
-            // Let the shared viewer build authenticated URLs only from local attachment ids.
-            files: (r.files || []).filter(f => f?.id).map(({ id, name, type, mime, size }) => ({ id, name, type, mime, size })),
-        }]
-    })
+        if (!mine && r.event !== 'reply') continue
+        const meta = envelope(r,messages)
+        if (!meta.id) continue
+        // Only stream patches (or repeats in the same batch) can inherit fields.
+        // A fresh history page always starts from an empty map.
+        const old = meta.message_id && messages.get(meta.message_id)
+        const value = {
+            ...meta, mine, sender: mine ? 'owner' : id,
+            seq:meta.seq ?? old?.seq, time:meta.time ?? old?.time,
+            text:r.text ?? old?.text ?? '', client:r.client_id ?? old?.client,
+            task:r.task_ref ?? old?.task, reactions:r.reactions ?? old?.reactions,
+            source_ref:r.source_ref ?? old?.source_ref, target_ids:r.target_ids ?? old?.target_ids,
+            media:r.media ?? old?.media, moment_excerpt:r.moment_excerpt ?? old?.moment_excerpt,
+            burst_id:r.burst_id ?? old?.burst_id, burst_index:r.burst_index ?? old?.burst_index,
+            source_moment_id:r.source_moment_id ?? old?.source_moment_id,
+            // The shared viewer builds authenticated URLs only from local attachment ids.
+            files: (r.files ?? old?.files ?? []).filter(f => f?.id).map(({ id, name, type, mime, size }) => ({ id, name, type, mime, size })),
+        }
+        if (value.text || value.files.length || value.task || previewQuery('message',value)) messages.set(meta.id,value)
+        else messages.delete(meta.id)
+    }
+    return ordered(messages)
+}
+
+// A history snapshot replaces the loaded page (including rewinds and reactions).
+// Preserve only the stream tail that arrived while that request was in flight.
+export function directPage(thread, data, requestedAt) {
+    const rows = data.records || []
+    const newest = rows.reduce((n,r) => Math.max(n,r.seq || 0),data.newest_seq || 0)
+    const stream = requestedAt === undefined
+    const concurrent = thread.cursor > requestedAt && thread.cursor > newest
+    const messages = directMessages(rows,thread.id,stream ? thread.messages : [])
+    if (concurrent) {
+        const ids = new Set(messages.map(m => m.id))
+        messages.push(...thread.messages.filter(m => m.seq > newest && !ids.has(m.id)))
+    }
+    return {
+        messages,
+        cursor: stream || concurrent ? Math.max(thread.cursor || 0,newest) : newest,
+        more: stream ? thread.more : !!data.has_more,
+    }
+}
+
+// Subscribe only to the selected DM. The next history read reconnects a failed
+// stream from its current cursor instead of replaying an old EventSource URL.
+export function directStream(connect, receive) {
+    let active, source
+    function pause() {
+        active = null
+        source?.close()
+        source = null
+    }
+    function watch(thread) {
+        if (active === thread) return
+        pause()
+        if (!thread || thread.group || !thread.ready) return
+        active = thread
+        const es = source = connect(thread.id, thread.chat, thread.cursor)
+        es.addEventListener('chat', ev => {
+            if (es !== source) return
+            let data
+            try { data = JSON.parse(ev.data) } catch { return }
+            if (data?.chat !== thread.chat || (data.identity && data.identity !== thread.id) ||
+                !Array.isArray(data.records)) return
+            receive(thread,data)
+        })
+        es.onerror = () => { if (es === source) pause() }
+    }
+    return { pause, watch, watching: thread => active === thread }
 }
 
 // Commons returns a different room if the requested room has gone away.
 // Never project messages from that fallback into the requested conversation.
 export function groupMessages(data, room) {
-    if (!room || data?.room?.id !== room) return null
-    return data.messages.map(m => ({
-        ...m, mine: !!m.from_owner, sender: m.from_owner ? 'owner' : m.sender,
-        text: m.text || '', files: [], task: undefined,
-    }))
+    if (!room || data?.room?.id !== room || !Array.isArray(data.messages)) return null
+    const messages = new Map()
+    for (const m of data.messages) {
+        const meta = envelope(m,messages)
+        if (meta.id) messages.set(meta.id, {
+            ...m, ...meta, mine: !!m.from_owner, sender: m.from_owner ? 'owner' : m.sender,
+            text: m.text || '', files: [], task: undefined,
+        })
+    }
+    return ordered(messages)
 }
 
 export function visibleThreads(threads, search = '') {
@@ -63,12 +157,25 @@ export function dispatch(agent, target, item, name) {
     return agent.say(target.id, target.chat, item.text, { client_id: item.client, ...(item.source_moment_id ? { source_moment_id:item.source_moment_id } : {}), files: item.files.map(f => f.id) })
 }
 
+// A queued job has no source ID. A confirmed share can be opened while the
+// history refresh is in flight. A prior stream delivery wins over a late ACK.
+export function confirmDelivery(thread, item, data) {
+    const receipt = data?.message ?? data
+    if (!receipt) return
+    const meta = envelope(receipt)
+    item.serverId = meta.message_id
+    if (!previewQuery('message',meta) || !thread.pending.includes(item)) return
+    thread.pending = thread.pending.filter(m => m !== item)
+    if (thread.messages.some(m => m.id === meta.id)) return
+    thread.messages.push({ ...item, ...meta, pending:false, time:meta.time ?? item.time })
+}
+
 // A Moments receipt is a navigation target, never an instruction to send.
 // Do not let a bad or mismatched receipt fall through to the main conversation.
 export function directRoute(id, receipt) {
     if (receipt == null) return { chat: 'main', reference: null }
-    if (receipt.ok !== true || receipt.peer_id !== id || !String(receipt.chat_id || '').trim() ||
-        !receipt.source_moment_id || typeof receipt.chat_id !== 'string') return null
+    if (receipt.ok !== true || receipt.peer_id !== id || typeof receipt.chat_id !== 'string' ||
+        !receipt.chat_id.trim() || typeof receipt.source_moment_id !== 'string' || !receipt.source_moment_id.trim()) return null
     return { chat: receipt.chat_id, reference: {
         source_moment_id: receipt.source_moment_id,
         moment_excerpt: String(receipt.moment_excerpt || ''),

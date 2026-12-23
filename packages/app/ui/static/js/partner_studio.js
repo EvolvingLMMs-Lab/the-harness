@@ -1,9 +1,9 @@
 import { Face } from './partner_face.js'
-import { initialFace, newId, portraitPng, readRecipe, switchFace, validUpload } from './partner_recipe.js'
+import { birthFace, faceModel, initialFace, newId, portraitPng, readRecipe, switchFace, validUpload } from './partner_recipe.js'
 import { esc, tt, language } from './i18n.js'
 import { post, agent } from './api.js'
-import { closeDialog, refocus, toast } from './ui.js'
-import { avatarUrl, imageFileToPngDataUrl } from './avatars.js'
+import { closeDialog, ic, menu, refocus, toast } from './ui.js'
+import { avatarPayload, avatarUrl, currentPortraitUrl, imageFileToPngDataUrl, mountFingerprint } from './avatars.js'
 import * as models from './models.js'
 
 const nameOf = item => tt(item.zh, item.en)
@@ -11,7 +11,8 @@ const label = (action, title, extra = '') =>
     `<button type="button" class="btn quiet" data-ps="${action}" ${extra}>${title}</button>`
 const uploadInput = '<input type="file" hidden accept="image/png,image/jpeg,image/webp" data-ps-upload>'
 const palette = ['#242533','#53443f','#a77052','#eda868','#ffe3b5','#f9f3df','#ffc7c8','#d85558','#ac5373','#714478','#aa8cdf','#4b61af','#649cde','#9ec8f0','#429e9a','#9ab26f']
-const modelName = m => m?.model || m?.model_name || m?.id || m?.provider || ''
+// The name the look is drawn from: a plan may call its model "default", and is then known by the plan.
+const modelName = m => faceModel([m?.model, m?.model_name, m?.name, models.isAgent(m) && m.provider])
 const uploadError = () => tt('请选择 8 MB 以内的 PNG、JPEG 或 WebP', 'Choose a PNG, JPEG or WebP up to 8 MB')
 const randomize = (face, model) => model === undefined
     ? Face.random(face, crypto.randomUUID())
@@ -20,7 +21,7 @@ const sources = new Map()
 
 // Inputs and actions belong to this mount, including after an identity switch.
 // A draft becomes visible elsewhere only after the host confirms its write.
-function editor(host, state, { title, onChange, onBack, onSave, existing = false }) {
+function editor(host, state, { title, onChange, onBack, onSave, existingId = '' }) {
     const view = document.createElement('section')
     view.className = 'ps-studio'
     const $ = selector => view.querySelector(selector)
@@ -29,6 +30,7 @@ function editor(host, state, { title, onChange, onBack, onSave, existing = false
     const refresh = (face, upload = '') => {
         ++ticket
         state.face = face
+        state.currentPortrait = ''
         state.upload = upload
         state.manual = true
         onChange?.()
@@ -47,16 +49,18 @@ function editor(host, state, { title, onChange, onBack, onSave, existing = false
             .filter(v => tab !== 'hair' || !filter || v.family === filter)
         const group = (what, rows, value) => rows.map(v =>
             label(what, esc(nameOf(v)), `data-value="${esc(v.id)}" aria-pressed="${v.id === value}"`)).join('')
-        const src = upload || Face.url(face, 384, document.documentElement.dataset.theme === 'dark')
+        const liveId = !state.manual && state.currentPortrait && existingId
+        const src = (liveId && ($('.ps-preview img[data-iris-id]')?.src || state.currentPortrait))
+            || upload || Face.url(face, 384, document.documentElement.dataset.theme === 'dark')
         view.innerHTML = `<header><strong>${esc(title)}</strong>
-            ${label('back', existing ? tt('还原','Revert') : tt('返回','Back'), 'data-cancel')}
-            <button class="btn" type="button" data-ps="save" ${existing && !state.manual ? 'disabled' : ''}>${existing ? tt('保存','Save') : tt('完成','Done')}</button>
+            ${label('back', existingId ? tt('还原','Revert') : tt('返回','Back'), existingId ? (state.manual ? '' : 'disabled') : 'data-cancel')}
+            <button class="btn" type="button" data-ps="save" ${existingId && !state.manual ? 'disabled' : ''}>${existingId ? tt('保存','Save') : tt('完成','Done')}</button>
             </header>
             <div class="ps-columns">
               <div class="ps-preview">
-                <img src="${esc(src)}" alt="${tt('当前形象','Current look')}">
+                <img src="${esc(src)}" ${liveId ? `data-iris-id="${esc(liveId)}"` : ''} alt="${tt('当前形象','Current look')}">
                 <div>${label('random',tt('随机形象','Randomize'))} ${label('upload',tt('上传','Upload'))}${uploadInput}</div>
-                <div class="ps-status" role="status"></div>
+                <div class="ps-status" role="status">${liveId ? tt('当前佩戴形象', 'Mounted appearance') : ''}</div>
               </div>
               <div class="ps-controls">
                 <nav>${group('tab', Face.tabs, tab)}</nav>
@@ -65,12 +69,12 @@ function editor(host, state, { title, onChange, onBack, onSave, existing = false
                     {id:'short',zh:'短发',en:'Short'}, {id:'tied',zh:'扎发',en:'Tied'},
                 ],filter)}</nav>`}
                 <div class="ps-options" data-tab="${tab}">${opts.map((item, index) =>
-                    `<button type="button" data-ps="pick" data-value="${esc(item.id)}" aria-pressed="${!upload && !tintedEyes && item.selected}">
+                    `<button type="button" data-ps="pick" data-value="${esc(item.id)}" aria-pressed="${!upload && !liveId && !tintedEyes && item.selected}">
                      <span><img alt="" data-index="${index}"></span><small>${esc(nameOf(item))}</small></button>`).join('')}</div>
                 ${!color ? '' : `<div class="ps-colors">
                   <nav>${colors.map(c => label('channel', `<i style="background:${c.value}"></i>${esc(nameOf(c))}`,
                     `data-value="${esc(c.id)}" aria-pressed="${c.id === color.id}"`)).join('')}</nav>
-                  <div class="ps-inks">${palette.map(hex => label('color','',`title="${hex}" aria-label="${hex}" data-value="${hex}" style="background:${hex}" aria-pressed="${hex === color.value}"`)).join('')}
+                  <div class="ps-inks">${palette.map(hex => label('color','',`title="${hex}" aria-label="${hex}" data-value="${hex}" style="background:${hex}" aria-pressed="${!liveId && !upload && hex === color.value}"`)).join('')}
                     <input type="color" value="${color.value}" aria-label="${tt('自定义颜色','Custom color')}">
                   </div></div>`}
               </div>
@@ -112,7 +116,7 @@ function editor(host, state, { title, onChange, onBack, onSave, existing = false
             const { ps, value } = button.dataset
             if (ps === 'back') return onBack()
             if (ps === 'save') {
-                if (existing && !state.manual) return
+                if (existingId && !state.manual) return
                 pending = true
                 view.inert = true
                 ++ticket
@@ -120,7 +124,7 @@ function editor(host, state, { title, onChange, onBack, onSave, existing = false
                 try {
                     await onSave()
                     if (active()) {
-                        button.disabled = existing && !state.manual
+                        button.disabled = existingId && !state.manual
                         $('.ps-status').textContent = tt('已保存', 'Saved')
                     }
                 } catch (err) {
@@ -135,7 +139,7 @@ function editor(host, state, { title, onChange, onBack, onSave, existing = false
             if (ps === 'upload') return $('[data-ps-upload]').click()
             if (ps === 'pick') {
                 if (tab !== 'decor' && face[tab] === value && !tintedEyes) {
-                    if (upload) refresh(face)
+                    if (upload || liveId) refresh(face)
                     return
                 }
                 const picked = Face.pick(face, tab, value)
@@ -190,26 +194,27 @@ export async function mountAppearance(app, host) {
             }
         }
         if (!host.contains(loading) || app.identity?.id !== id) return
-        const model = app.models?.find?.(m => m.id === identity.model)
-        const seed = [...id].reduce((h, c) => (31 * h + c.codePointAt(0)) >>> 0, 17).toString(16)
-        state = fresh(face || initialFace(modelName(model) || identity.model, seed), face ? '' : url)
-        // A legacy preset remains active until its owner elects to save the editable look.
-        state.manual = !url
+        state = fresh(face || birthFace(id), face ? '' : url)
+        state.currentPortrait = await currentPortraitUrl(identity, 384)
+        if (!host.contains(loading) || app.identity?.id !== id) return
     }
     editor(host, state, {
         title: identity.name || id,
-        existing: true,
+        existingId: id,
         onChange: () => sources.set(key, structuredClone(state)),
         onBack: () => {
             sources.delete(key)
             return mountAppearance(app, host)
         },
         onSave: async () => {
-            const png = state.upload || await portraitPng(state.face)
+            const png = state.upload || await portraitPng(state.face, await mountFingerprint(identity))
             if (!png.startsWith('data:image/png;base64,')) throw new Error(tt('请重新选图', 'Choose another image'))
-            const result = await post('/api/app/avatar', { identity: id, avatar_png_b64: png })
+            const result = await post('/api/app/avatar', {
+                identity: id, ...avatarPayload({ upload: state.upload, recipe: png }),
+            })
             if (!result.ok) throw new Error(result.error || tt('保存失败，请重试', 'Save failed. Try again'))
             state.manual = false
+            state.currentPortrait = ''
             sources.delete(key)
             key = id + '/' + (result.data?.avatar_mtime || 0)
             await app.reloadIdentities?.()
@@ -237,7 +242,10 @@ export function mountNewPartner(app, d, {
     const finish = async () => {
         if (d.isConnected) closeDialog()
         toast(tt(`已创建 ${draft.name.trim()}`, `Created ${draft.name.trim()}`))
-        if (app.switchIdentity) await app.switchIdentity(created)
+        if (app.shell?.page === 'messages') {
+            await app.reloadIdentities()
+            app.shell.openDirect(created)
+        } else if (app.switchIdentity) await app.switchIdentity(created)
         else await app.reloadIdentities?.()
     }
     const submit = async () => {
@@ -255,7 +263,8 @@ export function mountNewPartner(app, d, {
                 if (!d.isConnected) return
                 const response = await post('/api/agent/identity', {
                     action: 'new', id: targetId, name: draft.name.trim(),
-                    avatar_png_b64: png, lang: language(), proactive, improvement_program: false,
+                    ...avatarPayload({ upload: state.upload, recipe: png }),
+                    lang: language(), proactive, improvement_program: false,
                     ...(draft.modelId ? { model: draft.modelId } : {}),
                     ...(draft.soul.trim() ? { soul: draft.soul.trim() } : {}),
                 })
@@ -291,12 +300,8 @@ export function mountNewPartner(app, d, {
         d.classList.remove('bw-dlg', 'ps-wide')
         d.classList.add('ps-card')
         d.setAttribute('aria-label', tt('新建伙伴', 'New partner'))
-        d.innerHTML = `<h5>${tt('新建伙伴','New partner')}</h5>
+        d.innerHTML = `<h5><span>${tt('新建伙伴','New partner')}</span>${ic('moreVert', tt('更多', 'More'), { attrs: 'data-ps="more"' })}</h5>
           <div class="ps-body">
-            <label><span>${tt('模型','Model')}</span>${models.modelTriggerHtml({
-                label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
-                attrs: `data-model data-value="${esc(draft.modelId)}"`,
-            })}</label>
             <div class="ps-name">
               <button type="button" data-portrait aria-label="${tt('更换头像','Change avatar')}" aria-expanded="false">
                 <img alt="" src="${esc(state.upload || Face.url(state.face, 132, document.documentElement.dataset.theme === 'dark'))}">
@@ -313,12 +318,15 @@ export function mountNewPartner(app, d, {
               </div>
               <input class="field" data-name maxlength="80" value="${esc(draft.name)}" aria-label="${tt('名字','Name')}" placeholder="${tt('伙伴的名字','Partner name')}">
             </div>
+            <label><span>${tt('模型','Model')}</span>${models.modelTriggerHtml({
+                label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
+                attrs: `data-model data-value="${esc(draft.modelId)}"`,
+            })}</label>
             <label class="ps-soul"><span>${tt('性格','Personality')}</span>
               <textarea class="field" rows="3" data-soul placeholder="${tt('可选，描述一下 TA 的个性和工作习惯','Optional personality and habits')}">${esc(draft.soul)}</textarea></label>
-            <div class="ps-project">${label('folder', esc(draft.folder || tt('＋ 关联项目','＋ Link project')))}
-              ${draft.folder ? label('unlink', '×', `aria-label="${tt('取消关联','Unlink')}"`) : ''}
+            <div class="ps-project"><span>${tt('项目','Project')}</span>${label('folder', esc(draft.folder || tt('选择文件夹…','Choose folder…')))}
+              ${draft.folder ? ic('close', tt('取消关联','Unlink'), { attrs: 'data-ps="unlink"' }) : ''}
             </div>
-            <div class="ps-extra">${app.identities?.length ? label('clone', tt('从伙伴复制', 'Clone partner')) : ''}${label('import', tt('导入','Import'))}</div>
           </div>
           <div class="ps-status" role="status"></div>
           <div class="ps-foot">
@@ -452,7 +460,10 @@ export function mountNewPartner(app, d, {
                 draft.folder = ''
                 render()
             }
-            if (action === 'clone' || action === 'import') reopen({ startFrom: action })
+            if (action === 'more') menu($('[data-ps=more]'), [
+                ...(app.identities?.length ? [{ label: tt('从伙伴复制', 'Clone partner'), icon: 'copy', run: () => reopen({ startFrom: 'clone' }) }] : []),
+                { label: tt('导入', 'Import'), icon: 'download', run: () => reopen({ startFrom: 'import' }) },
+            ], { align: 'end', label: tt('更多', 'More') })
         }
     }
     render()

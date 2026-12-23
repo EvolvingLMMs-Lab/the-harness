@@ -1488,15 +1488,8 @@ class Identity:
 
     @staticmethod
     def _load_avatar_kernel():
-        try:
-            from harness_avatar import assets as avatar_assets
-            from harness_avatar import iris as avatar_iris
-        except ModuleNotFoundError:
-            avatar_pkg = Path(__file__).resolve().parents[3] / "avatar"
-            if (avatar_pkg / "harness_avatar").is_dir() and str(avatar_pkg) not in sys.path:
-                sys.path.insert(0, str(avatar_pkg))
-            from harness_avatar import assets as avatar_assets
-            from harness_avatar import iris as avatar_iris
+        from harness_avatar import assets as avatar_assets
+        from harness_avatar import iris as avatar_iris
         return avatar_iris, avatar_assets
 
     @staticmethod

@@ -3,7 +3,7 @@
 // live in Settings (`settings.js`); legacy tab deep-links redirect cleanly to Settings.
 import { esc, tt, evidence, treeNodeLabel } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $, $$, ic, on, loading, empty, problem, toast, said, confirm, dialog, closeDialog, mark, copy, selectTriggerHtml, wireSelect } from './ui.js'
+import { $, $$, ic, on, loading, empty, problem, toast, said, confirm, dialog, closeDialog, mark, menu, copy, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import { keysOf } from './keys.js'
@@ -602,13 +602,10 @@ async function renderTree(app, body) {
         ${gitControls}
         <div class="bt-tb-acts">
             ${isCanvas && git?.available ? `<button type="button" class="b" data-bt-history-toggle aria-controls="bt-history" aria-expanded="false">${tt('历史', 'History')}</button>` : ''}
-            ${isCanvas && treeNodes.length ? `<div class="bt-export" role="group" aria-label="${tt('导出技能树', 'Export Skill Tree')}">
-                <button type="button" class="b quiet" data-bt-export="svg" aria-label="${tt('导出 SVG', 'Export SVG')}">SVG</button>
-                <button type="button" class="b quiet" data-bt-export="png" aria-label="${tt('导出 PNG', 'Export PNG')}">PNG</button>
-            </div>` : ''}
+            ${isCanvas && treeNodes.length ? `<button type="button" class="b quiet" data-bt-export aria-haspopup="menu">${icon('download', 12)}${tt('导出', 'Export')}</button>` : ''}
              <button type="button" class="b${treeOpMode === 'share' ? ' pri' : ' quiet'}" data-bt-share aria-pressed="${treeOpMode === 'share'}">${icon('share', 12)}${tt('分享', 'Share')}</button>
              <button type="button" class="b${treeOpMode === 'import' ? ' pri' : ' quiet'}" data-bt-import aria-pressed="${treeOpMode === 'import'}">${icon('merge', 12)}${tt('导入', 'Import')}</button>
-            <button type="button" class="b" data-bt-new>${icon('plus', 13)}${tt('新建', 'New')}</button>
+            <button type="button" class="b pri" data-bt-new>${icon('plus', 13)}${tt('新建', 'New')}</button>
             <button type="button" class="b" data-bt-sim-toggle aria-pressed="${simOpen}">${tt('仿真', 'Simulate')}</button>
         </div>
     </header>
@@ -630,9 +627,9 @@ async function renderTree(app, body) {
             </div>
             ${sashHtml('custom')}
             <div class="bt-stage">
-                <div class="st-hud" aria-label="${esc(tt('树统计', 'Tree stats'))}">
+                <details class="st-hud"><summary class="st-chip">${esc(tt('状态', 'Status'))}${icon('down', 11)}</summary><div>
                     ${hudItems.map((txt) => `<span class="st-chip">${esc(txt)}</span>`).join('')}
-                </div>
+                </div></details>
                 <div class="st-canvas" data-bt-canvas></div>
                 <div class="st-impact-bar" data-bt-impact-bar hidden></div>
                 <div class="st-legend" aria-hidden="true">
@@ -1551,12 +1548,11 @@ async function renderTree(app, body) {
     }
 
     for (const button of body.querySelectorAll('[data-bt-export]')) {
-        button.onclick = async () => {
+        const save = async (extension) => {
             const svg = canvasHost.querySelector('.st-svg')
             if (button.disabled || !svg) return
             button.disabled = true
             try {
-                const extension = button.dataset.btExport
                 const snapshot = skillTreeSnapshot(svg, getComputedStyle(stageEl).backgroundColor)
                 const blob = extension === 'png' ? await skillTreePng(snapshot) : snapshot.blob
                 downloadBlob(blob, `skill-tree.${extension}`)
@@ -1566,6 +1562,7 @@ async function renderTree(app, body) {
                 button.disabled = false
             }
         }
+        button.onclick = () => menu(button, ['svg', 'png'].map((kind) => ({ label: kind.toUpperCase(), run: () => save(kind) })), { align: 'end', label: tt('导出', 'Export') })
     }
 
     const qIn = body.querySelector('[data-bt-q]')

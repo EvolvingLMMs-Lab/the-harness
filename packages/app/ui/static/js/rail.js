@@ -83,7 +83,7 @@ export function mountRail(app, body, go, openWork) {
 
     const pending = new Map()
     const trigger = find('.rail-inbox')
-    let panel, listener, version = 0, previous
+    let panel, listener, previous
     function close() {
         listener?.abort()
         panel?.remove()
@@ -91,7 +91,6 @@ export function mountRail(app, body, go, openWork) {
         trigger.setAttribute('aria-expanded', 'false')
     }
     function sync() {
-        pending.set(app.identity.id, app.approvals || [])
         const rows = app.identities.filter(i => !i.moved).flatMap(i => (pending.get(i.id) || []).map(item => ({ i, item })))
         badge('inbox', rows.length)
         badge('more', update.menuItem(app))
@@ -104,7 +103,7 @@ export function mountRail(app, body, go, openWork) {
             <button class="b" data-jump>${tt('查看对话', 'Open thread')}</button>
             <button class="b" data-deny>${tt('拒绝', 'Deny')}</button>
             <button class="b" data-allow>${tt('批准一次', 'Allow once')}</button></section>`).join('')
-            || `<p>${tt('没有待审批的请求', 'No pending requests')}</p>`)
+            || `<p>${tt('空', 'Empty')}</p>`)
         panel.querySelectorAll('section').forEach((section, index) => {
             const { i, item } = rows[index]
             section.onclick = async e => {
@@ -115,17 +114,14 @@ export function mountRail(app, body, go, openWork) {
                 disable(true)
                 const r = await agent.answer(i.id, item.id, button.hasAttribute('data-allow'))
                 if (!r.ok) { disable(false); return said(r) }
+                pending.set(i.id, (pending.get(i.id) || []).filter(row => row.id !== item.id))
+                sync()
                 await app.refreshList()
-                await poll()
             }
         })
     }
-    async function poll() {
-        const ticket = ++version
-        const result = await Promise.all(app.identities.filter(i => !i.moved && i.id !== app.identity.id)
-            .map(async i => [i.id, await agent.approvals(i.id)]))
-        if (!rail.isConnected || ticket !== version) return
-        for (const [id, data] of result) if (data) pending.set(id, data.pending || [])
+    function take(found) {
+        for (const [id, rows] of Object.entries(found)) pending.set(id, rows)
         sync()
     }
     function inbox() {
@@ -139,7 +135,6 @@ export function mountRail(app, body, go, openWork) {
         trigger.setAttribute('aria-expanded', 'true')
         previous = null
         sync()
-        poll()
         panel.focus()
         listener = new AbortController()
         const opts = { capture: true, signal: listener.signal }
@@ -151,5 +146,5 @@ export function mountRail(app, body, go, openWork) {
         }, opts)
     }
     trigger.onclick = inbox
-    return { sync, poll, close, badge, inbox }
+    return { sync, take, close, badge, inbox }
 }

@@ -7,8 +7,10 @@ import { esc, tt, when } from './i18n.js'
 import { $, ic, on, toast, ask, confirm, empty, copy } from './ui.js'
 import { icon } from './icons.js'
 import { renderMarkdown } from './markdown.js'
-import { renderAvatarHtml } from './avatars.js'
+import { avatarRevision, renderAvatarHtml } from './avatars.js'
+import { roomAccess, roomPeople, spaceWide, newRoomDialog, manageRoomDialog } from './room_access.js'
 import { pageHeader } from './page-header.js'
+import { sharedCard, showSharedPreview } from './shared_preview.js'
 
 export const TABS = [
     ['commons', '房间', 'Rooms', 'chat'],
@@ -94,6 +96,7 @@ let boundApp = null
 let replyTarget = null
 let jumpFlashTimer = null
 const roomScroll = new Map()
+const roomDrafts = new Map()
 const initializedRooms = new Set()
 
 export function createRoomScrollState() {
@@ -256,15 +259,7 @@ export function toLatest(root = $('.pg-commons'), roomId = activeRoom) {
     syncLatest(root, rid)
 }
 
-function fmtClock(ts) {
-    if (!ts) return ''
-    try {
-        return when(ts)
-    } catch {
-        const d = new Date(Number(ts) * 1000)
-        return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-    }
-}
+const fmtClock = (ts) => when(ts)
 
 function fmtSize(bytes) {
     const n = Number(bytes || 0)
@@ -394,7 +389,7 @@ export function mentionCandidates(app, data, query = '') {
         }
     }
     pushItem({ id: 'all', name: 'all', label: tt('所有人', 'Everyone'), sub: tt('通知房间内全部成员', 'Notify everyone in room'), isAll: true, online: true })
-    const members = (data && Array.isArray(data.members)) ? data.members : []
+    const members = roomPeople(data, app?.identities)
     for (const m of members) {
         if (!m || !m.id || String(m.id).toLowerCase() === 'owner') continue
         pushItem({
@@ -406,7 +401,7 @@ export function mentionCandidates(app, data, query = '') {
             identity: resolveSenderIdentity(app, m.id, m.name),
         })
     }
-    const idents = (app && Array.isArray(app.identities)) ? app.identities : []
+    const idents = spaceWide(data) ? (app?.identities || []) : []
     for (const ident of idents) {
         if (!ident || !ident.id) continue
         pushItem({
@@ -761,6 +756,7 @@ function renderRoomBarHtml(curRoom, msgCount, policy) {
     return `<b>#${esc(curRoom.title || curRoom.id)}</b>
           <span class="cm-muted">${msgCount} ${esc(tt('条消息', 'messages'))}</span>
           <span class="grow"></span>
+          ${roomAccess(commonsData, curRoom.id)?.can_manage ? ic('settings', tt('群成员与工作区', 'Members & workspace'), { act:'commons-room-access', arg:curRoom.id, cls:'pa' }) : ''}
           ${renderPolicyControl(policy)}
           ${ic('more', tt('房间操作', 'Room actions'), { act: 'commons-room-menu', arg: curRoom.id, cls: 'pa' })}`
 }
@@ -823,6 +819,7 @@ function renderMessageHtml(app, curRoomId, m, byId = null) {
                     </div>
                     ${replyHtml}
                     <div class="cm-msg-text md">${highlightMentionsHtml(renderMarkdown(String(m.text || '')))}</div>
+                    ${sharedCard('message', m, 'commons-preview')}
                     ${pills ? `<div class="pe-reacts">${pills}</div>` : ''}
                   </div>
                 </article>`
@@ -896,7 +893,7 @@ function reconcileFeedMessages(feed, app, curRoomId, messages) {
 function renderCommonsBody(app) {
     const rooms = (commonsData && commonsData.rooms) || []
     const messages = (commonsData && commonsData.messages) || []
-    const members = (commonsData && commonsData.members) || []
+    const members = roomPeople(commonsData, app.identities)
     const files = (commonsData && commonsData.files) || []
     const policy = (commonsData && commonsData.policy) || 'do'
     const curRoom = (commonsData && commonsData.room) || { id: activeRoom, title: activeRoom }
@@ -1142,9 +1139,17 @@ export function getRoomById(roomId) {
     return rooms.find((r) => r && String(r.id) === String(roomId)) || null
 }
 
-export function getMessageById(mid) {
+export function getMessageById(mid, roomId) {
+    if (roomId !== undefined && (roomId !== activeRoom || roomId !== commonsData?.room?.id)) return null
     const msgs = (commonsData && commonsData.messages) || []
     return msgs.find((m) => m && String(m.id) === String(mid)) || null
+}
+
+// Both entry points re-read the current room in case the menu outlived its message.
+export function previewMessage(roomId, mid) {
+    if (!roomId || !mid || activeTab !== 'commons' || selectedFilePath) return
+    const msg = getMessageById(mid, roomId)
+    if (msg) return showSharedPreview('message', msg)
 }
 
 export function getFileByPath(path) {
@@ -1190,6 +1195,7 @@ export async function deleteRoom(app = boundApp, roomId = activeRoom) {
     const r = await agent.commonsAct('delete_room', { room: roomId })
     if (!r.ok) return toast(r.error || tt('删除房间失败', 'Failed to delete room'))
     roomScroll.delete(String(roomId))
+    roomDrafts.delete(String(roomId))
     initializedRooms.delete(String(roomId))
     if (replyTarget && String(replyTarget.room || '') === String(roomId)) replyTarget = null
     if (String(activeRoom) === String(roomId)) {
@@ -1317,7 +1323,7 @@ export function draw(app = boundApp, { force = false } = {}) {
     if (!root || !app) return
     const curRoom = (commonsData && commonsData.room) || { id: activeRoom, title: activeRoom }
     const avatarKey = (Array.isArray(app.identities) ? app.identities : [])
-        .map((i) => [i && i.id, i && i.avatar_preset || '', !!(i && i.has_avatar), i && i.avatar_mtime || 0])
+        .map(avatarRevision)
     const theme = document.documentElement.dataset.theme || ''
     const key = JSON.stringify([
         activeTab, activeRoom, selectedFilePath, selectedFileDetail, fileEditMode,
@@ -1334,7 +1340,7 @@ export function draw(app = boundApp, { force = false } = {}) {
 
     const rooms = (commonsData && commonsData.rooms) || []
     const messages = (commonsData && commonsData.messages) || []
-    const members = (commonsData && commonsData.members) || []
+    const members = roomPeople(commonsData, app.identities)
     const files = (commonsData && commonsData.files) || []
     const policy = (commonsData && commonsData.policy) || 'do'
     const msgKey = JSON.stringify([curRoom.id, messages, avatarKey, theme])
@@ -1346,7 +1352,12 @@ export function draw(app = boundApp, { force = false } = {}) {
     }
 
     const prevInput = root.querySelector('.cm-compose .cm-input')
-    const draftText = prevInput ? prevInput.value : ''
+    const previousRoom = prevInput?.form?.dataset.room
+    if (previousRoom) {
+        if (prevInput.value && rooms.some(r => r.id === previousRoom)) roomDrafts.set(previousRoom, prevInput.value)
+        else roomDrafts.delete(previousRoom)
+    }
+    const draftText = roomDrafts.get(curRoom.id) || ''
     const hadFocus = !!(prevInput && document.activeElement === prevInput)
     const selStart = prevInput ? prevInput.selectionStart : null
     const selEnd = prevInput ? prevInput.selectionEnd : null
@@ -1545,8 +1556,20 @@ export async function refresh(app = boundApp) {
     try {
         const identId = (app.identity && app.identity.id) || 'default'
         if (activeTab === 'commons') {
-            const res = await agent.commons(activeRoom, { identity: identId })
-            if (res) {
+            const requested = activeRoom
+            let denied = false
+            let res = await agent.commons(requested, { identity: identId }, () => { denied = true })
+            if (denied && activeRoom === requested) {
+                // Drop the old feed even if the fallback request subsequently fails.
+                commonsData = null
+                activeRoom = 'lounge'
+                replyTarget = null
+                roomScroll.delete(requested)
+                initializedRooms.delete(requested)
+                draw(app)
+                if (requested !== 'lounge') res = await agent.commons('lounge', { identity: identId })
+            }
+            if (res && activeRoom === (denied ? 'lounge' : requested)) {
                 commonsData = keepNewerReactions(res, commonsData)
                 if (res.room && res.room.id) activeRoom = res.room.id
                 if (selectedFilePath) {
@@ -1630,16 +1653,21 @@ export function actions(app) {
         refresh(app)
     })
     on('commons-new-room', async () => {
-        const name = await ask({ title: tt('新建房间', 'New room'), label: tt('房间名', 'Room name'), placeholder: tt('例如 tea-room', 'e.g. tea-room') })
-        if (!name || !name.trim()) return
+        const room = await newRoomDialog(app)
+        if (!room) return
         snapshotCurrentFeed()
-        const r = await agent.commonsAct('create_room', { room: name.trim(), title: name.trim() })
-        if (!r.ok) return toast(r.error || tt('创建失败', 'Failed to create room'))
-        if (r.data && r.data.room && r.data.room.id) activeRoom = r.data.room.id
+        activeRoom = room.id
+        replyTarget = null
         selectedFilePath = null
         selectedFileDetail = null
         fileEditMode = false
         await refresh(app)
+    })
+    on('commons-room-access', n => {
+        const room = n.dataset.arg
+        if (roomAccess(commonsData, room)?.can_manage) {
+            manageRoomDialog(app, room, commonsData.members, () => refresh(app))
+        }
     })
     on('commons-files-toggle', () => {
         filesSectionCollapsed = !filesSectionCollapsed
@@ -1765,6 +1793,7 @@ export function actions(app) {
         const error = await toggleReaction(room, msg, reaction, agent.commonsAct, id => reloadReactions(app, id))
         if (error) toast(error)
     })
+    on('commons-preview', n => previewMessage(n.closest('.cm-feed')?.dataset.room, n.closest('.cm-msg')?.dataset.mid))
     on('commons-msg-copy', (n) => {
         const mid = n && n.dataset && n.dataset.mid
         const found = getMessageById(mid)

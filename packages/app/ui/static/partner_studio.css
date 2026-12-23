@@ -9,46 +9,47 @@
     max-width: none;
     padding: 24px;
     box-sizing: border-box;
-    border-radius: 16px;
+    border-radius: var(--r-lg);
 }
-.ps-card h5 { font-size: 17px; margin: 0 0 22px }
+.ps-card h5 { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-16); margin: 0 0 22px }
 .ps-card .ps-body { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr) }
-.dlg.ps-card label { margin: 0; gap: 14px; font-size: 13px }
+.dlg.ps-card label { margin: 0; gap: 14px; font-size: var(--fs-13) }
 .dlg.ps-card label>span:first-child { min-width: 48px; color: var(--ar-muted) }
 .dlg.ps-card label>button { min-width: 0; flex: 1 }
 .dlg.ps-card .ps-soul { align-items: baseline }
 .ps-card .field { flex: 1; min-width: 0; width: auto }
+.dlg.ps-card textarea.field { font-family: var(--ar-body) }
 .ps-card textarea { min-height: 74px; max-height: 23vh; resize: vertical; line-height: 1.55 }
-.ps-name, .ps-foot, .ps-extra, .ps-pop:not([hidden]), .ps-project { display: flex; align-items: center; gap: 8px }
+.ps-name, .ps-foot, .ps-pop:not([hidden]), .ps-project { display: flex; align-items: center; gap: 8px }
 .ps-name { position: relative; gap: 14px }
-.ps-name [data-portrait] { position: relative; flex: none; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 14px; background: var(--ps-subtle); cursor: pointer }
+.ps-name [data-portrait] { position: relative; flex: none; width: 48px; height: 48px; padding: 0; border: 0; border-radius: var(--r-lg); background: var(--ps-subtle); cursor: pointer }
 .ps-name [data-portrait] img { display: block; width: 100%; height: 100%; border-radius: inherit }
 .ps-name [data-portrait] svg { position: absolute; right: -3px; bottom: -3px; color: white; background: #293242; padding: 3px; box-sizing: border-box; border-radius: 50% }
-.ps-pop:not([hidden]) { position: absolute; top: 54px; left: 0; background: var(--ar-surface,var(--ar-bg)); z-index: 4; box-shadow: 0 7px 28px #07142a24; border: 1px solid var(--ps-line); padding: 7px; border-radius: 13px; gap: 4px; max-width: 100%; flex-wrap: wrap }
-.ps-extra { flex-wrap: wrap; gap: 4px }
-.ps-extra button.btn, .ps-project button.btn { color: var(--ar-muted); font-size: 12px; padding: 4px 7px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.ps-project button.btn:first-child { color: var(--ar-accent); max-width: 86%; display: block }
+.ps-pop:not([hidden]) { position: absolute; top: 54px; left: 0;  z-index: 4;  padding: 7px; gap: 4px; max-width: 100%; flex-wrap: wrap }
+.ps-project { font-size: var(--fs-13); gap: 14px }
+.ps-project > span { min-width: 48px; color: var(--ar-muted) }
+.dlg.ps-card .ps-project button.btn { flex: 1; display: block; min-width: 0; text-align: left; font-weight: 400; color: var(--ar-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .ps-foot { justify-content: flex-end; padding-top: 18px; border-top: 1px solid var(--ps-line); margin-top: 18px }
-.ps-status { font-size: 12px; line-height: 1.4; color: var(--ar-muted); overflow-wrap: anywhere }
+.ps-status { font-size: var(--fs-12); line-height: 1.4; color: var(--ar-muted); overflow-wrap: anywhere }
 .ps-status:not(:empty) { margin-top: 10px }
 .dlg.ps-wide { width: min(920px,calc(100vw - 24px)); padding: 0; max-height: 94dvh }
 .ps-studio { container-type: inline-size; min-width: 0; width: 100%; overflow: hidden }
-.ps-studio header { display: flex; gap: 8px; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--ps-line) }
-.ps-studio header strong { margin-right: auto; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-size: 15px }
+.ps-studio header { display: flex; flex: none; gap: 8px; align-items: center; height: var(--topbar-h, 48px); padding: 0 12px 0 20px; border-bottom: 1px solid var(--line-soft) }
+.ps-studio header strong { margin-right: auto; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font: 600 var(--fs-14) var(--ar-display) }
 .ps-columns { display: grid; grid-template-columns: minmax(0,40fr) minmax(0,60fr); min-height: 380px; height: min(560px,68dvh); grid-template-rows: minmax(0,1fr) }
 .ps-preview { display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--ps-subtle); gap: 22px; padding: 7%; min-width: 0 }
 .ps-preview img { width: min(94%,302px); max-height: 75%; aspect-ratio: 1; object-fit: contain; border-radius: 24%; display: block }
 .ps-controls { min-width: 0; display: flex; flex-direction: column; padding: 16px; gap: 12px }
-.ps-controls nav { display: flex; flex: none; overflow-x: auto; gap: 5px; scrollbar-width: thin; padding: 2px }
-.ps-controls nav button.btn { flex-shrink: 0; font-size: 13px; padding: 6px 10px; color: var(--ar-muted) }
-.ps-controls nav.ps-filter button { padding: 4px 8px; font-size: 12px }
+.ps-controls nav { display: flex; flex: none; overflow-x: auto; gap: 5px; padding: 2px }
+.ps-controls nav button.btn { flex-shrink: 0; font-size: var(--fs-13); padding: 6px 10px; color: var(--ar-muted) }
+.ps-controls nav.ps-filter button { padding: 4px 8px; font-size: var(--fs-12) }
 .ps-controls nav button.btn[aria-pressed=true] { background: var(--ps-tint); color: var(--ar-accent) }
-.ps-options { display: grid; flex: 1; min-height: 0; align-content: start; grid-template-columns: repeat(auto-fill,minmax(84px,1fr)); gap: 8px; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; padding: 3px }
-.ps-options button { display: grid; gap: 4px; padding: 5px; border: 1.5px solid transparent; border-radius: 12px; cursor: pointer; text-align: center; color: var(--ar-muted); min-width: 0; background: var(--ps-subtle) }
+.ps-options { display: grid; flex: 1; min-height: 0; align-content: start; grid-template-columns: repeat(auto-fill,minmax(84px,1fr)); gap: 8px; overflow: auto; overscroll-behavior: contain; padding: 3px }
+.ps-options button { display: grid; gap: 4px; padding: 5px; border: 1.5px solid transparent; border-radius: var(--r-lg); cursor: pointer; text-align: center; color: var(--ar-muted); min-width: 0; background: var(--ps-subtle) }
 .ps-options button:hover, .ps-options button[aria-pressed=true] { background: var(--ps-tint); color: var(--ar-accent) }
 .ps-options button[aria-pressed=true] { border-color: var(--ar-accent) }
-.ps-options span { display: block; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: 8px }
-.ps-options small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 18px }
+.ps-options span { display: block; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: var(--r-md) }
+.ps-options small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-11); line-height: 18px }
 .ps-options img { width: 100%; display: block }
 .ps-options[data-tab=eyes] img { transform: scale(2); transform-origin: 50% 56% }
 .ps-options[data-tab=wear] img { transform: scale(1.8); transform-origin: 50% 100% }
@@ -56,6 +57,8 @@
 .ps-colors nav i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 4px; border: 1px solid var(--ps-line) }
 .ps-inks { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 7px 3px 2px }
 .ps-inks .btn, .ps-inks input { width: 20px; height: 20px; min-width: 0; min-height: 0; box-sizing: border-box; padding: 0; border: 1px solid var(--ps-line); cursor: pointer; border-radius: 50% }
+.ps-inks input[type=color] { appearance: none; overflow: hidden; background: conic-gradient(from 90deg, #e5484d, #f5a524, #46a758, #3e8bff, #8e4ec6, #e5484d) }
+.ps-inks input[type=color]::-webkit-color-swatch-wrapper { display: none }
 .ps-inks .btn:hover, .ps-inks [aria-pressed=true] { outline: 2px solid var(--ar-accent); outline-offset: 1px }
 @container (max-width: 620px) {
     .ps-columns { grid-template-columns: 1fr; height: min(700px,77dvh); grid-template-rows: auto minmax(0,1fr) }
@@ -63,40 +66,39 @@
     .ps-preview img { width: min(104px,30%); max-height: none }
     .ps-preview > div:not(.ps-status) { display: grid; gap: 4px }
     .ps-controls { padding: 8px; gap: 5px }
-    .ps-controls nav button.btn { padding: 5px 7px; font-size: 12px }
+    .ps-controls nav button.btn { padding: 5px 7px; font-size: var(--fs-12) }
     .ps-options { grid-template-columns: repeat(auto-fill,minmax(70px,1fr)) }
     .ps-colors { padding-top: 2px }
 }
 .ps-pop:not([hidden]) { box-sizing: border-box; width: 330px; display: grid; grid-template-columns: minmax(0,1fr); padding: 12px; max-height: min(350px,69dvh); overflow: auto }
 .ps-pop .ps-mini, .ps-pop footer, .ps-pop nav { display: flex; align-items: center; justify-content: space-between; gap: 4px }
 .ps-pop .ps-mini img { width: min(31%,108px); border-radius: 24% }
-.ps-pop .ps-mini button.btn, .ps-pop nav button.btn, .ps-pop footer button.btn { font-size: 12px; padding: 5px 8px }
+.ps-pop .ps-mini button.btn, .ps-pop nav button.btn, .ps-pop footer button.btn { font-size: var(--fs-12); padding: 5px 8px }
 .ps-pop footer button.btn { flex: 1 }
-.ps-pop nav { overflow-x: auto; scrollbar-width: thin; padding: 4px 0 }
+.ps-pop nav { overflow-x: auto; padding: 4px 0 }
 .ps-pop nav button { flex-shrink: 0 }
 .ps-pop nav [aria-pressed=true], .ps-pop footer [data-ps=edit] { background: var(--ps-tint); color: var(--ar-accent) }
 .ps-pop .ps-inks { gap: 8px; margin-bottom: 5px }
 .cust-content > .ps-studio { display: flex; flex-direction: column; height: 100% }
 .cust-content > .ps-studio .ps-columns { flex: 1; height: auto }
 .ps-studio header strong { flex: 1 }
-.ps-studio header .btn, .ps-preview .btn { border: 1px solid var(--ps-line); background: var(--ar-bg); color: var(--ar-fg); font-size: 13px; font-weight: 500; padding: 7px 15px; border-radius: 9px; cursor: pointer }
+.ps-studio header .btn, .ps-preview .btn { border: 1px solid var(--ps-line); background: var(--ar-bg); color: var(--ar-fg); font-size: var(--fs-13); font-weight: 500; padding: 0 14px; height: 30px; border-radius: var(--r-sm); cursor: pointer }
 .ps-studio header .btn:not(:disabled):hover, .ps-preview .btn:hover { background: var(--ps-tint); color: var(--ar-accent) }
-.ps-studio header [data-ps=save] { color: var(--ar-bg); background: var(--ar-fg); border-color: transparent }
+.ps-studio header [data-ps=save] { color: var(--on-accent); background: var(--ar-accent); font-weight: 600; border-color: transparent }
 .ps-studio header [data-ps=save]:disabled { opacity: .5; cursor: default }
 .ps-preview > div:not(.ps-status) { display: flex; gap: 10px; align-items: center }
 .ps-studio .ps-inks button.btn, .ps-card .ps-inks button.btn { padding: 0; min-width: 0; width: 20px; height: 20px; min-height: 0; flex: none; border-radius: 50% }
 .ps-card .ps-mini { align-items: start }
 .ps-card .ps-mini button.btn { min-width: 50px }
-.ps-card .ps-pop { background: var(--ar-bg); border-color: var(--ps-line) }
 .ps-card .ps-pop nav { scrollbar-width: none }
 .ps-card .ps-pop .ps-inks { gap: 9px 13px }
 .ps-card .ps-pop:not([hidden]) { padding: 15px }
-.ps-card .ps-pop [data-ps=edit] { background: var(--ar-fg); color: var(--ar-bg) }
+.ps-card .ps-pop [data-ps=edit] { background: var(--ar-accent); color: var(--on-accent) }
 @container (max-width: 620px) {
     .ps-preview > div:not(.ps-status) { flex-direction: column; gap: 5px }
     .ps-preview .btn { padding: 6px 12px }
 }
-.ps-studio .ps-controls nav > button.btn.quiet { min-width: auto; border: 0; border-radius: 8px; font-weight: 500 }
+.ps-studio .ps-controls nav > button.btn.quiet { min-width: auto; border: 0; border-radius: var(--r-md); font-weight: 500 }
 .ps-studio .ps-controls nav > button.btn.quiet[aria-pressed=true] { font-weight: 600 }
 .dlg.ps-card .ps-pop .ps-inks { display: grid; grid-template-columns: repeat(9, 1fr); gap: 10px 3px; justify-items: center; padding-inline: 0 }
 .ps-card .ps-pop nav button.btn { border: 0; padding: 6px 8px; min-width: 0 }
@@ -105,7 +107,7 @@
 .ps-card .ps-pop .ps-mini button.btn[data-ps=done] { color: var(--ar-accent) }
 .ps-preview .ps-status:empty { display: none }
 @container (max-width: 620px) {
-    .ps-studio header { padding: 11px 13px }
+    .ps-studio header { padding: 0 13px }
     .ps-studio .ps-controls nav > button.btn.quiet { padding: 5px 7px }
     .ps-controls .ps-inks { gap: 8px; padding-bottom: 5px }
     .ps-options[data-tab=eyes] { grid-template-columns: repeat(3,minmax(0,1fr)) }

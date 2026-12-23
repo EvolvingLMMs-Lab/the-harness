@@ -70,7 +70,7 @@ ARCHIVES = {
     "x86_64-apple-darwin": "6d7ef4efa1adf65f312e6e865040ce03ef8a4bd7e1b45415193295c9ffc0dbdd",
 }
 # The package folders the app needs at its first start; the rest install on first use.
-PACKAGES = ("agent", "app", "external-agents", "workspace", "computer", "browser")
+PACKAGES = ("avatar", "agent", "app", "external-agents", "workspace", "computer", "browser")
 BUNDLES = {"win32": "nsis,msi", "darwin": "app,dmg", "linux": "appimage,deb"}
 STABLE = "stable"
 CHANNELS = (STABLE, "dev")
@@ -208,7 +208,7 @@ def stage(triple: str, packages, channel: str = STABLE, number: int | None = Non
         if (source / "package.toml").is_file():
             shutil.copytree(source, RUNTIME / "packages" / name, ignore=skip)
         else:
-            print(f"warning: packages/{name} has no package.toml; not bundled", flush=True)
+            raise SystemExit(f"packages/{name} has no package.toml")
     command(triple, channel)
 
 

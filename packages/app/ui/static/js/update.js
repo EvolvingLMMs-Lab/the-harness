@@ -35,7 +35,7 @@ function schedule(app) {
     clearTimeout(timer)
     const phase = st && st.shell ? st.shell.phase : ''
     const quick = asked || phase === 'checking' || phase === 'downloading' || app.section === 'about'
-    timer = setTimeout(() => refresh(app), quick ? 1000 : 5000)
+    timer = setTimeout(() => refresh(app), quick ? 1000 : 60000)
 }
 export function start(app) { refresh(app) }
 

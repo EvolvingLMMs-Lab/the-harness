@@ -142,9 +142,10 @@ test('all GUI model pickers use unified openModelPicker/openModelConfigPopover w
     }
 })
 
-test('settings identity switcher uses ui.js menu() instead of hand-rolled .id-pop', () => {
+test('the partner in use is picked in one place, and Settings has no switcher of its own', () => {
     const settingsJs = read('js/settings.js')
-    assert.match(settingsJs, /openIdentityPicker/, 'settings.js must open identity switcher via menu()')
+    assert.match(read('js/unified_shell.js'), /agent_picker\.js/, 'the shell must use the shared AgentPicker')
+    assert.doesNotMatch(settingsJs, /openIdentityPicker|id-pick-wrap/, 'settings.js must not grow a second partner switcher')
     assert.doesNotMatch(settingsJs, /id-pop/, 'settings.js must not reintroduce hand-rolled .id-pop popover')
     const appCss = read('app.css')
     assert.doesNotMatch(appCss, /\.id-pop\b/, 'app.css must not retain dead .id-pop popover styles')

@@ -446,6 +446,10 @@ class _LifeTreeMixin:
             "own_hourly_calls_allowance": own_hourly_calls_allowance,
         }
 
+    def _spent_today(self) -> dict:
+        """Today's spending as the hard limits compare it."""
+        return self.core.spent_today() if self.core is not None else self.identity.account().day()
+
     def _sync_dynamics_capacity(
         self,
         now: float,

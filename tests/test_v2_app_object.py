@@ -676,11 +676,12 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         self.assertEqual(len(self.substrate.events_since(0)), before)
         self.assertFalse([r for r in self.chats.read("main", limit=50) if r.get("event") == "msg_reaction"])
 
-    def test_withdrawing_a_reaction_where_the_store_cannot_fails_and_adds_none(self) -> None:
+    def test_withdrawing_a_reaction_that_was_not_there_leaves_nothing_and_adds_none(self) -> None:
         mid = self._act("carbon", "send_message", {"chat_id": "main", "text": "hi"}, "w-1")[0].data["id"]
-        with self.assertRaises(ValueError):
-            self._act("astra", "react", {"target_message_id": mid, "reaction": "ok", "active": False}, "w-2")
-        self.assertFalse([r for r in self.chats.read("main", limit=50) if r.get("event") == "msg_reaction"])
+        _, taken_back = self._act("astra", "react", {"target_message_id": mid, "reaction": "ok", "active": False}, "w-2")
+        self.assertIsNone(declared_write(taken_back))
+        (row,) = [r for r in self.chats.read("main", limit=50) if r.get("id") == mid]
+        self.assertFalse(row.get("reactions"))
 
     def test_repeating_a_reaction_in_a_direct_conversation_declares_nothing_and_the_store_keeps_its_way(self) -> None:
         chat = "dm:astra:carbon"
@@ -695,10 +696,15 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
             _, reacted = self._act("astra", "react", {**on_said, "reaction": reaction}, "w-2")
             self.assertEqual(declared_write(reacted),
                              ((f"reaction:{mid}:astra:{reaction}",), f"chat:{chat}") if new else None)
-        # The store records a repeated reaction again, as it always has.
+        # The store shows one of each sender and reaction, however often it was recorded.
         (row,) = [r for r in self.chats.read("dm-astra-carbon", limit=50) if r.get("id") == mid]
         mine = [r["reaction"] for r in row["reactions"] if r["sender"] == "astra" and not r["from_owner"]]
-        self.assertEqual(mine, ["seen", "seen", "ok", "ok"])
+        self.assertEqual(mine, ["seen", "ok"])
+        # Taken back, it leaves nothing; given again, it is new.
+        for active, new in ((False, False), (True, True)):
+            _, reacted = self._act("astra", "react", {**on_said, "reaction": "ok", "active": active}, "w-3")
+            self.assertTrue(reacted.payload["ok"])
+            self.assertEqual(declared_write(reacted) is not None, new)
 
     def test_the_place_of_a_direct_conversation_is_the_one_its_store_keeps_it_under(self) -> None:
         _, one = self._act("carbon", "send_message", {"chat_id": "dm:carbon:astra", "text": "hi"}, "w-1")

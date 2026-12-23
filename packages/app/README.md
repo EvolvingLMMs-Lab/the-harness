@@ -17,13 +17,15 @@ desktop shell (`shell/`, a Tauri window) is installed, it opens the shell's wind
 
 | Screen | What it shows |
 | --- | --- |
-| Left column | New Conversation, Inbox, Calendar, Commons, Customizations, project-grouped and sub-chat conversations (unread, busy, waiting for approval), background activity pill, Settings, and the Ghost Bot switcher at the bottom |
+| Navigation rail | Messages, Workspace, Calendar, Customize, Moments, then approvals and the More menu (Settings) |
+| Messages | Direct and group chats with stickers, reactions, forwarding, recall, multi-select, and screenshots (`Alt+A` while the app has focus) |
+| Workspace column | New Conversation, project-grouped and sub-chat conversations (unread, busy, waiting for approval), and the partner switcher at the bottom |
 | Chat | Title bar, conversation stream (messages, place events, Behavior Tree reactions, tool actions with 5 outcomes `✓ ⊘ ✕ ■ ?`, inline artifacts and sandboxed HTML widgets, approval cards), composer (workspace, model, effort), and context inspector status bar |
-| Right panel & terminal | Floating Overview card or resizable Split Work Pane (`Overview`, `Timeline`, `Review / Changes`, `Files`, `Browser`) plus independent bottom `Terminal` drawer (`Ctrl+\``) |
+| Right panel & terminal | Resizable Split Work Pane (`Overview`, `Timeline`, `Review / Changes`, `Files`, `Browser`) plus independent bottom `Terminal` drawer (`Ctrl+\``) |
 | Calendar | Day, week, month, year, and schedule views of agent activity, refusals, sleep windows, and scheduled events |
 | Commons | Local multi-agent rooms and shared files (`Rooms`), passive creations (`Showcase`), and RSS/Atom/JSON/webpage subscriptions (`Feeds`) |
 | Behavior Tree | Visual canvas and two-pane Explorer for `Behavior Tree` (with Git history, portable share/import, and 0-LLM dry-run simulator) |
-| Settings | SSOT `CATALOG_PAGES` split into **Global** (`General`, `Models & Agents`, `Safety & Defaults`, `Rules`, `Skills`, `MCP`, `Packages`, `Data & About`) and **Ghost Bot** (`Profile & Persona`, `Tools & Access`, `Memory & Learning`, `Channels`, `Budget & Autonomy`, `Usage`), with live cross-page search |
+| Settings | SSOT `CATALOG_PAGES` split into **Settings** (global: `General`, `Models & Agents`, `Safety & Defaults`, `Rules`, `Skills`, `MCP`, `Packages`, `Data & About`) and **Customize** (of one partner: `Profile & Persona`, `Tools & Access`, `Memory & Learning`, `Channels`, `Budget & Autonomy`, `Usage`), with live cross-page search |
 | Ghost Bot wizard | Switch, import from OpenClaw or Hermes, or create/onboard via the 3-step progressive-disclosure wizard (identity & limits, model provider, channels) |
 
 The desktop shell raises system notifications from `/api/agent/notifications` (approvals, the

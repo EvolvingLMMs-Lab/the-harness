@@ -967,6 +967,12 @@ class Chats:
             self._cond.notify_all()
             return self._version
 
+    @property
+    def version(self) -> int:
+        """Moves with every change of any chat (see notify)."""
+        with self._cond:
+            return self._version
+
     def wait_change(self, seen: int, timeout: float = 15.0) -> int:
         """Block until the global chat version advances beyond `seen`, or `timeout` elapses."""
         with self._cond:
@@ -1753,6 +1759,46 @@ class Chats:
             "summary": summary,
         }
 
+    def _shown(self) -> dict[str, dict]:
+        return {chat: meta for chat in self.ids() if chat not in INTERNAL_CHATS
+                and not (meta := self.meta(chat)).get("archived") and meta.get("kind") not in INTERNAL_KINDS}
+
+    def find_titles(self, wanted: str) -> list[dict]:
+        """The chats of the list (the main conversation aside) whose title holds `wanted`: {chat, title}."""
+        needle = " ".join(str(wanted or "").split()).casefold()
+        return [{"chat": chat, "title": str(meta.get("title"))} for chat, meta in self._shown().items()
+                if needle and chat != MAIN and needle in str(meta.get("title") or "").casefold()]
+
+    def find_words(self, wanted: str, limit: int = 20) -> list[dict]:
+        """The newest messages (the owner's and its own) of the chats in the list that hold
+        `wanted`: {chat, title, seq, time, mine, text}, the text around the place it was found."""
+        needle = " ".join(str(wanted or "").split()).casefold()
+        if not needle:
+            return []
+        self._ensure_all_migrated()
+        with self._lock:
+            rows = self._db().execute(
+                "SELECT chat, seq, event, time, payload FROM records "
+                "WHERE event IN ('user', 'reply') ORDER BY time DESC, seq DESC").fetchall()
+        shown = self._shown()
+        hits = []
+        for chat, seq, event, at, payload in rows:
+            if chat not in shown:
+                continue
+            try:
+                text = " ".join(str(json.loads(payload).get("text") or "").split())
+            except (ValueError, AttributeError):
+                continue
+            where = text.casefold().find(needle)
+            if where < 0:
+                continue
+            start = max(0, where - 24)
+            hits.append({"chat": chat, "title": shown[chat].get("title") or chat, "seq": seq, "time": at,
+                         "mine": event == "user", "text": ("…" if start else "") + text[start:where + len(needle) + 80]})
+            if len(hits) >= limit:
+                break
+        return hits
+
     def _match(self, chat, meta, wanted) -> str | None:
         """Where `wanted` (casefolded) is found in the chat: its title, else the words around
         the last place it was said; None when it is nowhere."""
@@ -2060,8 +2106,9 @@ class Chats:
             return row
 
     def react(self, chat, reaction: str, *, target_seq: int | None = None,
-              sender: str = "", from_owner: bool = False) -> dict:
-        """Attach a lightweight non-turn-taking reaction onto a message (`user` or `reply`).
+              sender: str = "", from_owner: bool = False, active: bool = True) -> dict:
+        """Attach a lightweight non-turn-taking reaction onto a message (`user` or `reply`), or
+        take back (`active` False) the one of this sender.
         If `target_seq` is omitted, targets the latest visible message in `chat`."""
         token = " ".join(str(reaction or "").split()).strip()
         if not token:
@@ -2105,6 +2152,7 @@ class Chats:
             reaction=token,
             sender=who,
             from_owner=bool(from_owner),
+            **({} if active else {"active": False}),
         )
 
     @contextmanager
@@ -2287,6 +2335,10 @@ class Chats:
                         users_by_seq[target]["checkpoint"] = ann["checkpoint"]
                     elif ev == "msg_reaction" and target in msgs_by_seq and ann.get("reaction"):
                         bucket = msgs_by_seq[target].setdefault("reactions", [])
+                        same = (ann["reaction"], ann.get("sender") or "")
+                        bucket[:] = [r for r in bucket if (r["reaction"], r["sender"]) != same]
+                        if ann.get("active") is False:
+                            continue
                         bucket.append({
                             "seq": int(ann.get("seq") or seq),
                             "reaction": ann["reaction"],
@@ -2484,6 +2536,12 @@ class Chats:
             meta["last_error"] = None
             save(self.folder(chat) / "meta.json", meta)
         self.notify(chat)
+
+    def first_seq(self, chat) -> int | None:
+        """The number of the first record of the chat; None when it has none."""
+        self._ensure_migrated(chat)
+        with self._lock:
+            return self._db().execute("SELECT MIN(seq) FROM records WHERE chat = ?", (chat,)).fetchone()[0]
 
     def rewind(self, chat, seq: int) -> dict:
         """Truncate `chat`'s transcript and model context to strictly before record `seq`.

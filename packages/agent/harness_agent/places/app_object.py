@@ -128,7 +128,7 @@ _ACTIONS: dict[str, tuple[str, dict[str, Any]]] = {
                 "chat_id": _CHAT_ID,
                 "target_message_id": _text("Id of the message; the latest one of the conversation when absent."),
                 "target_seq": {"type": "integer", "description": "Number of the message in its conversation, in place of its id."},
-                "active": {"type": "boolean", "description": "False withdraws the reaction, which some conversations refuse; true when absent."},
+                "active": {"type": "boolean", "description": "False withdraws the reaction; true when absent."},
                 "target_ids": _texts("Ids of other things the record refers to."),
             },
             "reaction",
@@ -1303,8 +1303,6 @@ class AppWorldObject:
             except PermissionError as exc:
                 raise BoundaryViolationError(str(exc)) from exc
         elif self._chats is not None:
-            if not active:
-                raise ValueError("this conversation's store cannot withdraw a reaction; only rooms can")
             storage_chat_id, from_owner = _chats_storage_id(chat_id), actor_id == "owner"
             if message_id:
                 seq = int(kept["seq"]) if kept is not None else None
@@ -1326,9 +1324,9 @@ class AppWorldObject:
                 for r in target.get("reactions") or ()
             )
             self._chats.react(
-                storage_chat_id, reaction, target_seq=target["seq"], sender=actor_id, from_owner=from_owner
+                storage_chat_id, reaction, target_seq=target["seq"], sender=actor_id, from_owner=from_owner, active=active
             )
-            res = {"message_id": target.get("id"), "target_seq": target["seq"], "changed": not there}
+            res = {"message_id": target.get("id"), "target_seq": target["seq"], "changed": there != active}
         else:
             target = next(
                 (

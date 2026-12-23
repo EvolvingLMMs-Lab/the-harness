@@ -13,6 +13,7 @@ these by name, harness/extensions.py, and imports nothing of this package):
     identity   the identity a terminal chat runs as (harness --identity)
     Ghost / Agent  harness.sdk.Ghost (alias harness.sdk.Agent)"""
 import contextlib
+import hashlib
 import json
 import time
 
@@ -635,7 +636,7 @@ def _flag(value) -> bool:
 def chats(server, body):
     """GET {archived: 0 | 1, q}: the list (the main conversation, the pinned, then the newest
     first; `archived` 1: the archived ones instead; `q`: those whose title or words hold that
-    text). POST {action: rename | pin | unpin | archive | unarchive | delete | model | place,
+    text). POST {action: rename | pin | unpin | archive | unarchive | delete | rewind | clear | model | place,
     chat, title, model, place, isolation}: the list after it (model: the chat uses that entry
     of the model list from its next turn on; null: the identity's again. place: a chat the
     owner started works in that connected place, `isolation` "worktree" in an isolated copy
@@ -1737,6 +1738,58 @@ def own(server, body):
     found = _life(server, body)
     found.pause_own(not bool(body.get("on", True)))
     return found.status()
+
+
+PULSE_HOLD_SEC = 20.0
+PULSE_STEP_SEC = 0.5
+
+
+def _stamp(*paths) -> str:
+    """The files' last writes as one short text: the same as long as none of them was written."""
+    marks = []
+    for path in paths:
+        try:
+            found = path.stat()
+        except OSError:
+            continue
+        marks.append(f"{path.name}:{found.st_mtime_ns}:{found.st_size}")
+    return hashlib.sha256("|".join(marks).encode()).hexdigest()[:16]
+
+
+def _pulse(server, found) -> dict:
+    service = server.background["agent"]
+    lives = service.active() if hasattr(service, "active") else list(service.lives.values())
+    space = _commons_space(server)
+    now = {
+        "chats": {life.identity.id: life.chats.version for life in lives},
+        "approvals": {life.identity.id: life.approvals.pending() for life in lives},
+        "life": [found.identity.id, found.alive, found.paused, found.paused_own, bool(found.asleep_since),
+                 sorted(found.busy), sorted(c for c in list(found.current) if found.stopping(c)),
+                 len(found._queued), sorted(found.holding), sorted(found.places)],
+        "commons": _stamp(space.meta_path, space.files_meta_path, *sorted(space.rooms_dir.glob("*.jsonl")))
+        + ":" + ",".join(sorted(f"{row['id']}={int(bool(row.get('online')))}" for row in list(space._members.values()))),
+        "moments": _stamp(_moments_store(server).store_path),
+        "asleep": sorted(life.identity.id for life in lives if life.asleep_since),
+    }
+    token = hashlib.sha256(json.dumps(now, sort_keys=True, default=str).encode()).hexdigest()[:24]
+    return {"token": token, **now}
+
+
+def pulse(server, body):
+    """GET {identity, seen}: what changed, in one request for every open page of a frontend. The
+    answer waits until something differs from `seen` (the `token` of the last answer), at most
+    PULSE_HOLD_SEC, and names each part with its own stamp, so a frontend reads again only the
+    parts whose stamp moved: `chats` per identity, `approvals` (the waiting requests themselves),
+    `life` of this identity, `commons`, `moments`, and who is `asleep`."""
+    found = _life(server, body)
+    seen = str(_one(body.get("seen")) or "")
+    deadline = time.monotonic() + PULSE_HOLD_SEC
+    while True:
+        version = found.chats.version
+        now = _pulse(server, found)
+        if now["token"] != seen or not found.alive or time.monotonic() >= deadline:
+            return now
+        found.chats.wait_change(version, timeout=PULSE_STEP_SEC)
 
 
 def approvals(server, body):
@@ -3011,7 +3064,7 @@ def _resolve_browser_world_object(server, found=None):
 
 def moments(server, body):
     """GET {viewer?, identity?, before?, limit?}: shared bidirectional Moments timeline.
-    POST {op: publish | like | comment | mark_read | open_dm, actor_id?, ...}: Moments actions."""
+    POST {op: publish | like | comment | delete | delete_comment | mark_read | open_dm, actor_id?, ...}: Moments actions."""
     store = _moments_store(server)
     req = dict(body or {})
     req.pop("_write", None)
@@ -3044,6 +3097,60 @@ def moments(server, body):
                     publish_to_store=False,
                 )
     return result
+
+
+def react(server, body):
+    """POST {chat, seq, reaction, active}: the owner's reaction on one message of a chat; `active`
+    false takes it back. It starts no turn."""
+    found = _life(server, body)
+    try:
+        row = found.chats.react(str(body.get("chat") or MAIN), body.get("reaction"), target_seq=int(body["seq"]),
+                                sender="owner", from_owner=True, active=body.get("active") is not False)
+    except (KeyError, TypeError, ValueError) as err:
+        raise Problem(str(err), "pick a message of this chat", code="no_record") from None
+    return {"ok": True, "seq": row["target_seq"], "reaction": row["reaction"]}
+
+
+FIND_LIMIT = 20
+
+
+def find(server, body):
+    """GET {q}: what holds that text, newest first, over every identity on this machine: `messages`
+    (of its chats, {identity, chat, seq, ...}; of the rooms the owner reads, {room, id, ...}), `chats`
+    by their title, and `events` of the calendars."""
+    wanted = " ".join(str(_one(body.get("q")) or "").split())
+    if not wanted:
+        return {"messages": [], "events": [], "chats": []}
+    service = server.background["agent"]
+    messages, events, chats = [], [], []
+    for life in service.active() if hasattr(service, "active") else list(service.lives.values()):
+        name = life.identity.id
+        messages += [{"identity": name, **hit} for hit in life.chats.find_words(wanted, FIND_LIMIT)]
+        chats += [{"identity": name, **hit} for hit in life.chats.find_titles(wanted)]
+        events += [{"identity": name, **row} for row in life.calendar.week(None, None, q=wanted)["entries"][:FIND_LIMIT]]
+    space, needle = _commons_space(server), wanted.casefold()
+    for room in space.list_rooms(actor_id="owner"):
+        if not room.get("can_read", True):
+            continue
+        for row in space.read_room(room["id"], limit=1000, actor_id="owner")["messages"]:
+            text = " ".join(str(row.get("text") or "").split())
+            at = text.casefold().find(needle)
+            if at >= 0:
+                start = max(0, at - 24)
+                messages.append({"room": room["id"], "title": room.get("title") or room["id"], "id": row["id"],
+                                 "time": row.get("time") or row.get("ts"), "mine": bool(row.get("from_owner")),
+                                 "name": row.get("name"), "text": ("…" if start else "") + text[start:at + len(needle) + 80]})
+    messages.sort(key=lambda row: float(row.get("time") or 0), reverse=True)
+    return {"messages": messages[:FIND_LIMIT], "events": events[:FIND_LIMIT], "chats": chats[:FIND_LIMIT]}
+
+
+def moment_media(server, body):
+    """GET {name}: the picture of a post, at an address of its own. A post's picture never changes."""
+    found = _moments_store(server).read_media(str(_one(body.get("name")) or ""))
+    if found is None:
+        raise Problem("no such picture", "refresh Moments", code="no_moment_media")
+    return (*found, [("X-Content-Type-Options", "nosniff"),
+                     ("Cache-Control", "private, max-age=31536000, immutable")])
 
 
 def _owner_is_member_of_room(space, slug: str) -> bool:
@@ -3246,7 +3353,7 @@ def artifact_preview(server, body):
 
 
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "access": access, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "world": world, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "moments": moments, "artifact_preview": artifact_preview, "showcase": showcase, "feeds": feeds, "opened": opened,
+       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "world": world, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "pulse": pulse, "find": find, "react": react, "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "feeds": feeds, "opened": opened,
        "queue": queue, "stop": stop, "background/stop": background_stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}

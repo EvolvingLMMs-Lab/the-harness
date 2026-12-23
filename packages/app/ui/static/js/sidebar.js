@@ -575,16 +575,6 @@ function inboxMenu(app, anchor) {
     ], { align: 'end', label: tt('收件箱选项', 'Inbox options') })
 }
 
-function compactAge(seconds) {
-    if (!seconds) return ''
-    const diff = Math.max(0, Math.floor(Date.now() / 1000 - seconds))
-    if (diff < 60) return tt('刚刚', 'now')
-    if (diff < 3600) return `${Math.floor(diff / 60)}m`
-    if (diff < 86400) return `${Math.floor(diff / 3600)}h`
-    if (diff < 86400 * 7) return `${Math.floor(diff / 86400)}d`
-    return when(seconds)
-}
-
 function rowHtml(app, c, busy, extraCls = '', { children = null, filtering = false } = {}) {
     const pendingForChat = (app.approvals || []).filter((a) => (a.chat || 'main') === c.chat).length
     const approvalCount = Math.max(pendingForChat, Number(c.approval_count || 0))
@@ -630,7 +620,7 @@ function rowHtml(app, c, busy, extraCls = '', { children = null, filtering = fal
             ? `<span class="chat-meta is-busy" aria-label="${tt('运行中', 'Running')}">⠿</span>`
             : isUnread
                 ? `<span class="chat-meta"><span class="dot"></span></span>`
-                : `<span class="chat-meta">${esc(compactAge(c.updated))}</span>`
+                : `<span class="chat-meta">${esc(when(c.updated, { age: true, brief: true }))}</span>`
     const matchLine = q && c.match && c.match !== name ? `<small class="chat-match">${esc(c.match)}</small>` : ''
     const selfRow = `<div class="pg-row${shown ? ' on' : ''}${extraCls ? ' ' + extraCls : ''}${childList.length ? ' has-subs' : ''}" data-chat="${esc(c.chat)}">`
         + `<button type="button" class="pg-chat${shown ? ' on' : ''}${isUnread ? ' unread' : ''}${isBusy ? ' busy' : ''}${waiting ? ' waiting' : ''}${c.kind === 'earlier' ? ' earlier' : ''}${matchLine ? ' has-match' : ''}" data-act="chat-open" data-arg="${esc(c.chat)}"${shown ? ' aria-current="page"' : ''}>`
