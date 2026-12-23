@@ -1889,9 +1889,69 @@ class AppWorldObject:
                 "source_ref": moment.get("source_ref"),
                 "has_shared_artifact": bool(moment.get("has_shared_artifact", False)),
                 "server_ts": ts_val,
+                "data": {WROTE: [mid]},
             },
         )
         return substrate.emit_event(ev)
+
+    def ingest_incoming_moment_response(
+        self,
+        *,
+        sender_id: str,
+        moment_id: str,
+        comment: Mapping[str, Any] | None = None,
+        sender_role: str | None = None,
+    ) -> WorldEvent:
+        """Record that someone outside commented on a moment (``comment``: the stored row) or liked it
+        (without one). The Moments store holds it already; nothing is stored here."""
+        if self._substrate is None:
+            raise RuntimeError("AppWorldObject must be bound to SharedSubstrate to emit events")
+        sid, mid = str(sender_id or "").strip(), str(moment_id or "").strip()
+        if not sid or not mid:
+            raise ValueError("sender_id and moment_id are required")
+        role = str(sender_role or "").strip() or ("owner" if sid == "owner" else "peer")
+        if role not in ("owner", "peer"):
+            raise ValueError("sender_role must be 'owner' or 'peer'")
+        if comment is not None:
+            kind, left = "comment", _require_no_nul("comment id", str(comment.get("id") or "").strip())
+            if not left:
+                raise ValueError("the stored comment has no id")
+        else:
+            kind, left = "like", f"like:{mid}:{sid}"
+        with self._lock:
+            self._known_contacts.add(sid)
+            prev_exo = self._last_exo_state_key
+            self._last_exo_state_key = "exo:chan:moments"
+            self._save_state_unlocked()
+            ts_val = float((comment or {}).get("created_at") or self._now())
+            dm_node = self.dm_node_for_contact(sid)
+            substrate = self._substrate
+        reply_to = str((comment or {}).get("reply_to_id") or "").strip()
+        return substrate.emit_event(WorldEvent(
+            seq=0,
+            ts=ts_val,
+            kind="object.exogenous",
+            actor_id="",
+            source_id=self._object_id,
+            target_ids=tuple(_clean_str_list([mid, left, reply_to])),
+            struct_links=((dm_node, mid),),
+            action="",
+            outcome_key=f"exo:moment_{kind}:{sid}:{left}",
+            prev_state_key=prev_exo,
+            unprocessed_delta=1.0,
+            vis=self._vis,
+            caused_by={"kind": "exogenous", "ref_id": left},
+            payload={
+                "exogenous_kind": f"incoming_moment_{kind}",
+                "moment_id": mid,
+                "sender_id": sid,
+                "sender_role": role,
+                **({"comment_id": left, "text": str(comment.get("text") or "")} if comment is not None else {}),
+                **({"reply_to_id": reply_to} if reply_to else {}),
+                "server_ts": ts_val,
+                "data": {WROTE: [left], WROTE_IN: mid, **_cited(reply_to)},
+            },
+        ))
 
     # -- receipt & history queries (§1.4, §2.2) -----------------------------------------
 

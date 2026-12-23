@@ -53,6 +53,10 @@ def _node_source(node: dict) -> str:
 class _LifeTreeMixin:
     """Behavior Tree evolution, memory echo, consolidation rollback, state snapshot, and quiet review."""
 
+    # The hand-over to the new core (core_life.CoreLife), which `Service.make` gives a life whose identity
+    # runs on it. None: this life runs on the tree.
+    core = None
+
     def _auto_upgrade_tree_on_boot(self) -> None:
         """Automatically apply lossless tree migration at startup when eligible (zero manual CLI chore)."""
         try:
@@ -230,6 +234,9 @@ class _LifeTreeMixin:
     def _loop_look(self) -> None:
         """One look at time: settle wakes already answered or past deadline, then `_tick`."""
         self._loop_external_pending.clear()
+        if self.core is not None:
+            self.core.look()
+            return
         if self._has_due_settlement(self.clock()):
             self._settle_due_now()
         self._tick()
@@ -316,6 +323,8 @@ class _LifeTreeMixin:
 
     def _next_loop_wake_time(self, now: float) -> float | None:
         """Earliest strictly-future instant any time-driven clock comes due, or `None`."""
+        if self.core is not None:
+            return self.core.next_wake(now)
         due = [t for t in self._loop_wake_clocks(now).values() if t is not None and t > now]
         return min(due) if due else None
 
@@ -446,8 +455,10 @@ class _LifeTreeMixin:
         daily_budget: float,
         daily_calls: int,
         seconds_left_today: float,
+        dynamics=None,
     ) -> None:
-        dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
+        if dynamics is None:
+            dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
         sync_fn = getattr(dynamics, "sync_capacity", None)
         if not callable(sync_fn):
             return

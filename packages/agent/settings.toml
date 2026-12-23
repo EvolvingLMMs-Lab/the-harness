@@ -91,6 +91,29 @@ about = "per identity: its model, an entry of the model list (its ID, or provide
 title = { en = "Model", zh = "模型" }
 about_zh = "这个身份的模型：模型列表里的一项（它的 ID，或 提供商/模型）；空：用默认模型。单个对话可以临时换。"
 
+[agent.core]
+advanced = true
+default = "classic"
+kind = "choice"
+choices = ["classic", "v2"]
+scope = "identity"
+applies = "app_start"
+about = "per identity: the core it runs on, read when its life starts: classic (the Behavior Tree, wakes and turns) or v2 (the Ghost Bot v2 core in the world shared by the identities on it)"
+title = { en = "Agent core", zh = "Agent 内核" }
+about_zh = "这个身份跑在哪个内核上，启动时读取：classic（行为树、唤醒和回合）或 v2（Ghost Bot v2 内核，跑在它上面的身份共用一个世界）。"
+labels = { classic = { en = "Classic", zh = "经典" }, v2 = { en = "v2", zh = "v2" } }
+
+[agent.core_model]
+advanced = true
+default = "claude-opus-5-6"
+kind = "text"
+bounds = [1, 200]
+scope = "identity"
+applies = "app_start"
+about = "per identity on the v2 core: the model the Claude command line of this computer is asked for"
+title = { en = "Model of the v2 core", zh = "v2 内核的模型" }
+about_zh = "v2 内核上的身份让本机 Claude 命令行用的模型。"
+
 [agent.reasoning_effort]
 default = ""
 kind = "choice"

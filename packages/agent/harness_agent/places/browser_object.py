@@ -162,7 +162,10 @@ class BrowserWorldObject:
         content_dir: str | Path | None = None,
         fetcher: Fetcher | None = None,
         clock: Callable[[], float] | None = None,
+        space_of: str = "",
     ) -> None:
+        """``space_of``: the actor whose personal space local pages are opened from (``SharedSubstrate.give_space``)."""
+        self._space_of = space_of
         self._substrate = substrate
         self._spec = WorldObjectSpec(id=object_id, kind="browser", declared_action_count=len(OPS),
                                      kappa_ext=1, kappa_write=0, vis=tuple(vis),
@@ -264,7 +267,7 @@ class BrowserWorldObject:
     def _do_bookmark(self, actor_id: str, args: dict[str, Any]) -> WorldReceipt:
         del actor_id
         if args.get("url"):
-            url = self._canonical(str(args["url"]))
+            url = self._canonical(str(args["url"]), self._space_of)
             title = str(args.get("title") or "")[:300]
         else:
             tab = self._tab(args.get("tab_id"))
@@ -378,11 +381,11 @@ class BrowserWorldObject:
 
     # -- internals ---------------------------------------------------------------
 
-    def _canonical(self, address: str) -> str:
+    def _canonical(self, address: str, actor_id: str = "") -> str:
         address = address.strip()
         if urllib.parse.urlsplit(address).scheme in ("http", "https"):
             return validate_web_url(address)
-        return canonical_local_uri(self._substrate, address)
+        return canonical_local_uri(self._substrate, address, actor_id)
 
     def _canonical_or_none(self, address: str) -> str | None:
         try:
@@ -401,7 +404,7 @@ class BrowserWorldObject:
 
     def _load_page(self, canonical: str) -> dict[str, Any]:
         if canonical.startswith("file:"):
-            return self._read_local(self._substrate.resolve_uri(canonical))
+            return self._read_local(self._substrate.resolve_uri(canonical, self._space_of))
         fetched = dict(self._fetch(canonical) or {})
         if not fetched.get("ok"):
             raise ValueError(f"fetch failed: {fetched.get('error') or 'unknown'} {fetched.get('detail') or ''}".strip())
@@ -414,7 +417,7 @@ class BrowserWorldObject:
     def _navigate(self, op: str, actor_id: str, address: str, args: dict[str, Any], *, new_tab: bool,
                   tab: dict[str, Any] | None = None, record_history: bool = True) -> WorldReceipt:
         del actor_id
-        canonical = self._canonical(address)
+        canonical = self._canonical(address, self._space_of)
         doc = self._load_page(canonical)
         canonical = doc.get("final_url") or canonical
         now = self._clock()

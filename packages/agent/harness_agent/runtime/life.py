@@ -74,6 +74,7 @@ from harness_agent.places.chats import MAIN, MAINTENANCE, Chats, outcome_fields,
 from harness_agent.places.commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from harness_agent.places.feeds import FeedWatch
 from harness_agent.places.showcase import Showcase
+from harness_agent.runtime.core_life import CoreWorlds
 from harness_agent.runtime.life_chats import (
     CHAT_SPAWN_MAX_AGENT_ACTIVE,
     CHAT_SPAWN_MAX_AUTONOMOUS_ACTIVE,
@@ -485,6 +486,9 @@ class Life(
             self.chats.record(MAIN, "life", state="started", paused=self.paused)
         except sqlite3.OperationalError as error:
             print(json.dumps({"agent": self.identity.id, "warn": f"life start record failed: {error}"}), flush=True)
+        if self.core is not None:
+            self.core.start()   # places, wakes that were queued and turns to resume are the classic core's
+            return
         for row in places_module.load(self.identity):
             self._open_place(row)
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
@@ -954,6 +958,8 @@ class Life(
     def close(self, *, quitting=True) -> None:
         """Quit: interrupt active turns cleanly, preserve resumable task checkpoints, then stop."""
         self.closing.set()
+        if self.core is not None:
+            self.core.stop()
         if hasattr(self, "learning") and hasattr(self.learning, "stop_background"):
             try:
                 self.learning.stop_background()
@@ -1006,6 +1012,8 @@ class Life(
         loop_t = getattr(self, "_loop_thread", None)
         if loop_t is not None and loop_t.is_alive() and loop_t is not threading.current_thread():
             loop_t.join(timeout=2.0)
+        if self.core is not None:
+            self.core.close()
         for chat, session in list(self.sessions.items()):
             try:
                 session.close()
@@ -1291,6 +1299,7 @@ class Life(
                 "presence": self.identity.presence(),
                 "queued": len(self._queued), "held": sorted(self.holding),
                 "budget_available": budget_ok,
+                **({"core": "v2"} if self.core is not None else {}),
                 "spent_today": spent["cost_usd"] if spent is not None else None,
                 "budget": spent["daily_budget"] if spent is not None else None,
                 "intentions": len(self.intentions),
@@ -1380,6 +1389,8 @@ class Life(
             raise ValueError(f"no chat {chat!r}")
         self._purge_queued_reviews_for(chat)
         attached = self.chats.attachments(chat, list(files)) if files else []
+        if self.core is not None:
+            return self.core.said(chat, text, channel=channel, files=attached, client_id=client_id)
         expanded = slash_commands.expand(
             text,
             identity=self.identity,
@@ -1444,6 +1455,8 @@ class Life(
         self.inbox.put(("event", place, entry))
 
     def _submit(self, job, persist=True) -> None:
+        if self.core is not None:
+            raise ValueError(f"{self.identity.id} runs on the v2 core, which has no turns to queue")
         if persist:
             with self._lock:
                 self._queued[job.id] = {**job.to_dict(), "queued": job.data.get("queued", self.clock())}
@@ -1574,6 +1587,9 @@ class Life(
 
     def _loop_item(self, item) -> None:
         try:
+            if self.core is not None and item[0] != "tick":
+                self.core.item(item)
+                return
             if item[0] == "rearm":
                 self._loop_rearm_pending.clear()
                 if self._has_due_settlement(self.clock()):
@@ -2207,7 +2223,7 @@ class Life(
         """Idempotently schedule first-start `world.ready` orientation once setup & model are ready.
         The Behavior Tree itself decides whether `world.ready` wakes the model (zero Python
         proactive-mode gating behind the tree)."""
-        if not self.alive or self.paused or not self._has_ready_model(MAIN):
+        if self.core is not None or not self.alive or self.paused or not self._has_ready_model(MAIN):
             return False
         has_pending_world_ready = any(
             isinstance(e, dict) and e.get("kind") == "world.ready"
@@ -3126,6 +3142,8 @@ class Life(
     def wake(self, chat, why, *, whose="own", **data) -> None:
         """Wake the model for `chat` (once: a wake already queued for it takes this reason too).
         A chat that is gone (deleted since) is woken for in the main conversation."""
+        if self.core is not None:
+            return
         extra_triggers = list(data.get("trigger_events") or ())
         if self._is_endogenous_idle_wake(
             node=data.get("node"),
@@ -3284,6 +3302,8 @@ class Life(
 
     def _release_deferred(self) -> None:
         """Release sleep-deferred chats through T_0's deferred_wakeup node once awake."""
+        if self.core is not None:
+            return
         for chat, events in list(self.waiting.items()):
             deferred = [e for e in events if e.get("deferred")]
             if deferred:
@@ -3331,9 +3351,9 @@ class Life(
         daily unpriced call cap is exhausted (firing sleep_notice on rising edge in T_0) and
         exits asleep immediately whenever budget/calls replenish (day rollover, raising limit,
         or removing the limit)."""
-        budget_ok = self.identity.budget_available()
+        budget_ok = self.core is not None or self.identity.budget_available()
         try:
-            spent = self.identity.account().day()
+            spent = self._spent_today()
         except (ValueError, OSError):
             return
         budget_gone = bool(
@@ -3360,6 +3380,10 @@ class Life(
         elif not gone and self.asleep_since:
             self._wake_from_sleep("own budget replenished")
 
+    def _spent_today(self) -> dict:
+        """Today's spending as the hard limits compare it."""
+        return self.core.spent_today() if self.core is not None else self.identity.account().day()
+
     def _budget_available(self) -> bool:
         """Fast cached check for whether dollar budget metering applies to this identity."""
         now_m = time.monotonic()
@@ -3380,8 +3404,8 @@ class Life(
         solely on the Behavior Tree (never second-guessed behind the tree's back)."""
         if whose == "owner":
             return None
-        spent = self.identity.account().day()
-        budget_ok = self.identity.budget_available()
+        spent = self._spent_today()
+        budget_ok = self.core is not None or self.identity.budget_available()
         if budget_ok and spent["daily_budget"] > 0:
             left = spent["daily_budget"] - spent.get("reserve", 0) - spent["cost_usd"]
             if left <= 0:
@@ -5689,7 +5713,7 @@ ANSWER (for kind="leaf") is {"wake":True}, {"stop":True|{"place_kind":"desktop"}
 {"skill":"name"}, {"inject":{"providers":[...],"text":"...","memory":[...],"skills":[...]}}, or {"nothing":True}."""
 
 
-class Service:
+class Service(CoreWorlds):
     """The agent package's background service in the session host (extensions.background)."""
 
     def __init__(self, server):
@@ -5841,7 +5865,7 @@ class Service:
                 return {"error": "desktop app package is not installed in this host"}
             return agent_preview(self.server, op=op, identity=identity, chat=chat, **kwargs)
 
-        return Life(identity, connection=connection, model=chat_model,
+        life = Life(identity, connection=connection, model=chat_model,
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
                     runner_factory=runner_factory,
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
@@ -5851,6 +5875,8 @@ class Service:
                     commons_space=self.get_commons(),
                     app_update_handler=app_update_handler,
                     preview_handler=preview_handler)
+        self.give_core(life)
+        return life
 
     def start(self) -> None:
         from harness_agent.memory import sources as sources_mod
@@ -5896,7 +5922,10 @@ class Service:
                 life = self.make(identity)
                 try:
                     life.start()
-                    life.attach_commons(self.get_commons())
+                    if getattr(life, "core", None) is not None:
+                        life.attach_commons(self.get_commons(), connect_place=False)
+                    else:
+                        life.attach_commons(self.get_commons())
                 except BaseException:
                     if life.alive:
                         try:
@@ -5938,6 +5967,7 @@ class Service:
             self._commons = None
         for name in names:
             self.close_life(name)
+        self.close_core_world()
         if commons is not None:
             try:
                 commons.close()

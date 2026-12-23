@@ -53,6 +53,8 @@ _TIMER_CREATORS: frozenset[str] = frozenset({"owner", "agent", "host", "scenario
 WROTE = "wrote"
 WROTE_IN = "wrote_in"
 USED = "used"
+# Whom the record of an action is visible to, when that is fewer than may see the object it was done at.
+VIS = "vis"
 
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
 _WIN_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]")
@@ -620,6 +622,10 @@ class WorldObject(Protocol):
       declared.
     * Whatever was left, even when the action as a whole failed.
 
+    ``data["vis"]`` (a list of actor ids) narrows who may see the record of an action to fewer than may
+    see the object: a message in a conversation between two is a record for those two. Absent, the
+    record is as visible as the object.
+
     A record the object emits itself where content was left without an actor's action (content that
     arrived from outside, what a process left when it ended on its own) carries the same fields in
     ``payload["data"]``. ``world_writes`` and ``follow_ups`` read these fields and nothing specific
@@ -938,6 +944,7 @@ class SharedSubstrate:
                 resolved_mounts.append(real_m)
         self._mounted_roots: tuple[Path, ...] = tuple(resolved_mounts)
         self._allowed_roots: tuple[Path, ...] = (self._personal_root, *self._mounted_roots)
+        self._spaces: dict[str, Path] = {}  # actor -> the personal space of its own (``give_space``)
 
         chosen_persist = persist_dir if persist_dir is not None else state_dir
         self._persist_dir: Path | None = None
@@ -989,6 +996,33 @@ class SharedSubstrate:
     def mounted_roots(self) -> tuple[Path, ...]:
         return self._mounted_roots
 
+    def give_space(self, actor_id: str, root: str | Path) -> Path:
+        """Give ``actor_id`` a personal space of its own: its paths resolve there and in the mounted
+        roots, and nowhere else. ``personal_root`` stays the space of actors that were given none."""
+        actor = _require_identifier(actor_id, "actor_id")
+        path = Path(root)
+        path.mkdir(parents=True, exist_ok=True)
+        real = Path(os.path.realpath(path))
+        with self._lock:
+            for other, held in self._spaces.items():
+                if other != actor and (real.is_relative_to(held) or held.is_relative_to(real)):
+                    raise BoundaryViolationError(f"{real} overlaps the personal space of {other!r}")
+            self._spaces[actor] = real
+        return real
+
+    def space_of(self, actor_id: str) -> Path:
+        """The personal space of an actor: its own when it was given one."""
+        return self._spaces.get(actor_id, self._personal_root)
+
+    def roots_of(self, actor_id: str) -> tuple[Path, ...]:
+        """The roots an actor's paths may resolve into. The host itself (``""``) and the owner reach every space."""
+        own = self._spaces.get(actor_id)
+        if own is not None:
+            return (own, *self._mounted_roots)
+        if actor_id in ("", "owner"):
+            return (*self._allowed_roots, *self._spaces.values())
+        return self._allowed_roots
+
     @property
     def persist_dir(self) -> Path | None:
         return self._persist_dir
@@ -1009,6 +1043,10 @@ class SharedSubstrate:
     def registry(self) -> OpenObjectRegistry:
         return self._open_objects
 
+    def exclusive(self) -> threading.RLock:
+        """The lock an action is taken under, for one who takes locks of its own around ``emit_event``."""
+        return self._lock
+
     def now(self) -> float:
         ts = _require_finite_float(self._clock(), "clock()")
         return ts
@@ -1016,8 +1054,8 @@ class SharedSubstrate:
     # -- filesystem & URI boundary guard -----------------------------------------------
 
     def resolve_uri(self, uri_or_path: str | Path, actor_id: str = "") -> Path:
-        """Resolve ``uri_or_path`` strictly inside ``personal_root`` or ``mounted_roots``."""
-        del actor_id  # actor-scoped root partitioning hooks cleanly here if needed
+        """Resolve ``uri_or_path`` strictly inside the roots of ``actor_id`` (``roots_of``), a relative
+        path in its personal space."""
         if isinstance(uri_or_path, Path):
             raw = str(uri_or_path)
         elif isinstance(uri_or_path, str):
@@ -1077,7 +1115,7 @@ class SharedSubstrate:
                 raise BoundaryViolationError(
                     f"drive-root-anchored path without drive letter is forbidden: {raw!r}"
                 )
-            anchored = self._personal_root / candidate
+            anchored = self.space_of(actor_id) / candidate
         else:
             anchored = candidate
 
@@ -1086,17 +1124,11 @@ class SharedSubstrate:
         except OSError as exc:
             raise BoundaryViolationError(f"unable to resolve path {raw!r}: {exc}") from exc
 
-        if not self._is_within_allowed_roots(resolved):
+        if not any(resolved == root or resolved.is_relative_to(root) for root in self.roots_of(actor_id)):
             raise BoundaryViolationError(
                 f"path {raw!r} resolves to {str(resolved)!r} outside authorized roots"
             )
         return resolved
-
-    def _is_within_allowed_roots(self, resolved: Path) -> bool:
-        for root in self._allowed_roots:
-            if resolved == root or resolved.is_relative_to(root):
-                return True
-        return False
 
     def _reference_address(self, token: str) -> str:
         """A reference as other records spell it: a file that is there by its address, anything else as given."""
@@ -1409,7 +1441,8 @@ class SharedSubstrate:
                     prev_state_key=prev_state_key,
                     unprocessed_delta=u_delta,
                     unprocessed_abs=u_abs,
-                    vis=spec.vis,
+                    # Who may see the record: whom the receipt names, else whoever may see the object.
+                    vis=_normalize_str_tuple(receipt.data.get(VIS), "receipt.data['vis']") or spec.vis,
                     caused_by=norm_caused_by,
                     payload={
                         "ok": receipt.ok,
@@ -1591,6 +1624,7 @@ __all__ = [
     "SCHEDULE_CREATORS",
     "SUBSTRATE_SCHEMA",
     "USED",
+    "VIS",
     "WROTE",
     "WROTE_IN",
     "BoundaryViolationError",
