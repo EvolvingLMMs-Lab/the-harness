@@ -383,8 +383,14 @@ fn install_bundled_packages(progress: &dyn Fn(usize, usize)) -> Vec<(String, Str
     let done = data_dir().join("host").join("shell-packages");
     let _ = std::fs::create_dir_all(&done);
     let mut folders: Vec<_> = entries.flatten().map(|entry| entry.path()).filter(|p| p.join("package.toml").is_file()).collect();
-    // The agent and the app first: the window needs them; the others when they are used.
-    folders.sort_by_key(|p| match p.file_name().and_then(|n| n.to_str()) { Some("agent") => 0, Some("app") => 1, _ => 2 });
+    // The agent (after the avatar it depends on) and the app first: the window needs them; the
+    // others when they are used.
+    folders.sort_by_key(|p| match p.file_name().and_then(|n| n.to_str()) {
+        Some("avatar") => 0,
+        Some("agent") => 1,
+        Some("app") => 2,
+        _ => 3,
+    });
     let new: Vec<_> = folders
         .into_iter()
         .map(|folder| {

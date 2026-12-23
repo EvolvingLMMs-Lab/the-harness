@@ -199,9 +199,11 @@ def artifact_preview(server, body):
 def _runtime_asset(filename):
     """Only trusted, installed renderer code. No request parameter selects a path."""
     def serve(server, body):
-        runtime = Path(__file__).resolve().parents[2] / "avatar" / "runtime"
-        path = runtime / filename
-        if not path.is_file() or path.resolve() != path:
+        # An installed package has a folder of its own version: ask where it is.
+        runtime = next((Path(package.path).resolve() / "runtime" for package in sdk.packages()
+                        if package.name == "avatar"), None)
+        path = runtime / filename if runtime else None
+        if path is None or not path.is_file() or path.resolve() != path:
             raise ValueError("avatar renderer is unavailable")
         return file_response(path.read_bytes(), "text/javascript; charset=utf-8", filename)
     return serve
