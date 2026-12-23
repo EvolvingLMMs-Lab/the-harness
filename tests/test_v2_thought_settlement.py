@@ -151,6 +151,15 @@ class NothingLeftTests(Base):
         self.assertEqual(self.state([t, thought(1, 7, name="same burst")], [], 99), PENDING)
         self.assertEqual(self.state([t, thought(2, 7, agent="bob")], [], 99), PENDING)
 
+    def test_an_action_with_any_other_kind_of_cause_does_not_begin_a_burst(self) -> None:
+        start = ev(1, "start", "alice", wake(1))
+        for cause in ({"kind": "event", "ref_id": "start"}, {"kind": "owner", "ref_id": "line-1"},
+                      {"kind": "peer", "ref_id": "line-1"}, {"kind": "timer", "ref_id": "t-1", "created_by": "agent"},
+                      FROM_OUTSIDE):
+            with self.subTest(kind=cause["kind"]):
+                events = [start, ev(3, "goes-on", "alice", cause)]
+                self.assertEqual(self.state([thought(1, 2)], events, 99), PENDING)
+
     def test_an_earlier_burst_still_going_on_does_not_end_a_later_one(self) -> None:
         events = [ev(1, "first", "alice", wake(1)), ev(4, "first-goes-on", "alice", wake(1))]
         self.assertEqual(self.state([thought(2, 2)], events, 99), PENDING)
@@ -218,6 +227,53 @@ class WaitingTests(Base):
                 at(60, 110, "slow-read", "yan", wake(903), about=("s",))]
         events = [*history(20, place="talk"), slow[0], *self.one(place="talk"), slow[1]]
         self.assertEqual(self.changes(t, events, 999)[0][3], 150.0)
+
+    def test_the_wait_of_a_link_in_a_chain_runs_until_another_party_follows(self) -> None:
+        chain = [at(1, 0, "link-1", "alice", wake(900), wrote=("a",), wrote_in="talk"),
+                 at(2, 2, "link-2", "alice", wake(901), wrote=("b",), used=("a",), wrote_in="other"),
+                 at(3, 20, "read", "yan", wake(902), about=("b",))]
+        # Her own use came after 2, the other party after 20: the longest wait in "talk" is 20.
+        self.assertEqual(self.changes([thought(1, 99)], [*chain, *self.one(place="talk")], 999),
+                         [("think-1", PENDING, NOT_SHUANG, 120.0, BY_WAITING, "w")])
+
+    def old_write(self) -> list[WorldEvent]:
+        """alice's write carries the time 90 and arrives when the record already stands at 100."""
+        return [at(49, 100, "before", "zed", wake(903)),
+                at(50, 90, "w", "alice", wake(1), wrote=("note",), wrote_in="talk"),
+                at(51, 101, "woken", "alice", wake(2))]
+
+    def test_waiting_is_counted_from_the_writes_own_time_not_from_its_arrival(self) -> None:
+        t = [thought(1, 89)]
+        self.assertEqual(self.changes(t, [*history(20, place="talk"), *self.old_write()], 999),
+                         [("think-1", PENDING, NOT_SHUANG, 110.0, BY_WAITING, "w")])
+        # The same for the waits the history is made of: written at 10, arrived at 25, followed at 40.
+        old = [at(1, 25, "first", "zed", wake(903)),
+               at(2, 10, "h", "alice", wake(900), wrote=("h-thing",), wrote_in="talk"),
+               at(3, 40, "h-read", "yan", wake(901), about=("h-thing",))]
+        self.assertEqual(self.changes([thought(1, 99)], [*old, *self.one(place="talk")], 999),
+                         [("think-1", PENDING, NOT_SHUANG, 130.0, BY_WAITING, "w")])
+
+    def test_a_longest_wait_replaced_before_the_write_was_made_no_longer_counts(self) -> None:
+        # The longest in "talk" was 5 and then 20. On arrival "w" has waited 10: longer than 5, not than 20.
+        events = [*history(5, place="talk", name="short"), *history(20, place="talk", start=10, seq=3, name="long"),
+                  *self.old_write()]
+        self.assertEqual(self.changes([thought(1, 89)], events, 999),
+                         [("think-1", PENDING, NOT_SHUANG, 110.0, BY_WAITING, "w")])
+
+    def test_when_one_record_raises_the_longest_wait_twice_only_the_last_value_counts(self) -> None:
+        # "read" follows both: "a" waited 20, and "b", recorded after it with an older time, 25.
+        events = [*history(40, place="far"), *self.one(place="talk"),
+                  at(60, 103, "a", "alice", wake(3), wrote=("a-thing",), wrote_in="talk"),
+                  at(61, 98, "b", "alice", wake(3), wrote=("b-thing",), wrote_in="talk"),
+                  at(62, 123, "read", "yan", wake(901), about=("a-thing", "b-thing"))]
+        self.assertEqual(self.changes([thought(1, 99)], events, 999),
+                         [("think-1", PENDING, NOT_SHUANG, 125.0, BY_WAITING, "w")])
+
+    def test_a_write_left_exactly_when_the_others_run_out_still_has_to_wait(self) -> None:
+        events = [*history(10, place="talk"), at(48, 98, "start", "alice", wake(1)), *self.one(place="talk"),
+                  at(52, 110, "ended", "", {"kind": "event", "ref_id": "start"}, wrote=("out",), wrote_in="talk")]
+        self.assertEqual(self.changes([thought(1, 97)], events, 999),
+                         [("think-1", PENDING, NOT_SHUANG, 120.0, BY_WAITING, "ended")])
 
     def test_every_write_must_be_given_up_and_the_burst_over(self) -> None:
         old = [*history(10, place="talk"), *history(30, place="room", start=11, seq=3, name="r")]
