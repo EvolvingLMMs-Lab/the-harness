@@ -497,7 +497,7 @@ class GateCatchesViolationsTests(unittest.TestCase):
                 self.assertNotEqual(timer_violations(src, "bad"), [])
 
     def test_agent_preference_rules(self) -> None:
-        clean = '"""Never reads agent preferences or rewards (docstrings are prose)."""\nx = state.get("kappa_ext")\n'
+        clean = '"""Never reads agent preferences or rewards (docstrings are prose)."""\nx = state.get("h_exo")\n'
         self.assertEqual(agent_state_violations(clean, "ok"), [])
         for src in ("score = agent.preferences['terminal']\n", "w = cfg.get('personality')\n",
                     "def f(reward):\n    return reward\n", "m = self.mood\n", "w_i = weights\n",

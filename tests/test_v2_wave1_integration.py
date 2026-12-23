@@ -56,8 +56,6 @@ class _StatefulToolObject:
         *,
         kind: str = "generic.tool",
         declared_action_count: int = 8,
-        kappa_ext: int = 0,
-        kappa_write: int = 1,
         vis: tuple[str, ...] = ("*",),
         clock: Callable[[], float] = lambda: 1000.0,
     ) -> None:
@@ -65,8 +63,6 @@ class _StatefulToolObject:
             id=obj_id,
             kind=kind,
             declared_action_count=declared_action_count,
-            kappa_ext=kappa_ext,
-            kappa_write=kappa_write,
             vis=vis,
             cap=frozenset({"read", "reversible"}),
         )
@@ -107,8 +103,6 @@ class _NoiseBoxObject:
             id=obj_id,
             kind="generic.noise",
             declared_action_count=8,
-            kappa_ext=1,
-            kappa_write=0,
             vis=("*",),
             cap=frozenset({"read", "reversible"}),
         )
@@ -177,24 +171,18 @@ def _run_world_trace(
         "obj.terminal",
         kind="terminal",
         declared_action_count=4,
-        kappa_ext=0,
-        kappa_write=1,
         clock=clock,
     )
     browser = _StatefulToolObject(
         "obj.browser",
         kind="browser",
         declared_action_count=4,
-        kappa_ext=1,
-        kappa_write=0,
         clock=clock,
     )
     app = _StatefulToolObject(
         "obj.app",
         kind="app",
         declared_action_count=4,
-        kappa_ext=1,
-        kappa_write=1,
         clock=clock,
     )
     noise = _NoiseBoxObject("obj.noise", clock=clock, seed=19)
@@ -202,8 +190,6 @@ def _run_world_trace(
         "obj.private",
         kind="vault",
         declared_action_count=2,
-        kappa_ext=0,
-        kappa_write=1,
         vis=(actor_a,),
         clock=clock,
     )

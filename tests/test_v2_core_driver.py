@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -127,8 +128,7 @@ class DriverCase(unittest.TestCase):
         self.given[name] = {
             "agent_id": name, "name": name.title(), "self_description": soul, "substrate": self.world.substrate,
             "topology": self.world.topology, "field": self.world.field, "objects": objects,
-            "quota": quota_of(self.limits[name]), "model": self.models[name], "state_dir": resident.state_dir / "driver",
-            "clock": self.clock}
+            "quota": quota_of(self.limits[name]), "model": self.models[name], "state_dir": resident.state_dir / "driver"}
         self.limit(resident.state_dir)
         self.build(name)
 
@@ -306,6 +306,51 @@ class TheLoop(DriverCase):
         self.turn()
         self.assertEqual([ev.kind for ev in self.records(actor_id="ada")], [LOOKED])
         self.assertEqual(self.log("uses.jsonl", op="answered")[0]["rejection"]["reason"], "wrong_arguments")
+
+    def test_a_message_in_a_world_that_knows_nothing_yet_makes_it_want_to_go_more(self) -> None:
+        self.shared_world()
+        self.live("ada", only={"app"})
+        self.live("bo", only={"app"})
+        self.turn()
+        self.turn()
+        before = self.row("app")
+        self.owner_says("hello")
+        self.owner_says("not for ada", to="bo")  # which ada cannot see, and so is no change to it
+        self.turn()
+        after = self.row("app")
+        self.assertEqual([(row["changes"], row["all_changes"]) for row in (before, after)], [(0, 0), (1, 1)])
+        self.assertEqual((before["p_changed"], after["h_exo"]), (0.0, 0.0))
+        self.assertGreater(after["p_changed"], 0.0)
+        self.turn()
+        self.assertEqual((self.row("app")["changes"], self.row("app")["all_changes"]), (0, 1))
+
+    def test_the_time_of_an_evaluation_is_never_behind_the_record(self) -> None:
+        self.shared_world()
+        self.live("ada", only={"app"})
+        self.clock.t += 100
+        last = self.owner_says("hello")
+        self.hand_over()
+        self.drivers["ada"].on_due(START)  # a caller whose clock was set back
+        self.assertGreaterEqual(self.evaluations()[-1]["now"], last.ts)
+
+    def test_what_arrives_while_it_looks_is_new_after_the_look(self) -> None:
+        self.shared_world()
+        self.live("ada", only={"app"})
+        real, arriving = self.world.substrate.look, []
+
+        def look(*args, **given):
+            arriving.append(threading.Thread(target=self.owner_says, args=("just now",)))
+            arriving[0].start()
+            arriving[0].join(0.5)  # it gets in here only when nothing holds the world still
+            return real(*args, **given)
+
+        with mock.patch.object(self.world.substrate, "look", look):
+            self.turn()
+        arriving[0].join(10)
+        (arrived,) = [ev for ev in self.records() if ev.payload.get("text") == "just now"]
+        self.assertGreater(arrived.seq, self.looks()[0]["seq"])
+        self.turn()
+        self.assertIn("just now", self.models["ada"].given[-1][1])
 
     def test_every_use_is_counted_once_with_the_evaluation_that_led_to_it(self) -> None:
         self.shared_world()
@@ -598,6 +643,36 @@ class Restart(DriverCase):
         self.assertEqual(self.row("app")["visits"], len(self.looks()) - 1)  # but the last
         self.assertEqual([v.offending for v in ghost_v2_check.check(self.data)], [[]] * 5)
 
+    def test_a_use_the_process_ended_before_is_logged_as_one_that_gave_nothing(self) -> None:
+        self.shared_world()
+        self.live("ada", only={"app"})
+        with mock.patch.object(self.drivers["ada"], "_describe", side_effect=self.Stopped), self.assertRaises(self.Stopped):
+            self.turn()
+        self.assertNotEqual(ghost_v2_check.check(self.data)[4].offending, [])  # the check stays strict
+        for _ in range(2):
+            self.build("ada")
+        (row,) = self.log("uses.jsonl")
+        self.assertEqual((row["op"], row["thought"]), ("failed", self.log("thoughts.jsonl")[0]["thought_id"]))
+        self.assertEqual([v.offending for v in ghost_v2_check.check(self.data)], [[]] * 5)
+
+    def test_a_going_made_up_for_after_a_stop_keeps_what_set_it_off(self) -> None:
+        self.shared_world()
+        self.live("ada", only={"notebook"})
+        for others in (True, False):  # set off by somebody else, then by its own look alone
+            with self.subTest(others=others):
+                said = self.owner_says("hello") if others else None
+                with mock.patch.object(self.drivers["ada"], "_visit", side_effect=self.Stopped), \
+                        self.assertRaises(self.Stopped):
+                    self.turn()
+                self.build("ada")
+                self.owner_says("something later")
+                self.turn()
+                look = self.looks()[-1]
+                self.assertEqual(look["evaluation"], self.evaluations()[-1]["number"])
+                self.assertEqual(look["set_off_by"], said.seq if others else None)
+                self.turn()  # what came later
+                self.hand_over()
+
     def test_a_stop_before_the_drive_was_told_is_made_up_for(self) -> None:
         self.shared_world()
         self.live("ada", say("hi"), only={"app"})
@@ -666,7 +741,7 @@ class Tray:
         self.oid, self.put, self.clock, self.keeps = oid, 0, clock, True
 
     def spec(self) -> WorldObjectSpec:
-        return WorldObjectSpec(self.oid, "tray", 2, 0, 1)
+        return WorldObjectSpec(self.oid, "tray", 2)
 
     def view(self, actor_id: str) -> dict:
         return {"made_of": "wood"}
@@ -781,6 +856,8 @@ class WhatIsRefused(DriverCase):
         self.turn()
         self.assertIn("OSError: disk", self.last())
         self.assertIn("the pin is 4711", self.last())  # what it could not be shown then is still new
+        for kept in ("evaluation", "drawn", "set off", "kept back", "- conversation:"):
+            self.assertNotIn(kept, self.last())
 
     def test_a_neighbour_that_cannot_show_itself_does_not_keep_the_agent_from_the_rest(self) -> None:
         self.shared_world()
@@ -843,6 +920,33 @@ class WhatIsRefused(DriverCase):
             self.assertNotIn(gone, self.last())
         self.assertEqual(self.world.app.view("ada")["contacts"]["owner"]["direct"]["last_message_excerpt"], "")
 
+    def test_what_it_left_and_the_owner_removed_is_not_waiting_to_be_used(self) -> None:
+        self.shared_world()
+        self.warm()
+        self.live("ada", "[]", say("my answer"), "[]", only={"app"})
+        self.turn()
+        self.owner_says("hello")
+        self.turn()
+        self.turn()
+        self.assertIn("What you left that has not been used yet", self.last())
+        self.chats["ada"].rewind("main", self.chats["ada"].first_seq("main"))
+        self.world.app.ingest_incoming_moment(sender_id="owner", text="a sunset")
+        self.turn()
+        self.assertIn("a sunset", self.last())
+        self.assertNotIn("my answer", self.last())
+        self.assertEqual(self.looks()[-1]["present"], [])
+
+    def test_a_post_of_its_own_that_was_removed_is_not_waiting_to_be_used(self) -> None:
+        self.shared_world()
+        self.live("ada", chosen("app", "publish_moment", {"text": "a poem"}), "[]", only={"app"})
+        self.turn()
+        self.turn()
+        self.assertIn("a poem", self.last().partition("What you left that has not been used yet")[2])
+        (posted,) = self.records(actor_id="ada", action="publish_moment")
+        self.world.app.moments.dispatch({"op": "delete", "actor_id": "ada", "moment_id": posted.payload["data"]["moment_id"]})
+        self.turn()
+        self.assertNotIn("a poem", self.last())
+
     def test_a_deleted_moment_is_not_put_in_front_of_it(self) -> None:
         self.shared_world()
         self.live("ada", only={"app"})
@@ -869,7 +973,7 @@ class WithoutTheModel(DriverCase):
         self.driver = make_driver(
             agent_id="ada", name="Ada", self_description="", substrate=self.substrate, topology=topology, field=field,
             objects={"tray:1": self.trays["tray:1"]}, quota=quota_of([MANY]), model=self.model,
-            state_dir=root / "agents" / "ada" / "driver", clock=self.clock)
+            state_dir=root / "agents" / "ada" / "driver")
         self.addCleanup(self.driver.close)
         self.substrate.subscribe(self.driver.on_record)
         self.field, self.topology = field, topology
@@ -1071,7 +1175,7 @@ class StoppedAnywhere(DriverCase):
         self.driver = make_driver(
             agent_id="ada", name="Ada", self_description="", substrate=self.substrate, topology=self.topology,
             field=self.field, objects=self.trays, quota=quota_of([MANY]), model=self.model,
-            state_dir=root / "agents" / "ada" / "driver", clock=self.clock)
+            state_dir=root / "agents" / "ada" / "driver")
         self.addCleanup(self.driver.close)
         self.substrate.subscribe(self.driver.on_record)
 
@@ -1177,8 +1281,8 @@ class StoppedAnywhere(DriverCase):
                     self.assertEqual(did, both[: len(did)], self.ended_at)
                 if [both, both] == now_done:  # the end cut none of the doing short
                     self.assertEqual(now_ways, ways, self.ended_at)
-                self.assertEqual([v.offending for v in ghost_v2_check.check(self.data)[:4]], [
-                    [line for line in v.offending if "cy" in line] for v in ghost_v2_check.check(self.data)[:4]])
+                self.assertEqual([v.offending for v in ghost_v2_check.check(self.data)], [
+                    [line for line in v.offending if "cy" in line] for v in ghost_v2_check.check(self.data)])
         self.assertEqual(len(ended), 11, ended)
 
 
@@ -1303,7 +1407,7 @@ class TheLogsAreRead(DriverCase):
         told = printed.getvalue()
         self.assertEqual(told.count("次评估。起因"), len(self.evaluations()))
         self.assertEqual(told.count("次想结算为"), len(self.log("settlements.jsonl")))
-        for words in ("== ada ==", "a question for ada", "hello owner", "结算为爽", "结算为不爽", "上一次评估算出的时刻", "决定不去"):
+        for words in ("== ada ==", "a question for ada", "hello owner", "结算为爽", "结算为不爽", "每次猜得中的可能是", "上一次评估算出的时刻", "决定不去"):
             self.assertIn(words, told)
         self.assertNotIn("== bo ==", told)
         with self.assertRaises(SystemExit):
@@ -1326,8 +1430,6 @@ class WhatARecordSays(DriverCase):
         self.assertEqual(self.records(actor_id="ada")[-1].prev_state_key, look.prev_state_key)
 
     def test_a_record_nobody_named_the_sender_of_came_from_no_party(self) -> None:
-        from harness_agent.places.world_substrate import who_did
-
         def record(seq, **given):
             return WorldEvent(seq=seq, ts=float(seq), kind="object.exogenous", source_id="s", event_id=f"e{seq}", **given)
 

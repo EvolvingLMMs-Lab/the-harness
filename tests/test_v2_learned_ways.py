@@ -45,7 +45,7 @@ class Box:
         self.oid, self.value = oid, "plain"
 
     def spec(self) -> WorldObjectSpec:
-        return WorldObjectSpec(self.oid, "box", 2, 0, 1)
+        return WorldObjectSpec(self.oid, "box", 2)
 
     def view(self, actor_id: str) -> dict[str, Any]:
         return {"value": self.value}

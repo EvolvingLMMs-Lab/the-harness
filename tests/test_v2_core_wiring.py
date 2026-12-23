@@ -174,7 +174,7 @@ class TheHandOver(ServiceCase):
         given = self.driver().given
         self.assertEqual(self.built, ["ada"])
         self.assertEqual(set(given), {"agent_id", "name", "self_description", "substrate", "topology", "field", "objects",
-                                      "quota", "model", "state_dir", "clock"})
+                                      "quota", "model", "state_dir"})
         self.assertEqual((given["name"], given["self_description"]), ("Ada", "I like maps."))
         world = self.service.core_world()
         self.assertIs(given["substrate"], world.substrate)

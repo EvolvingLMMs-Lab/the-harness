@@ -847,7 +847,6 @@ class KernelSeamTests(Base):
         self.assertEqual(len(state["window_actions"]), 6)
         w.obf.update_calibration("terminal")
         self.assertEqual(w.obf.vector("terminal")["h_exo"], 0.0)
-        self.assertEqual(w.obf.vector("terminal")["kappa_write"], 1.0)
 
     def test_action_key_is_the_whole_command(self) -> None:
         w = self.world()

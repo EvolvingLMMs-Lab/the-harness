@@ -220,7 +220,7 @@ class _Writers:
 
 
 class TerminalWorldObject:
-    """A workbench terminal mounted in a `SharedSubstrate` (kappa_ext=0, kappa_write=1)."""
+    """A workbench terminal mounted in a `SharedSubstrate`."""
 
     def __init__(
         self,
@@ -237,7 +237,7 @@ class TerminalWorldObject:
         self._space_of = space_of
         self._substrate = substrate
         self._spec = WorldObjectSpec(id=object_id, kind="terminal", declared_action_count=len(ACTIONS),
-                                     kappa_ext=0, kappa_write=1, vis=tuple(vis),
+                                     vis=tuple(vis),
                                      cap=frozenset({"read", "reversible", "irreversible"}))
         self._state_path = Path(state_path) if state_path is not None else None
         self._clock = clock or substrate.now

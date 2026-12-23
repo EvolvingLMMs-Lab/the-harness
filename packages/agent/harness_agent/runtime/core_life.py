@@ -1,8 +1,8 @@
 """An identity on the new core inside its `Life`: the setting, the driver it is handed to, the hand-over.
 
 `agent.core` says which core an identity runs on: `classic` (the default: the Behavior Tree, wakes and
-turns of `life.py`) or `v2`. `Service.make` gives a `v2` identity's `Life` a `CoreLife` as `life.core`; every
-other `Life` has `core = None` and nothing here touches it.
+turns of `life.py`) or `v2`. `Service.make` makes a `v2` identity's `Life` a `LifeOnCore` and gives it a
+`CoreLife` as `life.core`; every other `Life` has `core = None` and nothing here touches it.
 
 A `Life` with a core keeps its shell (the claim on the identity, the loop thread, the limits, pausing, the
 chat store) and none of its cognition: no tree is judged, nobody is woken, no turn runs, nothing dreams or
@@ -28,7 +28,7 @@ from harness.sdk import SpendingLimit, data
 from harness_agent.memory.state import _strip_comments
 from harness_agent.places.world_substrate import WorldEvent
 from harness_agent.runtime.core_model import ClaudeCommand
-from harness_agent.runtime.core_world import OWNER, SharedWorld
+from harness_agent.runtime.core_world import MAIN, OWNER, SharedWorld
 from harness_agent.runtime.session import Session, pop_pending_message_meta
 from harness_agent.tree.subjective_drive import Quota
 
@@ -55,7 +55,7 @@ class CoreDriverPort(Protocol):
 
 
 # make_driver(*, agent_id, name, self_description, substrate, topology, field, objects, quota, model,
-#             state_dir, clock) -> CoreDriverPort
+#             state_dir) -> CoreDriverPort
 DriverFactory = Callable[..., CoreDriverPort]
 _factory: DriverFactory | None = None
 
@@ -121,7 +121,7 @@ class CoreLife:
             agent_id=self.identity.id, name=self.identity.name, self_description=self_description(self.identity),
             substrate=self.world.substrate, topology=self.world.topology, field=self.world.field,
             objects=self.resident.objects, quota=self.quota, model=self.model,
-            state_dir=self.resident.state_dir / "driver", clock=life.clock)
+            state_dir=self.resident.state_dir / "driver")
         self._unlisten = self.world.listen(self._heard)
         life._loop_thread = threading.Thread(target=life._loop, name=f"life-{self.identity.id}", daemon=True)
         life._loop_thread.start()
@@ -287,6 +287,70 @@ class CoreLife:
         return {"queued": message_id, "chat": chat}
 
 
+class LifeOnCore:
+    """What a `Life` on the new core does in place of what one on the tree does (mixed in before `Life`)."""
+
+    def start(self) -> None:
+        self.identity.live()
+        self.alive = True
+        self.chats.record(MAIN, "life", state="started", paused=self.paused)
+        self.core.start()  # places, wakes that were queued and turns to resume are the classic core's
+
+    def attach_commons(self, commons_space: Any, **_place: Any) -> None:
+        super().attach_commons(commons_space, connect_place=False)  # its place in the world is the App
+
+    def close(self, *, quitting: bool = True) -> None:
+        self.closing.set()
+        self.inbox.put(None)
+        if self.core is not None:
+            self.core.stop()
+            self.core.close()  # while its chats are still open: what was stopped is recorded there
+        super().close(quitting=quitting)
+
+    def status(self, *args: Any, **kwargs: Any) -> dict:
+        return {**super().status(*args, **kwargs), "core": V2}
+
+    def say(self, chat: str, text: str, *, channel: str | None = None, files: Sequence[str] = (),
+            client_id: str | None = None, **_turn: Any) -> dict:
+        if not isinstance(text, str) or (not text.strip() and not files):
+            raise ValueError("say something to the agent")
+        if chat not in self.chats.ids():
+            raise ValueError(f"no chat {chat!r}")
+        attached = self.chats.attachments(chat, list(files)) if files else []
+        return self.core.said(chat, text, channel=channel, files=attached, client_id=client_id)
+
+    def _submit(self, job: Any, persist: bool = True) -> None:
+        raise ValueError(f"{self.identity.id} runs on the v2 core, which has no turns to queue")
+
+    def trigger_initial_orientation(self) -> bool:
+        return False
+
+    def wake(self, chat: str, why: Any, **_wake: Any) -> None:
+        """Nobody is woken: the driver has moments of its own."""
+
+    def _release_deferred(self) -> None:
+        """Nothing is deferred."""
+
+    def _loop_item(self, item: tuple) -> None:
+        if item[0] == "tick":
+            super()._loop_item(item)
+            return
+        try:
+            self.core.item(item)
+        except Exception:
+            traceback.print_exc()
+
+    def _loop_look(self) -> None:
+        self._loop_external_pending.clear()
+        self.core.look()
+
+    def _next_loop_wake_time(self, now: float) -> float | None:
+        return self.core.next_wake(now)
+
+    def _spent_today(self) -> dict:
+        return self.core.spent_today()
+
+
 class CoreWorlds:
     """What `Service` has for the identities on the new core: their one world, made with the first of them."""
 
@@ -310,6 +374,10 @@ class CoreWorlds:
         """A browser of that world, or None: any of them previews what was shared with the owner."""
         found = self._core_world.residents() if self._core_world is not None else ()
         return found[0].browser if found else None
+
+    def life_class(self, life: type, identity: Any) -> type:
+        """The class of the life of an identity: `life` itself, or that with what the new core does instead."""
+        return type("LifeOnCore", (LifeOnCore, life), {}) if on_new_core(identity) else life
 
     def give_core(self, life: Any) -> None:
         """Put a life whose identity is on the new core on it, before it starts; leave any other as it is."""

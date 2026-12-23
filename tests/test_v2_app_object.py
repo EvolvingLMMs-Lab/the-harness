@@ -210,8 +210,6 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         self.obf.register_prior(
             spec.id,
             declared_action_count=spec.declared_action_count,
-            kappa_ext=spec.kappa_ext,
-            kappa_write=spec.kappa_write,
         )
 
     def tearDown(self) -> None:
@@ -238,8 +236,6 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         self.assertEqual(spec.id, "app")
         self.assertEqual(spec.kind, "app")
         self.assertEqual(spec.declared_action_count, len(DECLARED_ACTIONS))
-        self.assertEqual(spec.kappa_ext, 1)
-        self.assertEqual(spec.kappa_write, 1)
 
         before_events = len(self.substrate.events_since(0))
         before_msgs = len(self.app_obj.read_chat_messages("main"))

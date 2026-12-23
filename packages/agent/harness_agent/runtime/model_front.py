@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from harness_agent.places.world_substrate import (
+    LOOKED,
     USED,
     WROTE,
     WROTE_IN,
@@ -510,7 +511,7 @@ def _misfit(value: Any, schema: Mapping[str, Any], at: str) -> str:
 # The bookkeeping names of the generic shapes (event, receipt, spec, view): never written, at any depth.
 _BOOKKEEPING = frozenset({
     "schema", "seq", "ts", "event_id", "outcome_key", "prev_state_key", "delta_hash", "action_key", "unprocessed_delta",
-    "unprocessed_abs", "vis", "caused_by", "struct_links", "cap", "kappa_ext", "kappa_write",
+    "unprocessed_abs", "vis", "caused_by", "struct_links", "cap",
     "declared_action_count", "spec", "receipt", "object_id", "actor_id", "agent_id", "action_kind", WROTE, WROTE_IN, USED,
 })
 # What a payload wraps an action's arguments and result in; ``_record`` unwraps it.
@@ -615,6 +616,8 @@ class _Writer:
         # The record as a whole was judged by every ``vis`` at this level; what is left to judge is its parts.
         content = {k: v for k, v in {**{k: v for k, v in payload.items() if k not in _ENVELOPE}, **data, **args}.items()
                    if k != "vis"}
+        if ev.kind == LOOKED:  # what a look keeps with its record is the system's; what it came to is all there is to say
+            content = {}
         inside, kept_out = self.at.belongs(ev, who) is True, []
         kept = self.kept(content, who=who, inside=inside, kept_out=kept_out)
         out: list[str] = []

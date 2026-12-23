@@ -23,8 +23,10 @@ is 1 when a rule fails.
 
 What it cannot see: an instruction in words it has no pattern for, or in the description of a place (words of
 others stand there); content that was reworded, shortened to a part of a line, or that an agent repeated in
-words of its own in a public place; an object that says a private thing is public; what an object no longer
-holds; a record that a clock or a program made and that carries the mark of an outside arrival; anything that
+words of its own elsewhere (its notebook, a public post, one that was refused); an id inside a longer string
+(a link that holds the id of a conversation); an object that says a private thing is public; what an object no
+longer holds; a clock that was set forward and back, after which the world's time waits for the real one to
+catch up; a record that a clock or a program made and that carries the mark of an outside arrival; anything that
 was done without a record, or by somebody who can write the logs themselves (a command run in a Terminal can
 write wherever the user account can).
 """
@@ -57,7 +59,6 @@ from harness_agent.places.world_substrate import (  # noqa: E402
     written_texts,
 )
 from harness_agent.runtime.model_front import (  # noqa: E402
-    EVERYONE,
     BehaviourInstructionError,
     Conversation,
     DeclaredAction,

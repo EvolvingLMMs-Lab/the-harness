@@ -137,12 +137,11 @@ class _Journal:
 
 
 class CoreDriver:
-    """See the module. Everything is called on one thread; no clock is read and nothing is waited for."""
+    """See the module. Everything is called on one thread; the time is the world's, and nothing is waited for."""
 
     def __init__(self, *, agent_id: str, name: str, self_description: str, substrate: SharedSubstrate, topology: Any,
                  field: Any, objects: Mapping[str, WorldObject], quota: QuotaFunction, model: ModelFunction,
-                 state_dir: Path | str, clock: Callable[[], float]) -> None:
-        del clock  # time is the world's: it never runs behind the record
+                 state_dir: Path | str) -> None:
         self._me = agent_id
         self._identity = Identity(agent_id, name, self_description)
         self._substrate, self._topology, self._field = substrate, topology, field
@@ -158,8 +157,9 @@ class CoreDriver:
         self._uses = _Journal(directory / USES_FILENAME)
         self._replays = _Journal(directory / REPLAYS_FILENAME)
         # What the model chose, by burst, of every use that was answered.
-        self._chosen = {row["burst"]: tuple(WayAction(**a) for a in row["accepted"])
-                        for row in self._uses.rows() if row["op"] == "answered"}
+        used = self._uses.rows()
+        self._chosen = {row["burst"]: tuple(WayAction(**a) for a in row["accepted"]) for row in used if row["op"] == "answered"}
+        self._told_of = {row["thought"] for row in used if row["op"] in ("asked", "failed")}
         rows = self._replays.rows()
         self._replayed = {row["burst"]: row["way"] for row in rows if row["op"] == "replayed"}
         self._settled_replays = {row["burst"] for row in rows if row["op"] == "settled"}
@@ -262,6 +262,9 @@ class CoreDriver:
         self._derived = events[-1].seq if events else 0
 
         self._count_uses(thoughts)
+        for thought in thoughts.values():
+            if thought.thought_id not in self._told_of:  # what is put in front of the model is logged before it is asked
+                self._no_answer(thought, "the process ended before the model was asked")
 
         burst_of = {t.thought_id: burst for burst, t in thoughts.items()}
         changes = self._settlements.changes()
@@ -344,18 +347,19 @@ class CoreDriver:
         out = []
         for thing in sorted(self._objects):
             writes, followed = counts.get(thing, (0, 0))
-            out.append(Candidate(thing, self._field.broadcast_of(thing), len(self._unseen(thing, events, who)),
-                                 writes, followed))
+            changes = self._changes(thing, events, who)
+            out.append(Candidate(thing, self._field.broadcast_of(thing), changes=sum(self._is_new(thing, ev) for ev in changes),
+                                 all_changes=len(changes), writes=writes, followed=followed))
         return out
 
-    def _is_new(self, thing: str, ev: WorldEvent) -> bool:
-        """Whether a record is at a thing and the agent has not been shown it."""
-        return ev.source_id == thing and (ev.seq > self._seen.get(thing, 0) or ev.seq in self._kept_back.get(thing, ()))
+    def _changes(self, thing: str, events: Iterable[WorldEvent], who: Mapping[str, str | None]) -> list[WorldEvent]:
+        """The changes at a thing that the agent can see and did not make, in order."""
+        return [ev for ev in events if ev.source_id == thing and who[ev.event_id] != self._me and is_change(ev)
+                and can_see(self._me, ev)]
 
-    def _unseen(self, thing: str, events: Iterable[WorldEvent], who: Mapping[str, str | None]) -> list[WorldEvent]:
-        """The changes at a thing the agent did not make and has not been shown, in order."""
-        return [ev for ev in events if self._is_new(thing, ev)
-                and who[ev.event_id] != self._me and is_change(ev) and can_see(self._me, ev)]
+    def _is_new(self, thing: str, ev: WorldEvent) -> bool:
+        """Whether the agent has not been shown a record at a thing."""
+        return ev.seq > self._seen.get(thing, 0) or ev.seq in self._kept_back.get(thing, ())
 
     # -- 4. a visit ---------------------------------------------------------------------------
 
@@ -369,12 +373,12 @@ class CoreDriver:
             there = [ev for ev in events if gone.isdisjoint((declared_write(ev) or ((), ""))[0])]
             writes = [w for w in world_writes(events) if gone.isdisjoint(w.wrote)]
 
-            unseen = self._unseen(thing, there, who)
+            unseen = [ev for ev in self._changes(thing, there, who) if self._is_new(thing, ev)]
             # The first it has not seen that was written into a conversation not everyone can see, or the first of
             # all. What everyone can see is shown whoever is present, so it is not passed over by that.
             drew = next((ev for ev in unseen if _private_place(ev)), unseen[0] if unseen else None)
             conversation = self._conversation(drew or self._left_waiting(thing, writes), there, who, gone)
-            own = [ev for ev in there if self._is_new(thing, ev) and self._own_doing(ev, who)]
+            own = [ev for ev in there if ev.source_id == thing and self._is_new(thing, ev) and self._own_doing(ev, who)]
             arrived = sorted([*unseen, *own], key=lambda ev: ev.seq)
             shown = {ev.seq for ev in arrived if record_appears(ev, who[ev.event_id], self._me, thing, conversation)}
             set_off_by = drew or self._set_off_by(evaluation, decided, events, who)
@@ -469,6 +473,7 @@ class CoreDriver:
             if place is None:
                 raise RuntimeError(f"{look.source_id} could not show itself: {look.payload['error']}")
             given = describe()
+            self._told_of.add(thought.thought_id)
             self._uses.append({
                 "op": "asked", **row, "ts": thought.ts, "thing": place.id, "look": look.seq, "arrived": sorted(shown),
                 "conversation": None if conversation is None else conversation.id,
@@ -476,7 +481,7 @@ class CoreDriver:
                 "system": given.system, "description": given.description, "actions": given.actions})
             raw = self._model(given.system, given.description, given.actions)
         except Exception as exc:  # noqa: BLE001 - it is logged
-            self._uses.append({"op": "failed", **row, "ts": thought.ts, "error": f"{type(exc).__name__}: {exc}"})
+            self._no_answer(thought, f"{type(exc).__name__}: {exc}")
             traceback.print_exception(exc)
             return
         # The whole answer is read, and known to be one the records have a form for, before any of it is done.
@@ -491,6 +496,10 @@ class CoreDriver:
         self._chosen[burst] = tuple(actions)
         for action in actions:
             self._perform(burst, action, look, conversation)
+
+    def _no_answer(self, thought: Thought, why: str) -> None:
+        self._told_of.add(thought.thought_id)
+        self._uses.append({"op": "failed", "thought": thought.thought_id, "burst": thought.burst, "ts": thought.ts, "error": why})
 
     def _describe(self, place: Shown, look: WorldEvent, arrived: Sequence[WorldEvent], who: Mapping[str, str | None],
                   writes: Sequence[WorldWrite], conversation: Conversation | None, known: Sequence[Arrival],
@@ -510,8 +519,7 @@ class CoreDriver:
                      for a in self._actions_of(thing)])
 
     def _replay(self, way: Way, burst: str, look: WorldEvent, conversation: Conversation | None) -> None:
-        self._replays.append({"op": "replayed", "burst": burst, "way": way.thought_id, "ts": look.ts,
-                              "thing": look.source_id})
+        self._replays.append({"op": "replayed", "burst": burst, "way": way.thought_id})
         self._replayed[burst] = way.thought_id
         for action in way.actions:
             self._perform(burst, action, look, conversation)
@@ -553,12 +561,12 @@ def _wake(burst: str) -> dict[str, str]:
 
 
 def make_driver(*, agent_id: str, name: str, self_description: str, substrate: SharedSubstrate, topology: Any, field: Any,
-                objects: Mapping[str, WorldObject], quota: QuotaFunction, model: ModelFunction, state_dir: Path | str,
-                clock: Callable[[], float]) -> CoreDriver:
+                objects: Mapping[str, WorldObject], quota: QuotaFunction, model: ModelFunction,
+                state_dir: Path | str) -> CoreDriver:
     """The driver `core_life.DRIVER_FACTORY` names."""
     return CoreDriver(agent_id=agent_id, name=name, self_description=self_description, substrate=substrate,
                       topology=topology, field=field, objects=objects, quota=quota, model=model,
-                      state_dir=state_dir, clock=clock)
+                      state_dir=state_dir)
 
 
 __all__ = ["CoreDriver", "make_driver"]

@@ -182,7 +182,7 @@ def _mime_of(path: Path) -> str:
 
 
 class BrowserWorldObject:
-    """A stateful browser mounted in a `SharedSubstrate` (kappa_ext=1, kappa_write=0)."""
+    """A stateful browser mounted in a `SharedSubstrate`."""
 
     def __init__(
         self,
@@ -200,7 +200,7 @@ class BrowserWorldObject:
         self._space_of = space_of
         self._substrate = substrate
         self._spec = WorldObjectSpec(id=object_id, kind="browser", declared_action_count=len(OPS),
-                                     kappa_ext=1, kappa_write=0, vis=tuple(vis),
+                                     vis=tuple(vis),
                                      cap=frozenset({"read", "reversible"}))
         self._state_path = Path(state_path) if state_path is not None else None
         self._content_dir = Path(content_dir) if content_dir is not None else None

@@ -1,8 +1,8 @@
 """Ghost Bot v2 Wave 1 world kernel 3 of 3: the objective broadcast field (`ObjectiveBroadcastField`).
 
-Every world object broadcasts six objective numbers, whatever any agent thinks of it:
+Every world object broadcasts four objective numbers, whatever any agent thinks of it:
 
-    m(o) = (E_MM(o), H_exo(o), kappa_ext(o), kappa_write(o), u_o(t), F(o))
+    m(o) = (E_MM(o), H_exo(o), u_o(t), F(o))
 
 * ``E_MM``  controllable degrees of freedom: the Miller-Madow corrected mutual information
   between the action an actor takes and the outcome bucket it gets back,
@@ -13,8 +13,6 @@ Every world object broadcasts six objective numbers, whatever any agent thinks o
   observable state given the previous one when nobody acts on the object, calibrated the same
   way. A pure noise box keeps a high ``H_exo`` while its ``E_MM`` collapses; judging whether the
   noise is worth anything is left to the agents, never to the world.
-* ``kappa_ext`` / ``kappa_write`` the interface bits read from the object's declaration. They are
-  declared, not measured.
 * ``u_o`` the instantaneous unprocessed amount (unread, unclosed), always ``>= 0``.
 * ``F`` whether what is left there gets read: of the writes made at the object so far, the share
   that got a follow-up, ``followed / writes`` in ``[0, 1]``. The two counts are measured from the
@@ -46,11 +44,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-# A state saved before the follow-up channel existed: its own schema, field rows of the first five only.
-_CHANNELS_BEFORE_FOLLOW_UP: tuple[str, ...] = ("empowerment", "h_exo", "kappa_ext", "kappa_write", "unprocessed")
-_SCHEMA_BEFORE_FOLLOW_UP = "objective-broadcast-v1"
-CHANNELS: tuple[str, ...] = (*_CHANNELS_BEFORE_FOLLOW_UP, "follow_up")
-SCHEMA = "objective-broadcast-v2"
+CHANNELS: tuple[str, ...] = ("empowerment", "h_exo", "unprocessed", "follow_up")
+SCHEMA = "objective-broadcast-v3"
 DEFAULT_ALPHA = 0.6
 DEFAULT_GAMMA = 0.35
 DEFAULT_STEPS = 3
@@ -130,8 +125,6 @@ class _ObjectState:
         "empowerment",
         "followed",
         "h_exo",
-        "kappa_ext",
-        "kappa_write",
         "registered",
         "unprocessed",
         "window_actions",
@@ -142,8 +135,6 @@ class _ObjectState:
 
     def __init__(self) -> None:
         self.declared_action_count = 1
-        self.kappa_ext = 0
-        self.kappa_write = 0
         self.unprocessed = 0.0
         self.empowerment = 0.0
         self.h_exo = 0.0
@@ -155,14 +146,11 @@ class _ObjectState:
         self.followed = 0
 
     def vector(self) -> tuple[float, ...]:
-        return (self.empowerment, self.h_exo, float(self.kappa_ext), float(self.kappa_write), self.unprocessed,
-                follow_up_share(self.writes, self.followed))
+        return (self.empowerment, self.h_exo, self.unprocessed, follow_up_share(self.writes, self.followed))
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "declared_action_count": self.declared_action_count,
-            "kappa_ext": self.kappa_ext,
-            "kappa_write": self.kappa_write,
             "unprocessed": self.unprocessed,
             "empowerment": self.empowerment,
             "h_exo": self.h_exo,
@@ -178,8 +166,6 @@ class _ObjectState:
     def from_dict(cls, raw: Mapping[str, Any]) -> _ObjectState:
         st = cls()
         st.declared_action_count = _positive_int(raw["declared_action_count"], "declared_action_count")
-        st.kappa_ext = _bit(raw["kappa_ext"], "kappa_ext")
-        st.kappa_write = _bit(raw["kappa_write"], "kappa_write")
         st.unprocessed = _non_negative(raw["unprocessed"], "unprocessed")
         st.empowerment = _non_negative(raw["empowerment"], "empowerment")
         st.h_exo = _non_negative(raw["h_exo"], "h_exo")
@@ -187,15 +173,8 @@ class _ObjectState:
         st.window_actions = [(str(a), str(y)) for a, y in raw.get("window_actions", [])]
         st.window_exo = [(str(p), str(q)) for p, q in raw.get("window_exo", [])]
         st.registered = bool(raw.get("registered", False))
-        # Absent in a state saved before the follow-up channel existed: no write had been counted.
-        st.writes, st.followed = _write_counts(raw.get("writes", 0), raw.get("followed", 0))
+        st.writes, st.followed = _write_counts(raw["writes"], raw["followed"])
         return st
-
-
-def _bit(value: Any, name: str) -> int:
-    if isinstance(value, bool) or value not in (0, 1):
-        raise ValueError(f"{name} must be 0 or 1")
-    return int(value)
 
 
 def _positive_int(value: Any, name: str) -> int:
@@ -243,8 +222,8 @@ class ObjectiveBroadcastField:
 
     # -- registration and observations ------------------------------------
 
-    def register_prior(self, spec_or_id: Any, *, declared_action_count: int | None = None, kappa_ext: int | None = None,
-                       kappa_write: int | None = None, unprocessed: float = 0.0) -> tuple[float, ...]:
+    def register_prior(self, spec_or_id: Any, *, declared_action_count: int | None = None,
+                       unprocessed: float = 0.0) -> tuple[float, ...]:
         """Register (or re-declare) an object from its interface. Accepts a ``WorldObjectSpec``-shaped object or an id.
 
         Re-declaring keeps the observation windows and the calibrated estimates; only a first
@@ -255,19 +234,16 @@ class ObjectiveBroadcastField:
         else:
             obj_id = _object_id(getattr(spec_or_id, "id", None))
             declared_action_count = spec_or_id.declared_action_count if declared_action_count is None else declared_action_count
-            kappa_ext = spec_or_id.kappa_ext if kappa_ext is None else kappa_ext
-            kappa_write = spec_or_id.kappa_write if kappa_write is None else kappa_write
-        if declared_action_count is None or kappa_ext is None or kappa_write is None:
-            raise ValueError("register_prior needs declared_action_count, kappa_ext and kappa_write")
+        if declared_action_count is None:
+            raise ValueError("register_prior needs declared_action_count")
         count = _positive_int(declared_action_count, "declared_action_count")
-        ext, write = _bit(kappa_ext, "kappa_ext"), _bit(kappa_write, "kappa_write")
         u = _non_negative(unprocessed, "unprocessed")
         with self._lock:
             st = self._objects.get(obj_id)
             fresh = st is None or not st.registered
             if st is None:
                 st = self._objects[obj_id] = _ObjectState()
-            st.declared_action_count, st.kappa_ext, st.kappa_write, st.unprocessed = count, ext, write, u
+            st.declared_action_count, st.unprocessed = count, u
             if fresh and st.windows == 0:
                 st.empowerment = static_prior(count)
             st.registered = True
@@ -427,15 +403,12 @@ class ObjectiveBroadcastField:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> ObjectiveBroadcastField:
-        schema = raw.get("schema")
-        if schema not in (SCHEMA, _SCHEMA_BEFORE_FOLLOW_UP):
+        if raw.get("schema") != SCHEMA:
             raise ValueError(f"objective broadcast state must have schema {SCHEMA!r}")
         out = cls(alpha=float(raw["alpha"]))
         out._objects = {_object_id(k): _ObjectState.from_dict(v) for k, v in raw.get("objects", {}).items()}
         field: dict[str, tuple[float, ...]] = {}
         for k, v in raw.get("field", {}).items():
-            if schema == _SCHEMA_BEFORE_FOLLOW_UP and len(v) == len(_CHANNELS_BEFORE_FOLLOW_UP):
-                v = [*v, 0.0]  # nothing had spread on the follow-up channel
             if len(v) != len(CHANNELS):
                 raise ValueError("field rows must have one value per channel")
             field[_object_id(k)] = tuple(_non_negative(x, "field") for x in v)

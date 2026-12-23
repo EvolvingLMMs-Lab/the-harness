@@ -69,7 +69,7 @@ class Terminal:
     """A minimal second world object (stand-in for W2C) that passes target_ids through."""
 
     def spec(self) -> WorldObjectSpec:
-        return WorldObjectSpec(id="terminal", kind="terminal", declared_action_count=4, kappa_ext=0, kappa_write=1,
+        return WorldObjectSpec(id="terminal", kind="terminal", declared_action_count=4,
                                cap=frozenset({"read", "reversible"}))
 
     def view(self, actor_id: str) -> dict:

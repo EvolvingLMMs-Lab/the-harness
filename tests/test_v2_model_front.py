@@ -153,11 +153,11 @@ class WhatIsGivenTests(unittest.TestCase):
                    receipt=WorldReceipt(True, "shelf", "put_note", "okey", "d41d8c", 1.0).to_dict(),
                    data={"action_key": "put_note:zz", "seq": 98123, "wrote": ["note-1"], "wrote_in": "talk-1", "used": ["n-0"]})
         view = {"schema": "shelf-v2", "object_id": "shelf", "actor_id": ME, "note_count": 2, "delta_hash": "d41d8c",
-                "spec": {"kappa_ext": 1}, "inner": [{"seq": 98123, "last_note": "kept"}]}
+                "spec": {"declared_action_count": 98123}, "inner": [{"seq": 98123, "last_note": "kept"}]}
         out = full(place=Shown("shelf", view, PUBLIC), arrived=(Arrival(ev, "bob"),), own_writes=world_writes([
             dataclasses.replace(ev, actor_id=ME)]), neighbours=(Shown("bell", view, PUBLIC),))
         for internal in ("77123", "98123", "1700", "0.625", "okey", "pkey", "d41d8c", "wake-55", "put_note:zz", "shelf-v2",
-                         "kappa", "schema", "object id", "actor id", "wrote", "used", "caused", "vis", "note_text",
+                         "declared", "schema", "object id", "actor id", "wrote", "used", "caused", "vis", "note_text",
                          "note_count", "last_note", "outcome", "event_id", "seq"):
             with self.subTest(internal):
                 self.assertNotIn(internal, out.description)

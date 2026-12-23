@@ -301,8 +301,6 @@ class WorldObjectSpec:
     id: str
     kind: str
     declared_action_count: int
-    kappa_ext: int
-    kappa_write: int
     vis: tuple[str, ...] = ("*",)
     cap: frozenset[str] = frozenset({"read", "reversible"})
 
@@ -316,12 +314,6 @@ class WorldObjectSpec:
         )
         if act_count < 1:
             raise ValueError("WorldObjectSpec.declared_action_count must be >= 1")
-        k_ext = _require_strict_int(self.kappa_ext, "WorldObjectSpec.kappa_ext")
-        if k_ext not in (0, 1):
-            raise ValueError("WorldObjectSpec.kappa_ext must be 0 or 1")
-        k_write = _require_strict_int(self.kappa_write, "WorldObjectSpec.kappa_write")
-        if k_write not in (0, 1):
-            raise ValueError("WorldObjectSpec.kappa_write must be 0 or 1")
         norm_vis = _normalize_str_tuple(self.vis, "WorldObjectSpec.vis", allow_empty=False)
         if not isinstance(self.cap, Iterable) or isinstance(self.cap, (str, bytes)):
             raise TypeError("WorldObjectSpec.cap must be an iterable of capability tokens")
@@ -333,8 +325,6 @@ class WorldObjectSpec:
         object.__setattr__(self, "id", oid)
         object.__setattr__(self, "kind", kind)
         object.__setattr__(self, "declared_action_count", act_count)
-        object.__setattr__(self, "kappa_ext", k_ext)
-        object.__setattr__(self, "kappa_write", k_write)
         object.__setattr__(self, "vis", norm_vis)
         object.__setattr__(self, "cap", norm_cap)
 
@@ -343,8 +333,6 @@ class WorldObjectSpec:
             "id": self.id,
             "kind": self.kind,
             "declared_action_count": self.declared_action_count,
-            "kappa_ext": self.kappa_ext,
-            "kappa_write": self.kappa_write,
             "vis": list(self.vis),
             "cap": sorted(self.cap),
         }
@@ -357,8 +345,6 @@ class WorldObjectSpec:
             id=raw["id"],
             kind=raw["kind"],
             declared_action_count=raw["declared_action_count"],
-            kappa_ext=raw["kappa_ext"],
-            kappa_write=raw["kappa_write"],
             vis=tuple(raw.get("vis", ("*",))),
             cap=frozenset(raw.get("cap", ("read", "reversible"))),
         )

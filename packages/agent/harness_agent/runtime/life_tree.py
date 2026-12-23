@@ -53,8 +53,7 @@ def _node_source(node: dict) -> str:
 class _LifeTreeMixin:
     """Behavior Tree evolution, memory echo, consolidation rollback, state snapshot, and quiet review."""
 
-    # The hand-over to the new core (core_life.CoreLife), which `Service.make` gives a life whose identity
-    # runs on it. None: this life runs on the tree.
+    # The hand-over to the new core, which only a life on it has (core_life.LifeOnCore, core_life.CoreLife).
     core = None
 
     def _auto_upgrade_tree_on_boot(self) -> None:
@@ -234,9 +233,6 @@ class _LifeTreeMixin:
     def _loop_look(self) -> None:
         """One look at time: settle wakes already answered or past deadline, then `_tick`."""
         self._loop_external_pending.clear()
-        if self.core is not None:
-            self.core.look()
-            return
         if self._has_due_settlement(self.clock()):
             self._settle_due_now()
         self._tick()
@@ -323,8 +319,6 @@ class _LifeTreeMixin:
 
     def _next_loop_wake_time(self, now: float) -> float | None:
         """Earliest strictly-future instant any time-driven clock comes due, or `None`."""
-        if self.core is not None:
-            return self.core.next_wake(now)
         due = [t for t in self._loop_wake_clocks(now).values() if t is not None and t > now]
         return min(due) if due else None
 
@@ -448,7 +442,7 @@ class _LifeTreeMixin:
 
     def _spent_today(self) -> dict:
         """Today's spending as the hard limits compare it."""
-        return self.core.spent_today() if self.core is not None else self.identity.account().day()
+        return self.identity.account().day()
 
     def _sync_dynamics_capacity(
         self,

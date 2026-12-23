@@ -36,8 +36,13 @@ def looked(*, visits: int = 1, needed: int = 0, shuang: int = 0, not_shuang: int
 
 
 def want_of(history: sd.ThingHistory, *, changes: int = 0, h: float = 2.0, e: float = 1.0, writes: int = 0,
-            followed: int = 0) -> sd.Want:
-    return sd.want(sd.Candidate("x", readings(h, e), changes, writes, followed), history)
+            followed: int = 0, all_changes: int | None = None) -> sd.Want:
+    n = changes if all_changes is None else all_changes
+    return sd.want(sd.Candidate("x", readings(h, e), changes, writes, followed, n), history)
+
+
+def guess(h: float, n: int) -> float:
+    return (n * 2.0 ** -h + 1) / (n + 2)
 
 
 class WantTests(unittest.TestCase):
@@ -56,10 +61,39 @@ class WantTests(unittest.TestCase):
         wants = [want_of(looked(), changes=a).want for a in range(5)]
         self.assertEqual(wants, sorted(wants))
         self.assertEqual(len(set(wants)), len(wants))
-        self.assertAlmostEqual(want_of(looked(), changes=3).p_changed, 1.0 - 2.0 ** (-2.0 * 3))
+        self.assertAlmostEqual(want_of(looked(), changes=3).p_changed, 1.0 - guess(2.0, 3) ** 3)
         # A thing whose changes carry more unpredictable bits rises faster per change.
         self.assertLess(want_of(looked(), changes=1, h=0.5).want, want_of(looked(), changes=1, h=3.0).want)
-        self.assertEqual(want_of(looked(), changes=4, h=0.0).p_changed, 0.0)
+        self.assertEqual(want_of(looked(), changes=0, h=0.0, all_changes=9).p_changed, 0.0)
+        self.assertEqual(want_of(sd.ThingHistory(), changes=0, all_changes=0).p_changed, 1.0)
+
+    def test_an_arrival_at_a_thing_with_no_unpredictability_measured_yet_raises_the_want(self) -> None:
+        # A new world: one look at the thing, h still 0 for want of history; then one change arrives.
+        before = want_of(looked(), changes=0, h=0.0, all_changes=1)
+        after = want_of(looked(), changes=1, h=0.0, all_changes=2)
+        self.assertEqual(before.p_changed, 0.0)
+        self.assertEqual(after.guess, 3 / 4)
+        self.assertAlmostEqual(after.p_changed, 1 / 4)
+        self.assertGreater(after.want, before.want)
+        self.assertEqual(want_of(looked(), changes=0, h=0.0, all_changes=0).guess, 1 / 2)
+
+    def test_a_thing_that_changed_many_times_the_same_way_tends_to_zero(self) -> None:
+        components = [want_of(looked(), changes=1, h=0.0, all_changes=n).p_changed for n in (1, 10, 100, 10_000, 10**8)]
+        self.assertEqual(components, sorted(components, reverse=True))
+        self.assertLess(components[-1], 1e-7)
+        self.assertAlmostEqual(components[-1], 1 / (10**8 + 2), delta=1e-15)
+
+    def test_the_component_grows_with_the_changes_since_the_last_look(self) -> None:
+        for h in (0.0, 0.3, 2.0):
+            values = [want_of(looked(), changes=a, h=h, all_changes=50).p_changed for a in range(11)]
+            self.assertEqual(values, sorted(values))
+            self.assertEqual(len(set(values)), len(values))
+            self.assertAlmostEqual(values[3], 1 - guess(h, 50) ** 3)
+
+    def test_a_candidate_with_more_changes_since_its_last_look_than_in_all_is_refused(self) -> None:
+        for changes, all_changes in ((3, 2), (1, 0), (0, -1), (0, 2.5)):
+            with self.subTest(changes=changes, all_changes=all_changes), self.assertRaises(ValueError):
+                sd.want(sd.Candidate("x", readings(), changes, 0, 0, all_changes), looked())
 
     def test_nothing_but_the_price_depends_on_a_clock(self) -> None:
         tree = ast.parse(MODULE.read_text(encoding="utf-8"))
@@ -67,7 +101,7 @@ class WantTests(unittest.TestCase):
         imported |= {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         self.assertFalse(imported & {"time", "datetime", "calendar", "sched", "asyncio"}, imported)
         self.assertEqual(list(inspect.signature(sd.want).parameters), ["candidate", "history"])
-        cands = [sd.Candidate("x", readings(), 2), sd.Candidate("y", readings(1.0, 3.0), 0, 4, 1)]
+        cands = [sd.Candidate("x", readings(), 2, all_changes=2), sd.Candidate("y", readings(1.0, 3.0), 0, 4, 1)]
         history = {"x": looked(), "y": looked(visits=3, needed=2, shuang=1, pending=1)}
         uses = [sd.Use(i + 1, q, T0 + 60.0 * i) for i, q in enumerate((0.5, 0.6, 0.7))]
         tables, prices = [], []
@@ -133,7 +167,7 @@ class WantTests(unittest.TestCase):
     def test_the_count_of_changes_is_not_capped(self) -> None:
         for h, a in ((0.001, 1000), (0.0001, 100_000), (1e-6, 3_000_000)):
             with self.subTest(a=a):
-                self.assertAlmostEqual(want_of(looked(), changes=a, h=h).p_changed, 1 - 2 ** -(h * a), places=12)
+                self.assertAlmostEqual(want_of(looked(), changes=a, h=h).p_changed, 1 - guess(h, a) ** a, places=12)
         tiny = [want_of(looked(), changes=a, h=0.001).p_changed for a in (10, 100, 1000, 10_000)]
         self.assertEqual(tiny, sorted(set(tiny)))
 
@@ -369,7 +403,7 @@ class PriceTests(unittest.TestCase):
 
     @staticmethod
     def high() -> list[sd.Candidate]:
-        return [sd.Candidate(k, readings(8.0, 8.0), 1, 10, 9) for k in ("x", "y", "z")]
+        return [sd.Candidate(k, readings(8.0, 8.0), 1, 10, 9, 1000) for k in ("x", "y", "z")]
 
     def test_a_new_period_resets_n_and_r(self) -> None:
         uses = [(0.5, T0 + i * 60.0) for i in range(12)]
@@ -427,8 +461,8 @@ class DriveTests(unittest.TestCase):
 
     @staticmethod
     def world() -> list[sd.Candidate]:
-        return [sd.Candidate("x", readings(2.0, 1.0), 1, 3, 1), sd.Candidate("y", readings(0.5, 2.0), 0, 0, 0),
-                sd.Candidate("z", readings(1.0, 0.0), 2, 6, 6)]
+        return [sd.Candidate("x", readings(2.0, 1.0), 1, 3, 1, 5), sd.Candidate("y", readings(0.5, 2.0), 0, 0, 0, 5),
+                sd.Candidate("z", readings(1.0, 0.0), 2, 6, 6, 5)]
 
     def spend(self, drive: sd.SubjectiveDrive, count: int, *, at: float = T0, q: sd.Quota | None = None) -> None:
         for i in range(count):
@@ -589,8 +623,8 @@ class DriveTests(unittest.TestCase):
             drive = sd.SubjectiveDrive(state, self.tmp / agent)
             ev = drive.evaluate(now=T0, trigger=sd.RecordTrigger(5), candidates=world, quota=quota())
             # The world's readings in both tables are the same; only the agent's own history differs.
-            self.assertEqual([(r.h_exo, r.empowerment, r.changes, r.writes, r.followed) for r in ev.table],
-                             [(2.0, 1.0, 0, 4, 2)] * 2)
+            self.assertEqual([(r.h_exo, r.empowerment, r.changes, r.all_changes, r.writes, r.followed) for r in ev.table],
+                             [(2.0, 1.0, 0, 0, 4, 2)] * 2)
             tables[agent] = [r.thing for r in ev.table]
         self.assertEqual(tables, {"a": ["x", "y"], "b": ["y", "x"]})
 

@@ -28,7 +28,7 @@ for _rel in ("src", "packages/agent"):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness_agent.places.objective_broadcast import CHANNELS, SCHEMA, ObjectiveBroadcastField, follow_up_share
+from harness_agent.places.objective_broadcast import CHANNELS, ObjectiveBroadcastField, follow_up_share
 from harness_agent.places.world_substrate import (
     SharedSubstrate,
     WorldEvent,
@@ -64,8 +64,7 @@ class Shelf:
     """
 
     def __init__(self, obj_id: str, clock: Clock) -> None:
-        self._spec = WorldObjectSpec(id=obj_id, kind="generic.shelf", declared_action_count=2, kappa_ext=0,
-                                     kappa_write=1)
+        self._spec = WorldObjectSpec(id=obj_id, kind="generic.shelf", declared_action_count=2)
         self._clock = clock
         self._puts = 0
 
@@ -1028,29 +1027,14 @@ class FollowUpReadingTests(Base):
         field.set_write_counts("shelf", 2, 1)  # the same totals again are the same totals
         self.assertEqual(field.vector("shelf")["follow_up"], 0.5)
 
-    def test_a_field_saved_before_this_reading_existed_still_loads(self) -> None:
-        self.assertNotEqual(SCHEMA, "objective-broadcast-v1")  # the new format has its own schema string
-        saved = {  # exactly what the field wrote before the follow-up channel
-            "schema": "objective-broadcast-v1", "alpha": 0.6,
-            "objects": {"shelf": {"declared_action_count": 4, "kappa_ext": 0, "kappa_write": 1, "unprocessed": 2.0,
-                                  "empowerment": 0.75, "h_exo": 0.25, "windows": 3,
-                                  "window_actions": [["a", "y"]], "window_exo": [], "registered": True}},
-            "field": {"shelf": [0.5, 0.125, 0.0, 0.75, 1.5], "near": [0.25, 0.125, 0.0, 0.25, 0.5]},
-        }
-        field = ObjectiveBroadcastField.from_dict(saved)
-        self.assertEqual(field.vector("shelf"), {"empowerment": 0.75, "h_exo": 0.25, "kappa_ext": 0.0,
-                                                 "kappa_write": 1.0, "unprocessed": 2.0, "follow_up": 0.0})
-        self.assertEqual(field.broadcast_of("near"), {"empowerment": 0.25, "h_exo": 0.125, "kappa_ext": 0.0,
-                                                      "kappa_write": 0.25, "unprocessed": 0.5, "follow_up": 0.0})
-        self.assertEqual(field.to_dict()["objects"]["shelf"]["window_actions"], [["a", "y"]])
+    def test_a_saved_field_keeps_the_counts_and_bad_ones_are_refused(self) -> None:
+        field = ObjectiveBroadcastField()
         field.set_write_counts("shelf", 3, 2)
-        self.assertEqual(field.vector("shelf")["follow_up"], 2 / 3)
-        self.assertEqual(field.to_dict()["schema"], SCHEMA)  # written back in the new format
         again = ObjectiveBroadcastField.from_dict(json.loads(json.dumps(field.to_dict())))
         self.assertEqual(again.snapshot_hash(), field.snapshot_hash())
-        with self.assertRaises(ValueError):  # the new schema does not take the old row width
-            ObjectiveBroadcastField.from_dict({**saved, "schema": SCHEMA})
         self.assertEqual(again.vector("shelf")["follow_up"], 2 / 3)
+        with self.assertRaises(ValueError):
+            ObjectiveBroadcastField.from_dict({**field.to_dict(), "schema": "objective-broadcast-v2"})
         for broken in ({"writes": 1, "followed": 2}, {"writes": -1}, {"followed": True}):
             raw = json.loads(json.dumps(field.to_dict()))
             raw["objects"]["shelf"].update(broken)

@@ -59,6 +59,8 @@ def _row(row: dict[str, Any]) -> str:
     thought = f"在那里想过 {row['shuang'] + row['not_shuang'] + row['pending']} 次"
     if row["shuang"] + row["not_shuang"] + row["pending"]:
         thought += f"（爽 {row['shuang']}，不爽 {row['not_shuang']}，挂着 {row['pending']}）"
+    if row["last_look"] is not None:
+        seen += f"，它一共变过 {row['all_changes']} 次，每次猜得中的可能是 {row['guess']:.2f}"
     return f"{row['thing']} {row['want']:.3f}（{seen}；{thought}；所有人在那里写过 {row['writes']} 次，{row['followed']} 次有后续）"
 
 

@@ -77,7 +77,7 @@ def _sha(value: Any, n: int = 8) -> str:
 
 
 class NotebookWorldObject:
-    """Every agent's own notebook, mounted in a `SharedSubstrate` (kappa_ext=0, kappa_write=1)."""
+    """Every agent's own notebook, mounted in a `SharedSubstrate`."""
 
     def __init__(
         self,
@@ -98,7 +98,7 @@ class NotebookWorldObject:
                 raise ValueError(f"the notebook directory {self._dir} is inside {root}, where agents write")
         self._substrate = substrate
         self._spec = WorldObjectSpec(id=object_id, kind="notebook", declared_action_count=len(ACTIONS),
-                                     kappa_ext=0, kappa_write=1, vis=tuple(vis),
+                                     vis=tuple(vis),
                                      cap=frozenset({"read", "reversible", "irreversible"}))
         self._clock = clock or substrate.now
         self._lock = threading.RLock()

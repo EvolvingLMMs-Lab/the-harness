@@ -46,8 +46,6 @@ class _DummyCounterObject:
             id=obj_id,
             kind="generic.counter",
             declared_action_count=2,
-            kappa_ext=0,
-            kappa_write=1,
             vis=vis,
             cap=cap,
         )
@@ -112,23 +110,19 @@ class TestWorldSubstrateContracts(unittest.TestCase):
             frozenset({"owner", "agent", "host", "scenario", "none"}),
         )
 
-        spec = WorldObjectSpec("node.alpha", "generic.box", 4, 1, 0)
+        spec = WorldObjectSpec("node.alpha", "generic.box", 4)
         self.assertEqual(spec.vis, ("*",))
         self.assertEqual(spec.cap, frozenset({"read", "reversible"}))
         self.assertEqual(WorldObjectSpec.from_dict(spec.to_dict()), spec)
 
         with self.assertRaises(ValueError):
-            WorldObjectSpec("", "generic.box", 1, 0, 0)
+            WorldObjectSpec("", "generic.box", 1)
         with self.assertRaises(ValueError):
-            WorldObjectSpec("x", "generic.box", 0, 0, 0)
+            WorldObjectSpec("x", "generic.box", 0)
         with self.assertRaises(TypeError):
-            WorldObjectSpec("x", "generic.box", True, 0, 0)  # type: ignore[arg-type]
+            WorldObjectSpec("x", "generic.box", True)  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
-            WorldObjectSpec("x", "generic.box", 1, 2, 0)
-        with self.assertRaises(TypeError):
-            WorldObjectSpec("x", "generic.box", 1, 0, True)  # type: ignore[arg-type]
-        with self.assertRaises(ValueError):
-            WorldObjectSpec("x", "generic.box", 1, 0, 0, cap=frozenset({"root_shell"}))
+            WorldObjectSpec("x", "generic.box", 1, cap=frozenset({"root_shell"}))
 
         rec = WorldReceipt(
             ok=True,

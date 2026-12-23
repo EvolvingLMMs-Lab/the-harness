@@ -252,7 +252,7 @@ class DeclaredActionTests(Base):
         self.assertEqual(set(parameters), {n.removeprefix("_do_") for n in dir(book) if n.startswith("_do_")})
         self.assertEqual(set(parameters), {"leave_note", "read_note", "list_notes", "remove_note"})
         spec = book.spec()
-        self.assertEqual((spec.declared_action_count, spec.kappa_ext, spec.kappa_write), (len(parameters), 0, 1))
+        self.assertEqual(spec.declared_action_count, len(parameters))
         note = self.w.leave("opus", "x")
         calls = [("leave_note", {"text": "y", "target_ids": [note]}), ("leave_note", {"text": "z"}),
                  ("read_note", {"note_id": note}), ("list_notes", {}), ("remove_note", {"note_id": note})]

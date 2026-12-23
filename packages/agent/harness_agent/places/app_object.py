@@ -3,7 +3,7 @@
 Mounts the social & communication surface (multi-bubble ``send_burst``, bidirectional
 ``Moments``, single-room ``Commons`` ACLs & workspace bindings, ``set_presence``,
 lightweight ``react``, and exogenous ``incoming_message`` / ``incoming_moment`` arrivals)
-as an equal ``WorldObject`` (``kappa_ext=1, kappa_write=1``) on ``SharedSubstrate``.
+as an equal ``WorldObject`` on ``SharedSubstrate``.
 
 Key contracts enforced (``wave2_contracts.md`` Frozen v1.5):
 - Zero built-in periodic timers, polling loops, or ``time.sleep`` calls (§1.5).
@@ -794,8 +794,6 @@ class AppWorldObject:
             id=self._object_id,
             kind="app",
             declared_action_count=len(DECLARED_ACTIONS),
-            kappa_ext=1,
-            kappa_write=1,
             vis=self._vis,
             cap=frozenset({"read", "reversible"}),
         )
