@@ -18,11 +18,13 @@ workspaces. It implements the `WorldObject` protocol of `world_substrate.py`, is
   action, in this terminal or another one of the same substrate, none of the changed files is
   attributed to it, and neither is a file `write_file` wrote meanwhile. `file_diff` still lists every
   change seen. `write_file` declares its file unless that content was already there. `read_file`
-  declares the file as used (`data["used"]`); `write_file`, `run_command` and `start_background`
-  declare the existing things the caller gave them as references, and nothing a command may have
-  read by itself, which its receipt cannot know. A caller's references (a page, a thought) travel in `invoke_object(..., target_ids=...)`, which `act()` fills
-  from `args["target_ids"]`, so they become `target_ids` (reference edges) without posing as files
-  the terminal touched.
+  declares the file as used (`data["used"]`) and no other action declares a use: what a command read
+  by itself its receipt cannot know, and the references a caller passes along were not read here.
+  Those (a page, a thought) travel in `invoke_object(..., target_ids=...)`, which `act()` fills from
+  `args["target_ids"]`, so they become `target_ids` (reference edges) without posing as files the
+  terminal touched.
+* What an actor does here is its own: the record of its action, the record of the end of a process it
+  started, and that process in `view()` are visible to it alone.
 * Receipts carry `command`, `cwd`, `exit_code`, `ts`, `stdout_excerpt`, `stderr_excerpt`,
   `file_diff`, and an `action_key` naming the actual choice, the granularity the broadcast field
   measures control at: the whole command (`"run_command:<program>:<hash of the command>"`), as
@@ -45,6 +47,7 @@ process trees (`ProcessTree`) so a stop or a timeout kills every descendant.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -70,8 +73,6 @@ from harness_agent.places.world_substrate import (
 )
 
 SCHEMA = "terminal-world-object-v1"
-ACTIONS = ("run_command", "start_background", "poll_background", "stop_background",
-           "write_file", "read_file", "list_files")
 EXCERPT_CHARS = 4000
 READ_CHARS = 20000
 DEFAULT_TIMEOUT_S = 120.0
@@ -82,6 +83,54 @@ MAX_DIFF_URIS = 200
 # Bookkeeping directories that churn on their own; a file diff of them says nothing the agent made.
 SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"})
 _ON_WINDOWS = os.name == "nt"
+
+_CWD = {"type": "string", "description": "Directory to work in; the personal root when absent."}
+_PATH = {"type": "string", "description": "Path or file:// address of the file; a relative path starts at cwd."}
+_COMMAND = {
+    "command": {"type": "string", "description": "Command line, run by the system shell."},
+    "argv": {"type": "array", "items": {"type": "string"},
+             "description": "Program and its arguments, run without a shell; taken instead of command when both are given."},
+    "cwd": _CWD,
+}
+_PROC = {"proc_id": {"type": "string", "description": "Id of the background process."}}
+
+
+def _parameters(properties: dict[str, Any], *required: str) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
+
+
+# Every action `invoke` takes: what it leaves or reads, and its arguments.
+_ACTIONS: dict[str, tuple[str, dict[str, Any]]] = {
+    "run_command": (
+        "Runs the program given by command or argv, waits for it to end, and returns its exit code, its output "
+        "and the files it created, modified or deleted.",
+        _parameters({**_COMMAND, "timeout_s": {
+            "type": "number", "description": f"Seconds after which the program is ended: above 0, up to {MAX_TIMEOUT_S:g}; "
+                                             f"{DEFAULT_TIMEOUT_S:g} when absent."}})),
+    "start_background": (
+        "Starts the program given by command or argv, returns the id of its process without waiting for it to end, "
+        "and leaves a record when it has ended.",
+        _parameters({**_COMMAND, "target_ids": {
+            "type": "array", "items": {"type": "string"},
+            "description": "Ids or addresses the record of its end refers to."}})),
+    "poll_background": (
+        "Reads whether a background process is running, and its exit code.", _parameters(_PROC, "proc_id")),
+    "stop_background": (
+        "Ends a running background process with everything it started, and returns the files changed while it ran.",
+        _parameters(_PROC, "proc_id")),
+    "write_file": (
+        "Leaves a file holding the given content, in place of what the file held before.",
+        _parameters({"path": _PATH, "content": {"type": "string", "description": "The whole text of the file."},
+                     "cwd": _CWD}, "path", "content")),
+    "read_file": (
+        f"Reads the text of a file, up to {READ_CHARS} characters.",
+        _parameters({"path": _PATH, "cwd": _CWD}, "path")),
+    "list_files": (
+        f"Reads the names, kinds and sizes of up to {MAX_LIST_ENTRIES} entries of a directory.",
+        _parameters({"path": {"type": "string", "description": "The directory; a relative path starts at the personal "
+                                                               "root, which is the one listed when absent."}})),
+}
+ACTIONS = tuple(_ACTIONS)
 
 
 def anchor_violation(text: str, *, windows: bool | None = None) -> str | None:
@@ -209,17 +258,25 @@ class TerminalWorldObject:
         return self._spec
 
     def view(self, actor_id: str) -> dict[str, Any]:
-        del actor_id
         with self._lock:
             return {
                 "personal_root": self._substrate.personal_root.as_uri(),
                 "mounted_roots": [r.as_uri() for r in self._substrate.mounted_roots],
                 "commands_run": self._commands_run,
-                "background": {pid: {k: p[k] for k in ("status", "exit_code", "command")}
-                               for pid, p in sorted(self._procs.items())},
+                "background": {pid: {**{k: p[k] for k in ("status", "exit_code", "command")}, "vis": [actor_id]}
+                               for pid, p in sorted(self._procs.items()) if actor_id and p.get("actor_id") == actor_id},
             }
 
+    def declared_actions(self, actor_id: str) -> list[dict[str, Any]]:
+        del actor_id  # the same for everyone
+        return [{"action": name, "description": text, "parameters": copy.deepcopy(parameters)}
+                for name, (text, parameters) in _ACTIONS.items()]
+
     def invoke(self, actor_id: str, action: str, args: Mapping[str, Any]) -> WorldReceipt:
+        receipt = self._perform(actor_id, action, args)
+        return replace(receipt, vis=(actor_id,)) if actor_id else receipt
+
+    def _perform(self, actor_id: str, action: str, args: Mapping[str, Any]) -> WorldReceipt:
         if action not in ACTIONS:
             return self._receipt(action, ok=False, outcome="err:action",
                                  error=f"unknown terminal action {action!r}; expected one of {list(ACTIONS)}")
@@ -241,7 +298,7 @@ class TerminalWorldObject:
         del actor_id
         argv, shell, label = self._command(args)
         timeout = self._timeout(args.get("timeout_s"))
-        root, cited = self._root_of(cwd), self._cited(args, cwd)
+        root = self._root_of(cwd)
         window = self._writers.open()
         try:
             before = self._snapshot(root)
@@ -268,7 +325,6 @@ class TerminalWorldObject:
             "command": label, "cwd": cwd.as_uri(), "exit_code": exit_code, "timed_out": timed_out,
             "duration_s": round(time.monotonic() - started, 3), "stdout_excerpt": _excerpt(out),
             "stderr_excerpt": _excerpt(err), "file_diff": diff, "action_key": self._command_key("run_command", argv, shell, label),
-            **cited,
         }
         outcome = "timeout" if timed_out else f"exit:{exit_code}:{_sha(_excerpt(out))}"
         return self._receipt("run_command", ok=exit_code == 0 and not timed_out, outcome=outcome, data=data,
@@ -277,9 +333,8 @@ class TerminalWorldObject:
                              ("timed out" if timed_out else f"exit code {exit_code}"))
 
     def _do_start_background(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
-        del actor_id
         argv, shell, label = self._command(args)
-        root, refs, cited = self._root_of(cwd), self._passthrough(args), self._cited(args, cwd)
+        root, refs = self._root_of(cwd), self._passthrough(args)
         with self._lock:
             proc_id = f"proc-{self._next_proc}"
             self._next_proc += 1
@@ -295,7 +350,7 @@ class TerminalWorldObject:
         tree = ProcessTree(proc)
         record = {"status": "running", "exit_code": None, "command": label, "cwd": cwd.as_uri(),
                   "program": self._program(argv, shell), "started_at": self._clock(), "stopped_by_agent": False,
-                  "target_ids": list(refs)}
+                  "target_ids": list(refs), "actor_id": actor_id}
         waiter = threading.Thread(target=self._await_exit, args=(proc_id, proc, root, before, window),
                                   name=f"terminal-{proc_id}", daemon=True)
         with self._lock:
@@ -305,7 +360,7 @@ class TerminalWorldObject:
             self._ended[proc_id] = threading.Event()
         waiter.start()
         data = {"command": label, "cwd": cwd.as_uri(), "proc_id": proc_id, "pid": proc.pid,
-                "action_key": self._command_key("start_background", argv, shell, label), **cited}
+                "action_key": self._command_key("start_background", argv, shell, label)}
         return self._receipt("start_background", ok=True, outcome="started", data=data, changed=True)
 
     def _do_poll_background(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
@@ -345,13 +400,12 @@ class TerminalWorldObject:
         existed = path.exists()
         if existed and not path.is_file():
             raise ValueError(f"not a file: {path.name}")
-        cited = self._cited(args, cwd)
         changed = self._writers.write(path, content)
         uri = path.as_uri()
         diff = {"created": [] if existed else [uri], "modified": [uri] if existed else [], "deleted": []}
         return self._receipt("write_file", ok=True, outcome="modified" if existed else "created", changed=True,
                              data={"path": uri, "bytes": len(content.encode("utf-8")), "file_diff": diff,
-                                   "action_key": f"write_file:{uri}", **cited},
+                                   "action_key": f"write_file:{uri}"},
                              artifacts=(uri,), wrote=(uri,) if changed else ())  # the same content leaves nothing new
 
     def _do_read_file(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
@@ -389,8 +443,8 @@ class TerminalWorldObject:
         call = dict(args or {})
         refs = tuple(dict.fromkeys((*target_ids, *self._passthrough(call))))
         call.pop("target_ids", None)
-        if action in ("run_command", "start_background", "write_file") and refs:
-            call["target_ids"] = list(refs)  # for what the action cites, and the later end of a process
+        if action == "start_background" and refs:
+            call["target_ids"] = list(refs)  # for the record of the end of the process
         return self._substrate.invoke_object(actor_id, self._spec.id, action, call,
                                              caused_by=dict(caused_by), target_ids=refs)
 
@@ -443,7 +497,7 @@ class TerminalWorldObject:
                 action="", source_id=self._spec.id, uris=produced,
                 target_ids=tuple(dict.fromkeys((*produced, *record.get("target_ids", ())))),
                 prev_state_key=f"proc:{record['program']}", outcome_key="" if stopped else f"exit:{proc.returncode}",
-                vis=self._spec.vis, payload={**payload, "data": data})
+                vis=(record["actor_id"],) if record["actor_id"] else self._spec.vis, payload={**payload, "data": data})
             self._ended[proc_id].set()
         # Only once the invocation that started or stopped the process is over: that thread holds the
         # substrate while it records, its start is this record's cause, and a stop reports the end itself.
@@ -494,19 +548,6 @@ class TerminalWorldObject:
         text = str(raw)
         self._check_anchor(text)
         return self._substrate.resolve_uri(file_candidate(text, cwd))
-
-    def _cited(self, args: Mapping[str, Any], cwd: Path) -> dict[str, list[str]]:
-        """The `used` declaration for the references the caller gave; empty for none."""
-        cited = list(dict.fromkeys(self._canonical_reference(t, cwd) for t in self._passthrough(args)))
-        return {USED: cited} if cited else {}
-
-    def _canonical_reference(self, token: str, cwd: Path) -> str:
-        """A reference as other records spell it: a file that is there by its address, anything else as given."""
-        try:
-            path = self._resolve_file(token, cwd)
-            return path.as_uri() if path.is_file() else token
-        except (BoundaryViolationError, OSError):
-            return token
 
     @staticmethod
     def _check_anchor(text: str) -> None:

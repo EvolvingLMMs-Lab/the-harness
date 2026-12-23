@@ -10,6 +10,8 @@ Composes ``WorldKernel`` (``world_kernel.py``) and ``OpenObjectRegistry``
 4. What an action left behind and what it used, as its object declares them (``data["wrote"]``,
    ``data["wrote_in"]``, ``data["used"]``), and the judgement of which later records are follow-ups
    of a write, from the records alone (``world_writes``, ``follow_ups``, ``write_follow_up_counts``).
+5. Who can see a record, as the object that made it says (``WorldReceipt.vis``), and what an object says
+   can be done with it (``DeclaresActions``).
 """
 
 from __future__ import annotations
@@ -358,7 +360,10 @@ class WorldObjectSpec:
 
 @dataclass(frozen=True)
 class WorldReceipt:
-    """Objective execution receipt returned by ``WorldObject.invoke``."""
+    """Objective execution receipt returned by ``WorldObject.invoke``.
+
+    ``vis`` is who can see the record of the action; ``None`` is everyone who can see the object.
+    """
 
     ok: bool
     object_id: str
@@ -369,6 +374,7 @@ class WorldReceipt:
     artifacts: tuple[str, ...] = ()
     error: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+    vis: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ok, bool):
@@ -385,6 +391,10 @@ class WorldReceipt:
             raise TypeError("WorldReceipt.error must be a string")
         norm_data = _normalize_json_dict(self.data, "WorldReceipt.data")
         _validate_declarations(norm_data, "WorldReceipt.data")
+        if self.vis is not None:
+            object.__setattr__(
+                self, "vis", _normalize_str_tuple(self.vis, "WorldReceipt.vis", allow_empty=False)
+            )
         object.__setattr__(self, "object_id", oid)
         object.__setattr__(self, "action", act)
         object.__setattr__(self, "ts", ts_val)
@@ -402,6 +412,7 @@ class WorldReceipt:
             "artifacts": list(self.artifacts),
             "error": self.error,
             "data": copy.deepcopy(self.data),
+            **({} if self.vis is None else {"vis": list(self.vis)}),
         }
 
     @classmethod
@@ -418,6 +429,7 @@ class WorldReceipt:
             artifacts=tuple(raw.get("artifacts", ())),
             error=str(raw.get("error", "")),
             data=dict(raw.get("data") or {}),
+            vis=None if raw.get("vis") is None else tuple(raw["vis"]),
         )
 
 
@@ -614,6 +626,17 @@ class WorldObject(Protocol):
     arrived from outside, what a process left when it ended on its own) carries the same fields in
     ``payload["data"]``. ``world_writes`` and ``follow_ups`` read these fields and nothing specific
     to any object.
+
+    Who can see what is the object's to say too:
+
+    * ``WorldReceipt.vis`` lists the ids of those who can see the record of that action, when they are
+      fewer than those who can see the object; a record the object emits itself carries the same list
+      in ``vis``. Follow-ups and the readings are worked out from every record, whoever can see it.
+    * ``view(actor_id)`` holds only what that actor can see, and ``view("")`` only what everyone who
+      sees the object can. A block of it (any mapping inside it) that not everyone who sees the object
+      can see carries the ids of those who can, as a list under the key ``vis``.
+
+    An object may also list its actions, by implementing ``DeclaresActions``.
     """
 
     def spec(self) -> WorldObjectSpec: ...
@@ -621,6 +644,20 @@ class WorldObject(Protocol):
     def view(self, actor_id: str) -> dict[str, Any]: ...
 
     def invoke(self, actor_id: str, action: str, args: Mapping[str, Any]) -> WorldReceipt: ...
+
+
+@runtime_checkable
+class DeclaresActions(Protocol):
+    """The optional part of ``WorldObject``: the actions ``invoke`` takes from an actor.
+
+    Each is a mapping with exactly three keys. ``action`` is the name ``invoke`` takes. ``description``
+    is one sentence saying what the action leaves or reads. ``parameters`` is a JSON Schema of type
+    ``object`` over ``invoke``'s ``args``, written with ``type``, ``properties``, ``required``,
+    ``items``, ``enum``, ``description`` and ``additionalProperties`` only. The texts are put in front
+    of a model: they state facts, never whether, when, how often or in what style to act.
+    """
+
+    def declared_actions(self, actor_id: str) -> list[dict[str, Any]]: ...
 
 
 # -- writes and their follow-ups, judged from the records alone --------------------------
@@ -1386,7 +1423,7 @@ class SharedSubstrate:
                     prev_state_key=prev_state_key,
                     unprocessed_delta=u_delta,
                     unprocessed_abs=u_abs,
-                    vis=spec.vis,
+                    vis=spec.vis if receipt.vis is None else receipt.vis,
                     caused_by=norm_caused_by,
                     payload={
                         "ok": receipt.ok,
@@ -1571,6 +1608,7 @@ __all__ = [
     "WROTE",
     "WROTE_IN",
     "BoundaryViolationError",
+    "DeclaresActions",
     "SharedSubstrate",
     "WorldEvent",
     "WorldObject",
