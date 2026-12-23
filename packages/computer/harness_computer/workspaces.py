@@ -38,7 +38,6 @@ import json
 import math
 import os
 import re
-import secrets
 from pathlib import Path
 import secrets
 import subprocess
@@ -53,7 +52,7 @@ from harness_computer import desktop
 from harness_computer.linux_workspace import worker_command
 from harness_computer.managed import HostWorkspace
 from harness_computer.desktop import display as displays
-from harness.sdk import (WorkerPipe, active_packages, approval, bench_spec, find, free_port,
+from harness.sdk import (ProcessTree, WorkerPipe, active_packages, approval, bench_spec, find, free_port,
                          hidden_window_kwargs, linux_sandbox, post_json, python_path)
 
 KINDS = {"browser": "browser", "desktop": "computer", "apps": "computer", "display": "computer"}
@@ -195,24 +194,43 @@ def environment_python(kind: str, log=print, installing=None) -> str:
     return str(environment.python)
 
 
-def _stop_process(process, seconds=10.0) -> None:
-    if process is None or process.poll() is not None:
+def _stop_process(process, seconds=10.0, tree=None) -> None:
+    if process is None and tree is None:
         return
-    if getattr(process, "stdin", None) is not None:
-        process.stdin.close()
-    process.terminate()
+    terminated = False
     try:
-        process.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
+        if process is not None and process.poll() is None:
+            if getattr(process, "stdin", None) is not None:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+            process.terminate()
+            try:
+                process.wait(timeout=seconds)
+            except subprocess.TimeoutExpired:
+                if tree is not None:
+                    terminated = True
+                    tree.terminate(force=True)
+                else:
+                    process.kill()
+                    process.wait()
+    finally:
+        if tree is not None:
+            try:
+                if not terminated:
+                    tree.terminate(force=False)
+            finally:
+                tree.close()
 
 
 class Chrome:
     """One shared headless Chrome (benches/browser/chrome.py) and the workers attached to it."""
 
-    def __init__(self, process, endpoint: str):
+    def __init__(self, process, endpoint: str, *, process_tree=None):
         self.process = process
+        self._process_tree = process_tree
+        self._stop_lock = threading.Lock()
         self.endpoint = endpoint
         self.users = set()
         # The environment it showed its windows with (tiled browser windows), or None.
@@ -223,17 +241,38 @@ class Chrome:
 
     def stop(self, seconds=10.0) -> None:
         # Its end of input closes the server and Chrome with it.
+        with self._stop_lock:
+            tree, self._process_tree = self._process_tree, None
+        terminated = False
         try:
-            self.process.stdin.close()
-        except OSError:
-            pass
-        try:
-            self.process.wait(timeout=seconds)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
-        if self.process.stdout is not None:
-            self.process.stdout.close()
+            if self.process.stdin is not None:
+                try:
+                    self.process.stdin.close()
+                except OSError:
+                    pass
+            try:
+                self.process.wait(timeout=seconds)
+            except subprocess.TimeoutExpired:
+                if tree is not None:
+                    terminated = True
+                    tree.terminate(force=True)
+                else:
+                    self.process.kill()
+                    self.process.wait()
+        finally:
+            try:
+                if tree is not None:
+                    try:
+                        if not terminated:
+                            tree.terminate(force=False)
+                    finally:
+                        tree.close()
+            finally:
+                if self.process.stdout is not None:
+                    try:
+                        self.process.stdout.close()
+                    except OSError:
+                        pass
 
 
 class Chromes:
@@ -298,12 +337,24 @@ class Chromes:
         with open(self.logs / "chrome.log", "ab") as log_file:
             process = subprocess.Popen([python, "-m", "benches.browser.chrome"], stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=log_file, env=env,
-                                       **hidden_window_kwargs())
+                                       start_new_session=os.name != "nt", **hidden_window_kwargs())
+        try:
+            tree = ProcessTree(process)
+        except BaseException:
+            try:
+                _stop_process(process)
+            finally:
+                if process.stdout is not None:
+                    try:
+                        process.stdout.close()
+                    except OSError:
+                        pass
+            raise
         line = []
         reader = threading.Thread(target=lambda: line.append(process.stdout.readline()), daemon=True)
         reader.start()
         reader.join(seconds)
-        chrome = Chrome(process, None)
+        chrome = Chrome(process, None, process_tree=tree)
         chrome.headed = headed or None
         try:
             chrome.endpoint = json.loads(line[0])["endpoint"]
@@ -318,6 +369,7 @@ class Worker(BaseWorker):
         super().__init__(*args, reusable=reusable, **kwargs)
         self._host_pipe = not reusable
         self._pipe = self._host_workspace = None
+        self._process_tree = None
         self.chrome = self.tile = None
 
     def host_workspace(self, run):
@@ -422,13 +474,20 @@ class WorkerPool(BaseWorkerPool):
         with worker._approval_lock:
             if worker.status in ("ready", "starting"):
                 worker.status = "stopped"
+            tree, worker._process_tree = worker._process_tree, None
         if worker._pipe is not None:
             worker._pipe.close()
-        _stop_process(worker.process)
-        if worker._pipe is not None:
-            worker.process.stdout.close()
-        if worker.chrome is not None:
-            self.chromes.detach(worker.id)
+        try:
+            _stop_process(worker.process, tree=tree)
+        finally:
+            if ((worker._pipe is not None or worker._host_pipe)
+                    and worker.process is not None and worker.process.stdout is not None):
+                try:
+                    worker.process.stdout.close()
+                except OSError:
+                    pass
+            if worker.chrome is not None:
+                self.chromes.detach(worker.id)
 
     def _window(self, worker: Worker, env: dict) -> dict | None:
         """Browser windows shown: the free place `worker` takes (the lowest no other live
@@ -508,7 +567,8 @@ class WorkerPool(BaseWorkerPool):
                 stdout = subprocess.PIPE if worker._host_pipe else log_file
                 stderr = log_file if worker._host_pipe else subprocess.STDOUT
                 worker.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, env=env,
-                                                  **hidden_window_kwargs())
+                                                  start_new_session=os.name != "nt", **hidden_window_kwargs())
+                worker._process_tree = ProcessTree(worker.process)
             if worker._host_pipe:
                 key = secrets.token_hex(32)
                 approval.write_approval_key(worker.process.stdin, key, host_pipe=True)
