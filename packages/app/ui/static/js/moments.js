@@ -7,9 +7,10 @@ import { previewQuery, sourceLabel } from './shared_preview_logic.js'
 import { openAttachmentPreview } from './attachments.js'
 import { tt, esc, when } from './i18n.js'
 import { icon } from './icons.js'
+import { prefs } from './prefs.js'
 import { confirm, copy, copyImage, ic, menu, said, MODAL_OVERLAY_SELECTOR } from './ui.js'
 import {
-    filterMomentsByAuthor, getUnreadMomentAuthors, isOwner, momentImage, momentRequests, momentSeconds, timeline, matchesDirect, visibleUnread,
+    filterMomentsByAuthor, getUnreadMomentAuthors, interactions, isOwner, momentImage, momentRequests, momentSeconds, timeline, matchesDirect, visibleUnread,
 } from './moments_logic.js'
 
 const PAGE_SIZE = 24
@@ -19,8 +20,8 @@ const author = p => p.author_id
 const imageOf = p => momentImage(p.media, location.origin)
 const photoLabel = () => tt('配图', 'Photo')
 
-function preview(url) {
-    openAttachmentPreview([{ name: photoLabel(), mime: 'image/*', url }])
+function preview(post) {
+    openAttachmentPreview([{ name: photoLabel(), mime: list(post.media)[0]?.mime || 'image/png', url: imageOf(post) }])
     const dialog = document.querySelector('dialog.att-lightbox[open]')
     const toolbar = dialog?.querySelector('.lb-zoom-bar')
     if (!toolbar) return
@@ -28,7 +29,7 @@ function preview(url) {
     rotate.type = 'button'
     rotate.className = 'lb-zbtn'
     rotate.setAttribute('aria-label', tt('旋转', 'Rotate'))
-    rotate.textContent = '↻'
+    rotate.innerHTML = icon('retry', 14)
     let angle = 0
     rotate.onclick = () => {
         const img = dialog.querySelector('.lb-img')
@@ -36,6 +37,33 @@ function preview(url) {
     }
     toolbar.append(rotate)
     dialog.addEventListener('close', () => rotate.remove(), { once: true })
+}
+
+// The desktop JSON route allows 1 MiB, including Base64 and the caption: a larger picture is drawn smaller.
+const MAX_PICTURE = 750 * 1024
+async function fitted(file) {
+    let blob = file
+    if (file.size > MAX_PICTURE) {
+        const source = await createImageBitmap(file)
+        for (let side = 1920; ; side = Math.round(side * .75)) {
+            const k = Math.min(1, side / Math.max(source.width, source.height)), canvas = document.createElement('canvas')
+            canvas.width = Math.round(source.width * k)
+            canvas.height = Math.round(source.height * k)
+            const ctx = canvas.getContext('2d')
+            ctx.fillStyle = '#fff'
+            ctx.fillRect(0, 0, canvas.width, canvas.height)
+            ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+            blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .85))
+            if (!blob) throw new Error('Unable to encode the picture')
+            if (blob.size <= MAX_PICTURE) break
+        }
+    }
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result)
+        reader.onerror = () => reject(reader.error)
+        reader.readAsDataURL(blob)
+    })
 }
 
 export function mountMoments(app, host, { onUnread, openDirect } = {}) {
@@ -110,23 +138,15 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             said(null, tt('请选择一张 PNG、JPEG、GIF 或 WebP 图片', 'Choose one PNG, JPEG, GIF or WebP image'))
             return
         }
-        // The desktop JSON route allows 1 MiB, including Base64 and the caption.
-        if (file.size > 750 * 1024) {
-            said(null, tt('图片超过 750 KB', 'Image exceeds 750 KB'))
-            return
-        }
         const version = ++imageVersion
         reading = true
         edit(true)
-        const reader = new FileReader()
-        reader.onload = () => { if (imageVersion === version) setPicture(reader.result) }
-        reader.onerror = () => {
+        fitted(file).then(uri => { if (imageVersion === version) setPicture(uri) }, () => {
             if (imageVersion !== version) return
             reading = false
             syncComposer()
             said(null, tt('无法读取图片', 'Could not read image'))
-        }
-        reader.readAsDataURL(file)
+        })
     }
     start.onclick = () => edit(true)
     find('[data-photo]').onclick = () => { edit(true); picker.click() }
@@ -179,13 +199,43 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         }
     }
 
+    // What is new since the owner last looked: the capsule on top, and the mark on the rail.
+    let news = [], opened = null
+    const looked = () => prefs.get('moments.looked', null)
+    function look() {
+        const before = looked(), all = interactions(posts)
+        // Nothing was looked at yet on this computer: what is already there is not news.
+        const known = new Set(before?.known || all.map(row => row.key))
+        news = all.filter(row => !known.has(row.key))
+        const here = inView(), newest = Math.max(before?.until || 0, ...posts.map(p => momentSeconds(p.created_at)))
+        const until = here ? newest : before?.until || 0
+        if (!before || until !== before.until) prefs.set('moments.looked', { known:[...known], until })
+        onUnread?.(posts.filter(p => p.unread && !isOwner(author(p)) && momentSeconds(p.created_at) > until).length + news.length)
+    }
+    function openNews() {
+        opened = opened ? null : news
+        if (opened) {
+            prefs.set('moments.looked', { ...looked(), known:interactions(posts).map(row => row.key) })
+            look()
+        }
+        drawTop()
+    }
+    const newsHtml = () => active ? '' : (news.length || opened ? `<button type="button" class="mom-news" data-news aria-expanded="${!!opened}">${esc(tt(`${(opened || news).length} 条新互动`, `${(opened || news).length} new`))}${icon(opened ? 'up' : 'down', 12)}</button>` : '')
+        + (opened ? `<div class="mom-news-list">${opened.map(row => `<button type="button" data-goto="${esc(row.post.id)}"><span class="mom-avatar">${avatar(row.author_id, 28)}</span>
+            <span><b>${esc(name(row))}</b> ${esc(row.kind === 'like' ? tt('赞了', 'liked') + ' ' + (row.post.text || tt('[图片]', '[Photo]')) : row.text)}</span>${row.time ? `<time>${esc(when(row.time, { age: true, brief: true }))}</time>` : ''}</button>`).join('')}</div>` : '')
+    async function deleteOwn(post, comment) {
+        if (!await confirm({ title: comment ? tt('删除这条评论？', 'Delete this comment?') : tt('删除这条动态？', 'Delete this moment?'),
+            text: tt('不能恢复。', 'It cannot be restored.'), yes: tt('删除', 'Delete'), danger: true })) return
+        write(comment ? 'delete_comment' : 'delete', { moment_id: post.id, ...(comment ? { comment_id: comment.id } : {}) })
+    }
+
     function drawTop() {
         const authors = getUnreadMomentAuthors(posts, active)
         const selected = active && posts.find(p => author(p) === active)
         const strip = authors.map(p => `<button type="button" data-writer="${esc(author(p))}" aria-pressed="${author(p) === active}">
             <span class="mom-avatar">${avatar(author(p), 42)}${p.unread ? '<i></i>' : ''}</span>
             <span>${esc(name(p))}</span></button>`).join('')
-        top.innerHTML = (strip ? `<div class="mom-unread-strip">${strip}</div>` : '')
+        top.innerHTML = newsHtml() + (strip ? `<div class="mom-unread-strip">${strip}</div>` : '')
             + (active ? `<div class="mom-author-bar"><button type="button" data-back>${icon('arrowLeft')} ${esc(tt('全部动态', 'All moments'))}</button>
                 <span class="mom-avatar">${avatar(active, 24)}</span>${esc(selected ? name(selected) : identity(active)?.name || active)}</div>` : '')
         compose.hidden = !!active
@@ -193,32 +243,41 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         syncComposer()
     }
 
+    const wide = new Set()
+    feed.addEventListener('load', e => {
+        const img = e.target
+        if (!img.closest?.('.mom-image') || img.naturalWidth < img.naturalHeight * 1.1 || img.naturalWidth < 400) return
+        wide.add(img.getAttribute('src'))
+        img.parentElement.classList.add('wide')
+    }, true)
     function renderPost(p) {
         const likes = list(p.likes), comments = list(p.comments), image = imageOf(p)
         const liked = p.liked_by_viewer ?? likes.some(x => isOwner(x.id || x.author_id || x))
         const people = likes.map(x => name({ author_id: x.id || x.author_id || x, author_name: x.name })).join(', ')
         const by = name(p)
         const lines = comments.map(c => {
-            const target = comments.find(row => row.id === c.reply_to)
+            const target = comments.find(row => row.id === (c.reply_to_id || c.reply_to))
             const replyTo = c.reply_to_name || (target && name(target))
-            return `<button type="button" data-response="${esc(c.id)}"><b>${esc(name(c))}</b>`
+            return `<div class="mom-line"><button type="button" data-response="${esc(c.id)}"><b>${esc(name(c))}</b>`
                 + (replyTo ? ` ${esc(tt('回复', 'to'))} <b>${esc(replyTo)}</b>` : '')
                 + `${tt('：', ': ')}${esc(c.text)}</button>`
+                + (isOwner(author(c)) ? `<button type="button" data-delete="${esc(c.id)}" aria-label="${esc(tt('删除评论', 'Delete comment'))}">${icon('trash', 13)}</button>` : '') + '</div>'
         }).join('')
         const card = sharedCard('moment', p)
         const source = sourceLabel(p.source_ref)
-        const stamp = [when(momentSeconds(p.created_at)), p.location].filter(Boolean)
+        const stamp = [when(momentSeconds(p.created_at), { age: true }), p.location].filter(Boolean)
         return `<article class="mom-post" data-moment="${esc(p.id)}">
             <button type="button" class="mom-avatar" data-writer="${esc(author(p))}" aria-label="${esc(by)}">${avatar(author(p), 38)}</button>
             <div class="mom-content">
                 <header><button type="button" data-writer="${esc(author(p))}">${esc(by)}</button>${stamp.map(x => '<span> · ' + esc(x) + '</span>').join('')}</header>
                 ${p.text ? `<div class="mom-text">${esc(p.text)}</div>` : ''}
                 ${card || (source ? '<small class="mom-source">' + esc(tt('来源 · ', 'Source · ') + source) + '</small>' : '')}
-                ${image ? `<button type="button" class="mom-image"><img src="${esc(image)}" loading="lazy" alt="${esc(photoLabel())}"></button>` : ''}
+                ${image ? `<button type="button" class="mom-image${wide.has(image) ? ' wide' : ''}"><img src="${esc(image)}" loading="lazy" alt="${esc(photoLabel())}"></button>` : ''}
                 <div class="mom-actions">
                     <button type="button" data-heart aria-pressed="${liked}" aria-label="${esc(tt('点赞', 'Like'))}" title="${esc(people)}">${heart}${likes.length || ''}</button>
                     <button type="button" data-reply aria-label="${esc(tt('回复', 'Reply'))}">${icon('chat', 16)}${comments.length || ''}</button>
                     ${openDirect && !isOwner(author(p)) ? '<button type="button" data-direct>' + esc(tt('私聊', 'Message')) + '</button>' : ''}
+                    ${isOwner(author(p)) ? `<button type="button" data-delete aria-label="${esc(tt('删除动态', 'Delete moment'))}">${icon('trash', 15)}</button>` : ''}
                 </div>
                 ${lines ? `<div class="mom-reply-well">${lines}</div>` : ''}
             </div>
@@ -231,7 +290,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         const focus = previous?.contains(document.activeElement)
         feed.innerHTML = visible.map(renderPost).join('')
         if (!visible.length && connected) {
-            feed.innerHTML = '<div class="mom-empty">' + esc(tt('还没有动态', 'No moments yet')) + '</div>'
+            feed.innerHTML = '<div class="mom-empty">' + esc(tt('空', 'Empty')) + '</div>'
         }
         if (cursor) feed.insertAdjacentHTML('beforeend', '<button type="button" class="mom-more">' + esc(tt('加载更多', 'Load more')) + '</button>')
         observeVisible()
@@ -252,7 +311,8 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         connected = !!result
         posts = result?.posts || []
         for (const id of seen) if (!posts.some(p => p.id === id && p.unread)) seen.delete(id)
-        onUnread?.(result?.count || 0)
+        if (connected) look()
+        else onUnread?.(0)
         notice.textContent = ''
         if (!connected) {
             notice.textContent = unavailable ? tt('动态服务未连接', 'Moments service unavailable')
@@ -300,6 +360,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             drawTop()
         }
         if (active && inView()) observeVisible()
+        if (connected && inView()) look()
         return read()
     }
     async function nextPage() {
@@ -413,7 +474,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             e.preventDefault()
             if (send.disabled || !field.value.trim()) return
             const payload = { moment_id: post.id, text: field.value.trim() }
-            if (comment) payload.text = tt('回复 ', 'Reply to ') + name(comment) + tt('：', ': ') + payload.text
+            if (comment) payload.reply_to_id = comment.id
             field.disabled = send.disabled = true
             if (await write('comment', payload)) {
                 if (draftsForView.get(key) === field.value) draftsForView.delete(key)
@@ -432,15 +493,25 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         if (!hit) return
         if (hit.matches('.mom-more')) return nextPage()
         if (hit.hasAttribute('data-back')) return openAuthor(null)
+        if (hit.hasAttribute('data-news')) return openNews()
+        if (hit.dataset.goto) {
+            const at = posts.findIndex(p => p.id === hit.dataset.goto)
+            if (at >= limit) { limit = at + 1; drawFeed() }
+            const row = Array.from(feed.children).find(el => el.dataset.moment === hit.dataset.goto)
+            row?.scrollIntoView({ block:'center', behavior:'smooth' })
+            row?.animate?.([{ background:'color-mix(in srgb, var(--ar-accent) 14%, transparent)' }, { background:'transparent' }], { duration:1200 })
+            return
+        }
         const id = hit.dataset.writer
         if (id) return openAuthor(active === id && top.contains(hit) ? null : id)
         const row = hit.closest('[data-moment]'), post = postIn(row)
         if (!post) return
         if (hit.matches('.shared-card')) return showSharedPreview('moment', post)
         if (hit.hasAttribute('data-direct')) return direct(post)
+        if (hit.hasAttribute('data-delete')) return deleteOwn(post, list(post.comments).find(c => c.id === hit.dataset.delete))
         if (hit.hasAttribute('data-heart')) write('like', { moment_id: post.id, liked: hit.getAttribute('aria-pressed') !== 'true' })
         if (hit.hasAttribute('data-reply') || hit.hasAttribute('data-response')) startReply(row, post, commentIn(post, hit))
-        if (hit.matches('.mom-image')) preview(imageOf(post))
+        if (hit.matches('.mom-image')) preview(post)
     }
     canvas.oncontextmenu = e => {
         const row = e.target.closest('[data-moment]')
@@ -450,7 +521,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         const url = e.target.closest('.mom-image') && imageOf(post)
         const items = []
         if (url) {
-            items.push({ label: tt('查看图片', 'View image'), icon: 'image', run: () => preview(url) },
+            items.push({ label: tt('查看图片', 'View image'), icon: 'image', run: () => preview(post) },
                 { label: tt('复制图片', 'Copy image'), icon: 'copy', run: () => copyImage(url) },
                 { label: tt('保存图片', 'Save image'), icon: 'download', run: () => {
                     const link = document.createElement('a')
@@ -469,6 +540,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             if (openDirect && !c && !isOwner(author(post))) items.push({
                 label: tt('发消息', 'Message'), icon: 'chat', run: () => direct(post),
             })
+            if (isOwner(author(source))) items.push('-', { label: tt('删除', 'Delete'), icon: 'trash', danger: true, run: () => deleteOwn(post, c) })
         }
         e.preventDefault()
         menu(null, items, { point: { x: e.clientX, y: e.clientY }, label: name(source) })

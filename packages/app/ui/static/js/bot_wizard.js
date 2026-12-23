@@ -6,11 +6,9 @@ import { esc, tt, language } from './i18n.js'
 import { get, post } from './api.js'
 import { $$, dialog, closeDialog, setDialogOnClose, refocus, press, steps, toast, selectTriggerHtml, wireSelect } from './ui.js'
 import * as models from './models.js'
-import { avatarPayload, GHOST_PRESETS, renderAvatarPickerHtml, wireAvatarPicker } from './avatars.js'
 import { fetchStarStatus } from './star_prompt.js'
 
 const FALLBACK_CATALOG = {
-    avatars: GHOST_PRESETS,
     suggested_avatar: 'ghost-cyan',
     proactive_modes: [
         { id: 'active', proactive: 'on', label: { zh: '打开 · 主动', en: 'On · Proactive' }, hint: { zh: '主动打招呼、了解你，有发现主动汇报', en: 'Greets first, learns your goals, reports findings' } },
@@ -180,9 +178,6 @@ export async function openBotWizard(app, {
         name: initial.name ?? (isOnboarding && app.identity && app.identity.name && app.identity.name !== 'default' ? app.identity.name : ''),
         id: initial.id ?? '',
         idTouched: !!initial.idTouched,
-        avatarPreset: initial.avatarPreset || catalog.suggested_avatar || 'ghost-cyan',
-        avatarDataUrl: initial.avatarDataUrl || '',
-        clearCustomAvatar: !!initial.clearCustomAvatar,
         modelId: initial.modelId ?? '',
         budget: initial.budget ?? '',
         calls: initial.calls ?? '',
@@ -312,10 +307,7 @@ export async function openBotWizard(app, {
                         : '')
                     + `<label><span>${tt('角色卡 / 来源', 'Card / source')}</span><input class="field" data-imp-src value="${esc(draft.importSource)}" placeholder="${tt('角色卡路径（.png / .json）或分享链接', 'Character card path (.png / .json) or share link')}"></label>`
                     + `</div>`
-                : (draft.startFrom === 'blank'
-                    ? renderAvatarPickerHtml({ preset: draft.avatarPreset, previewDataUrl: draft.avatarDataUrl })
-                    : '')
-                  + `<div class="dlg-grid2">`
+                : `<div class="dlg-grid2">`
                   + `<label><span>${tt('显示名', 'Display name')}</span><input class="field" data-name autofocus value="${esc(draft.name)}" placeholder="${tt('例如：Nova、代码助手', 'e.g. Nova, Code Ghost')}"></label>`
                   + `<label><span>ID</span><input class="field" data-id value="${esc(draft.id)}" pattern="[A-Za-z0-9][A-Za-z0-9_-]*" placeholder="${esc(isOnboarding && curId === 'default' ? tt('留空保留 default', 'Blank keeps default') : 'code-ghost')}" spellcheck="false"></label>`
                   + `</div>`
@@ -401,15 +393,6 @@ export async function openBotWizard(app, {
                     contribGhEl.textContent = ` · ${tt('未登录 gh', 'gh not signed in')}`
                 }
             }).catch(() => {})
-        }
-
-        if (draft.startFrom === 'blank') {
-            wireAvatarPicker(d, draft, {
-                onChange: (_st, err) => {
-                    if (err) res.innerHTML = `<span class="c-failed">✕ ${esc(err.message || String(err))}</span>`
-                    else res.innerHTML = ''
-                },
-            })
         }
 
         if (draft.startFrom === 'import') {
@@ -668,7 +651,6 @@ export async function openBotWizard(app, {
                 ...(draft.soul.trim() ? { soul: draft.soul } : {}),
                 ...(draft.ownerName.trim() ? { owner_name: draft.ownerName.trim() } : {}),
                 ...(draft.aboutYou.trim() ? { user: draft.aboutYou.trim() } : {}),
-                ...avatarPayload({ preset: draft.avatarPreset, upload: draft.avatarDataUrl }),
                 autostart: !!draft.autostart,
                 ...basePayload,
             }
@@ -691,7 +673,6 @@ export async function openBotWizard(app, {
                         ...(draft.soul.trim() ? { soul: draft.soul } : {}),
                         ...(draft.ownerName.trim() ? { owner_name: draft.ownerName.trim() } : {}),
                         ...(draft.aboutYou.trim() ? { user: draft.aboutYou.trim() } : {}),
-                        ...avatarPayload({ preset: draft.avatarPreset, upload: draft.avatarDataUrl }),
                     }),
                 ...basePayload,
             }

@@ -99,6 +99,21 @@ export function call(r) {
     const obj = r.object && typeof r.object !== 'object' ? String(r.object) : ''
     return `${verb}(${formatted || (obj ? JSON.stringify(obj) : '')})`
 }
+// What a person reads of a step's input or result: its words. The record as it was kept is one button away.
+const WORDS = ['goal', 'task', 'text', 'message', 'question', 'query', 'command', 'code', 'path', 'url', 'title', 'summary', 'output', 'stdout', 'stderr', 'content', 'answer', 'error', 'reason', 'note']
+const wordsOf = (value) => {
+    if (!value || typeof value !== 'object') return value === undefined || value === null ? '' : String(value)
+    if (Array.isArray(value)) return value.map(wordsOf).filter(Boolean).join('\n')
+    return WORDS.map((key) => wordsOf(value[key])).filter(Boolean).join('\n')
+}
+const rawButton = (...values) => {
+    const kept = values.filter((v) => v && typeof v === 'object')
+    return kept.length ? `<button type="button" class="lb ts-raw" data-act="raw-copy" data-raw="${esc(JSON.stringify(kept.length === 1 ? kept[0] : kept, null, 2))}">${esc(tt('复制原始记录', 'Copy raw record'))}</button>` : ''
+}
+const block = (title, value, cls = 'ts-out') => {
+    const words = wordsOf(value).trim()
+    return words ? `${title ? `<div class="dk">${esc(title)}</div>` : ''}<pre class="${cls}">${esc(words)}</pre>` : ''
+}
 const pretty = (value) => {
     const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
     return text.length > DETAIL ? text.slice(0, DETAIL) + '\n…' : text
@@ -563,7 +578,7 @@ export function deriveFeedModel(records, ctx = {}) {
             const hasBody = !!(r.text || filesHtml)
             const sender = isDelegated
                 ? `<small>${esc(r.sender || ctx.name)} · ${tt('子任务', 'Delegated')}</small>`
-                : `<small>${tt('你', 'you')}${via}</small>`
+                : via ? `<small>${tt('你', 'you')}${via}</small>` : ''
             const bubbleCls = isDelegated ? 'pe say me delegated' : (isUnreadOpt ? 'pe say me unread' : 'pe say me')
             const bubble = hasBody
                 ? `<div class="${bubbleCls}">${sender}${r.text ? `<div class="tx">${renderUserText(r.text)}</div>` : ''}${filesHtml}${reactsHtml}${foot}</div>`
@@ -862,7 +877,7 @@ function renderUnreadBubble(item, ctx = {}) {
     if (editing) {
         return `<div class="pe pe-user-wrap pe-unread-wrap editing" data-queue-id="${esc(id)}">`
             + `${imagesHtml}`
-            + `<div class="pe say me unread editing"><small>${tt('你', 'you')}</small>`
+            + `<div class="pe say me unread editing">`
             + `<textarea class="unread-edit" rows="2" aria-label="${tt('编辑未读消息', 'Edit unread message')}">${esc(text)}</textarea>`
             + `${filesHtml}`
             + `<div class="msg-foot unread-edit-acts">`
@@ -880,8 +895,8 @@ function renderUnreadBubble(item, ctx = {}) {
     const foot = `<div class="msg-foot unread-foot">${item.queued ? `<span>${esc(when(item.queued))}</span>` : ''}${statusTag}<span class="unread-acts">${interruptBtn}${resumeBtn}${editBtn}${recallBtn}</span></div>`
     const hasBody = !!(text || filesHtml)
     const bubble = hasBody
-        ? `<div class="pe say me unread"><small>${tt('你', 'you')}</small>${text ? `<div class="tx">${renderUserText(text)}</div>` : ''}${filesHtml}${foot}</div>`
-        : `<div class="pe say me unread media-only"><small>${tt('你', 'you')}</small>${foot}</div>`
+        ? `<div class="pe say me unread">${text ? `<div class="tx">${renderUserText(text)}</div>` : ''}${filesHtml}${foot}</div>`
+        : `<div class="pe say me unread media-only">${foot}</div>`
     return `<div class="pe pe-user-wrap pe-unread-wrap" data-queue-id="${esc(id)}">${imagesHtml}${bubble}</div>`
 }
 
@@ -1122,9 +1137,7 @@ export function formatSkillStep(s, dk = '') {
         const bodyParts = []
         if (cmdFull) bodyParts.push(`<pre class="ts-cmd">$ ${esc(pretty(cmdFull))}</pre>`)
         const kv = []
-        if (a.cwd) kv.push(`<span><b>cwd</b> ${esc(String(a.cwd))}</span>`)
-        if (exitCode !== null) kv.push(`<span><b>exit_code</b> ${esc(String(exitCode))}</span>`)
-        else if (r.status) kv.push(`<span><b>status</b> ${esc(String(r.status))}</span>`)
+        if (a.cwd) kv.push(`<span><b>${esc(tt('目录', 'Folder'))}</b> ${esc(String(a.cwd))}</span>`)
         if (Array.isArray(a.env_keys) && a.env_keys.length) {
             kv.push(`<span><b>env</b> ${esc(a.env_keys.map(String).join(', '))}</span>`)
         }
@@ -1241,15 +1254,16 @@ export function formatSkillStep(s, dk = '') {
     const head = `${mark}<span class="ts-verb">${esc(verb)}</span>${lbl ? `<span class="ts-t">${esc(lbl)}</span>` : ''}${dur}`
     const bodyParts = []
     if (s.args && typeof s.args === 'object' && Object.keys(s.args).length) {
-        bodyParts.push(`<div class="dk">${esc(tt('参数', 'Args'))}</div><pre class="ts-out">${esc(pretty(s.args))}</pre>`)
+        bodyParts.push(block(tt('参数', 'Args'), s.args))
     }
     if (s.result && typeof s.result === 'object' && Object.keys(s.result).length) {
-        bodyParts.push(`<div class="dk">${esc(tt('结果', 'Result'))}</div><pre class="ts-out">${esc(pretty(s.result))}</pre>`)
+        bodyParts.push(block(tt('结果', 'Result'), s.result))
     }
-    if (!ok && errText && !bodyParts.length) {
+    if (!ok && errText && !bodyParts.some(Boolean)) {
         bodyParts.push(`<pre class="ts-err-msg">${esc(pretty(errText))}</pre>`)
     }
-    if (bodyParts.length) {
+    bodyParts.push(rawButton(s.args, s.result))
+    if (bodyParts.some(Boolean)) {
         return `<details class="ts-det${ok ? '' : ' err'}"${dkAttr}><summary>${head}</summary><div class="ts-body">${bodyParts.join('')}</div></details>`
     }
     return `<div class="ts-row ts-skill${ok ? '' : ' err'}">${head}</div>`
@@ -1382,16 +1396,17 @@ function stepLine(s, isLastLive, { hasSkills = false, dk = '', thinking = true }
             if (s.verb === 'python' && s.args && typeof s.args.code === 'string') {
                 bodyParts.push(`<pre class="ts-cmd">${esc(pretty(s.args.code))}</pre>`)
             } else {
-                bodyParts.push(`<div class="dk">${esc(tt('输入', 'Input'))}</div><pre class="ts-out">${esc(pretty(given))}</pre>`)
+                bodyParts.push(block(tt('输入', 'Input'), given))
             }
         }
         if (s.reason) {
             bodyParts.push(`<pre class="${ok ? 'ts-out' : 'ts-err-msg'}">${esc(pretty(s.reason))}</pre>`)
         }
         if (s.result !== undefined && s.result !== null && s.result !== '') {
-            bodyParts.push(`<pre class="ts-out">${esc(pretty(s.result))}</pre>`)
+            bodyParts.push(block('', s.result))
         }
-        if (bodyParts.length) {
+        bodyParts.push(rawButton(given, s.result))
+        if (bodyParts.some(Boolean)) {
             const dkAttr = dk ? ` data-dk="${esc(dk)}"` : ''
             return `<details class="ts-det ts-act${ok ? '' : ' err'}"${dkAttr}><summary>${head}</summary><div class="ts-body">${bodyParts.join('')}</div></details>`
         }
@@ -1544,11 +1559,11 @@ function action(a, dk = '', liveInfo = null, now = null, ctx = {}) {
         ? `${stepHeading}<div class="ts-list">${grouped.map((it, idx) => renderItem(it, !a.end && !expandedLiveHtml && idx === grouped.length - 1)).join('')}${expandedLiveHtml}</div>`
         : ''
     const body = [
-        hasInput ? `<div class="dk">${esc(tt('输入', 'Input'))}</div><pre>${esc(pretty(given))}</pre>` : '',
+        hasInput ? block(tt('输入', 'Input'), given) : '',
         stepLog,
         a.reason ? `<div class="dk">${esc(tt('结果', 'Outcome'))}</div><pre>${esc(pretty(a.reason))}</pre>` : '',
-        handoffHtml || (a.result !== undefined && a.result !== null ? `<div class="dk">${esc(tt('输出', 'Output'))}</div><pre>${esc(pretty(a.result))}</pre>` : ''),
-        a.run ? `<div class="dk">${esc(tt('任务', 'Task'))}</div><pre>${esc(a.run)}</pre>` : '',
+        handoffHtml || (a.result !== undefined && a.result !== null ? block(tt('输出', 'Output'), a.result) : ''),
+        handoffHtml ? '' : rawButton(given, a.result),
     ].join('')
     const dur = a.end && a.stop && a.start ? seconds(a.stop - a.start) : ''
     const took = dur ? `<span class="tk">${dur}</span>` : ''

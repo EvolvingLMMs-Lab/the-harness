@@ -15,7 +15,7 @@
 import { mountPicker } from './agent_picker.js'
 import { calendarScope } from './shell_logic.js'
 import { sashHtml } from './sash.js'
-import { esc, tt, pauseOwnLabel, outcome, usd } from './i18n.js'
+import { esc, tt, outcome, usd } from './i18n.js'
 import { get, post, failed } from './api.js'
 import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
@@ -36,9 +36,8 @@ const KINDS = [['task', '任务', 'Task'], ['reminder', '提醒', 'Reminder'], [
 
 let app = null
 let anchor = startOfDay(new Date()), view = prefs.get('calendar.view', 'week')
-let entries = [], loaded = false, broken = null, pausedOwn = null, loadVersion = 0
+let entries = [], loaded = false, broken = null, loadVersion = 0
 // identities whose change of autonomous mode is on its way; kept when the calendar opens again
-const savingOwn = new Set()
 let pop = null // the small box that is open: quick create, or an entry's card
 let chosen = null // the entry the keyboard acts on
 let undo = null // how to take the last change back
@@ -112,7 +111,7 @@ function selectSource(id, list = sources()) {
     source = id
     ++asked
     entries = []; loaded = false; broken = null; found = null
-    chosen = null; dragging = null; pausedOwn = null
+    chosen = null; dragging = null
     closePop()
     $('.pc').classList.toggle('read-only', readOnly())
 }
@@ -166,7 +165,6 @@ export function frameHtml() {
     <fieldset class="pc-cals"><legend>${tt('筛选', 'Filters')}</legend>
       ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['learn', tt('学习', 'Learning')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
         .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
-    <div class="pc-own"><label><span>${pauseOwnLabel()}</span><input class="tog" type="checkbox" role="switch" data-own disabled></label></div>
     <div class="pc-budget"><b>${tt('今日自主预算', "Today's budget")}</b><div class="ubar"><i></i></div><small></small></div>
     <div class="pc-agent-slot"></div>
   </div>
@@ -202,24 +200,6 @@ function wireFrame(host) {
             onChange: (val) => { view = val; prefs.set('calendar.view', view); load() },
         })
     }
-    const own = host.querySelector('[data-own]')
-    showOwn()
-    own.onchange = async () => {
-        const identity = app.identity.id
-        if (readOnly() || savingOwn.has(identity) || pausedOwn === null) return showOwn()
-        const on = !own.checked
-        savingOwn.add(identity)
-        ++loadVersion
-        showOwn()
-        const r = await post('/api/agent/own', { identity, on })
-        savingOwn.delete(identity)
-        if (app.identity.id !== identity || readOnly()) return
-        if (r.ok) pausedOwn = r.data.paused_own
-        showOwn()
-        if (!r.ok) said(r)
-        else toast(pausedOwn ? tt('已暂停自主运行', 'Autonomous work paused') : tt('已解除自主运行暂停', 'Autonomous work unpaused'))
-        if (app.view === 'calendar') await load()
-    }
     const find = host.querySelector('.pc-find')
     let asking = null
     find.oninput = () => { query = find.value.trim(); clearTimeout(asking); asking = setTimeout(search, 200) }
@@ -246,19 +226,11 @@ export async function load(quiet = false) {
     if (!got) { if (!loaded || !quiet) { broken = failed.get('/api/agent/calendar'); draw() } return }
     broken = null; loaded = true
     entries = got.entries || []
-    if (!savingOwn.has(identity)) pausedOwn = typeof got.paused_own === 'boolean' ? got.paused_own : null
     if (!quiet || (!dragging && !pop && !document.activeElement?.closest('.pc-group'))) draw()
 }
 export const refresh = () => load()
 
-// The switch of the calendar on screen, whichever opening drew it: off and waiting until the
-// mode is read, and while a change of it is on its way.
-function showOwn() {
-    const own = $('.pc [data-own]'); if (!own) return
-    own.indeterminate = pausedOwn === null
-    own.disabled = readOnly() || pausedOwn === null || savingOwn.has(app.identity.id)
-    own.checked = pausedOwn === true
-}
+
 
 // One change of the calendar: the host answers with the stretch after it and what it made of
 // the entry. `back`: how to take it back (said with "Undo", and done by z).
@@ -310,7 +282,6 @@ function draw() {
     $$('.pc-views button', host).forEach((b) => b.setAttribute('aria-checked', b.dataset.arg === view))
     const viewSel = host.querySelector('.pc-views-sel')
     if (viewSel) viewSel.value = view
-    showOwn()
     const body = host.querySelector('.pc-body')
     body.className = `pc-body v-${query ? 'find' : view}`
     if (broken) { body.innerHTML = problem(broken, { title: tt('日历加载失败', 'Calendar could not be loaded'), retry: 'cal-refresh' }); return }
@@ -380,14 +351,14 @@ function grid(body) {
         while (top.some((t) => t.lane === lane && t.a < b && a < t.b)) lane++
         top.push({ e, a, b, lane })
     }
-    const allday = `<div class="pc-allday" style="--days:${ds.length}"><span class="gut">${tt('全天', 'all day')}</span><div class="lanes" style="--lanes:${Math.max(1, ...top.map((t) => t.lane + 1))}">`
+    const allday = !top.length ? '' : `<div class="pc-allday" style="--days:${ds.length}"><span class="gut">${tt('全天', 'all day')}</span><div class="lanes" style="--lanes:${Math.max(1, ...top.map((t) => t.lane + 1))}">`
         + ds.map((d, i) => `<div class="cell" data-day="${d.getTime()}" style="grid-column:${i + 1};grid-row:1 / -1"></div>`).join('')
         + top.map((t) => `<button type="button" class="pc-ev bar ${look(t.e)}${movable(t.e) ? ' can' : ''}" ${attrs(t.e)} style="grid-column:${t.a + 1} / ${t.b + 1};grid-row:${t.lane + 1}"><b>${esc(t.e.title)}</b>${mark(t.e)}</button>`).join('') + `</div></div>`
     const columns = ds.map((d, i) => `<div class="pc-col${d.getTime() === today ? ' on' : ''}" data-day="${d.getTime()}" style="grid-column:${i + 2}"></div>`).join('')
     const keep = body.querySelector('.pc-scroll') ? body.querySelector('.pc-scroll').scrollTop : null
     body.style.setProperty('--days', ds.length)
-    body.innerHTML = `<div class="pc-days" style="--days:${ds.length}"><span class="gut"></span>${ds.map((d) => `<button type="button" class="pc-dayh${d.getTime() === today ? ' on' : ''}" data-act="cal-day" data-arg="${d.getTime()}" aria-label="${esc(dayName(d))}"><span>${names[(d.getDay() + 6) % 7]}</span><b>${d.getDate()}</b></button>`).join('')}</div>`
-        + allday + `<div class="pc-scroll" tabindex="-1"><div class="pc-grid" style="--days:${ds.length};--hour:${HOUR}px">`
+    body.innerHTML = `<div class="pc-scroll" tabindex="-1"><div class="pc-top"><div class="pc-days" style="--days:${ds.length}"><span class="gut"></span>${ds.map((d) => `<button type="button" class="pc-dayh${d.getTime() === today ? ' on' : ''}" data-act="cal-day" data-arg="${d.getTime()}" aria-label="${esc(dayName(d))}"><span>${names[(d.getDay() + 6) % 7]}</span><b>${d.getDate()}</b></button>`).join('')}</div>`
+        + allday + `</div><div class="pc-grid" style="--days:${ds.length};--hour:${HOUR}px">`
         + Array.from({ length: 24 }, (_, i) => `<div class="pc-hour" style="top:${i * HOUR}px"><span>${i ? String(i).padStart(2, '0') + ':00' : ''}</span></div>`).join('')
         + columns + `<div class="pc-now" hidden></div></div></div>`
     groups = []
@@ -448,8 +419,8 @@ function timedEntry({ entry: e, group, category, top, bottom, leftPct, widthPct,
             + `<span><strong>${esc(catLabel)}</strong><i class="cnt">${group.length}</i>${badge ? `<em>${esc(badge)}</em>` : ''}</span>`
             + `${height >= 34 ? `<small>${esc(title || groupTime(g))}</small>` : ''}</button>`
     }
-    return `<button type="button" class="pc-ev ${look(e)}${movable(e) ? ' can' : ''}" ${attrs(e)} style="${style}">`
-        + `<b>${esc(e.title)}</b>${mark(e)}${height > 30 ? `<small>${hm(date(e.start))}${live(e) ? `–${tt('现在', 'now')}` : e.has_end === false ? '' : '–' + hm(date(e.end))}</small>` : ''}${movable(e) && e.end <= dayEnd ? '<i class="rs"></i>' : ''}</button>`
+    return `<button type="button" class="pc-ev ${look(e)}${movable(e) ? ' can' : ''}${height > 30 ? '' : ' brief'}" ${attrs(e)} style="${style}">`
+        + `<b>${height > 30 ? '' : `<time>${hm(date(e.start))}</time> `}${esc(e.title)}</b>${mark(e)}${height > 30 ? `<small>${hm(date(e.start))}${live(e) ? `–${tt('现在', 'now')}` : e.has_end === false || wp < 100 ? '' : '–' + hm(date(e.end))}</small>` : ''}${movable(e) && e.end <= dayEnd ? '<i class="rs"></i>' : ''}</button>`
 }
 
 function nowLine() {
@@ -768,8 +739,8 @@ function wirePointer(body) {
         }
         if (!d.from) return
         // near the upper or lower edge of the hours, they scroll under the pointer
-        const sc = body.querySelector('.pc-scroll'), box = sc.getBoundingClientRect()
-        if (ev.clientY > box.bottom - 24) sc.scrollTop += 14; else if (ev.clientY < box.top + 24) sc.scrollTop -= 14
+        const sc = body.querySelector('.pc-scroll'), box = sc.getBoundingClientRect(), under = sc.querySelector('.pc-top').getBoundingClientRect().bottom
+        if (ev.clientY > box.bottom - 24) sc.scrollTop += 14; else if (ev.clientY < under + 24) sc.scrollTop -= 14
         const p = at(ev.clientX, ev.clientY)
         if (d.mode === 'new') {
             const a = snap(Math.min(d.from.minutes, p.minutes)), b = Math.max(a + SNAP, snap(Math.max(d.from.minutes, p.minutes)))
@@ -913,6 +884,18 @@ const KEYS = {
 }
 
 let closedBy = null // the press that closed a small box: it does not also make a new entry
+// The day of the entry, with its card open. `e`: an entry of the calendar on screen.
+export async function locate(e) {
+    $('.pc-find').value = ''; query = ''
+    await show('day', e.start * 1000)
+    const selected = entries.find((x) => sameEntry(x, e))
+    const node = selected && nodeOf(selected)
+    if (node) { node.scrollIntoView({ block: 'center' }); return card(selected, node) }
+    const i = groups.findIndex((g) => g.entries.some((x) => sameEntry(x, e)))
+    const group = i >= 0 && $(`.pc-group[data-group="${i}"]`)
+    if (group) { group.scrollIntoView({ block: 'center' }); showGroup(group, e) }
+}
+
 export function actions(given, { blocked }) {
     app = given
     on('cal-create', create)
@@ -927,14 +910,7 @@ export function actions(given, { blocked }) {
     on('cal-hit', async (n) => {
         const e = ((found && found.entries) || []).find((x) => String(x.id) === n.dataset.arg && String(x.start) === n.dataset.start)
         if (!e) return
-        $('.pc-find').value = ''; query = ''
-        await show('day', e.start * 1000)
-        const selected = entries.find((x) => sameEntry(x, e))
-        const node = selected && nodeOf(selected)
-        if (node) { node.scrollIntoView({ block: 'center' }); return card(selected, node) }
-        const i = groups.findIndex((g) => g.entries.some((x) => sameEntry(x, e)))
-        const group = i >= 0 && $(`.pc-group[data-group="${i}"]`)
-        if (group) { group.scrollIntoView({ block: 'center' }); showGroup(group, e) }
+        locate(e)
     })
     // a press anywhere outside the small box closes it (except a themed menu opened from inside it)
     document.addEventListener('pointerdown', (ev) => {

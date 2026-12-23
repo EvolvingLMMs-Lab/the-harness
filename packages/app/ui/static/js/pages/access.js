@@ -32,6 +32,7 @@ export async function draw(ctx) {
         return problem(failed.get('/api/agent/access'), { title: tt('无法加载访问权限', 'Failed to load access policy'), retry: 'settings' })
     }
     lastSnap = snap
+    if (ctx.claim) ctx.claim('access.mode')
     const identRow = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
     const retired = !!(identRow && identRow.moved)
     const pol = snap.access || { mode: 'all', mcp: { allow: [], deny: [] }, skills: { allow: [], deny: [] }, capabilities: {} }

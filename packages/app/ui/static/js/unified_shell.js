@@ -1,4 +1,4 @@
-import { tt } from './i18n.js'
+import { tt, sectionName } from './i18n.js'
 import { menu, ic } from './ui.js'
 import { icon } from './icons.js'
 import { sashHtml } from './sash.js'
@@ -9,8 +9,9 @@ import { mountMoments } from './moments.js'
 import { mountModules } from './modules_workbench.js'
 import { mountAppearance } from './partner_studio.js'
 import { mountRail } from './rail.js'
+import { CUSTOMIZE_TABS } from './shell_logic.js'
 
-export function mountUnifiedShell(app) {
+export function mountUnifiedShell(app, first = 'messages') {
     app.shell?.dispose()
     const root = document.querySelector('.app')
     const body = root.querySelector('.app-body')
@@ -25,24 +26,18 @@ export function mountUnifiedShell(app) {
     work.className = 'ws-agent-slot'
     body.querySelector('.pg-side').append(work)
     const messages = page('messages'), customize = page('customize'), moments = page('moments')
-    const tabs = [
-        ['appearance', 'image', '形象装扮', 'Appearance'], ['tree', 'branch', '行为树', 'Behavior tree'],
-        ['modules', 'plugins', '模块', 'Modules'], ['learned', 'archive', '记忆', 'Memory'],
-        ['skills', 'bolt', '技能', 'Skills'], ['rules', 'shield', '规则', 'Rules'],
-        ['mcp', 'server', '连接器', 'Connectors'], ['profile', 'sliders', '伙伴设置', 'Partner settings'],
-    ]
     const toggle = ic('sidebar', tt('切换左栏', 'Toggle sidebar'), { act: 'side-toggle', keys: keysOf('sidebar') })
     customize.innerHTML = `<aside class="cust-nav-col"><div class="cust-nav-head">${toggle}
         <strong class="cust-nav-title">${tt('自定义', 'Customize')}</strong></div>
-        <nav class="cust-nav-list">${tabs.map(([id, glyph, zh, en]) =>
-            `<button class="cust-nav-btn" data-cust-tab="${id}">${icon(glyph)}${tt(zh, en)}</button>`).join('')}</nav>
+        <nav class="cust-nav-list">${CUSTOMIZE_TABS.map(tab => !tab ? '<hr>' :
+            `<button type="button" class="cust-nav-btn" data-cust-tab="${tab[0]}">${icon(tab[1])}<span>${tab[2] ? tt(tab[2], tab[3]) : sectionName(tab[0])}</span></button>`).join('')}</nav>
         <div class="cust-agent-slot"></div></aside>${sashHtml('side')}
         <main class="us-stage-card cust-stage"><div class="cust-restore">${toggle}</div><div class="cust-content"></div></main>`
     const stage = customize.querySelector('.cust-stage')
     const tree = body.querySelector('.pg-custom')
     stage.append(tree)
     let tab = 'appearance', navigation = 0, switching = false
-    root.dataset.unifiedPage = 'work'
+    root.dataset.unifiedPage = first
     const current = () => root.dataset.unifiedPage
     function show(next, sub = tab) {
         closeAgentPicker()
@@ -58,10 +53,14 @@ export function mountUnifiedShell(app) {
             tab = sub
             stage.dataset.tab = tab
             for (const btn of customize.querySelectorAll('[data-cust-tab]')) {
-                btn.classList.toggle('active', btn.dataset.custTab === tab)
+                const on = btn.dataset.custTab === tab
+                btn.classList.toggle('active', on)
+                if (on) btn.setAttribute('aria-current', 'page')
+                else btn.removeAttribute('aria-current')
             }
         }
-        if (next === 'messages') talk.refresh()
+        if (!app.identity.id) return
+        if (next === 'messages') talk.refresh({ chats:[], rooms:false })
         else talk.pause()
         if (next === 'moments') feed.refresh()
         else feed.pause()
@@ -121,22 +120,25 @@ export function mountUnifiedShell(app) {
         const next = e.target.closest('button')?.dataset.custTab
         if (!next) return
         root.classList.remove('side-open')
-        if (['appearance', 'tree', 'modules'].includes(next)) app.openCustomizations(next)
-        else if (['learned', 'profile'].includes(next)) app.openSettingsFor(next, app.identity.id)
-        else app.openSettings(next)
+        app.openCustomizations(next)
     }
     app.refreshShell = sync
     app.shell = {
-        show, go, drawTab, get tab() { return tab }, inbox: rail.inbox,
-        syncApprovals() {
-            rail.sync()
-            if (current() === 'messages' && !document.hidden) talk.refresh()
-        },
-        poll() {
-            if (document.hidden) return
-            rail.poll()
-            if (current() !== 'messages') talk.refresh()
-            feed.refresh()
+        show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, inbox: rail.inbox,
+        syncApprovals: rail.sync,
+        openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
+        reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
+        openWork, screenshot: talk.screenshot,
+        openEvent: async e => { await switchTo(e.identity, 'calendar'); return app.openCalendar({ event: e }) },
+        // Two answers of the host's pulse. No `before`: the first one, or (`all`) the first after a gap.
+        changed(now, before, all = false) {
+            rail.take(now.approvals)
+            talk.asleep(now.asleep || [])
+            const chats = before ? Object.keys(now.chats).filter(id => now.chats[id] !== before.chats[id]) : []
+            const rooms = !!before && now.commons !== before.commons
+            if (all) talk.refresh()
+            else if (!before || chats.length || rooms) talk.refresh({ chats, rooms })
+            if (!before || now.moments !== before.moments || now.life[0] !== before.life[0]) feed.refresh()
         },
         dispose() {
             feed.dispose()
@@ -146,6 +148,5 @@ export function mountUnifiedShell(app) {
         },
     }
     sync()
-    rail.poll()
-    show('work')
+    show(first)
 }

@@ -1,8 +1,8 @@
 import { Face } from './partner_face.js'
-import { initialFace, newId, portraitPng, readRecipe, switchFace, validUpload } from './partner_recipe.js'
+import { birthFace, initialFace, newId, portraitPng, readRecipe, switchFace, validUpload } from './partner_recipe.js'
 import { esc, tt, language } from './i18n.js'
 import { post, agent } from './api.js'
-import { closeDialog, refocus, toast } from './ui.js'
+import { closeDialog, ic, menu, refocus, toast } from './ui.js'
 import { avatarPayload, avatarUrl, currentPortraitUrl, imageFileToPngDataUrl, mountFingerprint } from './avatars.js'
 import * as models from './models.js'
 
@@ -52,7 +52,7 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '' 
         const src = (liveId && ($('.ps-preview img[data-iris-id]')?.src || state.currentPortrait))
             || upload || Face.url(face, 384, document.documentElement.dataset.theme === 'dark')
         view.innerHTML = `<header><strong>${esc(title)}</strong>
-            ${label('back', existingId ? tt('还原','Revert') : tt('返回','Back'), 'data-cancel')}
+            ${label('back', existingId ? tt('还原','Revert') : tt('返回','Back'), existingId ? (state.manual ? '' : 'disabled') : 'data-cancel')}
             <button class="btn" type="button" data-ps="save" ${existingId && !state.manual ? 'disabled' : ''}>${existingId ? tt('保存','Save') : tt('完成','Done')}</button>
             </header>
             <div class="ps-columns">
@@ -193,13 +193,9 @@ export async function mountAppearance(app, host) {
             }
         }
         if (!host.contains(loading) || app.identity?.id !== id) return
-        const model = app.models?.find?.(m => m.id === identity.model)
-        const seed = [...id].reduce((h, c) => (31 * h + c.codePointAt(0)) >>> 0, 17).toString(16)
-        state = fresh(face || initialFace(modelName(model) || identity.model, seed), face ? '' : url)
-        // A legacy preset remains active until its owner elects to save the editable look.
+        state = fresh(face || birthFace(id), face ? '' : url)
         state.currentPortrait = await currentPortraitUrl(identity, 384)
         if (!host.contains(loading) || app.identity?.id !== id) return
-        state.manual = !url && !state.currentPortrait
     }
     editor(host, state, {
         title: identity.name || id,
@@ -300,7 +296,7 @@ export function mountNewPartner(app, d, {
         d.classList.remove('bw-dlg', 'ps-wide')
         d.classList.add('ps-card')
         d.setAttribute('aria-label', tt('新建伙伴', 'New partner'))
-        d.innerHTML = `<h5>${tt('新建伙伴','New partner')}</h5>
+        d.innerHTML = `<h5><span>${tt('新建伙伴','New partner')}</span>${ic('moreVert', tt('更多', 'More'), { attrs: 'data-ps="more"' })}</h5>
           <div class="ps-body">
             <label><span>${tt('模型','Model')}</span>${models.modelTriggerHtml({
                 label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
@@ -327,7 +323,6 @@ export function mountNewPartner(app, d, {
             <div class="ps-project">${label('folder', esc(draft.folder || tt('＋ 关联项目','＋ Link project')))}
               ${draft.folder ? label('unlink', '×', `aria-label="${tt('取消关联','Unlink')}"`) : ''}
             </div>
-            <div class="ps-extra">${app.identities?.length ? label('clone', tt('从伙伴复制', 'Clone partner')) : ''}${label('import', tt('导入','Import'))}</div>
           </div>
           <div class="ps-status" role="status"></div>
           <div class="ps-foot">
@@ -461,7 +456,10 @@ export function mountNewPartner(app, d, {
                 draft.folder = ''
                 render()
             }
-            if (action === 'clone' || action === 'import') reopen({ startFrom: action })
+            if (action === 'more') menu($('[data-ps=more]'), [
+                ...(app.identities?.length ? [{ label: tt('从伙伴复制', 'Clone partner'), icon: 'copy', run: () => reopen({ startFrom: 'clone' }) }] : []),
+                { label: tt('导入', 'Import'), icon: 'download', run: () => reopen({ startFrom: 'import' }) },
+            ], { align: 'end', label: tt('更多', 'More') })
         }
     }
     render()

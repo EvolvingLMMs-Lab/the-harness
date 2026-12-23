@@ -18,6 +18,13 @@ export function initialFace(model, seed = crypto.randomUUID()) {
     return face
 }
 
+// A partner without a saved look has the one its id gives it: the same everywhere, and the same
+// after its model is changed.
+export function birthFace(id) {
+    const seed = [...String(id)].reduce((h, c) => (31 * h + c.codePointAt(0)) >>> 0, 17).toString(16)
+    return initialFace('', seed)
+}
+
 export function switchFace(face, model, manual) {
     if (manual || Face.template(model) === face.template) return face
     return { ...initialFace(model, face.seed), birthSeed: face.birthSeed }

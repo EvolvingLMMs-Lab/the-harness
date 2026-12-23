@@ -7,6 +7,7 @@
     min-width: 0;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable both-edges;
     overscroll-behavior: contain;
     background: var(--ar-surface);
     color: var(--ar-fg);
@@ -36,7 +37,7 @@
     place-items: center;
     width: var(--mom-size, 38px);
     height: var(--mom-size, 38px);
-    border-radius: 50%;
+    border-radius: var(--face-r);
     flex: none;
 }
 .mom-monogram {
@@ -44,10 +45,10 @@
     place-items: center;
     width: 100%;
     height: 100%;
-    border-radius: 50%;
+    border-radius: var(--face-r);
     color: var(--ar-accent);
     background: color-mix(in srgb, var(--ar-accent) 11%, var(--ar-surface));
-    font-size: 14px;
+    font-size: var(--fs-14);
     font-weight: 600;
 }
 .mom-unread-strip {
@@ -66,7 +67,7 @@
     min-width: 0;
     width: 42px;
     color: var(--ar-muted);
-    font-size: 11px;
+    font-size: var(--fs-11);
 }
 .mom-unread-strip button > span:last-child {
     max-width: 100%;
@@ -101,7 +102,7 @@
 .mom-author-bar {
     align-items: center;
     --mom-size: 24px;
-    font-size: 13px;
+    font-size: var(--fs-13);
     font-weight: 600;
     padding: 12px 0;
 }
@@ -126,7 +127,7 @@
     align-self: center;
     height: 36px;
     color: var(--ar-dim);
-    font-size: 13.5px;
+    font-size: var(--fs-14);
     text-overflow: ellipsis;
     white-space: nowrap;
     overflow: hidden;
@@ -140,51 +141,65 @@
     border: 1px solid var(--mom-line);
     background: var(--mom-inset);
     color: inherit;
-    border-radius: 7px;
+    border-radius: var(--r-sm);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--fs-13);
     line-height: 1.5;
     padding: 7px 10px;
 }
 .mom-editor textarea { resize: vertical; min-height: 76px; max-height: 40vh; }
-.mom-source { display: block; font-size: 12px; color: var(--ar-dim); margin-top: 6px; }
+.mom-source { display: block; font-size: var(--fs-12); color: var(--ar-dim); margin-top: 6px; }
 .mom-preview { display: flex; gap: 6px; align-items: start; margin-top: 6px; }
-.mom-preview img { border-radius: 6px; object-fit: cover; width: 86px; height: 86px; }
+.mom-preview img { border-radius: var(--r-sm); object-fit: cover; width: 86px; height: 86px; }
 .mom-controls { display: flex; gap: 8px; justify-content: end; margin-top: 10px; }
 .mom-canvas button:disabled { cursor: default; opacity: .5; }
 .mom-canvas [hidden] { display: none !important; }
 .mom-notice,
-.mom-empty { color: var(--ar-dim); text-align: center; font-size: 13px; padding: 48px 0; }
+.mom-empty { color: var(--ar-dim); text-align: center; font-size: var(--fs-13); padding: 48px 0; }
 .mom-notice:empty { display: none; }
 .mom-canvas .mom-notice button,
 .mom-canvas .mom-reply button { color: var(--ar-accent); margin-left: 12px; flex: none; }
 .mom-content > header {
     display: block;
     color: var(--ar-dim);
-    font-size: 12px;
+    font-size: var(--fs-12);
     line-height: 20px;
 }
 .mom-canvas .mom-content > header button {
     color: var(--ar-fg);
-    font-size: 14px;
+    font-size: var(--fs-14);
     font-weight: 600;
     overflow-wrap: anywhere;
 }
-.mom-text { white-space: pre-wrap; font-size: 13.5px; line-height: 1.6; margin-top: 4px; user-select: text; }
+.mom-text { white-space: pre-wrap; font-size: var(--fs-14); line-height: 1.6; margin-top: 4px; user-select: text; }
 .mom-canvas .mom-image { display: block; margin-top: 10px; cursor: zoom-in; max-width: 100%; }
-.mom-image img { display: block; max-width: min(100%, 340px); max-height: 340px; object-fit: contain; border-radius: 8px; }
-.mom-actions { display: flex; gap: 18px; margin-top: 8px; color: var(--ar-dim); font-size: 12px; }
+.mom-image img { display: block; max-width: 100%; max-height: 420px; border-radius: var(--r-md); }
+.mom-image.wide { width: 100%; }
+.mom-image.wide img { width: 100%; object-fit: cover; }
+.mom-canvas .mom-stream-col .mom-news { display: flex; align-items: center; gap: 6px; margin: 14px auto; padding: 5px 14px; border: 1px solid var(--mom-line); border-radius: var(--r-pill); font-size: var(--fs-12); color: var(--ar-accent); }
+.mom-canvas .mom-news:hover { background: var(--ar-raise); }
+.mom-news-list { border-bottom: 1px solid var(--mom-line); padding-bottom: 10px; }
+.mom-canvas .mom-stream-col .mom-news-list button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border-radius: var(--r-md); font-size: var(--fs-13); --mom-size: 28px; }
+.mom-canvas .mom-news-list button:hover { background: var(--ar-raise); }
+.mom-news-list span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mom-news-list time { color: var(--ar-dim); font-size: var(--fs-11); }
+.mom-canvas [data-delete] { color: var(--ar-dim); opacity: 0; }
+.mom-canvas .mom-actions [data-delete] { margin-left: auto; }
+.mom-canvas :is(.mom-post:hover .mom-actions, .mom-line:hover, .mom-post:focus-within .mom-actions, .mom-line:focus-within) [data-delete] { opacity: 1; }
+.mom-canvas [data-delete]:hover { color: var(--ar-outcome-failed) !important; }
+.mom-line { display: flex; align-items: center; gap: 8px; }
+.mom-actions { display: flex; gap: 18px; margin-top: 8px; color: var(--ar-dim); font-size: var(--fs-12); }
 .mom-canvas .mom-actions button { display: inline-flex; gap: 5px; align-items: center; min-height: 24px; min-width: 24px; }
 .mom-canvas .mom-actions [data-direct] { margin-left: auto; color: var(--ar-muted); }
 .mom-canvas .mom-actions [aria-pressed=true] { color: #e95771; }
 .mom-actions [aria-pressed=true] svg { fill: currentColor; }
 .mom-canvas :is(.mom-actions, .mom-author-bar, .mom-content > header, .mom-unread-strip) button:hover,
 .mom-canvas .mom-prompt:hover { color: var(--ar-accent); }
-.mom-reply-well { background: var(--mom-inset); border-radius: 7px; margin-top: 8px; padding: 6px 12px; }
+.mom-reply-well { background: var(--mom-inset); border-radius: var(--r-sm); margin-top: 8px; padding: 6px 12px; }
 .mom-canvas .mom-reply-well button {
     display: block;
     width: 100%;
-    font-size: 12.5px;
+    font-size: var(--fs-13);
     line-height: 1.6;
     padding: 2px 0;
     color: var(--ar-muted);
@@ -193,7 +208,5 @@
 }
 .mom-reply-well b { font-weight: 600; color: var(--ar-fg); }
 .mom-reply-well button:hover b { color: var(--ar-accent); }
-.mom-reply { display: flex; align-items: center; margin-top: 8px; font-size: 13px; }
-.mom-controls .btn { padding: 6px 14px; border-radius: 6px; background: var(--ar-accent); color: var(--ar-bg); font-size: 13px; }
-.mom-controls .btn.quiet { background: none; color: var(--ar-muted); }
+.mom-reply { display: flex; align-items: center; margin-top: 8px; font-size: var(--fs-13); }
 .mom-canvas .mom-more { display: block; margin: 16px auto; color: var(--ar-muted); }

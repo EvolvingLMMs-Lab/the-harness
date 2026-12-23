@@ -140,7 +140,7 @@ function roster(app, presence, members = []) {
 }
 
 function person(p) {
-    return `${renderAvatarHtml(p,{ size:30 })}<span>${esc(p.name || p.id)}</span><small>@${esc(p.id)}</small>`
+    return `${renderAvatarHtml(p,{ size:30 })}<span>${esc(p.name || p.id)}</span>`
 }
 
 function workspaceField(value = '', disabled = false) {

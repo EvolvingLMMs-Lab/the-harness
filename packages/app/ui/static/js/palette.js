@@ -10,12 +10,15 @@ import { SHORTCUTS, GROUPS, label, nameOf, mac } from './keys.js'
 // Rows drawn at once; typing narrows a longer list.
 const ROWS = 60
 
+const FIND_MS = 160
+let found = [], asking = null, wait = null
 let box = null, all = [], shown = [], at = 0, returnTo = null
 
 export const paletteOpen = () => !!box
 export function closePalette() {
     if (!box) return false
     box.remove(); box = null
+    asking?.abort(); clearTimeout(wait)
     if (returnTo && document.contains(returnTo)) returnTo.focus()
     returnTo = null
     return true
@@ -32,11 +35,11 @@ function rank(command, words, whole) {
 function draw() {
     const input = box.querySelector('input'), list = box.querySelector('.pal-list')
     const whole = input.value.trim().toLowerCase(), words = whole.split(/\s+/).filter(Boolean)
-    shown = all.map((c, i) => [rank(c, words, whole), i, c]).filter((r) => r[0] >= 0).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, ROWS).map((r) => r[2])
+    shown = all.map((c, i) => [rank(c, words, whole), i, c]).filter((r) => r[0] >= 0).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, ROWS).map((r) => r[2]).concat(whole ? found : [])
     at = Math.min(at, Math.max(0, shown.length - 1))
     list.innerHTML = shown.length ? shown.map((c, i) => `<div class="po${i === at ? ' on' : ''}" role="option" id="pal-${i}" aria-selected="${i === at}" data-i="${i}">`
         + `<span class="pi">${c.icon ? icon(c.icon, 14) : ''}</span><span class="pt">${esc(c.title)}</span>${c.group ? `<span class="pg">${esc(c.group)}</span>` : ''}${c.keys ? `<kbd>${esc(c.keys)}</kbd>` : ''}</div>`).join('')
-        : `<div class="pal-none">${esc(tt('没有匹配的命令或对话。', 'No command or chat matches.'))}</div>`
+        : `<div class="pal-none">${esc(tt('空', 'Empty'))}</div>`
     input.setAttribute('aria-activedescendant', shown.length ? `pal-${at}` : '')
     const on = list.querySelector('.po.on')
     if (on) on.scrollIntoView({ block: 'nearest' })
@@ -50,18 +53,35 @@ function choose(i) {
 }
 
 // commands: [{title, group, keys, icon, also, run}], in the order to show them with nothing typed.
-export function openPalette(commands) {
+// `find(words, signal)`: more of the same rows, from the host, for what is typed.
+export function openPalette(commands, { find = null } = {}) {
     if (box) { closePalette(); return }
+    found = []
     returnTo = document.activeElement
     all = commands; at = 0
-    const name = tt('命令面板', 'Command palette')
+    const name = tt('搜索与命令', 'Search and commands')
     box = el('div', 'pal-layer', `<div class="pal" role="dialog" aria-modal="true" aria-label="${esc(name)}">`
-        + `<div class="pal-in">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="${esc(tt('输入命令、对话的标题或设置页', 'Type a command, a chat title or a settings page'))}"></div>`
+        + `<div class="pal-in">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="${esc(tt('搜索会话、消息、日程、命令', 'Search chats, messages, events, commands'))}"></div>`
         + `<div class="pal-list" id="pal-list" role="listbox" aria-label="${esc(name)}"></div>`
         + `<div class="pal-foot"><kbd>↑</kbd><kbd>↓</kbd> ${esc(tt('移动', 'move'))} · <kbd>${label('enter')}</kbd> ${esc(tt('执行', 'run'))} · <kbd>Esc</kbd> ${esc(tt('关闭', 'close'))}</div></div>`)
     ;($('.app-body') || $('.app') || document.body).append(box)
     const input = box.querySelector('input')
-    input.addEventListener('input', () => { at = 0; draw() })
+    input.addEventListener('input', () => {
+        at = 0
+        found = []
+        draw()
+        asking?.abort()
+        clearTimeout(wait)
+        const words = input.value.trim()
+        if (!find || !words) return
+        const mine = asking = new AbortController()
+        wait = setTimeout(async () => {
+            const rows = await find(words, mine.signal)
+            if (asking !== mine || mine.signal.aborted || !box) return
+            found = rows || []
+            draw()
+        }, FIND_MS)
+    })
     box.addEventListener('keydown', (e) => {
         if (e.isComposing || e.keyCode === 229) return
         if (e.key === 'ArrowDown') { e.preventDefault(); at = shown.length ? (at + 1) % shown.length : 0; draw() }
@@ -83,12 +103,18 @@ export function openPalette(commands) {
 
 export function openShortcuts() {
     const keys = (s) => s.keys.map((k) => `<kbd>${esc(label(k))}</kbd>`).join(' ')
-    const d = dialog(`<h5>${esc(tt('快捷键', 'Keyboard shortcuts'))}</h5>`
-        + GROUPS.map(([id, zh, en]) => `<div class="kg">${esc(tt(zh, en))}</div><div class="keys">`
-            + SHORTCUTS.filter((s) => s.group === id).map((s) => `<div class="kr"><span>${esc(nameOf(s))}</span><span class="kk">${keys(s)}</span></div>`).join('') + `</div>`).join('')
-        + `<div class="row"><span class="res"></span><button type="button" class="btn" data-default data-dismiss>${esc(tt('关闭', 'Close'))}</button></div>`)
-    d.classList.add('wide')
-    d.querySelector('.btn').onclick = closeDialog
+    const rows = (q) => GROUPS.map(([id, zh, en]) => {
+        const found = SHORTCUTS.filter((s) => s.group === id && [nameOf(s), ...s.keys.map(label)].join(' ').toLowerCase().includes(q))
+        return found.length ? `<div class="kg">${esc(tt(zh, en))}</div><div class="keys">`
+            + found.map((s) => `<div class="kr"><span>${esc(nameOf(s))}</span><span class="kk">${keys(s)}</span></div>`).join('') + '</div>' : ''
+    }).join('') || `<div class="pal-none">${esc(tt('无匹配快捷键', 'No matching shortcuts'))}</div>`
+    const close = tt('关闭', 'Close'), find = tt('搜索快捷键', 'Search shortcuts')
+    const d = dialog(`<header class="dlg-head"><h5>${esc(tt('快捷键', 'Keyboard shortcuts'))}</h5>`
+        + `<input type="search" class="field" placeholder="${esc(find)}" aria-label="${esc(find)}">`
+        + `<button type="button" class="pg-ic" data-dismiss aria-label="${esc(close)}">${icon('close')}</button></header><div class="keys-body">${rows('')}</div>`)
+    d.classList.add('wide', 'has-head')
+    d.querySelector('input').oninput = (e) => { d.querySelector('.keys-body').innerHTML = rows(e.target.value.trim().toLowerCase()) }
+    d.querySelector('[data-dismiss]').onclick = closeDialog
 }
 
 export function buildViewCommands({
