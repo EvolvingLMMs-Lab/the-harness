@@ -1,5 +1,5 @@
-// The app's icons: line drawings on a 16 px grid in the colour of the text around them, square
-// ends like the rest of the design. An icon never stands alone: the button that carries it has
+// The app's icons: line drawings on a 16 px grid in the colour of the text around them, round
+// ends like the rail's. An icon never stands alone: the button that carries it has
 // a name (aria-label) and a tooltip (ui.js ic()).
 
 const PATHS = {
@@ -19,7 +19,7 @@ const PATHS = {
     send: 'M8 13V3M4 7l4-4 4 4',
     plus: 'M8 3v10M3 8h10',
     minus: 'M3 8h10',
-    more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
+    more: 'M3.2 8h.6M7.7 8h.6M12.2 8h.6',
     pin: 'M6 2h4l-.5 5L12 9H4l2.5-2zM8 9v5',
     archive: 'M2 3h12v3H2zM3 6v7h10V6M6.5 9h3',
     trash: 'M3 4h10M6 4V2.5h4V4M4.5 4 5 13.5h6L11.5 4M6.8 6.5v5M9.2 6.5v5',
@@ -35,6 +35,18 @@ const PATHS = {
     menu: 'M2 4h12M2 8h12M2 12h12',
     shield: 'M8 2l5 2v4c0 3-2 5-5 6-3-1-5-3-5-6V4z',
     keyboard: 'M1.5 4h13v8h-13zM4 7h.01M6.7 7h.01M9.3 7h.01M12 7h.01M5 9.5h6',
+    user: 'M8 8a2.8 2.8 0 1 0 0-5.6A2.8 2.8 0 0 0 8 8zM2.8 13.8c.5-2.6 2.5-3.8 5.2-3.8s4.7 1.2 5.2 3.8',
+    chart: 'M2.5 13.5h11M4.5 11V8M8 11V3.5M11.5 11V6',
+    smile: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM5.5 9.5c1.2 1.8 3.8 1.8 5 0M6 6.3v.2M10 6.3v.2',
+    attach: 'M13 7.3l-5.1 5.1a3 3 0 0 1-4.3-4.3l5.3-5.2a2 2 0 0 1 2.8 2.8L6.5 11a1 1 0 0 1-1.4-1.4L9.8 5',
+    mute: 'M4 11V7a4 4 0 0 1 6.5-3.1M12 7v4l1.5 1.5H6M6.5 14.5h3M2 2l12 12',
+    square: 'M3 4h10v8H3z',
+    arrow: 'M3 13 13 3M7 3h6v6',
+    text: 'M3.5 4.5V3h9v1.5M8 3v10M6.3 13h3.4',
+    mosaic: 'M2.5 2.5h11v11h-11zM8 2.5v11M2.5 8h11M5.2 5.2h.01M10.8 10.8h.01',
+    select: 'M2.5 3.5h3v3h-3zM2.5 9.5h3v3h-3zM8 5h6M8 11h6',
+    reply: 'M6 4L2.5 7.5 6 11M2.5 7.5H10a3.5 3.5 0 0 1 3.5 3.5v1',
+    forward: 'M10 4l3.5 3.5L10 11M13.5 7.5H6A3.5 3.5 0 0 0 2.5 11v1',
     clock: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM8 5v3l2 2',
     play: 'M5 3l8 5-8 5z',
     log: 'M4 2h6l3 3v9H4zM6 8h5M6 11h5',
@@ -59,7 +71,7 @@ const PATHS = {
     plugins: 'M6 2v3M10 2v3M4 5h8v3a4 4 0 0 1-8 0zM8 12v2',
     pr: 'M5 3v10M11 13V6a2 2 0 0 0-2-2H7.5M9.5 2L7.5 4l2 2M5 3a1.2 1.2 0 1 0 0 .01M5 13a1.2 1.2 0 1 0 0 .01M11 13a1.2 1.2 0 1 0 0 .01',
     chat: 'M2.5 3h11v8H6.5L3.5 13.5V11h-1z',
-    moreVert: 'M8 3.5h.01M8 8h.01M8 12.5h.01',
+    moreVert: 'M8 3.2v.6M8 7.7v.6M8 12.2v.6',
     maximize: 'M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3',
     minimize: 'M6 3v3H3M10 3v3h3M13 10h-3v3M3 10h3v3',
     cut: 'M6.3 4.5a1.8 1.8 0 1 1-3.6 0a1.8 1.8 0 0 1 3.6 0M6.3 11.5a1.8 1.8 0 1 1-3.6 0a1.8 1.8 0 0 1 3.6 0M6 5.5l7.5 6.5M6 10.5l7.5-6.5',
@@ -80,6 +92,6 @@ export function icon(name, size = 16) {
     const filled = FILLED[name]
     const d = filled || PATHS[name] || ''
     return `<svg class="i" viewBox="0 0 16 16" width="${size}" height="${size}" aria-hidden="true" focusable="false"`
-        + (filled ? ` fill="currentColor" stroke="none"` : ` fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"`)
+        + (filled ? ` fill="currentColor" stroke="none"` : ` fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"`)
         + `><path d="${d}"/></svg>`
 }

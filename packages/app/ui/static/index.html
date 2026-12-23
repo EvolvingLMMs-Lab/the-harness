@@ -7,8 +7,9 @@
 <link rel="icon" type="image/svg+xml" href="/static/app/icon.svg">
 <link rel="icon" type="image/png" sizes="64x64" href="/static/app/icon-64.png">
 <script>
-    // the theme before the first paint: the system's, until the page reads general.theme
-    document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+    // the theme before the first paint: the last one drawn, until the page reads general.theme
+    let theme; try { theme = localStorage.getItem('harness.theme') } catch {}
+    document.documentElement.dataset.theme = theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
 </script>
 <link rel="stylesheet" href="/static/app/archive/archive.css">
 <link rel="stylesheet" href="/static/app/tokens.css">
@@ -17,14 +18,14 @@
 <link rel="stylesheet" href="/static/app/app.css">
 <link rel="stylesheet" href="/static/app/unified_shell.css">
 <link rel="stylesheet" href="/static/app/talk.css">
+<link rel="stylesheet" href="/static/app/room_access.css">
+<link rel="stylesheet" href="/static/app/shared_preview.css">
 <link rel="stylesheet" href="/static/app/moments.css">
 <link rel="stylesheet" href="/static/app/partner_studio.css">
 <link rel="stylesheet" href="/static/app/modules_workbench.css">
-<script src="/static/app/vendor/highlight.min.js"></script>
-<script src="/static/app/vendor/katex/katex.min.js"></script>
-<script src="/static/app/vendor/xterm.js"></script>
-<script src="/static/app/vendor/xterm-addon-fit.js"></script>
+<script defer src="/static/app/vendor/highlight.min.js"></script>
+<script defer src="/static/app/vendor/katex/katex.min.js"></script>
 <script type="module" src="/static/app/js/app.js"></script>
 </head>
-<body></body>
+<body><div class="boot"><i></i><i></i><i></i></div></body>
 </html>

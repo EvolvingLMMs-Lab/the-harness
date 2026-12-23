@@ -28,6 +28,16 @@ test('opaque IDs, duplicate rows and mixed timestamp formats preserve chronologi
     assert.deepEqual(filterMomentsByAuthor(result.posts, null), result.posts)
 })
 
+test('duplicate moment pages retain a missing marker without overriding a newer explicit false', () => {
+    const a = row('A', 'x', 3)
+    const shared = { ...a, created_at:2, has_shared_artifact:true }
+    const get = newer => timeline({ moments:[newer, shared] }).posts[0]
+    assert.equal(get(a).has_shared_artifact, true)
+    assert.equal(get({ ...a, has_shared_artifact:false }).has_shared_artifact, false)
+    assert.notEqual(get({ ...a, author_id:'B' }).has_shared_artifact, true)
+    assert.equal(a.has_shared_artifact, undefined)
+})
+
 test('latest row reflects read watermark, viewing pins an author and new posts reappear', () => {
     const stream = [row('owner', 'o', 3), row('A', 'a', 2, false), row('A', 'b', 1)]
     assert.deepEqual(authors(stream), [])
@@ -49,7 +59,8 @@ test('only a single locally resolved picture is displayed, never a raw world URI
     assert.equal(image('/api/app/attachments/123'), origin + '/api/app/attachments/123')
     assert.equal(image('data:image/png;base64,AAAA'), 'data:image/png;base64,AAAA')
     for (const uri of ['world://item', '//elsewhere/static/x', 'data:image/svg+xml;base64,AAAA',
-        'javascript:void(0)', '/static/../path', '']) assert.equal(image(uri), '')
+        'javascript:void(0)', '/static/../path', '/api/app/artifact-preview?moment_id=other',
+        '/api/app/attachments/../moments', '']) assert.equal(image(uri), '')
     assert.equal(image('/static/1.png', 'video'), '')
 })
 
@@ -89,4 +100,33 @@ test('duplicate writes are suppressed until settled, failures retain the retry p
     await assert.rejects(pending)
     assert.equal((await act('publish', { text: 'retry' })).data.id, 'ok')
     assert.equal(n, 2)
+})
+
+test('only resolve a DM to the displayed author, original post and a real chat', async () => {
+    const { matchesDirect } = await import('./moments_logic.js')
+    const p = row('reed', 'm-10', 11)
+    const r = { ok: true, peer_id: 'reed', source_moment_id: 'm-10', chat_id: 'main' }
+    assert.ok(matchesDirect(p, r))
+    for (const bad of [{ peer_id:'luna' }, { chat_id:' ' }, { chat_id: 1 }, { ok:false }, { source_moment_id:'other' }])
+        assert.equal(matchesDirect(p, { ...r, ...bad }), false)
+    assert.equal(matchesDirect({ ...p, author_id:'owner' }, { ...r, peer_id:'owner' }), false)
+})
+
+test('per-post read receipts require visibility and match only the selected timeline', async () => {
+    const { visibleUnread } = await import('./moments_logic.js')
+    const posts = [row('b','1',3), row('a','2',2), row('b','3',1,false), row('b','4',0)]
+    const entries = posts.map(p => ({ target: { dataset:{ moment:p.id }, isConnected:true },
+        isIntersecting:true, intersectionRect:{ width:100, height:24 } }))
+    const seen = new Set(['4'])
+    assert.deepEqual(visibleUnread(entries, posts, 'b', seen), ['1'])
+    assert.deepEqual(visibleUnread(entries, posts, 'a', seen), ['2'])
+    assert.deepEqual(visibleUnread(entries, posts, null, seen), [])
+    entries[0].target.isConnected = false
+    entries[1].intersectionRect.height = 0
+    assert.deepEqual(visibleUnread(entries, posts, 'b', seen), [])
+    assert.deepEqual(visibleUnread(entries, posts, 'a', seen), [])
+})
+
+test('an unsuccessful application response cannot be projected as a timeline', () => {
+    assert.equal(timeline({ ok:false, moments:[] }), null)
 })

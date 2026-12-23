@@ -192,11 +192,10 @@ test('filterIdentities matches resolved model_name in addition to id and name', 
     assert.deepEqual(filterIdentities(ids, 'opus', 'gemini').map((x) => x.id), ['claude'])
 })
 
-test('SSOT: both app.js and settings.js Ghost Bot menus use identitySubtitle', () => {
+test('SSOT: the Ghost Bot menu uses identitySubtitle', () => {
     const appJs = readFileSync(resolve(here, 'app.js'), 'utf8')
     const settingsJs = readFileSync(resolve(here, 'settings.js'), 'utf8')
     assert.ok(appJs.includes('identitySubtitle('), 'app.js must use identitySubtitle')
-    assert.ok(settingsJs.includes('identitySubtitle('), 'settings.js must use identitySubtitle')
     assert.ok(!appJs.includes('[i.id, i.model'), 'app.js must not render raw i.model in Ghost Bot menu')
     assert.ok(!settingsJs.includes('[i.id, i.model'), 'settings.js must not render raw i.model in Settings Ghost Bot picker')
 })

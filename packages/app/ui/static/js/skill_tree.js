@@ -1294,8 +1294,30 @@ export function wireSkillTreeViewport(container, layout, opts = {}) {
         }
     }
 
+    // Two names on one line that would touch: the later one goes a line lower.
+    let labelSize = 0
+    const apart = (size) => {
+        const placed = []
+        for (const text of vp.querySelectorAll?.('.st-lbl-text') || []) {
+            const at = /translate\(\s*([-\d.]+)[ ,]+([-\d.]+)/.exec(text.closest('.st-node')?.getAttribute('transform') || '')
+            if (!at) continue
+            const half = Array.from(text.textContent).reduce((w, ch) => w + (ch.charCodeAt(0) > 255 ? 1 : .56), 0) * size / 2
+            const x = Number(at[1]), y = Number(at[2]) + Number(text.getAttribute('y'))
+            let drop = 0
+            while (placed.some((p) => Math.abs(p.x - x) < p.half + half + 4 && Math.abs(p.y - y - drop) < size * 1.1)) drop += size * 1.15
+            text.setAttribute('dy', drop.toFixed(1))
+            placed.push({ x, y: y + drop, half })
+        }
+    }
+
     const apply = () => {
         vp.setAttribute('transform', `translate(${state.tx.toFixed(1)} ${state.ty.toFixed(1)}) scale(${state.scale.toFixed(3)})`)
+        // names keep a readable size when the whole tree is fitted into the stage
+        const size = Math.max(11, 11 / state.scale)
+        if (size === labelSize) return
+        labelSize = size
+        vp.style.setProperty('--st-label', `${size.toFixed(2)}px`)
+        apart(size)
         if (zoomLabel) zoomLabel.textContent = `${Math.round(state.scale * 100)}%`
     }
 

@@ -2000,7 +2000,8 @@ test('handoff receipt replaces the queued output in place and does not add a bub
             { seq: 1, event: 'action', verb: 'commons', args: { op: 'rooms' }, time: 100 },
             { seq: 2, event: 'outcome', verb: 'commons', end: 'done', result: { ok: true, rooms: ['lounge'] }, time: 101 },
         ], { name: 'Harness' })
-        assert.match(other[0], /<pre>/)
+        assert.doesNotMatch(other[0], /<pre[^>]*>[^<]*&quot;ok&quot;/, 'the record as kept is copied, not shown')
+        assert.match(other[0], /data-act="raw-copy"/)
         assert.doesNotMatch(other[0], /handoff-receipt/)
 
         const plain = rows([
@@ -2016,7 +2017,7 @@ test('handoff receipt replaces the queued output in place and does not add a bub
             { seq: 1, event: 'action', verb: 'register', time: 100 },
             { seq: 2, event: 'outcome', verb: 'register', end: 'done', result: { ok: true, action_id: '#non-handoff', delivery_status: 'queued', note: 'queued elsewhere' }, time: 101 },
         ], { name: 'Harness' })
-        assert.match(nonHandoffQueued[0], /<pre>/)
+        assert.match(nonHandoffQueued[0], /<pre/)
         assert.match(nonHandoffQueued[0], /queued elsewhere/)
         assert.doesNotMatch(nonHandoffQueued[0], /handoff-receipt/)
         assert.doesNotMatch(nonHandoffQueued[0], /data-action-id/)

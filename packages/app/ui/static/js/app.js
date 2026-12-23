@@ -16,9 +16,10 @@
 // otherwise. The list, the life and the approvals are asked every 1.5 s; usage and the models
 // every 10 s. With the page closed the life goes on.
 import { mountUnifiedShell } from './unified_shell.js'
+import { isPartnerPage } from './shell_logic.js'
 import { SHELL_PAGES } from './shell_logic.js'
-import { get, post, failed, onReach, unreachable, agent, sessionKey } from './api.js'
-import { esc, tt, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
+import { get, post, failed, onReach, unreachable, agent } from './api.js'
+import { esc, tt, when, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import * as models from './models.js'
@@ -40,7 +41,7 @@ import * as commons from './commons.js'
 import * as customizations from './customizations.js'
 import * as onboarding from './onboarding.js'
 import { openBotWizard } from './bot_wizard.js'
-import { renderAvatarHtml } from './avatars.js'
+import { refreshPortraitTheme, renderAvatarHtml } from './avatars.js'
 import * as update from './update.js'
 import * as titlebar from './titlebar.js'
 import * as sash from './sash.js'
@@ -53,7 +54,7 @@ import * as plugins from './plugins.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
 // list, the life and the approvals; of usage and the models.
-const LIVE_MS = 250, IDLE_MS = 1500, LIST_MS = 1500, SLOW_MS = 10000
+const LIVE_MS = 250, IDLE_MS = 1500, LIST_MS = 1500, SLOW_MS = 60000, USAGE_MS = 5000
 // After something was sent or stopped, the chat is read at the fast pace this long whatever it says.
 const EXPECT_MS = 4000
 // Standard cursor pagination page size (initial load and scroll-up history fetch).
@@ -181,7 +182,9 @@ function theme(choice) {
     const system = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
     const next = choice === 'light' || choice === 'dark' ? choice : system
     document.documentElement.dataset.theme = next
+    try { localStorage.setItem('harness.theme', next) } catch { /* the next start follows the system */ }
     syncWidgetThemes(next)
+    refreshPortraitTheme(app.identities)
 }
 const narrow = () => matchMedia('(max-width: 699px)').matches
 
@@ -575,10 +578,7 @@ function ensureChatStream() {
     if (chatStream && streamKey === want && chatStream.readyState !== EventSource.CLOSED) return
     closeChatStream()
     streamKey = want
-    const tok = sessionKey()
-    const u = `/api/agent/stream?identity=${encodeURIComponent(id)}&chat=${encodeURIComponent(chat)}&after=${app.last[chat] || 0}&slim=1`
-        + (tok ? `&token=${encodeURIComponent(tok)}` : '')
-    const es = new EventSource(u)
+    const es = agent.chatStream(id, chat, app.last[chat] || 0)
     chatStream = es
     es.onopen = () => { if (chatStream === es && epoch === identityEpoch) streamUp = true }
     es.addEventListener('chat', (ev) => {
@@ -699,13 +699,19 @@ app.newChat = () => newChat()
 app.say = (text) => composer.send(app, text)
 app.focusComposer = () => composer.focus()
 app.openSettings = (section, opts = null) => { settings.open(app, section, false, opts); panel.syncNativeBrowser(app) }
-app.openSettingsFor = (section, identityId, opts = null) => { settings.openFor(app, section, identityId, opts); panel.syncNativeBrowser(app) }
+app.openSettingsFor = async (section, identityId, opts = null) => {
+    const row = app.identities.find((i) => i.id === identityId)
+    // A partner's pages follow the partner in use, except for a retired one, which cannot be.
+    if (row && !row.moved && row.id !== app.identity.id) await app.switchIdentity(row.id, { destination: () => 'customize', tab: section })
+    else await settings.openFor(app, section, identityId, opts)
+    panel.syncNativeBrowser(app)
+}
 
 // Whether a model is usable changed (the first run ended, a model was chosen): the composer says it.
 app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
 
 // ── the views ──
-function openCalendar() {
+function openCalendar(at = {}) {
     userNavigated = true
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
@@ -714,7 +720,7 @@ function openCalendar() {
     app.view = 'calendar'; root.dataset.view = 'calendar'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
     settings.closeSettings(app); sidebar.draw(app)
-    return calendar.open(app)
+    return calendar.open(app).then(() => at.event && calendar.locate(at.event))
 }
 function openCommons(tab = null) {
     userNavigated = true
@@ -729,18 +735,21 @@ function openCommons(tab = null) {
 }
 function openCustomizations(tab = null, opts = {}) {
     userNavigated = true
-    const mapped = customizations.settingsTargetForTab(tab)
-    if (mapped) {
-        return app.openSettings(mapped, opts)
-    }
+    const id = customizations.settingsTargetForTab(tab) || tab || 'tree', own = isPartnerPage(id)
+    if (id === 'packages') return app.openSettings(id, opts)
+    const kept = settings.isDirty() && !settings.isOverlay() && own && id === app.shell?.tab
+    if (settings.isDirty() && !kept) return settings.guardSettingsUnsaved().then((ok) => ok && openCustomizations(tab, opts))
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
-    app.shell?.show('customize', tab || 'tree')
+    app.shell?.show('customize', id)
     app.view = 'customizations'; root.dataset.view = 'customizations'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
-    settings.closeSettings(app); sidebar.draw(app)
-    if (app.shell && (tab === 'appearance' || tab === 'modules')) return app.shell.drawTab()
+    if (kept) { app.section = id; return }
+    if (!own || settings.isOverlay()) settings.closeSettings(app)
+    sidebar.draw(app)
+    if (own) return settings.open(app, id, false, opts)
+    if (app.shell && (id === 'appearance' || id === 'modules')) return app.shell.drawTab()
     return customizations.open(app, 'tree', opts)
 }
 // Message and moment pages have no active workspace composer or native webview.
@@ -971,6 +980,16 @@ function resetIdentitySessionState(nextIdentity = null) {
     return identityEpoch
 }
 
+function avatarFields(current) {
+    return {
+        avatar_source: current.avatar_source,
+        iris_skin: current.iris_skin,
+        iris_mounts: current.iris_mounts,
+        has_avatar: !!current.has_avatar,
+        avatar_mtime: current.avatar_mtime || 0,
+    }
+}
+
 async function loadIdentity(preloaded) {
     const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
     const raw = Array.isArray(rows) ? rows : rows.identities || []
@@ -984,11 +1003,7 @@ async function loadIdentity(preloaded) {
             model: current.model || '',
             effort: current.effort || '',
             model_options: current.model_options || null,
-            avatar_preset: current.avatar_preset,
-            iris_skin: current.iris_skin,
-            iris_mounts: current.iris_mounts,
-            has_avatar: !!current.has_avatar,
-            avatar_mtime: current.avatar_mtime || 0,
+            ...avatarFields(current),
             moved: !!current.moved,
         }
         if (prevId && prevId !== current.id) resetIdentitySessionState(next)
@@ -1027,7 +1042,7 @@ function idMenu(anchor) {
     })
 }
 
-async function useIdentity(id, { destination } = {}) {
+async function useIdentity(id, { destination, tab } = {}) {
     const r = await post('/api/agent/identity', { action: 'use', id })
     if (!r.ok) return said(r)
     rememberIdentityChat(app.identity && app.identity.id, app.chat)
@@ -1048,7 +1063,7 @@ async function useIdentity(id, { destination } = {}) {
     slow({ skipIdentities: true })
     if (page !== 'work') {
         app.chat = savedChat
-        if (page === 'customize') openCustomizations(app.shell.tab)
+        if (page === 'customize') openCustomizations(tab || app.shell.tab)
         else if (page === 'calendar') openCalendar()
         else app.openSocial(page)
         await listTask
@@ -1115,6 +1130,7 @@ async function newIdentity(initial = {}) {
 app.newIdentity = newIdentity
 
 // ── following the life: the list, the life, the approvals ──
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 let ticking = null
 function tick() {
     if (!ticking) {
@@ -1167,8 +1183,37 @@ async function list() {
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
     else if (app.view === 'commons') { commons.refresh(app) }
 }
+// The host says when something changed; nothing is read again until it does. The first answer comes
+// before the first reads, so a change made meanwhile is not missed. Without an answer (the host is
+// restarting, or older than this page) the list is read at an interval and says why it cannot be.
+async function follow() {
+    const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b)
+    let seen = null, started = false, slowAt = Date.now()
+    for (;;) {
+        const id = app.identity.id
+        const now = id && !app.identity.moved ? await agent.pulse(id, seen?.token, { signal: identitySignal() }) : null
+        if (app.identity.id !== id) continue
+        if (!now) { seen = null; await sleep(LIST_MS); await tick(); continue }
+        const before = seen
+        seen = now
+        if (!before) {
+            app.shell?.changed(now, null, started)
+            started = true
+            continue
+        }
+        if (before.token === now.token) continue
+        app.shell?.changed(now, before)
+        if (now.chats[id] !== before.chats[id] || differs(now.life, before.life) || differs(now.approvals[id], before.approvals[id])
+            || (app.view === 'commons' && now.commons !== before.commons)) {
+            await tick()
+            if (Date.now() - slowAt > USAGE_MS && !app.life.busy?.length) { slowAt = Date.now(); slow() }
+        }
+        await sleep(LIVE_MS) // a reply being written moves the stamp many times a second
+    }
+}
 async function slow({ skipIdentities = false } = {}) {
-    const id = app.identity.id
+    const snapshot = app.identity
+    const id = snapshot.id
     if (!id) return
     if (app.identity.moved) {
         if (!skipIdentities) {
@@ -1193,12 +1238,13 @@ async function slow({ skipIdentities = false } = {}) {
     if (app.identity.id !== id) return
     app.usage = usage || app.usage
     if (learned && Array.isArray(learned.skills)) app.skills = learned.skills
-    if (idRows) {
+    if (idRows && snapshot === app.identity) {
         const raw = Array.isArray(idRows) ? idRows : idRows.identities || []
         app.identities = sortIdentities(raw, app.identity.id)
+        const active = app.identities.find(i => i.id === id)
+        if (active) app.identity = { ...app.identity, ...avatarFields(active) }
         app.refreshShell?.()
     }
-    app.shell?.poll()
     const cur = app.identities.find((x) => x.id === id)
     if (cur && app.usage) {
         if (app.usage.budget_available === false || app.usage.today?.budget_available === false) {
@@ -1303,11 +1349,11 @@ app.editingQueueId = (chat = app.chat) => composer.editingQueueId(app, chat)
 
 // The frame again in the page's language, on the view that was open.
 function redraw() {
-    const section = app.section
+    const section = settings.isOverlay() ? app.section : null
     const tab = app.shell?.tab
     if (app.view === 'chat') composer.leave(app)
     frame()
-    if (app.shell) mountUnifiedShell(app)
+    if (app.shell) mountUnifiedShell(app, app.shell.page)
     composer.show(app)
     sidebar.draw(app); drawChat(); panel.render(app); panel.syncTerminal(app)
     if (app.view === 'calendar') openCalendar()
@@ -1426,7 +1472,26 @@ async function openLogs(seq) {
     copyButton.onclick = () => copy(text)
 }
 
-// ── the palette: every place and action by name ──
+// ── the palette: every place and action by name, and what was said or planned anywhere ──
+async function findEverywhere(words, signal) {
+    const got = await agent.find(words, { signal })
+    if (!got) return []
+    const name = (id) => { const i = app.identities.find((x) => x.id === id); return (i && i.name) || id }
+    const own = new Set(app.chats.map((c) => c.chat))
+    return [
+        ...got.chats.filter((c) => c.identity !== app.identity.id || !own.has(c.chat)).map((c) => ({ title: c.title, icon: 'folder', group: name(c.identity), run: () => app.shell?.openWork(c.identity, c.chat) })),
+        ...got.messages.map((m) => ({
+            title: m.text, icon: m.room ? 'chat' : m.chat === 'main' ? 'chat' : 'folder',
+            group: `${m.room ? '#' + m.title : m.chat === 'main' ? name(m.identity) : `${name(m.identity)} · ${m.title}`} · ${when(m.time, { brief: true })}`,
+            run: async () => {
+                if (m.room || m.chat === 'main') return app.shell?.reveal(m)
+                await app.shell?.openWork(m.identity, m.chat)
+                thread.focusRecord(m.seq)
+            },
+        })),
+        ...got.events.map((e) => ({ title: e.title, icon: 'calendar', group: `${name(e.identity)} · ${when(e.start, { brief: true })}`, run: () => app.shell?.openEvent(e) })),
+    ]
+}
 function commands() {
     const go = tt('前往', 'Go to'), act = tt('操作', 'Action'), look = tt('外观', 'Appearance')
     const inChat = app.view === 'chat' && !app.section
@@ -1450,7 +1515,7 @@ function commands() {
             openCommons,
             openTree: () => openCustomizations('tree'),
             openCustomizations,
-            openSettings: () => settings.open(app, app.section || 'general'),
+            openSettings: () => settings.open(app, 'general'),
             settingsKeys: keys.keysOf('settings'),
         }),
         { title: tt('收起或展开左栏', 'Hide or show the sidebar'), group: act, icon: 'sidebar', keys: keys.keysOf('sidebar'), run: sideToggle },
@@ -1464,9 +1529,9 @@ function commands() {
         ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme dark light 主题', run: () => setGeneral('theme', id) })),
         ...plugins.paletteCommands(),
         ...languages.map(([id, zh, en]) => ({ title: tt(`语言：${zh}`, `Language: ${en}`), group: look, also: 'language 语言', run: () => setGeneral('language', id) })),
-        ...app.identities.filter((i) => i.id !== app.identity.id).map((i) => (i.moved
-            ? { title: tt(`重新启用身份 ${i.name || i.id}`, `Re-enable identity ${i.name || i.id}`), group: tt('身份', 'Identity'), also: i.id, run: () => app.openSettingsFor('profile', i.id) }
-            : { title: tt(`切换到身份 ${i.name || i.id}`, `Switch to identity ${i.name || i.id}`), group: tt('身份', 'Identity'), also: i.id, run: () => useIdentity(i.id) })),
+        ...app.identities.map((i) => (i.moved
+            ? { title: tt(`重新启用 ${i.name || i.id}`, `Re-enable ${i.name || i.id}`), group: tt('伙伴', 'Partner'), also: i.id, run: () => app.openSettingsFor('profile', i.id) }
+            : { title: i.name || i.id, group: tt('伙伴', 'Partner'), icon: 'user', also: i.id, run: () => app.shell?.openDirect(i.id) })),
         ...app.chats.map((c) => ({ title: sidebar.title(c), group: tt('对话', 'Chat'), also: c.chat, run: () => openChat(c.chat) })),
     ]
 }
@@ -1556,6 +1621,7 @@ function actions() {
         const name = n.dataset.arg || 'implementation_plan.md'
         await composer.send(app, tt(`已批准 ${name}，请按方案开始实施。`, `Approved ${name}. Please proceed with implementation.`))
     })
+    on('raw-copy', (n) => copy(n.dataset.raw, tt('已复制', 'Copied')))
     on('msg-copy', (n) => { const r = record(n.dataset.arg); if (r && r.text) copy(r.text, tt('已复制', 'Copied')) })
     on('msg-fork', (n) => app.forkChat(app.chat, { seq: n.dataset.arg }))
     on('msg-rewind', (n) => rewindTo(n.dataset.arg))
@@ -1664,9 +1730,10 @@ function actions() {
 
 function shortcuts() {
     for (const page of SHELL_PAGES) keys.bind('page-' + page.id, () => app.shell?.go(page.id))
-    keys.bind('palette', () => openPalette(commands()))
+    keys.bind('palette', () => openPalette(commands(), { find: findEverywhere }))
+    keys.bind('capture', () => app.shell?.screenshot())
     keys.bind('shortcuts', openShortcuts)
-    keys.bind('settings', () => (app.section ? settings.closeSettings(app) : settings.open(app, 'general')))
+    keys.bind('settings', () => (settings.isOverlay() ? settings.closeSettings(app) : settings.open(app, 'general')))
     keys.bind('new-chat', newChat)
     keys.bind('sidebar', sideToggle)
     keys.bind('tools', () => { if (app.view === 'chat' && !app.section) panel.toggle(app) })
@@ -1689,7 +1756,7 @@ function shortcuts() {
     keys.onEscape(46, () => sidebar.escape(app))
     keys.onEscape(50, () => thread.closeFind())
     keys.onEscape(55, () => app.view === 'calendar' && !app.section && calendar.escape())
-    keys.onEscape(60, () => { if (!app.section) return false; settings.closeSettings(app); return true })
+    keys.onEscape(60, () => { if (!settings.isOverlay()) return false; settings.closeSettings(app); return true })
     keys.onEscape(65, () => { if (!panel.isOpen() || matchMedia('(min-width: 1040px)').matches) return false; panel.closePanel(app); return true })
     keys.onEscape(70, () => { const root = $('.app'); if (!root.classList.contains('side-open')) return false; root.classList.remove('side-open'); return true })
     keys.onEscape(90, () => { if (app.view !== 'chat' || !app.busy(app.chat)) return false; composer.stop(app); return true })
@@ -1715,7 +1782,13 @@ async function main() {
     sash.start()
     wireActions(document); tips(document); contextmenu.mount(app)
     onReach(reach)
+    const query = new URLSearchParams(location.search), view = query.get('view'), chat = query.get('chat')
+    // The shell is there before any chat or partner is read: a start fills it, and never swaps it.
+    const firstPage = view === 'calendar' || view === 'moments' ? view
+        : chat || (view && view.startsWith('commons')) ? 'work' : view === 'tree' || view === 'customize' || (view && view.startsWith('customizations')) ? 'customize' : 'messages'
+    if (firstPage === 'messages' || firstPage === 'moments') app.view = firstPage
     frame()
+    mountUnifiedShell(app, firstPage)
     plugins.initEarly(app)
     // the app's name on this channel (The Harness Dev on the dev channel), where the page shows it
     get('/api/app').then((s) => { if (s && s.product) { document.title = s.product; const mode = $('.pg-mode'); if (mode) mode.textContent = s.product } })
@@ -1723,6 +1796,7 @@ async function main() {
     await plugins.sync(app)
     if (!app.identity.id) {
         // No identity to show: the host says why (a package it left out, or the request's own failure).
+        app.view = 'chat'; app.shell.show('work')
         const host = (await get('/api/host')) || {}
         const left = Object.values(host.problems || {})
         $('.pg-feed').innerHTML = problem(left.length ? { error: left.join(' · ') }
@@ -1730,10 +1804,8 @@ async function main() {
         { title: tt('无法启动', 'Failed to start'), retry: 'reload' })
         return
     }
+    follow()
     await tick()
-    mountUnifiedShell(app)
-    const view = new URLSearchParams(location.search).get('view')
-    const chat = new URLSearchParams(location.search).get('chat')
     if (!userNavigated) {
         const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats, { draftId: DRAFT_CHAT })
         if (!chat && (!view || view === 'messages' || view === 'moments')) {
@@ -1746,9 +1818,8 @@ async function main() {
         else if (view === 'tree' || (view && view.startsWith('customizations'))) openCustomizations(view === 'tree' ? 'tree' : (view.split(':')[1] || null))
         else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
     }
-    const slowInit = slow()
-    await slowInit
-    setInterval(tick, LIST_MS); setInterval(slow, SLOW_MS)
+    await slow()
+    setInterval(slow, SLOW_MS)
     let lastFocusOverviewRefreshAt = 0
     const refreshOverviewOnFocus = () => {
         if (document.hidden || app.view !== 'chat' || app.section || !app.identity.id || app.isDraft(app.chat)) return

@@ -25,7 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlencode, urlparse
 
 from harness import sdk
 from harness.sdk import hidden_window_kwargs
@@ -109,6 +109,7 @@ def persona(server, body):
             "avatar_preset": row.get("avatar_preset") or "ghost-cyan",
             "has_avatar": bool(row.get("has_avatar")),
             "avatar_mtime": float(row.get("avatar_mtime") or 0.0),
+            **{key: row[key] for key in ("avatar_source", "iris_skin", "iris_mounts") if key in row},
             "files": [{"name": name, "text": (folder / name).read_text(encoding="utf-8")
                        if (folder / name).is_file() else ""} for name in PERSONA]}
 
@@ -126,7 +127,7 @@ def moments(server, body):
     request = dict(body)
     writing = request.pop("_write", None) is True
     if writing:
-        if request.get("op") not in ("publish", "like", "comment", "mark_read", "open_dm"):
+        if request.get("op") not in ("publish", "like", "comment", "delete", "delete_comment", "mark_read", "open_dm"):
             raise ValueError("unknown moments operation")
         request["actor_id"] = "owner"
     else:
@@ -138,7 +139,61 @@ def moments(server, body):
         if writing:
             raise ValueError("moments service is unavailable")
         return {"available": False}
-    return fn(server, request)
+    return _pictures_by_address(fn(server, request))
+
+
+def _pictures_by_address(answer):
+    """A timeline is read again at every change: its pictures travel once, from an address of their
+    own (moment_media), instead of inside every answer."""
+    if not isinstance(answer, dict):
+        return answer
+
+    def plain(post):
+        media = post.get("media")
+        if not isinstance(media, list):
+            return post
+        return {**post, "media": [
+            {**row, "uri": "/api/app/moment_media?" + urlencode({"name": row["media_file"]})}
+            if isinstance(row, dict) and row.get("media_file") else row for row in media]}
+
+    changed = {key: [plain(post) for post in answer[key]] for key in ("moments", "posts") if answer.get(key) and isinstance(answer[key], list)}
+    if isinstance(answer.get("moment"), dict):
+        changed["moment"] = plain(answer["moment"])
+    return {**answer, **changed} if changed else answer
+
+
+def moment_media(server, body):
+    fn = _agent("moment_media")
+    if fn is None:
+        raise ValueError("moments service is unavailable")
+    return fn(server, body)
+
+
+def artifact_preview(server, body):
+    """Look up a share by its source ID only. Visibility and file authorization live in agent."""
+    fields = set(body) - {"viewer"}
+    if fields not in ({"moment_id"}, {"message_id"}):
+        raise ValueError("expected one share source")
+    key = fields.pop()
+    ref = body[key]
+    if (not isinstance(ref, str) or ref.startswith(("seq:", "pending:"))
+            or not re.fullmatch(r"[\w-][\w.:-]{0,255}", ref)):
+        raise ValueError("invalid share ID")
+
+    lookup = _agent("artifact_preview")
+    result = lookup(server, {"viewer": "owner", key: ref}) if lookup else None
+    # Keep local URIs, raw HTML, file bodies and internal error details out of the desktop response.
+    data = {"ok": False}
+    if not isinstance(result, dict) or result.get("error") == "browser_object_unavailable":
+        data["available"] = False
+    elif (result.get("ok") is True and result.get("source_kind") == key.removesuffix("_id")
+          and result.get("source_id") == ref):
+        data = {k: result[k] for k in ("ok", "source_kind", "source_id", "title",
+                                      "preview_event_id", "opened_by_agent", "mime", "captured_at")
+                if k in result and isinstance(result[k], (str, bool, int, float, type(None)))}
+        data["text_excerpt"] = str(result.get("text_excerpt") or "")[:2000]
+    return (json.dumps(data, allow_nan=False).encode(), "application/json; charset=utf-8",
+            [("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "default-src 'none'")])
 
 
 def _runtime_asset(filename):
@@ -1600,7 +1655,6 @@ def artifact(server, body):
     or serve its raw bytes with strict CSP and nosniff when `raw=1`. Markdown media may
     opt into an exact project-root lookup with `project_fallback=1`."""
     import hashlib
-    from urllib.parse import urlencode
 
     identity = _one(body, "identity")
     chat = _one(body, "chat") or "main"
@@ -1839,7 +1893,7 @@ def background(server):
     return _AppBackgroundService(server)
 
 
-api = {"moments": moments,
+api = {"moments": moments, "moment_media": moment_media, "artifact-preview": artifact_preview,
        "iris_projection_runtime.mjs": _runtime_asset("iris_projection_runtime.mjs"),
        "embodiment_runtime.mjs": _runtime_asset("embodiment_runtime.mjs"),
        "elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": rules, "skill": skill, "place": place,

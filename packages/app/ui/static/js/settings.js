@@ -1,19 +1,18 @@
 // Settings shell (SSOT aligned with src/harness/settings.py CATALOG_PAGES):
-//   - Two explicit scopes in the left rail: Global (this computer) and Identity (selected agent).
+//   - Two places for a page: the Settings overlay (this computer) and the Customize stage (a partner).
 //   - Top search bar filters all shown settings live and renders interactive rows inline.
-//   - Compact searchable Identity Switcher (sorted: current -> recently active -> name) with
-//     quick "New identity…" action replaces the old flat alphabetical button strip.
 //   - Legacy section aliases (permissions, computer, packages, connectors, personalization, data)
 //     resolve cleanly so every in-app entry point keeps working.
-import { esc, tt, language, sectionName, GLOBAL_SECTIONS, IDENTITY_SECTIONS } from './i18n.js'
+import { esc, tt, language, sectionName, GLOBAL_SECTIONS } from './i18n.js'
 import { get as fetchJson, post, failed } from './api.js'
-import { $, $$, on, loading, problem, dialogOpen, menu, menuOpen, empty, confirm } from './ui.js'
+import { $, $$, on, loading, problem, dialogOpen, menuOpen, empty, confirm } from './ui.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
 import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
 import { prefs } from './prefs.js'
-import { resolveSection, isIdentityPage, sortIdentities, searchSettings, identitySubtitle } from './settings_logic.js'
+import { resolveSection, isIdentityPage, searchSettings } from './settings_logic.js'
+import { isPartnerPage } from './shell_logic.js'
 import { openOptimizeModal, syncOptimizeSlot } from './optimize.js'
 import * as plugins from './plugins.js'
 import * as general from './pages/general.js'
@@ -208,56 +207,26 @@ function context(app, id) {
     return c
 }
 
-function openIdentityPicker(app, anchor) {
-    const who = activeIdentity(app)
-    const rows = sortIdentities(app.identities, app.identity.id)
-    const lang = language()
-    menu(anchor, [
-        { head: tt('Ghost Bot', 'Ghost Bots') },
-        ...rows.map((i) => ({
-            label: i.name || i.id,
-            avatarHtml: renderAvatarHtml(i, { size: 22 }),
-            right: i.moved ? tt('已停用', 'Retired') : (i.id === app.identity.id ? tt('当前', 'Active') : ''),
-            sub: identitySubtitle(i, { lang }),
-            checked: i.id === who.id,
-            run: async () => {
-                if (!(await guardSettingsUnsaved())) return
-                target = i.id === app.identity.id ? null : i.id
-                const nextPage = isIdentityPage(app.section) ? app.section : 'profile'
-                open(app, nextPage)
-            },
-        })),
-    ], {
-        side: 'bottom',
-        align: 'start',
-        label: tt('切换 Ghost Bot', 'Switch Ghost Bot'),
-        filter: rows.length > 4 ? tt('搜索 Ghost Bot…', 'Search Ghost Bots…') : '',
-        footer: [
-            { label: tt('新建 Ghost Bot…', 'New Ghost Bot…'), icon: 'plus', run: () => { if (app.newIdentity) app.newIdentity() } },
-        ],
-    })
+// Is Settings over the page? A partner page on the Customize stage is a page, not something over one.
+export const isOverlay = () => { const s = $('.pg-settings'); return !!s && s.classList.contains('open') && !s.classList.contains('embedded') }
+export const isDirty = () => editorDirty
+
+function settle(app, id) {
+    const s = $('.pg-settings'), stage = isPartnerPage(id) ? app.shell?.stage : null
+    const home = stage || $('.app-body')
+    if (home && s.parentElement !== home) home.append(s)
+    s.classList.toggle('embedded', !!stage)
+    $('.app').classList.toggle('settings-over', !stage)
 }
 
 export function renderNav(app, id) {
-    const who = activeIdentity(app)
     const navBtn = ([sid, zh, en]) => `<button type="button" data-act="settings" data-arg="${sid}" class="${sid === id && !navSearch ? 'on' : ''}"${sid === id && !navSearch ? ' aria-current="page"' : ''}>${tt(zh, en)}</button>`
-    const switcher = `<div class="id-pick-wrap">`
-        + `<button type="button" class="id-pick" data-act="settings-picker" aria-haspopup="menu" aria-expanded="false">`
-        + `<span class="id-av">${renderAvatarHtml(who, { size: 20 })}</span>`
-        + `<span class="id-pick-name">${esc(who.name || who.id)}</span>`
-        + `<span class="id-pick-chev">${icon('down', 12)}</span>`
-        + `</button>`
-        + `</div>`
     return `<div class="nt">${tt('设置', 'Settings')}</div>`
         + `<div class="nav-search"><input type="search" data-settings-search value="${esc(navSearch)}" placeholder="${tt('搜索设置…', 'Search settings…')}" aria-label="${tt('搜索设置', 'Search settings')}"></div>`
         + `<div class="nav-scroll">`
-        + `<div class="nav-grp">${tt('本机', 'Global')}</div>`
-        + GLOBAL_SECTIONS.filter(([sid]) => PAGES[sid]).map(navBtn).join('')
-        + `<div class="nav-grp nav-grp-id"><span>Ghost Bot</span><button type="button" class="nav-add" data-act="settings-new-identity" title="${tt('新建 Ghost Bot', 'New Ghost Bot')}">${icon('plus', 13)}</button></div>`
-        + switcher
-        + IDENTITY_SECTIONS.filter(([sid]) => PAGES[sid]).map(navBtn).join('')
+        + GLOBAL_SECTIONS.filter(([sid]) => PAGES[sid] && !isPartnerPage(sid)).map(navBtn).join('')
         + `</div>`
-        + `<div class="nf"><button type="button" class="back" data-act="settings-close" data-tip="${tt('返回对话', 'Back to chat')}" data-keys="Esc">${icon('left', 15)}<span>${tt('返回', 'Back')}</span></button></div>`
+        + `<div class="nf"><button type="button" class="back" data-act="settings-close" data-keys="Esc" data-tip="${tt('返回', 'Back')}">${icon('left', 15)}<span>${tt('返回', 'Back')}</span></button></div>`
 }
 
 function renderSearchPane(c, query) {
@@ -352,7 +321,9 @@ export async function open(app, rawId, again = false, opts = null) {
     const id = resolveSection(rawId)
     if (!again && editorDirty && !(await guardSettingsUnsaved())) return
     if (target && !app.identities.some((i) => i.id === target)) target = null
+    if (isPartnerPage(id) && app.shell && !(app.view === 'customizations' && app.shell.tab === id)) return app.openCustomizations(id, opts || {})
     app.section = id
+    settle(app, id)
     const s = $('.pg-settings')
     const inNav = !s.classList.contains('open') || (s.querySelector('nav').contains(document.activeElement) && !document.activeElement.matches('input'))
     const nav = s.querySelector('nav')
@@ -362,20 +333,14 @@ export async function open(app, rawId, again = false, opts = null) {
         wireNav(app)
     }
 
-    const entry = $('.pg-foot .set'), side = $('.pg-side')
-    if (entry && side && entry.getClientRects().length && !s.classList.contains('open')) {
-        const sidePadBottom = parseFloat(getComputedStyle(side).paddingBottom) || 10
-        const rise = Math.max(0, Math.round(side.getBoundingClientRect().bottom - sidePadBottom - entry.getBoundingClientRect().bottom))
-        s.style.setProperty('--back-rise', `${rise}px`)
-    }
-
     const pane = s.querySelector('.pane')
     const page = PAGES[id]
     if (page && page.onOpen && opts) page.onOpen(opts)
     pane.classList.toggle('is-split', Boolean(page && page.split && !navSearch.trim()))
     const who = activeIdentity(app)
-    const scopePill = page.identity
-        ? `<button type="button" class="id-pill" data-act="settings-picker"><span class="id-av">${renderAvatarHtml(who, { size: 18 })}</span><span class="id-pill-name">${esc(who.name || who.id)}</span>${icon('down', 11)}</button>`
+    // Only a retired partner is shown without being the one in use; the picker below names the other.
+    const scopePill = page.identity && target
+        ? `<span class="id-pill"><span class="id-av">${renderAvatarHtml(who, { size: 18 })}</span><span class="id-pill-name">${esc(who.name || who.id)}</span></span>`
         : ''
     const optSlot = page.identity ? `<span class="lt-opt" data-opt-slot></span>` : ''
     const head = () => `<div class="lt"><h2>${esc(sectionName(id))}</h2>${scopePill}${optSlot}</div>`
@@ -438,6 +403,8 @@ export async function open(app, rawId, again = false, opts = null) {
 }
 
 export function closeSettings(app, { force = false } = {}) {
+    // A page left on the Customize stage keeps its unsaved edits until the owner is back on it.
+    if (!force && editorDirty && !isOverlay()) { app.section = null; return true }
     if (!force && editorDirty) {
         guardSettingsUnsaved().then((ok) => { if (ok) closeSettings(app, { force: true }) })
         return false
@@ -446,8 +413,9 @@ export function closeSettings(app, { force = false } = {}) {
     const s = $('.pg-settings'), was = s.classList.contains('open')
     navSearch = ''
     app.section = null; s.classList.remove('open')
+    $('.app').classList.remove('settings-over')
     if (was && (s.contains(document.activeElement) || document.activeElement === document.body)) {
-        const back = $('.pg-foot .set')
+        const back = $('.rail-more')
         if (back) back.focus()
     }
     return true
@@ -458,10 +426,6 @@ export function syncIdentityChrome(app) {
     if (!s || !s.classList.contains('open')) return
     const who = activeIdentity(app)
     const label = who.name || who.id
-    const pickAv = s.querySelector('nav .id-pick .id-av')
-    if (pickAv) pickAv.innerHTML = renderAvatarHtml(who, { size: 20 })
-    const pickName = s.querySelector('nav .id-pick .id-pick-name')
-    if (pickName) pickName.textContent = label
     const pillAv = s.querySelector('.pane .id-pill .id-av')
     if (pillAv) pillAv.innerHTML = renderAvatarHtml(who, { size: 18 })
     const pillName = s.querySelector('.pane .id-pill .id-pill-name')
@@ -489,16 +453,6 @@ export function actions(app) {
         return open(app, n.dataset.arg || 'general')
     })
     on('settings-close', () => closeSettings(app))
-    on('settings-picker', (n) => openIdentityPicker(app, n))
-    on('settings-target', async (n) => {
-        if (!(await guardSettingsUnsaved())) return
-        target = n.dataset.arg === app.identity.id ? null : n.dataset.arg
-        const nextPage = isIdentityPage(app.section) ? app.section : 'profile'
-        return open(app, nextPage)
-    })
-    on('settings-new-identity', () => {
-        if (app.newIdentity) app.newIdentity()
-    })
     on('settings-optimize', () => {
         if (ctx) return openOptimizeModal(ctx)
     })
