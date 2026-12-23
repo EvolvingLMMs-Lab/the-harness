@@ -123,6 +123,14 @@ def _normalize_str_tuple(values: Any, name: str, *, allow_empty: bool = True) ->
     return items
 
 
+def _caller_references(target_ids: tuple[str, ...], args: Mapping[str, Any]) -> tuple[str, ...]:
+    """The existing things a caller cites with an action: ``target_ids``, beside its arguments or among them."""
+    raw = args.get("target_ids")
+    listed = raw if isinstance(raw, (list, tuple)) else () if raw is None else (raw,)
+    given = [t for t in listed if not isinstance(t, str) or t.strip()]
+    return _dedup_preserve((*target_ids, *_normalize_str_tuple(given, "args['target_ids']")))
+
+
 def _normalize_struct_links(values: Any) -> tuple[tuple[str, str], ...]:
     if values is None:
         return ()
@@ -600,6 +608,8 @@ class WorldObject(Protocol):
       action read in or cited: the file it read, the page it opened, the things a message refers to.
       Absent when it used none. Acting on a thing (changing, overwriting, marking, reacting to or
       removing it) is not using it, and an action that cannot know what it read declares nothing.
+      The references a caller passes along with an action, in ``target_ids``, are not the object's
+      to declare: ``invoke_object`` adds them, for every action of every object.
 
     What to declare as left:
 
@@ -1088,6 +1098,14 @@ class SharedSubstrate:
                 return True
         return False
 
+    def _reference_address(self, token: str) -> str:
+        """A reference as other records spell it: a file that is there by its address, anything else as given."""
+        try:
+            path = self.resolve_uri(token)
+            return path.as_uri() if path.is_file() else token
+        except (BoundaryViolationError, OSError):
+            return token
+
     def guard_action(
         self,
         actor_id: str,
@@ -1304,6 +1322,7 @@ class SharedSubstrate:
         call_args = _normalize_json_dict(args, "args") if args is not None else {}
         norm_caused_by = _validate_caused_by(caused_by)
         norm_target_ids = _normalize_str_tuple(target_ids, "target_ids")
+        references = _caller_references(norm_target_ids, call_args)
         norm_uris = _normalize_str_tuple(uris, "uris")
         norm_struct_links = _normalize_struct_links(struct_links)
         u_delta = _require_finite_float(unprocessed_delta, "unprocessed_delta")
@@ -1337,9 +1356,13 @@ class SharedSubstrate:
             pre_view = _normalize_json_dict(obj.view(actor_id), f"{obj_id}.view")
             prev_state_key = _canonical_state_hash(pre_view)
 
+            cited = [self._reference_address(t) for t in references]  # as things stand before the action
             receipt = obj.invoke(actor_id, act_name, copy.deepcopy(call_args))
             if not isinstance(receipt, WorldReceipt):
                 raise TypeError(f"{obj_id}.invoke() must return a WorldReceipt")
+            if cited:
+                used = _dedup_preserve((*receipt.data.get(USED, ()), *cited))
+                receipt = replace(receipt, data={**receipt.data, USED: list(used)})
 
             post_view = _normalize_json_dict(obj.view(""), f"{obj_id}.view")
             existing = self._kernel.get_entity(obj_id)

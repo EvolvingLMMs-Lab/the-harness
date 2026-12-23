@@ -14,10 +14,11 @@ mounted in a `SharedSubstrate`; the world kernel never imports it.
   `uri` and `target_id`, so pages are topology nodes and a local page matches a Terminal
   `file_diff` URI character for character. A caller's references (a thought, an earlier page)
   travel in `invoke_object(..., target_ids=...)`, which `act()` fills from `args["target_ids"]`:
-  they become `target_ids` (reference edges) and never pose as addresses the browser opened.
+  they become `target_ids` (reference edges), declared as used by `invoke_object`, and never pose
+  as addresses the browser opened.
   No browser action declares a write (`data["wrote"]`): reading leaves nothing, nothing later can
   point at a bookmark, and the page snapshots are the browser's own working files. Loading a page
-  declares its address as used (`data["used"]`); bookmarking and closing a tab use nothing.
+  declares its address as used (`data["used"]`); bookmarking and closing a tab use nothing themselves.
 * Feed arrivals are exogenous: `ingest_feed_update` emits `kind="object.exogenous"`,
   `actor_id=""`, `action=""`, `caused_by={"kind": "exogenous", "ref_id": feed_id}` and
   `payload.browse_mode="feed_push"`. They never go through `invoke_object` and never touch tabs.

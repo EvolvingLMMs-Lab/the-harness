@@ -257,11 +257,11 @@ class CommandTests(Base):
         n = len(w.sub.events_since())
         with self.assertRaises(ValueError):
             w.term.act("opus", "write_file", {"path": "x.md", "content": "x", "target_ids": ["a\x00b"]}, caused_by=WAKE)
-        refused = w.sub.invoke_object("opus", "terminal", "write_file",
-                                      {"path": "x.md", "content": "x", "target_ids": ["a\x00b"]}, caused_by=WAKE)
-        self.assertFalse(refused.ok)
+        with self.assertRaises(ValueError):
+            w.sub.invoke_object("opus", "terminal", "write_file",
+                                {"path": "x.md", "content": "x", "target_ids": ["a\x00b"]}, caused_by=WAKE)
         self.assertFalse((w.sub.personal_root / "x.md").exists())
-        self.assertEqual(len(w.sub.events_since()), n + 1)
+        self.assertEqual(len(w.sub.events_since()), n)
 
     def test_a_command_or_process_declares_the_references_it_was_given_as_used(self) -> None:
         w = self.world()
@@ -278,9 +278,8 @@ class CommandTests(Base):
                 self.assertIn([e for e in w.sub.events_since() if e.action == action][-1],
                               follow_ups(w.sub.events_since(), idea))
                 self.assertNotIn("used", w.term.act("sonnet", action, {"argv": read}, caused_by=WAKE).data)
-                n_events = len(w.sub.events_since())
-                refused = w.sub.invoke_object("opus", "terminal", action, {"argv": read, "target_ids": ["a\x00b"]})
-                self.assertEqual((refused.ok, len(w.sub.events_since()) >= n_events + 1), (False, True))
+                with self.assertRaises(ValueError):
+                    w.sub.invoke_object("opus", "terminal", action, {"argv": read, "target_ids": ["a\x00b"]})
 
     def test_a_file_written_under_another_authorized_root_is_not_reported(self) -> None:
         mounted = self.root / "workspace"

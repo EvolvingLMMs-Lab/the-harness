@@ -22,9 +22,9 @@ Key contracts enforced (``wave2_contracts.md`` Frozen v1.5):
   two fields. Reading, routing, room settings, removing or repeating a reaction or a like, and a
   presence line (nothing later can point at it) declare nothing left.
 - A message, a moment or a comment declares the existing things it cites as used (``data["used"]``):
-  the references and addresses the caller gave, the moment a message was sent from, a moment's
-  media files, the comment a comment replies to. Liking, reacting, marking read and the other
-  actions on a thing use nothing.
+  the addresses shared with it, the moment a message was sent from, a moment's media files, the
+  comment a comment replies to. Liking, reacting, marking read and the other actions on a thing do
+  not use that thing. ``invoke_object`` adds the caller's ``target_ids`` for every action.
 """
 
 from __future__ import annotations
@@ -123,7 +123,10 @@ def _clean_str_list(values: Iterable[Any] | None) -> list[str]:
 
 
 def _cited(*tokens: str | None) -> dict[str, list[str]]:
-    """The ``used`` declaration for the existing things a message, moment or comment cites; empty for none."""
+    """The ``used`` declaration for the existing things an action's own arguments cite; empty for none.
+
+    The caller's ``target_ids`` are not among them: ``SharedSubstrate.invoke_object`` declares those.
+    """
     cited = _clean_str_list([t for t in tokens if t])
     return {USED: cited} if cited else {}
 
@@ -930,6 +933,7 @@ class AppWorldObject:
             self._canonicalize_token(t, actor_id=actor_id, uri_hint=False)
             for t in _clean_str_list(args.get("target_ids") or args.get("source_refs"))
         ]
+        source_refs = [] if args.get("target_ids") else caller_targets
         caller_uris = [
             self._canonicalize_token(u, actor_id=actor_id, uri_hint=True)
             for u in _collect_shared_uri_args(args)
@@ -942,7 +946,7 @@ class AppWorldObject:
         # What the receipt declares is worked out before anything is stored: bad input stores nothing.
         declared = {
             WROTE_IN: self._chat_place(chat_id),
-            **_cited(source_moment_id, *caller_targets, *caller_uris),
+            **_cited(source_moment_id, *source_refs, *caller_uris),
         }
         base_ts = self._now()
         conversation = self._conversation(chat_id)
@@ -1222,6 +1226,7 @@ class AppWorldObject:
             self._canonicalize_token(t, actor_id=actor_id, uri_hint=False)
             for t in _clean_str_list(args.get("target_ids") or args.get("source_refs"))
         ]
+        source_refs = [] if args.get("target_ids") else caller_targets
         caller_uris = [
             self._canonicalize_token(u, actor_id=actor_id, uri_hint=True)
             for u in _collect_shared_uri_args(args)
@@ -1267,7 +1272,7 @@ class AppWorldObject:
             "has_shared_artifact": bool(moment.get("has_shared_artifact", False)),
             "action_key": f"publish_moment:{m_sig}",
             WROTE: [mid],
-            **_cited(*caller_targets, *own_media_uris, *caller_uris),
+            **_cited(*source_refs, *own_media_uris, *caller_uris),
         }
         return WorldReceipt(
             ok=True,
@@ -1332,7 +1337,7 @@ class AppWorldObject:
                 "action_key": f"comment_moment:{mid}",
                 WROTE: [str(cmt["id"])],
                 WROTE_IN: mid,
-                **_cited(cmt.get("reply_to_id"), *caller_targets),
+                **_cited(cmt.get("reply_to_id")),
             },
         )
 
