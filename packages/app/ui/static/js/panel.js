@@ -37,7 +37,7 @@ const isWideViewport = () => (typeof matchMedia === 'function' ? matchMedia('(mi
 //   - sidePanelOpen = true: Full-height complete Right Side Panel opens beside chat canvas -> floating Overview card HIDES immediately
 let sidePanelOpen = false
 let sidePanelExpanded = false
-let overviewCardVisible = prefs.get('overview.card', true) !== false
+let overviewCardVisible = prefs.get('overview.card', false) === true
 let terminalOpen = false
 let terminalMaximized = false
 
@@ -1282,11 +1282,25 @@ function ensureTermStream(s) {
     })
 }
 
+// The terminal's drawing library is read when the first terminal opens.
+let xterm = null
+function readXterm() {
+    const script = (name) => new Promise((resolve, reject) => {
+        const node = document.createElement('script')
+        node.src = `/static/app/vendor/${name}.js`
+        node.onload = resolve
+        node.onerror = reject
+        document.head.append(node)
+    })
+    xterm ||= script('xterm').then(() => script('xterm-addon-fit')).catch(() => { xterm = null })
+    return xterm
+}
+
 async function startTermSession(app, chat, s, key = panelKey(app, chat), id = app.identity && app.identity.id) {
     s.starting = true
     const metaEl = s.wrap.querySelector('[data-meta]')
     metaEl.textContent = tt('启动中…', 'Starting…')
-    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+    await Promise.all([readXterm(), new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))])
     if (s.closing) { s.starting = false; return }
     const cs = getComputedStyle(document.documentElement)
     const fontFamily = (cs.getPropertyValue('--ar-mono') || '').trim() || 'monospace'

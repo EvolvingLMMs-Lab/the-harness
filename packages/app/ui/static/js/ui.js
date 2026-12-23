@@ -204,7 +204,9 @@ let returnTo = null
 export function refocus(d) {
     const first = d.querySelector('[autofocus]') || $$('input:not([type=hidden]):not([type=checkbox]), textarea, select', d).find((n) => !n.disabled && n.offsetParent !== null)
         || mainButton(d) || d
-    first.focus()
+    // A long dialog opens at its top, even when what takes the keyboard sits at its end.
+    first.focus({ preventScroll: true })
+    d.scrollTop = 0
 }
 
 export function dialog(html, { onClose, label } = {}) {

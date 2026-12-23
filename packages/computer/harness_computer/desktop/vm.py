@@ -50,7 +50,7 @@ import re
 import secrets
 import shutil
 
-from harness.sdk import hidden_window_kwargs, pid_alive, user_env
+from harness.sdk import ProcessTree, hidden_window_kwargs, pid_alive, user_env
 import signal
 import socket
 import subprocess
@@ -295,8 +295,10 @@ class VM:
         self.hypervisor = None
         self.accelerator = None
         self._guard = None
+        self._guard_tree = None
         self._answers = None
         self._lock = threading.Lock()
+        self._close_lock = threading.Lock()
 
     def start(self, timeout: float | None = None):
         missing = unavailable(self.settings, self.system)
@@ -322,8 +324,9 @@ class VM:
                                            **flags)
         finally:
             log.close()
-        self._answers = _lines(self._guard.stdout)
         try:
+            self._guard_tree = ProcessTree(self._guard)
+            self._answers = _lines(self._guard.stdout)
             self._guard.stdin.write(json.dumps(request).encode("utf-8") + b"\n")
             self._guard.stdin.flush()
             answer = self._answer(timeout)
@@ -377,21 +380,45 @@ class VM:
         if self.screen is not None:
             self.screen.close()
             self.screen = None
-        guard, self._guard = self._guard, None
-        if guard is None:
+        with self._close_lock:
+            guard, self._guard = self._guard, None
+            tree, self._guard_tree = self._guard_tree, None
+        if guard is None and tree is None:
             return
+        terminated = False
         try:
-            guard.stdin.close()
-        except OSError:
-            pass
-        try:
-            guard.wait(30)
-        except subprocess.TimeoutExpired:
-            _kill_tree(guard)
-        try:
-            guard.stdout.close()
-        except OSError:
-            pass
+            if guard is not None:
+                if guard.stdin is not None:
+                    try:
+                        guard.stdin.close()
+                    except OSError:
+                        pass
+                try:
+                    guard.wait(30)
+                except subprocess.TimeoutExpired:
+                    if tree is not None:
+                        terminated = True
+                        tree.terminate(force=True)
+                    else:
+                        try:
+                            guard.kill()
+                            guard.wait(5)
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+        finally:
+            try:
+                if tree is not None:
+                    try:
+                        if not terminated:
+                            tree.terminate(force=False)
+                    finally:
+                        tree.close()
+            finally:
+                if guard is not None and guard.stdout is not None:
+                    try:
+                        guard.stdout.close()
+                    except OSError:
+                        pass
 
     def describe(self) -> dict:
         disk = image(self.settings.get("vm_image")) or {}
@@ -583,22 +610,6 @@ def sweep(root: Path) -> None:
 def _alive(pid: int) -> bool:
     """Whether process `pid` runs (core/procs.py: access denied means it runs)."""
     return pid_alive(pid)
-    return True
-
-
-def _kill_tree(process) -> None:
-    try:
-        if sys.platform == "win32":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, timeout=15,
-                           **hidden_window_kwargs())
-        else:
-            os.killpg(process.pid, signal.SIGKILL)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    try:
-        process.wait(5)
-    except subprocess.TimeoutExpired:
-        pass
 
 
 def _python_path() -> str:
@@ -720,32 +731,6 @@ class QMP:
                 pass
 
 
-def _job_for(process) -> object:
-    """A Windows job object that ends `process` when this guard ends, however it ends."""
-    from ctypes import wintypes
-
-    class Basic(ctypes.Structure):
-        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD)]
-
-    class Extended(ctypes.Structure):
-        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6),
-                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-    kernel = ctypes.windll.kernel32
-    kernel.CreateJobObjectW.restype = wintypes.HANDLE
-    job = kernel.CreateJobObjectW(None, None)
-    limits = Extended()
-    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    kernel.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(limits), ctypes.sizeof(limits))
-    kernel.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(process._handle)))
-    return job
-
-
 def _end_with_parent() -> None:
     """In the child, before it runs QEMU: SIGKILL when the guard dies (prctl PR_SET_PDEATHSIG)."""
     ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0)
@@ -781,8 +766,7 @@ def _start_qemu(request: dict, directory: Path, children: list) -> dict:
     finally:
         log.close()
     children.append(process)
-    if sys.platform == "win32":
-        children.append(_job_for(process))
+    children.append(ProcessTree(process, own_process_group=False))
     try:
         control = QMP(qmp, process)
     except RuntimeError as error:
@@ -808,18 +792,32 @@ def _serve_qemu(request: dict, directory: Path, children: list) -> dict:
 def _end_qemu(children) -> None:
     control = next((child for child in children if isinstance(child, QMP)), None)
     process = next((child for child in children if isinstance(child, subprocess.Popen)), None)
-    if control is not None:
-        try:
-            control.call("quit")
-        except (OSError, RuntimeError, EOFError, ValueError):
-            pass
-        control.close()
-    if process is not None:
-        try:
-            process.wait(10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+    tree = next((child for child in children if isinstance(child, ProcessTree)), None)
+    terminated = False
+    try:
+        if control is not None:
+            try:
+                control.call("quit")
+            except (OSError, RuntimeError, EOFError, ValueError):
+                pass
+            control.close()
+        if process is not None:
+            try:
+                process.wait(10)
+            except subprocess.TimeoutExpired:
+                if tree is not None:
+                    terminated = True
+                    tree.terminate(force=True)
+                else:
+                    process.kill()
+                    process.wait()
+    finally:
+        if tree is not None:
+            try:
+                if not terminated:
+                    tree.terminate(force=False)
+            finally:
+                tree.close()
 
 
 # -- Virtualization.framework ----------------------------------------------------------------

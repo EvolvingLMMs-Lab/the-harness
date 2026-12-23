@@ -17,7 +17,7 @@ import { SHELL_PAGES } from './shell_logic.js'
 
 export const SHORTCUTS = [
     ...SHELL_PAGES.map(p => ({ ...p, id: 'page-' + p.id, where: 'app', group: 'general' })),
-    { id: 'palette', keys: ['mod+k', 'mod+p'], where: 'app', group: 'general', zh: '命令面板', en: 'Command palette' },
+    { id: 'palette', keys: ['mod+k', 'mod+p'], where: 'app', group: 'general', zh: '搜索与命令', en: 'Search and commands' },
     { id: 'shortcuts', keys: ['mod+/'], where: 'app', group: 'general', zh: '快捷键', en: 'Keyboard shortcuts' },
     { id: 'settings', keys: ['mod+,'], where: 'app', group: 'general', zh: '设置', en: 'Settings' },
     { id: 'new-chat', keys: ['mod+n'], where: 'app', group: 'general', zh: '新对话', en: 'New chat' },
@@ -28,6 +28,7 @@ export const SHORTCUTS = [
     { id: 'nav-forward', keys: ['alt+right'], where: 'app', group: 'general', zh: '前进到下一个对话', en: 'Next conversation' },
     { id: 'search-chats', keys: ['mod+shift+f'], where: 'app', group: 'general', zh: '搜索对话', en: 'Search chats' },
     { id: 'inbox', keys: ['mod+shift+i'], where: 'app', group: 'general', zh: '收件箱（优先事项）', en: 'Inbox (Priority)' },
+    { id: 'capture', keys: ['alt+a'], where: 'app', group: 'general', zh: '截图', en: 'Screenshot' },
     { id: 'escape', keys: ['escape'], where: 'app', group: 'general', zh: '关闭弹窗或取消；无弹窗时停止生成', en: 'Close or cancel; stop generation if idle' },
     { id: 'send', keys: ['enter'], where: 'composer', group: 'chat', zh: '发送（运行中时加入队列）', en: 'Send (queues while busy)' },
     { id: 'newline', keys: ['shift+enter'], where: 'composer', group: 'chat', zh: '换行', en: 'New line' },

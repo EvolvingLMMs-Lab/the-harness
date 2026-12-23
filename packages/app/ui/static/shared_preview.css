@@ -8,11 +8,11 @@
     padding: 9px 11px;
     max-width: 100%;
     min-width: 0;
-    border-radius: 8px;
-    border: 1px solid color-mix(in srgb, var(--ar-line) 55%, transparent);
+    border-radius: var(--r-md);
+    border: 1px solid var(--line-card);
     background: var(--ar-surface);
     color: var(--ar-fg);
-    font-size: 13px;
+    font-size: var(--fs-13);
 }
 .shared-card span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .shared-card small, .shared-card svg { flex: none; color: var(--ar-muted); }
@@ -25,7 +25,7 @@
     overscroll-behavior: contain;
     margin: 12px 0;
     color: var(--ar-muted);
-    font-size: 14px;
+    font-size: var(--fs-14);
     line-height: 1.7;
     white-space: pre-wrap;
     user-select: text;

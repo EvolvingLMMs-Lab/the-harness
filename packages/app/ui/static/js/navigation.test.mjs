@@ -172,7 +172,7 @@ test('Profile shows distinct identity IDs and file status without repeating name
     assert.match(html, /<b>IDENTITY\.md<\/b>[\s\S]*>2 lines</)
     assert.match(html, /<b>USER\.md<\/b>[\s\S]*>empty</)
     assert.match(html, /data-ws-pick/)
-    assert.match(html, /class="lb av-up"/)
+    assert.match(html, /data-face aria-label="Appearance"/)
     assert.match(await draw('Nova'), /<small>default<\/small>/)
 })
 
@@ -256,9 +256,11 @@ test('settings.renderNav wraps scrollable sections inside .nav-scroll and narrow
     const html = settings.renderNav({
         identity: { id: 'default', name: 'Tester' },
         identities: [{ id: 'default', name: 'Tester' }],
-    }, 'budget')
+    }, 'model')
 
-    assert.match(html, /^<div class="nt">[\s\S]*<div class="nav-search">[\s\S]*<div class="nav-scroll">[\s\S]*<div class="nav-grp">[\s\S]*data-arg="general"[\s\S]*data-arg="rules"[\s\S]*data-arg="skills"[\s\S]*data-arg="mcp"[\s\S]*data-arg="packages"[\s\S]*class="id-pick-wrap"[\s\S]*data-arg="learned"[\s\S]*data-arg="budget" class="on"[\s\S]*<\/div><div class="nf">/)
+    assert.match(html, /^<div class="nt">[\s\S]*<div class="nav-search">[\s\S]*<div class="nav-scroll">[\s\S]*data-arg="general"[\s\S]*data-arg="model" class="on"[\s\S]*data-arg="safety"[\s\S]*data-arg="packages"[\s\S]*data-arg="about"[\s\S]*<\/div><div class="nf">/)
+
+    assert.doesNotMatch(html, /data-arg="(?:profile|access|learned|channels|budget|usage|rules|skills|mcp)"/, 'partner pages belong to Customize')
 
     const css = read('app.css')
     assert.match(css, /\.pg-settings nav \.nav-scroll\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column;[^}]*overflow-y:\s*auto;/, 'desktop .nav-scroll must scroll vertically inside flex rail')

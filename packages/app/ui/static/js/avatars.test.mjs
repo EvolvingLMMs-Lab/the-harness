@@ -7,7 +7,7 @@ import { createPortraitPlan } from '../../../../avatar/packs/iris-studio-v1/proj
 import { derive } from '../../../../avatar/packs/iris-studio-v1/look/portrait.mjs'
 import { gene } from '../../../../avatar/packs/iris-studio-v1/look/field.mjs'
 import daily from '../../../../avatar/packs/iris-studio-v1/look/seeds.mjs'
-import { addRecipe, initialFace, readRecipe } from './partner_recipe.js'
+import { addRecipe, birthFace, initialFace, readRecipe } from './partner_recipe.js'
 
 globalThis.location = { search: '' }
 globalThis.navigator ??= { language: 'en' }
@@ -27,23 +27,28 @@ function outfit(seed = daily[0]) {
     }
 }
 
-test('studio recipe, user picture and preset are distinct on write', () => {
+test('a studio recipe and a user picture are distinct on write', () => {
     assert.deepEqual(avatarPayload({ recipe: 'image' }), { avatar_source: 'generated', avatar_png_b64: 'image' })
     assert.deepEqual(avatarPayload({ upload: 'image' }), { avatar_source: 'uploaded', avatar_png_b64: 'image' })
-    assert.deepEqual(avatarPayload({ preset: 'ghost-mint' }), { avatar_source: 'preset', avatar_preset: 'ghost-mint' })
-    assert.deepEqual(avatarPayload({ preset: 'ghost-mint', upload: 'image' }),
-        { avatar_source: 'uploaded', avatar_preset: 'ghost-mint', avatar_png_b64: 'image' })
 })
 
-test('legacy images, explicit uploads, presets and unmounted eyes keep the fallback', () => {
+test('a saved picture is shown as it is; without one a partner has the look its id gives it', async () => {
     const who = outfit()
     for (const avatar_source of ['uploaded', 'preset', undefined]) {
-        const row = { ...who, avatar_source }
-        assert.match(renderAvatarHtml(row), /^<img .*src="\/api\/app\/avatar\?identity=river/)
-        assert.match(renderAvatarHtml({ ...row, has_avatar: false }), /^<svg class="gh-svg"/)
+        assert.match(renderAvatarHtml({ ...who, avatar_source }), /^<img .*src="\/api\/app\/avatar\?identity=river/)
     }
     assert.match(renderAvatarHtml(who, { previewDataUrl: 'picked' }), /^<img .*src="picked"/)
-    assert.match(renderAvatarHtml({ ...who, has_avatar: false, iris_mounts: [] }), /^<svg class="gh-svg"/)
+    globalThis.requestAnimationFrame = () => {}
+    const bare = { id: 'bare', name: 'Bare', avatar_source: 'preset', avatar_preset: 'ghost-mint' }
+    assert.match(renderAvatarHtml(bare), /^<span class="gh-wait"/)
+    for (let i = 0; i < 400 && !/^<img/.test(renderAvatarHtml(bare)); i++) await new Promise(r => setTimeout(r, 5))
+    const drawn = renderAvatarHtml(bare)
+    assert.match(drawn, /^<img .*src="blob:[^"]+".* data-birth-id="bare">$/)
+    assert.equal(renderAvatarHtml({ ...bare, name: 'Renamed', model: 'other' }), drawn)
+    assert.match(renderAvatarHtml(null), /^<span class="gh-badge"/)
+    assert.deepEqual(birthFace('bare'), birthFace('bare'))
+    assert.notDeepEqual(birthFace('bare'), birthFace('river'))
+    delete globalThis.requestAnimationFrame
 })
 
 test('only a supported mounted portrait can supersede the generated PNG', () => {

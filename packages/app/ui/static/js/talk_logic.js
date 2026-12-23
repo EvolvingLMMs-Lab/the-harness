@@ -93,7 +93,7 @@ export function directStream(connect, receive) {
         })
         es.onerror = () => { if (es === source) pause() }
     }
-    return { pause, watch }
+    return { pause, watch, watching: thread => active === thread }
 }
 
 // Commons returns a different room if the requested room has gone away.

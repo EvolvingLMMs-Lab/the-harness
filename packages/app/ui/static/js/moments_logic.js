@@ -28,6 +28,26 @@ export function timeline(data) {
     return { posts, count }
 }
 
+// What others did with the owner's own words: a like or a comment under a post of the owner, a
+// reply to a comment of the owner. Newest first; `key` names each one for good.
+export function interactions(posts) {
+    const rows = []
+    for (const p of posts) {
+        const comments = Array.isArray(p.comments) ? p.comments : [], mine = isOwner(p.author_id)
+        if (mine) for (const like of p.likes || []) {
+            const by = like?.id || like?.author_id || like
+            if (by && !isOwner(by)) rows.push({ key:`${p.id}/like/${by}`, kind:'like', post:p, author_id:by, time:0 })
+        }
+        for (const c of comments) {
+            const target = comments.find(x => x.id === c.reply_to_id)
+            if (!isOwner(c.author_id) && (mine || (target && isOwner(target.author_id)))) {
+                rows.push({ key:`${p.id}/comment/${c.id}`, kind:'comment', post:p, author_id:c.author_id, author_name:c.author_name, text:c.text, time:momentSeconds(c.created_at) })
+            }
+        }
+    }
+    return rows.sort((a, b) => b.time - a.time)
+}
+
 export function filterMomentsByAuthor(posts, id) {
     return id ? posts.filter(p => p.author_id === id) : posts
 }
@@ -53,7 +73,8 @@ export function momentImage(media, origin) {
     try {
         const url = new URL(first.uri, origin)
         if (url.origin === origin && !url.username && !url.password &&
-            (url.pathname.startsWith('/static/') || url.pathname.startsWith('/api/app/attachments/'))) return url.href
+            (url.pathname.startsWith('/static/') || url.pathname.startsWith('/api/app/attachments/')
+                || url.pathname === '/api/app/moment_media')) return url.href
     } catch { /* no displayable resource */ }
     return ''
 }

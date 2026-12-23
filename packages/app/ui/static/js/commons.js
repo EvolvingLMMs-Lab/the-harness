@@ -259,15 +259,7 @@ export function toLatest(root = $('.pg-commons'), roomId = activeRoom) {
     syncLatest(root, rid)
 }
 
-function fmtClock(ts) {
-    if (!ts) return ''
-    try {
-        return when(ts)
-    } catch {
-        const d = new Date(Number(ts) * 1000)
-        return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-    }
-}
+const fmtClock = (ts) => when(ts)
 
 function fmtSize(bytes) {
     const n = Number(bytes || 0)

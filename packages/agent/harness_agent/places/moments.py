@@ -37,7 +37,7 @@ MAX_COMMENTS_PER_MOMENT = 200
 MAX_MEDIA_ITEMS = 9
 
 MOMENT_WRITE_OPS: frozenset[str] = frozenset(
-    {"publish", "like", "comment", "mark_read", "open_dm"}
+    {"publish", "like", "comment", "delete", "delete_comment", "mark_read", "open_dm"}
 )
 ALLOWED_MEDIA_KINDS: frozenset[str] = frozenset(
     {"image", "sticker", "link", "artifact", "file", "video", "html"}
@@ -693,6 +693,33 @@ class MomentsStore:
             "moment": projected,
         }
 
+    def delete(self, actor_id: str, moment_id: str, *, comment_id: str | None = None) -> dict[str, Any]:
+        """Remove a post, or one comment under it, that `actor_id` wrote itself."""
+        aid = _clean_id(actor_id, "actor_id")
+        mid = _clean_id(moment_id, "moment_id")
+        cid = _clean_id(comment_id, "comment_id") if comment_id is not None else None
+        with self._lock, file_lock(self._lock_path):
+            store = self._read_unlocked()
+            post = next((p for p in store["posts"] if str(p.get("id")) == mid), None)
+            if post is None:
+                raise KeyError(f"moment {mid!r} not found")
+            comments = [c for c in post.get("comments") or () if isinstance(c, Mapping)]
+            gone = post if cid is None else next((c for c in comments if str(c.get("id")) == cid), None)
+            if gone is None:
+                raise KeyError(f"comment {cid!r} not found")
+            if str(gone.get("author_id") or "owner") != aid:
+                raise ValueError("only what you wrote yourself can be deleted")
+            if cid is None:
+                store["posts"] = [p for p in store["posts"] if p is not post]
+            else:
+                post["comments"] = [c for c in comments if c is not gone]
+            self._write_unlocked(store)
+            files = [m.get("media_file") for m in post.get("media") or () if isinstance(m, Mapping)] if cid is None else []
+        for name in files:
+            if name and _MEDIA_FILENAME_RE.fullmatch(str(name)):
+                (self.media_dir / str(name)).unlink(missing_ok=True)
+        return {"ok": True, "moment_id": mid, **({"comment_id": cid} if cid else {}), "deleted": True}
+
     def mark_read(
         self,
         actor_id: str,
@@ -871,6 +898,10 @@ class MomentsStore:
                 author_name=author_name,
                 reply_to_id=request.get("reply_to_id"),
             )
+        if op == "delete":
+            return self.delete(actor_id, str(request.get("moment_id") or ""))
+        if op == "delete_comment":
+            return self.delete(actor_id, str(request.get("moment_id") or ""), comment_id=str(request.get("comment_id") or ""))
         if op == "mark_read":
             mids = request.get("moment_ids")
             if mids is None and request.get("moment_id") is not None:

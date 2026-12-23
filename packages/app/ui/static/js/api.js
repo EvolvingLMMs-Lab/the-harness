@@ -106,6 +106,8 @@ export const agent = {
     // The record after number `after`, and the reply being written:
     // {chat, meta, records, has_more, oldest_seq, live: null | {job, text, reasoning, since}}.
     chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, chat, after, ...extra }, opts),
+    // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
+    pulse: (identity, seen, opts = {}) => get('/api/agent/pulse', { identity, seen }, opts),
     chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, chat, after, slim:1, token })),
     // The owner's words into the chat's queue: {queued: id, chat}. `more`: {place, files}.
     say: (identity, chat, text, more = {}) => post('/api/agent/say', { identity, chat, text, ...more }),
@@ -162,6 +164,8 @@ export const agent = {
                 || r.membership_mode === 'explicit' && Array.isArray(r.members) && r.members.includes('owner')))
         return { ...data, rooms }
     },
+    // Every partner's chats, the rooms and the calendars, by the words in them: {messages, chats, events}.
+    find: (q, opts = {}) => get('/api/agent/find', { q }, opts),
     commonsAct: (action, body = {}) => post('/api/agent/commons', { action, ...body }),
     // Passive private Showcase works.
     showcase: (identity, id = '') => get('/api/agent/showcase', id ? { identity, id } : { identity }),

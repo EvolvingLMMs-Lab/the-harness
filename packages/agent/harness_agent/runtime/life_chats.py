@@ -332,6 +332,7 @@ class _LifeChatsMixin:
                     mode=None, seq=None, restore_files=False, emit_event: bool = True):
         """What the owner does to a chat in the list: rename (to `title`), pin, unpin,
         archive, unarchive, delete, rewind (to before `seq`, optionally restoring its git checkpoint),
+        clear (rewind to before its first record),
         place (work_in: where a chat the owner started works), mode (plan, ask, auto or full),
         and model (this chat uses the model list's entry `model`,
         with the reasoning effort `effort`, from its next turn on; None: the identity's model
@@ -349,7 +350,11 @@ class _LifeChatsMixin:
             if live_session is not None and callable(getattr(live_session, "set_mode", None)):
                 live_session.set_mode(mode)
             self.chats.notify(target)
-        elif action == "rewind":
+        elif action in ("rewind", "clear"):
+            if action == "clear":
+                seq = self.chats.first_seq(chat)
+                if seq is None:
+                    return None
             if seq is None:
                 raise Problem("seq is required to rewind", "choose a message to rewind to", code="no_record")
             if not any(int(row.get("seq") or 0) == int(seq) for row in self.chats.read(chat, after=int(seq) - 1, limit=0)):
