@@ -6,8 +6,9 @@ The design (WHITEPAPER-ghost-bot-v2.md 7.4) states it as one product, straight f
     want = P(there is something there that needs thought) * P(what is thought there gets used)
 
 * ``P(need) = 1 - (1 - changed) * (1 - acts) * (1 - pending)``, three sources of the unseen:
-  ``changed`` is 1 for a thing never looked at, else ``1 - 2^(-h * a)`` with ``a`` the changes recorded
-  at the thing since the agent last looked and ``h`` the field's ``h_exo`` reading there; ``acts`` is
+  ``changed`` is 1 for a thing never looked at, else ``1 - g^a`` with ``a`` the changes recorded at the
+  thing since the agent last looked and ``g = (n 2^(-h) + 1) / (n + 2)`` the chance of guessing one change,
+  ``n`` the changes recorded at the thing in all and ``h`` the field's ``h_exo`` reading there; ``acts`` is
   ``(1 - 2^(-E)) * est(needed, visits)`` with ``E`` the field's ``empowerment`` reading; ``pending`` is 1
   while a thought of the agent that acted on the thing is not settled.
 * ``P(used) = est(shuang, shuang + not_shuang + pending)`` over the agent's own needed thoughts that acted
@@ -329,7 +330,8 @@ class Candidate:
 
     ``readings`` are the field's readings at the thing (``ObjectiveBroadcastField.broadcast_of``);
     ``changes`` the changes recorded at the thing since the agent's last look there (any number when it
-    never looked); ``writes`` / ``followed`` everyone's writes on the thing and how many got a follow-up
+    never looked); ``all_changes`` the changes recorded at the thing in all so far, so never fewer than
+    ``changes``; ``writes`` / ``followed`` everyone's writes on the thing and how many got a follow-up
     (``write_follow_up_counts``).
     """
 
@@ -338,6 +340,7 @@ class Candidate:
     changes: int = 0
     writes: int = 0
     followed: int = 0
+    all_changes: int = 0
 
 
 @dataclass(frozen=True)
@@ -348,6 +351,7 @@ class Want:
     h_exo: float
     empowerment: float
     changes: int
+    all_changes: int
     writes: int
     followed: int
     last_look: int | None
@@ -356,6 +360,7 @@ class Want:
     shuang: int
     not_shuang: int
     pending: int
+    guess: float
     p_changed: float
     p_acts: float
     p_pending: float
@@ -373,7 +378,9 @@ def want(candidate: Candidate, history: ThingHistory) -> Want:
         e = _reading(candidate.readings[EMPOWERMENT], EMPOWERMENT)
     except KeyError as missing:
         raise ValueError(f"the readings at {thing!r} lack {missing}") from None
-    a = _count(candidate.changes, "changes")
+    a, n = _count(candidate.changes, "changes"), _count(candidate.all_changes, "all_changes")
+    if a > n:
+        raise ValueError(f"{thing!r} cannot have changed more since the last look than in all")
     writes, followed = _count(candidate.writes, "writes"), _count(candidate.followed, "followed")
     if followed > writes:
         raise ValueError("followed must not exceed writes")
@@ -382,7 +389,9 @@ def want(candidate: Candidate, history: ThingHistory) -> Want:
 
     # Something there needs thought: it changed unseen, acting on it can turn out differently, or a
     # thought of mine that acted on it is not settled.
-    p_changed = 1.0 if history.last_look is None else _one_minus_two_to_minus(h * a)
+    # The chance of guessing one change, counted like every chance here: h bits estimated from n changes.
+    guess = (n * 2.0 ** -h + 1) / (n + 2)
+    p_changed = 1.0 if history.last_look is None else -math.expm1(a * math.log(guess))
     p_acts = _one_minus_two_to_minus(e) * estimate(history.needed, history.visits)
     p_pending = 1.0 if history.pending else 0.0
     p_need = 1.0 - (1.0 - p_changed) * (1.0 - p_acts) * (1.0 - p_pending)
@@ -391,9 +400,9 @@ def want(candidate: Candidate, history: ThingHistory) -> Want:
     start = estimate(followed, writes)
     p_used = estimate(history.shuang, history.thoughts, start)
 
-    return Want(thing, h, e, a, writes, followed, history.last_look, history.visits, history.needed,
+    return Want(thing, h, e, a, n, writes, followed, history.last_look, history.visits, history.needed,
                 history.shuang, history.not_shuang, history.pending,
-                p_changed, p_acts, p_pending, p_need, start, p_used, p_need * p_used)
+                guess, p_changed, p_acts, p_pending, p_need, start, p_used, p_need * p_used)
 
 
 def rank(rows: Iterable[Want]) -> list[Want]:
