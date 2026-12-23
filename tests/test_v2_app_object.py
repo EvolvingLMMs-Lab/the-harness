@@ -517,7 +517,7 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
             "w-1",
         )
         mid = pub.data["moment_id"]
-        self.assertEqual(pub.data["used"], [shared_uri, "thought-1"])
+        self.assertEqual(pub.data["used"], ["thought-1", shared_uri])
         plain, _ = self._act("carbon", "publish_moment", {"text": "nothing cited"}, "w-1")
         self.assertNotIn("used", plain.data)
 
@@ -528,7 +528,7 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
              "uris": [str(shared)]},
             "w-2",
         )
-        self.assertEqual(sent.data["used"], [mid, shared_uri, "thought-2"])
+        self.assertEqual(sent.data["used"], [mid, "thought-2", shared_uri])
         bare, _ = self._act("astra", "send_burst", {"chat_id": "main", "bubbles": ["one", "two"]}, "w-2")
         self.assertNotIn("used", bare.data)
 

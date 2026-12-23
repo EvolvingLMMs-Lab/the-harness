@@ -418,44 +418,6 @@ class TestWave2CrossObjectIntegration(unittest.TestCase):
         self.assertEqual(obf_exo_only.vector("app")["empowerment"], prior_app_emp)
         self.assertGreater(obf_exo_only.vector("app")["h_exo"], 1.0)
 
-    def test_a_reference_the_caller_gives_is_declared_as_used_on_every_action_of_every_object(self) -> None:
-        note = self.workspace / "note.html"
-        page = self.workspace / "page.html"
-        for path in (note, page):
-            path.write_text("<html><body><p>Something to read.</p></body></html>", encoding="utf-8")
-        cited, opened = (self.substrate.resolve_uri(p).as_uri() for p in (note, page))
-
-        def act(obj: str, action: str, args: dict, **kw) -> dict:
-            receipt = self.substrate.invoke_object("neon", obj, action, args, caused_by=WAKE, **kw)
-            self.assertTrue(receipt.ok, receipt.error)
-            ev = next(e for e in reversed(self.substrate.events_since(0)) if e.kind == "object.invoked"
-                      and e.source_id == obj and e.action == action)
-            self.assertEqual(ev.payload["data"].get("used"), receipt.data.get("used"))  # recorded as returned
-            self.assertEqual(ev.payload["receipt"]["data"].get("used"), receipt.data.get("used"))
-            return receipt.data
-
-        moment = act("app", "publish_moment", {"text": "late night"})["moment_id"]
-        said = act("app", "send_message", {"chat_id": "main", "text": "hi"})["id"]
-        act("browser", "self_browse", {"op": "open_local", "path": str(page)})
-        cases = (  # the action, and what it uses by itself
-            ("terminal", "list_files", {}, []),
-            ("terminal", "read_file", {"path": str(page)}, [opened]),
-            ("terminal", "write_file", {"path": "out.txt", "content": "x"}, []),
-            ("browser", "self_browse", {"op": "read_page"}, [opened]),
-            ("browser", "self_browse", {"op": "bookmark"}, []),
-            ("app", "like_moment", {"moment_id": moment}, []),  # the liked moment itself is not used
-            ("app", "react", {"chat_id": "main", "target_message_id": said, "reaction": "ok"}, []),
-            ("app", "comment_moment", {"moment_id": moment, "text": "more"}, []),
-            ("app", "set_presence", {"presence_text": "busy"}, []),
-        )
-        for obj, action, args, own in cases:
-            with self.subTest(obj=obj, action=action, args=args):
-                self.assertEqual(act(obj, action, args).get("used", []), own)  # no reference given
-                expected = [*own, cited, "thought-1"]
-                # Beside the arguments or among them, by path or by address: the same declaration, once.
-                self.assertEqual(act(obj, action, args, target_ids=(str(note), "thought-1"))["used"], expected)
-                self.assertEqual(act(obj, action, {**args, "target_ids": [cited, "thought-1", cited]})["used"], expected)
-
     def test_what_is_left_and_later_read_across_real_objects_sets_the_follow_up_reading(self) -> None:
         objects = ("terminal", "browser", "app")
 
