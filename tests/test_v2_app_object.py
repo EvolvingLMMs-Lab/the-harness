@@ -469,13 +469,35 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
             "carbon", "create_room", {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}, "w-1"
         )
         self.assertEqual(declared_write(room_ev), (("room:lab", "chat:room:lab"), ""))
-        _, in_room = self._act("astra", "send_message", {"chat_id": "room:lab", "text": "here"}, "w-2")
+        # However the caller spells the room, the place is the one name every record of it carries.
+        said, in_room = self._act("astra", "send_message", {"chat_id": "room:Lab", "text": "here"}, "w-2")
+        self.assertEqual(declared_write(in_room), ((said.data["id"],), "chat:room:lab"))
+        landed = self.commons.read_room("lab", actor_id="carbon")["messages"]
+        self.assertEqual([(m["id"], m["text"]) for m in landed], [(said.data["id"], "here")])
         self.assertEqual(follow_ups(self.substrate.events_since(0), room_ev), (in_room,))
+        _, answer = self._act("carbon", "send_message", {"chat_id": "room:lab", "text": "hello"}, "w-3")
+        self.assertEqual(follow_ups(self.substrate.events_since(0), in_room), (answer,))
+
+        # A reaction is declared when it was not there yet; repeating or removing one leaves nothing new.
+        on_said = {"chat_id": "room:lab", "target_message_id": said.data["id"], "reaction": "ok"}
+        _, added = self._act("carbon", "react", on_said, "w-3")
+        self.assertEqual(declared_write(added), ((f"reaction:{said.data['id']}:carbon:ok",), "chat:room:lab"))
+        _, repeated = self._act("carbon", "react", on_said, "w-4")
+        self.assertIsNone(declared_write(repeated))
+        _, removed = self._act("carbon", "react", {**on_said, "active": False}, "w-4")
+        self.assertIsNone(declared_write(removed))
+        _, added_again = self._act("carbon", "react", on_said, "w-5")
+        self.assertEqual(declared_write(added_again), declared_write(added))
+        _, other_token = self._act("carbon", "react", {**on_said, "reaction": "+1"}, "w-5")
+        self.assertIsNotNone(declared_write(other_token))
+
         for action, args in (
             ("mark_moments_read", {"moment_id": mid}),
             ("open_dm", {"moment_id": mid}),
             ("room_info", {"room": "lab"}),
             ("set_room_workspace", {"room": "lab", "workspace": None}),
+            ("remove_room_member", {"room": "lab", "member_id": "astra"}),
+            ("add_room_member", {"room": "lab", "member_id": "astra"}),
         ):
             with self.subTest(action=action):
                 self.assertIsNone(declared_write(self._act("carbon", action, args, "w-1")[1]))
@@ -496,55 +518,6 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         self._act("carbon", "set_presence", {"presence_text": "back"}, "w-2")
         self.assertEqual(self.app_obj.view("astra")["contacts"]["carbon"]["presence"], "back")
         self.assertEqual(write_follow_up_counts(self.substrate.events_since(0)), {})
-
-    def test_a_comment_or_like_arriving_under_a_moment_is_a_follow_up_from_another_party(self) -> None:
-        def events() -> list[WorldEvent]:
-            return self.substrate.events_since(0)
-
-        pub, pub_ev = self._act("carbon", "publish_moment", {"text": "built a thing"}, "w-1")
-        mid = pub.data["moment_id"]
-        _, own_cmt = self._act("carbon", "comment_moment", {"moment_id": mid, "text": "more soon"}, "w-1")
-        self.assertEqual(write_follow_up_counts(events()), {"app": (2, 0)})
-
-        liked = self.app_obj.ingest_incoming_moment_like(sender_id="owner", moment_id=mid)
-        self.assertEqual((liked.kind, liked.actor_id, liked.action), ("object.exogenous", "", ""))
-        self.assertEqual(liked.caused_by["kind"], "exogenous")
-        self.assertEqual(liked.payload["exogenous_kind"], "incoming_moment_like")
-        self.assertEqual(declared_write(liked), ((f"like:{mid}:owner",), mid))
-        self.assertEqual(self.moments.get_moment(mid)["likes"], ["owner"])
-        self.assertEqual([ev.event_id for ev in follow_ups(events(), pub_ev)], [liked.event_id])
-        self.assertEqual([ev.event_id for ev in follow_ups(events(), own_cmt)], [liked.event_id])
-        again = self.app_obj.ingest_incoming_moment_like(sender_id="owner", moment_id=mid)
-        self.assertIsNone(declared_write(again))  # already liked: nothing new is left
-
-        said = self.app_obj.ingest_incoming_moment_comment(
-            sender_id="astra", moment_id=mid, text="show me", server_ts=self.clock() + 5.0
-        )
-        cmt_id = said.payload["comment_id"]
-        self.assertEqual((said.kind, said.actor_id, said.action), ("object.exogenous", "", ""))
-        self.assertEqual(said.caused_by, {"kind": "exogenous", "ref_id": cmt_id})
-        self.assertEqual(said.payload["exogenous_kind"], "incoming_moment_comment")
-        self.assertEqual((said.payload["sender_id"], said.payload["sender_role"]), ("astra", "peer"))
-        self.assertEqual(declared_write(said), ((cmt_id,), mid))
-        self.assertEqual(said.target_ids, (mid, cmt_id))
-        stored = self.moments.get_moment(mid)["comments"]
-        self.assertEqual([(c["id"], c["author_id"], c["text"]) for c in stored][-1], (cmt_id, "astra", "show me"))
-        self.assertIn(said.event_id, [ev.event_id for ev in follow_ups(events(), pub_ev)])
-        # Arrivals are not writes made there, and both of Carbon's writes now have a follow-up.
-        self.assertEqual(write_follow_up_counts(events()), {"app": (2, 2)})
-
-        before = len(events())
-        for bad in (
-            {"sender_id": "", "moment_id": mid, "text": "x"},
-            {"sender_id": "astra", "moment_id": "mom-missing", "text": "x"},
-            {"sender_id": "astra", "moment_id": mid, "text": "  "},
-            {"sender_id": "astra", "moment_id": mid, "text": "x", "sender_role": "stranger"},
-        ):
-            with self.subTest(bad=bad), self.assertRaises((KeyError, ValueError)):
-                self.app_obj.ingest_incoming_moment_comment(**bad)
-        with self.assertRaises((KeyError, ValueError)):
-            self.app_obj.ingest_incoming_moment_like(sender_id="astra", moment_id="mom-missing")
-        self.assertEqual(len(events()), before)
 
     def test_follow_ups_of_messages_and_moments_come_from_others_or_from_a_later_burst(self) -> None:
         def events() -> list[WorldEvent]:
@@ -570,10 +543,41 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         )
         # Astra's comment under the moment is content from someone else where Carbon's like sits.
         self.assertEqual([ev.event_id for ev in follow_ups(events(), own_like)], [cmt_ev.event_id])
+        self._act("carbon", "create_room", {"room": "den", "title": "Den", "members": ["carbon", "astra"]}, "w-5")
+        note, note_ev = self._act("carbon", "send_message", {"chat_id": "room:den", "text": "look"}, "w-5")
         _, react_ev = self._act(
-            "astra", "react", {"chat_id": "main", "target_message_id": said.data["id"], "reaction": "ok"}, "w-4"
+            "astra", "react", {"chat_id": "room:den", "target_message_id": note.data["id"], "reaction": "ok"}, "w-6"
         )
-        self.assertIn(react_ev.event_id, [ev.event_id for ev in follow_ups(events(), said_ev)])
+        self.assertEqual([ev.event_id for ev in follow_ups(events(), note_ev)], [react_ev.event_id])
+
+    def test_the_writers_own_later_additions_to_what_it_left_are_not_follow_ups(self) -> None:
+        def events() -> list[WorldEvent]:
+            return self.substrate.events_since(0)
+
+        pub, pub_ev = self._act("carbon", "publish_moment", {"text": "built a thing"}, "w-1")
+        mid = pub.data["moment_id"]
+        _, room_ev = self._act(
+            "carbon", "create_room", {"room": "den", "title": "Den", "members": ["carbon", "astra"]}, "w-1"
+        )
+        note, note_ev = self._act("carbon", "send_message", {"chat_id": "room:den", "text": "look"}, "w-1")
+        on_note = {"chat_id": "room:den", "target_message_id": note.data["id"], "reaction": "ok"}
+        # A later wake of the same writer: liking and commenting on its own moment, reacting to its own
+        # message, posting again into the room it created. Each adds content to what it left.
+        for action, args in (
+            ("like_moment", {"moment_id": mid}),
+            ("comment_moment", {"moment_id": mid, "text": "more soon"}),
+            ("react", on_note),
+            ("send_message", {"chat_id": "room:den", "text": "anyone?"}),
+        ):
+            receipt, _ = self._act("carbon", action, args, "w-2")
+            self.assertIn("wrote", receipt.data)
+        self.assertEqual(follow_ups(events(), pub_ev), ())
+        self.assertEqual(follow_ups(events(), note_ev), ())
+        self.assertEqual(follow_ups(events(), room_ev), ())
+        self.assertEqual(write_follow_up_counts(events()), {"app": (7, 0)})
+        # Coming back in another wake and reading its own moment is using it.
+        _, read_ev = self._act("carbon", "mark_moments_read", {"moment_id": mid}, "w-3")
+        self.assertEqual(follow_ups(events(), pub_ev), (read_ev,))
 
     def test_contact_dm_and_moments_struct_links_persist_and_survive_decay(self) -> None:
         pub = self.substrate.invoke_object(

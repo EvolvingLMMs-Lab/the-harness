@@ -17,10 +17,10 @@ Key contracts enforced (``wave2_contracts.md`` Frozen v1.5):
 - Intrinsic ``struct_links`` between each contact's DM chat node and Moments node (§2.3).
 - Fine-grained per-contact ``view(actor_id)`` and ``event_id``/``seq``-indexed receipts (§1.4, §2.5).
 - An action that leaves something declares it in its receipt (``data["wrote"]``, and
-  ``data["wrote_in"]`` when it sits in a conversation or under a moment): messages, an added
-  reaction, a moment, a new like, a comment, a room. An incoming message and an incoming comment or
-  like on a moment declare the same two fields. Reading, routing, room settings and a presence line
-  (nothing later can point at it) declare nothing.
+  ``data["wrote_in"]`` when it sits in a conversation or under a moment): messages, a reaction that
+  was not there yet, a moment, a new like, a comment, a room. An incoming message declares the same
+  two fields. Reading, routing, room settings, removing or repeating a reaction or a like, and a
+  presence line (nothing later can point at it) declare nothing.
 """
 
 from __future__ import annotations
@@ -414,6 +414,13 @@ class AppWorldObject:
             return f"dm:{a}"
         lo, hi = sorted((a, c))
         return f"dm:{lo}:{hi}"
+
+    @staticmethod
+    def _chat_place(chat_id: str) -> str:
+        """The one name of a conversation as a place: a room by its slug, however the caller spelled it."""
+        if chat_id.startswith("room:"):
+            return f"chat:room:{slugify_room(chat_id.split(':', 1)[1])}"
+        return f"chat:{chat_id}"
 
     def dm_node_for_contact(self, contact_id: str, *, chat_id: str | None = None) -> str:
         clean_chat = str(chat_id or "").strip()
@@ -972,7 +979,7 @@ class AppWorldObject:
             **({"uris": list(caller_uris)} if caller_uris else {}),
             "bubbles": persisted_bubbles,
             WROTE: [b["id"] for b in persisted_bubbles],
-            WROTE_IN: f"chat:{chat_id}",
+            WROTE_IN: self._chat_place(chat_id),
         }
         delta_hash = _canonical_hash({"burst_id": burst_id, "ids": [b["id"] for b in persisted_bubbles]})
         return WorldReceipt(
@@ -990,6 +997,7 @@ class AppWorldObject:
         reaction = " ".join(str(args.get("reaction") or "").split()).strip()
         if not reaction or len(reaction) > 16:
             raise ValueError("reaction must be 1..16 characters")
+        active = bool(args.get("active", True))
         chat_id = str(args.get("chat_id") or "main").strip() or "main"
         target_msg_id = str(args.get("target_message_id") or args.get("message_id") or "").strip()
         target_seq_raw = args.get("target_seq")
@@ -1022,7 +1030,7 @@ class AppWorldObject:
                 self._commons.set_reaction(
                     slug,
                     reaction,
-                    active=bool(args.get("active", True)),
+                    active=active,
                     sender_id=actor_id,
                     sender_name=actor_id,
                     message_id=target_msg_id if not target_msg_id.startswith("seq:") else None,
@@ -1045,10 +1053,15 @@ class AppWorldObject:
             actor_id=actor_id,
             explicit=args.get("participants"),
         )
+        already_there = False
+        for earlier in self._reactions_by_msg.get(target_msg_id, ()):
+            if earlier.get("actor_id") == actor_id and earlier.get("reaction") == reaction:
+                already_there = bool(earlier.get("active", True))
         rec = {
             "action_key": f"react:{chat_id}:{reaction}",
             "actor_id": actor_id,
             "reaction": reaction,
+            "active": active,
             "target_message_id": target_msg_id,
             "chat_id": chat_id,
             "participants": participants,
@@ -1065,8 +1078,8 @@ class AppWorldObject:
         ]
         artifacts = _clean_str_list([target_msg_id, f"chat:{chat_id}", *caller_targets])
         left = (
-            {WROTE: [f"reaction:{target_msg_id}:{actor_id}:{reaction}"], WROTE_IN: f"chat:{chat_id}"}
-            if args.get("active", True)
+            {WROTE: [f"reaction:{target_msg_id}:{actor_id}:{reaction}"], WROTE_IN: self._chat_place(chat_id)}
+            if active and not already_there
             else {}
         )
         return WorldReceipt(
@@ -1668,7 +1681,7 @@ class AppWorldObject:
                 **({"source_ref": norm_source_ref} if norm_source_ref is not None else {}),
                 **({"uris": list(norm_uris)} if norm_uris else {}),
                 **({"burst_id": burst_id, "burst_index": int(burst_index)} if burst_id else {}),
-                "data": {WROTE: [msg_id], WROTE_IN: f"chat:{clean_chat}"},
+                "data": {WROTE: [msg_id], WROTE_IN: self._chat_place(clean_chat)},
             },
         )
         return substrate.emit_event(ev)
@@ -1783,122 +1796,6 @@ class AppWorldObject:
                 "source_ref": moment.get("source_ref"),
                 "has_shared_artifact": bool(moment.get("has_shared_artifact", False)),
                 "server_ts": ts_val,
-            },
-        )
-        return substrate.emit_event(ev)
-
-    def ingest_incoming_moment_comment(
-        self,
-        *,
-        sender_id: str,
-        moment_id: str,
-        text: str,
-        sender_role: str | None = None,
-        author_name: str | None = None,
-        reply_to_id: str | None = None,
-        server_ts: float | None = None,
-    ) -> WorldEvent:
-        """Record an exogenous owner/peer comment under a moment and emit ``object.exogenous``."""
-        sid, role = self._incoming_sender(sender_id, sender_role)
-        with self._lock:
-            res = self._moments.comment(
-                sid, str(moment_id or "").strip(), text, author_name=author_name, reply_to_id=reply_to_id
-            )
-        comment = res["comment"]
-        ts_val = (
-            round(float(server_ts), 3)
-            if server_ts is not None
-            else float(comment.get("created_at") or self._now())
-        )
-        return self._emit_incoming_moment_interaction(
-            exogenous_kind="incoming_moment_comment",
-            sender_id=sid,
-            sender_role=role,
-            moment_id=str(res["moment_id"]),
-            left_id=str(comment["id"]),
-            ts=ts_val,
-            extra={"comment_id": str(comment["id"]), "text": str(comment.get("text") or "")},
-        )
-
-    def ingest_incoming_moment_like(
-        self,
-        *,
-        sender_id: str,
-        moment_id: str,
-        sender_role: str | None = None,
-        server_ts: float | None = None,
-    ) -> WorldEvent:
-        """Record an exogenous owner/peer like on a moment and emit ``object.exogenous``."""
-        sid, role = self._incoming_sender(sender_id, sender_role)
-        mid = str(moment_id or "").strip()
-        with self._lock:
-            before = self._moments.get_moment(mid, viewer=sid) if mid else None
-            res = self._moments.like(sid, mid, liked=True)
-        newly_liked = before is not None and sid not in (before.get("likes") or ())
-        return self._emit_incoming_moment_interaction(
-            exogenous_kind="incoming_moment_like",
-            sender_id=sid,
-            sender_role=role,
-            moment_id=str(res["moment_id"]),
-            left_id=f"like:{res['moment_id']}:{sid}" if newly_liked else None,
-            ts=round(float(server_ts), 3) if server_ts is not None else self._now(),
-            extra={"like_count": int(res["like_count"])},
-        )
-
-    def _incoming_sender(self, sender_id: str, sender_role: str | None) -> tuple[str, str]:
-        if self._substrate is None:
-            raise RuntimeError("AppWorldObject must be bound to SharedSubstrate to emit events")
-        sid = str(sender_id or "").strip()
-        if not sid:
-            raise ValueError("sender_id is required")
-        role = (
-            str(sender_role).strip()
-            if sender_role is not None and str(sender_role).strip()
-            else ("owner" if sid == "owner" else "peer")
-        )
-        if role not in ("owner", "peer"):
-            raise ValueError("sender_role must be 'owner' or 'peer'")
-        return sid, role
-
-    def _emit_incoming_moment_interaction(
-        self,
-        *,
-        exogenous_kind: str,
-        sender_id: str,
-        sender_role: str,
-        moment_id: str,
-        left_id: str | None,
-        ts: float,
-        extra: Mapping[str, Any],
-    ) -> WorldEvent:
-        """Emit the arrival of something another party put under a moment (``left_id``, if it left any)."""
-        with self._lock:
-            self._known_contacts.add(sender_id)
-            prev_exo = self._last_exo_state_key
-            self._last_exo_state_key = "exo:chan:moments"
-            self._save_state_unlocked()
-            substrate = self._substrate
-        assert substrate is not None
-        ev = WorldEvent(
-            seq=0,
-            ts=ts,
-            kind="object.exogenous",
-            actor_id="",
-            source_id=self._object_id,
-            target_ids=tuple(_clean_str_list([moment_id, *([left_id] if left_id else [])])),
-            action="",
-            outcome_key=f"exo:{exogenous_kind}:{sender_id}:{left_id or moment_id}",
-            prev_state_key=prev_exo,
-            vis=self._vis,
-            caused_by={"kind": "exogenous", "ref_id": left_id or moment_id},
-            payload={
-                "exogenous_kind": exogenous_kind,
-                "moment_id": moment_id,
-                "sender_id": sender_id,
-                "sender_role": sender_role,
-                "server_ts": ts,
-                **dict(extra),
-                **({"data": {WROTE: [left_id], WROTE_IN: moment_id}} if left_id else {}),
             },
         )
         return substrate.emit_event(ev)

@@ -8,7 +8,7 @@ workspaces. It implements the `WorldObject` protocol of `world_substrate.py`, is
   personal root and mounted roots raises `BoundaryViolationError` before anything runs.
 * Agent actions (`run_command`, `start_background`, `poll_background`, `stop_background`,
   `write_file`, `read_file`, `list_files`) go through `SharedSubstrate.invoke_object`. Each
-  mutable one diffs the authorized root it touched before and after and reports
+  mutable one diffs every authorized root before and after and reports
   `file_diff = {created, modified, deleted}` as canonical `file://` URIs (exactly
   `resolve_uri(path).as_uri()`, the string the browser reports for the same file). Created and
   modified files become event `uris` and `target_ids`, and the receipt declares them as what the
@@ -21,8 +21,10 @@ workspaces. It implements the `WorldObject` protocol of `world_substrate.py`, is
   measures control at: the whole command (`"run_command:<program>:<hash of the command>"`), as
   the browser keys on the whole address, so different commands count as different choices.
 * A background process that exits on its own is exogenous: `kind="object.exogenous"`,
-  `actor_id=""`, `action=""`, `caused_by={"kind": "exogenous", "ref_id": proc_id}`,
-  `payload.exogenous_kind="bg_exit"`. One waiting thread per live process reports it (no
+  `actor_id=""`, `action=""`, `payload.exogenous_kind="bg_exit"`, and
+  `caused_by={"kind": "exogenous", "ref_id": <the event that recorded its start>}`, so the records
+  say whose process it was (the process id when no such event was recorded). It declares the files
+  the process left the way an action does. One waiting thread per live process reports it (no
   polling, no timer); with no background process nothing exogenous is ever emitted, so an idle
   terminal's `H_exo` stays 0. A process the agent stops is reported by `stop_background` itself.
 
@@ -172,8 +174,7 @@ class TerminalWorldObject:
         del actor_id
         argv, shell, label = self._command(args)
         timeout = self._timeout(args.get("timeout_s"))
-        root = self._root_of(cwd)
-        before = self._snapshot(root)
+        before = self._snapshot_roots()
         started = time.monotonic()
         proc = subprocess.Popen(argv, cwd=cwd, shell=shell, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env=self._env, start_new_session=os.name != "nt",
@@ -187,7 +188,7 @@ class TerminalWorldObject:
             tree.terminate(force=True)
             out, err = proc.communicate()
         exit_code = proc.returncode
-        diff = self._diff(before, self._snapshot(root))
+        diff = self._diff(before, self._snapshot_roots())
         with self._lock:
             self._commands_run += 1
         data = {
@@ -205,11 +206,10 @@ class TerminalWorldObject:
     def _do_start_background(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
         del actor_id
         argv, shell, label = self._command(args)
-        root = self._root_of(cwd)
         with self._lock:
             proc_id = f"proc-{self._next_proc}"
             self._next_proc += 1
-        before = self._snapshot(root)
+        before = self._snapshot_roots()
         proc = subprocess.Popen(argv, cwd=cwd, shell=shell, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env=self._env, start_new_session=os.name != "nt",
                                 **hidden_window_kwargs())
@@ -217,7 +217,7 @@ class TerminalWorldObject:
         record = {"status": "running", "exit_code": None, "command": label, "cwd": cwd.as_uri(),
                   "program": self._program(argv, shell), "started_at": self._clock(), "stopped_by_agent": False,
                   "target_ids": list(self._passthrough(args))}
-        waiter = threading.Thread(target=self._await_exit, args=(proc_id, proc, root, before),
+        waiter = threading.Thread(target=self._await_exit, args=(proc_id, proc, before),
                                   name=f"terminal-{proc_id}", daemon=True)
         with self._lock:
             self._procs[proc_id] = record
@@ -334,9 +334,9 @@ class TerminalWorldObject:
 
     # -- exogenous exits ---------------------------------------------------------
 
-    def _await_exit(self, proc_id: str, proc: subprocess.Popen, root: Path, before: dict[str, tuple[int, int]]) -> None:
+    def _await_exit(self, proc_id: str, proc: subprocess.Popen, before: dict[str, tuple[int, int]]) -> None:
         out, err = proc.communicate()
-        after = self._snapshot(root)
+        after = self._snapshot_roots()
         with self._lock:
             record = self._procs[proc_id]
             if record["status"] == "lost":  # closed while waiting
@@ -355,12 +355,23 @@ class TerminalWorldObject:
                        "started_at": record["started_at"], "ts": record["ended_at"]}
             produced = tuple(dict.fromkeys((*diff["created"], *diff["modified"])))
             targets = tuple(dict.fromkeys((*produced, *record.get("target_ids", ()))))
-            event = WorldEvent(seq=0, ts=record["ended_at"], kind="object.exogenous", actor_id="", action="",
-                               source_id=self._spec.id, target_ids=targets, uris=produced,
-                               prev_state_key=f"proc:{record['program']}", outcome_key=f"exit:{proc.returncode}",
-                               vis=self._spec.vis, caused_by={"kind": "exogenous", "ref_id": proc_id},
-                               payload={**payload, "data": dict(payload)})
-        self._substrate.emit_event(event)
+            ended_at, program = record["ended_at"], record["program"]
+        # Outside the lock: the start may still be being recorded by the thread that invoked it.
+        cause = {"kind": "exogenous", "ref_id": self._start_event_id(proc_id) or proc_id}
+        data = {**payload, **({WROTE: list(produced)} if produced else {})}
+        self._substrate.emit_event(WorldEvent(
+            seq=0, ts=ended_at, kind="object.exogenous", actor_id="", action="", source_id=self._spec.id,
+            target_ids=targets, uris=produced, prev_state_key=f"proc:{program}",
+            outcome_key=f"exit:{proc.returncode}", vis=self._spec.vis, caused_by=cause,
+            payload={**payload, "data": data}))
+
+    def _start_event_id(self, proc_id: str) -> str:
+        """The id of the event that recorded `start_background` for this process, or `""`."""
+        for ev in reversed(self._substrate.events_since(0)):
+            if (ev.source_id == self._spec.id and ev.action == "start_background"
+                    and (ev.payload.get("data") or {}).get("proc_id") == proc_id):
+                return ev.event_id
+        return ""
 
     # -- internals ---------------------------------------------------------------
 
@@ -388,11 +399,12 @@ class TerminalWorldObject:
         if reason:
             raise BoundaryViolationError(f"{reason}: {text!r}")
 
-    def _root_of(self, path: Path) -> Path:
+    def _snapshot_roots(self) -> dict[str, tuple[int, int]]:
+        """`_snapshot` of every authorized root: a command can write under any of them, whatever its cwd."""
+        files: dict[str, tuple[int, int]] = {}
         for root in (self._substrate.personal_root, *self._substrate.mounted_roots):
-            if path == root or path.is_relative_to(root):
-                return root
-        raise BoundaryViolationError(f"{path} is outside the authorized roots")
+            files.update(self._snapshot(root))
+        return files
 
     @staticmethod
     def _command(args: Mapping[str, Any]) -> tuple[list[str] | str, bool, str]:

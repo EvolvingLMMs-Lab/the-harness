@@ -33,7 +33,7 @@ from harness_agent.places.world_substrate import (
     WorldEvent,
     WorldObjectSpec,
     WorldReceipt,
-    write_follow_up_counts,
+    world_writes,
 )
 
 T0 = 1_800_000_000.0
@@ -180,30 +180,24 @@ class SelfBrowseTests(Base):
         self.assertEqual({o for _, o, _ in rows}, set(OPS) - {"open_local"})
         self.assertEqual({m for _, _, m in rows}, {SELF_BROWSE})
 
-    def test_reading_a_page_leaves_nothing_and_a_newly_saved_bookmark_is_declared(self) -> None:
+    def test_no_browser_action_is_a_write_not_even_a_bookmark_or_a_stored_snapshot(self) -> None:
         web = StubWeb({"https://example.org/a": page("A", "alpha", '<a href="/b">b</a>'),
                        "https://example.org/b": page("B", "beta")})
         w = World(self.root, web=web)
         w.write("notes.html", page("Notes", "n"))
         for op, args in (("open_url", {"url": "https://example.org/a"}), ("follow_link", {"href": "/b"}),
                          ("read_page", {}), ("open_local", {"path": "notes.html"}), ("close_tab", {}),
-                         ("open_url", {"url": "https://example.org/missing"})):
+                         ("open_url", {"url": "https://example.org/missing"}),
+                         ("bookmark", {}), ("bookmark", {})):  # nothing later can point at a bookmark
             with self.subTest(op=op):
-                self.assertNotIn("wrote", w.browser.act("opus", op, args, caused_by=WAKE).data)
-        saved = w.browser.act("opus", "bookmark", {}, caused_by=WAKE)
-        self.assertEqual(saved.data["wrote"], ["https://example.org/b"])  # the address, which later events name
-        self.assertNotIn("wrote_in", saved.data)
-        kept = w.browser.act("opus", "bookmark", {}, caused_by=WAKE)  # already saved: nothing new is left
-        self.assertEqual(kept.outcome_key, "bookmark:kept")
-        self.assertNotIn("wrote", kept.data)
+                receipt = w.browser.act("opus", op, args, caused_by=WAKE)
+                self.assertNotIn("wrote", receipt.data)
+                self.assertNotIn("wrote_in", receipt.data)
+        self.assertEqual(len(w.browser.view("opus")["bookmarks"]), 1)
+        self.assertTrue(list((self.root / "state" / "pages").iterdir()))  # snapshots are its own working files
         pushed = w.browser.ingest_feed_update("hn", {"id": "1", "title": "t", "link": "https://news.example/1"})
         self.assertNotIn("wrote", pushed.payload["data"])
-        # Opening the saved address in a later burst is a follow-up of saving it; in the same burst it is not.
-        w.browser.act("opus", "open_url", {"url": "https://example.org/b"}, caused_by=WAKE)
-        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"browser": (1, 0)})
-        w.browser.act("opus", "open_url", {"url": "https://example.org/b"},
-                      caused_by={"kind": "wake", "ref_id": "wake-later"})
-        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"browser": (1, 1)})
+        self.assertEqual(world_writes(w.sub.events_since()), [])
 
     def test_tabs_bookmarks_history_and_feeds_survive_a_restart(self) -> None:
         web = StubWeb({"https://example.org/a": page("A", "alpha")})

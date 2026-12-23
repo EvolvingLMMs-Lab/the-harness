@@ -15,8 +15,8 @@ mounted in a `SharedSubstrate`; the world kernel never imports it.
   `file_diff` URI character for character. A caller's references (a thought, an earlier page)
   travel in `invoke_object(..., target_ids=...)`, which `act()` fills from `args["target_ids"]`:
   they become `target_ids` (reference edges) and never pose as addresses the browser opened.
-  Opening and reading a page leaves nothing; only a newly saved bookmark is declared as left
-  (`data["wrote"]`, the saved address).
+  No browser action declares a write (`data["wrote"]`): reading leaves nothing, nothing later can
+  point at a bookmark, and the page snapshots are the browser's own working files.
 * Feed arrivals are exogenous: `ingest_feed_update` emits `kind="object.exogenous"`,
   `actor_id=""`, `action=""`, `caused_by={"kind": "exogenous", "ref_id": feed_id}` and
   `payload.browse_mode="feed_push"`. They never go through `invoke_object` and never touch tabs.
@@ -45,7 +45,6 @@ from harness.sdk import atomic_write
 from harness_agent.places.feeds import FeedWatch, extract_article_text
 from harness_agent.places.open_objects import is_visible_to
 from harness_agent.places.world_substrate import (
-    WROTE,
     BoundaryViolationError,
     SharedSubstrate,
     WorldEvent,
@@ -273,8 +272,7 @@ class BrowserWorldObject:
         return self._receipt(ACTION, ok=True, outcome="bookmark:added" if added else "bookmark:kept",
                              artifacts=(url,), changed=added,
                              data={"browse_mode": SELF_BROWSE, "op": "bookmark", "action_key": f"bookmark:{url}",
-                                   "url": url, "canonical_uri": url, "title": title, "bookmarks": len(self._bookmarks),
-                                   **({WROTE: [url]} if added else {})})
+                                   "url": url, "canonical_uri": url, "title": title, "bookmarks": len(self._bookmarks)})
 
     def _do_close_tab(self, actor_id: str, args: dict[str, Any]) -> WorldReceipt:
         del actor_id

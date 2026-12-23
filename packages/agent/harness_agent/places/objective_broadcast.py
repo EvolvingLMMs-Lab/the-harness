@@ -46,10 +46,11 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-# A state saved before the follow-up channel existed has field rows of the first five only.
+# A state saved before the follow-up channel existed: its own schema, field rows of the first five only.
 _CHANNELS_BEFORE_FOLLOW_UP: tuple[str, ...] = ("empowerment", "h_exo", "kappa_ext", "kappa_write", "unprocessed")
+_SCHEMA_BEFORE_FOLLOW_UP = "objective-broadcast-v1"
 CHANNELS: tuple[str, ...] = (*_CHANNELS_BEFORE_FOLLOW_UP, "follow_up")
-SCHEMA = "objective-broadcast-v1"
+SCHEMA = "objective-broadcast-v2"
 DEFAULT_ALPHA = 0.6
 DEFAULT_GAMMA = 0.35
 DEFAULT_STEPS = 3
@@ -420,14 +421,15 @@ class ObjectiveBroadcastField:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> ObjectiveBroadcastField:
-        if raw.get("schema") != SCHEMA:
+        schema = raw.get("schema")
+        if schema not in (SCHEMA, _SCHEMA_BEFORE_FOLLOW_UP):
             raise ValueError(f"objective broadcast state must have schema {SCHEMA!r}")
         out = cls(alpha=float(raw["alpha"]))
         out._objects = {_object_id(k): _ObjectState.from_dict(v) for k, v in raw.get("objects", {}).items()}
         field: dict[str, tuple[float, ...]] = {}
         for k, v in raw.get("field", {}).items():
-            if len(v) == len(_CHANNELS_BEFORE_FOLLOW_UP):
-                v = [*v, 0.0]  # saved before the follow-up channel existed: nothing had spread on it
+            if schema == _SCHEMA_BEFORE_FOLLOW_UP and len(v) == len(_CHANNELS_BEFORE_FOLLOW_UP):
+                v = [*v, 0.0]  # nothing had spread on the follow-up channel
             if len(v) != len(CHANNELS):
                 raise ValueError("field rows must have one value per channel")
             field[_object_id(k)] = tuple(_non_negative(x, "field") for x in v)
