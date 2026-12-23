@@ -14,7 +14,7 @@ The three world kernel modules are `SharedSubstrate` (SUB, `world_substrate.py`)
 * anti-cheat 3: no read of an agent preference, reward or personality field.
 
 Two rules cover both tiers of wave3_contracts.md section 6: the world kernel above and the agent
-kernel (`AMS`, `SDH`, `BTSG`, `GCC`, checked as their files land, with their own DAG edges):
+kernel (`AMS`, `SDH`, `BTSG`, `GCC`, `MF`, checked as their files land, with their own DAG edges):
 
 * rule A (static): a `harness_agent` submodule is imported by its full path, never as
   `from <package> import <submodule>`, which runs the package's lazy `__getattr__` and can load the
@@ -266,13 +266,14 @@ AGENT_LAYER: dict[str, str] = {
     "SDH": "harness_agent.tree.subjective_drive",
     "BTSG": "harness_agent.tree.skill_growth",
     "GCC": "harness_agent.runtime.goal_context_compiler",
+    "MF": "harness_agent.runtime.model_front",
 }
 LAYERS = {"world": WORLD_LAYER, "agent": AGENT_LAYER}
 GATED = {**WORLD_LAYER, **AGENT_LAYER}
 GATED_KEY = {dotted: key for key, dotted in GATED.items()}
-# The 7-module Hasse DAG: GCC -> BTSG -> {SDH, AMS}, SDH -> OBF, AMS -> ETG, OBF -> ETG -> SUB (+ read-only GCC/AMS uses).
+# The Hasse DAG: MF -> SUB, GCC -> BTSG -> {SDH, AMS}, SDH -> OBF, AMS -> ETG, OBF -> ETG -> SUB (+ read-only GCC/AMS uses).
 ALLOWED_AGENT_EDGES = {("GCC", "BTSG"), ("GCC", "AMS"), ("GCC", "ETG"), ("GCC", "SUB"), ("BTSG", "SDH"),
-                       ("BTSG", "AMS"), ("SDH", "OBF"), ("AMS", "ETG"), ("AMS", "SUB")}
+                       ("BTSG", "AMS"), ("SDH", "OBF"), ("AMS", "ETG"), ("AMS", "SUB"), ("MF", "SUB")}
 # Concrete world objects and the chat/legacy places no kernel module may reach, statically or at runtime.
 CONCRETE_LEAVES = frozenset({"app_object", "browser_object", "terminal_object", "notebook_object", "moments", "chats",
                              "seed_objects"})
@@ -372,7 +373,7 @@ def agent_import_violations(source: str, module: str) -> tuple[list[str], set[tu
         if target and target != me:
             edges.add((me, target))
             if (me, target) not in ALLOWED_AGENT_EDGES:
-                problems.append(f"{me}: kernel edge {me} -> {target} is not in the 7-module DAG")
+                problems.append(f"{me}: kernel edge {me} -> {target} is not in the DAG")
     return problems, edges
 
 
@@ -418,6 +419,10 @@ class TwoTierGateTests(unittest.TestCase):
         # The world kernel is all here; agent-tier modules join the gate as their files land.
         self.assertEqual(sorted(present(WORLD_LAYER)), ["ETG", "OBF", "SUB"])
         self.assertLessEqual(set(present(AGENT_LAYER)), set(AGENT_LAYER))
+
+    def test_the_model_front_is_checked_on_the_agent_side(self) -> None:
+        self.assertEqual(present(AGENT_LAYER).get("MF"), "harness_agent.runtime.model_front")
+        self.assertNotIn("harness_agent.runtime.model_front", WORLD_LAYER.values())
 
     def test_rule_a_submodules_are_imported_by_full_path(self) -> None:
         problems = []
@@ -569,7 +574,7 @@ class GateCatchesViolationsTests(unittest.TestCase):
             (btsg, "from harness_agent.places.chats import ChatStore\n", "concrete"),
             (gcc, "from harness_agent.places.seed_objects import seed\n", "concrete"),
             (sdh, "import sched\n", "scheduler"),
-            (sdh, "from harness_agent.tree.skill_growth import BehaviorTreeAndSkillGrowth\n", "not in the 7-module DAG"),
+            (sdh, "from harness_agent.tree.skill_growth import BehaviorTreeAndSkillGrowth\n", "not in the DAG"),
             (btsg, "from harness_agent.runtime.goal_context_compiler import compile_context\n", "not in the"),
         ):
             with self.subTest(src=src):
