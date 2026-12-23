@@ -2059,10 +2059,12 @@ class Chats:
             self.notify(chat)
             return row
 
-    def react(self, chat, reaction: str, *, target_seq: int | None = None,
+    def react(self, chat, reaction: str, *, target_seq: int | None = None, message_id: str | None = None,
               sender: str = "", from_owner: bool = False) -> dict:
-        """Attach a lightweight non-turn-taking reaction onto a message (`user` or `reply`).
-        If `target_seq` is omitted, targets the latest visible message in `chat`."""
+        """Attach a lightweight non-turn-taking reaction onto a message (`user` or `reply`), addressed
+        by `message_id` or by `target_seq`; without either, the latest visible message in `chat`.
+        Returns the reaction's row with the `message_id` it is on and `changed`: whether it was added,
+        or was already there from the same sender, in which case nothing is recorded."""
         token = " ".join(str(reaction or "").split()).strip()
         if not token:
             raise ValueError("reaction must be non-empty")
@@ -2071,41 +2073,46 @@ class Chats:
         self._ensure_migrated(chat)
         with self._lock:
             conn = self._db()
-            if target_seq is None:
-                hit = conn.execute(
-                    "SELECT seq FROM records WHERE chat = ? AND event IN ('user', 'reply') ORDER BY seq DESC LIMIT 1",
-                    (chat,),
-                ).fetchone()
-                if hit is None:
-                    raise ValueError("no message in this conversation to react to")
-                resolved_seq = int(hit[0])
-            else:
+            if message_id is None and target_seq is not None:
                 try:
-                    resolved_seq = int(target_seq)
+                    target_seq = int(target_seq)
                 except (TypeError, ValueError):
                     raise ValueError("target_seq must be an integer message sequence number") from None
-                exists_any = conn.execute(
-                    "SELECT 1 FROM records WHERE chat = ? AND event IN ('user', 'reply') LIMIT 1",
-                    (chat,),
-                ).fetchone()
-                if exists_any is None:
+            found = False
+            for seq, payload in conn.execute(
+                "SELECT seq, payload FROM records WHERE chat = ? AND event IN ('user', 'reply') ORDER BY seq DESC",
+                (chat,),
+            ):
+                found = True
+                row_id = str(json.loads(payload).get("id") or "")
+                if row_id == message_id if message_id is not None else target_seq in (None, seq):
+                    resolved_seq = int(seq)
+                    break
+            else:
+                if not found:
                     raise ValueError("no message in this conversation to react to")
-                hit = conn.execute(
-                    "SELECT 1 FROM records WHERE chat = ? AND seq = ? AND event IN ('user', 'reply') LIMIT 1",
-                    (chat, resolved_seq),
-                ).fetchone()
-                if hit is None:
-                    raise ValueError(f"no message with seq {resolved_seq} in this conversation")
-        who = str(sender or ("owner" if from_owner else "agent")).strip()[:80]
-        return self.record(
-            chat,
-            "msg_reaction",
-            quiet=True,
-            target_seq=resolved_seq,
-            reaction=token,
-            sender=who,
-            from_owner=bool(from_owner),
-        )
+                wanted = f"message {message_id!r}" if message_id is not None else f"message with seq {target_seq}"
+                raise ValueError(f"no {wanted} in this conversation")
+            who = str(sender or ("owner" if from_owner else "agent")).strip()[:80]
+            for (payload,) in conn.execute(
+                "SELECT payload FROM records WHERE chat = ? AND event = 'msg_reaction' AND seq > ?",
+                (chat, resolved_seq),
+            ):
+                row = json.loads(payload)
+                if (row.get("target_seq"), row.get("reaction"), row.get("sender"), bool(row.get("from_owner"))) == (
+                    resolved_seq, token, who, bool(from_owner)
+                ):
+                    return {**row, "message_id": row_id, "changed": False}
+            row = self.record(
+                chat,
+                "msg_reaction",
+                quiet=True,
+                target_seq=resolved_seq,
+                reaction=token,
+                sender=who,
+                from_owner=bool(from_owner),
+            )
+        return {**row, "message_id": row_id, "changed": True}
 
     @contextmanager
     def _page_reader(self, chat, *, snapshot, capture_live):

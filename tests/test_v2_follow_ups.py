@@ -268,6 +268,13 @@ class WhoDidItTests(Base):
                 self.assertEqual([(x.event.event_id, x.burst) for x in world_writes(records)],
                                  [("w", "wake-1"), ("hers-a", None), ("hers-b", None)])
 
+    def test_a_record_without_an_actor_whose_cause_is_a_timer_is_nobodys(self) -> None:
+        timer = {"kind": "timer", "ref_id": "t-1", "created_by": "agent"}
+        records = [ev(1, "w", "alice", wake(1), wrote=("note-1",)),
+                   ev(2, "rang", "", timer, about=("note-1",), wrote=("line-1",))]
+        self.assertEqual(follow_ups(records, "w"), ())  # not an outside party's
+        self.assertEqual([x.event.event_id for x in world_writes(records)], ["w"])
+
 
 class WhichBurstTests(Base):
     """A burst is the wake id the causes trace back to; without one the burst is unknown."""
@@ -795,6 +802,34 @@ class OwnUseCountsOnlyOnceItLeadsToSomeoneElseTests(Base):
                     ev(6, "seen-a", "carol", wake(4), about=("out-a",))]
         self.assertEqual(follow_ups(records, "w"), (records[1],))
         self.assertEqual(world_writes(records)[0].followed_since, records[5])
+
+    def test_a_later_use_that_led_on_counts_though_the_first_use_never_did(self) -> None:
+        records = [ev(1, "w", "alice", wake(1), wrote=("note-1",)),
+                   ev(2, "use-1", "alice", wake(2), used=("note-1",)),
+                   ev(3, "out-1", "alice", wake(2), wrote=("x-1",)),  # nobody ever picks this up
+                   ev(4, "use-2", "alice", wake(3), used=("note-1",)),
+                   ev(5, "out-2", "alice", wake(3), wrote=("x-2",)),
+                   ev(6, "seen-2", "bob", wake(4), about=("x-2",))]
+        judged = world_writes(records)[0]
+        self.assertEqual((judged.first_follow_up, judged.followed_since), (records[3], records[5]))
+        self.assertEqual(follow_ups(records, "w"), (records[3],))
+
+    def test_followed_since_is_the_earliest_record_at_which_the_write_became_followed(self) -> None:
+        records = [ev(1, "w", "alice", wake(1), wrote=("note-1",)),
+                   ev(2, "use-1", "alice", wake(2), used=("note-1",)),
+                   ev(3, "out-1", "alice", wake(2), wrote=("x-1",)),
+                   ev(4, "out-1b", "alice", wake(2), wrote=("x-1b",)),
+                   ev(5, "use-2", "alice", wake(3), used=("note-1",)),
+                   ev(6, "out-2", "alice", wake(3), wrote=("x-2",)),
+                   ev(7, "seen-2", "bob", wake(4), about=("x-2",)),  # the later use leads on first
+                   ev(8, "seen-1b", "bob", wake(5), about=("x-1b",)),
+                   ev(9, "seen-1", "bob", wake(6), about=("x-1",)),
+                   ev(10, "direct", "bob", wake(7), about=("note-1",))]
+        since = [world_writes(records[:n])[0].followed_since for n in range(1, len(records) + 1)]
+        self.assertEqual(since, [None] * 6 + [records[6]] * 4)
+        # Within one burst, too, the first pick-up is the one that counts.
+        one_use = [r for r in records if r.event_id not in ("use-2", "out-2", "seen-2", "direct")]
+        self.assertEqual(world_writes(one_use)[0].followed_since, records[7])
 
     def test_an_early_write_turns_followed_when_the_grounding_record_arrives_and_never_turns_back(self) -> None:
         w = self.world()

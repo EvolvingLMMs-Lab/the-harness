@@ -234,6 +234,35 @@ class CommandTests(Base):
         self.assertEqual(receipt.data["wrote"], [w.uri("half.txt")])
         self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 0)})
 
+    def test_a_command_that_times_out_still_declares_what_it_wrote(self) -> None:
+        w = self.world()
+        receipt = w.term.act("opus", "run_command", {"argv": py(
+            "import time; open('half.txt', 'w').write('x'); time.sleep(60)"), "timeout_s": 3.0}, caused_by=WAKE)
+        self.assertTrue(receipt.data["timed_out"])
+        self.assertFalse(receipt.ok)
+        self.assertEqual(receipt.data["wrote"], [w.uri("half.txt")])
+
+    def test_writing_a_file_declares_the_things_it_was_given_as_references_as_used(self) -> None:
+        w = self.world()
+        w.term.act("opus", "write_file", {"path": "notes/idea.md", "content": "v1"}, caused_by=WAKE)
+        idea = w.sub.events_since()[-1]
+        later = {"kind": "wake", "ref_id": "wake-2"}
+        cites = ["https://example.org/paper", "thought-4", "notes/idea.md", w.uri("notes/idea.md")]
+        made = w.term.act("opus", "write_file", {"path": "plan.md", "content": "p", "target_ids": cites}, caused_by=later)
+        self.assertEqual(made.data["used"], ["https://example.org/paper", "thought-4", w.uri("notes/idea.md")])
+        self.assertEqual(made.data["wrote"], [w.uri("plan.md")])
+        cited = w.sub.events_since()[-1]
+        w.term.act("sonnet", "read_file", {"path": "plan.md"}, caused_by={"kind": "wake", "ref_id": "wake-s"})
+        self.assertEqual(follow_ups(w.sub.events_since(), idea), (cited,))
+        n = len(w.sub.events_since())
+        with self.assertRaises(ValueError):
+            w.term.act("opus", "write_file", {"path": "x.md", "content": "x", "target_ids": ["a\x00b"]}, caused_by=WAKE)
+        refused = w.sub.invoke_object("opus", "terminal", "write_file",
+                                      {"path": "x.md", "content": "x", "target_ids": ["a\x00b"]}, caused_by=WAKE)
+        self.assertFalse(refused.ok)
+        self.assertFalse((w.sub.personal_root / "x.md").exists())
+        self.assertEqual(len(w.sub.events_since()), n + 1)
+
     def test_a_file_written_under_another_authorized_root_is_not_reported(self) -> None:
         mounted = self.root / "workspace"
         mounted.mkdir()
@@ -525,18 +554,106 @@ class BackgroundTests(Base):
         self.assertEqual(write.first_follow_up, w.sub.events_since()[-1])
         self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 1)})
 
-    def test_stopping_a_background_process_declares_the_files_it_left_and_starting_one_declares_none(self) -> None:
-        w = self.world()
-        started = w.term.act("opus", "start_background", {"argv": py(
+    def start_partial(self, w: World, actor: str = "opus") -> str:
+        """A process that has written `partial.log` and goes on running."""
+        started = w.term.act(actor, "start_background", {"argv": py(
             "import time; open('partial.log', 'w').write('x'); time.sleep(60)")}, caused_by=WAKE)
         self.assertNotIn("wrote", started.data)
         deadline = time.monotonic() + 20
         while not (w.sub.personal_root / "partial.log").exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        stopped = w.term.act("opus", "stop_background", {"proc_id": started.data["proc_id"]}, caused_by=WAKE)
-        self.assertTrue(stopped.ok, stopped.error)
-        self.assertEqual(stopped.data["wrote"], [w.uri("partial.log")])
-        self.assertEqual([x.event.action for x in world_writes(w.sub.events_since())], ["stop_background"])
+        return started.data["proc_id"]
+
+    def test_what_a_stopped_process_left_belongs_to_its_starter_in_the_burst_of_the_start(self) -> None:
+        for stopper, wake in (("opus", "wake-1"), ("opus", "wake-2"), ("sonnet", "wake-s")):
+            with self.subTest(stopper=stopper, wake=wake):
+                w = self.world()
+                proc_id = self.start_partial(w)
+                start = w.sub.events_since()[-1]
+                stopped = w.term.act(stopper, "stop_background", {"proc_id": proc_id},
+                                     caused_by={"kind": "wake", "ref_id": wake})
+                self.assertTrue(stopped.ok, stopped.error)
+                self.assertNotIn("wrote", stopped.data)
+                ended, stop = w.sub.events_since()[-2:]  # already recorded when the stop returns
+                self.assertEqual((stop.action, stop.uris, stop.target_ids), ("stop_background", (), ()))
+                self.assertEqual((ended.actor_id, ended.action, ended.caused_by),
+                                 ("", "", {"kind": "event", "ref_id": start.event_id}))
+                (write,) = world_writes(w.sub.events_since())
+                self.assertEqual((write.event, write.writer, write.burst, write.wrote),
+                                 (ended, "opus", "wake-1", (w.uri("partial.log"),)))
+                w.term.act("opus", "read_file", {"path": "partial.log"}, caused_by=WAKE)  # the starter, same burst
+                self.assertEqual(follow_ups(w.sub.events_since(), ended), ())
+                w.term.act("sonnet", "read_file", {"path": "partial.log"}, caused_by={"kind": "wake", "ref_id": "w-9"})
+                self.assertEqual(follow_ups(w.sub.events_since(), ended), (w.sub.events_since()[-1],))
+                w.term.join_background(proc_id, timeout=20)
+                self.assertEqual(sum(e.payload.get("proc_id") == proc_id for e in w.sub.events_since()), 1)  # once
+                # For the first reading nothing changed by itself: the stop is an action with an outcome.
+                self.assertEqual(w.obf.to_dict()["objects"]["terminal"]["window_exo"], [["", "registered"]])
+
+    def test_what_a_process_left_is_recorded_when_the_terminal_closes(self) -> None:
+        w = self.world()
+        self.start_partial(w)
+        w.term.close()
+        (write,) = world_writes(w.sub.events_since())
+        self.assertEqual((write.writer, write.wrote), ("opus", (w.uri("partial.log"),)))
+
+    def test_a_process_that_ends_with_an_error_is_a_failed_action_whose_files_are_still_a_write(self) -> None:
+        for code, ok in ((0, True), (3, False)):
+            with self.subTest(code=code):
+                w = self.world()
+                w.term.act("sonnet", "write_file", {"path": "log.txt", "content": "v1"}, caused_by=WAKE)
+                theirs = w.sub.events_since()[-1]
+                started = w.term.act("opus", "start_background", {"argv": py(
+                    f"open('log.txt', 'a').write('+'); raise SystemExit({code})")}, caused_by=WAKE)
+                w.term.join_background(started.data["proc_id"], timeout=20)
+                ended = w.sub.events_since()[-1]
+                self.assertIs(ended.payload["ok"], ok)
+                self.assertEqual(follow_ups(w.sub.events_since(), theirs), (ended,) if ok else ())
+                self.assertEqual(world_writes(w.sub.events_since())[-1].event, ended)
+
+    def test_polling_a_finished_process_does_not_declare_its_files_again(self) -> None:
+        w = self.world()
+        started = w.term.act("opus", "start_background", {"argv": py("open('out.txt', 'w').write('x')")}, caused_by=WAKE)
+        w.term.join_background(started.data["proc_id"], timeout=20)
+        polled = w.term.act("opus", "poll_background", {"proc_id": started.data["proc_id"]}, caused_by=WAKE)
+        self.assertEqual(polled.data["status"], "exited")
+        self.assertNotIn("wrote", polled.data)
+        self.assertEqual(len(world_writes(w.sub.events_since())), 1)
+
+    def test_an_exit_is_not_reported_before_its_start_is_recorded(self) -> None:
+        w = self.world()
+        start = w.term._do_start_background
+
+        def slow_start(*args):  # the process is over before the invocation that started it is recorded
+            receipt = start(*args)
+            deadline = time.monotonic() + 20
+            while (w.term.view("")["background"][receipt.data["proc_id"]]["status"] == "running"
+                   and time.monotonic() < deadline):
+                time.sleep(0.02)
+            time.sleep(0.2)
+            return receipt
+
+        w.term._do_start_background = slow_start
+        started = w.term.act("opus", "start_background", {"argv": py("pass")}, caused_by=WAKE)
+        w.term.join_background(started.data["proc_id"], timeout=20)
+        begun, ended = w.sub.events_since()[-2:]
+        self.assertEqual((begun.action, ended.kind), ("start_background", "object.exogenous"))
+        self.assertEqual(ended.caused_by, {"kind": "event", "ref_id": begun.event_id})
+
+    def test_the_start_recorded_for_another_terminal_is_never_the_cause_of_an_exit(self) -> None:
+        w = self.world()
+        second = TerminalWorldObject(w.sub, object_id="terminal-2", clock=w.clock)
+        w.sub.register_object(second)
+        self.addCleanup(second.close)
+        mine = w.term.invoke("opus", "start_background", {"argv": wait_for("go")}).data["proc_id"]  # not recorded
+        theirs = second.act("sonnet", "start_background", {"argv": wait_for("go")}, caused_by=WAKE).data["proc_id"]
+        self.assertEqual(mine, theirs)  # each terminal numbers its own
+        (w.sub.personal_root / "go").write_text("", encoding="utf-8")
+        w.term.join_background(mine, timeout=20)
+        second.join_background(theirs, timeout=20)
+        causes = {e.source_id: e.caused_by for e in w.sub.events_since() if e.kind == "object.exogenous"}
+        self.assertIsNone(causes["terminal"])
+        self.assertIsNotNone(causes["terminal-2"])
 
     def test_an_agent_stop_is_its_own_action_not_an_exogenous_exit(self) -> None:
         w = self.world()
@@ -673,9 +790,12 @@ class OnlyPossibleWriterTests(Base):
                 started = term.act("opus", "start_background", {"argv": wait_for(
                     "go", "open('made.txt', 'w').write('x')")}, caused_by=WAKE)
                 term.act("opus", "list_files", {}, caused_by=WAKE)
-                if records != home:  # what another object stores beside the records is the system's too
-                    (records / "app_app").mkdir()
-                    (records / "app_app" / "messages.jsonl").write_text("{}", encoding="utf-8")
+                for kept in (sub.events_log_path, sub.kernel.state_path, sub.kernel.trajectory_path,
+                             sub.open_objects.state_path, home / "work" / "terminal.json"):
+                    if not kept.exists():  # the registry, not saved by anything here
+                        kept.write_text("{}", encoding="utf-8")
+                    for beside in (f"{kept.name}.lock", f".{kept.name}.lock", f".{kept.name}.k3x9.tmp"):
+                        kept.with_name(beside).touch()  # as a lock or a save under way leaves them
                 term.act("opus", "write_file", {"path": "go", "content": ""}, caused_by=WAKE)
                 term.join_background(started.data["proc_id"], timeout=20)
                 ended = sub.events_since()[-1]

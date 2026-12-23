@@ -11,28 +11,33 @@ workspaces. It implements the `WorldObject` protocol of `world_substrate.py`, is
   mutable one diffs the authorized root it touched before and after and reports
   `file_diff = {created, modified, deleted}` as canonical `file://` URIs (exactly
   `resolve_uri(path).as_uri()`, the string the browser reports for the same file). The diff never
-  lists what the system keeps for itself: the substrate's record files and this object's state file.
+  lists the substrate's record files and this object's state file.
   The created and modified files that only this action can have written become event `uris` and
   `target_ids`, and the receipt declares them as what the action left (`data["wrote"]`). A diff
   cannot say who wrote a file: when another command or background process ran at any time during the
   action, in this terminal or another one of the same substrate, none of the changed files is
   attributed to it, and neither is a file `write_file` wrote meanwhile. `file_diff` still lists every
   change seen. `write_file` declares its file unless that content was already there. `read_file`
-  declares the file as used (`data["used"]`); a command declares no use, since its receipt cannot
-  know what it read. A caller's references (a page, a thought) travel
-  in `invoke_object(..., target_ids=...)`, which `act()` fills from `args["target_ids"]`, so they
-  become `target_ids` (reference edges) without posing as files the terminal touched.
+  declares the file as used (`data["used"]`), and `write_file` the existing things it was given as
+  references; a command declares no use, since its receipt cannot know what it read. A caller's
+  references (a page, a thought) travel in `invoke_object(..., target_ids=...)`, which `act()` fills
+  from `args["target_ids"]`, so they become `target_ids` (reference edges) without posing as files
+  the terminal touched.
 * Receipts carry `command`, `cwd`, `exit_code`, `ts`, `stdout_excerpt`, `stderr_excerpt`,
   `file_diff`, and an `action_key` naming the actual choice, the granularity the broadcast field
   measures control at: the whole command (`"run_command:<program>:<hash of the command>"`), as
   the browser keys on the whole address, so different commands count as different choices.
-* A background process that exits on its own is a change nobody acted for:
-  `kind="object.exogenous"`, `actor_id=""`, `action=""`, `payload.exogenous_kind="bg_exit"`. Its
-  cause is the event that recorded its start, `{"kind": "event", "ref_id": <that event's id>}`, so
-  the records say whose process it was; it has no cause when the start was never recorded. It
-  declares the files the process left the way an action does. One waiting thread per live process
-  reports it (no polling, no timer); with no background process nothing exogenous is ever emitted, so an idle
-  terminal's `H_exo` stays 0. A process the agent stops is reported by `stop_background` itself.
+* The end of a background process is a record of its own, with `actor_id=""` and `action=""`. Its
+  cause is the event that recorded the start, `{"kind": "event", "ref_id": <that event's id>}`, so
+  what the process left, which this record declares the way an action does, belongs to whoever
+  started it, however it ended; it has no cause when the start was never recorded. It is marked
+  failed (`payload["ok"]`) when the exit code is not zero, like a command.
+  - A process that ends on its own is a change nobody acted for: `kind="object.exogenous"`,
+    `payload.exogenous_kind="bg_exit"`. One waiting thread per live process reports it (no polling,
+    no timer); with no background process nothing exogenous is ever emitted, so an idle terminal's
+    `H_exo` stays 0.
+  - The end of a stopped process is `kind="object.stopped"`, without an `outcome_key`: the change is
+    the outcome of `stop_background`, which declares nothing itself, and is recorded just before it.
 
 Subprocesses never open a console window on Windows (`hidden_window_kwargs`) and are tracked as
 process trees (`ProcessTree`) so a stop or a timeout kills every descendant.
@@ -49,6 +54,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -187,6 +193,8 @@ class TerminalWorldObject:
         self._lock = threading.RLock()
         self._procs: dict[str, dict[str, Any]] = {}
         self._live: dict[str, tuple[subprocess.Popen, ProcessTree, threading.Thread]] = {}
+        self._ended: dict[str, threading.Event] = {}  # set once what a process left is known
+        self._unreported: dict[str, WorldEvent] = {}  # ends not recorded yet, without their cause
         self._waiters: dict[str, threading.Thread] = {}  # kept after exit, so a join sees the report through
         self._commands_run = 0
         self._next_proc = 1
@@ -270,7 +278,7 @@ class TerminalWorldObject:
     def _do_start_background(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
         del actor_id
         argv, shell, label = self._command(args)
-        root = self._root_of(cwd)
+        root, refs = self._root_of(cwd), self._passthrough(args)
         with self._lock:
             proc_id = f"proc-{self._next_proc}"
             self._next_proc += 1
@@ -286,13 +294,14 @@ class TerminalWorldObject:
         tree = ProcessTree(proc)
         record = {"status": "running", "exit_code": None, "command": label, "cwd": cwd.as_uri(),
                   "program": self._program(argv, shell), "started_at": self._clock(), "stopped_by_agent": False,
-                  "target_ids": list(self._passthrough(args))}
+                  "target_ids": list(refs)}
         waiter = threading.Thread(target=self._await_exit, args=(proc_id, proc, root, before, window),
                                   name=f"terminal-{proc_id}", daemon=True)
         with self._lock:
             self._procs[proc_id] = record
             self._live[proc_id] = (proc, tree, waiter)
             self._waiters[proc_id] = waiter
+            self._ended[proc_id] = threading.Event()
         waiter.start()
         data = {"command": label, "cwd": cwd.as_uri(), "proc_id": proc_id, "pid": proc.pid,
                 "action_key": self._command_key("start_background", argv, shell, label)}
@@ -317,15 +326,14 @@ class TerminalWorldObject:
             return self._receipt("stop_background", ok=False, outcome=f"not_running:{record['status']}",
                                  error=f"{proc_id} is {record['status']}",
                                  data={"proc_id": proc_id, "status": record["status"], "action_key": "stop_background"})
-        _, tree, waiter = live
+        _, tree, _ = live
         tree.terminate(force=True)
-        waiter.join(timeout=10)  # the waiter records the exit; it emits nothing for an agent stop
-        produced = tuple(record.get("left", ()))
+        self._ended[proc_id].wait(timeout=10)
+        self._report_end(proc_id)  # here, so that no other record comes between the stop and what was left
         return self._receipt("stop_background", ok=True, outcome="stopped", changed=True,
                              data={"proc_id": proc_id, "status": record["status"], "exit_code": record["exit_code"],
                                    "command": record["command"], "file_diff": record.get("file_diff", {}),
-                                   "action_key": "stop_background"},
-                             artifacts=produced, wrote=produced)
+                                   "action_key": "stop_background"})
 
     def _do_write_file(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
         del actor_id
@@ -336,12 +344,13 @@ class TerminalWorldObject:
         existed = path.exists()
         if existed and not path.is_file():
             raise ValueError(f"not a file: {path.name}")
+        cited = tuple(dict.fromkeys(self._canonical_reference(t, cwd) for t in self._passthrough(args)))
         changed = self._writers.write(path, content)
         uri = path.as_uri()
         diff = {"created": [] if existed else [uri], "modified": [uri] if existed else [], "deleted": []}
         return self._receipt("write_file", ok=True, outcome="modified" if existed else "created", changed=True,
                              data={"path": uri, "bytes": len(content.encode("utf-8")), "file_diff": diff,
-                                   "action_key": f"write_file:{uri}"},
+                                   "action_key": f"write_file:{uri}", **({USED: list(cited)} if cited else {})},
                              artifacts=(uri,), wrote=(uri,) if changed else ())  # the same content leaves nothing new
 
     def _do_read_file(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
@@ -379,8 +388,8 @@ class TerminalWorldObject:
         call = dict(args or {})
         refs = tuple(dict.fromkeys((*target_ids, *self._passthrough(call))))
         call.pop("target_ids", None)
-        if action == "start_background" and refs:
-            call["target_ids"] = list(refs)  # kept so the later exogenous exit links to them too
+        if action in ("start_background", "write_file") and refs:
+            call["target_ids"] = list(refs)  # for the later end of the process, and for what the file cites
         return self._substrate.invoke_object(actor_id, self._spec.id, action, call,
                                              caused_by=dict(caused_by), target_ids=refs)
 
@@ -416,31 +425,38 @@ class TerminalWorldObject:
             record = self._procs[proc_id]
             if record["status"] == "lost":  # closed while waiting
                 return
-            record.update(status="stopped" if record["stopped_by_agent"] else "exited", exit_code=proc.returncode,
-                          ended_at=self._clock(), file_diff=diff, left=list(produced),
+            stopped = record["stopped_by_agent"]
+            record.update(status="stopped" if stopped else "exited", exit_code=proc.returncode,
+                          ended_at=self._clock(), file_diff=diff,
                           stdout_excerpt=_excerpt(out), stderr_excerpt=_excerpt(err))
             self._live.pop(proc_id, None)
             self._save()
-            if record["stopped_by_agent"]:
-                return  # stop_background reports it as the agent's own action
-            payload = {"exogenous_kind": "bg_exit", "proc_id": proc_id, "command": record["command"],
+            payload = {**({} if stopped else {"exogenous_kind": "bg_exit"}), "ok": proc.returncode == 0,
+                       "proc_id": proc_id, "command": record["command"],
                        "cwd": record["cwd"], "exit_code": proc.returncode, "file_diff": diff,
                        "stdout_excerpt": record["stdout_excerpt"], "stderr_excerpt": record["stderr_excerpt"],
                        "started_at": record["started_at"], "ts": record["ended_at"]}
-            targets = tuple(dict.fromkeys((*produced, *record.get("target_ids", ()))))
-            ended_at, program = record["ended_at"], record["program"]
-        # Outside the lock, and only once the invocation that started the process has been recorded:
-        # that thread holds the substrate while it records, and its event gives this one its cause.
+            data = {**payload, **({WROTE: list(produced)} if produced else {})}
+            self._unreported[proc_id] = WorldEvent(
+                seq=0, ts=record["ended_at"], kind="object.stopped" if stopped else "object.exogenous", actor_id="",
+                action="", source_id=self._spec.id, uris=produced,
+                target_ids=tuple(dict.fromkeys((*produced, *record.get("target_ids", ())))),
+                prev_state_key=f"proc:{record['program']}", outcome_key="" if stopped else f"exit:{proc.returncode}",
+                vis=self._spec.vis, payload={**payload, "data": data})
+            self._ended[proc_id].set()
+        # Only once the invocation that started or stopped the process is over: that thread holds the
+        # substrate while it records, its start is this record's cause, and a stop reports the end itself.
         self._substrate.get_object(self._spec.id)
+        self._report_end(proc_id)
+
+    def _report_end(self, proc_id: str) -> None:
+        """Record the end of a process, once, caused by the record of its start when there is one."""
         with self._lock:
-            started_by = record.get("start_event_id")
-        cause = {"kind": "event", "ref_id": started_by} if started_by else None
-        data = {**payload, **({WROTE: list(produced)} if produced else {})}
-        self._substrate.emit_event(WorldEvent(
-            seq=0, ts=ended_at, kind="object.exogenous", actor_id="", action="", source_id=self._spec.id,
-            target_ids=targets, uris=produced, prev_state_key=f"proc:{program}",
-            outcome_key=f"exit:{proc.returncode}", vis=self._spec.vis, caused_by=cause,
-            payload={**payload, "data": data}))
+            ended = self._unreported.pop(proc_id, None)
+            started_by = self._procs[proc_id].get("start_event_id")
+        if ended is not None:
+            cause = {"kind": "event", "ref_id": started_by} if started_by else None
+            self._substrate.emit_event(replace(ended, caused_by=cause))
 
     def _on_event(self, ev: WorldEvent) -> None:
         """Keep the id of the event that recorded the start of a background process."""
@@ -477,6 +493,14 @@ class TerminalWorldObject:
         text = str(raw)
         self._check_anchor(text)
         return self._substrate.resolve_uri(file_candidate(text, cwd))
+
+    def _canonical_reference(self, token: str, cwd: Path) -> str:
+        """A reference as other records spell it: a file that is there by its address, anything else as given."""
+        try:
+            path = self._resolve_file(token, cwd)
+            return path.as_uri() if path.is_file() else token
+        except (BoundaryViolationError, OSError):
+            return token
 
     @staticmethod
     def _check_anchor(text: str) -> None:
@@ -528,7 +552,7 @@ class TerminalWorldObject:
         return proc_id, self._procs[proc_id]
 
     def _kept_files(self) -> dict[Path, tuple[str, ...]]:
-        """The files the system keeps for itself, by directory: the substrate's records and this object's state."""
+        """The files the substrate and this object keep for themselves, by directory."""
         sub = self._substrate
         kept: dict[Path, tuple[str, ...]] = {}
         for path in (sub.events_log_path, sub.kernel.state_path, sub.kernel.trajectory_path,
@@ -540,8 +564,8 @@ class TerminalWorldObject:
 
     def _snapshot(self, root: Path) -> dict[str, tuple[int, int]]:
         """(mtime_ns, size) per file under `root`, not following links, skipping bookkeeping directories
-        and what the system keeps for itself."""
-        kept, records_dir = self._kept_files(), self._substrate.persist_dir
+        and what the substrate and this object keep for themselves."""
+        kept = self._kept_files()
         files: dict[str, tuple[int, int]] = {}
         stack = [root]
         while stack and len(files) < MAX_SNAPSHOT_FILES:
@@ -551,7 +575,7 @@ class TerminalWorldObject:
                 with os.scandir(current) as it:
                     for entry in it:
                         if entry.is_dir(follow_symlinks=False):
-                            if entry.name not in SKIP_DIRS and Path(entry.path) != records_dir:
+                            if entry.name not in SKIP_DIRS:
                                 stack.append(Path(entry.path))
                         elif any(entry.name in (name, f"{name}.lock") or entry.name.startswith(f".{name}.")
                                  for name in kept_here):
@@ -575,7 +599,10 @@ class TerminalWorldObject:
         raw = args.get("target_ids") or ()
         if isinstance(raw, str):
             raw = (raw,)
-        return tuple(str(t) for t in raw if str(t).strip())
+        refs = tuple(str(t).strip() for t in raw if str(t).strip())
+        if any("\x00" in t for t in refs):
+            raise ValueError("target_ids must not contain NUL bytes")
+        return refs
 
     def _receipt(self, action: str, *, ok: bool, outcome: str, error: str = "", data: Mapping[str, Any] | None = None,
                  artifacts: Sequence[str] = (), changed: bool = False, wrote: Sequence[str] = ()) -> WorldReceipt:

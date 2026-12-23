@@ -128,6 +128,12 @@ def _cited(*tokens: str | None) -> dict[str, list[str]]:
     return {USED: cited} if cited else {}
 
 
+def _require_no_nul(name: str, value: str) -> str:
+    if "\x00" in value:
+        raise ValueError(f"{name} must not contain NUL bytes")
+    return value
+
+
 def _looks_like_uri(token: str) -> bool:
     return "://" in token or token.startswith(("file:", "/"))
 
@@ -359,7 +365,7 @@ class AppWorldObject:
                     row = json.loads(line)
                     if not isinstance(row, dict) or not row.get("id") or not row.get("chat_id"):
                         continue
-                    chat_id = str(row["chat_id"])
+                    chat_id = self._conversation(str(row["chat_id"]))
                     mid = str(row["id"])
                     self._messages_by_chat.setdefault(chat_id, []).append(row)
                     self._messages_by_id[mid] = row
@@ -426,12 +432,23 @@ class AppWorldObject:
         lo, hi = sorted((a, c))
         return f"dm:{lo}:{hi}"
 
-    @staticmethod
-    def _chat_place(chat_id: str) -> str:
-        """The one name of a conversation as a place: a room by its slug, however the caller spelled it."""
+    def _room_slug(self, chat_id: str) -> str:
+        """The slug of the room a ``room:<name>`` chat id names, by slug or title."""
+        name = chat_id.split(":", 1)[1]
+        return self._commons._resolve_room_slug(name) if self._commons is not None else slugify_room(name)
+
+    def _conversation(self, chat_id: str) -> str:
+        """The one id of a conversation, however the caller spelled it: a room by its slug, a direct
+        conversation by its parties in order. Messages are kept, and places named, under this id."""
         if chat_id.startswith("room:"):
-            return f"chat:room:{slugify_room(chat_id.split(':', 1)[1])}"
-        return f"chat:{chat_id}"
+            return f"room:{self._room_slug(chat_id)}"
+        if chat_id.startswith("dm:"):
+            return ":".join(["dm", *sorted(p.strip() for p in chat_id.split(":")[1:] if p.strip())])
+        return chat_id
+
+    def _chat_place(self, chat_id: str) -> str:
+        """The one name of a conversation as a place."""
+        return f"chat:{self._conversation(chat_id)}"
 
     def dm_node_for_contact(self, contact_id: str, *, chat_id: str | None = None) -> str:
         clean_chat = str(chat_id or "").strip()
@@ -460,7 +477,7 @@ class AppWorldObject:
             return cleaned
 
         if chat_id.startswith("room:") and self._commons is not None:
-            slug = slugify_room(chat_id.split(":", 1)[1])
+            slug = self._room_slug(chat_id)
             info = self._commons.room_info(slug, actor_id=actor_id or "owner")
             if info.get("membership_mode") == "explicit":
                 members = list(info.get("members") or ())
@@ -596,7 +613,7 @@ class AppWorldObject:
 
     def _event_vis_for_chat(self, chat_id: str, participants: Sequence[str]) -> tuple[str, ...]:
         if chat_id.startswith("room:") and self._commons is not None:
-            slug = slugify_room(chat_id.split(":", 1)[1])
+            slug = self._room_slug(chat_id)
             try:
                 info = self._commons.room_info(slug, actor_id="owner")
             except (CommonsAccessError, ValueError, KeyError):
@@ -787,8 +804,9 @@ class AppWorldObject:
         has_shared_artifact: bool = False,
         from_owner: bool = False,
     ) -> dict[str, Any]:
+        conversation = self._conversation(chat_id)
         if chat_id.startswith("room:") and self._commons is not None:
-            slug = slugify_room(chat_id.split(":", 1)[1])
+            slug = self._room_slug(chat_id)
             try:
                 room_msg = self._commons.post_message(
                     slug,
@@ -805,11 +823,11 @@ class AppWorldObject:
             msg_id = str(room_msg["id"])
             eff_ts = float(room_msg.get("time") or ts)
         elif self._chats is not None:
-            storage_chat_id = _chats_storage_id(chat_id)
+            storage_chat_id = _chats_storage_id(conversation)
             self._chats.ensure(
                 storage_chat_id,
                 kind="main" if storage_chat_id == "main" else "new",
-                title=chat_id,
+                title=conversation,
             )
             ev_kind = "user" if from_owner else "reply"
             msg_id = f"msg-{uuid.uuid4().hex[:12]}"
@@ -831,8 +849,8 @@ class AppWorldObject:
             seq_val = int(chat_row["seq"])
             eff_ts = float(chat_row.get("time") or ts)
         else:
-            seq_val = self._chat_seqs.get(chat_id, 0) + 1
-            self._chat_seqs[chat_id] = seq_val
+            seq_val = self._chat_seqs.get(conversation, 0) + 1
+            self._chat_seqs[conversation] = seq_val
             msg_id = f"msg-{uuid.uuid4().hex[:12]}"
             eff_ts = ts
 
@@ -855,16 +873,16 @@ class AppWorldObject:
             **({"source_ref": source_ref} if source_ref is not None else {}),
             **({"uris": list(uris)} if uris else {}),
         }
-        self._messages_by_chat.setdefault(chat_id, []).append(row)
+        self._messages_by_chat.setdefault(conversation, []).append(row)
         self._messages_by_id[msg_id] = row
         self._append_jsonl_unlocked(self._messages_log_path, row)
         for pid in participants:
             self._known_contacts.add(pid)
             if pid != actor_id:
                 actor_unreads = self._unread_by_actor_chat.setdefault(pid, {})
-                actor_unreads[chat_id] = actor_unreads.get(chat_id, 0) + 1
+                actor_unreads[conversation] = actor_unreads.get(conversation, 0) + 1
         if actor_id in self._unread_by_actor_chat:
-            self._unread_by_actor_chat[actor_id].pop(chat_id, None)
+            self._unread_by_actor_chat[actor_id].pop(conversation, None)
         return row
 
     def _exec_send_burst(
@@ -891,7 +909,7 @@ class AppWorldObject:
             clean_bubbles.append(txt[:MAX_BUBBLE_CHARS])
 
         pacing_list = _normalize_pacing(args.get("pacing_s"), len(clean_bubbles))
-        chat_id = str(args.get("chat_id") or "main").strip() or "main"
+        chat_id = _require_no_nul("chat_id", str(args.get("chat_id") or "main").strip() or "main")
         peer_id = str(args.get("peer_id") or "").strip() or None
         source_moment_raw = args.get("source_moment_id")
         source_moment_id: str | None = None
@@ -923,27 +941,40 @@ class AppWorldObject:
         has_art = _has_local_shared_artifact(caller_uris, norm_source_ref)
 
         burst_id = str(args.get("burst_id") or f"burst-{uuid.uuid4().hex[:12]}").strip()
+        # What the receipt declares is worked out before anything is stored: bad input stores nothing.
+        declared = {
+            WROTE_IN: self._chat_place(chat_id),
+            **_cited(source_moment_id, *caller_targets, *caller_uris),
+        }
         base_ts = self._now()
-        persisted_bubbles: list[dict[str, Any]] = []
-        for idx, bubble_text in enumerate(clean_bubbles):
-            bubble_row = self._persist_single_bubble_unlocked(
-                chat_id=chat_id,
-                actor_id=actor_id,
-                text=bubble_text,
-                ts=base_ts,
-                burst_id=burst_id,
-                burst_index=idx,
-                burst_count=len(clean_bubbles),
-                pacing_s=pacing_list[idx],
-                participants=participants,
-                source_moment_id=source_moment_id,
-                source_ref=norm_source_ref,
-                uris=caller_uris,
-                has_shared_artifact=has_art,
-                from_owner=(actor_id == "owner"),
-            )
-            persisted_bubbles.append(bubble_row)
-        self._save_state_unlocked()
+        conversation = self._conversation(chat_id)
+        stored_before = len(self._messages_by_chat.get(conversation) or ())
+        error = ""
+        try:
+            for idx, bubble_text in enumerate(clean_bubbles):
+                self._persist_single_bubble_unlocked(
+                    chat_id=chat_id,
+                    actor_id=actor_id,
+                    text=bubble_text,
+                    ts=base_ts,
+                    burst_id=burst_id,
+                    burst_index=idx,
+                    burst_count=len(clean_bubbles),
+                    pacing_s=pacing_list[idx],
+                    participants=participants,
+                    source_moment_id=source_moment_id,
+                    source_ref=norm_source_ref,
+                    uris=caller_uris,
+                    has_shared_artifact=has_art,
+                    from_owner=(actor_id == "owner"),
+                )
+            self._save_state_unlocked()
+        except Exception as exc:
+            # Bubbles that were stored before the failure are there: the failed action declares them.
+            if len(self._messages_by_chat.get(conversation) or ()) == stored_before:
+                raise
+            error = str(exc) or type(exc).__name__
+        persisted_bubbles = self._messages_by_chat[conversation][stored_before:]
 
         first = persisted_bubbles[0]
         # Keep caller reference URLs out of receipt.artifacts so WorldEvent.uris records ONLY
@@ -990,15 +1021,15 @@ class AppWorldObject:
             **({"uris": list(caller_uris)} if caller_uris else {}),
             "bubbles": persisted_bubbles,
             WROTE: [b["id"] for b in persisted_bubbles],
-            WROTE_IN: self._chat_place(chat_id),
-            **_cited(source_moment_id, *caller_targets, *caller_uris),
+            **declared,
         }
         delta_hash = _canonical_hash({"burst_id": burst_id, "ids": [b["id"] for b in persisted_bubbles]})
         return WorldReceipt(
-            ok=True,
+            ok=not error,
             object_id=self._object_id,
             action=action_name,
-            outcome_key=f"sent:{chat_id}:{len(persisted_bubbles)}:{choice_sig}",
+            outcome_key=f"{'failed' if error else 'sent'}:{chat_id}:{len(persisted_bubbles)}:{choice_sig}",
+            error=error,
             delta_hash=delta_hash,
             ts=first["ts"],
             artifacts=tuple(artifacts),
@@ -1010,65 +1041,31 @@ class AppWorldObject:
         if not reaction or len(reaction) > 16:
             raise ValueError("reaction must be 1..16 characters")
         active = bool(args.get("active", True))
-        chat_id = str(args.get("chat_id") or "main").strip() or "main"
+        chat_id = _require_no_nul("chat_id", str(args.get("chat_id") or "main").strip() or "main")
         target_msg_id = str(args.get("target_message_id") or args.get("message_id") or "").strip()
-        target_seq_raw = args.get("target_seq")
-        resolved_seq: int | None = int(target_seq_raw) if target_seq_raw is not None else None
+        target_seq = int(args["target_seq"]) if args.get("target_seq") is not None else None
         if target_msg_id.startswith("seq:"):
-            resolved_seq = int(target_msg_id.split(":", 1)[1])
-        if resolved_seq is not None and (not target_msg_id or target_msg_id.startswith("seq:")):
-            for cand in self._messages_by_chat.get(chat_id) or ():
-                if int(cand.get("seq") or 0) == resolved_seq:
-                    target_msg_id = str(cand["id"])
-                    break
-            if not target_msg_id:
-                target_msg_id = f"seq:{resolved_seq}"
-        if not target_msg_id:
-            msgs = self._messages_by_chat.get(chat_id) or []
+            target_msg_id, target_seq = "", int(target_msg_id.split(":", 1)[1])
+        if not target_msg_id and target_seq is None:
+            msgs = self._messages_by_chat.get(self._conversation(chat_id)) or []
             if not msgs:
                 raise ValueError(f"no message in {chat_id!r} to react to")
             target_msg_id = str(msgs[-1]["id"])
-            if resolved_seq is None and isinstance(msgs[-1].get("seq"), int):
-                resolved_seq = int(msgs[-1]["seq"])
-        if resolved_seq is None:
-            known_row = self._messages_by_id.get(target_msg_id)
-            if isinstance(known_row, dict) and isinstance(known_row.get("seq"), int):
-                resolved_seq = int(known_row["seq"])
-
-        now_ts = self._now()
-        if chat_id.startswith("room:") and self._commons is not None:
-            slug = slugify_room(chat_id.split(":", 1)[1])
-            try:
-                self._commons.set_reaction(
-                    slug,
-                    reaction,
-                    active=active,
-                    sender_id=actor_id,
-                    sender_name=actor_id,
-                    message_id=target_msg_id if not target_msg_id.startswith("seq:") else None,
-                    target_seq=resolved_seq,
-                    from_owner=(actor_id == "owner"),
-                )
-            except PermissionError as exc:
-                raise BoundaryViolationError(str(exc)) from exc
-        elif self._chats is not None and resolved_seq is not None:
-            self._chats.react(
-                _chats_storage_id(chat_id),
-                reaction,
-                target_seq=resolved_seq,
-                sender=actor_id,
-                from_owner=(actor_id == "owner"),
-            )
-
+        _require_no_nul("reaction", reaction)
         participants = self._resolve_participants(
             chat_id=chat_id,
             actor_id=actor_id,
             explicit=args.get("participants"),
         )
-        already_there = False
-        for earlier in self._reactions_by_msg.get(target_msg_id, ()):
-            if earlier.get("actor_id") == actor_id and earlier.get("reaction") == reaction:
-                already_there = bool(earlier.get("active", True))
+        caller_targets = [
+            t
+            for t in _clean_str_list(args.get("target_ids"))
+            if not _looks_like_uri_or_path_token(t)
+        ]
+        now_ts = self._now()
+        target_msg_id, changed = self._store_reaction_unlocked(
+            chat_id, actor_id, reaction, active=active, message_id=target_msg_id, seq=target_seq
+        )
         rec = {
             "action_key": f"react:{chat_id}:{reaction}",
             "actor_id": actor_id,
@@ -1079,19 +1076,13 @@ class AppWorldObject:
             "participants": participants,
             "ts": now_ts,
         }
-        self._reactions_by_msg.setdefault(target_msg_id, []).append(rec)
         if actor_id in self._unread_by_actor_chat:
-            self._unread_by_actor_chat[actor_id].pop(chat_id, None)
+            self._unread_by_actor_chat[actor_id].pop(self._conversation(chat_id), None)
         self._save_state_unlocked()
-        caller_targets = [
-            t
-            for t in _clean_str_list(args.get("target_ids"))
-            if not _looks_like_uri_or_path_token(t)
-        ]
         artifacts = _clean_str_list([target_msg_id, f"chat:{chat_id}", *caller_targets])
         left = (
             {WROTE: [f"reaction:{target_msg_id}:{actor_id}:{reaction}"], WROTE_IN: self._chat_place(chat_id)}
-            if active and not already_there
+            if active and changed
             else {}
         )
         return WorldReceipt(
@@ -1105,6 +1096,66 @@ class AppWorldObject:
             data={**rec, **left},
         )
 
+    def _store_reaction_unlocked(
+        self, chat_id: str, actor_id: str, reaction: str, *, active: bool, message_id: str, seq: int | None
+    ) -> tuple[str, bool]:
+        """Set or withdraw a reaction where the conversation's messages are kept.
+
+        The message is addressed by ``message_id`` or, without one, by ``seq``. Returns the one id this
+        object's records use for that message, and whether the store says anything changed. Raises when
+        the store has no such message.
+        """
+        conversation = self._conversation(chat_id)
+        kept = self._messages_by_id.get(message_id)
+        if kept is not None:  # a message that arrived under an id of its own is stored under another
+            message_id = str(kept["id"])
+        if chat_id.startswith("room:") and self._commons is not None:
+            try:
+                res = self._commons.set_reaction(
+                    self._room_slug(chat_id),
+                    reaction,
+                    active=active,
+                    sender_id=actor_id,
+                    sender_name=actor_id,
+                    message_id=message_id or None,
+                    target_seq=seq,
+                    from_owner=(actor_id == "owner"),
+                )
+            except PermissionError as exc:
+                raise BoundaryViolationError(str(exc)) from exc
+        elif self._chats is not None:
+            if not active:
+                raise ValueError("this conversation's store cannot withdraw a reaction; only rooms can")
+            res = self._chats.react(
+                _chats_storage_id(conversation),
+                reaction,
+                target_seq=seq,
+                message_id=message_id or None,
+                sender=actor_id,
+                from_owner=(actor_id == "owner"),
+            )
+        else:
+            target = next(
+                (
+                    m
+                    for m in self._messages_by_chat.get(conversation) or ()
+                    if (m["id"] == message_id if message_id else m["seq"] == seq)
+                ),
+                None,
+            )
+            if target is None:
+                raise ValueError(f"no message {message_id or seq!r} in {chat_id!r}")
+            there = self._reactions_by_msg.setdefault(target["id"], [])
+            same = [r for r in there if (r["actor_id"], r["reaction"]) == (actor_id, reaction)]
+            if active and not same:
+                there.append({"actor_id": actor_id, "reaction": reaction})
+            elif not active:
+                self._reactions_by_msg[target["id"]] = [r for r in there if r not in same]
+            res = {"message_id": target["id"], "changed": bool(same) != active}
+        stored_id = str(res["message_id"] or f"seq:{res['target_seq']}")
+        kept = self._messages_by_id.get(stored_id)
+        return str((kept or {}).get("external_message_id") or stored_id), bool(res["changed"])
+
     def _exec_set_presence(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
         raw_text = args.get("presence_text")
         if raw_text is None:
@@ -1112,7 +1163,7 @@ class AppWorldObject:
         if not isinstance(raw_text, str):
             raise TypeError("presence_text must be a string")
         clean_text = " ".join(raw_text.split()).strip()[:160]
-        chat_id = str(args.get("chat_id") or "main").strip() or "main"
+        chat_id = _require_no_nul("chat_id", str(args.get("chat_id") or "main").strip() or "main")
         now_ts = self._now()
 
         pres_record = {"actor_id": actor_id, "text": clean_text, "updated": now_ts}
@@ -1220,10 +1271,10 @@ class AppWorldObject:
         liked = args.get("liked", True)
         if not isinstance(liked, bool):
             raise TypeError("liked must be a boolean")
+        caller_targets = _clean_str_list(args.get("target_ids"))
         before = self._moments.get_moment(mid, viewer=actor_id) if mid else None
         res = self._moments.like(actor_id, mid, liked=liked)
         now_ts = self._now()
-        caller_targets = _clean_str_list(args.get("target_ids"))
         artifacts = _clean_str_list([mid, *caller_targets])
         newly_liked = liked and before is not None and actor_id not in (before.get("likes") or ())
         return WorldReceipt(
@@ -1243,16 +1294,16 @@ class AppWorldObject:
 
     def _exec_comment_moment(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
         mid = str(args.get("moment_id") or "").strip()
+        caller_targets = _clean_str_list(args.get("target_ids"))
         res = self._moments.comment(
             actor_id,
             mid,
             str(args.get("text") or ""),
             author_name=args.get("author_name"),
-            reply_to_id=args.get("reply_to_id"),
+            reply_to_id=_require_no_nul("reply_to_id", str(args.get("reply_to_id") or "").strip()) or None,
         )
         cmt = res["comment"]
         ts_val = float(cmt.get("created_at") or self._now())
-        caller_targets = _clean_str_list(args.get("target_ids"))
         artifacts = _clean_str_list([mid, str(cmt["id"]), *caller_targets])
         return WorldReceipt(
             ok=True,
@@ -1594,7 +1645,8 @@ class AppWorldObject:
         )
         if role not in ("owner", "peer"):
             raise ValueError("sender_role must be 'owner' or 'peer'")
-        clean_chat = str(chat_id or "main").strip() or "main"
+        clean_chat = _require_no_nul("chat_id", str(chat_id or "main").strip() or "main")
+        given_id = _require_no_nul("message_id", str(message_id or "").strip())
         src_moment: str | None = None
         if source_moment_id is not None and str(source_moment_id).strip():
             src_moment = str(source_moment_id).strip()
@@ -1639,19 +1691,20 @@ class AppWorldObject:
                     has_shared_artifact=has_art,
                     from_owner=(role == "owner"),
                 )
-                msg_id = str(message_id or stored["id"]).strip()
-                if message_id and message_id != stored["id"]:
+                msg_id = given_id or stored["id"]
+                if msg_id != stored["id"]:
                     stored["external_message_id"] = msg_id
                     self._messages_by_id[msg_id] = stored
                 ts_val = float(stored["ts"])
             else:
-                msg_id = str(message_id or f"msg-{uuid.uuid4().hex[:12]}").strip()
+                msg_id = given_id or f"msg-{uuid.uuid4().hex[:12]}"
                 self._known_contacts.add(sid)
+                conversation = self._conversation(clean_chat)
                 for pid in resolved_participants:
                     self._known_contacts.add(pid)
                     if pid != sid:
                         actor_unreads = self._unread_by_actor_chat.setdefault(pid, {})
-                        actor_unreads[clean_chat] = actor_unreads.get(clean_chat, 0) + 1
+                        actor_unreads[conversation] = actor_unreads.get(conversation, 0) + 1
 
             prev_exo = self._last_exo_state_key
             text_sig = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()[:8]
@@ -1846,7 +1899,7 @@ class AppWorldObject:
         with self._lock:
             rows = [
                 copy.deepcopy(m)
-                for m in (self._messages_by_chat.get(clean_chat) or ())
+                for m in (self._messages_by_chat.get(self._conversation(clean_chat)) or ())
                 if int(m.get("seq") or 0) > int(after_seq or 0)
             ]
         if limit and limit > 0:
