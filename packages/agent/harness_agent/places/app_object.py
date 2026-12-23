@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.sdk import atomic_write, file_lock
-from harness_agent.places.commons import CommonsAccessError, CommonsSpace, slugify_room
+from harness_agent.places.commons import CommonsAccessError, CommonsSpace
 from harness_agent.places.moments import MomentsStore
 from harness_agent.places.world_substrate import (
     USED,
@@ -434,16 +434,14 @@ class AppWorldObject:
 
     def _room_slug(self, chat_id: str) -> str:
         """The slug of the room a ``room:<name>`` chat id names, by slug or title."""
-        name = chat_id.split(":", 1)[1]
-        return self._commons._resolve_room_slug(name) if self._commons is not None else slugify_room(name)
+        assert self._commons is not None
+        return self._commons._resolve_room_slug(chat_id.split(":", 1)[1])
 
     def _conversation(self, chat_id: str) -> str:
-        """The one id of a conversation, however the caller spelled it: a room by its slug, a direct
-        conversation by its parties in order. Messages are kept, and places named, under this id."""
-        if chat_id.startswith("room:"):
+        """The one id of the conversation a chat id reaches in the store that keeps it: a Commons room
+        by its slug, however the caller spelled it; any other conversation as named."""
+        if chat_id.startswith("room:") and self._commons is not None:
             return f"room:{self._room_slug(chat_id)}"
-        if chat_id.startswith("dm:"):
-            return ":".join(["dm", *sorted(p.strip() for p in chat_id.split(":")[1:] if p.strip())])
         return chat_id
 
     def _chat_place(self, chat_id: str) -> str:
@@ -823,11 +821,11 @@ class AppWorldObject:
             msg_id = str(room_msg["id"])
             eff_ts = float(room_msg.get("time") or ts)
         elif self._chats is not None:
-            storage_chat_id = _chats_storage_id(conversation)
+            storage_chat_id = _chats_storage_id(chat_id)
             self._chats.ensure(
                 storage_chat_id,
                 kind="main" if storage_chat_id == "main" else "new",
-                title=conversation,
+                title=chat_id,
             )
             ev_kind = "user" if from_owner else "reply"
             msg_id = f"msg-{uuid.uuid4().hex[:12]}"
@@ -1102,8 +1100,8 @@ class AppWorldObject:
         """Set or withdraw a reaction where the conversation's messages are kept.
 
         The message is addressed by ``message_id`` or, without one, by ``seq``. Returns the one id this
-        object's records use for that message, and whether the store says anything changed. Raises when
-        the store has no such message.
+        object's records use for that message, and whether the store's state changed: whether the actor's
+        reaction was there before. Raises when the store has no such message.
         """
         conversation = self._conversation(chat_id)
         kept = self._messages_by_id.get(message_id)
@@ -1126,14 +1124,30 @@ class AppWorldObject:
         elif self._chats is not None:
             if not active:
                 raise ValueError("this conversation's store cannot withdraw a reaction; only rooms can")
-            res = self._chats.react(
-                _chats_storage_id(conversation),
-                reaction,
-                target_seq=seq,
-                message_id=message_id or None,
-                sender=actor_id,
-                from_owner=(actor_id == "owner"),
+            storage_chat_id, from_owner = _chats_storage_id(chat_id), actor_id == "owner"
+            if message_id:
+                seq = int(kept["seq"]) if kept is not None else None
+            # The one row when its number is known, otherwise the whole conversation.
+            rows = self._chats.read(storage_chat_id, **({"limit": None} if seq is None else {"before": seq + 1, "limit": 1}))
+            target = next(
+                (
+                    r
+                    for r in rows
+                    if r.get("event") in ("user", "reply")
+                    and (r.get("id") == message_id if message_id else r["seq"] == seq)
+                ),
+                None,
             )
+            if target is None:
+                raise ValueError(f"no message {message_id or seq!r} in {chat_id!r}")
+            there = any(
+                r["reaction"] == reaction and r["from_owner"] == from_owner and (from_owner or r["sender"] == actor_id)
+                for r in target.get("reactions") or ()
+            )
+            self._chats.react(
+                storage_chat_id, reaction, target_seq=target["seq"], sender=actor_id, from_owner=from_owner
+            )
+            res = {"message_id": target.get("id"), "target_seq": target["seq"], "changed": not there}
         else:
             target = next(
                 (

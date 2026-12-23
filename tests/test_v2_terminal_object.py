@@ -263,6 +263,25 @@ class CommandTests(Base):
         self.assertFalse((w.sub.personal_root / "x.md").exists())
         self.assertEqual(len(w.sub.events_since()), n + 1)
 
+    def test_a_command_or_process_declares_the_references_it_was_given_as_used(self) -> None:
+        w = self.world()
+        w.term.act("opus", "write_file", {"path": "idea.md", "content": "v1"}, caused_by=WAKE)
+        idea, uri = w.sub.events_since()[-1], w.uri("idea.md")
+        cites = ["https://example.org/paper", "idea.md", uri]
+        # What it reads by itself stays unknown; only what the caller passed is declared.
+        read = py("open('idea.md').read(); open('other.txt', 'w').close()")
+        for n, action in enumerate(("run_command", "start_background")):
+            with self.subTest(action=action):
+                done = w.term.act("sonnet", action, {"argv": read, "target_ids": cites},
+                                  caused_by={"kind": "wake", "ref_id": f"wake-s{n}"})
+                self.assertEqual(done.data["used"], ["https://example.org/paper", uri])
+                self.assertIn([e for e in w.sub.events_since() if e.action == action][-1],
+                              follow_ups(w.sub.events_since(), idea))
+                self.assertNotIn("used", w.term.act("sonnet", action, {"argv": read}, caused_by=WAKE).data)
+                n_events = len(w.sub.events_since())
+                refused = w.sub.invoke_object("opus", "terminal", action, {"argv": read, "target_ids": ["a\x00b"]})
+                self.assertEqual((refused.ok, len(w.sub.events_since()) >= n_events + 1), (False, True))
+
     def test_a_file_written_under_another_authorized_root_is_not_reported(self) -> None:
         mounted = self.root / "workspace"
         mounted.mkdir()
@@ -589,6 +608,22 @@ class BackgroundTests(Base):
                 self.assertEqual(sum(e.payload.get("proc_id") == proc_id for e in w.sub.events_since()), 1)  # once
                 # For the first reading nothing changed by itself: the stop is an action with an outcome.
                 self.assertEqual(w.obf.to_dict()["objects"]["terminal"]["window_exo"], [["", "registered"]])
+
+    def test_a_process_stopped_on_request_has_not_failed(self) -> None:
+        w = self.world()
+        w.term.act("sonnet", "write_file", {"path": "partial.log", "content": "v1"}, caused_by=WAKE)
+        theirs = w.sub.events_since()[-1]
+        started = w.term.act("opus", "start_background", {"argv": py(
+            "import time; open('partial.log', 'a').write('+'); open('ready', 'w').close(); time.sleep(60)")}, caused_by=WAKE)
+        deadline = time.monotonic() + 20
+        while not (w.sub.personal_root / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        w.term.act("opus", "stop_background", {"proc_id": started.data["proc_id"]}, caused_by=WAKE)
+        ended = w.sub.events_since()[-2]
+        self.assertEqual(ended.kind, "object.stopped")
+        self.assertNotEqual(ended.payload["exit_code"], 0)
+        self.assertIsNot(ended.payload["ok"], False)
+        self.assertEqual(follow_ups(w.sub.events_since(), theirs), (ended,))
 
     def test_what_a_process_left_is_recorded_when_the_terminal_closes(self) -> None:
         w = self.world()

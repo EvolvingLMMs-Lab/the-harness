@@ -606,7 +606,7 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         in_main = self._act("carbon", "send_message", {"chat_id": "main", "text": "hi"}, "w-1")[0].data["id"]
         in_dm = self._act("carbon", "send_message", {"chat_id": "dm:astra:carbon", "text": "hi"}, "w-1")[0].data["id"]
         for names, mid in ((("room:lab", "room:Lab", "room: LAB "), in_room), (("room:notes", "room:Lab Notes"), titled),
-                           (("main",), in_main), (("dm:astra:carbon", "dm:carbon:astra"), in_dm)):
+                           (("main",), in_main), (("dm:astra:carbon",), in_dm)):
             ways = [{"chat_id": name, **how} for name in names
                     for how in ({"target_seq": 1}, {"target_message_id": mid}, {"target_message_id": "seq:1"})]
             for first in ways:  # each way is new once, under a token of its own, and then nothing else is
@@ -618,8 +618,6 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
                     self.assertEqual(declared, [((f"reaction:{mid}:astra:{token}",), place)] + [None] * len(ways))
         kept = {m["id"]: m["reactions"] for m in self.commons.read_room("lab", actor_id="carbon")["messages"]}
         self.assertEqual(len(kept[in_room]), 9)
-        (row,) = [r for r in self.chats.read("main", limit=50) if r.get("id") == in_main]
-        self.assertEqual(sorted(r["reaction"] for r in row["reactions"]), ["t0", "t1", "t2"])
 
     def test_a_reaction_changed_in_the_store_by_someone_else_is_judged_as_the_store_has_it(self) -> None:
         mid = self._room_message()
@@ -682,17 +680,30 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
             self._act("astra", "react", {"target_message_id": mid, "reaction": "ok", "active": False}, "w-2")
         self.assertFalse([r for r in self.chats.read("main", limit=50) if r.get("event") == "msg_reaction"])
 
-    def test_a_direct_conversation_is_one_place_whichever_party_is_named_first(self) -> None:
-        said, said_ev = self._act("carbon", "send_message", {"chat_id": "dm:carbon:astra", "text": "hi"}, "w-1")
-        answer, answer_ev = self._act("astra", "send_message", {"chat_id": "dm:astra:carbon", "text": "yes"}, "w-2")
-        came = self.app_obj.ingest_incoming_message(sender_id="astra", text="and", chat_id="dm:carbon:astra")
-        place = "chat:dm:astra:carbon"
-        self.assertEqual([declared_write(e)[1] for e in (said_ev, answer_ev, came)], [place] * 3)
-        self.assertEqual(follow_ups(self.substrate.events_since(0), said_ev), (answer_ev, came))
-        ids = [said.data["id"], answer.data["id"], came.payload["message_id"]]
-        for spelled in ("dm:astra:carbon", "dm:carbon:astra"):  # one conversation, kept in one place
-            self.assertEqual([m["id"] for m in self.app_obj.read_chat_messages(spelled)], ids)
-        self.assertEqual([m["seq"] for m in self.app_obj.read_chat_messages("dm:astra:carbon")], [1, 2, 3])
+    def test_repeating_a_reaction_in_a_direct_conversation_declares_nothing_and_the_store_keeps_its_way(self) -> None:
+        chat = "dm:astra:carbon"
+        mid = self._act("carbon", "send_message", {"chat_id": chat, "text": "hi"}, "w-1")[0].data["id"]
+        # The store has it from another window of the same agent: the app never saw it.
+        self.chats.react("dm-astra-carbon", "seen", target_seq=1, sender="astra")
+        # The same name used by the owner is the owner's, and one from someone else is theirs.
+        self.chats.react("dm-astra-carbon", "ok", target_seq=1, sender="astra", from_owner=True)
+        self.chats.react("dm-astra-carbon", "ok", target_seq=1, sender="carbon")
+        on_said = {"chat_id": chat, "target_message_id": mid}
+        for reaction, new in (("seen", False), ("ok", True), ("ok", False)):
+            _, reacted = self._act("astra", "react", {**on_said, "reaction": reaction}, "w-2")
+            self.assertEqual(declared_write(reacted),
+                             ((f"reaction:{mid}:astra:{reaction}",), f"chat:{chat}") if new else None)
+        # The store records a repeated reaction again, as it always has.
+        (row,) = [r for r in self.chats.read("dm-astra-carbon", limit=50) if r.get("id") == mid]
+        mine = [r["reaction"] for r in row["reactions"] if r["sender"] == "astra" and not r["from_owner"]]
+        self.assertEqual(mine, ["seen", "seen", "ok", "ok"])
+
+    def test_the_place_of_a_direct_conversation_is_the_one_its_store_keeps_it_under(self) -> None:
+        _, one = self._act("carbon", "send_message", {"chat_id": "dm:carbon:astra", "text": "hi"}, "w-1")
+        _, other = self._act("astra", "send_message", {"chat_id": "dm:astra:carbon", "text": "yes"}, "w-2")
+        self.assertEqual([declared_write(e)[1] for e in (one, other)], ["chat:dm:carbon:astra", "chat:dm:astra:carbon"])
+        for storage in ("dm-carbon-astra", "dm-astra-carbon"):  # two conversations there
+            self.assertEqual(len([r for r in self.chats.read(storage, limit=50) if r.get("event") == "reply"]), 1)
 
     def test_a_burst_that_fails_part_way_declares_the_bubbles_already_stored(self) -> None:
         self._room_message()

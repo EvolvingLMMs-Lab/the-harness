@@ -18,9 +18,9 @@ workspaces. It implements the `WorldObject` protocol of `world_substrate.py`, is
   action, in this terminal or another one of the same substrate, none of the changed files is
   attributed to it, and neither is a file `write_file` wrote meanwhile. `file_diff` still lists every
   change seen. `write_file` declares its file unless that content was already there. `read_file`
-  declares the file as used (`data["used"]`), and `write_file` the existing things it was given as
-  references; a command declares no use, since its receipt cannot know what it read. A caller's
-  references (a page, a thought) travel in `invoke_object(..., target_ids=...)`, which `act()` fills
+  declares the file as used (`data["used"]`); `write_file`, `run_command` and `start_background`
+  declare the existing things the caller gave them as references, and nothing a command may have
+  read by itself, which its receipt cannot know. A caller's references (a page, a thought) travel in `invoke_object(..., target_ids=...)`, which `act()` fills
   from `args["target_ids"]`, so they become `target_ids` (reference edges) without posing as files
   the terminal touched.
 * Receipts carry `command`, `cwd`, `exit_code`, `ts`, `stdout_excerpt`, `stderr_excerpt`,
@@ -31,7 +31,7 @@ workspaces. It implements the `WorldObject` protocol of `world_substrate.py`, is
   cause is the event that recorded the start, `{"kind": "event", "ref_id": <that event's id>}`, so
   what the process left, which this record declares the way an action does, belongs to whoever
   started it, however it ended; it has no cause when the start was never recorded. It is marked
-  failed (`payload["ok"]`) when the exit code is not zero, like a command.
+  failed (`payload["ok"]`) when it ended on its own with an exit code other than zero, like a command.
   - A process that ends on its own is a change nobody acted for: `kind="object.exogenous"`,
     `payload.exogenous_kind="bg_exit"`. One waiting thread per live process reports it (no polling,
     no timer); with no background process nothing exogenous is ever emitted, so an idle terminal's
@@ -241,7 +241,7 @@ class TerminalWorldObject:
         del actor_id
         argv, shell, label = self._command(args)
         timeout = self._timeout(args.get("timeout_s"))
-        root = self._root_of(cwd)
+        root, cited = self._root_of(cwd), self._cited(args, cwd)
         window = self._writers.open()
         try:
             before = self._snapshot(root)
@@ -268,6 +268,7 @@ class TerminalWorldObject:
             "command": label, "cwd": cwd.as_uri(), "exit_code": exit_code, "timed_out": timed_out,
             "duration_s": round(time.monotonic() - started, 3), "stdout_excerpt": _excerpt(out),
             "stderr_excerpt": _excerpt(err), "file_diff": diff, "action_key": self._command_key("run_command", argv, shell, label),
+            **cited,
         }
         outcome = "timeout" if timed_out else f"exit:{exit_code}:{_sha(_excerpt(out))}"
         return self._receipt("run_command", ok=exit_code == 0 and not timed_out, outcome=outcome, data=data,
@@ -278,7 +279,7 @@ class TerminalWorldObject:
     def _do_start_background(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
         del actor_id
         argv, shell, label = self._command(args)
-        root, refs = self._root_of(cwd), self._passthrough(args)
+        root, refs, cited = self._root_of(cwd), self._passthrough(args), self._cited(args, cwd)
         with self._lock:
             proc_id = f"proc-{self._next_proc}"
             self._next_proc += 1
@@ -304,7 +305,7 @@ class TerminalWorldObject:
             self._ended[proc_id] = threading.Event()
         waiter.start()
         data = {"command": label, "cwd": cwd.as_uri(), "proc_id": proc_id, "pid": proc.pid,
-                "action_key": self._command_key("start_background", argv, shell, label)}
+                "action_key": self._command_key("start_background", argv, shell, label), **cited}
         return self._receipt("start_background", ok=True, outcome="started", data=data, changed=True)
 
     def _do_poll_background(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
@@ -344,13 +345,13 @@ class TerminalWorldObject:
         existed = path.exists()
         if existed and not path.is_file():
             raise ValueError(f"not a file: {path.name}")
-        cited = tuple(dict.fromkeys(self._canonical_reference(t, cwd) for t in self._passthrough(args)))
+        cited = self._cited(args, cwd)
         changed = self._writers.write(path, content)
         uri = path.as_uri()
         diff = {"created": [] if existed else [uri], "modified": [uri] if existed else [], "deleted": []}
         return self._receipt("write_file", ok=True, outcome="modified" if existed else "created", changed=True,
                              data={"path": uri, "bytes": len(content.encode("utf-8")), "file_diff": diff,
-                                   "action_key": f"write_file:{uri}", **({USED: list(cited)} if cited else {})},
+                                   "action_key": f"write_file:{uri}", **cited},
                              artifacts=(uri,), wrote=(uri,) if changed else ())  # the same content leaves nothing new
 
     def _do_read_file(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
@@ -388,8 +389,8 @@ class TerminalWorldObject:
         call = dict(args or {})
         refs = tuple(dict.fromkeys((*target_ids, *self._passthrough(call))))
         call.pop("target_ids", None)
-        if action in ("start_background", "write_file") and refs:
-            call["target_ids"] = list(refs)  # for the later end of the process, and for what the file cites
+        if action in ("run_command", "start_background", "write_file") and refs:
+            call["target_ids"] = list(refs)  # for what the action cites, and the later end of a process
         return self._substrate.invoke_object(actor_id, self._spec.id, action, call,
                                              caused_by=dict(caused_by), target_ids=refs)
 
@@ -431,7 +432,7 @@ class TerminalWorldObject:
                           stdout_excerpt=_excerpt(out), stderr_excerpt=_excerpt(err))
             self._live.pop(proc_id, None)
             self._save()
-            payload = {**({} if stopped else {"exogenous_kind": "bg_exit"}), "ok": proc.returncode == 0,
+            payload = {**({} if stopped else {"exogenous_kind": "bg_exit"}), "ok": stopped or proc.returncode == 0,
                        "proc_id": proc_id, "command": record["command"],
                        "cwd": record["cwd"], "exit_code": proc.returncode, "file_diff": diff,
                        "stdout_excerpt": record["stdout_excerpt"], "stderr_excerpt": record["stderr_excerpt"],
@@ -493,6 +494,11 @@ class TerminalWorldObject:
         text = str(raw)
         self._check_anchor(text)
         return self._substrate.resolve_uri(file_candidate(text, cwd))
+
+    def _cited(self, args: Mapping[str, Any], cwd: Path) -> dict[str, list[str]]:
+        """The `used` declaration for the references the caller gave; empty for none."""
+        cited = list(dict.fromkeys(self._canonical_reference(t, cwd) for t in self._passthrough(args)))
+        return {USED: cited} if cited else {}
 
     def _canonical_reference(self, token: str, cwd: Path) -> str:
         """A reference as other records spell it: a file that is there by its address, anything else as given."""
