@@ -358,6 +358,9 @@ class Life(
         self._departures: dict[str, dict] = {}
         self._settling: set[str] = set()
         self._pending_turn_settled: set[str] = set()
+        # chat -> source of a `turn.settled` that arrived while other work held the agent; re-raised
+        # once nothing is busy, queued or waiting (never dropped, never doubled).
+        self._held_turn_settled: dict[str, str] = {}
         self._waiting_for_chat: dict[str, set[str]] = {}
         self.reply_to = {}
         self._auto_upgrade_tree_on_boot()
@@ -3098,7 +3101,26 @@ class Life(
         pending = getattr(self, "_pending_turn_settled", None)
         if pending is not None:
             pending.add(chat)
+        held = getattr(self, "_held_turn_settled", None)
+        if held is not None:
+            held.pop(chat, None)  # this newer settle supersedes one held back earlier
         self.inbox.put(("turn_settled", chat, str(source or "action")))
+
+    def _release_held_turn_settled(self) -> None:
+        """Re-raise a held `turn.settled` once the work that held it is gone. Called when a job ends."""
+        held = getattr(self, "_held_turn_settled", None)
+        if not held or self.closing.is_set() or self.paused or self.paused_own:
+            return
+        with self._ready:
+            if self.busy or self._queued or self._has_pending_waiting():
+                return
+            ready = dict(held)
+            held.clear()
+            pending = getattr(self, "_pending_turn_settled", None)
+            if pending is not None:
+                pending.update(ready)
+        for chat, source in ready.items():
+            self.inbox.put(("turn_settled", chat, source))
 
     def _handle_turn_settled(self, chat: str, source: str) -> None:
         """Evaluate the Behavior Tree on `turn.settled` (`thought_momentum` under `paced_own`).
@@ -3111,6 +3133,10 @@ class Life(
         if chat != MAIN or self._is_shared_chat(chat):
             return
         if chat in self.busy or self._queued or self._has_pending_waiting():
+            # Higher-priority work first, but keep the event: it is re-raised when that work ends.
+            held = getattr(self, "_held_turn_settled", None)
+            if held is not None:
+                held[chat] = source
             return
         ev = {
             "kind": "turn.settled",
@@ -4059,6 +4085,10 @@ class Life(
                     with self._ready:
                         self._settling.discard(chat)
                         self._ready.notify_all()
+                try:
+                    self._release_held_turn_settled()
+                except Exception:
+                    traceback.print_exc()
                 if is_delegated_turn and not self.closing.is_set():
                     try:
                         self._on_delegated_finished(chat, job, had_error=had_error)
