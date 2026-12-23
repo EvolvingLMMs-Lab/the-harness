@@ -142,8 +142,8 @@ const badge = identity => {
 }
 
 export function renderAvatarHtml(identity, { size = 26, previewDataUrl = '' } = {}) {
-    const image = (src, live = false) => `<img class="gh-img" src="${esc(src)}" width="${size}" height="${size}" alt=""`
-        + (live ? ` data-iris-id="${esc(identity.id)}">` : '>')
+    const image = (src, data = '') => `<img class="gh-img" src="${esc(src)}" width="${size}" height="${size}" alt=""`
+        + (data ? ` data-${data}-id="${esc(identity.id)}">` : '>')
     if (previewDataUrl) return image(previewDataUrl)
     if (!identity?.id) return badge(identity)
     const url = avatarUrl(identity)
@@ -151,12 +151,12 @@ export function renderAvatarHtml(identity, { size = 26, previewDataUrl = '' } = 
     const saved = () => {
         if (url) return image(url)
         const src = birthUrl(native)
-        return src ? image(src).replace('>', ` data-birth-id="${esc(identity.id)}">`) : badge(identity)
+        return src ? image(src, 'birth') : badge(identity)
     }
     const live = canProject(identity) ? portrait(identity) : null
     const render = () => {
         const src = live && projected(live, identity, size)
-        return src ? image(src, true) : saved()
+        return src ? image(src, 'iris') : saved()
     }
     const waiting = [native, live].filter(entry => entry && !entry.loaded)
     if (!waiting.length) return render()
