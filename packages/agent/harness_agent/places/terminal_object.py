@@ -8,25 +8,30 @@ workspaces. It implements the `WorldObject` protocol of `world_substrate.py`, is
   personal root and mounted roots raises `BoundaryViolationError` before anything runs.
 * Agent actions (`run_command`, `start_background`, `poll_background`, `stop_background`,
   `write_file`, `read_file`, `list_files`) go through `SharedSubstrate.invoke_object`. Each
-  mutable one diffs every authorized root before and after and reports
+  mutable one diffs the authorized root it touched before and after and reports
   `file_diff = {created, modified, deleted}` as canonical `file://` URIs (exactly
-  `resolve_uri(path).as_uri()`, the string the browser reports for the same file). Created and
-  modified files become event `uris` and `target_ids`, and the receipt declares them as what the
-  action left (`data["wrote"]`). `read_file` declares the file as used (`data["used"]`); a command
-  declares no use, since its receipt cannot know what it read. A caller's references (a
-  page, a thought) travel in `invoke_object(..., target_ids=...)`, which `act()` fills from
-  `args["target_ids"]`, so they become `target_ids` (reference edges) without posing as files the
-  terminal touched.
+  `resolve_uri(path).as_uri()`, the string the browser reports for the same file). The diff never
+  lists what the system keeps for itself: the substrate's record files and this object's state file.
+  The created and modified files that only this action can have written become event `uris` and
+  `target_ids`, and the receipt declares them as what the action left (`data["wrote"]`). A diff
+  cannot say who wrote a file: when another command or background process ran at any time during the
+  action, in this terminal or another one of the same substrate, none of the changed files is
+  attributed to it, and neither is a file `write_file` wrote meanwhile. `file_diff` still lists every
+  change seen. `write_file` declares its file unless that content was already there. `read_file`
+  declares the file as used (`data["used"]`); a command declares no use, since its receipt cannot
+  know what it read. A caller's references (a page, a thought) travel
+  in `invoke_object(..., target_ids=...)`, which `act()` fills from `args["target_ids"]`, so they
+  become `target_ids` (reference edges) without posing as files the terminal touched.
 * Receipts carry `command`, `cwd`, `exit_code`, `ts`, `stdout_excerpt`, `stderr_excerpt`,
   `file_diff`, and an `action_key` naming the actual choice, the granularity the broadcast field
   measures control at: the whole command (`"run_command:<program>:<hash of the command>"`), as
   the browser keys on the whole address, so different commands count as different choices.
-* A background process that exits on its own is exogenous: `kind="object.exogenous"`,
-  `actor_id=""`, `action=""`, `payload.exogenous_kind="bg_exit"`, and
-  `caused_by={"kind": "exogenous", "ref_id": <the event that recorded its start>}`, so the records
-  say whose process it was (the process id when no such event was recorded). It declares the files
-  the process left the way an action does. One waiting thread per live process reports it (no
-  polling, no timer); with no background process nothing exogenous is ever emitted, so an idle
+* A background process that exits on its own is a change nobody acted for:
+  `kind="object.exogenous"`, `actor_id=""`, `action=""`, `payload.exogenous_kind="bg_exit"`. Its
+  cause is the event that recorded its start, `{"kind": "event", "ref_id": <that event's id>}`, so
+  the records say whose process it was; it has no cause when the start was never recorded. It
+  declares the files the process left the way an action does. One waiting thread per live process
+  reports it (no polling, no timer); with no background process nothing exogenous is ever emitted, so an idle
   terminal's `H_exo` stays 0. A process the agent stops is reported by `stop_background` itself.
 
 Subprocesses never open a console window on Windows (`hidden_window_kwargs`) and are tracked as
@@ -42,6 +47,7 @@ import shlex
 import subprocess
 import threading
 import time
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -109,6 +115,55 @@ def _excerpt(raw: bytes | str | None, limit: int = EXCERPT_CHARS) -> str:
     return text if len(text) <= limit else text[:limit] + f"\n...[{len(text) - limit} more characters]"
 
 
+class _Writers:
+    """What can write files through the terminals of one substrate, and when.
+
+    A window is the time during which one command or background process may write. Closing it tells
+    whether that process was the only one that ran in it and which files `write_file` wrote meanwhile.
+    """
+
+    _of: weakref.WeakKeyDictionary[SharedSubstrate, _Writers] = weakref.WeakKeyDictionary()
+    _of_lock = threading.Lock()
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._running = 0
+        self._started = 0  # how many windows were ever opened
+        self._written: list[str] = []  # by `write_file`, while any window was open
+
+    @classmethod
+    def of(cls, substrate: SharedSubstrate) -> _Writers:
+        with cls._of_lock:
+            return cls._of.setdefault(substrate, cls())
+
+    def open(self) -> tuple[bool, int, int]:
+        """Begin a window; call before the snapshot it starts with."""
+        with self._lock:
+            alone = self._running == 0
+            self._running += 1
+            self._started += 1
+            return alone, self._started, len(self._written)
+
+    def close(self, window: tuple[bool, int, int]) -> tuple[bool, frozenset[str]]:
+        """End a window; call after the snapshot it ends with."""
+        alone, started, written_from = window
+        with self._lock:
+            result = alone and self._started == started, frozenset(self._written[written_from:])
+            self._running -= 1
+            if not self._running:
+                self._written.clear()
+            return result
+
+    def write(self, path: Path, content: str) -> bool:
+        """Write `content` to `path`. Returns whether that left anything that was not already there."""
+        with self._lock:  # no window opens between noting the file and writing it
+            if self._running:
+                self._written.append(path.as_uri())
+            changed = not path.exists() or path.read_bytes() != content.encode("utf-8")
+            atomic_write(path, content)
+            return changed
+
+
 class TerminalWorldObject:
     """A workbench terminal mounted in a `SharedSubstrate` (kappa_ext=0, kappa_write=1)."""
 
@@ -135,8 +190,10 @@ class TerminalWorldObject:
         self._waiters: dict[str, threading.Thread] = {}  # kept after exit, so a join sees the report through
         self._commands_run = 0
         self._next_proc = 1
+        self._writers = _Writers.of(substrate)
         if self._state_path is not None and self._state_path.is_file():
             self._load()
+        substrate.subscribe(self._on_event)
 
     # -- WorldObject protocol ------------------------------------------------
 
@@ -176,21 +233,27 @@ class TerminalWorldObject:
         del actor_id
         argv, shell, label = self._command(args)
         timeout = self._timeout(args.get("timeout_s"))
-        before = self._snapshot_roots()
-        started = time.monotonic()
-        proc = subprocess.Popen(argv, cwd=cwd, shell=shell, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, env=self._env, start_new_session=os.name != "nt",
-                                **hidden_window_kwargs())
-        tree = ProcessTree(proc)
-        timed_out = False
+        root = self._root_of(cwd)
+        window = self._writers.open()
         try:
-            out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            tree.terminate(force=True)
-            out, err = proc.communicate()
-        exit_code = proc.returncode
-        diff = self._diff(before, self._snapshot_roots())
+            before = self._snapshot(root)
+            started = time.monotonic()
+            proc = subprocess.Popen(argv, cwd=cwd, shell=shell, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, env=self._env, start_new_session=os.name != "nt",
+                                    **hidden_window_kwargs())
+            tree = ProcessTree(proc)
+            timed_out = False
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                tree.terminate(force=True)
+                out, err = proc.communicate()
+            exit_code = proc.returncode
+            diff = self._diff(before, self._snapshot(root))
+        finally:
+            alone, by_write_file = self._writers.close(window)
+        produced = self._written_by_it(diff, alone, by_write_file)
         with self._lock:
             self._commands_run += 1
         data = {
@@ -199,7 +262,6 @@ class TerminalWorldObject:
             "stderr_excerpt": _excerpt(err), "file_diff": diff, "action_key": self._command_key("run_command", argv, shell, label),
         }
         outcome = "timeout" if timed_out else f"exit:{exit_code}:{_sha(_excerpt(out))}"
-        produced = (*diff["created"], *diff["modified"])
         return self._receipt("run_command", ok=exit_code == 0 and not timed_out, outcome=outcome, data=data,
                              artifacts=produced, wrote=produced,
                              changed=True, error="" if exit_code == 0 and not timed_out else
@@ -208,18 +270,24 @@ class TerminalWorldObject:
     def _do_start_background(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
         del actor_id
         argv, shell, label = self._command(args)
+        root = self._root_of(cwd)
         with self._lock:
             proc_id = f"proc-{self._next_proc}"
             self._next_proc += 1
-        before = self._snapshot_roots()
-        proc = subprocess.Popen(argv, cwd=cwd, shell=shell, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, env=self._env, start_new_session=os.name != "nt",
-                                **hidden_window_kwargs())
+        window = self._writers.open()  # closed when the process has ended
+        try:
+            before = self._snapshot(root)
+            proc = subprocess.Popen(argv, cwd=cwd, shell=shell, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, env=self._env, start_new_session=os.name != "nt",
+                                    **hidden_window_kwargs())
+        except BaseException:
+            self._writers.close(window)
+            raise
         tree = ProcessTree(proc)
         record = {"status": "running", "exit_code": None, "command": label, "cwd": cwd.as_uri(),
                   "program": self._program(argv, shell), "started_at": self._clock(), "stopped_by_agent": False,
                   "target_ids": list(self._passthrough(args))}
-        waiter = threading.Thread(target=self._await_exit, args=(proc_id, proc, before),
+        waiter = threading.Thread(target=self._await_exit, args=(proc_id, proc, root, before, window),
                                   name=f"terminal-{proc_id}", daemon=True)
         with self._lock:
             self._procs[proc_id] = record
@@ -252,11 +320,10 @@ class TerminalWorldObject:
         _, tree, waiter = live
         tree.terminate(force=True)
         waiter.join(timeout=10)  # the waiter records the exit; it emits nothing for an agent stop
-        diff = record.get("file_diff", {})
-        produced = (*diff.get("created", ()), *diff.get("modified", ()))
+        produced = tuple(record.get("left", ()))
         return self._receipt("stop_background", ok=True, outcome="stopped", changed=True,
                              data={"proc_id": proc_id, "status": record["status"], "exit_code": record["exit_code"],
-                                   "command": record["command"], "file_diff": diff,
+                                   "command": record["command"], "file_diff": record.get("file_diff", {}),
                                    "action_key": "stop_background"},
                              artifacts=produced, wrote=produced)
 
@@ -269,13 +336,13 @@ class TerminalWorldObject:
         existed = path.exists()
         if existed and not path.is_file():
             raise ValueError(f"not a file: {path.name}")
-        atomic_write(path, content)
+        changed = self._writers.write(path, content)
         uri = path.as_uri()
         diff = {"created": [] if existed else [uri], "modified": [uri] if existed else [], "deleted": []}
         return self._receipt("write_file", ok=True, outcome="modified" if existed else "created", changed=True,
                              data={"path": uri, "bytes": len(content.encode("utf-8")), "file_diff": diff,
                                    "action_key": f"write_file:{uri}"},
-                             artifacts=(uri,), wrote=(uri,))
+                             artifacts=(uri,), wrote=(uri,) if changed else ())  # the same content leaves nothing new
 
     def _do_read_file(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:
         del actor_id
@@ -337,30 +404,37 @@ class TerminalWorldObject:
 
     # -- exogenous exits ---------------------------------------------------------
 
-    def _await_exit(self, proc_id: str, proc: subprocess.Popen, before: dict[str, tuple[int, int]]) -> None:
-        out, err = proc.communicate()
-        after = self._snapshot_roots()
+    def _await_exit(self, proc_id: str, proc: subprocess.Popen, root: Path, before: dict[str, tuple[int, int]],
+                    window: tuple[bool, int, int]) -> None:
+        try:
+            out, err = proc.communicate()
+            diff = self._diff(before, self._snapshot(root))
+        finally:
+            alone, by_write_file = self._writers.close(window)
+        produced = self._written_by_it(diff, alone, by_write_file)
         with self._lock:
             record = self._procs[proc_id]
             if record["status"] == "lost":  # closed while waiting
                 return
             record.update(status="stopped" if record["stopped_by_agent"] else "exited", exit_code=proc.returncode,
-                          ended_at=self._clock(), file_diff=self._diff(before, after),
+                          ended_at=self._clock(), file_diff=diff, left=list(produced),
                           stdout_excerpt=_excerpt(out), stderr_excerpt=_excerpt(err))
             self._live.pop(proc_id, None)
             self._save()
             if record["stopped_by_agent"]:
                 return  # stop_background reports it as the agent's own action
-            diff = record["file_diff"]
             payload = {"exogenous_kind": "bg_exit", "proc_id": proc_id, "command": record["command"],
                        "cwd": record["cwd"], "exit_code": proc.returncode, "file_diff": diff,
                        "stdout_excerpt": record["stdout_excerpt"], "stderr_excerpt": record["stderr_excerpt"],
                        "started_at": record["started_at"], "ts": record["ended_at"]}
-            produced = tuple(dict.fromkeys((*diff["created"], *diff["modified"])))
             targets = tuple(dict.fromkeys((*produced, *record.get("target_ids", ()))))
             ended_at, program = record["ended_at"], record["program"]
-        # Outside the lock: the start may still be being recorded by the thread that invoked it.
-        cause = {"kind": "exogenous", "ref_id": self._start_event_id(proc_id) or proc_id}
+        # Outside the lock, and only once the invocation that started the process has been recorded:
+        # that thread holds the substrate while it records, and its event gives this one its cause.
+        self._substrate.get_object(self._spec.id)
+        with self._lock:
+            started_by = record.get("start_event_id")
+        cause = {"kind": "event", "ref_id": started_by} if started_by else None
         data = {**payload, **({WROTE: list(produced)} if produced else {})}
         self._substrate.emit_event(WorldEvent(
             seq=0, ts=ended_at, kind="object.exogenous", actor_id="", action="", source_id=self._spec.id,
@@ -368,13 +442,23 @@ class TerminalWorldObject:
             outcome_key=f"exit:{proc.returncode}", vis=self._spec.vis, caused_by=cause,
             payload={**payload, "data": data}))
 
-    def _start_event_id(self, proc_id: str) -> str:
-        """The id of the event that recorded `start_background` for this process, or `""`."""
-        for ev in reversed(self._substrate.events_since(0)):
-            if (ev.source_id == self._spec.id and ev.action == "start_background"
-                    and (ev.payload.get("data") or {}).get("proc_id") == proc_id):
-                return ev.event_id
-        return ""
+    def _on_event(self, ev: WorldEvent) -> None:
+        """Keep the id of the event that recorded the start of a background process."""
+        if ev.source_id != self._spec.id or ev.action != "start_background":
+            return
+        data = ev.payload.get("data")
+        proc_id = data.get("proc_id") if isinstance(data, Mapping) else None
+        with self._lock:
+            record = self._procs.get(proc_id) if isinstance(proc_id, str) else None
+            if record is not None and "start_event_id" not in record:
+                record["start_event_id"] = ev.event_id
+
+    @staticmethod
+    def _written_by_it(diff: Mapping[str, Sequence[str]], alone: bool, by_write_file: frozenset[str]) -> tuple[str, ...]:
+        """The files of `diff` that only the process whose window it is can have created or modified."""
+        if not alone:
+            return ()
+        return tuple(dict.fromkeys(u for u in (*diff["created"], *diff["modified"]) if u not in by_write_file))
 
     # -- internals ---------------------------------------------------------------
 
@@ -402,12 +486,11 @@ class TerminalWorldObject:
         if reason:
             raise BoundaryViolationError(f"{reason}: {text!r}")
 
-    def _snapshot_roots(self) -> dict[str, tuple[int, int]]:
-        """`_snapshot` of every authorized root: a command can write under any of them, whatever its cwd."""
-        files: dict[str, tuple[int, int]] = {}
+    def _root_of(self, path: Path) -> Path:
         for root in (self._substrate.personal_root, *self._substrate.mounted_roots):
-            files.update(self._snapshot(root))
-        return files
+            if path == root or path.is_relative_to(root):
+                return root
+        raise BoundaryViolationError(f"{path} is outside the authorized roots")
 
     @staticmethod
     def _command(args: Mapping[str, Any]) -> tuple[list[str] | str, bool, str]:
@@ -444,19 +527,35 @@ class TerminalWorldObject:
             raise ValueError(f"unknown background process {proc_id!r}")
         return proc_id, self._procs[proc_id]
 
-    @staticmethod
-    def _snapshot(root: Path) -> dict[str, tuple[int, int]]:
-        """(mtime_ns, size) per file under `root`, not following links, skipping bookkeeping directories."""
+    def _kept_files(self) -> dict[Path, tuple[str, ...]]:
+        """The files the system keeps for itself, by directory: the substrate's records and this object's state."""
+        sub = self._substrate
+        kept: dict[Path, tuple[str, ...]] = {}
+        for path in (sub.events_log_path, sub.kernel.state_path, sub.kernel.trajectory_path,
+                     sub.open_objects.state_path, self._state_path):
+            if path is not None:
+                real = Path(os.path.realpath(path))
+                kept[real.parent] = (*kept.get(real.parent, ()), real.name)
+        return kept
+
+    def _snapshot(self, root: Path) -> dict[str, tuple[int, int]]:
+        """(mtime_ns, size) per file under `root`, not following links, skipping bookkeeping directories
+        and what the system keeps for itself."""
+        kept, records_dir = self._kept_files(), self._substrate.persist_dir
         files: dict[str, tuple[int, int]] = {}
         stack = [root]
         while stack and len(files) < MAX_SNAPSHOT_FILES:
             current = stack.pop()
+            kept_here = kept.get(current, ())
             try:
                 with os.scandir(current) as it:
                     for entry in it:
                         if entry.is_dir(follow_symlinks=False):
-                            if entry.name not in SKIP_DIRS:
+                            if entry.name not in SKIP_DIRS and Path(entry.path) != records_dir:
                                 stack.append(Path(entry.path))
+                        elif any(entry.name in (name, f"{name}.lock") or entry.name.startswith(f".{name}.")
+                                 for name in kept_here):
+                            continue  # a kept file, its lock, or the temporary file it is written through
                         elif entry.is_file(follow_symlinks=False):
                             st = entry.stat(follow_symlinks=False)
                             files[Path(entry.path).as_uri()] = (st.st_mtime_ns, st.st_size)

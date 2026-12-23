@@ -1319,6 +1319,8 @@ class AppWorldObject:
         try:
             if action_name == "create_room":
                 raw_members = args.get("members")
+                # A room already there that the actor may not see is refused below, never returned.
+                already_there = {row["id"] for row in self._commons.list_rooms(actor_id=actor_id)}
                 info = self._commons.create_room(
                     str(args.get("room") or args.get("title") or ""),
                     str(args.get("title") or ""),
@@ -1342,7 +1344,7 @@ class AppWorldObject:
                         "room": slug,
                         "action_key": f"create_room:{slug}",
                         # The room under both names this object's events use for it.
-                        WROTE: [f"room:{slug}", f"chat:room:{slug}"],
+                        **({} if slug in already_there else {WROTE: [f"room:{slug}", f"chat:room:{slug}"]}),
                     },
                 )
             if action_name == "room_info":

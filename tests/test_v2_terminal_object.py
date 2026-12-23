@@ -23,6 +23,7 @@ import harness_agent.places.terminal_object as terminal_object
 from harness_agent.places.event_topology import EventTopologyGraph
 from harness_agent.places.objective_broadcast import ObjectiveBroadcastField
 from harness_agent.places.terminal_object import TerminalWorldObject
+from harness_agent.places.world_kernel import WorldKernel
 from harness_agent.places.world_substrate import (
     BoundaryViolationError,
     SharedSubstrate,
@@ -69,6 +70,12 @@ class World:
 
 def py(code: str) -> list[str]:
     return [PY, "-c", code]
+
+
+def wait_for(gate: str, code: str = "pass", then: str = "") -> list[str]:
+    """A program that waits for the file `gate`, runs `code`, and with `then` waits for that file too."""
+    wait = "\nwhile not os.path.exists({!r}): time.sleep(0.02)\n"
+    return py("import os, time" + wait.format(gate) + code + (wait.format(then) if then else ""))
 
 
 class Base(unittest.TestCase):
@@ -227,7 +234,7 @@ class CommandTests(Base):
         self.assertEqual(receipt.data["wrote"], [w.uri("half.txt")])
         self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 0)})
 
-    def test_a_command_declares_files_it_wrote_under_another_authorized_root(self) -> None:
+    def test_a_file_written_under_another_authorized_root_is_not_reported(self) -> None:
         mounted = self.root / "workspace"
         mounted.mkdir()
         w = self.world(mounted=(mounted,))
@@ -235,11 +242,25 @@ class CommandTests(Base):
         receipt = w.term.act("opus", "run_command", {"argv": py(
             f"open({str(target)!r}, 'w').write('x'); open('here.txt', 'w').write('y')")}, caused_by=WAKE)
         self.assertTrue(receipt.ok, receipt.error)
-        there = w.sub.resolve_uri(target).as_uri()
+        self.assertTrue(target.exists())
         self.assertEqual(receipt.data["cwd"], w.sub.personal_root.as_uri())
-        self.assertEqual(sorted(receipt.data["wrote"]), sorted([w.uri("here.txt"), there]))
-        self.assertEqual(sorted(receipt.data["file_diff"]["created"]), sorted([w.uri("here.txt"), there]))
-        self.assertIn(there, w.disk_events()[-1]["uris"])
+        self.assertEqual(receipt.data["wrote"], [w.uri("here.txt")])
+        self.assertEqual(receipt.data["file_diff"]["created"], [w.uri("here.txt")])
+
+    def test_writing_the_content_that_is_already_there_declares_nothing(self) -> None:
+        w = self.world()
+        note = {"path": "idea.md", "content": "# id\u00e9e\nline two\r\n"}
+        first = w.term.act("opus", "write_file", note, caused_by=WAKE)
+        self.assertEqual(first.data["wrote"], [w.uri("idea.md")])
+        same = w.term.act("opus", "write_file", note, caused_by=WAKE)
+        self.assertTrue(same.ok, same.error)
+        self.assertNotIn("wrote", same.data)
+        self.assertEqual(same.outcome_key, "modified")  # what the second reading measures stays as it was
+        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 0)})
+        other = w.term.act("opus", "write_file", {**note, "content": "else"}, caused_by=WAKE)
+        self.assertEqual(other.data["wrote"], [w.uri("idea.md")])
+        empty = w.term.act("opus", "write_file", {"path": "empty.txt", "content": ""}, caused_by=WAKE)
+        self.assertEqual(empty.data["wrote"], [w.uri("empty.txt")])  # a new file, though it holds nothing
 
     def test_a_file_is_followed_up_when_a_later_burst_reads_it_not_by_the_burst_that_wrote_it(self) -> None:
         w = self.world()
@@ -416,8 +437,9 @@ class BackgroundTests(Base):
         ev = w.disk_events()[-1]
         self.assertEqual((ev["kind"], ev["action"], ev["actor_id"], ev["action_kind"]),
                          ("object.exogenous", "", "", "object.exogenous"))
-        # Still on the exogenous track, and citing the record of its start: the records say whose it was.
-        self.assertEqual(ev["caused_by"], {"kind": "exogenous", "ref_id": start_ev.event_id})
+        # Nobody acted for it, and it was caused by the record of its start: the records say whose it was.
+        self.assertEqual(ev["caused_by"], {"kind": "event", "ref_id": start_ev.event_id})
+        self.assertNotIn("used", ev["payload"]["data"])
         self.assertEqual(ev["payload"]["proc_id"], proc_id)
         self.assertEqual(ev["payload"]["data"]["wrote"], [w.uri("result.csv")])
         self.assertEqual(ev["payload"]["exogenous_kind"], "bg_exit")
@@ -455,6 +477,36 @@ class BackgroundTests(Base):
         # The exits are still the object changing on its own for the first reading.
         self.assertEqual(w.obf.to_dict()["objects"]["terminal"]["window_exo"][-2:],
                          [[f"proc:{PROGRAM}", "exit:0"]] * 2)
+
+    def test_the_exits_of_two_background_processes_each_cite_their_own_start(self) -> None:
+        w = self.world()
+        starts = {}
+        for actor, gate in (("opus", "go-a"), ("sonnet", "go-b")):
+            started = w.term.act(actor, "start_background", {"argv": wait_for(gate)},
+                                 caused_by={"kind": "wake", "ref_id": f"wake-{actor}"})
+            starts[started.data["proc_id"]] = w.sub.events_since()[-1].event_id
+        first, second = starts
+        for gate, proc_id in (("go-b", second), ("go-a", first)):  # they end in the other order
+            (w.sub.personal_root / gate).write_text("", encoding="utf-8")
+            w.term.join_background(proc_id, timeout=20)
+        exits = [ev for ev in w.sub.events_since() if ev.kind == "object.exogenous"]
+        self.assertEqual([(ev.payload["proc_id"], ev.caused_by) for ev in exits],
+                         [(p, {"kind": "event", "ref_id": starts[p]}) for p in (second, first)])
+
+    def test_the_exit_of_a_process_whose_start_was_not_recorded_has_no_cause_and_no_known_doer(self) -> None:
+        w = self.world()
+        w.term.act("sonnet", "write_file", {"path": "log.txt", "content": "v1"}, caused_by=WAKE)
+        (theirs,) = world_writes(w.sub.events_since())
+        started = w.term.invoke("opus", "start_background", {"argv": py(  # past the substrate: nothing records it
+            "open('log.txt', 'a').write('+')")})
+        w.term.join_background(started.data["proc_id"], timeout=20)
+        ended = w.sub.events_since()[-1]
+        self.assertEqual((ended.kind, ended.caused_by), ("object.exogenous", None))
+        self.assertEqual(ended.payload["data"]["wrote"], [w.uri("log.txt")])
+        self.assertEqual(follow_ups(w.sub.events_since(), theirs.event), ())  # not an outside party's either
+        self.assertEqual(len(world_writes(w.sub.events_since())), 1)
+        # For the first reading it is still the object changing with nobody acting on it.
+        self.assertEqual(w.obf.to_dict()["objects"]["terminal"]["window_exo"][-1], [f"proc:{PROGRAM}", "exit:0"])
 
     def test_files_a_background_process_leaves_on_exit_are_writes_of_its_starter_and_can_get_follow_ups(self) -> None:
         w = self.world()
@@ -513,6 +565,125 @@ class BackgroundTests(Base):
         self.assertEqual(view["background"][running]["status"], "lost")
         self.assertEqual(reborn.invoke("opus", "start_background", {"argv": py("1")}).data["proc_id"], "proc-3")
         reborn.close()
+
+
+class OnlyPossibleWriterTests(Base):
+    """A changed file is declared only when the action was the only one that could have written it."""
+
+    def start(self, w: World, argv: list[str], actor: str = "opus") -> str:
+        return w.term.act(actor, "start_background", {"argv": argv}, caused_by=WAKE).data["proc_id"]
+
+    def end(self, w: World, gate: str, proc_id: str) -> dict:
+        """Let a process waiting for `gate` end, and return what its exit declared.
+
+        The test itself makes the gate file, which no record tells the Terminal, so it is left out.
+        """
+        (w.sub.personal_root / gate).write_text("", encoding="utf-8")
+        w.term.join_background(proc_id, timeout=20)
+        ended = w.sub.events_since()[-1]
+        self.assertEqual((ended.kind, ended.payload["proc_id"]), ("object.exogenous", proc_id))
+        about = {*ended.target_ids, *ended.uris, *ended.payload["data"].get("wrote", ())}
+        return {"wrote": sorted(about - {w.uri(gate)}), "diff": ended.payload["file_diff"]}
+
+    def test_a_process_that_only_waits_does_not_declare_a_file_written_meanwhile_by_write_file(self) -> None:
+        w = self.world()
+        proc = self.start(w, wait_for("go"))
+        note = w.term.act("sonnet", "write_file", {"path": "note.md", "content": "v1"}, caused_by=WAKE)
+        self.assertEqual(note.data["wrote"], [w.uri("note.md")])
+        ended = self.end(w, "go", proc)
+        self.assertEqual(ended["wrote"], [])
+        self.assertIn(w.uri("note.md"), ended["diff"]["created"])  # seen, and not attributed
+        # The one file is one write, its writer's, and the exit did not follow it up.
+        write = next(x for x in world_writes(w.sub.events_since()) if w.uri("note.md") in x.wrote)
+        self.assertEqual((write.writer, write.first_follow_up), ("sonnet", None))
+        self.assertEqual(sum(w.uri("note.md") in x.wrote for x in world_writes(w.sub.events_since())), 1)
+
+    def test_a_process_does_not_declare_a_file_write_file_rewrote_with_the_same_content(self) -> None:
+        w = self.world()
+        note = {"path": "note.md", "content": "v1"}
+        w.term.act("sonnet", "write_file", note, caused_by=WAKE)
+        proc = self.start(w, wait_for("go"))
+        w.term.act("sonnet", "write_file", note, caused_by=WAKE)
+        self.assertEqual(self.end(w, "go", proc)["wrote"], [])
+
+    def test_a_process_still_declares_its_own_file_beside_one_written_by_write_file(self) -> None:
+        w = self.world()
+        proc = self.start(w, wait_for("go", "open('mine.txt', 'w').write('x')"))
+        w.term.act("sonnet", "write_file", {"path": "note.md", "content": "v1"}, caused_by=WAKE)
+        self.assertEqual(self.end(w, "go", proc)["wrote"], [w.uri("mine.txt")])
+
+    def test_a_command_does_not_declare_a_file_a_background_process_wrote_meanwhile(self) -> None:
+        w = self.world()
+        proc = self.start(w, wait_for("go", "open('theirs.txt', 'w').write('x')", "then"))
+        ran = w.term.act("sonnet", "run_command", {"argv": py(  # makes the process write, and waits until it has
+            "import os, time; open('go', 'w').close()\nwhile not os.path.exists('theirs.txt'): time.sleep(0.02)")},
+            caused_by=WAKE)
+        self.assertTrue(ran.ok, ran.error)
+        self.assertIn(w.uri("theirs.txt"), ran.data["file_diff"]["created"])
+        self.assertNotIn("wrote", ran.data)
+        self.assertEqual(w.sub.events_since()[-1].uris, ())
+        # Nor can the process's own exit say which of the files were its own.
+        self.assertEqual(self.end(w, "then", proc)["wrote"], [])
+        self.assertEqual(world_writes(w.sub.events_since()), [])
+
+    def test_two_processes_running_side_by_side_declare_nothing(self) -> None:
+        w = self.world()
+        one = self.start(w, wait_for("go-1", "open('one.txt', 'w').write('x')"))
+        two = self.start(w, wait_for("go-2", "open('two.txt', 'w').write('x')"))
+        self.assertEqual(self.end(w, "go-1", one)["wrote"], [])
+        self.assertEqual(self.end(w, "go-2", two)["wrote"], [])  # it ran alone at the end, not all along
+        self.assertEqual(world_writes(w.sub.events_since()), [])
+        alone = w.term.act("opus", "run_command", {"argv": py("open('three.txt', 'w').write('x')")}, caused_by=WAKE)
+        self.assertEqual(alone.data["wrote"], [w.uri("three.txt")])  # and afterwards nothing is ambiguous
+
+    def test_another_terminal_of_the_same_substrate_is_another_possible_writer(self) -> None:
+        w = self.world()
+        second = TerminalWorldObject(w.sub, object_id="terminal-2", clock=w.clock)
+        w.sub.register_object(second)
+        self.addCleanup(second.close)
+        proc = self.start(w, wait_for("go"))
+        ran = second.act("sonnet", "run_command", {"argv": py("open('b.txt', 'w').write('x')")}, caused_by=WAKE)
+        self.assertNotIn("wrote", ran.data)
+        second.act("sonnet", "write_file", {"path": "c.txt", "content": "x"}, caused_by=WAKE)
+        self.assertEqual(self.end(w, "go", proc)["wrote"], [])
+
+    def test_a_command_that_could_not_start_is_not_a_writer_afterwards(self) -> None:
+        w = self.world()
+        for action in ("run_command", "start_background"):
+            with self.assertRaises(OSError):
+                w.term.act("opus", action, {"argv": ["no-such-program-anywhere"]}, caused_by=WAKE)
+        ran = w.term.act("opus", "run_command", {"argv": py("open('a.txt', 'w').write('x')")}, caused_by=WAKE)
+        self.assertEqual(ran.data["wrote"], [w.uri("a.txt")])
+
+    def test_what_the_system_keeps_for_itself_is_never_reported(self) -> None:
+        for layout in ("records in the root itself", "records in a folder of the root", "a kernel kept elsewhere"):
+            with self.subTest(layout=layout):
+                root = self.root / layout.replace(" ", "-")
+                home, clock = root / "me", Clock()
+                kernel = None
+                if layout == "a kernel kept elsewhere":
+                    kernel = WorldKernel(state_path=home / "deep" / "kernel.json", clock=clock)
+                records = home / "records" if layout == "records in a folder of the root" else home
+                sub = SharedSubstrate(home, persist_dir=records, kernel=kernel, clock=clock)
+                term = TerminalWorldObject(sub, state_path=home / "work" / "terminal.json", clock=clock)
+                sub.register_object(term)
+                self.addCleanup(term.close)
+                made = sub.resolve_uri("made.txt").as_uri()
+                # Everything is recorded and saved while the process runs, by its start and by the listing.
+                started = term.act("opus", "start_background", {"argv": wait_for(
+                    "go", "open('made.txt', 'w').write('x')")}, caused_by=WAKE)
+                term.act("opus", "list_files", {}, caused_by=WAKE)
+                if records != home:  # what another object stores beside the records is the system's too
+                    (records / "app_app").mkdir()
+                    (records / "app_app" / "messages.jsonl").write_text("{}", encoding="utf-8")
+                term.act("opus", "write_file", {"path": "go", "content": ""}, caused_by=WAKE)
+                term.join_background(started.data["proc_id"], timeout=20)
+                ended = sub.events_since()[-1]
+                self.assertEqual(ended.payload["data"]["wrote"], [made])
+                self.assertEqual(ended.payload["file_diff"],
+                                 {"created": sorted([made, sub.resolve_uri("go").as_uri()]), "modified": [], "deleted": []})
+                ran = term.act("opus", "run_command", {"argv": py("open('b.txt', 'w').write('x')")}, caused_by=WAKE)
+                self.assertEqual(ran.data["wrote"], [sub.resolve_uri("b.txt").as_uri()])
 
 
 class KernelSeamTests(Base):

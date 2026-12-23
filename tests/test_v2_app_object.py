@@ -560,6 +560,62 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
             with self.subTest(action=action, args=args):
                 self.assertNotIn("used", self._act("carbon", action, args, "w-3")[0].data)
 
+    def test_creating_a_room_that_already_exists_declares_nothing(self) -> None:
+        room = {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}
+        first, first_ev = self._act("carbon", "create_room", room, "w-1")
+        self.assertEqual(first.data["wrote"], ["room:lab", "chat:room:lab"])
+        for actor, args in (("carbon", room), ("carbon", {"room": "Lab"}), ("astra", {"room": "lab"}),
+                            ("carbon", {**room, "members": ["carbon", "astra", "luna"]})):
+            with self.subTest(actor=actor, args=args):
+                again, again_ev = self._act(actor, "create_room", args, "w-2")
+                self.assertTrue(again.ok)
+                self.assertEqual(again.data["room"], "lab")
+                self.assertEqual(again.outcome_key, first.outcome_key)
+                self.assertIsNone(declared_write(again_ev))
+        self.assertEqual(write_follow_up_counts(self.substrate.events_since(0))["app"][0], 1)
+        self.commons.delete_room("lab", actor_id="carbon")
+        _, anew = self._act("carbon", "create_room", room, "w-3")  # gone, so creating it leaves a room again
+        self.assertEqual(declared_write(anew), declared_write(first_ev))
+
+    def test_removing_a_reaction_that_was_never_there_declares_nothing(self) -> None:
+        said, _ = self._act("carbon", "send_message", {"chat_id": "main", "text": "hi"}, "w-1")
+        on_said = {"chat_id": "main", "target_message_id": said.data["id"], "reaction": "ok"}
+        receipt, removed = self._act("astra", "react", {**on_said, "active": False}, "w-2")
+        self.assertTrue(receipt.ok)
+        self.assertIsNone(declared_write(removed))
+        _, added = self._act("astra", "react", on_said, "w-3")  # and it was indeed not there
+        self.assertEqual(declared_write(added), ((f"reaction:{said.data['id']}:astra:ok",), "chat:main"))
+
+    def test_a_reaction_in_a_room_and_an_arriving_room_message_declare_the_canonical_place(self) -> None:
+        self._act("carbon", "create_room", {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}, "w-1")
+        said, said_ev = self._act("carbon", "send_message", {"chat_id": "room:lab", "text": "hi"}, "w-1")
+        _, reacted = self._act(
+            "astra", "react", {"chat_id": "room:Lab", "target_message_id": said.data["id"], "reaction": "ok"}, "w-2"
+        )
+        self.assertEqual(declared_write(reacted), ((f"reaction:{said.data['id']}:astra:ok",), "chat:room:lab"))
+        arrived = self.app_obj.ingest_incoming_message(
+            sender_id="owner", text="hello", chat_id="room:Lab", persist_chat=False
+        )
+        self.assertEqual(declared_write(arrived), ((arrived.payload["message_id"],), "chat:room:lab"))
+        self.assertEqual(follow_ups(self.substrate.events_since(0), said_ev), (reacted, arrived))
+
+    def test_the_media_file_of_a_moment_is_declared_as_used(self) -> None:
+        picture = self.personal_root / "sketch.png"
+        picture.write_bytes(_make_png_bytes())
+        uri = self.substrate.resolve_uri(picture).as_uri()
+        pub, pub_ev = self._act(
+            "carbon", "publish_moment", {"text": "look", "media": [{"kind": "link", "uri": str(picture)}]}, "w-1"
+        )
+        self.assertEqual(pub.data["used"], [uri])
+        self.assertEqual(declared_write(pub_ev), ((pub.data["moment_id"],), ""))
+
+    def test_each_persons_first_like_of_the_same_moment_is_declared(self) -> None:
+        pub, _ = self._act("carbon", "publish_moment", {"text": "late night"}, "w-1")
+        mid = pub.data["moment_id"]
+        for n, person in enumerate(("astra", "luna", "neon")):
+            _, liked = self._act(person, "like_moment", {"moment_id": mid}, f"w-{n + 2}")
+            self.assertEqual(declared_write(liked), ((f"like:{mid}:{person}",), mid))
+
     def test_a_presence_text_is_not_a_write(self) -> None:
         # Nothing later can point at a presence line, so declaring it would count it as never read.
         for text in ("reading", ""):

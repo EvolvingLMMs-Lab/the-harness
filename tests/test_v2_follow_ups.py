@@ -102,6 +102,17 @@ def after(ev: WorldEvent) -> dict[str, str]:
     return {"kind": "event", "ref_id": ev.event_id}
 
 
+def ev(seq: int, event_id: str, actor: str, cause: dict[str, str] | None, *, about: tuple[str, ...] = (),
+       uris: tuple[str, ...] = (), wrote: tuple[str, ...] = (), wrote_in: str = "", used: tuple[str, ...] = (),
+       ts: float | None = None) -> WorldEvent:
+    """A bare record carrying only what is given: what it is about is not declared as used."""
+    data = {**({"wrote": list(wrote)} if wrote else {}), **({"wrote_in": wrote_in} if wrote_in else {}),
+            **({"used": list(used)} if used else {})}
+    return WorldEvent(seq=seq, ts=T0 + seq if ts is None else ts, kind="k", actor_id=actor, source_id="shelf",
+                      event_id=event_id, action="act" if actor else "", target_ids=about, uris=uris, caused_by=cause,
+                      payload={"data": data} if data else {})
+
+
 class World:
     def __init__(self, root: Path, *objects: str) -> None:
         self.clock = Clock()
@@ -187,14 +198,13 @@ class WhoDidItTests(Base):
         self.assertEqual(w.counts(), {"shelf": (1, 1)})
 
     def test_what_a_started_process_does_when_it_ends_by_itself_belongs_to_whoever_started_it(self) -> None:
-        # Finding D: a record marked as arriving from outside whose cause resolves to a record is not outside.
         w = self.world()
         note = w.put("alice", ["note-1"], wake(1))
         started = w.look("alice", [], wake(1))
-        w.record(["note-1"], {"kind": "exogenous", "ref_id": started.event_id})
+        w.record(["note-1"], after(started))
         self.assertEqual(w.follow_ups(note), [])  # alice's own, in the burst that wrote
         bobs = w.look("bob", [], wake(2))
-        ended = w.record(["note-1"], {"kind": "exogenous", "ref_id": bobs.event_id})
+        ended = w.record(["note-1"], after(bobs))
         self.assertEqual(w.follow_ups(note), [ended.event_id])  # bob's doing
 
     def test_a_record_marked_as_arriving_from_outside_with_nothing_upstream_is_an_outside_partys(self) -> None:
@@ -215,34 +225,48 @@ class WhoDidItTests(Base):
         self.assertEqual(w.follow_ups(note), [])
         self.assertEqual(w.counts(), {"shelf": (1, 0)})
 
+    def test_a_cause_naming_a_record_that_does_not_exist_yet_stays_unresolved_when_it_arrives(self) -> None:
+        for later_actor in ("alice", "bob"):
+            for kind in ("event", "owner", "peer", "exogenous"):
+                with self.subTest(later_actor=later_actor, kind=kind):
+                    records = [
+                        ev(1, "w", "alice", wake(1), wrote=("note-1",)),
+                        ev(2, "early", "", {"kind": kind, "ref_id": "late"}, about=("note-1",)),
+                        ev(3, "late", later_actor, wake(2)),
+                    ]
+                    # Only the arrival from outside has a known doer; the arrival of `late` changes neither.
+                    expected = ["early"] if kind == "exogenous" else []
+                    for upto in (2, 3):
+                        self.assertEqual([e.event_id for e in follow_ups(records[:upto], "w")], expected)
+                        (write,) = world_writes(records[:upto])
+                        self.assertEqual(write.followed_since is not None, bool(expected))
+                    # A record that names it after it arrived does resolve.
+                    records.append(ev(4, "after", "", {"kind": "event", "ref_id": "late"}, about=("note-1",)))
+                    also = ["after"] if later_actor == "bob" else []
+                    self.assertEqual([e.event_id for e in follow_ups(records, "w")], expected + also)
 
-    def test_tracing_does_not_depend_on_causes_pointing_only_at_earlier_records(self) -> None:
-        def ev(seq: int, event_id: str, actor: str, cause: dict[str, str] | None, *, about: tuple[str, ...] = (),
-               action: str = "", data: dict[str, Any] | None = None) -> WorldEvent:
-            data = data or ({"used": list(about)} if about else None)
-            return WorldEvent(seq=seq, ts=T0 + seq, kind="k", actor_id=actor, source_id="shelf", event_id=event_id,
-                              action=action, target_ids=about, caused_by=cause,
-                              payload={"data": data} if data else {})
-
-        write = ev(1, "w", "alice", wake(1), action="put", data={"wrote": ["note-1"]})
+    def test_a_burst_is_not_traced_through_a_record_that_arrives_later(self) -> None:
         records = [
-            write,
-            ev(2, "early", "", {"kind": "event", "ref_id": "late"}, about=("note-1",)),  # caused by a later record
-            ev(3, "late", "bob", wake(2)),
-            ev(4, "own-early", "", {"kind": "event", "ref_id": "own-late"}, about=("note-1",)),
-            ev(5, "own-late", "alice", wake(1)),  # the writer's, the burst that wrote
-            ev(6, "loop-a", "", {"kind": "event", "ref_id": "loop-b"}, about=("note-1",)),  # a loop names nobody
-            ev(7, "loop-b", "", {"kind": "event", "ref_id": "loop-a"}, about=("note-1",)),
-            ev(8, "used-early", "", {"kind": "event", "ref_id": "used-late"}, about=("note-1",)),
-            # The writer's, another burst: the record before it is a use, and the burst leaves a result.
-            ev(9, "used-late", "alice", wake(3), action="put", data={"wrote": ["result-1"]}),
-            ev(10, "picked-up", "bob", wake(4), about=("result-1",)),
+            ev(1, "w", "alice", {"kind": "event", "ref_id": "late"}, wrote=("note-1",)),
+            ev(2, "late", "alice", wake(1)),
         ]
-        self.assertEqual([e.event_id for e in follow_ups(records, write)], ["early", "used-early"])
-        without_bob = records[:-1]
-        self.assertEqual([e.event_id for e in follow_ups(without_bob, write)], ["early"])
-        only = world_writes(records)[0]
-        self.assertEqual((only.writer, only.burst, only.first_follow_up.event_id), ("alice", "wake-1", "early"))
+        for upto in (1, 2):
+            self.assertIsNone(world_writes(records[:upto])[0].burst)
+
+    def test_a_cycle_of_causes_of_any_kind_names_nobody_and_no_burst(self) -> None:
+        for one, other in (("event", "event"), ("peer", "owner"), ("owner", "event"), ("peer", "peer")):
+            with self.subTest(kinds=(one, other)):
+                records = [
+                    ev(1, "w", "alice", wake(1), wrote=("note-1",)),
+                    ev(2, "loop-a", "", {"kind": one, "ref_id": "loop-b"}, about=("note-1",)),
+                    ev(3, "loop-b", "", {"kind": other, "ref_id": "loop-a"}, about=("note-1",)),
+                    ev(4, "itself", "", {"kind": one, "ref_id": "itself"}, about=("note-1",)),
+                    ev(5, "hers-a", "alice", {"kind": one, "ref_id": "hers-b"}, wrote=("x-1",)),
+                    ev(6, "hers-b", "alice", {"kind": other, "ref_id": "hers-a"}, wrote=("x-2",)),
+                ]
+                self.assertEqual(follow_ups(records, "w"), ())
+                self.assertEqual([(x.event.event_id, x.burst) for x in world_writes(records)],
+                                 [("w", "wake-1"), ("hers-a", None), ("hers-b", None)])
 
 
 class WhichBurstTests(Base):
@@ -286,19 +310,56 @@ class WhichBurstTests(Base):
         again = w.used_and_passed_on("alice", ["note-3"], wake(2))
         self.assertEqual(w.follow_ups(woken), [again.event_id])
 
-    def test_a_cause_that_resolves_to_a_record_links_to_it_whatever_its_kind(self) -> None:
-        # Finding B: the writer's next step is its own burst however the cause was written.
+    def test_only_a_cause_by_an_event_or_in_answer_to_someone_resolves_to_a_record(self) -> None:
+        timer = {"created_by": "agent"}
+        for kind, extra, resolves in (("event", {}, True), ("owner", {}, True), ("peer", {}, True),
+                                      ("wake", {}, False), ("timer", timer, False), ("exogenous", {}, False)):
+            with self.subTest(kind=kind):
+                def cause(ref: str, kind: str = kind, extra: dict[str, str] = extra) -> dict[str, str]:
+                    return {"kind": kind, "ref_id": ref, **extra}
+
+                records = [
+                    ev(1, "w", "alice", wake(1), wrote=("note-1",)),
+                    ev(2, "bobs", "bob", wake(2)),
+                    # Whose doing: a record without an actor, beside bob's.
+                    ev(3, "beside", "", cause("bobs"), wrote=("beside-1",)),
+                    # Which burst: alice's next record, whose cause names her write.
+                    ev(4, "next", "alice", cause("w"), wrote=("next-1",)),
+                    # Pointing at the write: carol's record names nothing else.
+                    ev(5, "carols", "carol", cause("w")),
+                ]
+                writes = {x.event.event_id: (x.writer, x.burst) for x in world_writes(records)}
+                self.assertEqual(writes.get("beside"), ("bob", "wake-2") if resolves else None)
+                # The id of a wake is itself the burst, even when a record is called the same.
+                self.assertEqual(writes["next"], ("alice", "wake-1" if resolves else "w" if kind == "wake" else None))
+                self.assertEqual([e.event_id for e in follow_ups(records, "w")], ["carols"] if resolves else [])
+                self.assertEqual(world_writes(records)[0].followed_since, records[4] if resolves else None)
+
+    def test_an_arrival_from_outside_is_an_outside_partys_even_when_its_mark_equals_a_record_id(self) -> None:
+        records = [
+            ev(1, "w", "alice", wake(1), wrote=("note-1",)),
+            ev(2, "came", "", {"kind": "exogenous", "ref_id": "w"}, about=("note-1",), wrote=("line-1",)),
+        ]
+        self.assertEqual([e.event_id for e in follow_ups(records, "w")], ["came"])  # not alice's own doing
+        self.assertEqual([x.event.event_id for x in world_writes(records)], ["w"])  # nor a write of hers
+
+    def test_the_writers_next_step_is_its_own_burst_whichever_citing_kind_its_cause_has(self) -> None:
         w = self.world()
         note = w.put("alice", ["note-1"], wake(1))
-        for kind in ("peer", "owner"):
-            step = w.look("alice", ["note-1"], {"kind": kind, "ref_id": note.event_id})  # links to the write
-            w.look("alice", ["note-1"], after(step))
         for kind in ("event", "peer", "owner"):
-            w.look("alice", ["note-1"], {"kind": kind, "ref_id": "note-1"})  # cites the thing: no burst known
-        w.record(["note-1"], {"kind": "peer", "ref_id": note.event_id})  # no actor: the writer's doing
+            w.used_and_passed_on("alice", ["note-1"], {"kind": kind, "ref_id": note.event_id})  # the same burst
+            w.used_and_passed_on("alice", ["note-1"], {"kind": kind, "ref_id": "note-1"})  # a thing: no burst known
         self.assertEqual(w.follow_ups(note), [])
-        told = w.look("bob", [], {"kind": "owner", "ref_id": note.event_id})  # someone else: its cause is the write
-        self.assertEqual(w.follow_ups(note), [told.event_id])
+
+    def test_the_writers_use_does_not_count_when_the_burst_of_the_write_is_unknown(self) -> None:
+        w = self.world()
+        lost = w.put("alice", ["note-1"], None)
+        w.used_and_passed_on("alice", ["note-1"], wake(2))  # a known burst that led on to someone else
+        self.assertEqual(w.follow_ups(lost), [])
+        self.assertIsNone(world_writes(w.sub.events_since())[0].first_follow_up)
+        known = w.put("alice", ["note-1"], wake(3))
+        used = w.used_and_passed_on("alice", ["note-1"], wake(4))
+        self.assertEqual(w.follow_ups(known), [used.event_id])  # the same use of a write whose burst is known
 
     def test_a_trace_that_reaches_another_agents_record_leaves_the_burst_unknown(self) -> None:
         # An agent's burst is never another agent's wake.
@@ -366,7 +427,7 @@ class WhatAWriteIsTests(Base):
     def test_what_a_started_process_leaves_when_it_ends_is_a_write_of_whoever_started_it(self) -> None:
         w = self.world()
         started = w.touch("alice", [], wake(1))
-        ended = w.record([], {"kind": "exogenous", "ref_id": started.event_id}, data={"wrote": ["out-1"]})
+        ended = w.record([], after(started), data={"wrote": ["out-1"]})
         (write,) = world_writes(w.sub.events_since())
         self.assertEqual((write.event, write.writer, write.burst, write.wrote), (ended, "alice", "wake-1", ("out-1",)))
         self.assertEqual(w.counts(), {"shelf": (1, 0)})
@@ -577,6 +638,53 @@ class WhatAFollowUpIsTests(Base):
         self.assertEqual(w.follow_ups(made), [seen.event_id])
         self.assertEqual(w.counts(), {"bench": (1, 1)})  # counted where the write was made
 
+    def test_a_record_before_the_write_at_the_same_time_is_not_a_follow_up(self) -> None:
+        records = [ev(1, "before", "bob", wake(1), about=("note-1",), ts=T0),
+                   ev(2, "w", "alice", wake(2), wrote=("note-1",), ts=T0),
+                   ev(3, "after", "bob", wake(3), about=("note-1",), ts=T0)]
+        self.assertEqual([e.event_id for e in follow_ups(records, "w")], ["after"])
+        self.assertEqual(world_writes(records)[0].first_follow_up, records[2])
+
+    def test_each_way_another_party_touches_a_write_is_enough_by_itself_in_every_reading(self) -> None:
+        write = ev(1, "w", "alice", wake(1), wrote=("note-1",), wrote_in="talk-7")
+        b = wake(2)
+        routes = {
+            "its cause is the write": ev(2, "t", "bob", {"kind": "event", "ref_id": "w"}),
+            "its cause is the thing": ev(2, "t", "bob", {"kind": "peer", "ref_id": "note-1"}),
+            "it is about the thing": ev(2, "t", "bob", b, about=("note-1",)),
+            "it carries the address": ev(2, "t", "bob", b, uris=("note-1",)),
+            "it declares it used the thing": ev(2, "t", "bob", b, used=("note-1",)),
+            "it writes the same thing": ev(2, "t", "bob", b, wrote=("note-1",)),
+            "it writes under the thing": ev(2, "t", "bob", b, wrote=("line-2",), wrote_in="note-1"),
+            "it adds content in the place": ev(2, "t", "bob", b, wrote=("line-2",), wrote_in="talk-7"),
+        }
+        for route, touch in routes.items():
+            with self.subTest(route=route):
+                records = [write, touch]
+                self.assertEqual(follow_ups(records, "w"), (touch,))
+                judged = world_writes(records)[0]
+                self.assertEqual((judged.first_follow_up, judged.followed_since), (touch, touch))
+                writes, followed = write_follow_up_counts(records)["shelf"]
+                self.assertEqual((writes, followed), (len(world_writes(records)), 1))
+                field = ObjectiveBroadcastField()
+                field.set_write_counts("shelf", writes, followed)
+                self.assertEqual(field.vector("shelf")["follow_up"], 1 / writes)
+        nothing = ev(2, "t", "bob", b, about=("note-2",), uris=("note-3",), used=("note-4",), wrote=("line-2",),
+                     wrote_in="talk-8")
+        self.assertEqual(follow_ups([write, nothing], "w"), ())
+        self.assertIsNone(world_writes([write, nothing])[0].first_follow_up)
+
+    def test_a_later_follow_up_from_another_party_never_replaces_the_earliest(self) -> None:
+        records = [ev(1, "w", "alice", wake(1), wrote=("note-1",), wrote_in="talk-7"),
+                   ev(2, "first", "bob", wake(2), about=("note-1",)),
+                   ev(3, "by-cause", "carol", {"kind": "event", "ref_id": "w"}),
+                   ev(4, "by-thing", "bob", wake(3), used=("note-1",)),
+                   ev(5, "in-place", "carol", wake(4), wrote=("line-2",), wrote_in="talk-7")]
+        self.assertEqual(follow_ups(records, "w"), tuple(records[1:]))
+        for upto in range(2, len(records) + 1):
+            judged = world_writes(records[:upto])[0]
+            self.assertEqual((judged.first_follow_up, judged.followed_since), (records[1], records[1]))
+
     def test_first_follow_up_is_the_earliest_of_all_follow_ups(self) -> None:
         w = self.world()
         a = w.put("alice", ["a-1"], wake(1), place="talk-7")
@@ -675,6 +783,18 @@ class OwnUseCountsOnlyOnceItLeadsToSomeoneElseTests(Base):
         w.record(["out-1"], None)
         self.assertEqual(w.follow_ups(note), [])
         self.assertEqual(w.counts(), {"shelf": (3, 1)})
+
+    def test_only_what_the_same_agent_left_in_that_burst_grounds_its_use(self) -> None:
+        records = [ev(1, "w", "alice", wake(1), wrote=("note-1",)),
+                   ev(2, "use", "alice", wake(2), used=("note-1",)),
+                   ev(3, "bobs", "bob", wake(2), wrote=("out-b",)),  # another agent under the same wake id
+                   ev(4, "seen-b", "carol", wake(3), about=("out-b",))]
+        self.assertEqual(follow_ups(records, "w"), ())
+        self.assertIsNone(world_writes(records)[0].followed_since)
+        records += [ev(5, "hers", "alice", wake(2), wrote=("out-a",)),
+                    ev(6, "seen-a", "carol", wake(4), about=("out-a",))]
+        self.assertEqual(follow_ups(records, "w"), (records[1],))
+        self.assertEqual(world_writes(records)[0].followed_since, records[5])
 
     def test_an_early_write_turns_followed_when_the_grounding_record_arrives_and_never_turns_back(self) -> None:
         w = self.world()

@@ -625,8 +625,9 @@ class WorldObject(Protocol):
 
 # -- writes and their follow-ups, judged from the records alone --------------------------
 
-# The kinds of cause that cite a thing or a record: a response to someone, a consequence of an event.
-# The id of a wake or of a timer is never a reference to a thing, even when the strings coincide.
+# The kinds of cause that cite a record or a thing: a consequence of an event, a response to someone.
+# The id of a wake or of a timer, or the mark of an arrival from outside, never refers to a record or
+# to a thing, even when the strings coincide.
 _CITING_KINDS: frozenset[str] = frozenset({"event", "owner", "peer"})
 
 # Who did something: ("actor", id), or the outside party for something that arrived from outside.
@@ -677,21 +678,19 @@ def _failed(ev: WorldEvent) -> bool:
     return ev.payload.get("ok") is False
 
 
-def _upstream(ev: WorldEvent, by_id: Mapping[str, WorldEvent]) -> WorldEvent | None:
-    """The record the event's cause points at, whatever the kind of cause, when it is among the records."""
-    if ev.caused_by is None:
-        return None
-    parent = by_id.get(ev.caused_by["ref_id"])
-    return None if parent is None or parent.event_id == ev.event_id else parent
+def _cited(ev: WorldEvent) -> str:
+    """The id the record's cause cites, of a record or of a thing; ``""`` when its cause cites nothing."""
+    cause = ev.caused_by
+    return str(cause["ref_id"]) if cause is not None and cause["kind"] in _CITING_KINDS else ""
 
 
 def _extend(ev: WorldEvent, upstream: _Trace | None) -> _Trace:
-    """The trace of a record given the trace of the record its cause points at (``None`` without one).
+    """The trace of a record given the trace of the earlier record its cause cites (``None`` without one).
 
     Who: the actor written on it; without one, whoever did the upstream record; the outside party
-    when it is marked as arriving from outside and has no upstream record; otherwise unknown.
-    Which burst: the wake its own cause names; otherwise the burst of the upstream record, but only
-    when the same known doer did that record too. A trace never passes through someone else's record.
+    when it is marked as arriving from outside; otherwise unknown. Which burst: the wake its own
+    cause names; otherwise the burst of the upstream record, but only when the same known doer did
+    that record too. A trace never passes through someone else's record.
     """
     cause = ev.caused_by
     if ev.actor_id:
@@ -709,40 +708,15 @@ def _extend(ev: WorldEvent, upstream: _Trace | None) -> _Trace:
     return doer, burst
 
 
-def _trace(ev: WorldEvent, by_id: Mapping[str, WorldEvent]) -> _Trace:
-    """Who did the record and in which burst, following causes back through the records."""
-    chain: list[WorldEvent] = [ev]
-    seen: set[str] = {ev.event_id}
-    looped = False
-    for _ in range(len(by_id) + 1):
-        parent = _upstream(chain[-1], by_id)
-        if parent is None:
-            break
-        if parent.event_id in seen:
-            looped = True
-            break
-        seen.add(parent.event_id)
-        chain.append(parent)
-    # A loop of causes has no end to start from: nothing upstream of it is known.
-    trace: _Trace | None = (None, None) if looped else None
-    for link in reversed(chain):
-        trace = _extend(link, trace)
-    assert trace is not None
-    return trace
+def _traces(ordered: Sequence[WorldEvent]) -> dict[str, _Trace]:
+    """Who did each record and in which burst, following causes back through the records.
 
-
-def _traces(ordered: Sequence[WorldEvent], by_id: Mapping[str, WorldEvent]) -> dict[str, _Trace]:
-    """``_trace`` of every record. A chain that only points to earlier records extends its parent's."""
+    A cause resolves only to a record that is already there. One that names a record not yet
+    recorded cites nothing, and stays so when a record with that id arrives later.
+    """
     traces: dict[str, _Trace] = {}
-    backward: dict[str, _Trace] = {}
     for ev in ordered:
-        parent = _upstream(ev, by_id)
-        if parent is None:
-            backward[ev.event_id] = traces[ev.event_id] = _extend(ev, None)
-        elif parent.event_id in backward:
-            backward[ev.event_id] = traces[ev.event_id] = _extend(ev, backward[parent.event_id])
-        else:
-            traces[ev.event_id] = _trace(ev, by_id)
+        traces[ev.event_id] = _extend(ev, traces.get(_cited(ev)))
     return traces
 
 
@@ -761,20 +735,16 @@ def _touched_by_another(
 ) -> bool:
     """Whether ``ev`` is someone else's record that touched what the write ``write`` left.
 
-    By its cause (the write itself, or a cause that cites a thing the write left), by being about a
-    thing the write left, or by adding content to one of those things, under one of them, or in the
-    place the write is in.
+    By its cause (citing the write itself or a thing the write left), by being about a thing the
+    write left, by declaring it used one, by writing onto one or under one, or by adding content in
+    the place the write is in.
     """
     if not _can_follow(write, ev, traces) or traces[ev.event_id][0] == traces[write.event_id][0]:
         return False
-    cause = ev.caused_by
-    cited = cause is not None and (
-        cause["ref_id"] == write.event_id
-        or (cause["kind"] in _CITING_KINDS and cause["ref_id"] in wrote)
-    )
+    cited = _cited(ev)
     left, place = declared_write(ev) or ((), "")
-    named = any(token in wrote for token in (*ev.target_ids, *ev.uris, *declared_use(ev), *left, place))
-    return cited or named or (bool(wrote_in) and place == wrote_in)
+    named = any(token in wrote for token in (cited, *ev.target_ids, *ev.uris, *declared_use(ev), *left, place))
+    return cited == write.event_id or named or (bool(wrote_in) and place == wrote_in)
 
 
 def _used_by_the_writer(
@@ -782,15 +752,15 @@ def _used_by_the_writer(
 ) -> bool:
     """Whether ``ev`` is the writer's own record, in another burst, that declares it used a thing the write left.
 
-    Both bursts must be known. Such a use is a follow-up only once the burst that used the thing has
-    itself left something that has a follow-up (``_Judgement``).
+    The burst of the write must be known. Such a use is a follow-up only once the burst that used the
+    thing has itself left something that has a follow-up (``_Judgement``), which a use in an unknown
+    burst never has.
     """
     (writer, written_in), (doer, burst) = traces[write.event_id], traces[ev.event_id]
     return (
         _can_follow(write, ev, traces)
         and doer == writer
         and written_in is not None
-        and burst is not None
         and burst != written_in
         and any(token in wrote for token in declared_use(ev))
     )
@@ -807,8 +777,7 @@ class _Judgement:
 
     def __init__(self, events: Iterable[WorldEvent]) -> None:
         self.ordered = sorted(events, key=lambda e: e.seq)
-        by_id = {e.event_id: e for e in self.ordered}
-        self.traces = _traces(self.ordered, by_id)
+        self.traces = _traces(self.ordered)
         self.writes: dict[str, tuple[WorldEvent, tuple[str, ...], str]] = {}
         self.writers: dict[str, str] = {}
         # (writer, burst) -> its writes, in record order.
@@ -831,15 +800,9 @@ class _Judgement:
             doer, burst = self.traces[ev.event_id]
             left, place = declared_write(ev) or ((), "")
             # Every write this record could follow; the two predicates decide.
-            candidates: list[str] = []
-            cause = ev.caused_by
-            pointed = {*ev.target_ids, *ev.uris, *declared_use(ev), *left, place}
-            if cause is not None:
-                if cause["ref_id"] in self.writes:
-                    candidates.append(cause["ref_id"])
-                if cause["kind"] in _CITING_KINDS:
-                    pointed.add(cause["ref_id"])
-            for token in sorted(pointed):
+            cited = _cited(ev)
+            candidates: list[str] = [cited] if cited in self.writes else []
+            for token in sorted({cited, *ev.target_ids, *ev.uris, *declared_use(ev), *left, place}):
                 candidates.extend(still_open(open_by_thing, token))
             if place:
                 by_writer = open_by_place.get(place, {})
