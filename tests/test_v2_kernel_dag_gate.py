@@ -559,8 +559,9 @@ class GateCatchesViolationsTests(unittest.TestCase):
 
     def test_agent_tier_rules(self) -> None:
         sdh, btsg, gcc = AGENT_LAYER["SDH"], AGENT_LAYER["BTSG"], AGENT_LAYER["GCC"]
+        # The drive reads the field's channel names and nothing of the old price (`tree.dynamics`).
         clean = ("from harness_agent.places.objective_broadcast import CHANNELS\n"
-                 "from harness_agent.tree.dynamics import CognitiveDynamics\n")
+                 "from harness.sdk import atomic_write\n")
         self.assertEqual(agent_import_violations(clean, sdh), ([], {("SDH", "OBF")}))
         for module, src, why in (
             (sdh, "from harness_agent.places.browser_object import BrowserWorldObject\n", "concrete"),

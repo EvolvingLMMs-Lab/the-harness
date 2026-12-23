@@ -14,13 +14,15 @@ The design (WHITEPAPER-ghost-bot-v2.md 7.4) states it as one product, straight f
   on the thing, started from ``est(followed, writes)`` over everyone's writes on the thing.
 * ``est(s, n) = (s + 1) / (n + 2)``; with a starting point ``p0``, ``(s + 2 p0) / (n + 2)``.
 
-The agent goes to the thing it wants most when that want is above the price of one use of the model,
-the shadow price ``mu(t)`` of the real quota held by ``CognitiveDynamics`` (``shadow_price``); otherwise
-it does nothing. The price only paces: it rises only as uses accumulate, so it does not stop the first
-burst; the quota's hard limit is enforced elsewhere. The agent looks again on the next record, when the
-quota itself changes, or at the moment ``mu(t)``, recovering with the quota, comes below the best want:
-the root of the class's own closed-form trajectory, bracketed by a bound read off the same quantities and
-found to the last floating-point step, never by waiting.
+The agent goes to the thing it wants most when that want is above the price of one use of the model.
+The price comes from the real quota (a period ``[start, t1)`` and a limit of uses in it, given by the
+caller) and the agent's own record of uses only. The quality of an opportunity is the best want of its
+evaluation; with ``N`` this period's uses at that quality or better, ``R`` the uses left and ``s`` the later
+of the period's start and the agent's first evaluation, it goes iff ``N (t1 - t) < R (t - s)``: spending at
+the pace so far, the quota lasts to the end of the period. The price is the highest quality that fails
+this, so "want above the price" is the same rule. With the limit used up nothing passes, so uses never
+exceed it. When the agent does not go it looks again on the next record, when the quota changes, or at
+``(R s + N t1) / (R + N)``, the instant the test turns true.
 
 Nothing here reads a clock: the only time-dependent quantity is the price, at the ``now`` the caller
 gives. This module names no concrete world object, and no world-side module imports it.
@@ -39,7 +41,6 @@ from typing import Any
 
 from harness.sdk import atomic_read_text, atomic_write
 from harness_agent.places.objective_broadcast import CHANNELS
-from harness_agent.tree.dynamics import MIN_CAPACITY_RATE, CognitiveDynamics
 
 # The three states of a thought (design 7.3), spelled as the settlement spells them.
 PENDING = "pending"
@@ -56,9 +57,9 @@ if not {H_EXO, EMPOWERMENT} <= set(CHANNELS):
     raise ImportError("the objective broadcast field no longer carries h_exo and empowerment")
 
 STATE_SCHEMA = "subjective-drive-state-v1"
-CLOCK_SCHEMA = "subjective-drive-clock-v1"
+RECORD_SCHEMA = "subjective-drive-record-v1"
 STATE_FILENAME = "drive-state.json"
-CLOCK_FILENAME = "drive-clock.json"
+RECORD_FILENAME = "drive-record.json"
 LOG_FILENAME = "drive-evaluations.jsonl"
 
 GO = "go"
@@ -401,77 +402,151 @@ def rank(rows: Iterable[Want]) -> list[Want]:
 
 
 # ---------------------------------------------------------------------------
-# C and D. The price, the decision, and when to look again
+# C and D. The quota, the price, the decision, and when to look again
 # ---------------------------------------------------------------------------
 
+NO_CANDIDATE = "no thing is known"
+NOTHING_WANTED = "nothing is wanted"
+USED_UP = "the limit of this period is used up"
+OUTSIDE_PERIOD = "now is outside the quota period given"
 
-def price(dynamics: CognitiveDynamics, now: float) -> float:
-    """The price of one use of the model at ``now``: the real quota's shadow price ``mu(now)``."""
-    return dynamics.shadow_price(_instant(now, "now"))
+
+@dataclass(frozen=True)
+class Quota:
+    """The outside facts of the real quota at an evaluation: the current period and its limit of uses."""
+
+    start: float
+    end: float
+    limit: int
+
+    def __post_init__(self) -> None:
+        start, end = _instant(self.start, "quota start"), _instant(self.end, "quota end")
+        if not start < end:
+            raise ValueError("a quota period must end after it starts")
+        _count(self.limit, "quota limit")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"start": float(self.start), "end": float(self.end), "limit": self.limit}
 
 
-def decide(rows: Iterable[Want], current_price: float) -> tuple[list[Want], Want | None, str]:
+@dataclass(frozen=True)
+class Use:
+    """One use of the model: the evaluation that led to it, its quality (that evaluation's best want), when."""
+
+    evaluation: int
+    quality: float
+    at: float
+    use_id: str | None = None
+
+
+def _require_quota(quota: Any) -> Quota:
+    if not isinstance(quota, Quota):
+        raise ValueError("no quota given: an evaluation needs the current period and its finite limit of uses")
+    return quota
+
+
+@dataclass(frozen=True)
+class Standing:
+    """Where the quota stands for one agent at ``now``: ``since`` (s), ``end`` (t1), ``remaining`` (R), and the
+    qualities of this period's recorded uses. ``open`` is false when nothing can go at any want."""
+
+    now: float
+    since: float
+    end: float
+    remaining: int
+    qualities: tuple[float, ...]
+    why_closed: str | None
+
+    @property
+    def open(self) -> bool:
+        return self.why_closed is None
+
+    def at_least(self, want_: float) -> int:
+        """N: this period's recorded uses whose quality is not below ``want_``."""
+        return sum(q >= want_ for q in self.qualities)
+
+    def passes(self, n: int) -> bool:
+        """The test of 7.4 for an opportunity with ``n`` uses at its quality or better: ``N (t1 - t) < R (t - s)``.
+
+        With no such use there is no spending to project, so it passes whatever time has gone by.
+        """
+        return n == 0 or n * (self.end - self.now) < self.remaining * (self.now - self.since)
+
+
+def standing(quota: Quota, uses: Iterable[Use], *, now: float, first_evaluation: float) -> Standing:
+    """The standing of the quota at ``now`` from the outside facts and the agent's own record of uses."""
+    quota, now = _require_quota(quota), _instant(now, "now")
+    in_period = tuple(u.quality for u in uses if quota.start <= u.at < quota.end)
+    remaining = max(0, quota.limit - len(in_period))
+    since = max(float(quota.start), _instant(first_evaluation, "first evaluation"))
+    why = None
+    if not quota.start <= now < quota.end:
+        why = OUTSIDE_PERIOD
+    elif remaining == 0:
+        why = USED_UP
+    return Standing(now, since, float(quota.end), remaining, in_period, why)
+
+
+def goes(want_: float, st: Standing) -> bool:
+    """Whether an opportunity of quality ``want_`` goes now (7.4): it is wanted, and passes the quota's test."""
+    return st.open and want_ > 0 and st.passes(st.at_least(want_))
+
+
+def price(st: Standing) -> float | None:
+    """The highest quality that does not pass the test now, in the unit of the want; ``None`` when nothing can go.
+
+    It is the highest quality among this period's recorded uses that fails the test, 0 when none fails: an
+    opportunity goes exactly when its want is above it.
+    """
+    if not st.open:
+        return None
+    return max((q for q in set(st.qualities) if not st.passes(st.at_least(q))), default=0.0)
+
+
+def decide(rows: Iterable[Want], current_price: float | None) -> tuple[list[Want], Want | None, str]:
     """``(ranked table, winner, decision)``: go to the most wanted thing if its want is above the price."""
     table = rank(rows)
     winner = table[0] if table else None
-    return table, winner, GO if winner is not None and winner.want > current_price else NOTHING
+    go = winner is not None and current_price is not None and winner.want > current_price
+    return table, winner, GO if go else NOTHING
 
 
-NEVER_NEGATIVE = "the price is never below 0"
-DOES_NOT_MOVE = "the price does not move"
-NO_CANDIDATE = "no thing is known"
-NOT_WITHIN_BOUND = "the price does not come below the level within its trajectory's bound"
+def moment(want_: float, st: Standing) -> tuple[float | None, str | None]:
+    """``(moment, None)``: the instant at which an opportunity of quality ``want_`` passes, with nothing else
+    changed; or ``(None, why)`` when there is none in this period.
 
-
-def next_price_moment(dynamics: CognitiveDynamics, now: float, level: float) -> float | None:
-    """The first instant after ``now`` at which the price is below ``level``; ``None`` if none is found."""
-    return price_moment(dynamics, now, level)[0]
-
-
-def price_moment(dynamics: CognitiveDynamics, now: float, level: float) -> tuple[float | None, str | None]:
-    """``(moment, None)``, or ``(None, why)`` when no moment is found: the next record brings an evaluation.
-
-    The moment is the first instant after ``now`` at which the price is below ``level``, with no use of the
-    model meanwhile. None is found when ``level <= 0`` (the price is never negative); when the quota's
-    shadow price does not move (``threshold_gain == 0``) and stands at or above ``level``; or when the price
-    at the bound below is not under ``level``, as when ``now`` lies before the instant the class last
-    advanced its state to (a clock set back).
-
-    Between two records the class holds ``lambda(t)`` decaying and ``gamma(t) = gamma_0 + mu(t)`` on its
-    projected arc; ``mu`` rises while the load is above the ceiling, may rest on its upper bound, then
-    falls and rests at 0 for good. So ``{t >= now : mu(t) >= level}`` is one interval ``[now, t*)`` and
-    ``t*`` is the root of the closed-form trajectory. It is bracketed by ``now + T + tau``: along the
-    unprojected arc ``gamma(t) <= gamma(now) + kappa tau lambda(now) - kappa lambda_cap t``, which reaches
-    ``gamma_0`` by ``T``, so ``mu`` is 0 there; then halved down to adjacent floating-point instants. The
-    returned instant is the earlier one at which the price, as the class evaluates it, is below ``level``.
+    The test ``N (t1 - t) < R (t - s)`` turns true after ``(R s + N t1) / (R + N)``. The returned instant is the
+    first representable one at which the test, as computed, holds: one instant earlier it does not. The
+    quotient splits ``[s, t1]``, where the test fails at ``s`` and holds at ``t1``, and the side holding the
+    boundary is halved down to two adjacent instants.
     """
-    now, level = _instant(now, "now"), _instant(level, "level")
-    if dynamics.shadow_price(now) < level:
-        return now, None
-    if level <= 0.0:
-        return None, NEVER_NEGATIVE
-    if dynamics.threshold_gain <= 0.0:
-        return None, DOES_NOT_MOVE  # mu is held where it is, at or above the level
-    state = dynamics.equilibrium_state(now)
-    kappa, tau = dynamics.threshold_gain, dynamics.tau_wake_rate
-    ceiling = max(MIN_CAPACITY_RATE, float(state["lambda_cap"]))
-    rest = max(0.0, (state["mu"] + kappa * tau * state["lambda"]) / (kappa * ceiling))
-    below = now + rest + tau
-    if not dynamics.shadow_price(below) < level:
-        return None, NOT_WITHIN_BOUND
-    above = now
-    mid = above + (below - above) / 2.0
-    while above < mid < below:  # ends when the two are adjacent floating-point instants
-        if dynamics.shadow_price(mid) < level:
-            below = mid
+    if not st.open:
+        return None, st.why_closed
+    if want_ <= 0:
+        return None, NOTHING_WANTED
+    n, r = st.at_least(want_), st.remaining
+    if n == 0:
+        return st.now, None
+    if not st.since < st.end:
+        return None, OUTSIDE_PERIOD  # its first evaluation came after this period: no time of it is left
+
+    def holds(t: float) -> bool:
+        return n * (st.end - t) < r * (t - st.since)
+
+    at = (r * st.since + n * st.end) / (r + n)
+    fails, passes = (st.since, at) if holds(at) else (at, st.end)
+    mid = fails + (passes - fails) / 2
+    while fails < mid < passes:  # ends when the two are adjacent instants
+        if holds(mid):
+            passes = mid
         else:
-            above = mid
-        mid = above + (below - above) / 2.0
-    return below, None
+            fails = mid
+        mid = fails + (passes - fails) / 2
+    return passes, None
 
 
 # ---------------------------------------------------------------------------
-# E. Triggers, evaluations and their log
+# E. Triggers, evaluations, the record of uses and the log
 # ---------------------------------------------------------------------------
 
 
@@ -484,103 +559,159 @@ class RecordTrigger:
 
 @dataclass(frozen=True)
 class PriceTrigger:
-    """The moment computed by the previous evaluation has come."""
+    """The moment the last evaluation left has come."""
 
 
 @dataclass(frozen=True)
 class QuotaTrigger:
-    """The quota itself changed (a new day, a changed limit): the moment computed before is void."""
+    """The quota itself changed (a new period, a changed limit): the moment computed before is void."""
 
 
 @dataclass(frozen=True)
 class Evaluation:
-    """One evaluation: what triggered it, the table, the price, the winner, the decision, the next look.
+    """One evaluation: what triggered it, the quota as given, the table, the price, the winner, the decision,
+    the next look.
 
-    ``no_moment`` says why there is no next look when the agent does nothing: then only a record or a
-    change of the quota brings the next evaluation.
+    ``price`` is ``None`` when nothing can go at any want; ``no_moment`` then, and whenever the agent does
+    nothing and there is no next look, says why: only a record or a change of the quota brings the next
+    evaluation. ``since``, ``remaining`` and ``at_least`` are s, R and N for the winner.
     """
 
     number: int
     agent: str
     now: float
     trigger: dict[str, Any]
-    price: float
+    quota: dict[str, Any]
+    since: float
+    remaining: int
+    at_least: int
+    price: float | None
     table: tuple[Want, ...]
     winner: str | None
     decision: str
     next_look: float | None
-    no_moment: str | None = None
+    no_moment: str | None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "number": self.number, "agent": self.agent, "now": self.now, "trigger": dict(self.trigger),
-            "price": self.price, "table": [asdict(r) for r in self.table], "winner": self.winner,
-            "decision": self.decision, "next_look": self.next_look, "no_moment": self.no_moment,
-        }
+        out = {k: getattr(self, k) for k in ("number", "agent", "now", "since", "remaining", "at_least", "price",
+                                              "winner", "decision", "next_look", "no_moment")}
+        out.update(trigger=dict(self.trigger), quota=dict(self.quota), table=[asdict(r) for r in self.table])
+        return out
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> Evaluation:
-        return cls(int(raw["number"]), str(raw["agent"]), float(raw["now"]), dict(raw["trigger"]),
-                   float(raw["price"]), tuple(Want(**r) for r in raw["table"]), raw["winner"],
-                   str(raw["decision"]), None if raw["next_look"] is None else float(raw["next_look"]),
+        return cls(int(raw["number"]), str(raw["agent"]), float(raw["now"]), dict(raw["trigger"]), dict(raw["quota"]),
+                   float(raw["since"]), int(raw["remaining"]), int(raw["at_least"]),
+                   None if raw["price"] is None else float(raw["price"]), tuple(Want(**r) for r in raw["table"]),
+                   raw["winner"], str(raw["decision"]), None if raw["next_look"] is None else float(raw["next_look"]),
                    raw["no_moment"])
 
 
 class SubjectiveDrive:
-    """Decides, for one agent, whether to go somewhere, and when to look again (C, D), and logs it (E).
+    """Decides, for one agent, whether to go somewhere and when to look again (C, D), keeps its record of uses
+    of the model, and logs every evaluation (E).
 
     An evaluation happens once per moment. A record is a moment once: a ``RecordTrigger`` at a position
-    already decided is not decided again. The price moment is the one the last evaluation computed: a
-    ``PriceTrigger`` before it, or after it has been decided, is not a moment. Either way ``evaluate``
-    returns ``None`` and writes nothing. A ``QuotaTrigger`` is accepted at any time: the quota changed, so
-    the moment computed before is void and the evaluation is done afresh.
+    already decided is not decided again. The price moment is the one ``moment(quota)`` gives for the last
+    evaluation: a ``PriceTrigger`` before it, or when there is none, is not a moment. Either way ``evaluate``
+    returns ``None`` and writes nothing. A ``QuotaTrigger`` is accepted at any time.
 
-    The decision is committed by an atomic write of ``drive-clock.json`` (the last evaluation, which
-    carries the watermarks); the log ``drive-evaluations.jsonl`` is append-only, and an evaluation
-    committed but not yet appended when the process stopped is appended on the next start.
+    Every evaluation and every use is committed by an atomic write of ``drive-record.json`` (the last
+    evaluation and its watermark, the time of the first evaluation, the uses); the log
+    ``drive-evaluations.jsonl`` is append-only, and an evaluation committed but not yet appended when the
+    process stopped is appended on the next start.
     """
 
-    def __init__(self, state: DriveState, dynamics: CognitiveDynamics, directory: str | os.PathLike[str]) -> None:
+    def __init__(self, state: DriveState, directory: str | os.PathLike[str]) -> None:
         self.state = state
-        self.dynamics = dynamics
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.clock_path = self.directory / CLOCK_FILENAME
+        self.record_path = self.directory / RECORD_FILENAME
         self.log_path = self.directory / LOG_FILENAME
         self._lock = threading.RLock()
         self._last: Evaluation | None = None
         self._last_position: int | None = None
-        if self.clock_path.is_file():
-            raw = json.loads(atomic_read_text(self.clock_path))
-            if raw.get("schema") != CLOCK_SCHEMA or raw.get("agent") != state.agent_id:
-                raise ValueError(f"{self.clock_path} is not this agent's drive clock")
-            self._last = Evaluation.from_dict(raw["last"])
+        self._first: float | None = None
+        self._uses: list[Use] = []
+        if self.record_path.is_file():
+            raw = json.loads(atomic_read_text(self.record_path))
+            if raw.get("schema") != RECORD_SCHEMA or raw.get("agent") != state.agent_id:
+                raise ValueError(f"{self.record_path} is not this agent's drive record")
+            self._last = None if raw["last"] is None else Evaluation.from_dict(raw["last"])
             self._last_position = raw["last_position"]
+            self._first = raw["first_evaluation"]
+            self._uses = [Use(int(u["evaluation"]), float(u["quality"]), float(u["at"]), u["use_id"]) for u in raw["uses"]]
         self._complete_log()
+
+    # -- reading -------------------------------------------------------------------------------
 
     @property
     def last(self) -> Evaluation | None:
         return self._last
 
     @property
+    def decided(self) -> int:
+        """The place in the event record up to which records have been decided on; 0 before the first."""
+        return self._last_position or 0
+
+    @property
     def next_look(self) -> float | None:
-        """The price moment to look again at, if no record comes first."""
+        """The moment the last evaluation computed, for the quota as it was given then."""
         return self._last.next_look if self._last else None
 
+    def uses(self) -> tuple[Use, ...]:
+        with self._lock:
+            return tuple(self._uses)
+
+    def standing(self, quota: Quota, now: float) -> Standing:
+        with self._lock:
+            first = self._first if self._first is not None else _instant(now, "now")
+            return standing(quota, self._uses, now=now, first_evaluation=first)
+
+    def moment(self, quota: Quota) -> float | None:
+        """The moment to look again at, if no record comes first, for the quota as it stands now.
+
+        It is solved again for the last evaluation's best want with the uses recorded since and the quota
+        given, so a raised limit moves it. ``None`` when the last evaluation went, had nothing to want, or
+        nothing can pass in this period.
+        """
+        with self._lock:
+            last = self._last
+            if last is None or last.decision == GO or not last.table:
+                return None
+            st = self.standing(quota, last.now)
+            return moment(last.table[0].want, st)[0] if st.why_closed != OUTSIDE_PERIOD else None
+
+    # -- updates -------------------------------------------------------------------------------
+
+    def record_use(self, evaluation: Evaluation, *, at: float, use_id: str | None = None) -> bool:
+        """The model was used (or a call to it failed) on the visit ``evaluation`` decided. A replay of a stored
+        way is no use and is not recorded. With ``use_id``, recording the same use again changes nothing."""
+        at = _instant(at, "at")
+        if evaluation.agent != self.state.agent_id or evaluation.decision != GO or not evaluation.table:
+            raise ValueError("a use follows an evaluation of this agent that decided to go")
+        with self._lock:
+            if use_id is not None and any(u.use_id == _name(use_id, "use_id") for u in self._uses):
+                return False
+            self._uses.append(Use(evaluation.number, evaluation.table[0].want, at, use_id))
+            self._commit()
+            return True
+
     def evaluate(self, *, now: float, trigger: RecordTrigger | PriceTrigger | QuotaTrigger,
-                 candidates: Iterable[Candidate]) -> Evaluation | None:
-        now = _instant(now, "now")
+                 candidates: Iterable[Candidate], quota: Quota) -> Evaluation | None:
+        now, quota = _instant(now, "now"), _require_quota(quota)
         with self._lock:
             if isinstance(trigger, RecordTrigger):
                 position = _count(trigger.position, "position")
                 if self._last_position is not None and position <= self._last_position:
                     return None
-                cause = {"kind": "record", "position": position}
+                cause: dict[str, Any] = {"kind": "record", "position": position}
             elif isinstance(trigger, PriceTrigger):
                 position = self._last_position
-                if self.next_look is None or now < self.next_look:
+                due = self.moment(quota)
+                if due is None or now < due:
                     return None
-                cause = {"kind": "price", "moment": self.next_look}
+                cause = {"kind": "price", "moment": due}
             elif isinstance(trigger, QuotaTrigger):
                 position = self._last_position
                 cause = {"kind": "quota"}
@@ -589,18 +720,23 @@ class SubjectiveDrive:
             items = list(candidates)
             if len({c.thing for c in items}) != len(items):
                 raise ValueError("each thing is a candidate once")
-            current = price(self.dynamics, now)
-            table, winner, decision = decide((want(c, self.state.history(c.thing)) for c in items), current)
-            moment, why = None, None
+            if self._first is None:
+                self._first = now
+            st = self.standing(quota, now)
+            table = rank(want(c, self.state.history(c.thing)) for c in items)
+            winner = table[0] if table else None
+            best = winner.want if winner else 0.0
+            decision = GO if winner is not None and goes(best, st) else NOTHING
+            next_look, why = None, None
             if decision == NOTHING:
-                moment, why = price_moment(self.dynamics, now, winner.want) if winner else (None, NO_CANDIDATE)
+                next_look, why = moment(best, st) if winner else (None, NO_CANDIDATE)
             evaluation = Evaluation(
                 number=(self._last.number + 1) if self._last else 1, agent=self.state.agent_id, now=now,
-                trigger=cause, price=current, table=tuple(table),
-                winner=winner.thing if winner else None, decision=decision, next_look=moment, no_moment=why)
-            atomic_write(self.clock_path, _canonical({"schema": CLOCK_SCHEMA, "agent": self.state.agent_id,
-                                                      "last": evaluation.to_dict(), "last_position": position}) + "\n")
+                trigger=cause, quota=quota.to_dict(), since=st.since, remaining=st.remaining,
+                at_least=st.at_least(best), price=price(st), table=tuple(table),
+                winner=winner.thing if winner else None, decision=decision, next_look=next_look, no_moment=why)
             self._last, self._last_position = evaluation, position
+            self._commit()
             self._append(evaluation)
             return evaluation
 
@@ -609,6 +745,15 @@ class SubjectiveDrive:
         if not self.log_path.is_file():
             return []
         return [Evaluation.from_dict(json.loads(line)) for line in atomic_read_text(self.log_path).splitlines() if line]
+
+    # -- persistence ---------------------------------------------------------------------------
+
+    def _commit(self) -> None:
+        atomic_write(self.record_path, _canonical({
+            "schema": RECORD_SCHEMA, "agent": self.state.agent_id, "first_evaluation": self._first,
+            "last": self._last.to_dict() if self._last else None, "last_position": self._last_position,
+            "uses": [asdict(u) for u in self._uses],
+        }) + "\n")
 
     def _append(self, evaluation: Evaluation) -> None:
         with open(self.log_path, "ab") as fh:
