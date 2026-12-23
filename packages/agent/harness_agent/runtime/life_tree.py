@@ -459,10 +459,8 @@ class _LifeTreeMixin:
         daily_budget: float,
         daily_calls: int,
         seconds_left_today: float,
-        dynamics=None,
     ) -> None:
-        if dynamics is None:
-            dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
+        dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
         sync_fn = getattr(dynamics, "sync_capacity", None)
         if not callable(sync_fn):
             return

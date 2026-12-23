@@ -20,7 +20,7 @@ import threading
 import traceback
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from datetime import date as Date
+from datetime import date as Date, datetime
 from types import SimpleNamespace
 from typing import Any, Protocol
 
@@ -30,8 +30,7 @@ from harness_agent.places.world_substrate import WorldEvent
 from harness_agent.runtime.core_model import ClaudeCommand
 from harness_agent.runtime.core_world import OWNER, SharedWorld
 from harness_agent.runtime.session import Session, pop_pending_message_meta
-from harness_agent.tree.dynamics import CognitiveDynamics
-from harness_agent.tree.policy_compiler import classify_error
+from harness_agent.tree.subjective_drive import Quota
 
 V2 = "v2"
 # Where the driver comes from: "module:function" of its `make_driver`.
@@ -55,7 +54,7 @@ class CoreDriverPort(Protocol):
     def close(self) -> None: ...
 
 
-# make_driver(*, agent_id, name, self_description, substrate, topology, field, objects, dynamics, model,
+# make_driver(*, agent_id, name, self_description, substrate, topology, field, objects, quota, model,
 #             state_dir, clock) -> CoreDriverPort
 DriverFactory = Callable[..., CoreDriverPort]
 _factory: DriverFactory | None = None
@@ -93,8 +92,6 @@ class CoreLife:
         self.identity = life.identity
         self.driver: CoreDriverPort | None = None
         self.resident = world.join(self.identity, life.chats)
-        state = self.resident.state_dir
-        self.dynamics = CognitiveDynamics(path=state / "dynamics.json")
         self.model = ClaudeCommand(world.root / "model", agent_id=self.identity.id,
                                    model=str(self.identity.settings()["core_model"]),
                                    before=self._may_call, after=self._called, clock=life.clock)
@@ -119,12 +116,11 @@ class CoreLife:
         # Taken before the driver is built: a record made meanwhile is handed over, not lost.
         self.world.catch_up()
         self._cursor = self.world.last_seq
-        self._sync_capacity(life.clock())
         (self.resident.state_dir / "driver").mkdir(exist_ok=True)
         self.driver = driver_factory()(
             agent_id=self.identity.id, name=self.identity.name, self_description=self_description(self.identity),
             substrate=self.world.substrate, topology=self.world.topology, field=self.world.field,
-            objects=self.resident.objects, dynamics=self.dynamics, model=self.model,
+            objects=self.resident.objects, quota=self.quota, model=self.model,
             state_dir=self.resident.state_dir / "driver", clock=life.clock)
         self._unlisten = self.world.listen(self._heard)
         life._loop_thread = threading.Thread(target=life._loop, name=f"life-{self.identity.id}", daemon=True)
@@ -182,7 +178,6 @@ class CoreLife:
         if today != life.day:
             life._reset(today)
         life._sleep_check()
-        self._sync_capacity(now)
         gate = self._limits()
         if gate != self._gate:
             self._gate, self._news = gate, True
@@ -227,6 +222,15 @@ class CoreLife:
         paced by a real, finite quota: without one, which is what 0 is, it is not evaluated and makes no call."""
         return self.identity.account().limits()["daily_calls"] or None
 
+    def quota(self, now: float) -> Quota | None:
+        """The day `now` is in, which is the one the account counts by, and the calls of the model it may make
+        in it. None without a finite limit."""
+        limit = self.calls_a_day()
+        if limit is None:
+            return None
+        midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
+        return Quota(midnight.timestamp(), self.life._next_day_rollover(now), limit)
+
     def _limits(self) -> tuple:
         limits = self.identity.account().limits()
         return (limits["daily_budget"], limits["daily_calls"], limits["reserve"], self.life.day,
@@ -246,14 +250,6 @@ class CoreLife:
         day = account.day()
         return {**day, "cost_usd": round(sum(_cost(row) for row in account.calls()), 6)}
 
-    def _sync_capacity(self, now: float) -> None:
-        spent = self.spent_today()
-        calls = [{**row, "cost_usd": _cost(row), "priced": True} for row in self.identity.account().calls()]
-        midnight = self.life._next_day_rollover(now)
-        self.life._sync_dynamics_capacity(
-            now, spent, calls, daily_budget=float(spent["daily_budget"]), daily_calls=int(spent["daily_calls"]),
-            seconds_left_today=max(3600.0, midnight - now), dynamics=self.dynamics)
-
     def _may_call(self) -> None:
         if self.calls_a_day() is None:
             raise SpendingLimit("this identity has no daily limit of calls (agent.daily_calls); no model call")
@@ -268,11 +264,6 @@ class CoreLife:
         self.identity.account().charge(
             SimpleNamespace(model=self.model._model, plan=True), {"cost_usd": cost, "seconds": seconds},
             {"kind": "core", "id": self.identity.id, "title": self.identity.name, "whose": "own"})
-        now = self.life.clock()
-        if error is None:
-            self.dynamics.record_turn_metrics(now, duration_seconds=seconds, cost_usd=cost)
-        elif classify_error(error)[0] == "rate_limit":
-            self.dynamics.record_congestion(now, retry_after=self.life._extract_retry_after_seconds(error))
 
     # -- the owner's words -------------------------------------------------------------------
 

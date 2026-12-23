@@ -26,8 +26,8 @@ What is true and what follows from it. Four things are written once and never ma
 * `settlements.jsonl` and `drive-*`: the settlement's and the drive's own.
 
 Everything else follows from them and is brought up to them in one place (`_derive`), at the start and before
-each evaluation: the counts the drive works with, what the agent has seen, which use left which way, whether a
-replay is settled. While it runs nothing is told to any of these directly, so a stop at any point loses
+each evaluation: the counts the drive works with, the uses its quota is held against, what the agent has seen,
+which use left which way, whether a replay is settled. While it runs nothing is told to any of these directly, so a stop at any point loses
 nothing: the next start derives what the last run would have. An evaluation that decided to go and has no look
 in the world has not gone, and is due. What a burst was shown counts as seen once the model answered or a way
 was performed; nothing that was begun is taken up again.
@@ -89,6 +89,8 @@ from harness_agent.tree.subjective_drive import (
     DriveState,
     Evaluation,
     PriceTrigger,
+    Quota,
+    QuotaTrigger,
     RecordTrigger,
     SubjectiveDrive,
 )
@@ -105,6 +107,8 @@ NOW = 0.0
 RAISED = "err:raised"
 
 ModelFunction = Callable[[str, str, str], str]
+# The quota at a time: the period it is given for and the uses of the model in it; None when there is no finite one.
+QuotaFunction = Callable[[float], Quota | None]
 
 
 class _Journal:
@@ -136,14 +140,14 @@ class CoreDriver:
     """See the module. Everything is called on one thread; no clock is read and nothing is waited for."""
 
     def __init__(self, *, agent_id: str, name: str, self_description: str, substrate: SharedSubstrate, topology: Any,
-                 field: Any, objects: Mapping[str, WorldObject], dynamics: Any, model: ModelFunction,
+                 field: Any, objects: Mapping[str, WorldObject], quota: QuotaFunction, model: ModelFunction,
                  state_dir: Path | str, clock: Callable[[], float]) -> None:
         del clock  # time is the world's: it never runs behind the record
         self._me = agent_id
         self._identity = Identity(agent_id, name, self_description)
         self._substrate, self._topology, self._field = substrate, topology, field
         self._objects = dict(objects)
-        self._dynamics, self._model = dynamics, model
+        self._quota, self._model = quota, model
         # A text that tells the agent how to behave is found here, before anything runs, not at a visit.
         refuse_behaviour_instructions("", [a for thing in self._objects for a in self._actions_of(thing)])
 
@@ -170,7 +174,7 @@ class CoreDriver:
         self._gone_to = 0  # the last evaluation it went after
         self._kept = set()  # the thoughts whose way has been kept, or was not to be
 
-        self._drive = SubjectiveDrive(self._state, dynamics, directory)
+        self._drive = SubjectiveDrive(self._state, directory)
         self._open_ways = lambda: LearnedWays(directory / WAYS_DIRECTORY, agent_id, clock=substrate.now)
         self._ways = self._open_ways()  # it holds its directory from here to `close`
         try:
@@ -189,13 +193,21 @@ class CoreDriver:
             self._noted = event.seq
 
     def due(self) -> float | None:
-        """`NOW` when there are records not decided on or an evaluation decided to go and it has not gone,
-        otherwise the moment the last evaluation computed, otherwise nothing."""
-        return NOW if self._noted > self._drive.decided or self._not_gone() else self._drive.next_look
+        """`NOW` when there are records not decided on, when an evaluation decided to go and it has not gone, and
+        when the quota is no longer the one the last evaluation was made under; otherwise the moment the quota
+        allows what it wanted most then, otherwise nothing. Without a finite quota there is no moment at all."""
+        quota = self._quota(self._substrate.now())
+        if quota is None:
+            return None
+        if self._noted > self._drive.decided or self._not_gone() or self._quota_changed(quota):
+            return NOW
+        return self._drive.moment(quota)
 
     def on_due(self, now: float) -> None:
         due = self.due()
-        if due is None or now < due:
+        now = max(now, self._substrate.now())
+        quota = self._quota(now)
+        if due is None or now < due or quota is None:
             return
         events = self._substrate.events_since(0)
         self._noted = max([self._noted, *(ev.seq for ev in events if can_see(self._me, ev))])
@@ -206,11 +218,15 @@ class CoreDriver:
             before = [e.trigger["position"] for e in self._drive.evaluations()[:-1] if e.trigger["kind"] == "record"]
             self._visit(self._drive.last, max(before, default=0))
             return
-        trigger = RecordTrigger(self._noted) if self._noted > decided else PriceTrigger()
-        evaluation = self._drive.evaluate(now=max(now, self._substrate.now()), trigger=trigger,
-                                          candidates=self._candidates(events))
+        trigger = (RecordTrigger(self._noted) if self._noted > decided
+                   else QuotaTrigger() if self._quota_changed(quota) else PriceTrigger())
+        evaluation = self._drive.evaluate(now=now, trigger=trigger, candidates=self._candidates(events), quota=quota)
         if evaluation is not None and evaluation.decision == GO:
             self._visit(evaluation, decided)
+
+    def _quota_changed(self, quota: Quota) -> bool:
+        last = self._drive.last
+        return last is not None and last.quota != quota.to_dict()
 
     def _not_gone(self) -> bool:
         last = self._drive.last
@@ -245,6 +261,8 @@ class CoreDriver:
                     self._state.record_thought_touched(thought.thought_id, ev.source_id)
         self._derived = events[-1].seq if events else 0
 
+        self._count_uses(thoughts)
+
         burst_of = {t.thought_id: burst for burst, t in thoughts.items()}
         changes = self._settlements.changes()
         for thought_id, state in {change.thought_id: change.after for change in changes}.items():
@@ -260,6 +278,19 @@ class CoreDriver:
             self._ways.close()
             self._ways = self._open_ways()
             raise
+
+    def _count_uses(self, thoughts: Mapping[str, Thought]) -> None:
+        """Tell the drive of every use of the model, answered or not, once, with the evaluation that led to it."""
+        counted = {use.use_id for use in self._drive.uses()}
+        missing = [(burst, t) for burst, t in thoughts.items() if t.thought_id not in counted]
+        if not missing:
+            return
+        last = self._drive.last
+        of = {last.number: last} if last is not None else {}
+        if any(self._looks[burst].payload["evaluation"] not in of for burst, _ in missing):
+            of = {evaluation.number: evaluation for evaluation in self._drive.evaluations()}
+        for burst, thought in missing:
+            self._drive.record_use(of[self._looks[burst].payload["evaluation"]], at=thought.ts, use_id=thought.thought_id)
 
     def _keep_way(self, thought_id: str, burst: str) -> None:
         """Store what the burst of a use settled 爽 performed. A situation whose way was retired needs thought
@@ -433,7 +464,6 @@ class CoreDriver:
         nothing, whatever the reason, is a use all the same: it is logged, and nothing is done in its place."""
         thought = Thought(f"thought-{uuid.uuid4().hex}", self._me, look.ts, burst, True)
         self._thoughts.append(thought)
-        self._dynamics.record_wake(thought.ts, woke=True)
         row = {"thought": thought.thought_id, "burst": burst}
         try:
             if place is None:
@@ -523,11 +553,11 @@ def _wake(burst: str) -> dict[str, str]:
 
 
 def make_driver(*, agent_id: str, name: str, self_description: str, substrate: SharedSubstrate, topology: Any, field: Any,
-                objects: Mapping[str, WorldObject], dynamics: Any, model: ModelFunction, state_dir: Path | str,
+                objects: Mapping[str, WorldObject], quota: QuotaFunction, model: ModelFunction, state_dir: Path | str,
                 clock: Callable[[], float]) -> CoreDriver:
     """The driver `core_life.DRIVER_FACTORY` names."""
     return CoreDriver(agent_id=agent_id, name=name, self_description=self_description, substrate=substrate,
-                      topology=topology, field=field, objects=objects, dynamics=dynamics, model=model,
+                      topology=topology, field=field, objects=objects, quota=quota, model=model,
                       state_dir=state_dir, clock=clock)
 
 

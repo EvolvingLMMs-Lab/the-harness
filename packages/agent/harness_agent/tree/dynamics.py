@@ -591,12 +591,6 @@ class CognitiveDynamics:
             return self._effective_capacity_unlocked()[0]
 
     @property
-    def anchored_at(self) -> float:
-        """The instant `(lambda, mu)` was last fixed at; the trajectory asked about before it stands still."""
-        with self._lock:
-            return self._eq.updated_at
-
-    @property
     def target_wake_rate(self) -> float:
         """Alias for the live physical capacity ceiling `lambda_cap` (wakes/s)."""
         return self.capacity_rate

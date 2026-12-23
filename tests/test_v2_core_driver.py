@@ -1,7 +1,7 @@
 """The driver of the v2 core (`harness_agent.runtime.core_driver`): the loop of design section 3, mechanics only.
 
 The world, its objects and the quota are real (`SharedWorld`, the App, a Terminal, a browser and a notebook
-each, `CognitiveDynamics`); the model is a function that returns a fixed text, so nothing here says anything
+each, `SubjectiveDrive`'s); the model is a function that returns a fixed text, so nothing here says anything
 about what an agent would do. One test case needs a thing that can look exactly the same twice, which none of
 the four does: it uses a small object of its own on a real `SharedSubstrate`. Each test is named after the
 property it holds.
@@ -44,14 +44,21 @@ from harness_agent.places.world_substrate import (  # noqa: E402
 from harness_agent.runtime import core_driver  # noqa: E402
 from harness_agent.runtime.core_driver import NOW, make_driver  # noqa: E402
 from harness_agent.runtime.core_world import SharedWorld, owner_chat  # noqa: E402
-from harness_agent.tree.dynamics import CognitiveDynamics  # noqa: E402
-from harness_agent.tree.subjective_drive import SubjectiveDrive  # noqa: E402
+from harness_agent.tree.subjective_drive import Quota, SubjectiveDrive  # noqa: E402
 
 START = 1_800_000_000.0
-# A quota on which one use of the model is felt within seconds, so that a test can wait for the price.
-STEEP = {"threshold_gain": 100.0, "capacity_rate": 1.0 / 7200.0}
-# One on which the price does not move at all: every want is above it.
-FREE = {"threshold_gain": 0.0}
+DAY = 86400.0
+# Uses of the model a day: so few that after one the next as good has to wait two hours, and so many that none waits.
+FEW = 12
+MANY = 10**12
+
+
+def quota_of(limit):
+    """What `CoreLife.quota` gives, with days that begin at `START`."""
+    def quota(now):
+        begun = START + DAY * ((now - START) // DAY)
+        return Quota(begun, begun + DAY, limit[0]) if limit[0] else None
+    return quota
 
 
 class Clock:
@@ -99,7 +106,7 @@ class DriverCase(unittest.TestCase):
                       mock.patch("time.time", self.clock)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.drivers, self.models, self.dynamics, self.cursors, self.chats = {}, {}, {}, {}, {}
+        self.drivers, self.models, self.limits, self.cursors, self.chats = {}, {}, {}, {}, {}
 
     def shared_world(self, *, rooms=False) -> SharedWorld:
         commons = CommonsSpace(self.data / "commons") if rooms else None
@@ -114,13 +121,13 @@ class DriverCase(unittest.TestCase):
         self.addCleanup(chats.close)
         resident = self.world.join(identity, chats)
         objects = {k: o for k, o in resident.objects.items() if only is None or o.spec().kind in only}
-        self.dynamics[name] = CognitiveDynamics(path=resident.state_dir / "dynamics.json", **(quota or FREE))
+        self.limits[name] = [MANY if quota is None else quota]
         self.models[name] = Model(*answers)
         self.given = getattr(self, "given", {})
         self.given[name] = {
             "agent_id": name, "name": name.title(), "self_description": soul, "substrate": self.world.substrate,
             "topology": self.world.topology, "field": self.world.field, "objects": objects,
-            "dynamics": self.dynamics[name], "model": self.models[name], "state_dir": resident.state_dir / "driver",
+            "quota": quota_of(self.limits[name]), "model": self.models[name], "state_dir": resident.state_dir / "driver",
             "clock": self.clock}
         self.limit(resident.state_dir)
         self.build(name)
@@ -191,7 +198,7 @@ class DriverCase(unittest.TestCase):
 class TheLoop(DriverCase):
     def test_nothing_happens_without_a_trigger(self) -> None:
         self.shared_world()
-        self.live("ada", only={"app"}, quota=STEEP)
+        self.live("ada", only={"app"}, quota=FEW)
         self.turn()
         self.clock.t += 60  # the price of the one use has gone up
         self.turn()
@@ -285,14 +292,12 @@ class TheLoop(DriverCase):
     def test_a_failing_model_does_nothing_is_logged_and_was_a_use(self) -> None:
         self.shared_world()
         self.live("ada", RuntimeError("no answer"), only={"app"})
-        dynamics = self.dynamics["ada"]
-        with mock.patch.object(dynamics, "record_wake", wraps=dynamics.record_wake) as told:
-            self.turn()
+        self.turn()
         self.assertEqual([ev.kind for ev in self.records(actor_id="ada")], [LOOKED])
         self.assertEqual([row["error"] for row in self.log("uses.jsonl", op="failed")], ["RuntimeError: no answer"])
-        self.assertEqual(told.call_count, 1)
         self.turn()
         self.assertEqual(self.row("app")["pending"], 1)
+        self.assertEqual(self.evaluations()[-1]["remaining"], MANY - 1)
 
     def test_an_answer_the_records_have_no_form_for_does_nothing(self) -> None:
         self.shared_world()
@@ -302,19 +307,74 @@ class TheLoop(DriverCase):
         self.assertEqual([ev.kind for ev in self.records(actor_id="ada")], [LOOKED])
         self.assertEqual(self.log("uses.jsonl", op="answered")[0]["rejection"]["reason"], "wrong_arguments")
 
-    def test_one_use_is_told_to_the_quota_once_and_the_price_goes_up(self) -> None:
+    def test_every_use_is_counted_once_with_the_evaluation_that_led_to_it(self) -> None:
         self.shared_world()
-        self.live("ada", say("one"), only={"app"}, quota=STEEP)
-        dynamics = self.dynamics["ada"]
+        self.live("ada", say("one"), RuntimeError("no answer"), "[]", only={"app"})
         self.owner_says("hello")
-        with mock.patch.object(dynamics, "record_wake", wraps=dynamics.record_wake) as told:
+        for _ in range(3):
             self.turn()
-        self.assertEqual([call.kwargs["woke"] for call in told.call_args_list], [True])
-        self.assertGreater(dynamics.shadow_price(self.clock() + 30), dynamics.shadow_price(START + 1))
+        self.build("ada")
+        uses = self.drivers["ada"]._drive.uses()
+        self.assertEqual([use.use_id for use in uses], [row["thought_id"] for row in self.log("thoughts.jsonl")])
+        self.assertEqual([(use.evaluation, use.quality) for use in uses],
+                         [(row["number"], row["table"][0]["want"]) for row in self.evaluations()])
+
+    def test_a_stream_of_arrivals_never_takes_more_than_the_day_s_uses_and_spreads_equal_ones(self) -> None:
+        self.shared_world()
+        self.live("ada", only={"app"}, quota=FEW)
+        for n in range(24 * 4):  # every quarter of an hour of one day
+            self.clock.t = START + n * 900 + 1
+            self.world.app.ingest_incoming_moment(sender_id="owner", text=f"moment {n}")
+            for _ in range(3):
+                self.turn()
+        used = [row["ts"] - START for row in self.log("thoughts.jsonl")]
+        self.assertLessEqual(len(used), FEW)
+        self.assertGreater(len(used), FEW / 2)
+        for quarter in range(4):
+            self.assertLessEqual(sum(quarter * DAY / 4 <= at < (quarter + 1) * DAY / 4 for at in used), FEW / 2, used)
+        self.assertGreater(used[-1], DAY / 2)
+        self.assertEqual([v.offending for v in ghost_v2_check.check(self.data)], [[]] * 5)
+
+    def test_a_better_opportunity_than_any_before_is_taken_right_after_a_use(self) -> None:
+        self.shared_world()
+        self.live("ada", only={"terminal"}, quota=FEW)
+        self.turn()
+        self.turn()
+        self.assertEqual([row["decision"] for row in self.evaluations()], ["go", "nothing"])
+        self.warm()  # what is left in the App gets answered, and the agent has never been there
+        resident, = self.world.residents()
+        self.given["ada"]["objects"] = {k: o for k, o in resident.objects.items() if k in ("app", "terminal:ada")}
+        self.build("ada")
+        self.turn()
+        first, _, better = self.evaluations()
+        self.assertGreater(better["table"][0]["want"], first["table"][0]["want"])
+        self.assertEqual((better["winner"], better["decision"]), ("app", "go"))
+        self.assertLess(better["now"] - first["now"], 1)
+
+    def test_a_changed_quota_is_a_reason_of_its_own(self) -> None:
+        self.shared_world()
+        self.live("ada", only={"app"}, quota=FEW)
+        self.turn()
+        self.clock.t += 60
+        self.turn()
+        self.assertFalse(self.turn())
+        self.limits["ada"][0] = FEW + 1
+        self.assertTrue(self.turn())
+        self.assertFalse(self.turn())
+        self.clock.t = START + DAY + 1  # another day
+        self.assertTrue(self.turn())
+        self.assertEqual([row["trigger"]["kind"] for row in self.evaluations()].count("quota"), 2)
+        self.limits["ada"][0] = 0
+        self.owner_says("hello?")
+        self.assertFalse(self.turn())
+        self.assertIsNone(self.drivers["ada"].due())
+        self.assertEqual([v.offending for v in ghost_v2_check.check(self.data)][1], [])
+        logs = ghost_v2_check.read_logs(self.data)
+        self.assertIn("额度变了", "\n".join(ghost_v2_story.tell(logs, logs.agents[0])))
 
     def test_above_every_want_it_does_nothing_until_the_computed_moment_and_is_then_evaluated_once(self) -> None:
         self.shared_world()
-        self.live("ada", only={"app"}, quota=STEEP)
+        self.live("ada", only={"app"}, quota=FEW)
         self.turn()
         self.clock.t += 60
         self.turn()
@@ -399,6 +459,20 @@ class WhatIsInFrontOfIt(DriverCase):
         self.turn()
         self.assertEqual((self.looks()[0]["drawn_by"], self.looks()[0]["present"]), (first, ["bo", "cy", "owner"]))
         self.assertNotIn("without cy", self.models["ada"].given[0][1])
+
+    def test_what_was_said_after_it_left_does_not_take_the_conversation_from_it(self) -> None:
+        self.shared_world(rooms=True)
+        self.live("ada", only={"app"})
+        self.live("bo", only={"app"})
+        self.room("ada")
+        self.in_the_room("while ada was there")
+        self.world.substrate.invoke_object("bo", "app", "remove_room_member", {"room": "trio", "member_id": "ada"},
+                                           caused_by={"kind": "wake", "ref_id": "w"})
+        self.in_the_room("after ada left")
+        self.turn()
+        self.assertEqual(self.looks()[0]["present"], ["bo", "owner"])
+        self.assertIn("while ada was there", self.models["ada"].given[0][1])
+        self.assertNotIn("after ada left", self.models["ada"].given[0][1])
 
     def test_what_it_cannot_see_did_not_set_it_off(self) -> None:
         self.shared_world()
@@ -528,8 +602,7 @@ class Restart(DriverCase):
         self.shared_world()
         self.live("ada", say("hi"), only={"app"})
         self.owner_says("hello")
-        with mock.patch.object(self.drivers["ada"]._dynamics, "record_wake", side_effect=self.Stopped), \
-                self.assertRaises(self.Stopped):
+        with mock.patch.object(self.drivers["ada"], "_describe", side_effect=self.Stopped), self.assertRaises(self.Stopped):
             self.turn()
         self.build("ada")
         (thought,) = self.log("thoughts.jsonl")
@@ -538,7 +611,7 @@ class Restart(DriverCase):
 
     def test_what_happened_while_it_was_away_is_new_to_it(self) -> None:
         self.shared_world()
-        self.live("ada", only={"app"}, quota=STEEP)
+        self.live("ada", only={"app"}, quota=FEW)
         self.turn()
         self.clock.t += 60
         self.turn()
@@ -795,7 +868,7 @@ class WithoutTheModel(DriverCase):
         self.limit(root / "agents" / "ada")
         self.driver = make_driver(
             agent_id="ada", name="Ada", self_description="", substrate=self.substrate, topology=topology, field=field,
-            objects={"tray:1": self.trays["tray:1"]}, dynamics=CognitiveDynamics(**FREE), model=self.model,
+            objects={"tray:1": self.trays["tray:1"]}, quota=quota_of([MANY]), model=self.model,
             state_dir=root / "agents" / "ada" / "driver", clock=self.clock)
         self.addCleanup(self.driver.close)
         self.substrate.subscribe(self.driver.on_record)
@@ -954,7 +1027,7 @@ class StoppedAnywhere(DriverCase):
         self.count, self.ended_at = 0, ""
         for owner, name in ((core_driver._Journal, "append"), (ThoughtLog, "append"), (SettlementLog, "update"),
                             (LearnedWays, "_commit"), (LearnedWays, "_save"), (SubjectiveDrive, "evaluate"),
-                            (SubjectiveDrive, "_append"), (SharedSubstrate, "emit_event"), (Tray, "invoke")):
+                            (SubjectiveDrive, "_append"), (SubjectiveDrive, "_commit"), (SharedSubstrate, "emit_event"), (Tray, "invoke")):
             patch = mock.patch.object(owner, name, self.stopping(getattr(owner, name), f"{owner.__name__}.{name}"))
             patch.start()
             self.addCleanup(patch.stop)
@@ -997,7 +1070,7 @@ class StoppedAnywhere(DriverCase):
         self.field.update_calibration("tray:1")
         self.driver = make_driver(
             agent_id="ada", name="Ada", self_description="", substrate=self.substrate, topology=self.topology,
-            field=self.field, objects=self.trays, dynamics=CognitiveDynamics(**FREE), model=self.model,
+            field=self.field, objects=self.trays, quota=quota_of([MANY]), model=self.model,
             state_dir=root / "agents" / "ada" / "driver", clock=self.clock)
         self.addCleanup(self.driver.close)
         self.substrate.subscribe(self.driver.on_record)
@@ -1068,6 +1141,7 @@ class StoppedAnywhere(DriverCase):
             here = [states.get(thought, "pending") for thought, at in touched if at == thing]
             expected[thing] = (sum(ev.kind == LOOKED and ev.source_id == thing for ev in mine),
                                *(here.count(state) for state in ("shuang", "not_shuang", "pending")))
+        self.assertEqual([use.use_id for use in self.driver._drive.uses()], list(thoughts.values()))
         ways = [(w.situation, w.actions, w.active) for w in self.driver._ways.ways()]
         done = {}
         for ev in mine:
@@ -1105,14 +1179,14 @@ class StoppedAnywhere(DriverCase):
                     self.assertEqual(now_ways, ways, self.ended_at)
                 self.assertEqual([v.offending for v in ghost_v2_check.check(self.data)[:4]], [
                     [line for line in v.offending if "cy" in line] for v in ghost_v2_check.check(self.data)[:4]])
-        self.assertEqual(len(ended), 10, ended)
+        self.assertEqual(len(ended), 11, ended)
 
 
 class TheLogsAreRead(DriverCase):
     def lived(self) -> None:
         """Two agents, the owner, a private conversation each, and a use of the model settled either way."""
         self.shared_world()
-        self.live("ada", say("hello owner"), "[]", quota=STEEP)
+        self.live("ada", say("hello owner"), "[]", quota=FEW)
         self.live("bo", say("bo speaking"), "[]", only={"app"})
         self.owner_says("a question for ada")
         self.owner_says("the blue door is open", to="bo")
@@ -1123,8 +1197,9 @@ class TheLogsAreRead(DriverCase):
             self.clock.t += 5
             for name in ("ada", "bo"):
                 self.turn(name)
-        self.clock.t = self.drivers["ada"].due() + 1
-        for _ in range(3):
+        for _ in range(4):
+            self.hand_over()
+            self.clock.t = max(self.clock.t, self.drivers["ada"].due() + 1)
             self.turn("ada")
 
     def verdicts(self):

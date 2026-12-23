@@ -22,10 +22,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ghost_v2_check import AgentLogs, Logs, read_logs  # noqa: E402
 
 from harness_agent.places.world_substrate import LOOKED, WorldEvent, written_texts  # noqa: E402
+from harness_agent.tree.subjective_drive import NO_CANDIDATE, NOTHING_WANTED, OUTSIDE_PERIOD, USED_UP  # noqa: E402
 
 # How many rows of the table are told, and how much of a text is quoted.
 LEADING_ROWS = 3
 QUOTED_CHARS = 120
+NO_MOMENT = {USED_UP: "这一段时间的额度用完了", OUTSIDE_PERIOD: "不在给定的额度时间里", NOTHING_WANTED: "没有想去的",
+             NO_CANDIDATE: "没有可去的东西"}
 STATES = {"shuang": "爽", "not_shuang": "不爽", "pending": "挂着"}
 
 
@@ -80,14 +83,18 @@ def tell(logs: Logs, logged: AgentLogs) -> list[str]:
             why = f"来了新的记录，到{_record(logs, logs.by_seq[trigger['position']], me)}为止"
         elif trigger["kind"] == "price":
             why = f"上一次评估算出的时刻 {_time(trigger['moment'])} 到了"
+        elif trigger["kind"] == "quota":
+            why = f"额度变了，现在是 {_time(row['quota']['start'])} 到 {_time(row['quota']['end'])} 共 {row['quota']['limit']} 次"
         else:
             why = f"{trigger['kind']}"
         lines = [f"{_time(row['now'])} 第 {row['number']} 次评估。起因：{why}。"]
         if row["table"]:
             lines.append("  多想去：" + "；".join(_row(r) for r in row["table"][:LEADING_ROWS]) + "。")
-        lines.append(f"  此刻的价钱 {row['price']:.4f}。" + (
+        cost = f"此刻的价钱 {row['price']:.3f}" if row["price"] is not None else "此刻没有价钱"
+        lines.append(f"  {cost}，额度还剩 {row['remaining']} 次。" + (
             f"决定去 {row['winner']}。" if row["decision"] == "go" else "决定不去。"
-            + (f"下一次看的时刻：{_time(row['next_look'])}。" if row["next_look"] is not None else "")))
+            + (f"下一次看的时刻：{_time(row['next_look'])}。" if row["next_look"] is not None
+               else f"没有下一次看的时刻：{NO_MOMENT.get(row['no_moment'], row['no_moment'])}。")))
         told.append((row["now"], 0, lines))
 
     mine = [ev for ev in logs.events if ev.actor_id == me and ev.caused_by is not None and ev.caused_by["kind"] == "wake"]

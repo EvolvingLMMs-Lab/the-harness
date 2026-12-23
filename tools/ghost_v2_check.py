@@ -10,8 +10,8 @@ is 1 when a rule fails.
 
 1. Every action has somebody who did it and, when it is an agent, a cause that leads back to its look after one
    of its evaluations.
-2. No action leads back to a timer, and every evaluation was set off by a new record or by the price of a
-   use of the model coming down.
+2. No action leads back to a timer, and every evaluation was set off by a new record, by the price of a use of
+   the model coming down, or by the quota having changed (a new day, another limit).
 3. No system text and no action description that was put in front of the model tells the agent how to
    behave. The check knows phrasings, not meanings (`model_front.refuse_behaviour_instructions`).
 4. Nothing put in front of the model came from a record that may not appear there. The rule is the front's
@@ -203,9 +203,12 @@ def check_no_timer(logs: Logs) -> Verdict:
                     bad.append(f"{name}: set off by the price, and nothing was waiting for it to come down")
                 elif row["now"] < trigger["moment"]:
                     bad.append(f"{name}: set off by a moment that had not come: {trigger['moment']}, at {row['now']}")
-                elif not row["price"] < last["table"][0]["want"]:
+                elif row["price"] is None or not row["price"] < last["table"][0]["want"]:
                     bad.append(f"{name}: set off by the price, which was {row['price']} and had not come down below "
                                f"{last['table'][0]['want']}")
+            elif trigger["kind"] == "quota":
+                if last is None or last["quota"] == row["quota"]:
+                    bad.append(f"{name}: set off by a change of the quota, which had not changed")
             else:
                 bad.append(f"{name}: set off by {trigger['kind']!r}")
             last = row

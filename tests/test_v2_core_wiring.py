@@ -174,12 +174,12 @@ class TheHandOver(ServiceCase):
         given = self.driver().given
         self.assertEqual(self.built, ["ada"])
         self.assertEqual(set(given), {"agent_id", "name", "self_description", "substrate", "topology", "field", "objects",
-                                      "dynamics", "model", "state_dir", "clock"})
+                                      "quota", "model", "state_dir", "clock"})
         self.assertEqual((given["name"], given["self_description"]), ("Ada", "I like maps."))
         world = self.service.core_world()
         self.assertIs(given["substrate"], world.substrate)
         self.assertEqual(set(given["objects"]), {"app", "terminal:ada", "browser:ada", "notebook:ada"})
-        self.assertIsNot(given["dynamics"], life.tree.dynamics)
+        self.assertEqual(given["quota"](time.time()).limit, 1000)
         self.assertTrue(Path(given["state_dir"]).is_relative_to(self.data / "core"))
         self.assertIs(self.service.life("ada"), life)
         self.assertEqual(self.built, ["ada"])
@@ -562,17 +562,16 @@ class TheLimits(ServiceCase):
         host.say(self.server, {"identity": "ada", "text": "and now?"})
         wait_for(lambda: driver.moments)
 
-    def test_the_capacity_follows_the_identity_s_limits(self):
+    def test_the_quota_is_the_day_the_account_counts_by_and_its_limit(self):
         core = self.life("ada", daily_calls=24).core
-        at = time.time()
-        core._sync_capacity(at)
-        left = max(3600.0, core.life._next_day_rollover(at) - at)
-        self.assertAlmostEqual(core.dynamics.capacity_rate, 24 / left, places=6)
-        core._called(self.REPORTED, 3.0, None)
-        core._sync_capacity(at)
-        self.assertAlmostEqual(core.dynamics.capacity_rate, 23 / left, places=6)
+        now = time.time()
+        quota = core.quota(now)
+        self.assertEqual((quota.limit, quota.end), (24, core.life._next_day_rollover(now)))
+        self.assertEqual(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(quota.start)), f"{core.life.day} 00:00:00")
         core.identity.set_setting("daily_calls", 48)
-        wait_for(lambda: core.dynamics.capacity_rate > 40 / left)
+        self.assertEqual(core.quota(now).limit, 48)
+        core.identity.set_setting("daily_calls", 0)
+        self.assertIsNone(core.quota(now))
 
     def test_a_failed_call_counts_and_one_that_never_started_does_not(self):
         core = self.life("ada").core
