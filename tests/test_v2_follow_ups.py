@@ -1,9 +1,9 @@
 """Follow-ups of a write, judged from the event records, and the reading measured from them.
 
 A write is declared by its object (`data["wrote"]`, `data["wrote_in"]`). A later event is a
-follow-up of it when it happened after it, touched what it left, and does not trace back to the
-same origin. The share of an object's writes that got a follow-up is the sixth channel of the
-`ObjectiveBroadcastField`.
+follow-up of it when it happened after it, touched what it left, was not the writer's own doing in
+the same burst, and succeeded. The share of an object's writes that got a follow-up is the sixth
+channel of the `ObjectiveBroadcastField`.
 
 Everything runs on a real `SharedSubstrate` with one generic object (`Shelf`) that knows nothing of
 conversations or files: the judgement reads the generic event fields and the two declared fields only.
@@ -42,7 +42,10 @@ T0 = 1_900_000_000.0
 
 
 class Shelf:
-    """A generic object. `put` leaves things, optionally in a place; `look` is about things and leaves nothing."""
+    """A generic object. `put` leaves things, optionally in a place; `look` is about things and leaves nothing.
+
+    `look` fails when asked to (`args["fail"]`), still naming the things it was about.
+    """
 
     def __init__(self, obj_id: str = "shelf") -> None:
         self._spec = WorldObjectSpec(id=obj_id, kind="generic.shelf", declared_action_count=2, kappa_ext=0,
@@ -65,8 +68,10 @@ class Shelf:
                 data["wrote_in"] = args["place"]
             return WorldReceipt(ok=True, object_id=self._spec.id, action=action, outcome_key=f"put:{self._puts}",
                                 delta_hash=f"d{self._puts}", ts=T0 + self._puts, data=data)
-        return WorldReceipt(ok=True, object_id=self._spec.id, action=action, outcome_key="seen", delta_hash="",
-                            ts=T0, artifacts=tuple(args.get("things", ())))
+        failed = bool(args.get("fail"))
+        return WorldReceipt(ok=not failed, object_id=self._spec.id, action=action,
+                            outcome_key="err" if failed else "seen", delta_hash="", ts=T0,
+                            artifacts=tuple(args.get("things", ())), error="could not look" if failed else "")
 
 
 def wake(n: int) -> dict[str, str]:
@@ -88,8 +93,9 @@ class World:
         self.sub.invoke_object(actor, obj, "put", {"things": things, "place": place}, caused_by=cause)
         return self.sub.events_since()[-1]
 
-    def look(self, actor: str, things: list[str], cause: dict[str, str] | None, *, obj: str = "shelf") -> WorldEvent:
-        self.sub.invoke_object(actor, obj, "look", {"things": things}, caused_by=cause)
+    def look(self, actor: str, things: list[str], cause: dict[str, str] | None, *, obj: str = "shelf",
+             fail: bool = False) -> WorldEvent:
+        self.sub.invoke_object(actor, obj, "look", {"things": things, "fail": fail}, caused_by=cause)
         return self.sub.events_since()[-1]
 
     def arrive(self, things: list[str], place: str, ref: str, *, obj: str = "shelf") -> WorldEvent:
@@ -163,14 +169,57 @@ class FollowUpJudgementTests(Base):
         self.assertEqual(w.follow_ups(came), [answer.event_id])  # the arrival was itself left there and answered
         self.assertEqual(w.counts(), {"shelf": (2, 1)})  # only alice's two actions are writes made there
 
-    def test_an_event_whose_cause_is_the_write_is_a_follow_up_unless_it_continues_the_burst(self) -> None:
+    def test_another_partys_event_counts_even_when_its_cause_chain_runs_back_through_the_write(self) -> None:
         w = self.world()
         note = w.put("alice", ["note-1"], wake(1))
-        w.look("alice", [], after(note))  # the next step of the same burst
-        woken = w.look("bob", [], {"kind": "peer", "ref_id": note.event_id})  # a new burst the write set off
-        deeper = w.look("bob", [], after(woken))  # its cause is `woken`, not the write, and it names nothing
-        self.assertEqual(w.follow_ups(note), [woken.event_id])
-        self.assertNotIn(deeper.event_id, w.follow_ups(note))
+        w.look("alice", [], after(note))  # the writer's next step of the same burst
+        chained = w.look("bob", [], after(note))  # bob's cause is the write: it traces back to the same wake
+        self.assertEqual(w.sub.root_cause(chained.event_id), wake(1))
+        deeper = w.look("bob", ["note-1"], after(chained))  # further down the same chain, about the thing
+        woken = w.look("carol", [], {"kind": "peer", "ref_id": note.event_id})  # a new burst the write set off
+        unrelated = w.look("carol", [], after(woken))  # its cause is `woken`, and it names nothing
+        self.assertEqual(w.follow_ups(note), [chained.event_id, deeper.event_id, woken.event_id])
+        self.assertNotIn(unrelated.event_id, w.follow_ups(note))
+        self.assertEqual(w.counts(), {"shelf": (1, 1)})
+
+    def test_a_record_that_names_no_actor_is_the_doing_of_the_event_that_caused_it(self) -> None:
+        w = self.world()
+
+        def record(things: list[str], cause: dict[str, str]) -> WorldEvent:
+            """What an object adds on its own beside an action: a record with no actor and no action."""
+            return w.sub.emit_event(WorldEvent(seq=0, ts=T0, kind="object.reference", actor_id="", source_id="shelf",
+                                               target_ids=tuple(things), caused_by=cause))
+
+        note = w.put("alice", ["note-1"], wake(1), place="talk-7")
+        record(["note-1"], after(note))  # beside the write itself: the writer's doing, the same burst
+        self.assertEqual(w.follow_ups(note), [])
+        self.assertEqual(w.counts(), {"shelf": (1, 0)})
+        looked = w.look("bob", [], wake(2))
+        beside = record(["note-1"], after(looked))  # beside bob's action: bob's doing
+        outside = record(["note-1"], {"kind": "exogenous", "ref_id": "feed-3"})  # nobody's action here
+        self.assertEqual(w.follow_ups(note), [beside.event_id, outside.event_id])
+
+    def test_an_event_whose_cause_cites_the_thing_left_is_a_follow_up(self) -> None:
+        w = self.world()
+        said = w.put("alice", ["line-1"], wake(1), place="talk-7")
+        answered = w.look("bob", [], {"kind": "peer", "ref_id": "line-1"})  # cites the message, names nothing else
+        elsewhere = w.look("bob", [], {"kind": "peer", "ref_id": "line-0"})  # cites something else
+        herself = w.look("alice", [], {"kind": "owner", "ref_id": "line-1"})  # the writer, in another burst
+        self.assertEqual(w.follow_ups(said), [answered.event_id, herself.event_id])
+        self.assertNotIn(elsewhere.event_id, w.follow_ups(said))
+        self.assertEqual(world_writes(w.sub.events_since())[0].first_follow_up, answered)
+
+    def test_a_failed_later_event_is_not_a_follow_up(self) -> None:
+        w = self.world()
+        note = w.put("alice", ["note-1"], wake(1), place="talk-7")
+        failed = w.look("bob", ["note-1"], wake(2), fail=True)  # about the thing, but it did not succeed
+        self.assertFalse(failed.payload["ok"])
+        w.look("bob", [], {"kind": "peer", "ref_id": note.event_id}, fail=True)  # caused by the write, failed
+        self.assertEqual(w.follow_ups(note), [])
+        self.assertEqual(w.counts(), {"shelf": (1, 0)})
+        worked = w.look("bob", ["note-1"], wake(3))
+        self.assertEqual(w.follow_ups(note), [worked.event_id])
+        self.assertEqual(w.counts(), {"shelf": (1, 1)})
 
     def test_nothing_earlier_and_nothing_that_does_not_touch_it_is_a_follow_up(self) -> None:
         w = self.world()
@@ -197,17 +246,21 @@ class FollowUpJudgementTests(Base):
         self.assertEqual(w.follow_ups(made), [seen.event_id])
         self.assertEqual(w.counts(), {"bench": (1, 1)})  # counted where the write was made
 
-    def test_an_event_without_a_recorded_cause_is_its_own_origin(self) -> None:
+    def test_the_writers_own_event_without_a_recorded_cause_is_not_a_follow_up(self) -> None:
         w = self.world()
-        note = w.put("alice", ["note-1"], None)
-        loose = w.look("alice", ["note-1"], None)
+        note = w.put("alice", ["note-1"], wake(1))
+        loose = w.look("alice", ["note-1"], None)  # hers, no cause: it cannot be shown to be another burst
+        w.look("alice", ["note-1"], after(loose))  # hers, tracing back to an event without a cause
         by_id = {e.event_id: e for e in w.sub.events_since()}
-        self.assertEqual(causal_origin(note, by_id), ("event", note.event_id))
-        self.assertEqual(w.sub.root_cause(note.event_id), None)
-        self.assertEqual(w.follow_ups(note), [loose.event_id])
-        child = w.look("alice", ["note-1"], after(note))
-        self.assertEqual(causal_origin(child, by_id | {child.event_id: child}), ("event", note.event_id))
-        self.assertNotIn(child.event_id, w.follow_ups(note))
+        self.assertIsNone(causal_origin(loose, by_id))
+        self.assertEqual(causal_origin(note, by_id), ("wake", "wake-1"))
+        self.assertEqual(w.follow_ups(note), [])
+        other = w.look("bob", ["note-1"], None)  # someone else counts with or without a cause
+        self.assertEqual(w.follow_ups(note), [other.event_id])
+        # A write without a recorded cause cannot be told apart from the writer's later bursts either.
+        bare = w.put("alice", ["note-2"], None)
+        w.look("alice", ["note-2"], wake(2))
+        self.assertEqual(w.follow_ups(bare), [])
 
     def test_first_follow_up_is_the_earliest_of_all_follow_ups(self) -> None:
         w = self.world()
@@ -271,7 +324,7 @@ def conversation(w: World, first: str, second: str) -> None:
 
 
 def measured(w: World, field: ObjectiveBroadcastField) -> ObjectiveBroadcastField:
-    """What a host does at the end of a window: report the counts from the records, then calibrate."""
+    """What a host does at the end of a window: report the counts from the records, and calibrate the rest."""
     for obj_id, (writes, followed) in w.counts().items():
         field.set_write_counts(obj_id, writes, followed)
     for obj_id in field.object_ids():
@@ -306,7 +359,7 @@ class FollowUpReadingTests(Base):
         w.look("bob", ["nothing-1"], wake(2))
         self.assertEqual(w.counts(), {})
         self.assertEqual(measured(w, field).vector("shelf")["follow_up"], 0.0)
-        self.assertIsNone(follow_up_share(0, 0))
+        self.assertEqual(follow_up_share(0, 0), 0.0)
 
     def test_something_written_that_nobody_reads_reads_zero(self) -> None:
         w = self.world()
@@ -325,22 +378,32 @@ class FollowUpReadingTests(Base):
         w.look("bob", ["note-1"], wake(2))
         after_read = measured(w, field).vector("shelf")["follow_up"]
         self.assertEqual(before, 0.0)
-        self.assertEqual(after_read, field.alpha * 1.0)  # one window toward a share of 1/1
         self.assertGreater(after_read, before)
-        w.put("alice", ["note-2"], wake(3))  # a new unread write: the share is now 1/2
-        self.assertAlmostEqual(measured(w, field).vector("shelf")["follow_up"],
-                               (1 - field.alpha) * after_read + field.alpha * 0.5, places=15)
+        self.assertEqual(after_read, 1.0)  # the one write there has been read
 
-    def test_a_window_without_a_new_write_or_follow_up_leaves_the_reading_alone(self) -> None:
+    def test_the_reading_is_the_share_so_far_and_never_stalls(self) -> None:
         w = self.world()
         field = self.field(w)
-        w.put("alice", ["note-1"], wake(1))
-        w.look("bob", ["note-1"], wake(2))
-        value = measured(w, field).vector("shelf")["follow_up"]
-        w.look("bob", ["note-1"], wake(3))  # read again: no new write, no newly followed write
-        for _ in range(5):
-            self.assertEqual(measured(w, field).vector("shelf")["follow_up"], value)
-        self.assertTrue(0.0 <= value <= 1.0)
+        shares = []
+        for n in range(1, 5):  # each round: one write that gets read, then one that does not
+            w.put("alice", [f"read-{n}"], wake(10 * n))
+            w.look("bob", [f"read-{n}"], wake(10 * n + 1))
+            w.put("alice", [f"unread-{n}"], wake(10 * n + 2))
+            writes, followed = w.counts()["shelf"]
+            self.assertEqual((writes, followed), (2 * n, n))
+            field.set_write_counts("shelf", writes, followed)
+            shares.append(field.vector("shelf")["follow_up"])  # read straight away, no window closed
+        self.assertEqual(shares, [0.5, 0.5, 0.5, 0.5])
+        for n in range(1, 5):  # the unread ones are read later: the reading is the new share at once
+            w.look("bob", [f"unread-{n}"], wake(100 + n))
+            field.set_write_counts("shelf", *w.counts()["shelf"])
+            self.assertEqual(field.vector("shelf")["follow_up"], (4 + n) / 8)
+        before = field.to_dict()["objects"]["shelf"]
+        for _ in range(5):  # closing windows neither moves it nor holds it back
+            field.update_calibration("shelf")
+            self.assertEqual(field.vector("shelf")["follow_up"], 1.0)
+        after_windows = field.to_dict()["objects"]["shelf"]
+        self.assertEqual((after_windows["writes"], after_windows["followed"]), (before["writes"], before["followed"]))
 
     def test_the_reading_does_not_depend_on_which_agent_wrote(self) -> None:
         fields = []
@@ -350,7 +413,7 @@ class FollowUpReadingTests(Base):
             conversation(w, first, second)
             self.assertEqual(w.counts(), {"shelf": (3, 2)})
             fields.append(measured(w, field))
-        self.assertEqual(fields[0].vector("shelf")["follow_up"], fields[0].alpha * 2 / 3)
+        self.assertEqual(fields[0].vector("shelf")["follow_up"], 2 / 3)
         self.assertEqual(len({f.snapshot_hash() for f in fields}), 1)
         self.assertNotIn("alice", json.dumps(fields[0].to_dict()))
 
@@ -408,8 +471,7 @@ class FollowUpReadingTests(Base):
                 field.set_write_counts("shelf", writes, followed)
         field.set_write_counts("shelf", 2, 1)
         field.set_write_counts("shelf", 2, 1)  # the same totals again are the same totals
-        field.update_calibration("shelf")
-        self.assertEqual(field.vector("shelf")["follow_up"], field.alpha * 0.5)
+        self.assertEqual(field.vector("shelf")["follow_up"], 0.5)
 
     def test_a_field_saved_before_this_reading_existed_still_loads(self) -> None:
         saved = {  # exactly what the field wrote before the follow-up channel
@@ -425,12 +487,12 @@ class FollowUpReadingTests(Base):
         self.assertEqual(field.broadcast_of("near"), {"empowerment": 0.25, "h_exo": 0.125, "kappa_ext": 0.0,
                                                       "kappa_write": 0.25, "unprocessed": 0.5, "follow_up": 0.0})
         self.assertEqual(field.to_dict()["objects"]["shelf"]["window_actions"], [["a", "y"]])
-        field.set_write_counts("shelf", 1, 1)
-        field.update_calibration("shelf")
-        self.assertEqual(field.vector("shelf")["follow_up"], 0.6)
+        field.set_write_counts("shelf", 3, 2)
+        self.assertEqual(field.vector("shelf")["follow_up"], 2 / 3)
         again = ObjectiveBroadcastField.from_dict(json.loads(json.dumps(field.to_dict())))
         self.assertEqual(again.snapshot_hash(), field.snapshot_hash())
-        for broken in ({"follow_up": 1.5}, {"writes": 1, "followed": 2}, {"calibrated_writes": -1}):
+        self.assertEqual(again.vector("shelf")["follow_up"], 2 / 3)
+        for broken in ({"writes": 1, "followed": 2}, {"writes": -1}, {"followed": True}):
             raw = json.loads(json.dumps(field.to_dict()))
             raw["objects"]["shelf"].update(broken)
             with self.subTest(broken=broken), self.assertRaises(ValueError):

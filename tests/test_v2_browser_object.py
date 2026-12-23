@@ -33,6 +33,7 @@ from harness_agent.places.world_substrate import (
     WorldEvent,
     WorldObjectSpec,
     WorldReceipt,
+    write_follow_up_counts,
 )
 
 T0 = 1_800_000_000.0
@@ -190,13 +191,19 @@ class SelfBrowseTests(Base):
             with self.subTest(op=op):
                 self.assertNotIn("wrote", w.browser.act("opus", op, args, caused_by=WAKE).data)
         saved = w.browser.act("opus", "bookmark", {}, caused_by=WAKE)
-        self.assertEqual(saved.data["wrote"], ["bookmark:https://example.org/b"])
+        self.assertEqual(saved.data["wrote"], ["https://example.org/b"])  # the address, which later events name
         self.assertNotIn("wrote_in", saved.data)
         kept = w.browser.act("opus", "bookmark", {}, caused_by=WAKE)  # already saved: nothing new is left
         self.assertEqual(kept.outcome_key, "bookmark:kept")
         self.assertNotIn("wrote", kept.data)
         pushed = w.browser.ingest_feed_update("hn", {"id": "1", "title": "t", "link": "https://news.example/1"})
         self.assertNotIn("wrote", pushed.payload["data"])
+        # Opening the saved address in a later burst is a follow-up of saving it; in the same burst it is not.
+        w.browser.act("opus", "open_url", {"url": "https://example.org/b"}, caused_by=WAKE)
+        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"browser": (1, 0)})
+        w.browser.act("opus", "open_url", {"url": "https://example.org/b"},
+                      caused_by={"kind": "wake", "ref_id": "wake-later"})
+        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"browser": (1, 1)})
 
     def test_tabs_bookmarks_history_and_feeds_survive_a_restart(self) -> None:
         web = StubWeb({"https://example.org/a": page("A", "alpha")})

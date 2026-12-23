@@ -16,11 +16,10 @@ Every world object broadcasts six objective numbers, whatever any agent thinks o
 * ``kappa_ext`` / ``kappa_write`` the interface bits read from the object's declaration. They are
   declared, not measured.
 * ``u_o`` the instantaneous unprocessed amount (unread, unclosed), always ``>= 0``.
-* ``F`` whether what is left there gets read: of the writes made at the object, the share that later
-  got a follow-up, in ``[0, 1]``. The two counts are measured from the event records outside this
-  module and reported with ``set_write_counts``; a window that brought a new write or a new
-  follow-up is calibrated the same way, ``F_{k+1} = (1 - alpha) F_k + alpha * followed / writes``.
-  It is 0 until the object has a write.
+* ``F`` whether what is left there gets read: of the writes made at the object so far, the share
+  that got a follow-up, ``followed / writes`` in ``[0, 1]``. The two counts are measured from the
+  event records outside this module and reported with ``set_write_counts``. No window and no
+  constant: ``F`` is the share as last reported, and 0 until the object has a write.
 
 The field then spreads each channel over the event topology without any model call:
 ``S^{(k+1)} = (1 - gamma) M + gamma W~^T S^{(k)}`` starting from ``S^{(0)} = M``, where ``W~`` is the
@@ -109,9 +108,9 @@ def miller_madow_conditional_entropy(transitions: Iterable[tuple[str, str]]) -> 
     return max(0.0, h_joint - h_prev)
 
 
-def follow_up_share(writes: int, followed: int) -> float | None:
-    """The share of ``writes`` that got a follow-up. ``None`` without a write (nothing to calibrate from)."""
-    return followed / writes if writes else None
+def follow_up_share(writes: int, followed: int) -> float:
+    """The share of ``writes`` that got a follow-up; 0 without a write (no evidence that anything is read)."""
+    return followed / writes if writes else 0.0
 
 
 def static_prior(declared_action_count: int) -> float:
@@ -126,11 +125,8 @@ def static_prior(declared_action_count: int) -> float:
 
 class _ObjectState:
     __slots__ = (
-        "calibrated_followed",
-        "calibrated_writes",
         "declared_action_count",
         "empowerment",
-        "follow_up",
         "followed",
         "h_exo",
         "kappa_ext",
@@ -154,15 +150,12 @@ class _ObjectState:
         self.window_actions: list[tuple[str, str]] = []
         self.window_exo: list[tuple[str, str]] = []
         self.registered = False
-        self.follow_up = 0.0
         self.writes = 0  # as last reported
         self.followed = 0
-        self.calibrated_writes = 0  # as they stood when the last window closed
-        self.calibrated_followed = 0
 
     def vector(self) -> tuple[float, ...]:
         return (self.empowerment, self.h_exo, float(self.kappa_ext), float(self.kappa_write), self.unprocessed,
-                self.follow_up)
+                follow_up_share(self.writes, self.followed))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -176,11 +169,8 @@ class _ObjectState:
             "window_actions": [list(p) for p in self.window_actions],
             "window_exo": [list(p) for p in self.window_exo],
             "registered": self.registered,
-            "follow_up": self.follow_up,
             "writes": self.writes,
             "followed": self.followed,
-            "calibrated_writes": self.calibrated_writes,
-            "calibrated_followed": self.calibrated_followed,
         }
 
     @classmethod
@@ -197,12 +187,7 @@ class _ObjectState:
         st.window_exo = [(str(p), str(q)) for p, q in raw.get("window_exo", [])]
         st.registered = bool(raw.get("registered", False))
         # Absent in a state saved before the follow-up channel existed: no write had been counted.
-        st.follow_up = _non_negative(raw.get("follow_up", 0.0), "follow_up")
-        if st.follow_up > 1.0:
-            raise ValueError("follow_up must be a share in [0, 1]")
         st.writes, st.followed = _write_counts(raw.get("writes", 0), raw.get("followed", 0))
-        st.calibrated_writes, st.calibrated_followed = _write_counts(
-            raw.get("calibrated_writes", 0), raw.get("calibrated_followed", 0))
         return st
 
 
@@ -367,17 +352,11 @@ class ObjectiveBroadcastField:
     # -- calibration -------------------------------------------------------
 
     def update_calibration(self, obj_id: str) -> tuple[float, ...]:
-        """Close the current observation window and slide ``E``, ``H_exo`` and ``F`` toward its estimates."""
+        """Close the current observation window and slide ``E`` and ``H_exo`` toward its estimates."""
         with self._lock:
             st = self._state(obj_id)
             e_win = miller_madow_empowerment(st.window_actions)
             h_win = miller_madow_conditional_entropy(st.window_exo)
-            # The window says something about follow-ups only if it brought a new write or a new follow-up.
-            if (st.writes, st.followed) != (st.calibrated_writes, st.calibrated_followed):
-                f_win = follow_up_share(st.writes, st.followed)
-                if f_win is not None:
-                    st.follow_up = (1.0 - self.alpha) * st.follow_up + self.alpha * f_win
-                st.calibrated_writes, st.calibrated_followed = st.writes, st.followed
             if e_win is not None:
                 st.empowerment = (1.0 - self.alpha) * st.empowerment + self.alpha * e_win
             if h_win is not None:

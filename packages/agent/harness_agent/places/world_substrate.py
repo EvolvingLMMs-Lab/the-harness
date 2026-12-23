@@ -586,11 +586,14 @@ class WorldObject(Protocol):
 
     * ``data["wrote"]``: a non-empty list of distinct identifiers, one for each concrete thing the
       action left at the object (a file's address, a message's id). An identifier is the exact string
-      a later event carries in ``target_ids`` or ``uris`` when it is about that thing. Absent when the
-      action left nothing; reading leaves nothing.
+      a later event carries in ``target_ids`` or ``uris`` when it is about that thing, or cites as its
+      cause. Absent when the action left nothing; reading leaves nothing.
     * ``data["wrote_in"]``: the identifier of the one place the content was put into, when that is a
       place where parties add content in turn (a conversation, the thread under a post). Absent when
       there is no such place; never present without ``data["wrote"]``.
+
+    Only what a later event can point at is declared: a thing with an identifier later events use, or
+    content in a place where others can still add theirs. Anything else left behind is not a write.
 
     An event the object emits itself for content that arrived from outside into such a place carries
     the same two fields in ``payload["data"]``. ``world_writes`` and ``follow_ups`` read these fields
@@ -626,16 +629,15 @@ def _causal_chain(ev: WorldEvent, by_id: Mapping[str, WorldEvent]) -> list[World
     return rev_chain
 
 
-def causal_origin(ev: WorldEvent, by_id: Mapping[str, WorldEvent]) -> tuple[str, str]:
+def causal_origin(ev: WorldEvent, by_id: Mapping[str, WorldEvent]) -> tuple[str, str] | None:
     """Where tracing ``caused_by`` back from ``ev`` ends, as ``(kind, ref_id)``.
 
     It is the cause recorded on the earliest ancestor (a wake, an arrival, a timer, a record that is
-    not among ``by_id``). An ancestor with no recorded cause is its own origin, ``("event", its id)``.
-    Two events with the same origin belong to one burst.
+    not among ``by_id``), or ``None`` when that ancestor has no recorded cause.
     """
     root = _causal_chain(ev, by_id)[0]
     if root.caused_by is None:
-        return ("event", root.event_id)
+        return None
     return (str(root.caused_by["kind"]), str(root.caused_by["ref_id"]))
 
 
@@ -669,6 +671,15 @@ def _is_exogenous(ev: WorldEvent) -> bool:
     return ev.caused_by is not None and ev.caused_by.get("kind") == "exogenous"
 
 
+def _failed(ev: WorldEvent) -> bool:
+    """Whether the event records an action whose receipt was not ok."""
+    return ev.payload.get("ok") is False
+
+
+def _cause_ref(ev: WorldEvent) -> str:
+    return str(ev.caused_by["ref_id"]) if ev.caused_by is not None else ""
+
+
 def _named_by(ev: WorldEvent) -> frozenset[str]:
     """Every identifier the event is about: its targets and addresses, and what it left and where."""
     declared = declared_write(ev)
@@ -676,19 +687,32 @@ def _named_by(ev: WorldEvent) -> frozenset[str]:
     return frozenset(t for t in (*ev.target_ids, *ev.uris, *left) if t)
 
 
-def _origins(ordered: Sequence[WorldEvent], by_id: Mapping[str, WorldEvent]) -> dict[str, tuple[str, str]]:
-    """``causal_origin`` of every event. A chain that only points to earlier records reuses its parent's."""
-    origins: dict[str, tuple[str, str]] = {}
-    backward: dict[str, tuple[str, str]] = {}
+def _doer(ev: WorldEvent, by_id: Mapping[str, WorldEvent]) -> str:
+    """Whose doing the event is: its actor, or for a record that names none, the actor of the event
+    that caused it. ``""`` for an arrival from outside, which is nobody's action here."""
+    for link in reversed(_causal_chain(ev, by_id)):
+        if link.actor_id:
+            return link.actor_id
+    return ""
+
+
+_Trace = tuple[str, tuple[str, str] | None]
+
+
+def _traces(ordered: Sequence[WorldEvent], by_id: Mapping[str, WorldEvent]) -> dict[str, _Trace]:
+    """``(_doer, causal_origin)`` of every event. A chain that only points to earlier records reuses its parent's."""
+    traces: dict[str, _Trace] = {}
+    backward: dict[str, _Trace] = {}
     for ev in ordered:
         parent_id = _extract_parent_event_id(ev.caused_by)
         if parent_id in backward:
-            backward[ev.event_id] = origins[ev.event_id] = backward[parent_id]
+            doer, origin = backward[parent_id]
+            backward[ev.event_id] = traces[ev.event_id] = (ev.actor_id or doer, origin)
             continue
-        origins[ev.event_id] = causal_origin(ev, by_id)
+        traces[ev.event_id] = (_doer(ev, by_id), causal_origin(ev, by_id))
         if parent_id not in by_id:
-            backward[ev.event_id] = origins[ev.event_id]
-    return origins
+            backward[ev.event_id] = traces[ev.event_id]
+    return traces
 
 
 def _is_follow_up(
@@ -696,39 +720,47 @@ def _is_follow_up(
     wrote: tuple[str, ...],
     wrote_in: str,
     ev: WorldEvent,
-    origins: Mapping[str, tuple[str, str]],
+    traces: Mapping[str, _Trace],
 ) -> bool:
-    """Whether ``ev`` is a follow-up of ``write``. All three conditions must hold."""
+    """Whether ``ev`` is a follow-up of ``write``. All four conditions must hold."""
     # 1. It happened after the write.
     if ev.seq <= write.seq:
         return False
-    # 2. It touched what the write left. By name: its cause is the write, or it is about one of the
-    #    things the write left. Or in the same place: someone else put content where the write is.
+    # 4. It succeeded.
+    if _failed(ev):
+        return False
+    # 2. It touched what the write left. By name: its cause points at the write or at one of the
+    #    things the write left, or it is about one of those things. Or in the same place: someone
+    #    else put content where the write is.
+    (writer, written_from), (doer, done_from) = traces[write.event_id], traces[ev.event_id]
+    cause = _cause_ref(ev)
     declared = declared_write(ev)
     touched = (
-        (ev.caused_by is not None and ev.caused_by["ref_id"] == write.event_id)
+        cause == write.event_id
+        or cause in wrote
         or not _named_by(ev).isdisjoint(wrote)
-        or (
-            bool(wrote_in)
-            and declared is not None
-            and declared[1] == wrote_in
-            and ev.actor_id != write.actor_id
-        )
+        or (bool(wrote_in) and declared is not None and declared[1] == wrote_in and doer != writer)
     )
-    # 3. It is not part of the same burst: the two do not trace back to the same origin.
-    return touched and origins[ev.event_id] != origins[write.event_id]
+    if not touched:
+        return False
+    # 3. It is not the writer's own doing in the same burst. Anyone else's event counts. The writer's
+    #    counts only when both trace back to a recorded origin and the two origins differ; without a
+    #    recorded origin it cannot be told apart from the burst that wrote.
+    if doer != writer:
+        return True
+    return written_from is not None and done_from is not None and written_from != done_from
 
 
 def world_writes(events: Iterable[WorldEvent]) -> list[WorldWrite]:
     """Every declared write among ``events``, in record order, each with its first follow-up.
 
-    A later event is a follow-up of a write when it happened after it, touched what it left, and does
-    not trace back to the same origin (``_is_follow_up``). Only the records are read: the generic
-    event fields and the two declared fields, never anything specific to an object.
+    A later event is a follow-up of a write when it happened after it, touched what it left, was not
+    the writer's own doing in the same burst, and succeeded (``_is_follow_up``). Only the records are
+    read: the generic event fields and the two declared fields, never anything specific to an object.
     """
     ordered = sorted(events, key=lambda e: e.seq)
     by_id = {e.event_id: e for e in ordered}
-    origins = _origins(ordered, by_id)
+    traces = _traces(ordered, by_id)
     writes: dict[str, tuple[WorldEvent, tuple[str, ...], str]] = {}
     first: dict[str, WorldEvent] = {}
     # Writes still without a follow-up, by each thing they left and by place and writer.
@@ -746,23 +778,25 @@ def world_writes(events: Iterable[WorldEvent]) -> list[WorldWrite]:
     for ev in ordered:
         declared = declared_write(ev)
         candidates: list[str] = []
-        if ev.caused_by is not None and ev.caused_by["ref_id"] in writes:
-            candidates.append(ev.caused_by["ref_id"])
-        for token in sorted(_named_by(ev)):
+        cause = _cause_ref(ev)
+        if cause in writes:
+            candidates.append(cause)
+        for token in sorted(_named_by(ev) | ({cause} if cause else set())):
             candidates.extend(still_open(open_by_thing, token))
+        doer = traces[ev.event_id][0]
         if declared is not None and declared[1]:
             by_writer = open_by_place.get(declared[1], {})
-            for writer in [w for w in by_writer if w != ev.actor_id]:
+            for writer in [w for w in by_writer if w != doer]:
                 candidates.extend(still_open(by_writer, writer))
         for wid in candidates:
-            if wid not in first and _is_follow_up(*writes[wid], ev, origins):
+            if wid not in first and _is_follow_up(*writes[wid], ev, traces):
                 first[wid] = ev
         if declared is not None:
             writes[ev.event_id] = (ev, *declared)
             for thing in declared[0]:
                 open_by_thing.setdefault(thing, []).append(ev.event_id)
             if declared[1]:
-                open_by_place.setdefault(declared[1], {}).setdefault(ev.actor_id, []).append(ev.event_id)
+                open_by_place.setdefault(declared[1], {}).setdefault(doer, []).append(ev.event_id)
     return [WorldWrite(w, wrote, wrote_in, first.get(wid)) for wid, (w, wrote, wrote_in) in writes.items()]
 
 
@@ -775,8 +809,8 @@ def follow_ups(events: Iterable[WorldEvent], write: WorldEvent | str) -> tuple[W
     declared = declared_write(recorded) if recorded is not None else None
     if recorded is None or declared is None:
         raise ValueError(f"event {write_id!r} is not a recorded write")
-    origins = _origins(ordered, by_id)
-    return tuple(ev for ev in ordered if _is_follow_up(recorded, *declared, ev, origins))
+    traces = _traces(ordered, by_id)
+    return tuple(ev for ev in ordered if _is_follow_up(recorded, *declared, ev, traces))
 
 
 def write_follow_up_counts(events: Iterable[WorldEvent]) -> dict[str, tuple[int, int]]:

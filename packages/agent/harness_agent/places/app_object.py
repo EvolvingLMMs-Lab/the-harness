@@ -18,8 +18,9 @@ Key contracts enforced (``wave2_contracts.md`` Frozen v1.5):
 - Fine-grained per-contact ``view(actor_id)`` and ``event_id``/``seq``-indexed receipts (§1.4, §2.5).
 - An action that leaves something declares it in its receipt (``data["wrote"]``, and
   ``data["wrote_in"]`` when it sits in a conversation or under a moment): messages, an added
-  reaction, a presence line, a moment, a new like, a comment, a room. An incoming message declares
-  the same two fields. Reading, routing and room settings declare nothing.
+  reaction, a moment, a new like, a comment, a room. An incoming message and an incoming comment or
+  like on a moment declare the same two fields. Reading, routing, room settings and a presence line
+  (nothing later can point at it) declare nothing.
 """
 
 from __future__ import annotations
@@ -1123,7 +1124,7 @@ class AppWorldObject:
             delta_hash=_canonical_hash(data),
             ts=now_ts,
             artifacts=tuple(caller_targets),
-            data={**data, **({WROTE: [f"presence:{actor_id}"]} if clean_text else {})},
+            data=data,
         )
 
     def _exec_publish_moment(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
@@ -1782,6 +1783,122 @@ class AppWorldObject:
                 "source_ref": moment.get("source_ref"),
                 "has_shared_artifact": bool(moment.get("has_shared_artifact", False)),
                 "server_ts": ts_val,
+            },
+        )
+        return substrate.emit_event(ev)
+
+    def ingest_incoming_moment_comment(
+        self,
+        *,
+        sender_id: str,
+        moment_id: str,
+        text: str,
+        sender_role: str | None = None,
+        author_name: str | None = None,
+        reply_to_id: str | None = None,
+        server_ts: float | None = None,
+    ) -> WorldEvent:
+        """Record an exogenous owner/peer comment under a moment and emit ``object.exogenous``."""
+        sid, role = self._incoming_sender(sender_id, sender_role)
+        with self._lock:
+            res = self._moments.comment(
+                sid, str(moment_id or "").strip(), text, author_name=author_name, reply_to_id=reply_to_id
+            )
+        comment = res["comment"]
+        ts_val = (
+            round(float(server_ts), 3)
+            if server_ts is not None
+            else float(comment.get("created_at") or self._now())
+        )
+        return self._emit_incoming_moment_interaction(
+            exogenous_kind="incoming_moment_comment",
+            sender_id=sid,
+            sender_role=role,
+            moment_id=str(res["moment_id"]),
+            left_id=str(comment["id"]),
+            ts=ts_val,
+            extra={"comment_id": str(comment["id"]), "text": str(comment.get("text") or "")},
+        )
+
+    def ingest_incoming_moment_like(
+        self,
+        *,
+        sender_id: str,
+        moment_id: str,
+        sender_role: str | None = None,
+        server_ts: float | None = None,
+    ) -> WorldEvent:
+        """Record an exogenous owner/peer like on a moment and emit ``object.exogenous``."""
+        sid, role = self._incoming_sender(sender_id, sender_role)
+        mid = str(moment_id or "").strip()
+        with self._lock:
+            before = self._moments.get_moment(mid, viewer=sid) if mid else None
+            res = self._moments.like(sid, mid, liked=True)
+        newly_liked = before is not None and sid not in (before.get("likes") or ())
+        return self._emit_incoming_moment_interaction(
+            exogenous_kind="incoming_moment_like",
+            sender_id=sid,
+            sender_role=role,
+            moment_id=str(res["moment_id"]),
+            left_id=f"like:{res['moment_id']}:{sid}" if newly_liked else None,
+            ts=round(float(server_ts), 3) if server_ts is not None else self._now(),
+            extra={"like_count": int(res["like_count"])},
+        )
+
+    def _incoming_sender(self, sender_id: str, sender_role: str | None) -> tuple[str, str]:
+        if self._substrate is None:
+            raise RuntimeError("AppWorldObject must be bound to SharedSubstrate to emit events")
+        sid = str(sender_id or "").strip()
+        if not sid:
+            raise ValueError("sender_id is required")
+        role = (
+            str(sender_role).strip()
+            if sender_role is not None and str(sender_role).strip()
+            else ("owner" if sid == "owner" else "peer")
+        )
+        if role not in ("owner", "peer"):
+            raise ValueError("sender_role must be 'owner' or 'peer'")
+        return sid, role
+
+    def _emit_incoming_moment_interaction(
+        self,
+        *,
+        exogenous_kind: str,
+        sender_id: str,
+        sender_role: str,
+        moment_id: str,
+        left_id: str | None,
+        ts: float,
+        extra: Mapping[str, Any],
+    ) -> WorldEvent:
+        """Emit the arrival of something another party put under a moment (``left_id``, if it left any)."""
+        with self._lock:
+            self._known_contacts.add(sender_id)
+            prev_exo = self._last_exo_state_key
+            self._last_exo_state_key = "exo:chan:moments"
+            self._save_state_unlocked()
+            substrate = self._substrate
+        assert substrate is not None
+        ev = WorldEvent(
+            seq=0,
+            ts=ts,
+            kind="object.exogenous",
+            actor_id="",
+            source_id=self._object_id,
+            target_ids=tuple(_clean_str_list([moment_id, *([left_id] if left_id else [])])),
+            action="",
+            outcome_key=f"exo:{exogenous_kind}:{sender_id}:{left_id or moment_id}",
+            prev_state_key=prev_exo,
+            vis=self._vis,
+            caused_by={"kind": "exogenous", "ref_id": left_id or moment_id},
+            payload={
+                "exogenous_kind": exogenous_kind,
+                "moment_id": moment_id,
+                "sender_id": sender_id,
+                "sender_role": sender_role,
+                "server_ts": ts,
+                **dict(extra),
+                **({"data": {WROTE: [left_id], WROTE_IN: moment_id}} if left_id else {}),
             },
         )
         return substrate.emit_event(ev)

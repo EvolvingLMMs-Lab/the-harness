@@ -454,8 +454,7 @@ class TestWave2CrossObjectIntegration(unittest.TestCase):
         self.assertEqual(
             write_follow_up_counts(self.substrate.events_since(0)), {"terminal": (1, 1), "app": (1, 1)}
         )
-        alpha = self.obf.alpha
-        self.assertEqual(measure(), {"terminal": alpha, "browser": 0.0, "app": alpha})
+        self.assertEqual(measure(), {"terminal": 1.0, "browser": 0.0, "app": 1.0})
 
 
 if __name__ == "__main__":

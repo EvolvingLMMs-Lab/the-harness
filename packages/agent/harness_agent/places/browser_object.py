@@ -16,7 +16,7 @@ mounted in a `SharedSubstrate`; the world kernel never imports it.
   travel in `invoke_object(..., target_ids=...)`, which `act()` fills from `args["target_ids"]`:
   they become `target_ids` (reference edges) and never pose as addresses the browser opened.
   Opening and reading a page leaves nothing; only a newly saved bookmark is declared as left
-  (`data["wrote"]`).
+  (`data["wrote"]`, the saved address).
 * Feed arrivals are exogenous: `ingest_feed_update` emits `kind="object.exogenous"`,
   `actor_id=""`, `action=""`, `caused_by={"kind": "exogenous", "ref_id": feed_id}` and
   `payload.browse_mode="feed_push"`. They never go through `invoke_object` and never touch tabs.
@@ -274,7 +274,7 @@ class BrowserWorldObject:
                              artifacts=(url,), changed=added,
                              data={"browse_mode": SELF_BROWSE, "op": "bookmark", "action_key": f"bookmark:{url}",
                                    "url": url, "canonical_uri": url, "title": title, "bookmarks": len(self._bookmarks),
-                                   **({WROTE: [f"bookmark:{url}"]} if added else {})})
+                                   **({WROTE: [url]} if added else {})})
 
     def _do_close_tab(self, actor_id: str, args: dict[str, Any]) -> WorldReceipt:
         del actor_id
