@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +141,12 @@ class TestWorldSubstrateContracts(unittest.TestCase):
             data={"n": 1},
         )
         self.assertEqual(WorldReceipt.from_dict(rec.to_dict()), rec)
+        self.assertNotIn("vis", rec.to_dict())
+        private = replace(rec, vis=["agent_a", "agent_b"])
+        self.assertEqual(private.vis, ("agent_a", "agent_b"))
+        self.assertEqual(WorldReceipt.from_dict(private.to_dict()), private)
+        with self.assertRaises(ValueError):
+            replace(rec, vis=())
 
         # Verify exact 17-field positional order from wave1_contracts.md v1.2 Section 1.
         ev = WorldEvent(

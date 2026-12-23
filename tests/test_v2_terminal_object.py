@@ -20,11 +20,13 @@ for sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / sub))
 
 import harness_agent.places.terminal_object as terminal_object
+from declared_action_checks import check_calls, check_form
 from harness_agent.places.event_topology import EventTopologyGraph
 from harness_agent.places.objective_broadcast import ObjectiveBroadcastField
 from harness_agent.places.terminal_object import TerminalWorldObject
 from harness_agent.places.world_kernel import WorldKernel
 from harness_agent.places.world_substrate import (
+    DeclaresActions,
     BoundaryViolationError,
     SharedSubstrate,
     follow_ups,
@@ -59,6 +61,9 @@ class World:
 
     def make_terminal(self) -> TerminalWorldObject:
         return TerminalWorldObject(self.sub, state_path=self.root / "state" / "terminal.json", clock=self.clock)
+
+    def write(self, rel: str, text: str) -> None:
+        (self.sub.personal_root / rel).write_text(text, encoding="utf-8")
 
     def uri(self, rel: str) -> str:
         return self.sub.resolve_uri(self.sub.personal_root / rel).as_uri()
@@ -242,44 +247,35 @@ class CommandTests(Base):
         self.assertFalse(receipt.ok)
         self.assertEqual(receipt.data["wrote"], [w.uri("half.txt")])
 
-    def test_writing_a_file_declares_the_things_it_was_given_as_references_as_used(self) -> None:
+    def test_references_the_caller_gives_are_not_declared_as_used_by_any_action(self) -> None:
         w = self.world()
-        w.term.act("opus", "write_file", {"path": "notes/idea.md", "content": "v1"}, caused_by=WAKE)
-        idea = w.sub.events_since()[-1]
-        later = {"kind": "wake", "ref_id": "wake-2"}
-        cites = ["https://example.org/paper", "thought-4", "notes/idea.md", w.uri("notes/idea.md")]
-        made = w.term.act("opus", "write_file", {"path": "plan.md", "content": "p", "target_ids": cites}, caused_by=later)
-        self.assertEqual(made.data["used"], ["https://example.org/paper", "thought-4", w.uri("notes/idea.md")])
-        self.assertEqual(made.data["wrote"], [w.uri("plan.md")])
-        cited = w.sub.events_since()[-1]
-        w.term.act("sonnet", "read_file", {"path": "plan.md"}, caused_by={"kind": "wake", "ref_id": "wake-s"})
-        self.assertEqual(follow_ups(w.sub.events_since(), idea), (cited,))
-        n = len(w.sub.events_since())
+        w.write("main", "a file that only happens to be called like an id")
+        cites = ["main", "https://example.org/paper", w.uri("main")]
+        read = py("open('main').read()")  # what a command reads by itself stays unknown
+        for action, args in (("write_file", {"path": "plan.md", "content": "p"}), ("run_command", {"argv": read}),
+                             ("start_background", {"argv": read})):
+            with self.subTest(action=action):
+                through_act = w.term.act("opus", action, {**args, "target_ids": cites}, caused_by=WAKE)
+                direct = w.sub.invoke_object("opus", "terminal", action, {**args, "target_ids": cites}, caused_by=WAKE)
+                self.assertTrue(through_act.ok and direct.ok, (through_act.error, direct.error))
+                self.assertNotIn("used", through_act.data)
+                self.assertNotIn("used", direct.data)
+        own = w.uri("plan.md")
+        rewritten = w.term.act("opus", "write_file", {"path": "plan.md", "content": "q", "target_ids": [own, "plan.md"]},
+                               caused_by=WAKE)
+        self.assertEqual(rewritten.data["wrote"], [own])
+        self.assertNotIn("used", rewritten.data)
+        self.assertEqual(w.term.act("opus", "read_file", {"path": "main"}, caused_by=WAKE).data["used"], [w.uri("main")])
+
+    def test_a_malformed_reference_is_refused(self) -> None:
+        w = self.world()
         with self.assertRaises(ValueError):
             w.term.act("opus", "write_file", {"path": "x.md", "content": "x", "target_ids": ["a\x00b"]}, caused_by=WAKE)
-        with self.assertRaises(ValueError):
-            w.sub.invoke_object("opus", "terminal", "write_file",
-                                {"path": "x.md", "content": "x", "target_ids": ["a\x00b"]}, caused_by=WAKE)
         self.assertFalse((w.sub.personal_root / "x.md").exists())
-        self.assertEqual(len(w.sub.events_since()), n)
-
-    def test_a_command_or_process_declares_the_references_it_was_given_as_used(self) -> None:
-        w = self.world()
-        w.term.act("opus", "write_file", {"path": "idea.md", "content": "v1"}, caused_by=WAKE)
-        idea, uri = w.sub.events_since()[-1], w.uri("idea.md")
-        cites = ["https://example.org/paper", "idea.md", uri]
-        # What it reads by itself stays unknown; only what the caller passed is declared.
-        read = py("open('idea.md').read(); open('other.txt', 'w').close()")
-        for n, action in enumerate(("run_command", "start_background")):
-            with self.subTest(action=action):
-                done = w.term.act("sonnet", action, {"argv": read, "target_ids": cites},
-                                  caused_by={"kind": "wake", "ref_id": f"wake-s{n}"})
-                self.assertEqual(done.data["used"], ["https://example.org/paper", uri])
-                self.assertIn([e for e in w.sub.events_since() if e.action == action][-1],
-                              follow_ups(w.sub.events_since(), idea))
-                self.assertNotIn("used", w.term.act("sonnet", action, {"argv": read}, caused_by=WAKE).data)
-                with self.assertRaises(ValueError):
-                    w.sub.invoke_object("opus", "terminal", action, {"argv": read, "target_ids": ["a\x00b"]})
+        refused = w.sub.invoke_object("opus", "terminal", "start_background",
+                                      {"argv": py("pass"), "target_ids": ["a\x00b"]}, caused_by=WAKE)
+        self.assertFalse(refused.ok)
+        self.assertEqual(w.term.view("opus")["background"], {})
 
     def test_a_file_written_under_another_authorized_root_is_not_reported(self) -> None:
         mounted = self.root / "workspace"
@@ -378,7 +374,7 @@ class BoundaryTests(Base):
         self.assertFalse(marker.exists())
         self.assertEqual(len(w.disk_events()), n_events)
         self.assertEqual((outside / "secret.txt").read_text(encoding="utf-8"), "s")
-        self.assertEqual(w.term.view("")["background"], {})
+        self.assertEqual(w.term.view("opus")["background"], {})
 
     def test_cwd_escapes_raise_boundary_violation_specifically(self) -> None:
         outside = self.root / "outside"
@@ -661,7 +657,7 @@ class BackgroundTests(Base):
         def slow_start(*args):  # the process is over before the invocation that started it is recorded
             receipt = start(*args)
             deadline = time.monotonic() + 20
-            while (w.term.view("")["background"][receipt.data["proc_id"]]["status"] == "running"
+            while (w.term.view("opus")["background"][receipt.data["proc_id"]]["status"] == "running"
                    and time.monotonic() < deadline):
                 time.sleep(0.02)
             time.sleep(0.2)
@@ -710,7 +706,7 @@ class BackgroundTests(Base):
                              caused_by=WAKE).data["proc_id"]
         w.term.act("opus", "run_command", {"argv": py("1")}, caused_by=WAKE)
         reborn = w.make_terminal()
-        view = reborn.view("")
+        view = reborn.view("opus")
         self.assertEqual(view["commands_run"], 1)
         self.assertEqual((view["background"][done]["status"], view["background"][done]["exit_code"]), ("exited", 0))
         self.assertEqual(view["background"][running]["status"], "lost")
@@ -889,6 +885,58 @@ class KernelSeamTests(Base):
             problems, _ = import_violations("from harness_agent.places import terminal_object\n",
                                             f"harness_agent.places.{module}")
             self.assertTrue(problems, module)
+
+
+class WhoCanSeeTests(Base):
+    def test_what_one_agent_does_here_is_visible_to_it_alone(self) -> None:
+        w = self.world()
+        w.term.act("opus", "run_command", {"argv": py("print('opus-only')")}, caused_by=WAKE)
+        w.term.act("opus", "read_file", {"path": "nowhere.txt"}, caused_by=WAKE)  # a refused request is a record too
+        ended = w.term.act("opus", "start_background", {"argv": py("open('out.txt', 'w').write('x')")}, caused_by=WAKE)
+        w.term.join_background(ended.data["proc_id"], timeout=20)
+        stopped = w.term.act("opus", "start_background", {"argv": py("import time; time.sleep(60)")}, caused_by=WAKE)
+        w.term.act("sonnet", "stop_background", {"proc_id": stopped.data["proc_id"]},
+                   caused_by={"kind": "wake", "ref_id": "wake-s"})
+        w.term.join_background(stopped.data["proc_id"], timeout=20)
+        seen = [(ev.kind, ev.action, ev.vis) for ev in w.sub.events_since() if ev.kind != "object.registered"]
+        self.assertCountEqual(seen, [
+            ("object.invoked", "run_command", ("opus",)), ("object.invoked", "read_file", ("opus",)),
+            ("object.invoked", "start_background", ("opus",)), ("object.exogenous", "", ("opus",)),
+            ("object.invoked", "start_background", ("opus",)), ("object.stopped", "", ("opus",)),
+            ("object.invoked", "stop_background", ("sonnet",)),
+        ])
+        self.assertEqual({ev.action for ev in w.sub.events_since(actor_id="sonnet")}, {"", "stop_background"})
+        mine = w.term.view("opus")["background"]
+        self.assertEqual({pid: p["vis"] for pid, p in mine.items()},
+                         {ended.data["proc_id"]: ["opus"], stopped.data["proc_id"]: ["opus"]})
+        self.assertEqual((w.term.view("sonnet")["background"], w.term.view("")["background"]), ({}, {}))
+        self.assertEqual(w.make_terminal().view("opus")["background"].keys(), mine.keys())
+
+
+class DeclaredActionTests(Base):
+    def test_every_action_is_declared_and_every_declaration_is_accepted(self) -> None:
+        w = self.world()
+        self.assertIsInstance(w.term, DeclaresActions)
+        parameters = check_form(self, w.term.declared_actions("opus"))
+        self.assertEqual(set(parameters), {n.removeprefix("_do_") for n in dir(TerminalWorldObject) if n.startswith("_do_")})
+        self.assertEqual(len(parameters), w.term.spec().declared_action_count)
+        w.write("a.txt", "a")
+        calls = [
+            ("run_command", {"command": "echo hi", "cwd": ".", "timeout_s": 60}), ("run_command", {"argv": py("pass")}),
+            ("start_background", {"command": "echo hi", "cwd": ".", "target_ids": ["thought-1"]}),
+            ("start_background", {"argv": py("import time; time.sleep(60)")}),
+            ("poll_background", {"proc_id": "proc-1"}), ("stop_background", {"proc_id": "proc-2"}),
+            ("write_file", {"path": "b.txt", "content": "b", "cwd": "."}), ("read_file", {"path": "a.txt", "cwd": "."}),
+            ("list_files", {}), ("list_files", {"path": "."}),
+        ]
+        check_calls(self, parameters, calls)
+        for action, args in calls:
+            with self.subTest(action=action, args=args):
+                receipt = w.term.act("opus", action, args, caused_by=WAKE)
+                self.assertTrue(receipt.ok, receipt.error)
+        self.assertFalse(w.term.act("opus", "fly", {}, caused_by=WAKE).ok)
+        w.term.declared_actions("opus")[0]["parameters"].clear()  # a copy: the declaration itself stays
+        self.assertEqual(check_form(self, w.term.declared_actions("opus")), parameters)
 
 
 if __name__ == "__main__":
