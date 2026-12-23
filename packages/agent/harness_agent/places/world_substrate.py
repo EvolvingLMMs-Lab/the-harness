@@ -965,6 +965,7 @@ class SharedSubstrate:
                 resolved_mounts.append(real_m)
         self._mounted_roots: tuple[Path, ...] = tuple(resolved_mounts)
         self._allowed_roots: tuple[Path, ...] = (self._personal_root, *self._mounted_roots)
+        self._spaces: dict[str, Path] = {}  # actor -> the personal space of its own (``give_space``)
 
         chosen_persist = persist_dir if persist_dir is not None else state_dir
         self._persist_dir: Path | None = None
@@ -1016,6 +1017,33 @@ class SharedSubstrate:
     def mounted_roots(self) -> tuple[Path, ...]:
         return self._mounted_roots
 
+    def give_space(self, actor_id: str, root: str | Path) -> Path:
+        """Give ``actor_id`` a personal space of its own: its paths resolve there and in the mounted
+        roots, and nowhere else. ``personal_root`` stays the space of actors that were given none."""
+        actor = _require_identifier(actor_id, "actor_id")
+        path = Path(root)
+        path.mkdir(parents=True, exist_ok=True)
+        real = Path(os.path.realpath(path))
+        with self._lock:
+            for other, held in self._spaces.items():
+                if other != actor and (real.is_relative_to(held) or held.is_relative_to(real)):
+                    raise BoundaryViolationError(f"{real} overlaps the personal space of {other!r}")
+            self._spaces[actor] = real
+        return real
+
+    def space_of(self, actor_id: str) -> Path:
+        """The personal space of an actor: its own when it was given one."""
+        return self._spaces.get(actor_id, self._personal_root)
+
+    def roots_of(self, actor_id: str) -> tuple[Path, ...]:
+        """The roots an actor's paths may resolve into. The host itself (``""``) and the owner reach every space."""
+        own = self._spaces.get(actor_id)
+        if own is not None:
+            return (own, *self._mounted_roots)
+        if actor_id in ("", "owner"):
+            return (*self._allowed_roots, *self._spaces.values())
+        return self._allowed_roots
+
     @property
     def persist_dir(self) -> Path | None:
         return self._persist_dir
@@ -1036,6 +1064,10 @@ class SharedSubstrate:
     def registry(self) -> OpenObjectRegistry:
         return self._open_objects
 
+    def exclusive(self) -> threading.RLock:
+        """The lock an action is taken under, for one who takes locks of its own around ``emit_event``."""
+        return self._lock
+
     def now(self) -> float:
         ts = _require_finite_float(self._clock(), "clock()")
         return ts
@@ -1043,8 +1075,8 @@ class SharedSubstrate:
     # -- filesystem & URI boundary guard -----------------------------------------------
 
     def resolve_uri(self, uri_or_path: str | Path, actor_id: str = "") -> Path:
-        """Resolve ``uri_or_path`` strictly inside ``personal_root`` or ``mounted_roots``."""
-        del actor_id  # actor-scoped root partitioning hooks cleanly here if needed
+        """Resolve ``uri_or_path`` strictly inside the roots of ``actor_id`` (``roots_of``), a relative
+        path in its personal space."""
         if isinstance(uri_or_path, Path):
             raw = str(uri_or_path)
         elif isinstance(uri_or_path, str):
@@ -1104,7 +1136,7 @@ class SharedSubstrate:
                 raise BoundaryViolationError(
                     f"drive-root-anchored path without drive letter is forbidden: {raw!r}"
                 )
-            anchored = self._personal_root / candidate
+            anchored = self.space_of(actor_id) / candidate
         else:
             anchored = candidate
 
@@ -1113,17 +1145,11 @@ class SharedSubstrate:
         except OSError as exc:
             raise BoundaryViolationError(f"unable to resolve path {raw!r}: {exc}") from exc
 
-        if not self._is_within_allowed_roots(resolved):
+        if not any(resolved == root or resolved.is_relative_to(root) for root in self.roots_of(actor_id)):
             raise BoundaryViolationError(
                 f"path {raw!r} resolves to {str(resolved)!r} outside authorized roots"
             )
         return resolved
-
-    def _is_within_allowed_roots(self, resolved: Path) -> bool:
-        for root in self._allowed_roots:
-            if resolved == root or resolved.is_relative_to(root):
-                return True
-        return False
 
     def guard_action(
         self,

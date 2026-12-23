@@ -508,7 +508,7 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         incoming = self.app_obj.ingest_incoming_message(sender_id="owner", text="got it", chat_id="main")
         self.assertEqual(declared_write(incoming), ((incoming.payload["message_id"],), "chat:main"))
         moment_in = self.app_obj.ingest_incoming_moment(sender_id="astra", text="from outside")
-        self.assertIsNone(declared_write(moment_in))
+        self.assertEqual(declared_write(moment_in), ((moment_in.payload["moment_id"],), ""))
 
     def test_use_is_declared_for_what_a_message_moment_or_comment_cites_and_for_nothing_else(self) -> None:
         shared = self.personal_root / "sketch.txt"

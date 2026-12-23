@@ -12,6 +12,8 @@ these by name, harness/extensions.py, and imports nothing of this package):
     background the resident life of every identity (life.Service): keeps the host up
     identity   the identity a terminal chat runs as (harness --identity)
     Ghost / Agent  harness.sdk.Ghost (alias harness.sdk.Agent)"""
+import contextlib
+import json
 import time
 
 from harness.sdk import Host, Problem
@@ -1046,8 +1048,15 @@ def _decorate_chat_records_shared_flag(records: list[dict]) -> list[dict]:
     return out
 
 
+def _world_holders(server, found=None) -> tuple:
+    """Where the world an identity's life is in is looked for: the life, the server, the service. The
+    service's world is that of the identities on the new core: a life on the classic one is not in it."""
+    service = (getattr(server, "background", None) or {}).get("agent")
+    return (found, server) if found is not None and getattr(found, "core", found) is None else (found, server, service)
+
+
 def _resolve_substrate_for(server, found=None):
-    for holder in (found, server, (getattr(server, "background", None) or {}).get("agent")):
+    for holder in _world_holders(server, found):
         if holder is None:
             continue
         sub = getattr(holder, "world_substrate", None) or getattr(holder, "substrate", None)
@@ -1190,6 +1199,15 @@ def _pre_persist_owner_user_message(
     return chats_obj.record(chat_id, "user", **record_fields)
 
 
+@contextlib.contextmanager
+def _reporting_arrival(what: str):
+    """What arrived is stored already and stays; a world that could not record its arrival says so in the log."""
+    try:
+        yield
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+        print(json.dumps({"agent": "world", "warn": f"{what} did not arrive: {type(error).__name__}: {error}"}), flush=True)
+
+
 def _emit_owner_say_world_event(
     server,
     found,
@@ -1202,14 +1220,12 @@ def _emit_owner_say_world_event(
     queued_id: str | None = None,
     server_ts: float | None = None,
 ) -> None:
-    import contextlib
-
     app_obj = _resolve_app_world_object(server, found)
     if app_obj is None:
         return
     ident_id = str(getattr(getattr(found, "identity", None), "id", "") or "").strip()
     participants = ["owner", ident_id] if ident_id else ["owner"]
-    with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):
+    with _reporting_arrival("a message of the owner"):
         app_obj.ingest_incoming_message(
             sender_id="owner",
             sender_role="owner",
@@ -1253,11 +1269,13 @@ def say(server, body):
         has_art=has_art,
     )
     if pre_row is not None:
+        from harness_agent.runtime.core_life import arrived_text
+
         _emit_owner_say_world_event(
             server,
             found,
             chat_id=chat_id,
-            text=str(text or ""),
+            text=arrived_text(str(text or ""), pre_row.get("files") or ()),
             msg_meta=msg_meta,
             uris=resolved_uris,
             source_ref=norm_sref,
@@ -1309,11 +1327,13 @@ def steer(server, body):
         has_art=has_art,
     )
     if pre_row is not None:
+        from harness_agent.runtime.core_life import arrived_text
+
         _emit_owner_say_world_event(
             server,
             found,
             chat_id=chat_id,
-            text=str(raw_text or ""),
+            text=arrived_text(str(raw_text or ""), pre_row.get("files") or ()),
             msg_meta=msg_meta,
             uris=resolved_uris,
             source_ref=norm_sref,
@@ -2450,11 +2470,10 @@ def commons(server, body):
             return conflict.to_dict()
         except ValueError as err:
             raise Problem(str(err), "pick an existing message to reply to", code="bad_reply") from None
-        app_obj = _resolve_app_world_object(server, life_obj)
+        # A room is everybody's, whichever identity the page that wrote there belongs to.
+        app_obj = _resolve_app_world_object(server, life_obj) or _resolve_app_world_object(server)
         if app_obj is not None and not msg.get("deduplicated"):
-            import contextlib
-
-            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):
+            with _reporting_arrival("a room message"):
                 app_obj.ingest_incoming_message(
                     sender_id=actor_id,
                     sender_role="owner" if actor_id == "owner" else "peer",
@@ -2954,7 +2973,7 @@ def _moments_store(server):
 
 
 def _resolve_app_world_object(server, found=None):
-    for holder in (found, server, (getattr(server, "background", None) or {}).get("agent")):
+    for holder in _world_holders(server, found):
         if holder is None:
             continue
         direct = getattr(holder, "app_world_object", None) or getattr(holder, "_w2a_app_object", None)
@@ -2969,7 +2988,7 @@ def _resolve_app_world_object(server, found=None):
 
 
 def _resolve_browser_world_object(server, found=None):
-    for holder in (found, server, (getattr(server, "background", None) or {}).get("agent")):
+    for holder in _world_holders(server, found):
         if holder is None:
             continue
         direct = getattr(holder, "browser_world_object", None) or getattr(holder, "browser_object", None)
@@ -2996,22 +3015,28 @@ def moments(server, body):
     store = _moments_store(server)
     req = dict(body or {})
     req.pop("_write", None)
+    op = str(req.get("op") or "").strip()
+    actor_id = str(req.get("actor_id") or "owner").strip() or "owner"
+    app_obj = _resolve_app_world_object(server) if op in ("publish", "like", "comment") else None
     try:
+        before = store.get_moment(str(req.get("moment_id") or "")) if app_obj is not None and op == "like" else None
         result = store.dispatch(req)
     except KeyError as err:
         raise Problem(str(err), "refresh Moments and pick an existing post", code="no_moment") from None
     except (TypeError, ValueError) as err:
         raise Problem(str(err), "check the Moments operation and parameters", code="bad_moment") from None
 
-    op = str(req.get("op") or "").strip()
+    if app_obj is not None and op != "publish":
+        # A like that was there already, or one taken back, left nothing new.
+        if op == "comment" or (result["liked"] and actor_id not in (before or {}).get("likes", ())):
+            with _reporting_arrival(f"a moment's {op}"):
+                app_obj.ingest_incoming_moment_response(
+                    sender_id=actor_id, moment_id=result["moment_id"], comment=result.get("comment"))
     if op == "publish" and isinstance(result, dict) and isinstance(result.get("moment"), dict):
-        app_obj = _resolve_app_world_object(server)
         if app_obj is not None:
-            import contextlib
-
             moment_row = result["moment"]
             author_id = str(moment_row.get("author_id") or req.get("actor_id") or "owner")
-            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):
+            with _reporting_arrival("a moment"):
                 app_obj.ingest_incoming_moment(
                     sender_id=author_id,
                     sender_role="owner" if author_id == "owner" else "peer",

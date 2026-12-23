@@ -352,6 +352,12 @@ class ObjectiveBroadcastField:
 
     # -- calibration -------------------------------------------------------
 
+    def window_sizes(self, obj_id: str) -> tuple[int, int]:
+        """How many interactions and how many exogenous changes the object's current window holds."""
+        with self._lock:
+            st = self._objects.get(obj_id)
+            return (len(st.window_actions), len(st.window_exo)) if st else (0, 0)
+
     def update_calibration(self, obj_id: str) -> tuple[float, ...]:
         """Close the current observation window and slide ``E`` and ``H_exo`` toward its estimates."""
         with self._lock:

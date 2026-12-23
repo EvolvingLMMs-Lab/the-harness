@@ -231,7 +231,10 @@ class TerminalWorldObject:
         state_path: str | Path | None = None,
         clock: Callable[[], float] | None = None,
         env: Mapping[str, str] | None = None,
+        space_of: str = "",
     ) -> None:
+        """``space_of``: the actor whose personal space this terminal opens in (``SharedSubstrate.give_space``)."""
+        self._space_of = space_of
         self._substrate = substrate
         self._spec = WorldObjectSpec(id=object_id, kind="terminal", declared_action_count=len(ACTIONS),
                                      kappa_ext=0, kappa_write=1, vis=tuple(vis),
@@ -245,12 +248,14 @@ class TerminalWorldObject:
         self._ended: dict[str, threading.Event] = {}  # set once what a process left is known
         self._unreported: dict[str, WorldEvent] = {}  # ends not recorded yet, without their cause
         self._waiters: dict[str, threading.Thread] = {}  # kept after exit, so a join sees the report through
+        self._foreground: set[ProcessTree] = set()  # commands being waited for
+        self._closed = False
         self._commands_run = 0
         self._next_proc = 1
         self._writers = _Writers.of(substrate)
         if self._state_path is not None and self._state_path.is_file():
             self._load()
-        substrate.subscribe(self._on_event)
+        self._unsubscribe = substrate.subscribe(self._on_event)
 
     # -- WorldObject protocol ------------------------------------------------
 
@@ -260,7 +265,7 @@ class TerminalWorldObject:
     def view(self, actor_id: str) -> dict[str, Any]:
         with self._lock:
             return {
-                "personal_root": self._substrate.personal_root.as_uri(),
+                "personal_root": self._substrate.space_of(self._space_of).as_uri(),
                 "mounted_roots": [r.as_uri() for r in self._substrate.mounted_roots],
                 "commands_run": self._commands_run,
                 "background": {pid: {**{k: p[k] for k in ("status", "exit_code", "command")}, "vis": [actor_id]}
@@ -307,6 +312,11 @@ class TerminalWorldObject:
                                     stderr=subprocess.PIPE, env=self._env, start_new_session=os.name != "nt",
                                     **hidden_window_kwargs())
             tree = ProcessTree(proc)
+            with self._lock:
+                self._foreground.add(tree)
+                closed = self._closed
+            if closed:  # closed between the check in `_command` and the start
+                tree.terminate(force=True)
             timed_out = False
             try:
                 out, err = proc.communicate(timeout=timeout)
@@ -314,6 +324,9 @@ class TerminalWorldObject:
                 timed_out = True
                 tree.terminate(force=True)
                 out, err = proc.communicate()
+            finally:
+                with self._lock:
+                    self._foreground.discard(tree)
             exit_code = proc.returncode
             diff = self._diff(before, self._snapshot(root))
         finally:
@@ -358,7 +371,10 @@ class TerminalWorldObject:
             self._live[proc_id] = (proc, tree, waiter)
             self._waiters[proc_id] = waiter
             self._ended[proc_id] = threading.Event()
+            record["stopped_by_agent"] = self._closed  # closed between the check in `_command` and the start
         waiter.start()
+        if record["stopped_by_agent"]:
+            tree.terminate(force=True)
         data = {"command": label, "cwd": cwd.as_uri(), "proc_id": proc_id, "pid": proc.pid,
                 "action_key": self._command_key("start_background", argv, shell, label)}
         return self._receipt("start_background", ok=True, outcome="started", data=data, changed=True)
@@ -457,7 +473,13 @@ class TerminalWorldObject:
             return dict(self._procs.get(proc_id) or {})
 
     def close(self) -> None:
-        """Stop every live background process (process trees included)."""
+        """Stop the command being waited for and every live background process (process trees included),
+        and start none from now on. What they left is recorded as when they end by themselves."""
+        with self._lock:
+            self._closed = True
+            foreground = list(self._foreground)
+        for tree in foreground:
+            tree.terminate(force=True)
         for proc_id in list(self._live):
             _, tree, waiter = self._live[proc_id]
             with self._lock:
@@ -465,6 +487,7 @@ class TerminalWorldObject:
                     self._procs[proc_id]["stopped_by_agent"] = True
             tree.terminate(force=True)
             waiter.join(timeout=10)
+        self._unsubscribe()
 
     # -- exogenous exits ---------------------------------------------------------
 
@@ -537,7 +560,7 @@ class TerminalWorldObject:
         if not isinstance(raw, (str, Path)) or not str(raw).strip():
             raise BoundaryViolationError("cwd must be a non-empty path inside the authorized roots")
         self._check_anchor(str(raw))
-        path = self._substrate.resolve_uri(raw)
+        path = self._substrate.resolve_uri(raw, self._space_of)
         if not path.is_dir():
             raise ValueError(f"not a directory: {path.name}")
         return path
@@ -547,7 +570,7 @@ class TerminalWorldObject:
             raise BoundaryViolationError("path must be a non-empty path inside the authorized roots")
         text = str(raw)
         self._check_anchor(text)
-        return self._substrate.resolve_uri(file_candidate(text, cwd))
+        return self._substrate.resolve_uri(file_candidate(text, cwd), self._space_of)
 
     @staticmethod
     def _check_anchor(text: str) -> None:
@@ -558,13 +581,14 @@ class TerminalWorldObject:
             raise BoundaryViolationError(f"{reason}: {text!r}")
 
     def _root_of(self, path: Path) -> Path:
-        for root in (self._substrate.personal_root, *self._substrate.mounted_roots):
+        for root in self._substrate.roots_of(self._space_of):
             if path == root or path.is_relative_to(root):
                 return root
         raise BoundaryViolationError(f"{path} is outside the authorized roots")
 
-    @staticmethod
-    def _command(args: Mapping[str, Any]) -> tuple[list[str] | str, bool, str]:
+    def _command(self, args: Mapping[str, Any]) -> tuple[list[str] | str, bool, str]:
+        if self._closed:
+            raise ValueError("the terminal is closed")
         argv = args.get("argv")
         if argv is not None:
             if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
