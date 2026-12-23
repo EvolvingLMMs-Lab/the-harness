@@ -8,7 +8,7 @@ its answer is read from `model_front`. It names no object of the world: it works
 
 One evaluation, `on_due`:
 
-1. what the records settled since the last one is settled (`_settle`);
+1. what the records settled since the last one is settled, and what follows from it (`_derive`);
 2. every thing the agent can go to is a candidate, as the records and the field have it (`_candidates`);
 3. the drive decides;
 4. when it goes (`_visit`): it looks at the thing, which is a record; a stored way of exactly this situation
@@ -16,18 +16,21 @@ One evaluation, `on_due`:
 
 A visit is one burst. Its id is the cause (`kind: wake`) of everything the agent does in it.
 
-What it keeps, all under the directory it is given, the `.jsonl` files only ever appended to:
+What is true and what follows from it. Four things are written once and never made again:
 
-* `bursts.jsonl`: `went` (which evaluation led where), `looked` (the look, what drew it there, the
-  situation, the conversation it is in) and one `did` for every action asked of an object;
+* the world's record: that it looked (with what it kept of the going: the evaluation, what drew it there, what
+  set it off, the conversation it is in, what it had to keep back) and what came of each action;
+* `thoughts.jsonl` and `replays.jsonl`: that a burst used the model, or performed a stored way;
 * `uses.jsonl`: for every use of the model `asked` (exactly what was put in front of it, and of which
   records), then `answered` (exactly what came back, and how it was read) or `failed`;
-* `replays.jsonl`: `replayed`, and later `settled`, for every burst that performed a stored way;
-* `thoughts.jsonl`, `settlements.jsonl`, `ways/`, `drive-*`: the modules' own;
-* `driver.json`: the records it has not been shown yet although it looked since (`withheld`).
+* `settlements.jsonl` and `drive-*`: the settlement's and the drive's own.
 
-A stop at any point leaves these files so that the next start continues from them: nothing that was begun
-is taken up again, and a use of the model that was interrupted has left nothing.
+Everything else follows from them and is brought up to them in one place (`_derive`), at the start and before
+each evaluation: the counts the drive works with, what the agent has seen, which use left which way, whether a
+replay is settled. While it runs nothing is told to any of these directly, so a stop at any point loses
+nothing: the next start derives what the last run would have. An evaluation that decided to go and has no look
+in the world has not gone, and is due. What a burst was shown counts as seen once the model answered or a way
+was performed; nothing that was begun is taken up again.
 """
 
 from __future__ import annotations
@@ -41,17 +44,20 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from harness.sdk import atomic_read_text, atomic_write
 from harness_agent.memory.learned_ways import LearnedWays, Situation, Way, WayAction, situation_of
 from harness_agent.memory.thought_settlement import SettlementLog, Thought, ThoughtLog, settle
 from harness_agent.memory.thought_states import NOT_SHUANG, PENDING, SHUANG
 from harness_agent.places.world_substrate import (
+    LOOKED,
+    AimsActions,
     DeclaresActions,
+    Forgets,
     SharedSubstrate,
     WorldEvent,
     WorldObject,
     WorldWrite,
     can_see,
+    declared_place,
     declared_write,
     is_change,
     who_did,
@@ -79,7 +85,6 @@ from harness_agent.runtime.model_front import (
 )
 from harness_agent.tree.subjective_drive import (
     GO,
-    STATE_FILENAME,
     Candidate,
     DriveState,
     Evaluation,
@@ -88,19 +93,16 @@ from harness_agent.tree.subjective_drive import (
     SubjectiveDrive,
 )
 
-SCHEMA = "core-driver-v1"
-BURSTS_FILENAME = "bursts.jsonl"
 USES_FILENAME = "uses.jsonl"
 REPLAYS_FILENAME = "replays.jsonl"
 THOUGHTS_FILENAME = "thoughts.jsonl"
 SETTLEMENTS_FILENAME = "settlements.jsonl"
-KEPT_FILENAME = "driver.json"
 WAYS_DIRECTORY = "ways"
 
 # The answer of `due` when something new is there: a moment that has passed, whatever the time is.
 NOW = 0.0
-# The outcome of an action its object refused by raising: the object leaves no receipt, the agent gets this one.
-REFUSED = "err:refused"
+# The outcome of an action its object raised at: the object leaves no receipt, the agent gets this one.
+RAISED = "err:raised"
 
 ModelFunction = Callable[[str, str, str], str]
 
@@ -136,6 +138,7 @@ class CoreDriver:
     def __init__(self, *, agent_id: str, name: str, self_description: str, substrate: SharedSubstrate, topology: Any,
                  field: Any, objects: Mapping[str, WorldObject], dynamics: Any, model: ModelFunction,
                  state_dir: Path | str, clock: Callable[[], float]) -> None:
+        del clock  # time is the world's: it never runs behind the record
         self._me = agent_id
         self._identity = Identity(agent_id, name, self_description)
         self._substrate, self._topology, self._field = substrate, topology, field
@@ -148,22 +151,35 @@ class CoreDriver:
         directory.mkdir(parents=True, exist_ok=True)
         self._thoughts = ThoughtLog(directory / THOUGHTS_FILENAME)
         self._settlements = SettlementLog(directory / SETTLEMENTS_FILENAME)
-        self._open_ways = lambda: LearnedWays(directory / WAYS_DIRECTORY, agent_id, clock=clock)
-        self._state = DriveState(directory / STATE_FILENAME, agent_id=agent_id)
-        self._drive = SubjectiveDrive(self._state, dynamics, directory)
-        self._bursts = _Journal(directory / BURSTS_FILENAME)
         self._uses = _Journal(directory / USES_FILENAME)
         self._replays = _Journal(directory / REPLAYS_FILENAME)
-        self._situations: dict[str, Situation] = {}  # burst -> the situation it was in, when it was in one
-        self._did: dict[str, list[WayAction]] = {}  # burst -> what it performed, as asked, in order
-        self._to_store: dict[str, str] = {}  # thought -> its burst, of those settled 爽 whose way is not stored yet
-        self._unsettled: dict[str, dict[str, Any]] = {}  # burst -> its row, of the replays not settled yet
-        self._kept_path = directory / KEPT_FILENAME
-        self._withheld: dict[str, list[int]] = {}
-        self._load_kept()
-        self._take_up()
-        self._noted = max((ev.seq for ev in substrate.events_since(0, actor_id=agent_id)), default=0)
-        self._ways = self._open_ways()  # last: it holds its directory from here to `close`
+        # What the model chose, by burst, of every use that was answered.
+        self._chosen = {row["burst"]: tuple(WayAction(**a) for a in row["accepted"])
+                        for row in self._uses.rows() if row["op"] == "answered"}
+        rows = self._replays.rows()
+        self._replayed = {row["burst"]: row["way"] for row in rows if row["op"] == "replayed"}
+        self._settled_replays = {row["burst"] for row in rows if row["op"] == "settled"}
+
+        # Derived (`_derive`), and never written: each start makes it anew.
+        self._state = DriveState(None, agent_id=agent_id)
+        self._derived = 0  # the last record it was derived from
+        self._looks: dict[str, WorldEvent] = {}  # by burst
+        self._acted: dict[str, list[WorldEvent]] = {}  # by burst, the record of each action, in order
+        self._seen: dict[str, int] = {}  # thing -> the last look whose content it was shown
+        self._kept_back: dict[str, tuple[int, ...]] = {}  # thing -> the records it could not be shown then
+        self._gone_to = 0  # the last evaluation it went after
+        self._kept = set()  # the thoughts whose way has been kept, or was not to be
+
+        self._drive = SubjectiveDrive(self._state, dynamics, directory)
+        self._open_ways = lambda: LearnedWays(directory / WAYS_DIRECTORY, agent_id, clock=substrate.now)
+        self._ways = self._open_ways()  # it holds its directory from here to `close`
+        try:
+            events = substrate.events_since(0)
+            self._derive(events)
+            self._noted = max((ev.seq for ev in events if can_see(agent_id, ev)), default=0)
+        except BaseException:
+            self._ways.close()
+            raise
 
     # -- the port --------------------------------------------------------------------------
 
@@ -173,75 +189,122 @@ class CoreDriver:
             self._noted = event.seq
 
     def due(self) -> float | None:
-        """`NOW` when there are records not decided on, otherwise the moment the last evaluation computed,
-        otherwise nothing."""
-        return NOW if self._noted > self._drive.decided else self._drive.next_look
+        """`NOW` when there are records not decided on or an evaluation decided to go and it has not gone,
+        otherwise the moment the last evaluation computed, otherwise nothing."""
+        return NOW if self._noted > self._drive.decided or self._not_gone() else self._drive.next_look
 
     def on_due(self, now: float) -> None:
         due = self.due()
         if due is None or now < due:
             return
         events = self._substrate.events_since(0)
-        visible = [ev for ev in events if can_see(self._me, ev)]
+        self._noted = max([self._noted, *(ev.seq for ev in events if can_see(self._me, ev))])
+        self._settlements.update(self._thoughts.thoughts(), events)
+        self._derive(events)
         decided = self._drive.decided
-        self._noted = max([self._noted, *(ev.seq for ev in visible)])
+        if self._not_gone():  # the process ended between the decision and the look
+            before = [e.trigger["position"] for e in self._drive.evaluations()[:-1] if e.trigger["kind"] == "record"]
+            self._visit(self._drive.last, max(before, default=0))
+            return
         trigger = RecordTrigger(self._noted) if self._noted > decided else PriceTrigger()
-        self._settle(events)
-        evaluation = self._drive.evaluate(now=now, trigger=trigger, candidates=self._candidates(events))
+        evaluation = self._drive.evaluate(now=max(now, self._substrate.now()), trigger=trigger,
+                                          candidates=self._candidates(events))
         if evaluation is not None and evaluation.decision == GO:
             self._visit(evaluation, decided)
+
+    def _not_gone(self) -> bool:
+        last = self._drive.last
+        return last is not None and last.decision == GO and last.number > self._gone_to
 
     def close(self) -> None:
         """Give up the store of ways, the one thing held between two calls."""
         self._ways.close()
 
-    # -- 1. what the records settled --------------------------------------------------------
+    # -- 1. what follows from what is written ------------------------------------------------
 
-    def _settle(self, events: Sequence[WorldEvent]) -> None:
-        thoughts = self._thoughts.thoughts()
-        changes = self._settlements.update(thoughts, events)
-        self._tell_states()
-        burst_of = {t.thought_id: t.burst for t in thoughts}
-        for change in changes:
-            burst = burst_of[change.thought_id]
-            if change.after == SHUANG and burst in self._situations and self._did.get(burst):
-                self._to_store[change.thought_id] = burst
+    def _derive(self, events: Sequence[WorldEvent]) -> None:
+        """Bring everything that follows up to the record and the logs. Doing it again changes nothing."""
+        thoughts = {t.burst: t for t in self._thoughts.thoughts()}
+        for ev in events:
+            if ev.seq <= self._derived or ev.actor_id != self._me or ev.caused_by is None or ev.caused_by["kind"] != "wake":
+                continue
+            burst = ev.caused_by["ref_id"]
+            thought = thoughts.get(burst)
+            if ev.kind == LOOKED:
+                self._looks[burst] = ev
+                self._gone_to = max(self._gone_to, ev.payload["evaluation"])
+                self._state.record_look(ev.source_id, position=ev.seq)
+                if thought is not None:
+                    self._state.record_thought_needed(thought.thought_id, ev.source_id)
+                if burst in self._chosen or burst in self._replayed:
+                    self._seen[ev.source_id] = ev.seq
+                    self._kept_back[ev.source_id] = tuple(ev.payload["kept_back"])
+            elif ev.action and burst in self._looks:
+                self._acted.setdefault(burst, []).append(ev)
+                if thought is not None:
+                    self._state.record_thought_touched(thought.thought_id, ev.source_id)
+        self._derived = events[-1].seq if events else 0
+
+        burst_of = {t.thought_id: burst for burst, t in thoughts.items()}
+        changes = self._settlements.changes()
+        for thought_id, state in {change.thought_id: change.after for change in changes}.items():
+            self._state.record_thought_state(thought_id, state)
         try:
-            for thought_id, burst in list(self._to_store.items()):
-                self._ways.store(thought_id, SHUANG, self._situations[burst], self._did[burst])
-                del self._to_store[thought_id]
+            for change in changes:
+                if change.after == SHUANG and change.thought_id not in self._kept:
+                    self._keep_way(change.thought_id, burst_of[change.thought_id])
+                    self._kept.add(change.thought_id)
             self._settle_replays(events)
         except OSError:
             # The store takes no more changes until it is opened again, which settles what the failed write left.
-            # What it was being told is told again by the next evaluation: it is not marked as told.
             self._ways.close()
             self._ways = self._open_ways()
             raise
 
-    def _tell_states(self) -> None:
-        """Give the drive the state every thought is in now. Telling it again changes nothing."""
-        states = {change.thought_id: change.after for change in self._settlements.changes()}
-        for thought_id, state in states.items():
-            self._state.record_thought_state(thought_id, state)
+    def _keep_way(self, thought_id: str, burst: str) -> None:
+        """Store what the burst of a use settled 爽 performed. A situation whose way was retired needs thought
+        again: only a use that came after the replay that retired it leaves a new one."""
+        situation, performed = self._situation(burst), self._performed(burst)
+        if situation is None or not performed:
+            return
+        at = self._looks[burst].seq
+        if any(w.situation == situation and w.thought_id != thought_id and (w.active or self._looks[w.retired_by].seq > at)
+               for w in self._ways.ways()):
+            return
+        self._ways.store(thought_id, SHUANG, situation, performed)
+
+    def _situation(self, burst: str) -> Situation | None:
+        """The situation a burst was in, from its look and the record that set it off; `None` when it was in none."""
+        look = self._looks[burst]
+        trigger = None if look.payload["set_off_by"] is None else self._substrate.get_event(look.payload["set_off_by"])
+        return situation_of(self._me, trigger, look) if trigger is not None and look.prev_state_key else None
+
+    def _performed(self, burst: str) -> list[WayAction]:
+        """What a burst that used the model did of what was chosen, as it was asked: each action has one record,
+        in the same order. One its object raised at did not happen."""
+        return [action for action, ev in zip(self._chosen.get(burst, ()), self._acted.get(burst, ()))
+                if ev.outcome_key != RAISED]
 
     def _settle_replays(self, events: Sequence[WorldEvent]) -> None:
         """A replay is no use of the model and is in no log of them. Whether what it left was followed or given
         up is judged by the same rule, for which it stands in as a use that was needed. One that left nothing
         had nothing to be given up: it stays open, and its way stands."""
-        if not self._unsettled or not events:
+        waiting = [burst for burst in self._replayed if burst not in self._settled_replays]
+        if not waiting:
             return
-        stand_in = [Thought(burst, self._me, row["ts"], burst, True) for burst, row in self._unsettled.items()]
+        stand_in = [Thought(burst, self._me, self._looks[burst].ts, burst, True) for burst in waiting]
         left = [w for w in world_writes(events) if w.writer == self._me]
         for burst, settlement in settle(stand_in, events, max(ev.ts for ev in events)).items():
             if settlement.state == PENDING or (settlement.state == NOT_SHUANG and not any(
                     w.burst == burst and w.event.ts <= settlement.decided.ts for w in left)):
                 continue
-            way = self._unsettled[burst]["way"]
-            retired = self._ways.replay_settled(way, burst, settlement.state)
-            del self._unsettled[burst]
+            way = self._replayed[burst]
+            self._ways.replay_settled(way, burst, settlement.state)
+            retired = any(w.thought_id == way and w.retired_by == burst for w in self._ways.ways())
             self._replays.append({"op": "settled", "burst": burst, "way": way, "state": settlement.state,
                                   "ts": settlement.decided.ts, "by": settlement.decided.by,
                                   "ref_id": settlement.decided.ref_id, "retired": retired})
+            self._settled_replays.add(burst)
 
     # -- 2. what there is -------------------------------------------------------------------
 
@@ -254,10 +317,13 @@ class CoreDriver:
                                  writes, followed))
         return out
 
+    def _is_new(self, thing: str, ev: WorldEvent) -> bool:
+        """Whether a record is at a thing and the agent has not been shown it."""
+        return ev.source_id == thing and (ev.seq > self._seen.get(thing, 0) or ev.seq in self._kept_back.get(thing, ()))
+
     def _unseen(self, thing: str, events: Iterable[WorldEvent], who: Mapping[str, str | None]) -> list[WorldEvent]:
         """The changes at a thing the agent did not make and has not been shown, in order."""
-        last, withheld = self._state.history(thing).last_look or 0, self._withheld.get(thing, ())
-        return [ev for ev in events if ev.source_id == thing and (ev.seq > last or ev.seq in withheld)
+        return [ev for ev in events if self._is_new(thing, ev)
                 and who[ev.event_id] != self._me and is_change(ev) and can_see(self._me, ev)]
 
     # -- 4. a visit ---------------------------------------------------------------------------
@@ -265,49 +331,58 @@ class CoreDriver:
     def _visit(self, evaluation: Evaluation, decided: int) -> None:
         thing = str(evaluation.winner)
         burst = f"burst-{uuid.uuid4().hex}"
-        self._bursts.append({"op": "went", "burst": burst, "evaluation": evaluation.number, "thing": thing,
-                             "now": evaluation.now})
-        view, look = self._substrate.look(self._me, thing, caused_by=_wake(burst))
-        events = [ev for ev in self._substrate.events_since(0) if ev.seq < look.seq]
-        who, writes = who_did(events), world_writes(events)
+        with self._substrate.exclusive():  # what is new, and the look, are of one moment
+            events = self._substrate.events_since(0)
+            who = who_did(events)
+            gone = self._gone_things(events)
+            there = [ev for ev in events if gone.isdisjoint((declared_write(ev) or ((), ""))[0])]
+            writes = [w for w in world_writes(events) if gone.isdisjoint(w.wrote)]
 
-        unseen = self._unseen(thing, events, who)
-        # The first it has not seen that was written into a conversation not everyone can see, or the first of
-        # all. What everyone can see is shown whoever is present, so it is not passed over by that.
-        drew = next((ev for ev in unseen if _private_place(ev)), unseen[0] if unseen else None)
-        conversation = self._conversation(drew or self._left_waiting(thing, writes), events, who)
-        last = self._state.history(thing).last_look or 0
-        new = {ev.seq: ev for ev in unseen} | {
-            ev.seq: ev for ev in events if ev.source_id == thing and ev.seq > last and self._own_doing(ev, who)}
-        arrived = [ev for _, ev in sorted(new.items())]
-        shown = {ev.seq for ev in arrived if record_appears(ev, who[ev.event_id], self._me, thing, conversation)}
+            unseen = self._unseen(thing, there, who)
+            # The first it has not seen that was written into a conversation not everyone can see, or the first of
+            # all. What everyone can see is shown whoever is present, so it is not passed over by that.
+            drew = next((ev for ev in unseen if _private_place(ev)), unseen[0] if unseen else None)
+            conversation = self._conversation(drew or self._left_waiting(thing, writes), there, who, gone)
+            own = [ev for ev in there if self._is_new(thing, ev) and self._own_doing(ev, who)]
+            arrived = sorted([*unseen, *own], key=lambda ev: ev.seq)
+            shown = {ev.seq for ev in arrived if record_appears(ev, who[ev.event_id], self._me, thing, conversation)}
+            set_off_by = drew or self._set_off_by(evaluation, decided, events, who)
+            view, look = self._substrate.look(self._me, thing, caused_by=_wake(burst), note={
+                "evaluation": evaluation.number,
+                "drawn_by": None if drew is None else drew.seq,
+                "set_off_by": None if set_off_by is None else set_off_by.seq,
+                "conversation": None if conversation is None else conversation.id,
+                # What belongs to another conversation is not lost: it stays new until that is the one at hand.
+                "kept_back": [ev.seq for ev in arrived if ev.seq not in shown and ev is not drew
+                              and (_private_place(ev) if ev in unseen else ev.payload.get("ok") is False)]})
+        self._gone_to = evaluation.number
+        self._looks[burst] = look
 
-        trigger = drew or self._set_off_by(evaluation, decided, events, who)
-        situation = None if trigger is None else situation_of(self._me, trigger, look)
-        self._bursts.append({
-            "op": "looked", "burst": burst, "thing": thing, "look": look.seq,
-            "drawn_by": None if drew is None else drew.seq,
-            "situation": None if situation is None else asdict(situation),
-            "conversation": None if conversation is None else {"id": conversation.id, "vis": list(conversation.vis)},
-            "present": sorted(audience_at_hand(self._me, conversation))})
-        if situation is not None:
-            self._situations[burst] = situation
-        # What belongs to another conversation is not lost: it stays unseen, and is counted as such, until that
-        # conversation is the one at hand.
-        self._withhold(thing, [ev.seq for ev in unseen if ev is not drew and ev.seq not in shown and _private_place(ev)])
-        self._state.record_look(thing, position=look.seq)
-
+        situation = self._situation(burst)
         way = None if situation is None else self._ways.lookup(situation)
         if way is not None:
-            self._replay(way, burst, look)
-        else:
-            self._think(burst, Shown(thing, view, self._objects[thing].spec().vis), look, arrived, shown, who, writes,
-                        conversation)
+            self._replay(way, burst, look, conversation)
+            return
+        place = None if view is None else Shown(thing, view, self._objects[thing].spec().vis)
+        self._think(burst, place, look, shown, conversation, lambda: self._describe(
+            place, look, arrived, who, writes, conversation, [Arrival(ev, who[ev.event_id]) for ev in events], gone))
+
+    def _gone_things(self, events: Iterable[WorldEvent]) -> set[str]:
+        """What was written and is no longer there, as each object that lets go of things says."""
+        gone: set[str] = set()
+        for thing, obj in self._objects.items():
+            if isinstance(obj, Forgets):
+                gone |= obj.gone({(left, declared_place(ev)) for ev in events if ev.source_id == thing
+                                  and can_see(self._me, ev) for left in (declared_write(ev) or ((), ""))[0]})
+        return gone
 
     def _own_doing(self, ev: WorldEvent, who: Mapping[str, str | None]) -> bool:
-        """Whether a record tells what came of something the agent did: its action, or a change that followed from it."""
+        """Whether a record tells what came of something the agent did: its action, a change that followed from
+        it, or a look that failed."""
         if who[ev.event_id] != self._me:
             return False
+        if ev.kind == LOOKED:
+            return ev.payload.get("ok") is False
         return is_change(ev) or (bool(ev.action) and ev.caused_by is not None and ev.caused_by["kind"] == "wake")
 
     def _set_off_by(self, evaluation: Evaluation, decided: int, events: Iterable[WorldEvent],
@@ -329,42 +404,41 @@ class CoreDriver:
                  and w.burst in pending and w.followed_since is None]
         return found[-1] if found else None
 
-    def _conversation(self, record: WorldEvent | None, events: Iterable[WorldEvent],
-                      who: Mapping[str, str | None]) -> Conversation | None:
+    def _conversation(self, record: WorldEvent | None, events: Iterable[WorldEvent], who: Mapping[str, str | None],
+                      gone: set[str]) -> Conversation | None:
         """The conversation a record was written into, under the name the record gives it, from the records
         written into the same place, and who can see it; ``None`` for a record that is in no such place."""
-        place = "" if record is None else (declared_write(record) or ((), ""))[1]
+        place = "" if record is None else declared_place(record)
         if not place:
             return None
-        there = []
-        for ev in events:
-            wrote, wrote_in = declared_write(ev) or ((), "")
-            if can_see(self._me, ev) and (wrote_in == place or place in wrote):
-                there.append(ev)
+        there = [ev for ev in events if can_see(self._me, ev) and declared_write(ev) is not None
+                 and (declared_place(ev) == place or place in declared_write(ev)[0])]
         vis = there[-1].vis
         if EVERYONE not in vis and self._me not in vis:
             return None
         present = audience_at_hand(self._me, Conversation(place, vis, ()))
         return Conversation(place, vis, tuple(
             Said(who[ev.event_id] or "", text, thing) for ev in there
-            if may_appear(ev.vis, self._me, present, who=who[ev.event_id], here=True) for thing, text in written_texts(ev)))
+            if may_appear(ev.vis, self._me, present, who=who[ev.event_id], here=True)
+            for thing, text in written_texts(ev) if thing not in gone))
 
     def _actions_of(self, thing: str) -> list[DeclaredAction]:
         obj = self._objects[thing]
         declared = obj.declared_actions(self._me) if isinstance(obj, DeclaresActions) else ()
         return [DeclaredAction(thing, a["action"], a["description"], a["parameters"]) for a in declared]
 
-    def _think(self, burst: str, place: Shown, look: WorldEvent, arrived: Sequence[WorldEvent], shown: Iterable[int],
-               who: Mapping[str, str | None], writes: Sequence[WorldWrite], conversation: Conversation | None) -> None:
+    def _think(self, burst: str, place: Shown | None, look: WorldEvent, shown: Iterable[int],
+               conversation: Conversation | None, describe: Callable[[], ModelInput]) -> None:
         """One use of the model, recorded before it is made and before anything it leads to. One that gives
         nothing, whatever the reason, is a use all the same: it is logged, and nothing is done in its place."""
         thought = Thought(f"thought-{uuid.uuid4().hex}", self._me, look.ts, burst, True)
         self._thoughts.append(thought)
-        self._state.record_thought_needed(thought.thought_id, place.id)
         self._dynamics.record_wake(thought.ts, woke=True)
         row = {"thought": thought.thought_id, "burst": burst}
         try:
-            given = self._describe(place, look, arrived, who, writes, conversation)
+            if place is None:
+                raise RuntimeError(f"{look.source_id} could not show itself: {look.payload['error']}")
+            given = describe()
             self._uses.append({
                 "op": "asked", **row, "ts": thought.ts, "thing": place.id, "look": look.seq, "arrived": sorted(shown),
                 "conversation": None if conversation is None else conversation.id,
@@ -372,23 +446,25 @@ class CoreDriver:
                 "system": given.system, "description": given.description, "actions": given.actions})
             raw = self._model(given.system, given.description, given.actions)
         except Exception as exc:  # noqa: BLE001 - it is logged
-            self._uses.append({"op": "failed", **row, "error": f"{type(exc).__name__}: {exc}"})
+            self._uses.append({"op": "failed", **row, "ts": thought.ts, "error": f"{type(exc).__name__}: {exc}"})
             traceback.print_exception(exc)
             return
+        # The whole answer is read, and known to be one the records have a form for, before any of it is done.
         answer, actions = read_answer(raw, given.offered), []
         rejection = answer.rejection
         try:
             actions = [WayAction(a.object_id, a.action, a.arguments, a.references) for a in answer.actions]
-        except ValueError as exc:  # arguments the records have no form for
+        except ValueError as exc:
             rejection = Rejection(REJECTED_ARGUMENTS, str(exc))
         self._uses.append({"op": "answered", **row, "raw": raw, "accepted": [asdict(a) for a in actions],
                            "rejection": None if rejection is None else asdict(rejection)})
+        self._chosen[burst] = tuple(actions)
         for action in actions:
-            self._perform(burst, action)
-            self._state.record_thought_touched(thought.thought_id, action.object_id)
+            self._perform(burst, action, look, conversation)
 
     def _describe(self, place: Shown, look: WorldEvent, arrived: Sequence[WorldEvent], who: Mapping[str, str | None],
-                  writes: Sequence[WorldWrite], conversation: Conversation | None) -> ModelInput:
+                  writes: Sequence[WorldWrite], conversation: Conversation | None, known: Sequence[Arrival],
+                  gone: Iterable[str]) -> ModelInput:
         """What 7.6 puts in front of the model, and nothing else. What of it appears is the front's to say."""
         near = [Shown(n.node_id, n.state_summary.get("view") or {}, self._topology.vis_of(n.node_id))
                 for n in self._topology.expose_neighbors(place.id, t=look.ts, vis_filter=self._me)]
@@ -398,81 +474,48 @@ class CoreDriver:
             neighbours=near,
             own_writes=writes,
             conversation=conversation,
+            known=known,
+            gone=gone,
             actions=[a for thing in (place.id, *(n.id for n in near)) if thing in self._objects
                      for a in self._actions_of(thing)])
 
-    def _replay(self, way: Way, burst: str, look: WorldEvent) -> None:
-        row = {"op": "replayed", "burst": burst, "way": way.thought_id, "ts": look.ts, "thing": look.source_id}
-        self._replays.append(row)
-        self._unsettled[burst] = row
+    def _replay(self, way: Way, burst: str, look: WorldEvent, conversation: Conversation | None) -> None:
+        self._replays.append({"op": "replayed", "burst": burst, "way": way.thought_id, "ts": look.ts,
+                              "thing": look.source_id})
+        self._replayed[burst] = way.thought_id
         for action in way.actions:
-            self._perform(burst, action)
+            self._perform(burst, action, look, conversation)
 
-    def _perform(self, burst: str, action: WayAction) -> None:
-        """Ask one action of its object. One the object refuses by raising leaves no receipt, so the refusal is
-        recorded for the agent: every action has a result it can read."""
-        error, ok = "", False
+    def _perform(self, burst: str, action: WayAction, look: WorldEvent, conversation: Conversation | None) -> None:
+        """Ask one action of its object. One the object raises at leaves no receipt, so that is recorded for the
+        agent: every action has one result it can read. It belongs to the place the action was aimed at, or, when
+        that is not there, to the conversation the words were found in."""
+        def recorded() -> int:
+            return sum(ev.actor_id == self._me and bool(ev.action) and ev.caused_by == _wake(burst)
+                       for ev in self._substrate.events_since(look.seq))
+
+        before = recorded()
         try:
-            ok = self._substrate.invoke_object(self._me, action.object_id, action.action, action.args,
-                                               caused_by=_wake(burst), target_ids=action.target_ids).ok
-        except Exception as exc:  # noqa: BLE001 - what an object refuses is a result, whatever it raises
-            error = str(exc) or type(exc).__name__
+            self._substrate.invoke_object(self._me, action.object_id, action.action, action.args,
+                                          caused_by=_wake(burst), target_ids=action.target_ids)
+        except Exception as exc:  # noqa: BLE001 - what an object raises is a result, whatever it is
+            if recorded() > before:  # it was done, and its record says so; what failed came after
+                traceback.print_exception(exc)
+                return
+            obj = self._objects.get(action.object_id)
+            place = obj.place_of(self._me, action.action, action.args) if isinstance(obj, AimsActions) else ""
+            if place is None:
+                place = "" if conversation is None else conversation.id
             self._substrate.emit_event(WorldEvent(
                 seq=0, ts=self._substrate.now(), kind="object.invoked", actor_id=self._me, source_id=action.object_id,
-                action=action.action, outcome_key=REFUSED, vis=(self._me,), caused_by=_wake(burst),
-                payload={"ok": False, "args": action.args, "error": error}))
-        self._bursts.append({"op": "did", "burst": burst, "object": action.object_id, "action": action.action,
-                             "arguments": action.args, "references": list(action.target_ids), "ok": ok,
-                             "refused": error})
-        if not error:
-            self._did.setdefault(burst, []).append(action)
-
-    # -- what it keeps ------------------------------------------------------------------------
-
-    def _load_kept(self) -> None:
-        if self._kept_path.exists():
-            kept = json.loads(atomic_read_text(self._kept_path))
-            if kept["schema"] != SCHEMA or kept["agent"] != self._me:
-                raise ValueError(f"{self._kept_path} is not what the driver of {self._me!r} kept")
-            self._withheld = kept["withheld"]
-
-    def _withhold(self, thing: str, seqs: list[int]) -> None:
-        if self._withheld.get(thing, []) != seqs:
-            self._withheld = {**self._withheld, thing: seqs}
-            atomic_write(self._kept_path, json.dumps({"schema": SCHEMA, "agent": self._me, "withheld": self._withheld}) + "\n")
-
-    def _take_up(self) -> None:
-        """Read what the last run left, and tell the drive what a stop kept from reaching it."""
-        thing_of: dict[str, str] = {}
-        touched: dict[str, list[str]] = {}
-        for row in self._bursts.rows():
-            burst = row["burst"]
-            if row["op"] == "looked":
-                thing_of[burst] = row["thing"]
-                if row["situation"] is not None:
-                    self._situations[burst] = Situation(**row["situation"])
-                if row["look"] > (self._state.history(row["thing"]).last_look or 0):
-                    self._state.record_look(row["thing"], position=row["look"])
-            elif row["op"] == "did":
-                touched.setdefault(burst, []).append(row["object"])
-                if not row["refused"]:
-                    self._did.setdefault(burst, []).append(
-                        WayAction(row["object"], row["action"], row["arguments"], row["references"]))
-        for thought in self._thoughts.thoughts():
-            self._state.record_thought_needed(thought.thought_id, thing_of[thought.burst])
-            for thing in touched.get(thought.burst, ()):
-                self._state.record_thought_touched(thought.thought_id, thing)
-        self._tell_states()
-        for row in self._replays.rows():
-            if row["op"] == "replayed":
-                self._unsettled[row["burst"]] = row
-            else:
-                self._unsettled.pop(row["burst"], None)
+                action=action.action, outcome_key=RAISED, vis=(self._me,), caused_by=_wake(burst),
+                payload={"ok": False, "args": action.args, "error": str(exc) or type(exc).__name__,
+                         "data": {"wrote_in": place} if place else {}}))
 
 
 def _private_place(ev: WorldEvent) -> str:
     """The conversation a record was written into that not everyone can see; ``""`` when there is none."""
-    return "" if EVERYONE in ev.vis else (declared_write(ev) or ((), ""))[1]
+    return "" if EVERYONE in ev.vis else declared_place(ev)
 
 
 def _wake(burst: str) -> dict[str, str]:

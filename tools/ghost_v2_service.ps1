@@ -4,7 +4,7 @@ folder (all under -Root). It never opens ~/.harness*, ~/.cache/harness* or the s
 
   tools\ghost_v2_service.ps1 start                              start it in the background, print its page
   tools\ghost_v2_service.ps1 new -Id ada -Name Ada -Soul "..."  a new identity on the v2 core
-       [-DailyCalls N] [-DailyBudget DOLLARS]                   its daily limits (0: none)
+       [-DailyCalls N] [-DailyBudget DOLLARS]                   its daily limits (0 calls: it does nothing; 0 dollars: none)
   tools\ghost_v2_service.ps1 url                                the page with its key, for a browser
   tools\ghost_v2_service.ps1 stop                               stop it
 

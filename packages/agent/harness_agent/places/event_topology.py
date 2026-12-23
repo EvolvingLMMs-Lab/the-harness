@@ -672,7 +672,10 @@ class EventTopologyGraph:
             if obj is not None:
                 spec = obj.spec()
                 if "*" in spec.vis or (bool(actor_id) and actor_id in spec.vis):
-                    base["view"] = _clean_json_dict(obj.view(actor_id), f"{node_id}.view")
+                    try:
+                        base["view"] = _clean_json_dict(obj.view(actor_id), f"{node_id}.view")
+                    except Exception as exc:  # noqa: BLE001 - one that cannot show itself does not hide the others
+                        base["view"] = {"error": f"{type(exc).__name__}: {exc}"}
                     base["kind"] = spec.kind
         return base
 

@@ -17,6 +17,7 @@ import json
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -481,9 +482,10 @@ class WhatAWriteIsTests(Base):
 
         self.assertEqual(receipt({"wrote": ("a", "b"), "wrote_in": "p"}).data, {"wrote": ["a", "b"], "wrote_in": "p"})
         self.assertEqual(receipt({"count": 1}).data, {"count": 1})  # declaring nothing is valid
+        self.assertEqual(receipt({"wrote_in": "p"}).data, {"wrote_in": "p"})  # aimed there, and nothing left
         bad = ({"wrote": []}, {"wrote": "a"}, {"wrote": ["a", ""]}, {"wrote": ["a", " b"]}, {"wrote": ["a", 3]},
                {"wrote": ["a", "a"]}, {"wrote": ["a"], "wrote_in": ""}, {"wrote": ["a"], "wrote_in": ["p"]},
-               {"wrote": ["a"], "wrote_in": "p "}, {"wrote_in": "p"}, {"wrote": None},
+               {"wrote": ["a"], "wrote_in": "p "}, {"wrote_in": ""}, {"wrote": None},
                {"used": []}, {"used": "a"}, {"used": ["a", "a"]}, {"used": ["a", " "]}, {"used": [1]},
                {"wrote": ["a"], "used": None})
         for data in bad:
@@ -619,14 +621,15 @@ class WhatAFollowUpIsTests(Base):
         self.assertEqual(w.follow_ups(note), [touched.event_id])
 
     def test_a_record_whose_own_time_is_earlier_than_the_write_is_not_a_follow_up(self) -> None:
-        # Finding E: recorded later is not enough.
+        # Finding E: recorded later is not enough. The substrate makes no such record, so it is made here.
         w = self.world()
         note = w.put("alice", ["note-1"], wake(1), place="talk-7")
         outside = {"kind": "exogenous", "ref_id": "line-0"}
-        late = w.record(["note-1"], outside, data={"wrote": ["line-0"], "wrote_in": "talk-7"}, ts=note.ts - 5.0)
-        self.assertGreater(late.seq, note.seq)
-        self.assertEqual(w.follow_ups(note), [])
-        self.assertEqual(w.counts(), {"shelf": (1, 0)})
+        late = replace(note, seq=note.seq + 1, event_id="late", ts=note.ts - 5.0, kind="object.exogenous", actor_id="",
+                       action="", caused_by=outside, payload={"data": {"wrote": ["line-0"], "wrote_in": "talk-7"}})
+        events = [*w.sub.events_since(), late]
+        self.assertEqual(follow_ups(events, note), ())
+        self.assertEqual(write_follow_up_counts(events), {"shelf": (1, 0)})
         at_once = w.record(["note-1"], outside, ts=note.ts)
         self.assertEqual(w.follow_ups(note), [at_once.event_id])
 

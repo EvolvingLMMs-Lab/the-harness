@@ -189,8 +189,6 @@ def _validate_declarations(data: Mapping[str, Any], name: str) -> None:
         if len(set(listed)) != len(listed):
             raise ValueError(f"{name}[{key!r}] must not repeat an identifier")
     if WROTE_IN in data:
-        if WROTE not in data:
-            raise ValueError(f"{name}[{WROTE_IN!r}] requires {name}[{WROTE!r}]")
         _require_identifier(data[WROTE_IN], f"{name}[{WROTE_IN!r}]")
 
 
@@ -614,8 +612,9 @@ class WorldObject(Protocol):
       cause. Absent when the action left nothing; reading leaves nothing.
     * ``data["wrote_in"]``: the identifier of the one place the content was put into, when that is a
       place where parties add content in turn (a conversation, the thread under a post), spelled the
-      one way every record of that place spells it. Absent when there is no such place; never
-      present without ``data["wrote"]``.
+      one way every record of that place spells it. Absent when there is no such place. Without
+      ``data["wrote"]`` it is the place the action was aimed at, where it left nothing: a record of an
+      action that failed belongs to a conversation as much as one that succeeded.
     * ``data["used"]``: a non-empty list of distinct identifiers, one for each existing thing the
       action read in or cited: the file it read, the page it opened, the things a message refers to.
       Absent when it used none. Acting on a thing (changing, overwriting, marking, reacting to or
@@ -652,7 +651,8 @@ class WorldObject(Protocol):
       sees the object can. A block of it (any mapping inside it) that not everyone who sees the object
       can see carries the ids of those who can, as a list under the key ``vis``.
 
-    An object may also list its actions, by implementing ``DeclaresActions``.
+    An object may also list its actions (``DeclaresActions``), name the place an action is aimed at
+    (``AimsActions``) and say what it no longer holds (``Forgets``).
     """
 
     def spec(self) -> WorldObjectSpec: ...
@@ -674,6 +674,25 @@ class DeclaresActions(Protocol):
     """
 
     def declared_actions(self, actor_id: str) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
+class AimsActions(Protocol):
+    """The optional part of ``WorldObject`` for one that raises instead of returning a receipt: where the
+    action it refused was aimed. The answer is the place as a successful action there would have declared it
+    (``wrote_in``), ``""`` when the action is aimed at no place, and ``None`` when it names one that is not
+    there for this actor."""
+
+    def place_of(self, actor_id: str, action: str, args: Mapping[str, Any]) -> str | None: ...
+
+
+@runtime_checkable
+class Forgets(Protocol):
+    """The optional part of ``WorldObject`` for one whose content can be taken away: the record keeps what was
+    written, the object is the truth about what is there now. Of ``(thing, place)`` pairs as records declare
+    them (``place`` is ``""`` without one), the things it held and holds no longer."""
+
+    def gone(self, things: Iterable[tuple[str, str]]) -> set[str]: ...
 
 
 # -- writes and their follow-ups, judged from the records alone --------------------------
@@ -705,6 +724,12 @@ def declared_write(ev: WorldEvent) -> tuple[tuple[str, ...], str] | None:
     if not isinstance(data, Mapping) or WROTE not in data:
         return None
     return tuple(data[WROTE]), str(data.get(WROTE_IN, ""))
+
+
+def declared_place(ev: WorldEvent) -> str:
+    """The place the record's object declared it wrote in, or aimed at in vain; ``""`` when it declared none."""
+    data = ev.payload.get("data")
+    return str(data.get(WROTE_IN, "")) if isinstance(data, Mapping) else ""
 
 
 def declared_use(ev: WorldEvent) -> tuple[str, ...]:
@@ -1076,6 +1101,7 @@ class SharedSubstrate:
         self._events_by_id: dict[str, WorldEvent] = {}
         self._events_by_seq: dict[int, WorldEvent] = {}
         self._next_seq: int = 1
+        self._last_ts: float = 0.0  # of the last record
         self._subscribers: list[Callable[[WorldEvent], None]] = []
 
         if self._events_log_path is not None and self._events_log_path.is_file():
@@ -1141,8 +1167,9 @@ class SharedSubstrate:
         return self._lock
 
     def now(self) -> float:
-        ts = _require_finite_float(self._clock(), "clock()")
-        return ts
+        """The world's time: the clock's, but never before the last record. A clock that is set back does not
+        take the world with it. It takes no lock: objects read it under locks of their own."""
+        return max(_require_finite_float(self._clock(), "clock()"), self._last_ts)
 
     # -- filesystem & URI boundary guard -----------------------------------------------
 
@@ -1476,78 +1503,88 @@ class SharedSubstrate:
             if not isinstance(receipt, WorldReceipt):
                 raise TypeError(f"{obj_id}.invoke() must return a WorldReceipt")
 
-            post_view = _normalize_json_dict(obj.view(""), f"{obj_id}.view")
-            existing = self._kernel.get_entity(obj_id)
-            kernel_actor = str(actor_id or "").strip() or (
-                existing.owner if existing is not None else obj_id
-            )
-            if existing is not None:
-                if receipt.delta_hash:
-                    self._kernel.write_entity(
-                        obj_id,
-                        actor_id=kernel_actor,
-                        payload={"spec": spec.to_dict(), "view": post_view},
-                        effect=chosen_effect if chosen_effect != "read" else "reversible",
-                        allowed_cap=CAP_TOKENS,
-                    )
-                elif kernel_actor:
-                    self._kernel.check_boundary(
-                        kernel_actor,
-                        target_id=obj_id,
-                        target_vis=spec.vis,
-                        effect=chosen_effect,
-                        allowed_cap=CAP_TOKENS,
-                    )
-
-            merged_targets = _dedup_preserve(
-                (*norm_target_ids, *(a for a in receipt.artifacts if a != obj_id))
-            )
-            merged_uris = _dedup_preserve(
-                (*norm_uris, *(a for a in receipt.artifacts if _looks_like_uri_or_path(a)))
-            )
-
-            self.emit_event(
-                WorldEvent(
-                    seq=0,
-                    ts=receipt.ts,
-                    kind="object.invoked",
-                    actor_id=str(actor_id or "").strip(),
-                    source_id=obj_id,
-                    target_ids=merged_targets,
-                    uris=merged_uris,
-                    struct_links=norm_struct_links,
-                    action=act_name,
-                    outcome_key=receipt.outcome_key,
-                    prev_state_key=prev_state_key,
-                    unprocessed_delta=u_delta,
-                    unprocessed_abs=u_abs,
-                    vis=spec.vis if receipt.vis is None else receipt.vis,
-                    caused_by=norm_caused_by,
-                    payload={
-                        "ok": receipt.ok,
-                        "args": call_args,
-                        "receipt": receipt.to_dict(),
-                        "delta_hash": receipt.delta_hash,
-                        "artifacts": list(receipt.artifacts),
-                        "error": receipt.error,
-                        "data": copy.deepcopy(receipt.data),
-                    },
+            # From here on the action has happened: whatever becomes of the bookkeeping, the record says so.
+            try:
+                post_view = _normalize_json_dict(obj.view(""), f"{obj_id}.view")
+                existing = self._kernel.get_entity(obj_id)
+                kernel_actor = str(actor_id or "").strip() or (
+                    existing.owner if existing is not None else obj_id
                 )
-            )
+                if existing is not None:
+                    if receipt.delta_hash:
+                        self._kernel.write_entity(
+                            obj_id,
+                            actor_id=kernel_actor,
+                            payload={"spec": spec.to_dict(), "view": post_view},
+                            effect=chosen_effect if chosen_effect != "read" else "reversible",
+                            allowed_cap=CAP_TOKENS,
+                        )
+                    elif kernel_actor:
+                        self._kernel.check_boundary(
+                            kernel_actor,
+                            target_id=obj_id,
+                            target_vis=spec.vis,
+                            effect=chosen_effect,
+                            allowed_cap=CAP_TOKENS,
+                        )
+            finally:
+                merged_targets = _dedup_preserve(
+                    (*norm_target_ids, *(a for a in receipt.artifacts if a != obj_id))
+                )
+                merged_uris = _dedup_preserve(
+                    (*norm_uris, *(a for a in receipt.artifacts if _looks_like_uri_or_path(a)))
+                )
+
+                self.emit_event(
+                    WorldEvent(
+                        seq=0,
+                        ts=receipt.ts,
+                        kind="object.invoked",
+                        actor_id=str(actor_id or "").strip(),
+                        source_id=obj_id,
+                        target_ids=merged_targets,
+                        uris=merged_uris,
+                        struct_links=norm_struct_links,
+                        action=act_name,
+                        outcome_key=receipt.outcome_key,
+                        prev_state_key=prev_state_key,
+                        unprocessed_delta=u_delta,
+                        unprocessed_abs=u_abs,
+                        vis=spec.vis if receipt.vis is None else receipt.vis,
+                        caused_by=norm_caused_by,
+                        payload={
+                            "ok": receipt.ok,
+                            "args": call_args,
+                            "receipt": receipt.to_dict(),
+                            "delta_hash": receipt.delta_hash,
+                            "artifacts": list(receipt.artifacts),
+                            "error": receipt.error,
+                            "data": copy.deepcopy(receipt.data),
+                        },
+                    )
+                )
             return receipt
 
-    def look(self, actor_id: str, obj_id: str, *, caused_by: dict[str, Any]) -> tuple[dict[str, Any], WorldEvent]:
+    def look(self, actor_id: str, obj_id: str, *, caused_by: dict[str, Any],
+             note: Mapping[str, Any] | None = None) -> tuple[dict[str, Any] | None, WorldEvent]:
         """What the object shows ``actor_id``, and the record that it looked, visible to it alone.
 
         The record's ``prev_state_key`` is the key of what was shown, the one an action of the same actor
-        at that moment would carry. Nothing is asked of the object but its view.
+        at that moment would carry. Nothing is asked of the object but its view. An object that raises
+        instead shows nothing (``None``), and the record says so (``ok``, ``error``). ``note`` is what the
+        one who looks keeps with the record about its looking.
         """
         with self._lock:
             self.guard_action(actor_id, obj_id, effect="read")
-            view = _normalize_json_dict(self._objects[obj_id].view(actor_id), f"{obj_id}.view")
+            view, payload = None, dict(note or {})
+            try:
+                view = _normalize_json_dict(self._objects[obj_id].view(actor_id), f"{obj_id}.view")
+            except Exception as exc:  # noqa: BLE001 - whatever it raises, that is what the look came to
+                payload |= {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             return view, self.emit_event(WorldEvent(
                 seq=0, ts=self.now(), kind=LOOKED, actor_id=_require_identifier(actor_id, "actor_id"),
-                source_id=obj_id, prev_state_key=_canonical_state_hash(view), vis=(actor_id,), caused_by=caused_by))
+                source_id=obj_id, prev_state_key="" if view is None else _canonical_state_hash(view),
+                vis=(actor_id,), caused_by=caused_by, payload=payload))
 
     # -- append-only event stream & causality tracing ----------------------------------
 
@@ -1581,6 +1618,7 @@ class SharedSubstrate:
                 self._events.append(ev)
                 self._events_by_id[ev.event_id] = ev
                 self._events_by_seq[ev.seq] = ev
+                self._last_ts = max(self._last_ts, ev.ts)
                 if ev.seq >= self._next_seq:
                     self._next_seq = ev.seq + 1
                 valid_prefix = next_offset
@@ -1595,11 +1633,14 @@ class SharedSubstrate:
                         pass
 
     def emit_event(self, ev: WorldEvent) -> WorldEvent:
+        """Record ``ev``. Its time is when it entered the record: the time it carries, held between the record
+        before it and now. What an outside stamp says beyond that is content, for the payload to keep."""
         if not isinstance(ev, WorldEvent):
             raise TypeError("ev must be a WorldEvent")
         with self._lock:
             assigned_seq = self._next_seq
-            assigned_ts = ev.ts if ev.ts > 0.0 else self.now()
+            now = self.now()
+            assigned_ts = min(max(ev.ts, self._last_ts), now) if ev.ts > 0.0 else now
             explicit_id = ev.event_id.strip()
             if not explicit_id or (ev.seq > 0 and explicit_id == f"ev-{ev.seq:08d}" and ev.seq != assigned_seq):
                 assigned_id = f"ev-{assigned_seq:08d}"
@@ -1633,6 +1674,7 @@ class SharedSubstrate:
             self._events_by_id[committed.event_id] = committed
             self._events_by_seq[committed.seq] = committed
             self._next_seq = assigned_seq + 1
+            self._last_ts = assigned_ts
             subscribers = list(self._subscribers)
 
         for callback in subscribers:
@@ -1715,8 +1757,10 @@ __all__ = [
     "USED",
     "WROTE",
     "WROTE_IN",
+    "AimsActions",
     "BoundaryViolationError",
     "DeclaresActions",
+    "Forgets",
     "SharedSubstrate",
     "WorldEvent",
     "WorldObject",
@@ -1724,6 +1768,7 @@ __all__ = [
     "WorldReceipt",
     "WorldWrite",
     "can_see",
+    "declared_place",
     "declared_use",
     "declared_write",
     "follow_ups",

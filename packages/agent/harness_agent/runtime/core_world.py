@@ -45,7 +45,7 @@ from harness_agent.places.world_substrate import (
     WorldObject,
     WorldObjectSpec,
     WorldReceipt,
-    declared_write,
+    declared_place,
     write_follow_up_counts,
 )
 
@@ -82,6 +82,7 @@ class _ChatStores:
         self._lock = threading.RLock()
         self._of: dict[str, Any] = {}  # agent -> its Chats
         self._chat: dict[str, tuple[Any, str]] = {}  # the App's storage id -> the store and the chat in it
+        self._held: dict[str, tuple[Any, int, frozenset[str]]] = {}  # conversation -> its store, at which version, what it has
 
     def join(self, agent_id: str, chats: Any) -> None:
         with self._lock:
@@ -96,6 +97,27 @@ class _ChatStores:
     def agents(self) -> tuple[str, ...]:
         with self._lock:
             return tuple(self._of)
+
+    def held(self, chat_id: str) -> frozenset[str] | None:
+        """The ids of the messages a `dm:` conversation has now; none when it is not there any more, and
+        `None` while the store it is kept in is not here and nobody can tell."""
+        parts = chat_id.split(":")[1:]
+        if (parts[1] if parts[0] == OWNER else parts[0]) not in self.agents():
+            return None
+        try:
+            chats, chat = self.locate(chat_id)
+        except ValueError:
+            return frozenset()
+        version = chats.version
+        with self._lock:
+            known = self._held.get(chat_id)
+        if known is None or known[0] is not chats or known[1] != version:
+            ids = frozenset(str(r["id"]) for r in chats.read(chat, limit=None) if r.get("id")) \
+                if chat in chats.ids() else frozenset()
+            known = (chats, version, ids)
+            with self._lock:
+                self._held[chat_id] = known
+        return known[2]
 
     def locate(self, chat_id: str) -> tuple[Any, str]:
         """The store and the chat that keep a `dm:` conversation. One between two agents is kept once, in
@@ -213,7 +235,71 @@ class WorldApp(AppWorldObject):
 
     # -- the object ----------------------------------------------------------------------
 
+    def place_of(self, actor_id: str, action: str, args: Mapping[str, Any]) -> str | None:
+        """See `AimsActions`: the conversation, or the moment, an action is about."""
+        try:
+            if action in ("send_burst", "send_message", "react"):
+                chat_id = self._conversation_for(actor_id, args.get("chat_id"), args.get("peer_id"))
+                return self._chat_place(chat_id) if not chat_id.startswith("room:") else self._room_place(actor_id, chat_id[5:])
+            if action in ("like_moment", "comment_moment"):
+                moment_id = str(args.get("moment_id") or "").strip()
+                return moment_id if moment_id and self._moments.get_moment(moment_id) is not None else None
+            if "room" in args:
+                return self._room_place(actor_id, str(args["room"]))
+        except (ValueError, KeyError, BoundaryViolationError):
+            return None
+        return ""
+
+    def _room_place(self, actor_id: str, room: str) -> str | None:
+        place = self._chat_place(f"room:{room}")
+        there = {f"chat:room:{r['id']}" for r in self._commons.list_rooms(actor_id=actor_id) if r.get("can_read", True)}
+        return place if place in there else None
+
+    def gone(self, things: Iterable[tuple[str, str]]) -> set[str]:
+        """See `Forgets`: messages cleared, rewound or deleted, and moments and comments deleted, in the stores
+        that keep them."""
+        moments: dict[str, set[str] | None] = {}  # moment -> what is under it, None when it is gone
+
+        def under(moment_id: str) -> set[str] | None:
+            if moment_id not in moments:
+                found = self._moments.get_moment(moment_id)
+                moments[moment_id] = None if found is None else {str(c.get("id")) for c in found.get("comments") or ()}
+            return moments[moment_id]
+
+        out = set()
+        for thing, place in things:
+            if thing.startswith(("room:", "chat:")):  # a room itself, not what is in it
+                continue
+            # A reaction is there as long as the message it is on.
+            said = thing[len("reaction:"):].rsplit(":", 2)[0] if thing.startswith("reaction:") else thing
+            if place.startswith("chat:room:"):
+                there = self._commons is None or self._commons.get_message(said, room=place[len("chat:room:"):]) is not None
+            elif place.startswith("chat:"):
+                held = self._stores.held(place[len("chat:"):])
+                there = held is None or str((self._messages_by_id.get(said) or {}).get("id") or said) in held
+            elif place:
+                comments = under(place)
+                there = comments is not None and (thing in comments or thing.startswith("like:"))
+            else:
+                there = under(thing) is not None
+            if not there:
+                out.add(thing)
+        return out
+
+    def _forget(self) -> None:
+        """Let go of the messages the stores have no more, so that nothing this object shows quotes them."""
+        with self._lock:
+            for chat_id, messages in self._messages_by_chat.items():
+                held = self._stores.held(chat_id) if chat_id.startswith("dm:") else None
+                if held is not None and any(m["id"] not in held for m in messages):
+                    messages[:] = [m for m in messages if m["id"] in held]
+
+    def read_chat_messages(self, chat_id: str = MAIN, **page: Any) -> list[dict[str, Any]]:
+        self._forget()
+        return super().read_chat_messages(chat_id, **page)
+
     def view(self, actor_id: str) -> dict[str, Any]:
+        self._forget()
         seen = super().view(actor_id)
         for contact_id, contact in seen["contacts"].items():
             contact["channel_bounds"]["can_dm"] = contact_id == OWNER or self.serves(contact_id)
@@ -424,7 +510,7 @@ class SharedWorld:
         thing is as visible as the most visible record that is about it. One that has only been linked to
         is visible to nobody but itself.
         """
-        place = (declared_write(ev) or ((), ""))[1]
+        place = declared_place(ev)
         if place:
             self._place_vis[place] = self._place_vis.get(place, frozenset()) | frozenset(ev.vis)
         for node in ev.target_ids:

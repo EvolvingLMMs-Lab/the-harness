@@ -211,16 +211,21 @@ class CoreLife:
     def _due(self) -> float | None:
         """The driver's next moment, or None while there is none to serve: the owner paused the identity, or
         told it to do nothing of its own (then a moment is served only after the owner spoke to it), or
-        today's limit is used up and it is asleep until there is quota again, or this very moment was served
-        and nothing has changed since."""
+        it has no limit of calls to spend from, or today's is used up and it is asleep until there is quota
+        again, or this very moment was served and nothing has changed since."""
         if self.driver is None or self.life.paused or not (self.life.proactive_allows() or self._spoken_to):
             return None
-        if self.life.may_wake("own"):
+        if self.calls_a_day() is None or self.life.may_wake("own"):
             return None
         due = self.driver.due()
         return None if due is None or (due == self._served and not self._news) else float(due)
 
     # -- the limits ------------------------------------------------------------------------
+
+    def calls_a_day(self) -> int | None:
+        """The calls of the model it may make a day, or None when it was given no such number. What it does is
+        paced by a real, finite quota: without one, which is what 0 is, it is not evaluated and makes no call."""
+        return self.identity.account().limits()["daily_calls"] or None
 
     def _limits(self) -> tuple:
         limits = self.identity.account().limits()
@@ -250,6 +255,8 @@ class CoreLife:
             seconds_left_today=max(3600.0, midnight - now), dynamics=self.dynamics)
 
     def _may_call(self) -> None:
+        if self.calls_a_day() is None:
+            raise SpendingLimit("this identity has no daily limit of calls (agent.daily_calls); no model call")
         if self.life.may_wake("own"):
             raise SpendingLimit("today's limit of this identity is used up; no model call until 0:00")
 

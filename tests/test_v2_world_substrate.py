@@ -613,6 +613,37 @@ class TestWorldSubstrateContracts(unittest.TestCase):
                 {"kind": "timer", "ref_id": "sched-42", "created_by": "agent"},
             )
 
+    def test_time_never_goes_back_in_the_record_nor_ahead_of_the_clock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            now = [1000.0]
+            sub = SharedSubstrate(Path(tmp) / "me", persist_dir=Path(tmp) / "state", clock=lambda: now[0])
+
+            def arrive(ts):
+                return sub.emit_event(WorldEvent(seq=0, ts=ts, kind="object.exogenous", actor_id="", source_id="s")).ts
+
+            self.assertEqual([arrive(ts) for ts in (999.0, 1004.0, 998.0, 0.0)], [999.0, 1000.0, 1000.0, 1000.0])
+            now[0] = 995.0  # the clock is set back
+            self.assertEqual((sub.now(), arrive(0.0), arrive(995.0)), (1000.0, 1000.0, 1000.0))
+            again = SharedSubstrate(Path(tmp) / "me", persist_dir=Path(tmp) / "state", clock=lambda: now[0])
+            self.assertEqual(again.now(), 1000.0)
+            now[0] = 1001.0
+            self.assertEqual(again.now(), 1001.0)
+
+    def test_what_an_object_did_is_recorded_whatever_fails_after_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sub = SharedSubstrate(Path(tmp) / "me", clock=lambda: 1000.0)
+            obj = _DummyCounterObject("obj.a")
+            sub.register_object(obj)
+            real = obj.view
+            obj.view = lambda actor: real(actor) if actor else (_ for _ in ()).throw(OSError("disk"))
+            with self.assertRaises(OSError):
+                sub.invoke_object("agent_1", "obj.a", "inc", {"step": 2}, caused_by={"kind": "wake", "ref_id": "w"})
+            self.assertEqual((sub.events_since(0)[-1].action, sub.events_since(0)[-1].payload["ok"]), ("inc", True))
+            obj.view = lambda actor: (_ for _ in ()).throw(OSError("disk"))
+            view, look = sub.look("agent_1", "obj.a", caused_by={"kind": "wake", "ref_id": "w"}, note={"n": 1})
+            self.assertIsNone(view)
+            self.assertEqual((look.prev_state_key, look.payload), ("", {"n": 1, "ok": False, "error": "OSError: disk"}))
+
 
 if __name__ == "__main__":
     unittest.main()

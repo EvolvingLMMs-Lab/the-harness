@@ -8,15 +8,25 @@ the world's records, what each agent's driver kept, the calls of the model and t
 For each rule it prints `pass` or `fail`, how much was looked at, and every offending line. The exit code
 is 1 when a rule fails.
 
-1. Every action of an agent has a cause that leads back to one of its evaluations.
+1. Every action has somebody who did it and, when it is an agent, a cause that leads back to its look after one
+   of its evaluations.
 2. No action leads back to a timer, and every evaluation was set off by a new record or by the price of a
    use of the model coming down.
 3. No system text and no action description that was put in front of the model tells the agent how to
    behave. The check knows phrasings, not meanings (`model_front.refuse_behaviour_instructions`).
-4. Nothing put in front of the model came from a record that the agent, or somebody present, could not see:
-   every record named as shown is judged again, and the words, names and ids of every other record are
-   looked for in the text itself.
-5. On every day the uses of the model and what they cost stayed within the limits in force.
+4. Nothing put in front of the model came from a record that may not appear there. The rule is the front's
+   (`model_front.record_appears`), applied again to every record there was, for every input that was logged:
+   each record named as shown has to pass it, and the ids and the words of each that does not pass are looked
+   for in the text itself.
+5. Every use of the model was logged with what was put in front of it, was made under a finite daily limit of
+   calls, and stayed within that limit and the budget of its day.
+
+What it cannot see: an instruction in words it has no pattern for, or in the description of a place (words of
+others stand there); content that was reworded, shortened to a part of a line, or that an agent repeated in
+words of its own in a public place; an object that says a private thing is public; what an object no longer
+holds; a record that a clock or a program made and that carries the mark of an outside arrival; anything that
+was done without a record, or by somebody who can write the logs themselves (a command run in a Terminal can
+write wherever the user account can).
 """
 
 from __future__ import annotations
@@ -38,8 +48,10 @@ for _part in ("src", "packages/agent"):
 
 from harness_agent.places.world_substrate import (  # noqa: E402
     BOOKKEEPING_KINDS,
+    LOOKED,
     WorldEvent,
     can_see,
+    declared_place,
     declared_write,
     who_did,
     written_texts,
@@ -50,16 +62,17 @@ from harness_agent.runtime.model_front import (  # noqa: E402
     Conversation,
     DeclaredAction,
     audience_at_hand,
+    ids_of,
     record_appears,
     refuse_behaviour_instructions,
 )
 
 RULES = (
-    "every action has a cause that leads back to an evaluation",
+    "every action has a doer, and an agent's a cause that leads back to an evaluation",
     "nothing was set off by a timer",
     "no behaviour instruction in front of the model",
-    "nothing from a record the agent or those present could not see",
-    "the uses of the model stayed within the limits",
+    "nothing in front of the model from a record that may not appear there",
+    "every use of the model logged, and within a finite limit",
 )
 # In a record's payload, strings shorter than this are names of kinds, parties and states, which many records
 # share. What was written and the names of conversations are looked for whatever their length.
@@ -81,7 +94,6 @@ class AgentLogs:
     """What the driver of one agent kept."""
 
     agent: str
-    bursts: list[dict[str, Any]]
     uses: list[dict[str, Any]]
     replays: list[dict[str, Any]]
     evaluations: list[dict[str, Any]]
@@ -113,7 +125,7 @@ def read_logs(data: Path) -> Logs:
     for home in sorted(p for p in (core / "agents").glob("*") if p.is_dir()):
         kept = home / "driver"
         agents.append(AgentLogs(
-            home.name, rows(kept / "bursts.jsonl"), rows(kept / "uses.jsonl"), rows(kept / "replays.jsonl"),
+            home.name, rows(kept / "uses.jsonl"), rows(kept / "replays.jsonl"),
             rows(kept / "drive-evaluations.jsonl"), rows(kept / "thoughts.jsonl"), rows(kept / "settlements.jsonl"),
             rows(home / "limits.jsonl")))
     events = [WorldEvent.from_dict(row) for row in rows(core / "world" / "events.jsonl")]
@@ -131,9 +143,12 @@ def _named(ev: WorldEvent) -> str:
 
 
 def check_causes(logs: Logs) -> Verdict:
-    bad, seen = [], 0
+    # An action nobody is named for is nobody's: whose it was cannot be told, nor what it came from.
+    unnamed = [ev for ev in logs.events if ev.kind == "object.invoked" and not ev.actor_id]
+    bad, seen = [f"{_named(ev)}: it does not say who did it" for ev in unnamed], len(unnamed)
     for logged in logs.agents:
-        went = {row["burst"]: row for row in logged.bursts if row["op"] == "went"}
+        went = {ev.caused_by["ref_id"]: ev.payload.get("evaluation") for ev in logs.events
+                if ev.kind == LOOKED and ev.actor_id == logged.agent and ev.caused_by is not None}
         evaluations = {row["number"]: row for row in logged.evaluations}
         for ev in (ev for ev in logs.events if ev.actor_id == logged.agent):
             seen += 1
@@ -147,11 +162,16 @@ def check_causes(logs: Logs) -> Verdict:
             if cause is None:
                 bad.append(f"{_named(ev)}: no cause")
             elif cause["kind"] != "wake" or cause["ref_id"] not in went:
-                bad.append(f"{_named(ev)}: its cause {cause['kind']} {cause['ref_id']!r} is no evaluation of {logged.agent}")
+                bad.append(f"{_named(ev)}: its cause {cause['kind']} {cause['ref_id']!r} is no look of {logged.agent}")
             else:
-                evaluation = evaluations.get(went[cause["ref_id"]]["evaluation"])
+                evaluation = evaluations.get(went[cause["ref_id"]])
                 if evaluation is None or evaluation["decision"] != "go":
-                    bad.append(f"{_named(ev)}: burst {cause['ref_id']} names no evaluation that decided to go")
+                    bad.append(f"{_named(ev)}: the look it comes from names no evaluation that decided to go")
+        bursts_of: dict[Any, list[str]] = {}
+        for burst, number in went.items():
+            bursts_of.setdefault(number, []).append(burst)
+        bad += [f"evaluation {number} of {logged.agent}: it went {len(bursts)} times" for number, bursts in bursts_of.items()
+                if len(bursts) > 1]
     return Verdict(f"{seen} records of what agents did", bad)
 
 
@@ -181,6 +201,8 @@ def check_no_timer(logs: Logs) -> Verdict:
             elif trigger["kind"] == "price":
                 if last is None or last["decision"] != "nothing" or not last["table"]:
                     bad.append(f"{name}: set off by the price, and nothing was waiting for it to come down")
+                elif row["now"] < trigger["moment"]:
+                    bad.append(f"{name}: set off by a moment that had not come: {trigger['moment']}, at {row['now']}")
                 elif not row["price"] < last["table"][0]["want"]:
                     bad.append(f"{name}: set off by the price, which was {row['price']} and had not come down below "
                                f"{last['table'][0]['want']}")
@@ -216,10 +238,9 @@ def _strings(value: Any) -> Iterable[str]:
 
 
 def _telling(ev: WorldEvent) -> set[str]:
-    """What would give a record away if it stood in a text."""
-    wrote, wrote_in = declared_write(ev) or ((), "")
-    whole = [text for _, text in written_texts(ev)] + [name for name in (*wrote, wrote_in) if name]
-    whole += [text for text in _strings(ev.payload) if len(text) >= TELLING_CHARS]
+    """The words that would give a record away if they stood in a text."""
+    whole = [text for _, text in written_texts(ev)]
+    whole += [text for text in _strings(ev.payload) if len(text) >= TELLING_CHARS and text != ev.action]
     return {line.strip()[:PROBE_CHARS] for text in whole for line in text.splitlines() if line.strip()}
 
 
@@ -229,14 +250,19 @@ def _stands_in(piece: str, text: str) -> bool:
         + (r"(?!\w)" if piece[-1].isalnum() and len(piece) < PROBE_CHARS else ""), text) is not None
 
 
+def _id_stands_in(name: str, text: str) -> bool:
+    """Whether an id stands in a text as a whole, not as a piece of a longer one."""
+    return name in text and re.search(rf"(?<![\w:/-]){re.escape(name)}(?![\w/-]|[:.]\w)", text) is not None
+
+
 def _conversation(logs: Logs, agent: str, conversation: str | None, before: int) -> Conversation | None:
     """The conversation it was in and who can see it, from the last record written into it."""
     if conversation is None:
         return None
     there = []
     for ev in logs.events:
-        wrote, wrote_in = declared_write(ev) or ((), "")
-        if ev.seq < before and can_see(agent, ev) and conversation in (wrote_in, *wrote):
+        wrote = declared_write(ev)
+        if ev.seq < before and can_see(agent, ev) and wrote is not None and conversation in (declared_place(ev), *wrote[0]):
             there.append(ev)
     return Conversation(conversation, there[-1].vis if there else (agent,), ())
 
@@ -266,11 +292,17 @@ def check_nothing_unseen(logs: Logs) -> Verdict:
                 if seq not in fitting:
                     bad.append(f"{name}: record {seq} was shown to it, and it or somebody of {sorted(present)} could not see that")
             pool = "\n".join(everything[ev.seq] for ev in allowed)
+            # An id a record that appears left or stands in may be named; one it only refers to may not.
+            named = {i for ev in allowed for i in ids_of(ev)} | {row["thing"], row["conversation"]}
+            text = "\n".join((row["system"], row["description"], row["actions"]))
             for ev in kept_out:
                 for piece in sorted(telling[ev.seq]):
-                    if _stands_in(piece, row["description"]) and piece not in pool:
+                    if _stands_in(piece, text) and piece not in pool:
                         bad.append(f"{name}: {piece!r} stands in front of it, from {_named(ev)}, which only "
                                    f"{sorted(ev.vis)} can see")
+                for i in sorted(ids_of(ev) - named):
+                    if _id_stands_in(i, text):
+                        bad.append(f"{name}: the id {i!r} stands in front of it, of {_named(ev)}, which may not appear there")
     return Verdict(f"{seen} uses of the model", bad)
 
 
@@ -281,7 +313,15 @@ def _day(ts: float) -> str:
 def check_limits(logs: Logs) -> Verdict:
     bad, seen = [], 0
     for logged in logs.agents:
-        uses = [row for row in logged.uses if row["op"] == "asked"]
+        uses = [row for row in logged.uses if row["op"] in ("asked", "failed")]
+        uses = list({row["thought"]: row for row in reversed(uses)}.values())[::-1]  # each use once
+        asked = {row["thought"] for row in logged.uses if row["op"] == "asked"}
+        failed = {row["thought"] for row in logged.uses if row["op"] == "failed"}
+        for thought in logged.thoughts:
+            if thought["thought_id"] not in asked | failed:
+                bad.append(f"{thought['thought_id']} of {logged.agent}: nothing says what was put in front of the model")
+        bad += [f"{row['thought']} of {logged.agent}: it was answered, and nothing says what was asked"
+                for row in logged.uses if row["op"] == "answered" and row["thought"] not in asked]
         calls = [row for row in logs.calls if row["agent"] == logged.agent]
         seen += len(uses)
         if len(calls) > len(uses):
@@ -289,13 +329,16 @@ def check_limits(logs: Logs) -> Verdict:
 
         def in_force(ts: float, limits: list[dict[str, Any]] = logged.limits) -> dict[str, Any]:
             known = [row for row in limits if row["ts"] <= ts]
-            return known[-1] if known else {"daily_calls": 0, "daily_budget": 0.0, "reserve": 0.0}
+            return known[-1] if known else {"daily_calls": None, "daily_budget": 0.0, "reserve": 0.0}
 
         made: dict[str, int] = {}
         for row in uses:
-            day, limit = _day(row["ts"]), int(in_force(row["ts"])["daily_calls"])
+            day, limit = _day(row["ts"]), in_force(row["ts"])["daily_calls"]
             made[day] = made.get(day, 0) + 1
-            if limit and made[day] > limit:
+            if not limit:
+                bad.append(f"{row['thought']} of {logged.agent}: "
+                           + ("no limit is on record for it" if limit is None else "it was made with a daily limit of 0"))
+            elif made[day] > limit:
                 bad.append(f"{row['thought']} of {logged.agent}: use {made[day]} on {day}, and the limit was {limit}")
         spent: dict[str, float] = {}
         for row in calls:

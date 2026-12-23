@@ -35,11 +35,11 @@ default = 0
 kind = "int"
 bounds = [0, 1000000]
 scope = "identity"
-about = "per identity: model calls a day that have no price (a model on this computer, an agent under your own plan, or a provider that reports no cost and has no prices set), reset at 0:00 (0: no limit)"
+about = "per identity: model calls a day that have no price (a model on this computer, an agent under your own plan, or a provider that reports no cost and has no prices set), reset at 0:00 (0: no limit; on the v2 core, no call)"
 title = { en = "Daily unpriced calls", zh = "无计费调用每日上限" }
 hint = { en = "Resets at midnight", zh = "午夜重置" }
 placeholder = { en = "0 means no limit", zh = "0 表示不限" }
-about_zh = "没有价格的模型调用（本机模型、用你自己订阅的 agent）每天最多几次，0:00 重置（0：不设上限）。"
+about_zh = "没有价格的模型调用（本机模型、用你自己订阅的 agent）每天最多几次，0:00 重置（0：不设上限；在 v2 内核上是一次也不用）。"
 
 [agent.stale_hours]
 advanced = true

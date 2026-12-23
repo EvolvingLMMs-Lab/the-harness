@@ -99,7 +99,7 @@ class ServiceCase(unittest.TestCase):
         self.addCleanup(self.service.close)
 
     def identity(self, name, core="v2", **settings):
-        given = {f"agent.{k}": v for k, v in settings.items()}
+        given = {f"agent.{k}": v for k, v in {"daily_calls": 1000 if core == "v2" else 0, **settings}.items()}
         return state.create(name, display=name.title(), soul="I like maps.", settings={"agent.core": core, **given})
 
     def life(self, name, core="v2", **settings):
@@ -547,6 +547,20 @@ class TheLimits(ServiceCase):
         wait_for(lambda: driver.moments)
         rows = [json.loads(line) for line in (core.resident.state_dir / "limits.jsonl").read_text().splitlines()]
         self.assertEqual([row["daily_calls"] for row in rows], [1, 5])
+
+    def test_without_a_finite_limit_of_calls_nothing_goes(self):
+        core = self.life("ada", daily_calls=0).core
+        driver = self.driver()
+        driver.at = 1.0
+        host.say(self.server, {"identity": "ada", "text": "are you there?"})
+        wait_for(lambda: driver.records)
+        time.sleep(0.1)
+        self.assertEqual(driver.moments, [])
+        with self.assertRaises(core_life.SpendingLimit):
+            core._may_call()
+        core.identity.set_setting("daily_calls", 3)
+        host.say(self.server, {"identity": "ada", "text": "and now?"})
+        wait_for(lambda: driver.moments)
 
     def test_the_capacity_follows_the_identity_s_limits(self):
         core = self.life("ada", daily_calls=24).core

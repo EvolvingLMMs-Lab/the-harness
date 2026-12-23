@@ -30,6 +30,8 @@ A record is judged by every visibility written on it as a whole (the event's, it
 its result's, its receipt's): each has to allow it, or nothing of the record appears. When only a part of a
 record is kept out, the ids, addresses and error text that cannot be told apart from that part go with it, and
 the id of a place whose record was kept out, or of a neighbour that was, is not written anywhere else either.
+So it is with any reference: one that names a record, a thing or a place of content that may not appear is left
+out of whatever names it. Words are their author's: what somebody wrote into public text is public.
 With no conversation at hand, a record someone else left for the agent in a private place is one line: who,
 and the id of the place.
 """
@@ -44,7 +46,16 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from harness_agent.places.world_substrate import USED, WROTE, WROTE_IN, WorldEvent, WorldWrite, declared_use, declared_write
+from harness_agent.places.world_substrate import (
+    USED,
+    WROTE,
+    WROTE_IN,
+    WorldEvent,
+    WorldWrite,
+    declared_place,
+    declared_use,
+    declared_write,
+)
 
 EVERYONE = "*"
 
@@ -294,7 +305,7 @@ class _AtHand:
 
     def belongs(self, ev: WorldEvent, who: str) -> bool | None:
         """Whether a record belongs to the conversation at hand; ``None`` when it does not say where it belongs."""
-        wrote, wrote_in = declared_write(ev) or ((), "")
+        wrote, wrote_in = (declared_write(ev) or ((), ""))[0], declared_place(ev)
         if self._names_it((wrote_in, *wrote)) or wrote_in == self.place_id:
             return True
         if wrote_in:
@@ -311,7 +322,7 @@ class _AtHand:
         if self.conversation_id or who in ("", self.agent_id):
             return ""
         addressed = all(_readable(vis) and not {self.agent_id, EVERYONE}.isdisjoint(vis) for vis in _visibilities(ev))
-        return (declared_write(ev) or ((), ""))[1] if addressed else ""
+        return declared_place(ev) if addressed else ""
 
 
 def _at_hand(agent_id: str, place_id: str, conversation: Conversation | None) -> _AtHand:
@@ -322,6 +333,14 @@ def _at_hand(agent_id: str, place_id: str, conversation: Conversation | None) ->
 def record_appears(ev: WorldEvent, who: str | None, agent_id: str, place_id: str, conversation: Conversation | None) -> bool:
     """Whether ``build_model_input`` writes a record that arrived, for an agent at ``place_id`` in ``conversation``."""
     return _at_hand(agent_id, place_id, conversation).shows_record(ev, who)
+
+
+def ids_of(ev: WorldEvent) -> set[str]:
+    """The ids by which something else can point at a record: its own, those of what it left, and the place it is
+    in, which its object also spells without the leading kind (``talk:7`` and ``7``)."""
+    wrote, place = (declared_write(ev) or ((), ""))[0], declared_place(ev)
+    bare = {text for text in _strings(ev.payload) if text and place == f"{place.split(':')[0]}:{text}"}
+    return {ev.event_id, *wrote, *bare, *([place] if place else ())}
 
 
 # -- instructions about behaviour -----------------------------------------------------------
@@ -517,8 +536,8 @@ class _Writer:
     words: Mapping[str, str]
     # Names of the arguments the offered actions take: spelled as they are, since acting needs them.
     argument_names: frozenset[str]
-    # The ids of the other places that were kept out, or whose records were.
-    kept_out_places: frozenset[str]
+    # The ids of what is kept out: other places, and the records and things of content that may not appear.
+    kept_out_ids: frozenset[str]
 
     def section(self, title: str, lines: Sequence[str]) -> str:
         return "\n".join([f"## {title}", *lines])
@@ -542,12 +561,12 @@ class _Writer:
                 return None
             parts = {str(k): self.kept(v, who=who, inside=inside, kept_out=kept_out)
                      for k, v in sorted(value.items(), key=lambda field: str(field[0]))
-                     if k not in _BOOKKEEPING and k not in self.kept_out_places}
+                     if k not in _BOOKKEEPING and k not in self.kept_out_ids}
             return {k: v for k, v in parts.items() if v is not None} or None
         if isinstance(value, (list, tuple)):
             parts = [self.kept(v, who=who, inside=inside, kept_out=kept_out) for v in value]
             return [v for v in parts if v is not None] or None
-        return None if value == "" or (isinstance(value, str) and value in self.kept_out_places) else value
+        return None if value == "" or (isinstance(value, str) and value in self.kept_out_ids) else value
 
     def _scalar(self, value: Any) -> str:
         return self.words["yes" if value else "no"] if isinstance(value, bool) else str(value)
@@ -606,12 +625,12 @@ class _Writer:
         if kept is not None:
             out += self.lines(kept, "  ")
         if not kept_out:
-            wrote, wrote_in = declared_write(ev) or ((), "")
+            wrote, wrote_in = (declared_write(ev) or ((), ""))[0], declared_place(ev)
             used = declared_use(ev)
             named = {*wrote, wrote_in, *used}
             about = [t for t in dict.fromkeys((*ev.target_ids, *ev.uris)) if t not in named]
             for label, ids in (("left", wrote), ("left_in", (wrote_in,)), ("used", used), ("about", about)):
-                written = [_one_line(i) for i in ids if i and i not in self.kept_out_places]
+                written = [_one_line(i) for i in ids if i and i not in self.kept_out_ids]
                 if written:
                     out.append(f"  - {w[label]}{w['colon']}{w['comma'].join(written)}")
         return head, "".join("\n" + line for line in out)
@@ -663,8 +682,14 @@ def build_model_input(
     own_writes: Sequence[WorldWrite] = (),
     conversation: Conversation | None = None,
     actions: Sequence[DeclaredAction] = (),
+    known: Sequence[Arrival] = (),
+    gone: Iterable[str] = (),
 ) -> ModelInput:
     """What the model is given, from the seven inputs of the design and nothing else.
+
+    ``known`` is every record there is and ``gone`` the ids of things that are no longer where they were left.
+    Nothing of them is written: they say which ids, wherever something that appears names them, are those of
+    content that may not appear, and those are left out.
 
     ``own_writes`` may be any writes: only this agent's own, without a follow-up, that touch the place or a
     neighbour are written. Raises ``BehaviourInstructionError`` when the system text or an action's declaration
@@ -694,9 +719,14 @@ def build_model_input(
     offered = tuple(a for a in actions if a.object_id in shown_ids)
     w = _WORDS[language]
     given = [*((a.event, a.who) for a in arrived), *((own.event, own.writer) for own in own_writes)]
-    places = {(declared_write(ev) or ((), ""))[1] for ev, who in given if at.conversation_id and not at.shows_record(ev, who)}
-    places |= {n.id for n in neighbours if n.id not in shown_ids}
-    writer = _Writer(at, w, frozenset(name for a in offered for name in a.parameters["properties"]), frozenset(places - {"", at.conversation_id, at.place_id}))
+    kept_out = {declared_place(ev) for ev, who in given if at.conversation_id and not at.shows_record(ev, who)}
+    kept_out |= {n.id for n in neighbours if n.id not in shown_ids}
+    kept_out |= {i for a in known if not at.shows_record(a.event, a.who) for i in ids_of(a.event)}
+    # What a record that appears left may be named, whatever else names it.
+    kept_out -= {i for a in known if at.shows_record(a.event, a.who) for i in ids_of(a.event)}
+    kept_out |= set(gone)
+    writer = _Writer(at, w, frozenset(name for a in offered for name in a.parameters["properties"]),
+                     frozenset(kept_out - {"", at.conversation_id, at.place_id}))
 
     sections = [writer.section(w["identity"], [
         writer.heading(w["name"], identity.name), writer.heading(w["id"], me), identity.description,
@@ -717,7 +747,7 @@ def build_model_input(
         sections.append(writer.section(w["arrived"], writer.recent(blocks)))
     lines: list[str] = []
     for n in neighbours:
-        if n.id in shown_ids and n.id not in writer.kept_out_places:
+        if n.id in shown_ids and n.id not in writer.kept_out_ids:
             state = writer.state(n)
             lines.append(f"- {_one_line(n.id)}" + ("" if state is None else f"{w['colon']}{writer.inline(state)}"))
     if lines:
@@ -835,6 +865,7 @@ __all__ = [
     "Shown",
     "audience_at_hand",
     "build_model_input",
+    "ids_of",
     "may_appear",
     "read_answer",
     "record_appears",
