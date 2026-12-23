@@ -39,7 +39,8 @@
 .tk-pic i { position:absolute; right:-2px; top:-2px; width:9px; height:9px; }
 .tk-head { flex:none; min-height:48px; padding:0 17px; border-bottom:1px solid var(--tk-edge); gap:8px; }
 .tk-head strong { font:600 var(--fs-14) var(--ar-display); }
-.tk-head .tk-icon { margin-left:auto; }
+.tk-head small { flex:none; }
+.tk-head .tk-icon { flex:none; margin-left:auto; }
 .tk-flow { position:relative; flex:1; min-height:0; display:flex; }
 .tk-feed { outline:0; overflow-anchor:none; padding:14px 22px; user-select:text; }
 .tk-rows { max-width:880px; margin:0 auto; }

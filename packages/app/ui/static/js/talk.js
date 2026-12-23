@@ -138,7 +138,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         return `<button type="button" class="tk-thread${t.pinned ? ' tk-pin' : ''}" aria-current="${current === t}">
             <span class="tk-pic">${thumb(t)}${n && t.muted ? '<i></i>' : ''}</span>
             <span class="tk-summary">
-              <span><b>${esc(t.name)}</b><time>${esc(when(t.time, { age: true, brief: true }))}</time></span>
+              <span><b title="${esc(t.name)}">${esc(t.name)}</b><time>${esc(when(t.time, { age: true, brief: true }))}</time></span>
               <span><small>${intro ? `<em>${intro} </em>` : ''}${n && t.muted && !intro ? tt('[' + n + '条] ', '[' + n + '] ') : ''}${esc(t.draft || t.preview)}</small>
               ${t.muted ? `<span class="tk-muted" role="img" aria-label="${tt('已静音','Muted')}">${icon('mute', 13)}</span>` : n ? `<em class="tk-count">${n > 99 ? '99+' : n}</em>` : ''}</span>
             </span></button>`
@@ -200,7 +200,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const t = current
         find('.tk-column').hidden = !t
         if (!t) { rows.replaceChildren(); return }
-        find('.tk-head strong').textContent = t.name
+        find('.tk-head strong').textContent = find('.tk-head strong').title = t.name
         find('.tk-head small').textContent = t.error ? tt('加载失败 · 点击重试','Unable to load · Retry') :
             t.group ? t.members.length ? tt(`${t.members.length} 人`,`${t.members.length} members`) : '' : t.live ? tt('正在输入…','Typing…') :
                 t.busy ? tt('专注中','Busy') : sleeping.has(t.id) ? tt('睡眠中','Asleep') : t.status || ''
@@ -720,14 +720,14 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const inside = t.group ? t.members : [], out = new Set(removable(t.access))
         const member = p => {
             const me = p.id === 'owner', row = byId(p.id) || p, name = me ? owner() : label(p)
-            return `<li><button type="button"${me ? ' disabled' : ` data-person="${esc(p.id)}"`}>${me ? `<span class="tk-owner">${esc([...name][0])}</span>` : tile(row,28)}<span>${esc(name)}</span></button>
+            return `<li><button type="button"${me ? ' disabled' : ` data-person="${esc(p.id)}"`}>${me ? `<span class="tk-owner">${esc([...name][0])}</span>` : tile(row,28)}<span title="${esc(name)}">${esc(name)}</span></button>
                 ${out.has(p.id) ? `<button type="button" class="tk-icon" data-expel="${esc(p.id)}" aria-label="${tt('移出','Remove')} ${esc(name)}">${icon('close',11)}</button>` : ''}</li>`
         }
         const about = t.group ? tt(`${inside.length} 人`,`${inside.length} members`) : bot ? modelLabel({ provider:bot.model_provider, model:bot.model, model_name:bot.model_name }) : ''
         const rename = t.group && t.access && t.access.can_manage !== false
         const parts = [
             `<div class="tk-card">${t.group ? `<span class="tk-pic">${thumb(t)}</span>` : tile(bot || t,56)}
-              <div><strong>${esc(t.name)}</strong><small>${esc(about)}</small></div>
+              <div><strong title="${esc(t.name)}">${esc(t.name)}</strong><small>${esc(about)}</small></div>
               ${rename ? btn('rename','edit',tt('重命名','Rename')) : ''}</div>
              <div class="tk-keys">${key('history','search',tt('搜索','Search'))}${key('mute','mute',tt('静音','Mute'),t.muted)}${key('pin','pin',tt('置顶','Pin'),t.pinned)}${t.group ? '' : key('workspace','folder',tt('工作区','Workspace'))}</div>`,
             kinds + (t.group ? t.access?.can_manage ? go('bind','folder',tt('工作区','Workspace'),app.life?.places?.find(p => p.id === workspace)?.title || workspace || tt('未绑定','Not linked')) : ''
