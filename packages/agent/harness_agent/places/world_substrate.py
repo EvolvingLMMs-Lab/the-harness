@@ -655,7 +655,13 @@ def declared_use(ev: WorldEvent) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class WorldWrite:
-    """One write: the record, who did it, in which burst, what it left and where, and its first follow-up."""
+    """One write: the record, who did it, in which burst, what it left and where, and its follow-up.
+
+    ``first_follow_up`` is the earliest record that is a follow-up of it, and ``followed_since`` the
+    record with whose arrival it first had one; both are ``None`` while it has none. They differ when
+    the first follow-up is the writer's own use, which counts only from the moment someone else
+    followed what that use led to.
+    """
 
     event: WorldEvent
     writer: str
@@ -663,6 +669,7 @@ class WorldWrite:
     wrote: tuple[str, ...]
     wrote_in: str
     first_follow_up: WorldEvent | None
+    followed_since: WorldEvent | None
 
 
 def _failed(ev: WorldEvent) -> bool:
@@ -739,128 +746,180 @@ def _traces(ordered: Sequence[WorldEvent], by_id: Mapping[str, WorldEvent]) -> d
     return traces
 
 
-def _writer_of(ev: WorldEvent, traces: Mapping[str, _Trace]) -> str | None:
-    """The agent whose write the record is: it declared something left and a known agent did it."""
-    doer = traces[ev.event_id][0]
-    if doer is None or doer == _OUTSIDE or declared_write(ev) is None:
-        return None
-    return doer[1]
+def _can_follow(write: WorldEvent, ev: WorldEvent, traces: Mapping[str, _Trace]) -> bool:
+    """What any follow-up needs: it came after the write, it succeeded, and it is known who did it."""
+    # After it: later in the record, and its own time not earlier than the write's.
+    return ev.seq > write.seq and ev.ts >= write.ts and not _failed(ev) and traces[ev.event_id][0] is not None
 
 
-def _is_follow_up(
+def _touched_by_another(
     write: WorldEvent,
     wrote: tuple[str, ...],
     wrote_in: str,
     ev: WorldEvent,
     traces: Mapping[str, _Trace],
 ) -> bool:
-    """Whether ``ev`` is a follow-up of the write ``write``, which left ``wrote`` in ``wrote_in``."""
-    # After it: later in the record, and its own time not earlier than the write's.
-    if ev.seq <= write.seq or ev.ts < write.ts:
+    """Whether ``ev`` is someone else's record that touched what the write ``write`` left.
+
+    By its cause (the write itself, or a cause that cites a thing the write left), by being about a
+    thing the write left, or by adding content to one of those things, under one of them, or in the
+    place the write is in.
+    """
+    if not _can_follow(write, ev, traces) or traces[ev.event_id][0] == traces[write.event_id][0]:
         return False
-    # It succeeded.
-    if _failed(ev):
-        return False
-    # It is known who did it.
-    doer, burst = traces[ev.event_id]
-    if doer is None:
-        return False
-    writer, written_in = traces[write.event_id]
-    used = declared_use(ev)
-    if doer == writer:
-        # The writer itself: in another burst, both bursts known, and it declares it used the thing.
-        return (
-            written_in is not None
-            and burst is not None
-            and burst != written_in
-            and any(token in wrote for token in used)
-        )
-    # Someone else touched it: by its cause (the write itself, or a cause that cites a thing the write
-    # left), by being about a thing the write left, or by adding content to one of those things, under
-    # one of them, or in the place the write is in.
     cause = ev.caused_by
     cited = cause is not None and (
         cause["ref_id"] == write.event_id
         or (cause["kind"] in _CITING_KINDS and cause["ref_id"] in wrote)
     )
     left, place = declared_write(ev) or ((), "")
-    named = any(token in wrote for token in (*ev.target_ids, *ev.uris, *used, *left, place))
+    named = any(token in wrote for token in (*ev.target_ids, *ev.uris, *declared_use(ev), *left, place))
     return cited or named or (bool(wrote_in) and place == wrote_in)
 
 
+def _used_by_the_writer(
+    write: WorldEvent, wrote: tuple[str, ...], ev: WorldEvent, traces: Mapping[str, _Trace]
+) -> bool:
+    """Whether ``ev`` is the writer's own record, in another burst, that declares it used a thing the write left.
+
+    Both bursts must be known. Such a use is a follow-up only once the burst that used the thing has
+    itself left something that has a follow-up (``_Judgement``).
+    """
+    (writer, written_in), (doer, burst) = traces[write.event_id], traces[ev.event_id]
+    return (
+        _can_follow(write, ev, traces)
+        and doer == writer
+        and written_in is not None
+        and burst is not None
+        and burst != written_in
+        and any(token in wrote for token in declared_use(ev))
+    )
+
+
+class _Judgement:
+    """Every write among the records and, for each, whether and since when it has a follow-up.
+
+    A write has a follow-up when someone else touched what it left, or when the writer used it in
+    another burst and that burst, from the use on, left something that itself has a follow-up. So a
+    chain of the writer's own uses counts only from the record with which someone else followed its
+    far end, and then for every link back.
+    """
+
+    def __init__(self, events: Iterable[WorldEvent]) -> None:
+        self.ordered = sorted(events, key=lambda e: e.seq)
+        by_id = {e.event_id: e for e in self.ordered}
+        self.traces = _traces(self.ordered, by_id)
+        self.writes: dict[str, tuple[WorldEvent, tuple[str, ...], str]] = {}
+        self.writers: dict[str, str] = {}
+        # (writer, burst) -> its writes, in record order.
+        self.left_in_burst: dict[tuple[str, str], list[str]] = {}
+        by_another: dict[str, WorldEvent] = {}
+        own_uses: dict[str, list[WorldEvent]] = {}
+        # Writes nobody else has touched yet, by each thing they left and by place and writer.
+        open_by_thing: dict[str, list[str]] = {}
+        open_by_place: dict[str, dict[str, list[str]]] = {}
+
+        def still_open(index: dict[str, list[str]], key: str) -> list[str]:
+            kept = [wid for wid in index.get(key, ()) if wid not in by_another]
+            if kept:
+                index[key] = kept
+            else:
+                index.pop(key, None)
+            return kept
+
+        for ev in self.ordered:
+            doer, burst = self.traces[ev.event_id]
+            left, place = declared_write(ev) or ((), "")
+            # Every write this record could follow; the two predicates decide.
+            candidates: list[str] = []
+            cause = ev.caused_by
+            pointed = {*ev.target_ids, *ev.uris, *declared_use(ev), *left, place}
+            if cause is not None:
+                if cause["ref_id"] in self.writes:
+                    candidates.append(cause["ref_id"])
+                if cause["kind"] in _CITING_KINDS:
+                    pointed.add(cause["ref_id"])
+            for token in sorted(pointed):
+                candidates.extend(still_open(open_by_thing, token))
+            if place:
+                by_writer = open_by_place.get(place, {})
+                # Adding content in a place touches the writes of others there, never the doer's own.
+                for other in [w for w in by_writer if doer != ("actor", w)]:
+                    candidates.extend(still_open(by_writer, other))
+            for wid in dict.fromkeys(candidates):
+                if wid in by_another:
+                    continue
+                write, wrote, wrote_in = self.writes[wid]
+                if _touched_by_another(write, wrote, wrote_in, ev, self.traces):
+                    by_another[wid] = ev
+                elif _used_by_the_writer(write, wrote, ev, self.traces):
+                    own_uses.setdefault(wid, []).append(ev)
+            if doer is not None and doer != _OUTSIDE and left:
+                self.writes[ev.event_id] = (ev, left, place)
+                self.writers[ev.event_id] = doer[1]
+                if burst is not None:
+                    self.left_in_burst.setdefault((doer[1], burst), []).append(ev.event_id)
+                for thing in left:
+                    open_by_thing.setdefault(thing, []).append(ev.event_id)
+                if place:
+                    open_by_place.setdefault(place, {}).setdefault(doer[1], []).append(ev.event_id)
+
+        # A use points only to writes recorded at or after it, so the latest writes are settled first.
+        self.first: dict[str, WorldEvent] = {}
+        self.since: dict[str, WorldEvent] = {}
+        for wid in reversed(self.writes):
+            # (the follow-up, the record since which it counts as one)
+            found = [(other, other) for other in (by_another.get(wid),) if other is not None]
+            for use in own_uses.get(wid, ()):
+                grounded = self.grounded_since(use)
+                if grounded is not None:
+                    found.append((use, grounded))
+            if found:
+                self.first[wid] = min((follow_up for follow_up, _ in found), key=lambda e: e.seq)
+                self.since[wid] = min((since for _, since in found), key=lambda e: e.seq)
+
+    def grounded_since(self, use: WorldEvent) -> WorldEvent | None:
+        """The record since which the burst of ``use`` has, from the use on, left something with a follow-up."""
+        doer, burst = self.traces[use.event_id]
+        if doer is None or burst is None:
+            return None
+        since = [
+            self.since[wid]
+            for wid in self.left_in_burst.get((doer[1], burst), ())
+            if self.writes[wid][0].seq >= use.seq and wid in self.since
+        ]
+        return min(since, key=lambda e: e.seq) if since else None
+
+    def is_follow_up(self, wid: str, ev: WorldEvent) -> bool:
+        write, wrote, wrote_in = self.writes[wid]
+        if _touched_by_another(write, wrote, wrote_in, ev, self.traces):
+            return True
+        return _used_by_the_writer(write, wrote, ev, self.traces) and self.grounded_since(ev) is not None
+
+
 def world_writes(events: Iterable[WorldEvent]) -> list[WorldWrite]:
-    """Every write among ``events``, in record order, each with its first follow-up.
+    """Every write among ``events``, in record order, each with its follow-up as the records stand.
 
     A write is a record that declared something left and that a known agent did, by its own action or
-    by something its action set going. A later record is a follow-up of it under ``_is_follow_up``.
-    Only the records are read: the generic event fields and the declared fields, never anything
-    specific to an object.
+    by something its action set going. Whether it has a follow-up can change from none to one as
+    records arrive, never back. Only the records are read: the generic event fields and the declared
+    fields, never anything specific to an object.
     """
-    ordered = sorted(events, key=lambda e: e.seq)
-    by_id = {e.event_id: e for e in ordered}
-    traces = _traces(ordered, by_id)
-    writes: dict[str, tuple[WorldEvent, tuple[str, ...], str]] = {}
-    writers: dict[str, str] = {}
-    first: dict[str, WorldEvent] = {}
-    # Writes still without a follow-up, by each thing they left and by place and writer.
-    open_by_thing: dict[str, list[str]] = {}
-    open_by_place: dict[str, dict[str, list[str]]] = {}
-
-    def still_open(index: dict[str, list[str]], key: str) -> list[str]:
-        kept = [wid for wid in index.get(key, ()) if wid not in first]
-        if kept:
-            index[key] = kept
-        else:
-            index.pop(key, None)
-        return kept
-
-    for ev in ordered:
-        left, place = declared_write(ev) or ((), "")
-        # Every write this record could touch; `_is_follow_up` decides.
-        candidates: list[str] = []
-        cause = ev.caused_by
-        pointed = {*ev.target_ids, *ev.uris, *declared_use(ev), *left, place}
-        if cause is not None:
-            if cause["ref_id"] in writes:
-                candidates.append(cause["ref_id"])
-            if cause["kind"] in _CITING_KINDS:
-                pointed.add(cause["ref_id"])
-        for token in sorted(pointed):
-            candidates.extend(still_open(open_by_thing, token))
-        if place:
-            by_writer = open_by_place.get(place, {})
-            doer = traces[ev.event_id][0]
-            # Adding content in a place touches the writes of others there, never the doer's own.
-            for other in [w for w in by_writer if doer != ("actor", w)]:
-                candidates.extend(still_open(by_writer, other))
-        for wid in candidates:
-            if wid not in first and _is_follow_up(*writes[wid], ev, traces):
-                first[wid] = ev
-        writer = _writer_of(ev, traces)
-        if writer is not None:
-            writes[ev.event_id] = (ev, left, place)
-            writers[ev.event_id] = writer
-            for thing in left:
-                open_by_thing.setdefault(thing, []).append(ev.event_id)
-            if place:
-                open_by_place.setdefault(place, {}).setdefault(writer, []).append(ev.event_id)
+    judged = _Judgement(events)
     return [
-        WorldWrite(w, writers[wid], traces[wid][1], wrote, wrote_in, first.get(wid))
-        for wid, (w, wrote, wrote_in) in writes.items()
+        WorldWrite(w, judged.writers[wid], judged.traces[wid][1], wrote, wrote_in,
+                   judged.first.get(wid), judged.since.get(wid))
+        for wid, (w, wrote, wrote_in) in judged.writes.items()
     ]
 
 
 def follow_ups(events: Iterable[WorldEvent], write: WorldEvent | str) -> tuple[WorldEvent, ...]:
     """Every record among ``events`` that is a follow-up of ``write`` (a record or its id), in record order."""
-    ordered = sorted(events, key=lambda e: e.seq)
-    by_id = {e.event_id: e for e in ordered}
+    judged = _Judgement(events)
     write_id = write if isinstance(write, str) else write.event_id
-    recorded = by_id.get(write_id)
-    traces = _traces(ordered, by_id)
-    if recorded is None or _writer_of(recorded, traces) is None:
+    if write_id not in judged.writes:
         raise ValueError(f"event {write_id!r} is not a recorded write")
-    wrote, wrote_in = declared_write(recorded) or ((), "")
-    return tuple(ev for ev in ordered if _is_follow_up(recorded, wrote, wrote_in, ev, traces))
+    return tuple(ev for ev in judged.ordered if judged.is_follow_up(write_id, ev))
 
 
 def write_follow_up_counts(events: Iterable[WorldEvent]) -> dict[str, tuple[int, int]]:
@@ -868,7 +927,7 @@ def write_follow_up_counts(events: Iterable[WorldEvent]) -> dict[str, tuple[int,
     counts: dict[str, tuple[int, int]] = {}
     for write in world_writes(events):
         made, followed = counts.get(write.event.source_id, (0, 0))
-        counts[write.event.source_id] = (made + 1, followed + (write.first_follow_up is not None))
+        counts[write.event.source_id] = (made + 1, followed + (write.followed_since is not None))
     return counts
 
 

@@ -538,6 +538,11 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         self.assertEqual(cmt.data["used"], [plain.data["moment_id"]])  # what it cites, not the moment it sits under
         uncited, _ = self._act("astra", "comment_moment", {"moment_id": mid, "text": "nice"}, "w-2")
         self.assertNotIn("used", uncited.data)
+        answer, _ = self._act(
+            "carbon", "comment_moment", {"moment_id": mid, "text": "thanks", "reply_to_id": uncited.data["comment"]["id"]},
+            "w-3",
+        )
+        self.assertEqual(answer.data["used"], [uncited.data["comment"]["id"]])  # a reply cites what it replies to
 
         self._act("carbon", "create_room", {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}, "w-1")
         on_sent = {"chat_id": "main", "target_message_id": sent.data["id"], "reaction": "ok"}
@@ -631,7 +636,8 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         self.assertEqual(follow_ups(events(), note_ev), ())
         self.assertEqual(follow_ups(events(), room_ev), ())
         self.assertEqual({w.first_follow_up for w in world_writes(events())}, {None})
-        # Citing the moment and the message from somewhere else, in another wake, is using them.
+        # Citing the moment and the message from somewhere else, in another wake, is using them; it
+        # counts from the moment someone else follows what that wake left.
         cited, cited_ev = self._act(
             "carbon",
             "publish_moment",
@@ -639,12 +645,24 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
             "w-20",
         )
         self.assertEqual(cited.data["used"], [mid, note.data["id"]])
+        own_reply, _ = self._act(  # replying to its own comment, like citing itself, grounds nothing
+            "carbon", "comment_moment", {"moment_id": mid, "text": "and more", "target_ids": [mid]}, "w-22"
+        )
+        self.assertEqual(own_reply.data["used"], [mid])
+        self.assertEqual(follow_ups(events(), pub_ev), ())
+        self.assertEqual(follow_ups(events(), note_ev), ())
+        self.assertEqual({w.followed_since for w in world_writes(events())}, {None})
+        _, liked_ev = self._act("astra", "like_moment", {"moment_id": cited.data["moment_id"]}, "w-23")
+        self.assertEqual(follow_ups(events(), cited_ev), (liked_ev,))
         self.assertEqual(follow_ups(events(), pub_ev), (cited_ev,))
         self.assertEqual(follow_ups(events(), note_ev), (cited_ev,))
         self.assertEqual(follow_ups(events(), room_ev), ())
-        # The same citation in the wake that wrote them is not.
-        fresh, fresh_ev = self._act("carbon", "publish_moment", {"text": "fresh"}, "w-21")
-        self._act("carbon", "publish_moment", {"text": "see above", "target_ids": [fresh.data["moment_id"]]}, "w-21")
+        # The same citation in the wake that wrote them is not, even when it is picked up.
+        fresh, fresh_ev = self._act("carbon", "publish_moment", {"text": "fresh"}, "w-24")
+        above, _ = self._act(
+            "carbon", "publish_moment", {"text": "see above", "target_ids": [fresh.data["moment_id"]]}, "w-24"
+        )
+        self._act("astra", "like_moment", {"moment_id": above.data["moment_id"]}, "w-25")
         self.assertEqual(follow_ups(events(), fresh_ev), ())
 
     def test_contact_dm_and_moments_struct_links_persist_and_survive_decay(self) -> None:

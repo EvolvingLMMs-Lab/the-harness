@@ -212,7 +212,12 @@ class CommandTests(Base):
         w.term.act("opus", "list_files", {}, caused_by=later)
         self.assertEqual(follow_ups(w.sub.events_since(), write.event), ())
         w.term.act("opus", "read_file", {"path": "plan.md"}, caused_by=later)
-        self.assertEqual(follow_ups(w.sub.events_since(), write.event), (w.sub.events_since()[-1],))
+        read = w.sub.events_since()[-1]
+        self.assertEqual(follow_ups(w.sub.events_since(), write.event), ())  # read, but it has led nowhere yet
+        w.term.act("opus", "write_file", {"path": "summary.md", "content": "from the plan"}, caused_by=later)
+        self.assertEqual(follow_ups(w.sub.events_since(), write.event), ())  # left something nobody has picked up
+        w.term.act("sonnet", "read_file", {"path": "summary.md"}, caused_by={"kind": "wake", "ref_id": "wake-s"})
+        self.assertEqual(follow_ups(w.sub.events_since(), write.event), (read,))
 
     def test_a_failing_command_still_declares_the_files_it_wrote(self) -> None:
         w = self.world()
@@ -240,11 +245,18 @@ class CommandTests(Base):
         w = self.world()
         w.term.act("opus", "write_file", {"path": "plan.md", "content": "v1"}, caused_by=WAKE)
         w.term.act("opus", "read_file", {"path": "plan.md"}, caused_by=WAKE)  # the same wake
-        self.assertEqual([x.first_follow_up for x in world_writes(w.sub.events_since())], [None])
-        w.term.act("opus", "read_file", {"path": "plan.md"}, caused_by={"kind": "wake", "ref_id": "wake-2"})
-        (write,) = world_writes(w.sub.events_since())
-        self.assertEqual((write.wrote, write.wrote_in), ((w.uri("plan.md"),), ""))
-        self.assertEqual(write.first_follow_up.seq, w.disk_events()[-1]["seq"])
+        w.term.act("opus", "write_file", {"path": "draft.md", "content": "from the plan"}, caused_by=WAKE)
+        w.term.act("sonnet", "read_file", {"path": "draft.md"}, caused_by={"kind": "wake", "ref_id": "wake-s1"})
+        plan, draft = world_writes(w.sub.events_since())
+        self.assertEqual((plan.wrote, plan.wrote_in, plan.first_follow_up), ((w.uri("plan.md"),), "", None))
+        self.assertIsNotNone(draft.first_follow_up)
+        later = {"kind": "wake", "ref_id": "wake-2"}
+        w.term.act("opus", "read_file", {"path": "plan.md"}, caused_by=later)
+        read = w.sub.events_since()[-1]
+        w.term.act("opus", "write_file", {"path": "report.md", "content": "from the plan"}, caused_by=later)
+        w.term.act("sonnet", "read_file", {"path": "report.md"}, caused_by={"kind": "wake", "ref_id": "wake-s2"})
+        plan = world_writes(w.sub.events_since())[0]
+        self.assertEqual((plan.first_follow_up, plan.followed_since), (read, w.sub.events_since()[-1]))
 
     def test_malformed_requests_are_recorded_and_run_nothing(self) -> None:
         w = self.world()
@@ -454,8 +466,9 @@ class BackgroundTests(Base):
                          ("object.exogenous", "", "opus", "wake-1", (w.uri("result.csv"),)))
         self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 0)})
         w.term.act("opus", "read_file", {"path": "result.csv"}, caused_by=WAKE)  # the burst that started it
-        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 0)})
         w.term.act("opus", "read_file", {"path": "result.csv"}, caused_by={"kind": "wake", "ref_id": "wake-2"})
+        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 0)})  # her own reads alone
+        w.term.act("sonnet", "read_file", {"path": "result.csv"}, caused_by={"kind": "wake", "ref_id": "wake-s"})
         (write,) = world_writes(w.sub.events_since())
         self.assertEqual(write.first_follow_up, w.sub.events_since()[-1])
         self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 1)})

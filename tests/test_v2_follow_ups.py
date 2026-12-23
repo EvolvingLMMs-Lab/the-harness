@@ -3,9 +3,9 @@
 A write is a record a known agent did whose object declared something left (`data["wrote"]`,
 `data["wrote_in"]`). A later record is a follow-up of it when it came after it, succeeded, was done by
 someone the records name, and touched what the write left: anyone else by pointing at it or adding
-content there, the writer only in another known burst and by declaring that it used the thing
-(`data["used"]`). The share of an object's writes that got a follow-up is the sixth channel of the
-`ObjectiveBroadcastField`.
+content there, the writer only in another known burst, by declaring that it used the thing
+(`data["used"]`), and once that burst has left something that itself has a follow-up. The share of
+an object's writes that got a follow-up is the sixth channel of the `ObjectiveBroadcastField`.
 
 Everything runs on a real `SharedSubstrate` with one generic object (`Shelf`) that knows nothing of
 conversations or files: the judgement reads the generic event fields and the two declared fields only.
@@ -141,6 +141,17 @@ class World:
         """Content from outside lands in a place: marked as arriving from outside, nobody's action here."""
         return self.record([], {"kind": "exogenous", "ref_id": ref}, data={"wrote": things, "wrote_in": place})
 
+    def used_and_passed_on(self, actor: str, about: list[str], cause: dict[str, str]) -> WorldEvent:
+        """`actor` takes the things in, leaves a result in the same burst, and someone else picks that up.
+
+        Returns the record of the taking in: a use of the things that led on to another party.
+        """
+        used = self.look(actor, about, cause)
+        result = f"result-{used.event_id}"
+        self.put(actor, [result], after(used))
+        self.touch(f"reader-of-{actor}", [result], {"kind": "wake", "ref_id": f"wake-for-{result}"})
+        return used
+
     def follow_ups(self, write: WorldEvent) -> list[str]:
         return [ev.event_id for ev in follow_ups(self.sub.events_since(), write)]
 
@@ -223,10 +234,14 @@ class WhoDidItTests(Base):
             ev(6, "loop-a", "", {"kind": "event", "ref_id": "loop-b"}, about=("note-1",)),  # a loop names nobody
             ev(7, "loop-b", "", {"kind": "event", "ref_id": "loop-a"}, about=("note-1",)),
             ev(8, "used-early", "", {"kind": "event", "ref_id": "used-late"}, about=("note-1",)),
-            ev(9, "used-late", "alice", wake(3)),  # the writer's, another burst: the record before it is a use
+            # The writer's, another burst: the record before it is a use, and the burst leaves a result.
+            ev(9, "used-late", "alice", wake(3), action="put", data={"wrote": ["result-1"]}),
+            ev(10, "picked-up", "bob", wake(4), about=("result-1",)),
         ]
         self.assertEqual([e.event_id for e in follow_ups(records, write)], ["early", "used-early"])
-        (only,) = world_writes(records)
+        without_bob = records[:-1]
+        self.assertEqual([e.event_id for e in follow_ups(without_bob, write)], ["early"])
+        only = world_writes(records)[0]
         self.assertEqual((only.writer, only.burst, only.first_follow_up.event_id), ("alice", "wake-1", "early"))
 
 
@@ -247,10 +262,9 @@ class WhichBurstTests(Base):
         w = self.world()
         note = w.put("alice", ["note-1"], wake(1))
         w.look("alice", ["note-1"], after(note))
-        later = w.look("alice", ["note-1"], wake(2))
-        deeper = w.look("alice", ["note-1"], after(later))  # further down the later burst
-        self.assertEqual(w.follow_ups(note), [later.event_id, deeper.event_id])
-        self.assertEqual(w.counts(), {"shelf": (1, 1)})
+        later = w.used_and_passed_on("alice", ["note-1"], wake(2))  # a use that led on to someone else
+        self.assertEqual(w.follow_ups(note), [later.event_id])
+        self.assertEqual(w.counts(), {"shelf": (2, 2)})  # the note, and the result of using it
 
     def test_a_burst_is_the_wake_traced_back_to_never_the_label_of_what_triggered_it(self) -> None:
         # Finding A: the same feed or timer id seen twice is two activations; its label identifies no burst.
@@ -268,8 +282,8 @@ class WhichBurstTests(Base):
         self.assertEqual(w.follow_ups(fed), [])
         # The same triggers under two wake ids are two known bursts.
         woken = w.put("alice", ["note-3"], wake(1))
-        w.look("alice", ["note-3"], wake(1))
-        again = w.look("alice", ["note-3"], wake(2))
+        w.used_and_passed_on("alice", ["note-3"], wake(1))
+        again = w.used_and_passed_on("alice", ["note-3"], wake(2))
         self.assertEqual(w.follow_ups(woken), [again.event_id])
 
     def test_a_cause_that_resolves_to_a_record_links_to_it_whatever_its_kind(self) -> None:
@@ -303,7 +317,7 @@ class WhichBurstTests(Base):
         w.look("bob", ["note-2"], {"kind": "peer", "ref_id": note.event_id})
         self.assertEqual(w.follow_ups(made), [])
         # Traced to a wake of his own, the burst is known.
-        own = w.look("bob", ["note-2"], wake(4))
+        own = w.used_and_passed_on("bob", ["note-2"], wake(4))
         self.assertEqual(w.follow_ups(made), [own.event_id])
 
     def test_a_cause_pointing_at_a_missing_record_leaves_the_burst_unknown(self) -> None:
@@ -356,12 +370,12 @@ class WhatAWriteIsTests(Base):
         (write,) = world_writes(w.sub.events_since())
         self.assertEqual((write.event, write.writer, write.burst, write.wrote), (ended, "alice", "wake-1", ("out-1",)))
         self.assertEqual(w.counts(), {"shelf": (1, 0)})
-        w.look("alice", ["out-1"], wake(1))  # her own, in the burst that started it
+        w.used_and_passed_on("alice", ["out-1"], wake(1))  # her own, in the burst that started it
         self.assertEqual(w.follow_ups(ended), [])
-        later = w.look("alice", ["out-1"], wake(2))  # she comes back for the result in another burst
+        later = w.used_and_passed_on("alice", ["out-1"], wake(2))  # she comes back for it in another burst
         other = w.look("bob", ["out-1"], wake(3))
         self.assertEqual(w.follow_ups(ended), [later.event_id, other.event_id])
-        self.assertEqual(w.counts(), {"shelf": (1, 1)})
+        self.assertEqual(world_writes(w.sub.events_since())[0].first_follow_up, later)
 
     def test_an_actors_action_is_a_write_even_when_its_cause_is_marked_as_arriving_from_outside(self) -> None:
         # Finding I.
@@ -445,13 +459,14 @@ class WhatAFollowUpIsTests(Base):
         w.put("alice", ["reply-1"], wake(3), place="post-1", about=("post-1",))  # adds under her own thing
         w.put("alice", ["post-1"], wake(4), about=("post-1",))  # writes the same thing again
         w.put("alice", ["line-2"], wake(5), place="talk-7", about=("post-1",))  # writes in the same place
-        w.look("alice", ["post-1"], wake(1))  # takes it in, but in the burst that wrote it
+        w.used_and_passed_on("alice", ["post-1"], wake(1))  # takes it in, but in the burst that wrote it
         self.assertEqual(w.follow_ups(post), [])
-        read = w.look("alice", ["post-1"], wake(6))  # comes back and takes it in
+        read = w.used_and_passed_on("alice", ["post-1"], wake(6))  # comes back, takes it in, and it leads on
         cited = w.put("alice", ["line-9"], wake(7), place="talk-9", cites=("post-1",))  # cites it somewhere else
+        w.put("bob", ["line-10"], wake(8), place="talk-9")  # and gets an answer there
         self.assertEqual(w.follow_ups(post), [read.event_id, cited.event_id])
         # For anyone else, being about the thing is enough.
-        touched = w.touch("bob", ["post-1"], wake(8))
+        touched = w.touch("bob", ["post-1"], wake(9))
         self.assertEqual(w.follow_ups(post), [read.event_id, cited.event_id, touched.event_id])
 
     def test_the_writer_only_citing_its_own_thing_as_a_cause_has_not_used_it(self) -> None:
@@ -558,7 +573,7 @@ class WhatAFollowUpIsTests(Base):
     def test_follow_ups_cross_objects_by_the_declared_identifier_alone(self) -> None:
         w = self.world("bench", "window")
         made = w.put("alice", ["thing://a"], wake(1), obj="bench")
-        seen = w.look("alice", ["thing://a"], wake(2), obj="window")
+        seen = w.look("bob", ["thing://a"], wake(2), obj="window")
         self.assertEqual(w.follow_ups(made), [seen.event_id])
         self.assertEqual(w.counts(), {"bench": (1, 1)})  # counted where the write was made
 
@@ -598,13 +613,111 @@ class WhatAFollowUpIsTests(Base):
             follow_ups(w.sub.events_since(), w.sub.events_since()[0])  # a registration is not a write
 
 
+class OwnUseCountsOnlyOnceItLeadsToSomeoneElseTests(Base):
+    """The writer using its own thing is a follow-up only once that burst left something others followed."""
+
+    @staticmethod
+    def chain(w: World) -> list[WorldEvent]:
+        """Three writes by one agent in three bursts, each citing the one before."""
+        first = w.put("alice", ["a-1"], wake(1))
+        second = w.put("alice", ["a-2"], wake(2), cites=("a-1",))
+        third = w.put("alice", ["a-3"], wake(3), cites=("a-2",))
+        return [first, second, third]
+
+    def test_a_chain_of_own_citations_with_no_other_party_never_yields_a_follow_up(self) -> None:
+        w = self.world()
+        links = self.chain(w)
+        for n in range(4, 30):  # however long she goes on citing herself and re-reading
+            links.append(w.put("alice", [f"a-{n}"], wake(n), cites=(f"a-{n - 1}",)))
+            w.look("alice", ["a-1", f"a-{n}"], wake(100 + n))
+        self.assertEqual([w.follow_ups(link) for link in links], [[]] * len(links))
+        self.assertEqual(w.counts(), {"shelf": (len(links), 0)})
+        self.assertEqual({(x.first_follow_up, x.followed_since) for x in world_writes(w.sub.events_since())},
+                         {(None, None)})
+
+    def test_once_another_party_follows_the_last_link_every_link_back_to_the_first_has_a_follow_up(self) -> None:
+        w = self.world()
+        first, second, third = self.chain(w)
+        self.assertEqual(w.counts(), {"shelf": (3, 0)})
+        picked_up = w.touch("bob", ["a-3"], wake(9))
+        self.assertEqual(w.follow_ups(third), [picked_up.event_id])
+        self.assertEqual(w.follow_ups(second), [third.event_id])  # her citing it is the follow-up, now that it led on
+        self.assertEqual(w.follow_ups(first), [second.event_id])
+        self.assertEqual(w.counts(), {"shelf": (3, 3)})
+        writes = world_writes(w.sub.events_since())
+        self.assertEqual([x.first_follow_up for x in writes], [second, third, picked_up])
+        self.assertEqual([x.followed_since for x in writes], [picked_up] * 3)  # all from the moment bob came
+
+    def test_an_own_later_burst_that_used_the_thing_but_left_nothing_does_not_count(self) -> None:
+        w = self.world()
+        note = w.put("alice", ["note-1"], wake(1))
+        w.look("alice", ["note-1"], wake(2))  # reads it and leaves nothing
+        w.look("alice", ["note-1"], wake(3))
+        other = w.put("alice", ["note-2"], wake(4))  # another burst leaves something that is followed
+        w.touch("bob", ["note-2"], wake(5))
+        self.assertEqual(w.follow_ups(note), [])
+        self.assertEqual(w.follow_ups(other), [w.sub.events_since()[-1].event_id])
+        self.assertEqual(w.counts(), {"shelf": (2, 1)})
+
+    def test_an_own_later_burst_that_used_the_thing_and_left_something_nobody_followed_does_not_count(self) -> None:
+        w = self.world()
+        note = w.put("alice", ["note-1"], wake(1))
+        used = w.look("alice", ["note-1"], wake(2))
+        w.put("alice", ["out-1"], after(used))  # left in the using burst, and nobody picks it up
+        self.assertEqual(w.follow_ups(note), [])
+        # What that burst had left before the use does not ground it either.
+        early = w.put("alice", ["early-1"], wake(3))
+        w.touch("bob", ["early-1"], wake(4))
+        w.look("alice", ["note-1"], after(early))
+        self.assertEqual(w.follow_ups(note), [])
+        # A failed pick-up, or one by a record nobody is known to have done, is no pick-up.
+        w.look("bob", ["out-1"], wake(5), fail=True)
+        w.record(["out-1"], None)
+        self.assertEqual(w.follow_ups(note), [])
+        self.assertEqual(w.counts(), {"shelf": (3, 1)})
+
+    def test_an_early_write_turns_followed_when_the_grounding_record_arrives_and_never_turns_back(self) -> None:
+        w = self.world()
+        first, second, third = self.chain(w)
+        w.look("alice", ["a-1"], wake(4))
+        picked_up = w.touch("bob", ["a-3"], wake(9))
+        w.put("alice", ["a-4"], wake(10), cites=("a-3",))  # the chain goes on, ungrounded again at its end
+        w.look("alice", ["a-1", "a-2", "a-3", "a-4"], wake(11))
+        w.touch("bob", ["a-1"], wake(12))
+        events = w.sub.events_since()
+        followed_after_each_record = [
+            [x.event.event_id for x in world_writes(events[:n]) if x.followed_since is not None]
+            for n in range(len(events) + 1)
+        ]
+        chain_ids = [first.event_id, second.event_id, third.event_id]
+        at_arrival = events.index(picked_up) + 1
+        for n, followed in enumerate(followed_after_each_record):
+            self.assertEqual(followed, chain_ids if n >= at_arrival else [], n)
+        # The record it counts from does not move either once it is set.
+        self.assertEqual([x.followed_since for x in world_writes(events)][:3], [picked_up] * 3)
+
+    def test_the_share_reading_reflects_a_chain_being_grounded(self) -> None:
+        w = self.world()
+        field = ObjectiveBroadcastField()
+        self.chain(w)
+        w.look("alice", ["a-1", "a-2", "a-3"], wake(4))
+        field.set_write_counts("shelf", *w.counts()["shelf"])
+        self.assertEqual(field.vector("shelf")["follow_up"], 0.0)
+        w.touch("bob", ["a-3"], wake(9))
+        field.set_write_counts("shelf", *w.counts()["shelf"])
+        self.assertEqual(field.vector("shelf")["follow_up"], 1.0)
+        w.put("alice", ["a-4"], wake(10), cites=("a-3",))  # one more link nobody has followed yet
+        field.set_write_counts("shelf", *w.counts()["shelf"])
+        self.assertEqual(field.vector("shelf")["follow_up"], 3 / 4)
+
+
 def conversation(w: World, first: str, second: str) -> None:
     """Three writes at `shelf`; one is answered, one is used in a later burst, one is never touched."""
     said = w.put(first, ["line-1"], wake(1), place="talk-7")
     w.look(first, ["line-1"], after(said))
     w.put(second, ["line-2"], wake(2), place="talk-7")
     w.put(first, ["draft-1"], wake(3))
-    w.look(first, ["draft-1"], wake(4))
+    w.look(second, ["draft-1"], wake(4))
 
 
 def measured(w: World, field: ObjectiveBroadcastField) -> ObjectiveBroadcastField:

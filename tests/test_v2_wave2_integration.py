@@ -446,14 +446,24 @@ class TestWave2CrossObjectIntegration(unittest.TestCase):
         )
         self.assertEqual(measure(), {"terminal": 0.0, "browser": 0.0, "app": 0.0})
 
-        # In a later, separately caused burst the writer opens the file; the owner answers in the same conversation.
+        # In a later, separately caused burst the writer opens the file and says what it found. Its own
+        # use counts for nothing until someone else follows what that burst left.
         self.clock.advance(600.0)
         later = {"kind": "wake", "ref_id": "wake-w2-later"}
         opened = self.browser.act("neon", "open_local", {"path": str(note)}, caused_by=later)
         self.assertEqual(opened.data["used"], made.data["wrote"])
+        self.substrate.invoke_object(
+            "neon", "app", "send_message", {"chat_id": "main", "text": "the note holds up"}, caused_by=later
+        )
+        self.assertEqual(
+            write_follow_up_counts(self.substrate.events_since(0)), {"terminal": (1, 0), "app": (2, 0)}
+        )
+        self.assertEqual(measure(), {"terminal": 0.0, "browser": 0.0, "app": 0.0})
+        # The owner answers in the same conversation: both messages are followed, and with them the note.
+        self.clock.advance(60.0)
         self.app.ingest_incoming_message(sender_id="owner", text="read it, nice", chat_id="main")
         self.assertEqual(
-            write_follow_up_counts(self.substrate.events_since(0)), {"terminal": (1, 1), "app": (1, 1)}
+            write_follow_up_counts(self.substrate.events_since(0)), {"terminal": (1, 1), "app": (2, 2)}
         )
         self.assertEqual(measure(), {"terminal": 1.0, "browser": 0.0, "app": 1.0})
 

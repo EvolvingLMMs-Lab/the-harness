@@ -23,7 +23,8 @@ Key contracts enforced (``wave2_contracts.md`` Frozen v1.5):
   presence line (nothing later can point at it) declare nothing left.
 - A message, a moment or a comment declares the existing things it cites as used (``data["used"]``):
   the references and addresses the caller gave, the moment a message was sent from, a moment's
-  media files. Liking, reacting, marking read and the other actions on a thing use nothing.
+  media files, the comment a comment replies to. Liking, reacting, marking read and the other
+  actions on a thing use nothing.
 """
 
 from __future__ import annotations
@@ -1266,7 +1267,7 @@ class AppWorldObject:
                 "action_key": f"comment_moment:{mid}",
                 WROTE: [str(cmt["id"])],
                 WROTE_IN: mid,
-                **_cited(*caller_targets),
+                **_cited(cmt.get("reply_to_id"), *caller_targets),
             },
         )
 
