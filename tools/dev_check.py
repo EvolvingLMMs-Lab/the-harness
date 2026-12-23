@@ -205,6 +205,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_v2_app_object",
     "test_v2_browser_object",
     "test_v2_terminal_object",
+    "test_v2_notebook_object",
     "test_v2_wave2_integration",
     "test_v2_core_model",
     "test_v2_core_wiring",

@@ -278,7 +278,8 @@ ALLOWED_AGENT_EDGES = {("GCC", "BTSG"), ("GCC", "AMS"), ("GCC", "ETG"), ("GCC", 
                        ("BTSG", "AMS"), ("SDH", "OBF"), ("AMS", "ETG"), ("AMS", "SUB"),
                        ("SETTLE", "SUB"), ("WAYS", "SUB")}
 # Concrete world objects and the chat/legacy places no kernel module may reach, statically or at runtime.
-CONCRETE_LEAVES = frozenset({"app_object", "browser_object", "terminal_object", "moments", "chats", "seed_objects"})
+CONCRETE_LEAVES = frozenset({"app_object", "browser_object", "terminal_object", "notebook_object", "moments", "chats",
+                             "seed_objects"})
 RUNTIME_FORBIDDEN_EXACT = frozenset({
     "harness_agent.places.places", "harness_agent.memory.state", "harness_agent.places.chats",
     "harness_agent.places.seed_objects",
