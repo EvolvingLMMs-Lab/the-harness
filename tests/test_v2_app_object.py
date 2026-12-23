@@ -42,6 +42,7 @@ from harness_agent.places.world_substrate import (
     WorldEvent,
     declared_write,
     follow_ups,
+    world_writes,
     write_follow_up_counts,
 )
 from harness_agent.runtime.session import (
@@ -507,6 +508,53 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         moment_in = self.app_obj.ingest_incoming_moment(sender_id="astra", text="from outside")
         self.assertIsNone(declared_write(moment_in))
 
+    def test_use_is_declared_for_what_a_message_moment_or_comment_cites_and_for_nothing_else(self) -> None:
+        shared = self.personal_root / "sketch.txt"
+        shared.write_text("a sketch", encoding="utf-8")
+        shared_uri = self.substrate.resolve_uri(shared).as_uri()
+        pub, _ = self._act(
+            "carbon", "publish_moment", {"text": "a sketch", "source_ref": str(shared), "target_ids": ["thought-1"]},
+            "w-1",
+        )
+        mid = pub.data["moment_id"]
+        self.assertEqual(pub.data["used"], ["thought-1", shared_uri])
+        plain, _ = self._act("carbon", "publish_moment", {"text": "nothing cited"}, "w-1")
+        self.assertNotIn("used", plain.data)
+
+        sent, _ = self._act(
+            "astra",
+            "send_message",
+            {"chat_id": "main", "text": "saw it", "source_moment_id": mid, "target_ids": ["thought-2"],
+             "uris": [str(shared)]},
+            "w-2",
+        )
+        self.assertEqual(sent.data["used"], [mid, "thought-2", shared_uri])
+        bare, _ = self._act("astra", "send_burst", {"chat_id": "main", "bubbles": ["one", "two"]}, "w-2")
+        self.assertNotIn("used", bare.data)
+
+        cmt, _ = self._act(
+            "astra", "comment_moment", {"moment_id": mid, "text": "like the other one", "target_ids": [plain.data["moment_id"]]}, "w-2"
+        )
+        self.assertEqual(cmt.data["used"], [plain.data["moment_id"]])  # what it cites, not the moment it sits under
+        uncited, _ = self._act("astra", "comment_moment", {"moment_id": mid, "text": "nice"}, "w-2")
+        self.assertNotIn("used", uncited.data)
+
+        self._act("carbon", "create_room", {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}, "w-1")
+        on_sent = {"chat_id": "main", "target_message_id": sent.data["id"], "reaction": "ok"}
+        for action, args in (  # acting on a thing is not using it
+            ("like_moment", {"moment_id": mid}),
+            ("like_moment", {"moment_id": mid, "liked": False}),
+            ("react", on_sent),
+            ("react", {**on_sent, "active": False}),
+            ("mark_moments_read", {"moment_id": mid}),
+            ("open_dm", {"moment_id": mid}),
+            ("set_presence", {"presence_text": "busy"}),
+            ("room_info", {"room": "lab"}),
+            ("add_room_member", {"room": "lab", "member_id": "astra"}),
+        ):
+            with self.subTest(action=action, args=args):
+                self.assertNotIn("used", self._act("carbon", action, args, "w-3")[0].data)
+
     def test_a_presence_text_is_not_a_write(self) -> None:
         # Nothing later can point at a presence line, so declaring it would count it as never read.
         for text in ("reading", ""):
@@ -561,23 +609,43 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         )
         note, note_ev = self._act("carbon", "send_message", {"chat_id": "room:den", "text": "look"}, "w-1")
         on_note = {"chat_id": "room:den", "target_message_id": note.data["id"], "reaction": "ok"}
-        # A later wake of the same writer: liking and commenting on its own moment, reacting to its own
-        # message, posting again into the room it created. Each adds content to what it left.
-        for action, args in (
+        # Later wakes of the same writer: liking, un-liking and liking its own moment again, commenting
+        # on it, marking it read; reacting to its own message, repeating and withdrawing the reaction;
+        # posting again into the room it created. None of these uses what it left.
+        for n, (action, args) in enumerate((
+            ("like_moment", {"moment_id": mid}),
+            ("like_moment", {"moment_id": mid, "liked": False}),
+            ("like_moment", {"moment_id": mid}),
             ("like_moment", {"moment_id": mid}),
             ("comment_moment", {"moment_id": mid, "text": "more soon"}),
+            ("mark_moments_read", {"moment_id": mid}),
+            ("react", on_note),
+            ("react", on_note),
+            ("react", {**on_note, "active": False}),
             ("react", on_note),
             ("send_message", {"chat_id": "room:den", "text": "anyone?"}),
-        ):
-            receipt, _ = self._act("carbon", action, args, "w-2")
-            self.assertIn("wrote", receipt.data)
+        )):
+            receipt, _ = self._act("carbon", action, args, f"w-{n + 2}")
+            self.assertNotIn("used", receipt.data)
         self.assertEqual(follow_ups(events(), pub_ev), ())
         self.assertEqual(follow_ups(events(), note_ev), ())
         self.assertEqual(follow_ups(events(), room_ev), ())
-        self.assertEqual(write_follow_up_counts(events()), {"app": (7, 0)})
-        # Coming back in another wake and reading its own moment is using it.
-        _, read_ev = self._act("carbon", "mark_moments_read", {"moment_id": mid}, "w-3")
-        self.assertEqual(follow_ups(events(), pub_ev), (read_ev,))
+        self.assertEqual({w.first_follow_up for w in world_writes(events())}, {None})
+        # Citing the moment and the message from somewhere else, in another wake, is using them.
+        cited, cited_ev = self._act(
+            "carbon",
+            "publish_moment",
+            {"text": "more on that", "target_ids": [mid, note.data["id"]]},
+            "w-20",
+        )
+        self.assertEqual(cited.data["used"], [mid, note.data["id"]])
+        self.assertEqual(follow_ups(events(), pub_ev), (cited_ev,))
+        self.assertEqual(follow_ups(events(), note_ev), (cited_ev,))
+        self.assertEqual(follow_ups(events(), room_ev), ())
+        # The same citation in the wake that wrote them is not.
+        fresh, fresh_ev = self._act("carbon", "publish_moment", {"text": "fresh"}, "w-21")
+        self._act("carbon", "publish_moment", {"text": "see above", "target_ids": [fresh.data["moment_id"]]}, "w-21")
+        self.assertEqual(follow_ups(events(), fresh_ev), ())
 
     def test_contact_dm_and_moments_struct_links_persist_and_survive_decay(self) -> None:
         pub = self.substrate.invoke_object(

@@ -199,6 +199,24 @@ class SelfBrowseTests(Base):
         self.assertNotIn("wrote", pushed.payload["data"])
         self.assertEqual(world_writes(w.sub.events_since()), [])
 
+    def test_loading_a_page_declares_its_address_as_used_and_no_other_action_declares_use(self) -> None:
+        web = StubWeb({"https://example.org/a": page("A", "alpha", '<a href="/b">b</a>'),
+                       "https://example.org/b": page("B", "beta")})
+        w = World(self.root, web=web)
+        local = w.sub.resolve_uri(w.write("notes.html", page("Notes", "n"))).as_uri()
+        for op, args, address in (("open_url", {"url": "https://example.org/a"}, "https://example.org/a"),
+                                  ("follow_link", {"href": "/b"}, "https://example.org/b"),
+                                  ("read_page", {}, "https://example.org/b"),
+                                  ("open_local", {"path": "notes.html"}, local)):
+            with self.subTest(op=op):
+                self.assertEqual(w.browser.act("opus", op, args, caused_by=WAKE).data["used"], [address])
+        for op, args in (("bookmark", {}), ("close_tab", {}), ("open_url", {"url": "https://example.org/missing"}),
+                         ("open_local", {"path": "nowhere.html"})):
+            with self.subTest(op=op):
+                self.assertNotIn("used", w.browser.act("opus", op, args, caused_by=WAKE).data)
+        pushed = w.browser.ingest_feed_update("hn", {"id": "1", "title": "t", "link": "https://news.example/1"})
+        self.assertNotIn("used", pushed.payload["data"])
+
     def test_tabs_bookmarks_history_and_feeds_survive_a_restart(self) -> None:
         web = StubWeb({"https://example.org/a": page("A", "alpha")})
         w = World(self.root, web=web)

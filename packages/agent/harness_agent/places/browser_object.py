@@ -16,7 +16,8 @@ mounted in a `SharedSubstrate`; the world kernel never imports it.
   travel in `invoke_object(..., target_ids=...)`, which `act()` fills from `args["target_ids"]`:
   they become `target_ids` (reference edges) and never pose as addresses the browser opened.
   No browser action declares a write (`data["wrote"]`): reading leaves nothing, nothing later can
-  point at a bookmark, and the page snapshots are the browser's own working files.
+  point at a bookmark, and the page snapshots are the browser's own working files. Loading a page
+  declares its address as used (`data["used"]`); bookmarking and closing a tab use nothing.
 * Feed arrivals are exogenous: `ingest_feed_update` emits `kind="object.exogenous"`,
   `actor_id=""`, `action=""`, `caused_by={"kind": "exogenous", "ref_id": feed_id}` and
   `payload.browse_mode="feed_push"`. They never go through `invoke_object` and never touch tabs.
@@ -45,6 +46,7 @@ from harness.sdk import atomic_write
 from harness_agent.places.feeds import FeedWatch, extract_article_text
 from harness_agent.places.open_objects import is_visible_to
 from harness_agent.places.world_substrate import (
+    USED,
     BoundaryViolationError,
     SharedSubstrate,
     WorldEvent,
@@ -430,7 +432,7 @@ class BrowserWorldObject:
             "browse_mode": SELF_BROWSE, "op": op, "action_key": f"{op}:{canonical}", "url": canonical,
             "canonical_uri": canonical,
             "title": doc["title"], "text_excerpt": excerpt, "text_chars": len(doc["text"]), "mime": doc["mime"],
-            "tab_id": tab["id"], "links": doc.get("links", [])[:50], "ts": now,
+            "tab_id": tab["id"], "links": doc.get("links", [])[:50], "ts": now, USED: [canonical],
         }
         if self._content_dir is not None and doc["text"]:
             path = self._content_dir / f"{_sha(canonical)}-{_sha(doc['text'], 8)}.txt"

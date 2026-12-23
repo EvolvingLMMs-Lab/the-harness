@@ -446,10 +446,11 @@ class TestWave2CrossObjectIntegration(unittest.TestCase):
         )
         self.assertEqual(measure(), {"terminal": 0.0, "browser": 0.0, "app": 0.0})
 
-        # A later, separately caused burst opens the file; the owner answers in the same conversation.
+        # In a later, separately caused burst the writer opens the file; the owner answers in the same conversation.
         self.clock.advance(600.0)
         later = {"kind": "wake", "ref_id": "wake-w2-later"}
-        self.assertTrue(self.browser.act("opus", "open_local", {"path": str(note)}, caused_by=later).ok)
+        opened = self.browser.act("neon", "open_local", {"path": str(note)}, caused_by=later)
+        self.assertEqual(opened.data["used"], made.data["wrote"])
         self.app.ingest_incoming_message(sender_id="owner", text="read it, nice", chat_id="main")
         self.assertEqual(
             write_follow_up_counts(self.substrate.events_since(0)), {"terminal": (1, 1), "app": (1, 1)}

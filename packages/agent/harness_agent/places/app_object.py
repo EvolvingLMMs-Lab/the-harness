@@ -20,7 +20,10 @@ Key contracts enforced (``wave2_contracts.md`` Frozen v1.5):
   ``data["wrote_in"]`` when it sits in a conversation or under a moment): messages, a reaction that
   was not there yet, a moment, a new like, a comment, a room. An incoming message declares the same
   two fields. Reading, routing, room settings, removing or repeating a reaction or a like, and a
-  presence line (nothing later can point at it) declare nothing.
+  presence line (nothing later can point at it) declare nothing left.
+- A message, a moment or a comment declares the existing things it cites as used (``data["used"]``):
+  the references and addresses the caller gave, the moment a message was sent from, a moment's
+  media files. Liking, reacting, marking read and the other actions on a thing use nothing.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from harness.sdk import atomic_write, file_lock
 from harness_agent.places.commons import CommonsAccessError, CommonsSpace, slugify_room
 from harness_agent.places.moments import MomentsStore
 from harness_agent.places.world_substrate import (
+    USED,
     WROTE,
     WROTE_IN,
     BoundaryViolationError,
@@ -115,6 +119,12 @@ def _clean_str_list(values: Iterable[Any] | None) -> list[str]:
             seen.add(s)
             out.append(s)
     return out
+
+
+def _cited(*tokens: str | None) -> dict[str, list[str]]:
+    """The ``used`` declaration for the existing things a message, moment or comment cites; empty for none."""
+    cited = _clean_str_list([t for t in tokens if t])
+    return {USED: cited} if cited else {}
 
 
 def _looks_like_uri(token: str) -> bool:
@@ -980,6 +990,7 @@ class AppWorldObject:
             "bubbles": persisted_bubbles,
             WROTE: [b["id"] for b in persisted_bubbles],
             WROTE_IN: self._chat_place(chat_id),
+            **_cited(source_moment_id, *caller_targets, *caller_uris),
         }
         delta_hash = _canonical_hash({"burst_id": burst_id, "ids": [b["id"] for b in persisted_bubbles]})
         return WorldReceipt(
@@ -1190,6 +1201,7 @@ class AppWorldObject:
             "has_shared_artifact": bool(moment.get("has_shared_artifact", False)),
             "action_key": f"publish_moment:{m_sig}",
             WROTE: [mid],
+            **_cited(*caller_targets, *own_media_uris, *caller_uris),
         }
         return WorldReceipt(
             ok=True,
@@ -1249,7 +1261,13 @@ class AppWorldObject:
             delta_hash=_canonical_hash(cmt),
             ts=ts_val,
             artifacts=tuple(artifacts),
-            data={**res, "action_key": f"comment_moment:{mid}", WROTE: [str(cmt["id"])], WROTE_IN: mid},
+            data={
+                **res,
+                "action_key": f"comment_moment:{mid}",
+                WROTE: [str(cmt["id"])],
+                WROTE_IN: mid,
+                **_cited(*caller_targets),
+            },
         )
 
     def _exec_mark_moments_read(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:

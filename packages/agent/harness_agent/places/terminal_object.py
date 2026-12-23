@@ -12,7 +12,8 @@ workspaces. It implements the `WorldObject` protocol of `world_substrate.py`, is
   `file_diff = {created, modified, deleted}` as canonical `file://` URIs (exactly
   `resolve_uri(path).as_uri()`, the string the browser reports for the same file). Created and
   modified files become event `uris` and `target_ids`, and the receipt declares them as what the
-  action left (`data["wrote"]`); reading and listing declare nothing. A caller's references (a
+  action left (`data["wrote"]`). `read_file` declares the file as used (`data["used"]`); a command
+  declares no use, since its receipt cannot know what it read. A caller's references (a
   page, a thought) travel in `invoke_object(..., target_ids=...)`, which `act()` fills from
   `args["target_ids"]`, so they become `target_ids` (reference edges) without posing as files the
   terminal touched.
@@ -47,6 +48,7 @@ from typing import Any
 
 from harness.sdk import ProcessTree, atomic_write, hidden_window_kwargs
 from harness_agent.places.world_substrate import (
+    USED,
     WROTE,
     BoundaryViolationError,
     SharedSubstrate,
@@ -283,7 +285,8 @@ class TerminalWorldObject:
         text = path.read_bytes()[: READ_CHARS * 4].decode("utf-8", errors="replace")
         uri = path.as_uri()
         return self._receipt("read_file", ok=True, outcome=f"content:{_sha(text)}",
-                             data={"path": uri, "text": _excerpt(text, READ_CHARS), "action_key": f"read_file:{uri}"},
+                             data={"path": uri, "text": _excerpt(text, READ_CHARS), "action_key": f"read_file:{uri}",
+                                   USED: [uri]},
                              artifacts=(uri,))
 
     def _do_list_files(self, actor_id: str, args: dict[str, Any], cwd: Path) -> WorldReceipt:

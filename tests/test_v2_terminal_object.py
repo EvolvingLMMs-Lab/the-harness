@@ -183,6 +183,37 @@ class CommandTests(Base):
         self.assertEqual([e["payload"]["data"].get("wrote") for e in w.disk_events()[-8:-5]],
                          [[note], [note], [made, note]])
 
+    def test_reading_a_file_declares_it_as_used_and_no_other_action_declares_use(self) -> None:
+        w = self.world()
+        uri = w.uri("notes/idea.md")
+        w.term.act("opus", "write_file", {"path": "notes/idea.md", "content": "v1"}, caused_by=WAKE)
+        read = w.term.act("opus", "read_file", {"path": "notes/idea.md"}, caused_by=WAKE)
+        self.assertEqual(read.data["used"], [uri])
+        self.assertNotIn("wrote", read.data)
+        started = w.term.act("opus", "start_background", {"argv": py("import time; time.sleep(60)")}, caused_by=WAKE)
+        for action, args in (("write_file", {"path": "notes/idea.md", "content": "v2"}),  # overwriting is not using
+                             ("run_command", {"argv": py("print(open('notes/idea.md').read())")}),  # cannot know
+                             ("run_command", {"argv": py("open('notes/idea.md', 'a').write('!')")}),
+                             ("list_files", {"path": "notes"}),
+                             ("poll_background", {"proc_id": started.data["proc_id"]}),
+                             ("stop_background", {"proc_id": started.data["proc_id"]}),
+                             ("read_file", {"path": "notes/missing.md"})):
+            with self.subTest(action=action, args=args):
+                self.assertNotIn("used", w.term.act("opus", action, args, caused_by=WAKE).data)
+        self.assertNotIn("used", started.data)
+
+    def test_the_writer_rewriting_its_file_in_a_later_burst_has_not_used_it_and_reading_it_has(self) -> None:
+        w = self.world()
+        later = {"kind": "wake", "ref_id": "wake-2"}
+        w.term.act("opus", "write_file", {"path": "plan.md", "content": "v1"}, caused_by=WAKE)
+        (write,) = world_writes(w.sub.events_since())
+        w.term.act("opus", "write_file", {"path": "plan.md", "content": "v2"}, caused_by=later)
+        w.term.act("opus", "run_command", {"argv": py("open('plan.md', 'a').write('!')")}, caused_by=later)
+        w.term.act("opus", "list_files", {}, caused_by=later)
+        self.assertEqual(follow_ups(w.sub.events_since(), write.event), ())
+        w.term.act("opus", "read_file", {"path": "plan.md"}, caused_by=later)
+        self.assertEqual(follow_ups(w.sub.events_since(), write.event), (w.sub.events_since()[-1],))
+
     def test_a_failing_command_still_declares_the_files_it_wrote(self) -> None:
         w = self.world()
         receipt = w.term.act("opus", "run_command", {"argv": py(
@@ -400,14 +431,34 @@ class BackgroundTests(Base):
         self.assertEqual(len(exits), 2)
         self.assertEqual([sorted(ev.payload["data"]["wrote"]) for ev in exits],
                          [sorted([w.uri("plan.md"), w.uri("other.md")])] * 2)
-        # Opus's own process rewriting opus's file is opus adding to it again, in whichever burst.
+        # Opus's own process rewriting opus's file has not used it, in whichever burst.
         self.assertEqual(follow_ups(w.sub.events_since(), mine), ())
         # For sonnet's file the same exits are another party's doing.
         self.assertEqual(follow_ups(w.sub.events_since(), theirs), tuple(exits))
-        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (2, 1)})
+        # The two exits are opus's writes too, each in the burst that started the process.
+        self.assertEqual([(x.event.action, x.writer, x.burst) for x in world_writes(w.sub.events_since())],
+                         [("write_file", "opus", "wake-1"), ("write_file", "sonnet", "wake-sonnet"),
+                          ("", "opus", "wake-1"), ("", "opus", "wake-2")])
+        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (4, 1)})
         # The exits are still the object changing on its own for the first reading.
         self.assertEqual(w.obf.to_dict()["objects"]["terminal"]["window_exo"][-2:],
                          [[f"proc:{PROGRAM}", "exit:0"]] * 2)
+
+    def test_files_a_background_process_leaves_on_exit_are_writes_of_its_starter_and_can_get_follow_ups(self) -> None:
+        w = self.world()
+        started = w.term.act("opus", "start_background", {"argv": py(
+            "import time; time.sleep(0.3); open('result.csv', 'w').write('1,2')")}, caused_by=WAKE)
+        w.term.join_background(started.data["proc_id"], timeout=20)
+        (write,) = world_writes(w.sub.events_since())
+        self.assertEqual((write.event.kind, write.event.actor_id, write.writer, write.burst, write.wrote),
+                         ("object.exogenous", "", "opus", "wake-1", (w.uri("result.csv"),)))
+        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 0)})
+        w.term.act("opus", "read_file", {"path": "result.csv"}, caused_by=WAKE)  # the burst that started it
+        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 0)})
+        w.term.act("opus", "read_file", {"path": "result.csv"}, caused_by={"kind": "wake", "ref_id": "wake-2"})
+        (write,) = world_writes(w.sub.events_since())
+        self.assertEqual(write.first_follow_up, w.sub.events_since()[-1])
+        self.assertEqual(write_follow_up_counts(w.sub.events_since()), {"terminal": (1, 1)})
 
     def test_stopping_a_background_process_declares_the_files_it_left_and_starting_one_declares_none(self) -> None:
         w = self.world()

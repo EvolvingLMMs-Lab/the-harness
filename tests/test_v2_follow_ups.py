@@ -1,10 +1,11 @@
 """Follow-ups of a write, judged from the event records, and the reading measured from them.
 
-A write is an actor's action whose object declared something left (`data["wrote"]`, `data["wrote_in"]`).
-A later record is a follow-up of it when it came after it, succeeded, was done by someone the records
-name, and touched what the write left: anyone else by pointing at it or adding content there, the
-writer only by using it in another known burst without adding to it again. The share of an object's
-writes that got a follow-up is the sixth channel of the `ObjectiveBroadcastField`.
+A write is a record a known agent did whose object declared something left (`data["wrote"]`,
+`data["wrote_in"]`). A later record is a follow-up of it when it came after it, succeeded, was done by
+someone the records name, and touched what the write left: anyone else by pointing at it or adding
+content there, the writer only in another known burst and by declaring that it used the thing
+(`data["used"]`). The share of an object's writes that got a follow-up is the sixth channel of the
+`ObjectiveBroadcastField`.
 
 Everything runs on a real `SharedSubstrate` with one generic object (`Shelf`) that knows nothing of
 conversations or files: the judgement reads the generic event fields and the two declared fields only.
@@ -32,6 +33,7 @@ from harness_agent.places.world_substrate import (
     WorldEvent,
     WorldObjectSpec,
     WorldReceipt,
+    declared_use,
     declared_write,
     follow_ups,
     world_writes,
@@ -53,10 +55,11 @@ class Clock:
 
 
 class Shelf:
-    """A generic object. `put` leaves things, optionally in a place; `look` leaves nothing.
+    """A generic object. `put` leaves things, optionally in a place, and may cite existing things;
+    `look` takes the things it is about in; `touch` acts on the things it is about without taking them in.
 
-    Both are about the things in `args["about"]`, and both fail when asked to (`args["fail"]`); a
-    failing `put` has still left its things.
+    Each is about the things in `args["about"]` and fails when asked to (`args["fail"]`); a failing
+    `put` has still left its things.
     """
 
     def __init__(self, obj_id: str, clock: Clock) -> None:
@@ -81,10 +84,14 @@ class Shelf:
             data["wrote"] = list(args["things"])
             if args.get("place"):
                 data["wrote_in"] = args["place"]
+        used = args.get("cites", ()) if action == "put" else args.get("about", ()) if action == "look" else ()
+        if used:
+            data["used"] = list(used)
         return WorldReceipt(ok=not failed, object_id=self._spec.id, action=action,
                             outcome_key="err" if failed else f"{action}:{self._puts}",
                             delta_hash=f"d{self._puts}" if action == "put" else "", ts=self._clock(),
-                            artifacts=tuple(args.get("about", ())), error="it failed" if failed else "", data=data)
+                            artifacts=(*args.get("about", ()), *args.get("cites", ())),
+                            error="it failed" if failed else "", data=data)
 
 
 def wake(n: int) -> dict[str, str]:
@@ -103,9 +110,14 @@ class World:
             self.sub.register_object(Shelf(obj_id, self.clock))
 
     def put(self, actor: str, things: list[str], cause: dict[str, str] | None, *, place: str = "",
-            about: tuple[str, ...] = (), obj: str = "shelf", fail: bool = False) -> WorldEvent:
+            about: tuple[str, ...] = (), cites: tuple[str, ...] = (), obj: str = "shelf",
+            fail: bool = False) -> WorldEvent:
         self.sub.invoke_object(actor, obj, "put", {"things": things, "place": place, "about": list(about),
-                                                   "fail": fail}, caused_by=cause)
+                                                   "cites": list(cites), "fail": fail}, caused_by=cause)
+        return self.sub.events_since()[-1]
+
+    def touch(self, actor: str, about: list[str], cause: dict[str, str] | None) -> WorldEvent:
+        self.sub.invoke_object(actor, "shelf", "touch", {"about": about}, caused_by=cause)
         return self.sub.events_since()[-1]
 
     def look(self, actor: str, about: list[str], cause: dict[str, str] | None, *, obj: str = "shelf",
@@ -115,7 +127,12 @@ class World:
 
     def record(self, about: list[str], cause: dict[str, str] | None, *, actor: str = "", action: str = "",
                data: dict[str, Any] | None = None, ts: float | None = None) -> WorldEvent:
-        """A record an object emits by itself: no actor and no action unless given."""
+        """A record an object emits by itself: no actor and no action unless given.
+
+        It declares the things it is about as used, unless `data` says what it declares.
+        """
+        if data is None and about:
+            data = {"used": list(about)}
         return self.sub.emit_event(WorldEvent(
             seq=0, ts=self.clock() if ts is None else ts, kind="object.exogenous", actor_id=actor, action=action,
             source_id="shelf", target_ids=tuple(about), caused_by=cause, payload={"data": data} if data else {}))
@@ -191,6 +208,7 @@ class WhoDidItTests(Base):
     def test_tracing_does_not_depend_on_causes_pointing_only_at_earlier_records(self) -> None:
         def ev(seq: int, event_id: str, actor: str, cause: dict[str, str] | None, *, about: tuple[str, ...] = (),
                action: str = "", data: dict[str, Any] | None = None) -> WorldEvent:
+            data = data or ({"used": list(about)} if about else None)
             return WorldEvent(seq=seq, ts=T0 + seq, kind="k", actor_id=actor, source_id="shelf", event_id=event_id,
                               action=action, target_ids=about, caused_by=cause,
                               payload={"data": data} if data else {})
@@ -209,7 +227,7 @@ class WhoDidItTests(Base):
         ]
         self.assertEqual([e.event_id for e in follow_ups(records, write)], ["early", "used-early"])
         (only,) = world_writes(records)
-        self.assertEqual((only.burst, only.first_follow_up.event_id), ("wake-1", "early"))
+        self.assertEqual((only.writer, only.burst, only.first_follow_up.event_id), ("alice", "wake-1", "early"))
 
 
 class WhichBurstTests(Base):
@@ -268,6 +286,26 @@ class WhichBurstTests(Base):
         told = w.look("bob", [], {"kind": "owner", "ref_id": note.event_id})  # someone else: its cause is the write
         self.assertEqual(w.follow_ups(note), [told.event_id])
 
+    def test_a_trace_that_reaches_another_agents_record_leaves_the_burst_unknown(self) -> None:
+        # An agent's burst is never another agent's wake.
+        w = self.world()
+        note = w.put("alice", ["note-1"], wake(1))
+        reply = w.put("bob", ["reply-1"], after(note))  # bob's cause leads into alice's record, no wake of his own
+        deeper = w.put("bob", ["reply-2"], after(reply))
+        w.look("bob", ["reply-1", "reply-2"], wake(2))
+        self.assertEqual([(x.writer, x.burst) for x in world_writes(w.sub.events_since())],
+                         [("alice", "wake-1"), ("bob", None), ("bob", None)])
+        self.assertEqual(w.follow_ups(reply), [])
+        self.assertEqual(w.follow_ups(deeper), [])
+        # The same on the later side: bob's use of his own thing, reached through alice's record.
+        made = w.put("bob", ["note-2"], wake(3))
+        w.look("bob", ["note-2"], after(note))
+        w.look("bob", ["note-2"], {"kind": "peer", "ref_id": note.event_id})
+        self.assertEqual(w.follow_ups(made), [])
+        # Traced to a wake of his own, the burst is known.
+        own = w.look("bob", ["note-2"], wake(4))
+        self.assertEqual(w.follow_ups(made), [own.event_id])
+
     def test_a_cause_pointing_at_a_missing_record_leaves_the_burst_unknown(self) -> None:
         # Finding F: incomplete records do not show a different burst.
         w = self.world()
@@ -294,19 +332,36 @@ class WhichBurstTests(Base):
 
 
 class WhatAWriteIsTests(Base):
-    def test_an_action_is_a_write_only_with_an_actor_and_an_action_name(self) -> None:
+    def test_a_write_is_a_record_that_declares_something_left_and_that_a_known_agent_did(self) -> None:
         w = self.world()
         left = {"wrote": ["note-1"], "wrote_in": "talk-7"}
-        no_action = w.record([], wake(1), actor="alice", data=left)
-        no_actor = w.record([], wake(1), action="put", data=left)
-        self.assertEqual(declared_write(no_action), (("note-1",), "talk-7"))
+        nobodys = w.record([], wake(1), data=left)  # no actor, nothing upstream
+        outside = w.arrive(["note-1"], "talk-7", "note-1")  # an outside party's
+        self.assertEqual(declared_write(nobodys), (("note-1",), "talk-7"))
         self.assertEqual(world_writes(w.sub.events_since()), [])
         self.assertEqual(w.counts(), {})
-        for not_a_write in (no_action, no_actor):
+        for not_a_write in (nobodys, outside, w.look("alice", ["note-1"], wake(1))):  # the last declares nothing left
             with self.assertRaises(ValueError):
                 follow_ups(w.sub.events_since(), not_a_write)
-        both = w.record([], wake(1), actor="alice", action="put", data=left)
-        self.assertEqual([x.event.event_id for x in world_writes(w.sub.events_since())], [both.event_id])
+        named = w.record([], wake(2), actor="alice", data=left)  # an actor written on it
+        acted = w.touch("bob", [], wake(3))
+        beside = w.record([], after(acted), data=left)  # no actor: whoever did the record its cause points at
+        self.assertEqual([(x.event.event_id, x.writer, x.burst) for x in world_writes(w.sub.events_since())],
+                         [(named.event_id, "alice", "wake-2"), (beside.event_id, "bob", "wake-3")])
+
+    def test_what_a_started_process_leaves_when_it_ends_is_a_write_of_whoever_started_it(self) -> None:
+        w = self.world()
+        started = w.touch("alice", [], wake(1))
+        ended = w.record([], {"kind": "exogenous", "ref_id": started.event_id}, data={"wrote": ["out-1"]})
+        (write,) = world_writes(w.sub.events_since())
+        self.assertEqual((write.event, write.writer, write.burst, write.wrote), (ended, "alice", "wake-1", ("out-1",)))
+        self.assertEqual(w.counts(), {"shelf": (1, 0)})
+        w.look("alice", ["out-1"], wake(1))  # her own, in the burst that started it
+        self.assertEqual(w.follow_ups(ended), [])
+        later = w.look("alice", ["out-1"], wake(2))  # she comes back for the result in another burst
+        other = w.look("bob", ["out-1"], wake(3))
+        self.assertEqual(w.follow_ups(ended), [later.event_id, other.event_id])
+        self.assertEqual(w.counts(), {"shelf": (1, 1)})
 
     def test_an_actors_action_is_a_write_even_when_its_cause_is_marked_as_arriving_from_outside(self) -> None:
         # Finding I.
@@ -332,7 +387,7 @@ class WhatAWriteIsTests(Base):
         came = w.arrive(["line-2"], "talk-7", "line-2")
         self.assertEqual(w.follow_ups(said), [came.event_id])
         w.put("alice", ["line-3"], wake(2), place="talk-7")
-        self.assertEqual([x.event.actor_id for x in world_writes(w.sub.events_since())], ["alice", "alice"])
+        self.assertEqual([x.writer for x in world_writes(w.sub.events_since())], ["alice", "alice"])
         self.assertEqual(w.counts(), {"shelf": (2, 1)})  # only alice's two actions are writes made there
         with self.assertRaises(ValueError):
             follow_ups(w.sub.events_since(), came)
@@ -346,14 +401,21 @@ class WhatAWriteIsTests(Base):
         self.assertEqual(receipt({"count": 1}).data, {"count": 1})  # declaring nothing is valid
         bad = ({"wrote": []}, {"wrote": "a"}, {"wrote": ["a", ""]}, {"wrote": ["a", " b"]}, {"wrote": ["a", 3]},
                {"wrote": ["a", "a"]}, {"wrote": ["a"], "wrote_in": ""}, {"wrote": ["a"], "wrote_in": ["p"]},
-               {"wrote": ["a"], "wrote_in": "p "}, {"wrote_in": "p"}, {"wrote": None})
+               {"wrote": ["a"], "wrote_in": "p "}, {"wrote_in": "p"}, {"wrote": None},
+               {"used": []}, {"used": "a"}, {"used": ["a", "a"]}, {"used": ["a", " "]}, {"used": [1]},
+               {"wrote": ["a"], "used": None})
         for data in bad:
             with self.subTest(data=data), self.assertRaises(ValueError):
                 receipt(data)
             with self.subTest(event=data), self.assertRaises(ValueError):
                 WorldEvent(seq=0, ts=T0, kind="object.exogenous", actor_id="", source_id="shelf", payload={"data": data})
+        self.assertEqual(receipt({"used": ("a", "b")}).data, {"used": ["a", "b"]})  # use without leaving anything
+        both = WorldEvent(seq=1, ts=T0, kind="k", actor_id="", source_id="shelf",
+                          payload={"data": {"wrote": ["a"], "used": ["b"]}})
+        self.assertEqual((declared_write(both), declared_use(both)), ((("a",), ""), ("b",)))
         plain = WorldEvent(seq=1, ts=T0, kind="k", actor_id="", source_id="shelf", payload={"data": "text"})
         self.assertIsNone(declared_write(plain))
+        self.assertEqual(declared_use(plain), ())
 
 
 class WhatAFollowUpIsTests(Base):
@@ -373,17 +435,24 @@ class WhatAFollowUpIsTests(Base):
         self.assertEqual(w.follow_ups(said), [])
         self.assertEqual(w.counts(), {"shelf": (3, 0)})
 
-    def test_the_writer_adding_to_the_same_thing_or_place_again_is_not_a_follow_up_in_any_burst(self) -> None:
-        # Finding C: the writer cannot make a follow-up by naming its own thing while adding to it again.
+    def test_the_writers_own_later_repeat_or_withdrawal_is_not_a_follow_up_while_its_later_read_or_citation_is(
+        self,
+    ) -> None:
+        # The writer's own record counts only when it declares that it used the thing, in another burst.
         w = self.world()
         post = w.put("alice", ["post-1"], wake(1), place="talk-7")
-        w.put("alice", ["reply-1"], wake(2), place="post-1", about=("post-1",))  # under her own thing
-        w.put("alice", ["post-1"], wake(3), about=("post-1",))  # the same thing written again
-        w.put("alice", ["line-2"], wake(4), place="talk-7", about=("post-1",))  # the same place, naming it
+        w.touch("alice", ["post-1"], wake(2))  # acts on it again (repeats, withdraws, marks): about it, no use
+        w.put("alice", ["reply-1"], wake(3), place="post-1", about=("post-1",))  # adds under her own thing
+        w.put("alice", ["post-1"], wake(4), about=("post-1",))  # writes the same thing again
+        w.put("alice", ["line-2"], wake(5), place="talk-7", about=("post-1",))  # writes in the same place
+        w.look("alice", ["post-1"], wake(1))  # takes it in, but in the burst that wrote it
         self.assertEqual(w.follow_ups(post), [])
-        elsewhere = w.put("alice", ["line-9"], wake(5), place="talk-9", about=("post-1",))  # used somewhere else
-        opened = w.look("alice", ["post-1"], wake(6))  # came back and looked
-        self.assertEqual(w.follow_ups(post), [elsewhere.event_id, opened.event_id])
+        read = w.look("alice", ["post-1"], wake(6))  # comes back and takes it in
+        cited = w.put("alice", ["line-9"], wake(7), place="talk-9", cites=("post-1",))  # cites it somewhere else
+        self.assertEqual(w.follow_ups(post), [read.event_id, cited.event_id])
+        # For anyone else, being about the thing is enough.
+        touched = w.touch("bob", ["post-1"], wake(8))
+        self.assertEqual(w.follow_ups(post), [read.event_id, cited.event_id, touched.event_id])
 
     def test_the_writer_only_citing_its_own_thing_as_a_cause_has_not_used_it(self) -> None:
         w = self.world()
