@@ -11,6 +11,7 @@ import { renderAvatarHtml } from './avatars.js'
 import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
 import { prefs } from './prefs.js'
+import { closeModelConfigPopover, modelConfigPopoverOpen } from './models.js'
 import { resolveSection, isIdentityPage, searchSettings } from './settings_logic.js'
 import { isPartnerPage } from './shell_logic.js'
 import { openOptimizeModal, syncOptimizeSlot } from './optimize.js'
@@ -320,6 +321,7 @@ export function renderUnclaimedPackageSettings(pageId, c, schemaOverride = null,
 export async function open(app, rawId, again = false, opts = null) {
     const id = resolveSection(rawId)
     if (!again && editorDirty && !(await guardSettingsUnsaved())) return
+    if (!again) closeModelConfigPopover()
     if (target && !app.identities.some((i) => i.id === target)) target = null
     if (isPartnerPage(id) && app.shell && !(app.view === 'customizations' && app.shell.tab === id)) return app.openCustomizations(id, opts || {})
     app.section = id
@@ -359,7 +361,7 @@ export async function open(app, rawId, again = false, opts = null) {
     }
 
     if (!again) fresh = new Set()
-    changed = again ? null : () => { if (app.section === id && !editorDirty && !pane.contains(document.activeElement) && !dialogOpen() && !menuOpen() && !navSearch.trim()) open(app, id, true) }
+    changed = again ? null : () => { if (app.section === id && !editorDirty && !pane.contains(document.activeElement) && !dialogOpen() && !menuOpen() && !modelConfigPopoverOpen() && !navSearch.trim()) open(app, id, true) }
     const [settings, mine] = await Promise.all([read('/api/app/settings'), read('/api/agent/settings', { identity: who.id })])
     if (app.section !== id || pane.dataset.page !== markKey) return
     core = settings || { values: {}, schema: {} }

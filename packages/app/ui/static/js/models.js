@@ -887,6 +887,8 @@ export function resolveEffectiveModelOptions({
 //   - When the active model has no configurable parameters, opens the searchable model picker directly.
 let openConfigPop = null
 
+export const modelConfigPopoverOpen = () => !!openConfigPop
+
 export function closeModelConfigPopover(refocus = false) {
     if (!openConfigPop) return false
     const { root, sub, anchor, off } = openConfigPop
@@ -901,6 +903,13 @@ export function closeModelConfigPopover(refocus = false) {
 
 export function refreshModelConfigPopover() {
     if (openConfigPop && openConfigPop.refresh) openConfigPop.refresh()
+}
+
+function visibleAnchorRect(elNode) {
+    if (!elNode || !elNode.isConnected) return null
+    const rect = elNode.getBoundingClientRect()
+    if (!rect || (!rect.width && !rect.height)) return null
+    return rect
 }
 
 function positionConfigPopover(elNode, anchorRect, { side = 'top', align = 'start', gap = 6 } = {}) {
@@ -1118,6 +1127,8 @@ export function openModelConfigPopover(anchor, {
     }
 
     const renderRoot = () => {
+        const anchorRect = visibleAnchorRect(anchor)
+        if (!anchorRect) { closeModelConfigPopover(); return }
         const st = getState() || {}
         const m = st.modelEntry
         if (!m) { closeModelConfigPopover(); return }
@@ -1156,7 +1167,7 @@ export function openModelConfigPopover(anchor, {
             + `<span class="mo-label">${esc(tt('模型', 'Model'))}</span>`
             + `<span class="mo-val">${esc(modelValLabel)}</span><span class="mo-chev">${icon('right', 12)}</span></button>`)
         root.innerHTML = parts.join('')
-        positionConfigPopover(root, anchor.getBoundingClientRect(), { side, align, gap: 6 })
+        positionConfigPopover(root, anchorRect, { side, align, gap: 6 })
     }
 
     const openSubmenu = (subKey, triggerBtn, { force = false } = {}) => {
@@ -1209,8 +1220,12 @@ export function openModelConfigPopover(anchor, {
                 + (footer.length ? `<div class="mfoot">${footer.map((it, i) => `<button type="button" role="menuitem" class="mi" data-foot-i="${i}"><span class="mk">${it.icon ? icon(it.icon, 14) : ''}</span><span class="ml"><b>${esc(it.label)}</b></span></button>`).join('')}</div>` : '')
             const body = sub.querySelector('.ms'), input = sub.querySelector('.mf')
             const reposition = () => {
-                if (sub.isConnected && root.isConnected) {
-                    positionConfigSideSub(sub, triggerBtn.getBoundingClientRect(), root.getBoundingClientRect(), { anchorBottom: true })
+                if (!sub.isConnected || !root.isConnected) return
+                if (!visibleAnchorRect(anchor)) { closeModelConfigPopover(); return }
+                const rowRect = visibleAnchorRect(triggerBtn)
+                const rootRect = visibleAnchorRect(root)
+                if (rowRect && rootRect) {
+                    positionConfigSideSub(sub, rowRect, rootRect, { anchorBottom: true })
                 }
             }
             const refreshList = () => { currentItems = buildItems(input.value); body.innerHTML = renderList(currentItems, input.value); reposition() }
@@ -1288,7 +1303,10 @@ export function openModelConfigPopover(anchor, {
         if (force) sub.style.animation = 'none'
         subEl = sub
         if (openConfigPop) openConfigPop.sub = sub
-        positionConfigSideSub(sub, triggerBtn.getBoundingClientRect(), root.getBoundingClientRect(), { anchorBottom: subKey === 'model' })
+        const rowRect = visibleAnchorRect(triggerBtn)
+        const rootRect = visibleAnchorRect(root)
+        if (!rowRect || !rootRect) { closeModelConfigPopover(); return }
+        positionConfigSideSub(sub, rowRect, rootRect, { anchorBottom: subKey === 'model' })
         if (subKey === 'model') {
             const inp = sub.querySelector('.mf')
             if (inp) inp.focus()
