@@ -153,20 +153,6 @@
 .tk-targets button>span:nth-child(2) { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .tk-targets svg:last-child { color:var(--ar-accent); }
 .tk-none { padding:24px; text-align:center; color:var(--ar-muted); }
-/* A screenshot being marked: over everything, on black in both themes. */
-.cap { position:fixed; inset:0; z-index:400; display:flex; flex-direction:column; background:#0b0b0c; outline:none; }
-.cap-stage { flex:1; min-height:0; display:grid; place-items:center; padding:16px; }
-.cap canvas { max-width:100%; max-height:calc(100vh - 92px); cursor:crosshair; touch-action:none; display:block; }
-.cap-bar { flex:none; display:flex; align-items:center; gap:4px; padding:10px 16px; background:var(--ar-surface); border-top:1px solid var(--line-soft); overflow-x:auto; }
-.cap-bar button:not(.btn) { width:32px; height:32px; flex:none; display:grid; place-items:center; border-radius:var(--r-sm); color:var(--ar-muted); }
-.cap-bar button:not(.btn):hover:not(:disabled),.cap-bar [data-tool][aria-pressed=true] { background:var(--ar-raise); color:var(--ar-fg); }
-.cap-bar button:disabled { opacity:.4; }
-.cap-colors { display:flex; margin:0 8px; }
-.cap-bar .cap-colors button { width:26px; }
-.cap-colors button::before { content:''; width:14px; height:14px; border-radius:50%; background:var(--c); box-shadow:0 0 0 1px var(--ar-line); }
-.cap-colors button[aria-pressed=true]::before { box-shadow:0 0 0 2px var(--ar-surface),0 0 0 4px var(--ar-accent); }
-.cap-gap { flex:1; }
-.cap-text { position:fixed; min-width:140px; background:rgba(0,0,0,.35); border:1px dashed currentColor; font:600 var(--fs-16) system-ui,sans-serif; padding:2px 4px; }
 /* Search in one conversation. */
 .dlg.th-dialog { width:560px; display:flex; flex-direction:column; height:min(640px,calc(100% - 32px)); overflow:hidden; padding-bottom:12px; }
 .th-dialog .ra-search { flex:none; margin:12px 0 8px; }

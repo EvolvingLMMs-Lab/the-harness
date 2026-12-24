@@ -9,6 +9,12 @@ fn main() {
                 "browser_bounds",
                 "browser_nav",
                 "browser_close",
+                "capture_start",
+                "capture_picture",
+                "capture_ready",
+                "capture_finish",
+                "capture_take",
+                "capture_shortcut",
             ]),
         ),
     )
