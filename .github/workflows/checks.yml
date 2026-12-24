@@ -98,44 +98,86 @@ jobs:
           deno task check
           deno task test:bundle
 
-  terminal:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+  detect-terminal-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      terminal-change-detected: ${{ steps.changed.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check whether terminal, CLI, or packaging sources changed
+        id: changed
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          paths=(
+            src/harness/tui/
+            src/harness/terminal.py
+            src/harness/cli.py
+            src/harness/paths.py
+            src/harness/settings.py
+            src/harness/__init__.py
+            src/harness/__main__.py
+            src/harness/builtin/
+            pyproject.toml
+            npm/
+            "tests/test_tui_*.py"
+            tests/test_chat_entrypoint.py
+            tests/test_terminal_attach.py
+            tests/test_terminal_resize.py
+            tests/test_npm_launcher.py
+            .github/workflows/checks.yml
+            .github/actions/terminal-check/
+          )
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" >/dev/null; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            range="origin/$BASE_REF...HEAD"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ "$FORCED" = "true" ] || [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null || ! git merge-base --is-ancestor "$BEFORE_SHA" "$HEAD_SHA" 2>/dev/null; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            range="$BEFORE_SHA...$HEAD_SHA"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! files=$(git diff --name-only "$range" -- "${paths[@]}"); then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$files" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  terminal-ubuntu:
+    name: terminal (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-      - name: Prepare terminal dependencies
-        run: >-
-          python -m pip install -e . build
-          prompt-toolkit==3.0.52 rich==15.0.0 wcwidth==0.2.14
-          markdown-it-py==4.2.0 mdurl==0.1.2 pygments==2.21.0
-      - name: Prepare an isolated terminal (tmux)
-        run: |
-          command -v tmux >/dev/null || if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get install -y tmux; fi
-          tmux -V
-      - name: Test input, views, recovery and native PTY
-        run: |
-          python -m unittest discover -s tests -p 'test_tui_*.py'
-          python -m unittest discover -s tests -p test_chat_entrypoint.py
-          python -m unittest discover -s tests -p test_terminal_attach.py
-          python -m unittest discover -s tests -p test_terminal_resize.py
-          python -m unittest discover -s tests -p test_npm_launcher.py
-      - name: Check installed wheel outside the checkout
-        run: |
-          python -m build --wheel --outdir dist
-          python -m venv "$RUNNER_TEMP/harness-wheel"
-          "$RUNNER_TEMP/harness-wheel/bin/python" -m pip install dist/*.whl prompt-toolkit==3.0.52 rich==15.0.0 wcwidth==0.2.14 markdown-it-py==4.2.0 mdurl==0.1.2 pygments==2.21.0
-          cd "$RUNNER_TEMP"
-          HARNESS_DATA="$RUNNER_TEMP/harness-data" HARNESS_HOME="$RUNNER_TEMP/harness-cache" "$RUNNER_TEMP/harness-wheel/bin/python" -c 'from harness.paths import CHECKOUT; assert not CHECKOUT; from harness.tui import load; load(); from harness.cli import main; main(["--version"])'
+      - uses: ./.github/actions/terminal-check
+
+  terminal-macos:
+    name: terminal (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    needs: detect-terminal-changes
+    if: always() && !cancelled() && (needs.detect-terminal-changes.result != 'success' || needs.detect-terminal-changes.outputs.terminal-change-detected == 'true')
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/terminal-check
 
   detect-rust-changes:
     if: github.event_name == 'pull_request'

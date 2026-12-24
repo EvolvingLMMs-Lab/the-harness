@@ -1,0 +1,39 @@
+name: Terminal check
+description: Run terminal, TUI, PTY, npm launcher, and installed-wheel checks.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.12"
+    - uses: actions/setup-node@v7
+      with:
+        node-version: "24"
+    - name: Prepare terminal dependencies
+      shell: bash
+      run: >-
+        python -m pip install -e . build
+        prompt-toolkit==3.0.52 rich==15.0.0 wcwidth==0.2.14
+        markdown-it-py==4.2.0 mdurl==0.1.2 pygments==2.21.0
+    - name: Prepare an isolated terminal (tmux)
+      shell: bash
+      run: |
+        command -v tmux >/dev/null || if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get install -y tmux; fi
+        tmux -V
+    - name: Test input, views, recovery and native PTY
+      shell: bash
+      run: |
+        python -m unittest discover -s tests -p 'test_tui_*.py'
+        python -m unittest discover -s tests -p test_chat_entrypoint.py
+        python -m unittest discover -s tests -p test_terminal_attach.py
+        python -m unittest discover -s tests -p test_terminal_resize.py
+        python -m unittest discover -s tests -p test_npm_launcher.py
+    - name: Check installed wheel outside the checkout
+      shell: bash
+      run: |
+        python -m build --wheel --outdir dist
+        python -m venv "$RUNNER_TEMP/harness-wheel"
+        "$RUNNER_TEMP/harness-wheel/bin/python" -m pip install dist/*.whl prompt-toolkit==3.0.52 rich==15.0.0 wcwidth==0.2.14 markdown-it-py==4.2.0 mdurl==0.1.2 pygments==2.21.0
+        cd "$RUNNER_TEMP"
+        HARNESS_DATA="$RUNNER_TEMP/harness-data" HARNESS_HOME="$RUNNER_TEMP/harness-cache" "$RUNNER_TEMP/harness-wheel/bin/python" -c 'from harness.paths import CHECKOUT; assert not CHECKOUT; from harness.tui import load; load(); from harness.cli import main; main(["--version"])'
