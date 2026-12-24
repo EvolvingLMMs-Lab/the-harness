@@ -723,6 +723,13 @@ def _serve(bootstrap: str, options: dict, *, forward_workspace_requests: bool = 
                                              write_through=True))
     sys.stderr = UnitOutput(sys.stderr)
 
+    # The kernel itself is spawned with CREATE_NO_WINDOW on Windows (no attached
+    # console), so model-written subprocess calls would otherwise flash a visible
+    # conhost window for every command unless CREATE_NO_WINDOW is defaulted here.
+    from harness.core.procs import install_hidden_window_popen
+
+    install_hidden_window_popen()
+
     writing = threading.Lock()
 
     def reply(data):
