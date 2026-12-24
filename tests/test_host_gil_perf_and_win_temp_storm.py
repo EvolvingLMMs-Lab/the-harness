@@ -232,7 +232,7 @@ class IdleTickDiskCacheTests(unittest.TestCase):
                 identity=SimpleNamespace(directory=root),
                 experience=stream,
                 sessions={},
-                _context_state=lambda chat: (None, {}, None),
+                _context_state=lambda chat, **_: (None, {}, None),
             )
             engine = maint_mod.MaintenanceEngine(life_stub)
             # Write initial state file so stat cache has an on-disk file to key on.

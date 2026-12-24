@@ -116,11 +116,15 @@ class TaskHost:
 
     @staticmethod
     def _named(row: dict) -> dict:
-        """A model of the list with what it is called: `source` (whose account it runs
-        under: the agent's or the provider's name) and `model_name` (the model's own)."""
+        """A model of the list with what it is called (onboarding.named)."""
         from .. import onboarding
 
-        return {**row, "source": onboarding.source_name(row["provider"]), "model_name": onboarding.model_name(row)}
+        return onboarding.named([row])[0]
+
+    def named_models(self, change=None) -> list:
+        from .. import onboarding
+
+        return onboarding.named(self.models(change) if change is not None else self.models())
 
     # Seconds the workspaces' availability (a scan of displays, browsers, folders) is kept;
     # an older one is given at once and refreshed in the background.
@@ -1917,7 +1921,7 @@ class TaskHandler(Handler):
 
     def get_app_models(self, query):
         app = self.server.app
-        self._json({"models": [app._named(row) for row in app.models()], "path": str(app.directory / "models.json")})
+        self._json({"models": app.named_models(), "path": str(app.directory / "models.json")})
 
     def post_app_models(self, body):
         """{action: save | enable | remove, ...} as the model list takes them (model_list.models);
@@ -1948,7 +1952,7 @@ class TaskHandler(Handler):
                 rows = app.models({"action": "save", **{key: value for key, value in kept.items() if key != "id"}})
                 wanted = {name: kept[name] for name in ("provider", "model", "base_url")}
                 row = next(item for item in rows if item["id"] == model_list.entry(wanted)["id"])
-            return self._json({"models": [app._named(item) for item in app.models()], "entry": app._named(row)})
+            return self._json({"models": app.named_models(), "entry": app._named(row)})
         if body.get("action") == "describe":
             from .. import model_list, onboarding
 
@@ -2030,9 +2034,9 @@ class TaskHandler(Handler):
                                     providers.save(app.directory, {**cfg_cur, "model": updated["model"]})
                             except Exception:  # noqa: BLE001
                                 pass
-            return self._json({"models": [app._named(item) for item in app.models()],
+            return self._json({"models": app.named_models(),
                                **({"migrated": migrated} if migrated else {})})
-        self._json({"models": [app._named(row) for row in app.models(body)]})
+        self._json({"models": app.named_models(body)})
 
     def get_app_models_settings(self, query):
         self._file(Path(__file__).parents[1] / "builtin" / "model-settings.js", "text/javascript; charset=utf-8")
