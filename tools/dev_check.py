@@ -89,6 +89,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_v2_m2_integration",
     "test_v2_m3_integration",
     "test_maintainer_digest",
+    "test_space_observe_and_cancel",
 )
 
 AGENT_CONTRACT_TESTS: tuple[str, ...] = (
@@ -247,6 +248,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_antigravity_acp_host_bridge",
     "test_avatar_package",
     "test_space_processtree_lifecycle",
+    "test_space_observe_and_cancel",
     "test_maintainer_digest",
 )
 
