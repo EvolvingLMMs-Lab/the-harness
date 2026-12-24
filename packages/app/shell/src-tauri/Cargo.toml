@@ -22,7 +22,8 @@ ureq = { version = "2", default-features = false, features = ["json"] }
 tauri-plugin-updater = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-muda = { version = "0.22", default-features = false }
+# The version tauri resolves: a second copy has its own menu events, and Dock clicks are lost.
+muda = { version = "0.20", default-features = false }
 objc2 = "0.6"
 
 [profile.release]
