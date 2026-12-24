@@ -583,6 +583,8 @@ class StaticSubprocessContractTests(unittest.TestCase):
             # open_external_url macOS/Linux branches (Windows uses ShellExecuteW)
             'Command::new("open")',
             'Command::new("xdg-open")',
+            # capture.rs builds this only for macOS: the system screenshot picker
+            'Command::new("/usr/sbin/screencapture")',
         }
         unexpected: list[str] = []
         for rs_file in sorted((ROOT / "packages" / "app" / "shell" / "src-tauri" / "src").rglob("*.rs")):

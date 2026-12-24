@@ -21,6 +21,12 @@ ureq = { version = "2", default-features = false, features = ["json"] }
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-updater = "2"
 
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tauri-plugin-global-shortcut = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The version tauri resolves: a second copy has its own menu events, and Dock clicks are lost.
 muda = { version = "0.20", default-features = false }

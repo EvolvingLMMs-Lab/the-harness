@@ -10,7 +10,8 @@ import { sashHtml } from './sash.js'
 import { renderAvatarHtml } from './avatars.js'
 import { prefs } from './prefs.js'
 import { renderMarkdown } from './markdown.js'
-import { capture } from './capture.js'
+import { capture, connect } from './capture.js'
+import { drop, keysOf } from './keys.js'
 import { REACTIONS, WAVE, isWave, isSticker, stickerFile, filePayload, pickExpression, mergedText, forwardDialog } from './talk_extras.js'
 import { renderAttachments, isImageAttachment, attachmentUrl } from './attachments.js'
 import { groupReactions, toggleReaction, highlightMentionsHtml, matchMentionTrigger, mentionCandidates } from './commons.js'
@@ -104,7 +105,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
               <div class="tk-strip"></div>
               <div class="tk-tools">
                 ${btn('emoji','smile',tt('表情','Emoji'))}
-                ${btn('capture','cut',tt('截图','Screenshot') + ' · Alt+A')}
+                ${btn('capture','cut',tt('截图','Screenshot') + ' · ' + keysOf('capture'))}
                 ${btn('file','attach',tt('添加附件','Attach file'))}
                 <input type="file" multiple hidden>
                 ${btn('key','keyboard',tt('发送快捷键','Send shortcut'))}
@@ -567,8 +568,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const wave = t => postNow(t, { text:WAVE })
     function screenshot() {
         const t = current
-        return capture({ insert:t && !t.group && visible() ? file => upload(t,[file]) : undefined })
+        // From another program, by the shortcut: to copy, not into the chat behind it.
+        return capture({ insert:t && !t.group && visible() && document.hasFocus() ? file => upload(t,[file]) : undefined })
     }
+    connect(screenshot, () => {
+        drop('capture')
+        find('[data-tk=capture]').title = find('[data-tk=capture]').ariaLabel = tt('截图', 'Screenshot')
+    })
 
     function composeUI() {
         const t = current

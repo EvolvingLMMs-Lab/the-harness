@@ -104,7 +104,7 @@ export function openPalette(commands, { find = null } = {}) {
 export function openShortcuts() {
     const keys = (s) => s.keys.map((k) => `<kbd>${esc(label(k))}</kbd>`).join(' ')
     const rows = (q) => GROUPS.map(([id, zh, en]) => {
-        const found = SHORTCUTS.filter((s) => s.group === id && [nameOf(s), ...s.keys.map(label)].join(' ').toLowerCase().includes(q))
+        const found = SHORTCUTS.filter((s) => s.group === id && s.keys.length && [nameOf(s), ...s.keys.map(label)].join(' ').toLowerCase().includes(q))
         return found.length ? `<div class="kg">${esc(tt(zh, en))}</div><div class="keys">`
             + found.map((s) => `<div class="kr"><span>${esc(nameOf(s))}</span><span class="kk">${keys(s)}</span></div>`).join('') + '</div>' : ''
     }).join('') || `<div class="pal-none">${esc(tt('无匹配快捷键', 'No matching shortcuts'))}</div>`

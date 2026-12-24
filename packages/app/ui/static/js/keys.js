@@ -28,7 +28,7 @@ export const SHORTCUTS = [
     { id: 'nav-forward', keys: ['alt+right'], where: 'app', group: 'general', zh: '前进到下一个对话', en: 'Next conversation' },
     { id: 'search-chats', keys: ['mod+shift+f'], where: 'app', group: 'general', zh: '搜索对话', en: 'Search chats' },
     { id: 'inbox', keys: ['mod+shift+i'], where: 'app', group: 'general', zh: '收件箱（优先事项）', en: 'Inbox (Priority)' },
-    { id: 'capture', keys: ['alt+a'], where: 'app', group: 'general', zh: '截图', en: 'Screenshot' },
+    { id: 'capture', keys: [mac ? 'ctrl+mod+a' : 'alt+a'], where: 'app', group: 'general', zh: '截图', en: 'Screenshot' },
     { id: 'escape', keys: ['escape'], where: 'app', group: 'general', zh: '关闭弹窗或取消；无弹窗时停止生成', en: 'Close or cancel; stop generation if idle' },
     { id: 'send', keys: ['enter'], where: 'composer', group: 'chat', zh: '发送（运行中时加入队列）', en: 'Send (queues while busy)' },
     { id: 'newline', keys: ['shift+enter'], where: 'composer', group: 'chat', zh: '换行', en: 'New line' },
@@ -65,14 +65,16 @@ export function label(combo) {
     const parts = combo.split('+')
     const key = parts.pop()
     const name = NAMES[key] ? NAMES[key][mac ? 1 : 0] : key.length === 1 ? key.toUpperCase() : key.toUpperCase()
-    if (mac) return (parts.includes('shift') ? '⇧' : '') + (parts.includes('alt') ? '⌥' : '') + (parts.includes('mod') ? '⌘' : '') + name
+    if (mac) return (parts.includes('ctrl') ? '⌃' : '') + (parts.includes('shift') ? '⇧' : '') + (parts.includes('alt') ? '⌥' : '') + (parts.includes('mod') ? '⌘' : '') + name
     return [...parts.map((p) => ({ mod: 'Ctrl', shift: 'Shift', alt: 'Alt' })[p]), name].join('+')
 }
 // The first key of a shortcut, for tooltips and the palette: keysOf('sidebar') → "Ctrl+B".
 export function keysOf(id) {
     const s = SHORTCUTS.find((x) => x.id === id)
-    return s ? label(s.keys[0]) : ''
+    return s?.keys.length ? label(s.keys[0]) : ''
 }
+// A shortcut another program has: it does nothing here, so nothing names it.
+export function drop(id) { SHORTCUTS.find((x) => x.id === id).keys = [] }
 export const nameOf = (s) => tt(s.zh, s.en)
 
 const bound = new Map()
@@ -86,12 +88,12 @@ export function onEscape(order, close) { escapes.push([order, close]); escapes.s
 
 // The key of an event as the table writes it. Shift is part of it only for letters and named
 // keys: "/" and "," are typed with Shift on some keyboards.
-function combo(e) {
+export function combo(e) {
     const raw = e.key || ''
     const key = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Escape: 'escape', Enter: 'enter', Delete: 'delete' }[raw] || raw.toLowerCase()
     const mod = mac ? e.metaKey : e.ctrlKey
     const named = key.length > 1 || /[a-z0-9]/.test(key)
-    return [mod ? 'mod' : '', e.altKey ? 'alt' : '', e.shiftKey && named ? 'shift' : '', key].filter(Boolean).join('+')
+    return [mac && e.ctrlKey ? 'ctrl' : '', mod ? 'mod' : '', e.altKey ? 'alt' : '', e.shiftKey && named ? 'shift' : '', key].filter(Boolean).join('+')
 }
 
 // The shortcut of one part of the page that a key event means, if any: that part acts on it

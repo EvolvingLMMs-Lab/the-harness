@@ -36,6 +36,8 @@
 //! chose to interrupt, stops the host, installs, restarts and reopens the chat that was open.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod capture;
+
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -2143,7 +2145,8 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         // App commands: start_state/retry/open_log are granted only to the local start page
         // (capabilities/default.json); browser_* are granted only to the main webview on
-        // http://127.0.0.1:*/* (capabilities/window.json). The "browser" child webview gets none.
+        // http://127.0.0.1:*/* (capabilities/window.json), capture_* to it and the windows of a
+        // screenshot (capabilities/capture.json). The "browser" child webview gets none.
         .invoke_handler(tauri::generate_handler![
             start_state,
             retry,
@@ -2151,7 +2154,13 @@ fn main() {
             browser_open,
             browser_bounds,
             browser_nav,
-            browser_close
+            browser_close,
+            capture::capture_start,
+            capture::capture_picture,
+            capture::capture_ready,
+            capture::capture_finish,
+            capture::capture_take,
+            capture::capture_shortcut
         ])
         .setup(move |app| {
             let args: Vec<String> = std::env::args().collect();
@@ -2160,6 +2169,8 @@ fn main() {
                 std::process::exit(1);
             }
             let handle_ = app.handle().clone();
+            #[cfg(any(windows, target_os = "macos"))]
+            handle_.plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
             app.manage(setup_state.clone());
             let reopen = take_reopen();
             let window = reopen.as_ref().map(|r| r["window"].as_bool().unwrap_or(false)).unwrap_or(false);

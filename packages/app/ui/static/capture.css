@@ -1,0 +1,30 @@
+/* The screenshot editor (js/capture.js): over the app's page in a browser, over the screen in the desktop app. */
+.cap { position:fixed; inset:0; z-index:400; display:grid; place-items:center; overflow:hidden; background:#0b0b0c; outline:none; user-select:none; }
+.cap.over { place-items:start; }
+.cap-view { position:relative; overflow:hidden; touch-action:none; cursor:crosshair; }
+.cap-view canvas { position:absolute; inset:0; width:100%; height:100%; display:block; pointer-events:none; }
+.cap-area { position:absolute; box-shadow:0 0 0 1px var(--ar-accent),0 0 0 99999px rgba(0,0,0,.45); }
+.cap-area[data-state=taken] { cursor:move; }
+.cap-area i { position:absolute; width:14px; height:14px; margin:-7px; display:none; }
+.cap-area[data-state=taken] i { display:block; }
+.cap-area i::before { content:''; position:absolute; inset:3px; border-radius:50%; background:var(--ar-accent); box-shadow:0 0 0 1px #fff; }
+.cap-area i[data-handle*=n] { top:0; } .cap-area i[data-handle*=s] { top:100%; }
+.cap-area i[data-handle*=w] { left:0; } .cap-area i[data-handle*=e] { left:100%; }
+.cap-area i:is([data-handle=n],[data-handle=s]) { left:50%; cursor:ns-resize; }
+.cap-area i:is([data-handle=e],[data-handle=w]) { top:50%; cursor:ew-resize; }
+.cap-area i:is([data-handle=nw],[data-handle=se]) { cursor:nwse-resize; }
+.cap-area i:is([data-handle=ne],[data-handle=sw]) { cursor:nesw-resize; }
+.cap-area output { position:absolute; left:0; bottom:calc(100% + 6px); padding:2px 6px; border-radius:var(--r-sm); background:rgba(0,0,0,.72); color:#fff; font:var(--fs-12)/1.4 system-ui,sans-serif; font-variant-numeric:tabular-nums; white-space:nowrap; pointer-events:none; }
+.cap-area output.in { bottom:auto; top:6px; left:6px; }
+.cap-bar { position:fixed; display:flex; align-items:center; gap:4px; max-width:calc(100vw - 16px); padding:6px 8px; border-radius:var(--r-md); background:var(--ar-surface); box-shadow:0 0 0 1px var(--line-soft),0 8px 24px rgba(0,0,0,.4); overflow-x:auto; }
+.cap-bar[hidden] { display:none; }
+.cap-bar button:not(.btn) { width:32px; height:32px; flex:none; display:grid; place-items:center; border-radius:var(--r-sm); color:var(--ar-muted); }
+.cap-bar button:not(.btn):hover:not(:disabled),.cap-bar [data-tool][aria-pressed=true] { background:var(--ar-raise); color:var(--ar-fg); }
+.cap-bar button:disabled { opacity:.4; }
+.cap-bar .btn { flex:none; white-space:nowrap; }
+.cap-colors { display:flex; margin:0 4px; }
+.cap-bar .cap-colors button { width:26px; }
+.cap-colors button::before { content:''; width:14px; height:14px; border-radius:50%; background:var(--c); box-shadow:0 0 0 1px var(--ar-line); }
+.cap-colors button[aria-pressed=true]::before { box-shadow:0 0 0 2px var(--ar-surface),0 0 0 4px var(--ar-accent); }
+.cap-gap { width:8px; flex:none; }
+.cap-text { position:fixed; min-width:140px; background:rgba(0,0,0,.35); border:1px dashed currentColor; font:600 var(--fs-20) system-ui,sans-serif; padding:0; line-height:1; }
