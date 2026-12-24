@@ -574,6 +574,21 @@ class CommandTests(Temporary):
         self.assertEqual(code, 0, err)
         self.assertIn("tool 0.1.0 (path:", out)
 
+    def test_packages_that_hold_each_other_back_are_replaced_together(self):
+        """What the desktop shell does after an update: the installed browser asks for the older
+        computer and the new browser for the newer, so neither can be replaced before the other."""
+        for name, version, depends in (("screen", "0.9.0", None), ("pages", "0.6.0", {"screen": "^0.9"})):
+            folder = make_package(self.root / "old", name, version, depends=depends)
+            self.assertEqual(self.run_cli("install", str(folder), "--yes")[0], 0)
+        screen = make_package(self.root / "new", "screen", "0.10.0")
+        pages = make_package(self.root / "new", "pages", "0.6.1", depends={"screen": "^0.10"})
+        self.assertEqual(self.run_cli("install", str(screen), "--yes")[0], 1)
+        self.assertEqual(self.run_cli("install", str(pages), "--yes")[0], 1)
+        code, _, err = self.run_cli("install", str(pages), str(screen), "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual({row["name"]: row["version"] for row in self.packages().installed()},
+                         {"screen": "0.10.0", "pages": "0.6.1"})
+
     def test_unknown_names_say_so(self):
         self.publish("kit")
         code, _, err = self.run_cli("install", "no-such-package")

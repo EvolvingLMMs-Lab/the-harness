@@ -141,6 +141,36 @@ class CleanTimelineAndUnreadBackendTests(unittest.TestCase):
         finally:
             chats.close()
 
+    def test_a_messages_page_reads_only_what_was_said(self):
+        from harness_agent.places.chats import Chats
+        from harness_agent.memory.state import Identity
+
+        chats = Chats(Identity("said", root=self.root))
+        try:
+            for i in range(6):
+                chats.record("main", "user", text=f"u{i}", time=100.0 + i * 10)
+                chats.record("main", "task_step", kind="skill", skill="read", ok=True, time=101.0 + i * 10)
+                chats.record("main", "outcome", verb="run", text="x" * 5000, time=102.0 + i * 10)
+                reply = chats.record("main", "reply", text=f"r{i}", time=103.0 + i * 10)
+            chats.record("main", "msg_reaction", target_seq=reply["seq"], reaction="+1", sender="owner", time=170.0)
+            last = chats.record("main", "done", time=171.0)["seq"]
+
+            page = chats.read_page("main", limit=5, dialogue=True)
+            self.assertEqual([r["text"] for r in page["records"]], ["r3", "u4", "r4", "u5", "r5"])
+            self.assertEqual(page["records"][-1]["reactions"][0]["reaction"], "+1")
+            # The cursor passes what was left out, so a stream after it does not read it again.
+            self.assertEqual((page["has_more"], page["newest_seq"]), (True, last))
+            older = chats.read_page("main", before=page["oldest_seq"], limit=50, dialogue=True)
+            self.assertEqual([r["text"] for r in older["records"]], ["u0", "r0", "u1", "r1", "u2", "r2", "u3"])
+            self.assertFalse(older["has_more"])
+
+            chats.record("main", "task_step", kind="skill", skill="read", ok=True, time=180.0)
+            chats.record("main", "reply", text="new", time=181.0)
+            fresh = chats.read_page("main", after=last, limit=0, dialogue=True)
+            self.assertEqual([r["text"] for r in fresh["records"]], ["new"])
+        finally:
+            chats.close()
+
     def test_tui_hidden_mode_omits_background_runs_and_preserves_dialogue(self):
         from harness.tui import agent as tui_agent
 

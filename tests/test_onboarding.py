@@ -168,6 +168,16 @@ class SourcesTests(Fresh):
             chosen = onboarding.chosen(self.directory)
         self.assertEqual((chosen["name"], chosen["model_name"]), ("OpenCode", "Default"))
 
+    def test_the_model_list_looks_the_agents_up_once_and_only_for_one_it_does_not_know(self):
+        rows = [{"provider": "acp:opencode", "model": name} for name in ("default", "a", "b")]
+        with mock.patch("harness.onboarding._agent_names", return_value={"acp:opencode": "OpenCode"}) as listed:
+            named = onboarding.named(rows)
+            self.assertEqual([(row["source"], row["model_name"]) for row in named],
+                             [("OpenCode", "Default"), ("OpenCode", "a"), ("OpenCode", "b")])
+            self.assertEqual(listed.call_count, 1)
+            onboarding.named([{"provider": "acp:claude-acp", "model": "a"}, {"provider": "openrouter", "model": "b"}])
+            self.assertEqual(listed.call_count, 1)
+
 
 class TryAndKeepTests(Fresh):
     def test_a_key_from_the_environment_that_answers_is_kept_in_the_file(self):

@@ -1206,7 +1206,7 @@ async function follow() {
         if (now.chats[id] !== before.chats[id] || differs(now.life, before.life) || differs(now.approvals[id], before.approvals[id])
             || (app.view === 'commons' && now.commons !== before.commons)) {
             await tick()
-            if (Date.now() - slowAt > USAGE_MS && !app.life.busy?.length) { slowAt = Date.now(); slow() }
+            if (Date.now() - slowAt > USAGE_MS && !app.life.busy?.length) { slowAt = Date.now(); slow({ skipIdentities: true }) }
         }
         await sleep(LIVE_MS) // a reply being written moves the stamp many times a second
     }
@@ -1818,7 +1818,7 @@ async function main() {
         else if (view === 'tree' || (view && view.startsWith('customizations'))) openCustomizations(view === 'tree' ? 'tree' : (view.split(':')[1] || null))
         else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
     }
-    await slow()
+    await slow({ skipIdentities: true })
     setInterval(slow, SLOW_MS)
     let lastFocusOverviewRefreshAt = 0
     const refreshOverviewOnFocus = () => {
