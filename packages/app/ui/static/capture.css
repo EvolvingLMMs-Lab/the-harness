@@ -27,4 +27,4 @@
 .cap-colors button::before { content:''; width:14px; height:14px; border-radius:50%; background:var(--c); box-shadow:0 0 0 1px var(--ar-line); }
 .cap-colors button[aria-pressed=true]::before { box-shadow:0 0 0 2px var(--ar-surface),0 0 0 4px var(--ar-accent); }
 .cap-gap { width:8px; flex:none; }
-.cap-text { position:fixed; min-width:140px; background:rgba(0,0,0,.35); border:1px dashed currentColor; font:600 18px system-ui,sans-serif; padding:0; line-height:1; }
+.cap-text { position:fixed; min-width:140px; background:rgba(0,0,0,.35); border:1px dashed currentColor; font:600 var(--fs-20) system-ui,sans-serif; padding:0; line-height:1; }

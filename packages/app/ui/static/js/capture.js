@@ -141,7 +141,7 @@ function drawMark(ctx, mark, picture) {
         points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))
         ctx.stroke()
     } else if (tool === 'text') {
-        ctx.font = `600 ${18 * scale}px system-ui, sans-serif`
+        ctx.font = `600 ${20 * scale}px system-ui, sans-serif`
         ctx.textBaseline = 'top'
         ctx.fillText(mark.text, a.x, a.y)
     } else if (tool === 'mosaic') {
