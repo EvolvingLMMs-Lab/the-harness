@@ -780,8 +780,10 @@ def _merge_commons_room_history(found, name: str, records: list[dict], *, limit:
 
 
 def chat(server, body):
-    """GET {chat, after?, before?, all?, limit?, slim?}: cursor-paginated chat transcript and
-    live reply state.
+    """GET {chat, after?, before?, all?, limit?, slim?, dialogue?}: cursor-paginated chat transcript
+    and live reply state.
+    - `dialogue=1`: only what was said (user and reply records), counted by `limit`, without the
+      context breakdown: what a messages page draws.
     - `before=<seq>`: fetch up to `limit` records strictly older than `before` (scroll-up history).
     - `after=<seq>`: fetch records strictly newer than `after`. Bounded Commons reads with
       background included take the first page after the cursor. Other reads keep the tail.
@@ -795,6 +797,7 @@ def chat(server, body):
     before = int(raw_before) if (raw_before is not None and str(raw_before).strip() != "") else None
     full = body.get("all") is True or _flag(body.get("all"))
     slim = body.get("slim") is True or _flag(body.get("slim"))
+    dialogue = _flag(body.get("dialogue"))
     raw_bg = _one(body.get("background"))
     include_background = True if raw_bg is None or str(raw_bg).strip() == "" else _flag(raw_bg)
     raw_limit = _one(body.get("limit"))
@@ -810,7 +813,8 @@ def chat(server, body):
         limit = 500
     room_of = getattr(found, "_commons_room_of", None)
     room_page = limit is not None and callable(room_of) and bool(room_of(name))
-    options = dict(after=after, before=before, limit=limit, slim=slim, include_background=include_background)
+    options = dict(after=after, before=before, limit=limit, slim=slim, include_background=include_background,
+                   dialogue=dialogue)
     if room_page:
         # Capture the live reply with the SQLite snapshot, not after a long room scan.
         page = found.chats.read_page(
@@ -843,7 +847,7 @@ def chat(server, body):
         **({"newest_seq": newest_seq} if newest_seq is not None else {}),
         **({"complete": True} if complete else {}),
     }
-    if before is None:
+    if before is None and not dialogue:
         resp["context"] = found.context(name)
     return resp
 
@@ -852,10 +856,12 @@ STREAM_LIVE_COALESCE_SEC = 0.05
 
 
 def stream(server, body):
-    """GET {identity, chat, after, slim?}: event-driven Server-Sent Events stream pushing chat
+    """GET {identity, chat, after, slim?, dialogue?}: event-driven Server-Sent Events stream pushing chat
     records and live reply chunks. Idle timeouts emit keepalive comments without reading disk
     or acquiring Chats._lock. High-frequency pure-live text/reasoning deltas are coalesced at
-    STREAM_LIVE_COALESCE_SEC while records and phase/status transitions flush immediately."""
+    STREAM_LIVE_COALESCE_SEC while records and phase/status transitions flush immediately.
+    With `dialogue=1` only what was said is sent, and that a reply is being written rather than
+    its words."""
     import json
     import time
 
@@ -863,6 +869,7 @@ def stream(server, body):
     name = _one(body.get("chat")) or "main"
     cursor = int(_one(body.get("after")) or 0)
     slim = body.get("slim") is True or _flag(body.get("slim"))
+    dialogue = _flag(body.get("dialogue"))
 
     def _serve(handler):
         nonlocal cursor
@@ -903,10 +910,15 @@ def stream(server, body):
                         pending_live_deadline = None
                 with found.chats.together():
                     if cursor <= 0 or found.chats.last_seq(name) > cursor:
-                        records = found.chats.read(name, after=cursor, limit=0 if cursor > 0 else 500, slim=slim)
+                        page = found.chats.read_page(name, after=cursor, limit=0 if cursor > 0 else 500, slim=slim,
+                                                     dialogue=dialogue)
+                        records = page["records"]
+                        cursor = max(cursor, page["newest_seq"] or 0)
                     else:
                         records = []
                     live = _live_copy(found.live.get(name))
+                    if dialogue and live:
+                        live = {"job": live.get("job")}
                     meta = found.chats.meta(name)
                 q = found.queue(name)
                 is_busy = name in found.busy
@@ -955,9 +967,9 @@ def stream(server, body):
                         continue
                     pending_live_deadline = None
                     if records:
-                        cursor = records[-1]["seq"]
                         records = _decorate_chat_records_shared_flag(records)
-                    need_full_ctx = first or bool(records) or ctx_sig != last_ctx or last_ctx_payload is None
+                    need_full_ctx = not dialogue and (
+                        first or bool(records) or ctx_sig != last_ctx or last_ctx_payload is None)
                     if need_full_ctx:
                         last_ctx_payload = found.context(name)
                     last_live = live_sig

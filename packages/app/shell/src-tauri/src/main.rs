@@ -374,27 +374,26 @@ fn log(line: &str) {
     }
 }
 
+/// The bundled packages there is no window without: the app, the agent and the avatar it depends on.
+fn window_needs(name: &str) -> bool {
+    matches!(name, "avatar" | "agent" | "app")
+}
+
 /// Install the package folders the installer brought (agent, app and the ones for first use),
 /// each time a folder's content is new; the harness copies each into the user's packages and
-/// replaces an older or stale one. `progress` hears which of how many it is at (the start page
-/// shows it). What failed: (name, the harness's own words), also logged to DATA/logs/shell.log.
-fn install_bundled_packages(progress: &dyn Fn(usize, usize)) -> Vec<(String, String)> {
-    let mut failed = Vec::new();
+/// replaces an older or stale one. They are installed together, what the window needs first and
+/// then the rest: a build's packages fit each other, and one at a time a package could not be
+/// replaced while the installed one that depends on it still asked for the older. `progress`
+/// hears which of how many it is at (the start page shows it). What the window needs and did not
+/// install: (names, the harness's own words); every failure is logged to DATA/logs/shell.log.
+fn install_bundled_packages(progress: &dyn Fn(usize, usize)) -> Option<(String, String)> {
+    let mut failed = None;
     let Some(runtime) = runtime_dir() else { return failed };
     let Ok(entries) = std::fs::read_dir(runtime.join("packages")) else { return failed };
     let done = data_dir().join("host").join("shell-packages");
     let _ = std::fs::create_dir_all(&done);
-    let mut folders: Vec<_> = entries.flatten().map(|entry| entry.path()).filter(|p| p.join("package.toml").is_file()).collect();
-    // The agent (after the avatar it depends on) and the app first: the window needs them; the
-    // others when they are used.
-    folders.sort_by_key(|p| match p.file_name().and_then(|n| n.to_str()) {
-        Some("avatar") => 0,
-        Some("agent") => 1,
-        Some("app") => 2,
-        _ => 3,
-    });
+    let folders = entries.flatten().map(|entry| entry.path()).filter(|p| p.join("package.toml").is_file());
     let new: Vec<_> = folders
-        .into_iter()
         .map(|folder| {
             let name = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let marker = done.join(format!("{name}-{}", folder_digest(&folder)));
@@ -402,24 +401,33 @@ fn install_bundled_packages(progress: &dyn Fn(usize, usize)) -> Vec<(String, Str
         })
         .filter(|(_, _, marker)| !marker.exists())
         .collect();
-    for (index, (folder, name, marker)) in new.iter().enumerate() {
-        let (name, marker) = (name.clone(), marker.clone());
-        progress(index + 1, new.len());
-        let path = folder.to_string_lossy().to_string();
-        match harness(&["-m", "harness", "install", &path, "--yes"]).output() {
+    let (needed, rest): (Vec<_>, Vec<_>) =
+        new.into_iter().partition(|(_, name, _)| window_needs(name));
+    let groups: Vec<_> = [needed, rest].into_iter().filter(|group| !group.is_empty()).collect();
+    for (index, group) in groups.iter().enumerate() {
+        progress(index + 1, groups.len());
+        let names = group.iter().map(|(_, name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+        let paths: Vec<String> = group.iter().map(|(folder, _, _)| folder.to_string_lossy().to_string()).collect();
+        let mut words = vec!["-m", "harness", "install"];
+        words.extend(paths.iter().map(String::as_str));
+        words.push("--yes");
+        let said = match harness(&words).output() {
             Ok(output) if output.status.success() => {
-                let _ = std::fs::write(&marker, b"");
-                log(&format!("installed {name} from {path}"));
+                for (_, _, marker) in group {
+                    let _ = std::fs::write(marker, b"");
+                }
+                log(&format!("installed {names} from {}", runtime.join("packages").display()));
+                continue;
             }
             Ok(output) => {
                 let said = format!("{}{}", String::from_utf8_lossy(&output.stderr), String::from_utf8_lossy(&output.stdout));
-                log(&format!("harness install {name} failed: {}", said.trim()));
-                failed.push((name, said.trim().to_string()));
+                said.trim().to_string()
             }
-            Err(error) => {
-                log(&format!("harness install {name} failed: {error}"));
-                failed.push((name, error.to_string()));
-            }
+            Err(error) => error.to_string(),
+        };
+        log(&format!("harness install {names} failed: {said}"));
+        if group.iter().any(|(_, name, _)| window_needs(name)) {
+            failed = Some((names, said));
         }
     }
     failed
@@ -430,10 +438,8 @@ fn shell_log() -> String {
 }
 
 /// The packages the window needs did not install: there is no app to open yet.
-fn packages_failure(failed: &[(String, String)]) -> Failure {
-    let names: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
-    let said: Vec<String> = failed.iter().map(|(name, said)| format!("{name}\n{said}")).collect();
-    Failure { code: "packages".into(), reason: names.join(", "), fix: String::new(), detail: said.join("\n\n"), log: shell_log() }
+fn packages_failure(names: String, said: String) -> Failure {
+    Failure { code: "packages".into(), reason: names, fix: String::new(), detail: said, log: shell_log() }
 }
 
 /// The bundled Python did not get as far as the harness (it is missing, or ended without the
@@ -1307,9 +1313,8 @@ fn start(app: &AppHandle, state: &State, url: Option<Url>, updated: bool) -> Res
     if state.lock().unwrap().progress.is_some() {
         said(None);
     }
-    let failed: Vec<_> = installed.into_iter().filter(|(name, _)| name == "agent" || name == "app").collect();
-    if !failed.is_empty() {
-        return Err(packages_failure(&failed));
+    if let Some((names, said)) = installed {
+        return Err(packages_failure(names, said));
     }
     match url {
         Some(url) => Ok(url),
@@ -2434,10 +2439,9 @@ mod tests {
 
     #[test]
     fn what_did_not_install_or_run_is_a_failure_with_the_shells_log() {
-        let failed = vec![("agent".to_string(), "ValueError: bad".to_string()), ("app".to_string(), "no space".to_string())];
-        let failure = packages_failure(&failed);
+        let failure = packages_failure("agent, app".to_string(), "ValueError: bad".to_string());
         assert_eq!((failure.code.as_str(), failure.reason.as_str()), ("packages", "agent, app"));
-        assert!(failure.detail.contains("agent\nValueError: bad") && failure.detail.contains("app\nno space"));
+        assert_eq!(failure.detail, "ValueError: bad");
         assert!(failure.log.ends_with("shell.log"));
     }
 

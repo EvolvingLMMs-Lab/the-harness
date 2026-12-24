@@ -108,7 +108,7 @@ export const agent = {
     chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, chat, after, ...extra }, opts),
     // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
     pulse: (identity, seen, opts = {}) => get('/api/agent/pulse', { identity, seen }, opts),
-    chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, chat, after, slim:1, token })),
+    chatStream: (identity, chat, after, extra = {}) => new EventSource(url('/api/agent/stream', { identity, chat, after, slim:1, ...extra, token })),
     // The owner's words into the chat's queue: {queued: id, chat}. `more`: {place, files}.
     say: (identity, chat, text, more = {}) => post('/api/agent/say', { identity, chat, text, ...more }),
     // Live mid-turn steering into the active chat brain: {steered: true, chat} or queued fallback.

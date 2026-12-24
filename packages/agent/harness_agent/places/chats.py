@@ -28,6 +28,7 @@ import heapq
 import itertools
 import json
 import mimetypes
+import os
 import random
 import re
 import shutil
@@ -333,6 +334,8 @@ _INTERNAL_META_VERBS = frozenset({
     "reaction",
 })
 _ANCHOR_SQL = ", ".join(f"'{ev}'" for ev in _DIALOGUE_ANCHOR_EVENTS)
+_DIALOGUE_SQL = "'user', 'reply'"
+_MAX_SEQ = 2 ** 63 - 1
 _BOOKKEEPING_SQL = ", ".join(f"'{ev}'" for ev in _BOOKKEEPING_SKIP_EVENTS)
 
 
@@ -1252,14 +1255,16 @@ class Chats:
 
     def ids(self, *, include_internal: bool = False) -> list:
         out = []
-        for path in self.root.iterdir():
-            if not path.is_dir():
+        with os.scandir(self.root) as entries:
+            names = [entry.name for entry in entries if entry.is_dir()]
+        for name in names:
+            folder = os.path.join(self.root, name)
+            if not (os.path.exists(os.path.join(folder, "meta.json"))
+                    or os.path.exists(os.path.join(folder, "state.json"))):
                 continue
-            if not ((path / "meta.json").exists() or (path / "state.json").exists()):
+            if not include_internal and self._is_internal_chat(name, self.root / name):
                 continue
-            if not include_internal and self._is_internal_chat(path.name, path):
-                continue
-            out.append(path.name)
+            out.append(name)
         return sorted(out)
 
     def has_started(self, chat) -> bool:
@@ -2179,7 +2184,7 @@ class Chats:
             yield reader, last, live
 
     def read_page(self, chat, *, after=0, before=None, limit=500, slim=False,
-                  include_background=True, commons_timeline=False, capture_live=None) -> dict:
+                  include_background=True, dialogue=False, commons_timeline=False, capture_live=None) -> dict:
         """Standard cursor-paginated read from SQLite WAL:
         - `before=<seq>`: fetch up to `limit` records strictly older than `before` (ascending)
         - `after=<seq>`: return newer records in ascending order. A positive limit normally
@@ -2189,6 +2194,8 @@ class Chats:
         - `after=0, before=None`: fetch latest `limit` records (or all when `limit is None or limit <= 0`)
         - `include_background=False`: paginate by visible dialogue anchors so silent background wakes
           never push earlier conversation messages off the initial page, and strip silent background runs.
+        - `dialogue=True`: only what was said (`user` and `reply`, with their reactions): the pages count
+          messages, and no tool record is read. Takes precedence over `include_background`.
         - `capture_live`: copy the live reply when the bounded room snapshot is pinned.
         Returns `{records, has_more, oldest_seq, newest_seq}` plus `live` when requested."""
         self._ensure_migrated(chat)
@@ -2201,7 +2208,17 @@ class Chats:
             has_more = False
             window_oldest_seq: int | None = None
             room_bounds = None
-            if commons_timeline and lim and include_background:
+            if dialogue:
+                newest = " ORDER BY seq DESC LIMIT ?" if lim else " ORDER BY seq ASC"
+                raw_rows = conn.execute(
+                    f"SELECT seq, event, time, payload FROM records WHERE chat = ? AND event IN ({_DIALOGUE_SQL}) "
+                    f"AND seq > ? AND seq < ?{newest}",
+                    (chat, after_seq, before_seq if before_seq is not None else _MAX_SEQ, *((lim + 1,) if lim else ())),
+                ).fetchall()
+                if lim:
+                    has_more = len(raw_rows) > lim
+                    raw_rows = list(reversed(raw_rows[:lim]))
+            elif commons_timeline and lim and include_background:
                 raw_rows, has_more, room_bounds = _commons_window(conn, chat, after_seq, before_seq, lim)
             elif not include_background and after_seq == 0:
                 anchor = f"event IN ({_ANCHOR_SQL})"
@@ -2308,7 +2325,7 @@ class Chats:
                 if rec is not None:
                     result.append(rec)
 
-            if not include_background:
+            if not include_background and not dialogue:
                 result = _strip_silent_background_records(result)
 
             # Attach checkpoint and msg_reaction rows onto matching user/reply records in this page
@@ -2350,7 +2367,7 @@ class Chats:
             oldest_seq = result[0]["seq"] if result else window_oldest_seq
             newest_seq = (
                 db_last_seq
-                if (not include_background and before_seq is None and db_last_seq > 0)
+                if ((dialogue or not include_background) and before_seq is None and db_last_seq > 0)
                 else (result[-1]["seq"] if result else None)
             )
 
@@ -2359,7 +2376,7 @@ class Chats:
 
             # When loading an older page (`before=seq`), carry along any later-page `handoff_status`
             # receipts whose `action_id` was initiated on this page without shifting page cursors.
-            if before_seq is not None and result:
+            if before_seq is not None and result and not dialogue:
                 page_handoff_ids = _extract_page_handoff_ids(result)
                 if page_handoff_ids:
                     present_seqs = {int(r["seq"]) for r in result if r.get("seq") is not None}
@@ -2464,7 +2481,7 @@ class Chats:
 
     def expired(self, chat, time) -> bool:
         """Whether the chat's record of that time is gone: the chat is, or it was pruned past it."""
-        if not chat or chat not in self.ids(include_internal=True):
+        if not chat or not self.exists(chat):
             return True
         return float(time or 0) < float(self.meta(chat).get("pruned_before") or 0)
 

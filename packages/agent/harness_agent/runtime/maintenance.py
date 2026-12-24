@@ -945,7 +945,7 @@ class MaintenanceEngine:
         target = chat or MAIN
         ctx: dict[str, Any] = {}
         try:
-            _, ctx, _ = self.life._context_state(target)
+            _, ctx, _ = self.life._context_state(target, need_messages=False)
         except Exception:
             ctx = {}
         raw_window = ctx.get("window") if isinstance(ctx, dict) else None

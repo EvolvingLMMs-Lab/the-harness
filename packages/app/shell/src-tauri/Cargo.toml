@@ -28,7 +28,8 @@ tauri-plugin-global-shortcut = "2"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-muda = { version = "0.22", default-features = false }
+# The version tauri resolves: a second copy has its own menu events, and Dock clicks are lost.
+muda = { version = "0.20", default-features = false }
 objc2 = "0.6"
 
 [profile.release]

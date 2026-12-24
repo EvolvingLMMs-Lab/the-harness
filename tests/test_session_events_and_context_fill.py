@@ -163,6 +163,9 @@ class SessionEventsAndContextFillTests(unittest.TestCase):
         )
         ratio, source = self.life.maintenance._context_fill_measurement(chat_id)
         self.assertEqual((ratio, source), (0.8, "reported"))
+        # Every wake of the life measures it: the conversation is not read again until it changed.
+        with mock.patch("harness_agent.runtime.life_context.read", side_effect=AssertionError("read again")):
+            self.assertEqual(self.life.maintenance._context_fill_measurement(chat_id), (0.8, "reported"))
 
     def test_context_fill_falls_back_to_char_estimation_with_window_precedence(self):
         # Empty / missing session -> (0.0, "estimated")

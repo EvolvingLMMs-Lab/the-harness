@@ -19,6 +19,9 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - "area:app"
+    ignore:
+      # The Dock menu's clicks reach tauri only while both use one muda: bump it with tauri.
+      - dependency-name: "muda"
 
   - package-ecosystem: "npm"
     directory: "/npm"

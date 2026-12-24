@@ -270,7 +270,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         save(t)
     }
 
-    const stream = directStream(agent.chatStream,(t,data) => {
+    const stream = directStream((id,chat,after) => agent.chatStream(id,chat,after,{ dialogue:1 }),(t,data) => {
         if (t !== current || !visible()) return stream.pause()
         if (!data.records.length && !!data.live === t.live && !!data.busy === t.busy) return
         const page = directPage(t,data)
@@ -283,7 +283,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const requestedAt = t.cursor || 0
         const data = supplied || await (t.group
             ? agent.commons(t.id, { limit:t.limit })
-            : agent.chat(t.id, t.chat, 0, { limit:t.limit, slim:1, background:0 }))
+            : agent.chat(t.id, t.chat, 0, { limit:t.limit, dialogue:1 }))
         if (t.generation !== token || threads.get(t.key) !== t) return
         const page = !t.group && data?.chat === t.chat && Array.isArray(data.records) && directPage(t,data,requestedAt)
         const messages = t.group ? groupMessages(data,t.id) : page?.messages
@@ -777,7 +777,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             group:t.group, kind,
             load:async () => {
                 const data = await (t.group ? agent.commons(t.id, { limit:100000 })
-                    : agent.chat(t.id, t.chat, 0, { limit:0, slim:1, background:0 }))
+                    : agent.chat(t.id, t.chat, 0, { limit:0, dialogue:1 }))
                 const rows = t.group ? groupMessages(data,t.id) : Array.isArray(data?.records) ? directMessages(data.records,t.id) : null
                 return rows && rows.filter(m => !isWave(m))
             },

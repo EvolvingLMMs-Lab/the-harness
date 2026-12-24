@@ -140,14 +140,16 @@ def chosen(directory: Path) -> dict | None:
             "model_name": model_name(entry), "efforts": list(entry.get("efforts") or ())}
 
 
-def source_name(provider: str, given=None) -> str:
+def source_name(provider: str, given=None, listed=None) -> str:
     """What a source is called: the agent's or the provider's own name; an agent of the ACP
-    Registry by the name the registry gives it (`given` where the caller has it)."""
+    Registry by the name the registry gives it (`given` where the caller has it, `listed`
+    where it has _agent_names already)."""
     if providers.is_agent(provider):
         known = providers.AGENTS.get(provider.removeprefix("acp:"))
         if known:
             return known.name
-        return str(given or "").strip() or _agent_names().get(provider) or provider.removeprefix("acp:")
+        return (str(given or "").strip() or (_agent_names() if listed is None else listed).get(provider)
+                or provider.removeprefix("acp:"))
     known = providers.PROVIDERS.get(provider)
     return known.name if known else str(provider)
 
@@ -167,13 +169,28 @@ def _agent_names() -> dict:
     return names
 
 
-def model_name(entry: dict) -> str:
+def named(rows) -> list:
+    """The models of the list, each with what it is called: `source` (whose account it runs
+    under: the agent's or the provider's name) and `model_name` (the model's own). The agents
+    are listed once for all of them: listing looks each one up on this computer."""
+    rows = list(rows)
+    unknown = any(providers.is_agent(row["provider"]) and row["provider"].removeprefix("acp:") not in providers.AGENTS
+                  for row in rows)
+    listed = _agent_names() if unknown else {}
+    found = []
+    for row in rows:
+        source = source_name(row["provider"], listed=listed)
+        found.append({**row, "source": source, "model_name": model_name(row, source)})
+    return found
+
+
+def model_name(entry: dict, source: str | None = None) -> str:
     """What a model of the list is called by itself, without its source. An agent's "default"
     is the model the agent itself is set to (it was kept before its models were asked for);
     an entry once named after its source says so instead of repeating the source."""
     name, model = str(entry.get("name") or ""), str(entry.get("model") or "")
     if providers.is_agent(entry.get("provider")) and model == "default" and \
-            name in ("", "default", source_name(entry["provider"]), entry["provider"]):
+            name in ("", "default", source or source_name(entry["provider"]), entry["provider"]):
         return "Default"
     return name or model
 
