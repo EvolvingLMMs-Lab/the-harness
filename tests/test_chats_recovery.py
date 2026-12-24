@@ -69,6 +69,39 @@ class AtomicWriteAndRecoveryTests(unittest.TestCase):
         reopened = Chats(ident)
         self.assertEqual(reopened.meta(MAIN)["kind"], "main")
 
+    def test_missing_main_meta_recovers_as_main_and_stays_writable(self):
+        ident = Identity("default")
+        chats = Chats(ident)
+        chats.ensure(MAIN, kind="main", title="Main conversation")
+        chats.record(MAIN, "user", text="hello", from_owner=True)
+        meta_path = chats.folder(MAIN) / "meta.json"
+        meta_path.unlink()
+
+        # Without meta.json the main conversation is not a legacy read-only chat.
+        self.assertEqual(chats.meta(MAIN)["kind"], "main")
+
+        # The next record persists the recovered metadata: it stays the main conversation.
+        chats.record(MAIN, "reply", text="hi")
+        self.assertEqual(json.loads(meta_path.read_text(encoding="utf-8"))["kind"], "main")
+        self.assertEqual(Chats(ident).meta(MAIN)["kind"], "main")
+
+    def test_missing_new_chat_meta_recovers_from_its_records(self):
+        ident = Identity("default")
+        chats = Chats(ident)
+        chat_id = chats.new("Work")
+        chats.record(chat_id, "user", text="do the thing", from_owner=True)
+        (chats.folder(chat_id) / "meta.json").unlink()
+        self.assertEqual(chats.meta(chat_id)["kind"], "new")
+
+    def test_missing_meta_legacy_conversation_stays_read_only(self):
+        ident = Identity("default")
+        folder = ident.directory / "sessions" / "legacy"
+        folder.mkdir(parents=True)
+        (folder / "state.json").write_text(
+            json.dumps({"schema": 1, "messages": [], "summary": ""}), encoding="utf-8")
+        chats = Chats(ident)
+        self.assertEqual(chats.meta("legacy")["kind"], "earlier")
+
     def test_zero_filled_skill_origin_does_not_crash_skills_listing(self):
         ident = Identity("default")
         skill_dir = ident.directory / "skills" / "audit_repo"
