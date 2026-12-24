@@ -182,6 +182,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_per_bot_access_policy",
     "test_persist_tool_commentary",
     "test_channel_owner_commands",
+    "test_channel_approval_context",
     "test_space_processtree_lifecycle",
     "test_external_agent_processtree",
     "test_remaining_processtree_callsites",
