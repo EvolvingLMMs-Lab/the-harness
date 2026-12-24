@@ -203,6 +203,10 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_v2_browser_object",
     "test_v2_terminal_object",
     "test_v2_wave2_integration",
+    "test_v2_atomic_memory",
+    "test_v2_subjective_drive",
+    "test_v2_skill_growth",
+    "test_v2_goal_context_compiler",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
