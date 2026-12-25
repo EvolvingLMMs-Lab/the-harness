@@ -65,7 +65,8 @@ version. Its names, by what they are for:
                    writes, runtime/task/delegation.py), read_records (an episode's trace as written)
     HTTP           open_url, post_json (a request to a worker, a service or a site);
                    RequestCancellation (cuts a model call off: ChatModel.complete's cancellation),
-                   Preempted (what the cut-off call raises)
+                   Preempted (what the cut-off call raises);
+                   web_search (a search by the configured provider: search() of a conversation)
     Failures       Problem (a failure with its reason and its fix, as the API and every frontend say it),
                    problems (said: a failure as a command prints it; lines: as a frontend shows it)
     Files          digest, fetch_verified (a download kept only with the expected hash),
@@ -353,6 +354,7 @@ _NAMES = {
     "format": "harness.core.format",
     "transcript": "harness.transcript",
     "approval": "harness.runtime.safety.approval",
+    "web_search": "harness.runtime.task.search:web_search",
     "authority": "harness.runtime.safety.authority",
     "run_name": "harness.core.episodes:new_name",
     # Agents: the trace a sub-agent of another harness writes; any trace, read.

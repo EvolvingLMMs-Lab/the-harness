@@ -1,0 +1,472 @@
+"""The world of the agent whose life this is (`harness_agent.world`, `harness_agent.app`).
+
+`Life` opens it and closes it, has every event occur in it from the thread of its loop, does what the agent wants to do in it,
+and shows it. An agent has one world, and no world has a way to another.
+
+`_world_lock` is held for each step in the world and each event. So a world is not closed or opened anew in the middle of one,
+and what a step sends out is sent in the thread of that step, which is how it is known which chat asked for it. What takes long is
+done without it: what goes out of the world is done by threads of `world_outside`.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import os
+import queue
+import sqlite3
+import threading
+import time
+import traceback
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, natives
+from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
+from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
+from harness_agent.memory import state
+from harness_agent.places.chats import MAIN
+from harness_agent.runtime.world_agent import INITIAL_AGENT, RECEIVE, START
+from harness_agent.runtime.world_outside import Outside, Performer, Request, execute_command, open_page, search_web
+from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, Call, NoSuchObject, Occurred, UnfinishedExecution, World,
+                                 WorldError, WorldObject, open_world)
+from harness_agent.world.programs import shortened
+
+FOLDER = "world"  # in the folder of the identity
+RETRY = 60.0  # seconds until the clock is looked at again after that failed
+LISTED = 50  # objects at once, if the asker does not say
+LISTED_AT_MOST = 200
+WAIT = 30.0  # seconds, if the agent does not say
+WAIT_AT_MOST = 120.0
+LOOKED_BACK = 1000  # records of executions in which a change by the agent is looked for
+REMEMBERED = 512  # paths, for each chat
+SHOWN_FILE = 1_000_000  # bytes; of a larger file only the size is shown
+
+# What SQLite says when it is the computer and not the file that is the reason.
+_NOT_THE_FILE = {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
+                 sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM, sqlite3.SQLITE_NOMEM}
+
+
+def _unreadable(err: BaseException | None) -> bool:
+    """Whether a world was not opened because of what its files hold."""
+    if not isinstance(err, (sqlite3.Error, ValueError, LookupError, TypeError)):
+        return False
+    while err is not None:
+        if isinstance(err, sqlite3.OperationalError) and getattr(err, "sqlite_errorcode", 0) & 0xFF in _NOT_THE_FILE:
+            return False
+        err = err.__cause__ or err.__context__
+    return True
+
+
+def _given(value: Any) -> Any:
+    """A value from the model, which writes JSON: bytes are `{"$bytes": base64}`."""
+    if isinstance(value, list):
+        return [_given(item) for item in value]
+    if isinstance(value, dict):
+        if set(value) == {"$bytes"}:
+            try:
+                return base64.b64decode(value["$bytes"], validate=True)
+            except (TypeError, ValueError):
+                raise WorldError("the bytes are not base64") from None
+        return {name: _given(item) for name, item in value.items()}
+    return value
+
+
+def _inside(path: str, container: str) -> bool:
+    return path == container or path.startswith(container.rstrip("/") + "/")
+
+
+def _shown(value: Any) -> Any:
+    """A value of the world as JSON: bytes that are text as text, and of others how many there are."""
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError as err:
+            if err.end == len(value) and err.start > len(value) - 4:  # the last character was cut
+                return value[:err.start].decode("utf-8")
+            return f"[{len(value)} bytes]"
+    if isinstance(value, list):
+        return [_shown(item) for item in value]
+    if isinstance(value, dict):
+        return {name: _shown(item) for name, item in value.items()}
+    return value
+
+
+class _LifeWorldMixin:
+    # Opening and closing.
+
+    def _init_world(self) -> None:
+        self.world: World | None = None  # only from `start` to `close`
+        self._world_lock = threading.RLock()
+        self._world_storages: list[ObjectStore] = []
+        self._world_workspace = None
+        self._world_agent: UnfinishedExecution | None = None  # the execution by which the agent does all it does there
+        self._world_due: float | None = None  # the earliest time an object waits for
+        self._world_asker = threading.local()  # the chat and the authority of the turn whose step this thread is doing
+        self._world_received = threading.Condition()
+        self._world_receipts = 0  # external events the Agent has taken since this life began
+        self._world_known: dict[str, dict[str, int]] = {}  # chat -> path -> up to which execution the chat knows of it
+        self._world_performers: dict[tuple[str, str], tuple[Performer, bool]] = {}
+        self._world_outside: Outside | None = None
+        self.register_outside(BROWSER, OPEN, open_page(self.identity))
+        self.register_outside(BROWSER, SEARCH, search_web(self.identity))
+        self.register_outside(TERMINAL, EXECUTE, execute_command(self.identity, self._approve_command), repeatable=False)
+
+    def _open_world(self) -> None:
+        """Open the world of this identity, or a new one. A life without a world is alive all the same."""
+        with self._world_lock:
+            try:
+                workspace = self.identity.workspace_dir()
+            except (OSError, ValueError) as error:
+                self._world_warning(f"the world is not open, there is no work directory: {error}")
+                return
+            try:
+                self._build_world()
+            except Exception as error:
+                self._drop_world()
+                if not _unreadable(error):
+                    self._world_warning(f"the world is not open: {type(error).__name__}: {error}")
+                    return
+                # PROVISIONAL: nothing is in a world yet that is not elsewhere too, so one that cannot be read is put aside
+                # for a new one. From the step on in which a component keeps here what is nowhere else, this must be a migration.
+                folder = self.identity.directory / FOLDER
+                aside = folder.with_name(f"{FOLDER}-unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000_000:09d}")
+                self._world_warning(f"the world cannot be read and is now {aside.name}: {type(error).__name__}: {error}")
+                try:
+                    os.replace(folder, aside)
+                    self._build_world()
+                except Exception as again:
+                    self._drop_world()
+                    self._world_warning(f"the world is not open: {type(again).__name__}: {again}")
+                    return
+            self._world_workspace = workspace
+            self._world_changed()
+        state.add_settings_listener(self._world_settings_changed)
+
+    def _world_warning(self, text: str) -> None:
+        print(json.dumps({"agent": self.identity.id, "warn": text}, ensure_ascii=False), flush=True)
+
+    def _build_world(self) -> None:
+        folder = self.identity.directory / FOLDER
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, functions in (("app.db", natives()), ("agent.db", natives([INITIAL_AGENT]))):
+            self._world_storages.append(ObjectStore(folder / name, functions))
+        app, agent = self._world_storages
+        storages = {"top_level": {AGENT_STORAGE: agent}, "attached": {STORAGE: app}}
+        # Without the work directory: a file there can have the name of one of the initial objects, and does not keep it.
+        with World(folder, clock=self.clock, **storages) as world:
+            create_initial_objects(world, agent=INITIAL_AGENT)
+        outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside, self._world_asked_by)
+        for (component, kind), (performer, repeatable) in self._world_performers.items():
+            outside.register(component, kind, performer, repeatable=repeatable)
+        world = self.world = open_world(self.identity, clock=self.clock, **storages, send=outside.send, go_on=self._world_goes_on)
+        for component in COMPONENTS:
+            world.resolve(f"/{APP}/{component.name}")
+        world.begin()
+        me = world.resolve(f"/{AGENT}")
+        self._world_agent = next((one for one in world.unfinished() if one.object == me and one.record.program == START), None)
+        if self._world_agent is None:
+            raise WorldError("the Agent has no execution that goes on")
+        outside.resume()
+
+    def _drop_world(self) -> None:
+        if self._world_outside is not None:
+            self._world_outside.close()
+        world, storages = self.world, self._world_storages
+        self.world, self._world_agent, self._world_outside, self._world_storages, self._world_due = None, None, None, [], None
+        for storage in ([] if world is None else [world]) + storages:
+            storage.close()
+
+    def _close_world(self) -> None:
+        """After this nothing holds a file of the world, or the work directory for it."""
+        state.remove_settings_listener(self._world_settings_changed)
+        with self._world_lock:
+            self._drop_world()
+        with self.inbox.mutex:
+            left = [item for item in self.inbox.queue if item is not None and item[0] == "world_event"]
+        for _, _, answer in left:
+            answer(Occurred(False, "the agent is closed"))
+
+    def _world_settings_changed(self, directory: Any) -> None:
+        """A setting of an identity was written. With another work directory the world is opened anew, over that one."""
+        if Path(directory).resolve() != self.identity.directory.resolve() or self.closing.is_set():
+            return
+        with self._world_lock:
+            if self.world is None or self.identity.workspace_dir(create=False) == self._world_workspace:
+                return
+            self._drop_world()
+            self._open_world()
+        self._rearm_loop()
+
+    # Events. All of them occur in the thread of the loop.
+
+    def world_event(self, value: dict[str, Any], *, wait: float | None = None) -> Occurred | None:
+        """Have an external event occur, from any thread: `value` is what `harness_agent.app.exchanged` gives. With `wait` this returns
+        what became of it, or None if that is not known after so many seconds."""
+        if wait is not None and threading.get_ident() == self._loop_thread_ident:
+            return self._world_event(value)
+        if self.closing.is_set():
+            return Occurred(False, "the agent is closed")
+        answer: queue.SimpleQueue[Occurred] = queue.SimpleQueue()
+        self.inbox.put(("world_event", value, answer.put))
+        if wait is None:
+            return None
+        try:
+            return answer.get(timeout=wait)
+        except queue.Empty:
+            return None
+
+    def _world_event(self, value: Any) -> Occurred:
+        with self._world_lock:
+            if self.world is None:
+                return Occurred(False, "this agent has no open world")
+            try:
+                return self.world.event_occurred(EXTERNAL_EVENT, value)
+            except (WorldError, sqlite3.Error) as error:
+                return Occurred(False, str(error))
+            finally:
+                self._world_changed()
+
+    def _world_item(self, value: Any, answer: Callable[[Occurred], Any]) -> None:
+        """An external event has come to the loop."""
+        occurred = Occurred(False, "it could not be told to the world")
+        try:
+            occurred = self._world_event(value)
+        finally:
+            answer(occurred)
+
+    def _world_changed(self) -> None:
+        """Something was done in the world. The loop sleeps until the earliest time an object waits for."""
+        try:
+            due = None if self.world is None else self.world.earliest_awaited_time()
+        except (WorldError, sqlite3.Error):
+            traceback.print_exc()
+            due = self.clock() + RETRY
+        if due != self._world_due:
+            self._world_due = due
+            self._rearm_loop()
+
+    def _next_world_due(self, now: float) -> float | None:
+        """The time at which the clock of the world is to be looked at. One that is past already is still to be."""
+        due = self._world_due
+        return due if due is None or due > now else math.nextafter(now, math.inf)
+
+    def _world_look(self) -> None:
+        """Have a clock event occur if an object waits for a time that is reached."""
+        due = self._world_due
+        if due is None or due > self.clock():
+            return
+        with self._world_lock:
+            if self.world is None:
+                return
+            try:
+                self.world.event_occurred(CLOCK_EVENT)
+            except Exception:
+                traceback.print_exc()
+                self._world_due = self.clock() + RETRY
+                return
+            self._world_changed()
+
+    def _world_goes_on(self, execution: UnfinishedExecution) -> None:
+        """An execution of the Agent goes on after what it did took effect. That of `start` goes on for good. That of `receive` is
+        here only to tell that the Agent has taken an external event, which is what `record.arguments` hold."""
+        if execution.record.program != RECEIVE:
+            return
+        execution.end()
+        with self._world_received:
+            self._world_receipts += 1
+            self._world_received.notify_all()
+
+    # Out of the world.
+
+    def register_outside(self, component: str, kind: str, performer: Performer, *, repeatable: bool = True) -> None:
+        """From now on `performer` does what a component of the App sends out of a kind (`world_outside`)."""
+        self._world_performers[component, kind] = performer, repeatable
+        if self._world_outside is not None:
+            self._world_outside.register(component, kind, performer, repeatable=repeatable)
+
+    def _answer_from_outside(self, event: dict[str, Any], number: int) -> None:
+        def answered(occurred: Occurred) -> None:
+            if self._world_outside is not None:  # which may be another by now, with the same notes
+                self._world_outside.answered(number, event, occurred.reason)
+
+        self.inbox.put(("world_event", event, answered))
+
+    def _world_asked_by(self) -> tuple[str | None, str]:
+        return getattr(self._world_asker, "turn", (None, "own"))
+
+    def _approve_command(self, request: Request, asked: dict[str, Any]) -> tuple[bool, str]:
+        """What a command of a conversation has to pass before it is executed in the work directory."""
+        return self._mediate_approval(request.chat or MAIN, self._home_place_row(), asked, level=request.level)
+
+    # The tool of the model. Everything is done by the one execution of the Agent that goes on.
+
+    def world_action(self, chat: str, request: Any) -> dict[str, Any]:
+        """What the model does in the world: op="list" | "move" | "call" | "wait"."""
+        asked = dict(request) if isinstance(request, dict) else {}
+        op = str(asked.pop("op", None) or "list").strip().lower()
+        denied = self._deny_if_worker(chat, "world") or self._deny_if_maintenance(chat, "world", op=op)
+        if denied is not None:
+            return denied
+        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
+            return {"error": "other participants do nothing in your world"}
+        does = {"list": self._world_list, "move": self._world_move, "call": self._world_call, "wait": self._world_wait}
+        if op not in does:
+            return {"error": f"unknown world op {op!r} (expected {', '.join(does)})"}
+        try:
+            return does[op](chat, **{name: value for name, value in asked.items() if value is not None})
+        except (WorldError, sqlite3.Error) as error:
+            return {"error": str(error)}
+        except TypeError as error:
+            if "argument" not in str(error):
+                raise
+            return {"error": f"world(op={op!r}): {str(error).partition('() ')[2] or error}"}
+
+    def _agent_in_world(self) -> UnfinishedExecution:
+        if self._world_agent is None:
+            raise WorldError("this agent has no open world")
+        return self._world_agent
+
+    def _world_path(self, me: UnfinishedExecution, path: Any) -> str:
+        """The path from the top level. One that does not begin with `/` goes from the current location of the Agent."""
+        if not isinstance(path, str) or not path:
+            raise WorldError("a path is text and is not empty")
+        whole = path if path.startswith("/") else f"{me.location().rstrip('/')}/{path}"
+        if (found := me.path(whole)) is None:
+            raise NoSuchObject(f"there is no object {path!r}")
+        return found
+
+    def _world_list(self, chat: str, *, path: str | None = None, offset: int = 0, limit: int = LISTED) -> dict[str, Any]:
+        with self._world_lock:
+            me = self._agent_in_world()
+            location = me.location()
+            listed = location if path is None else self._world_path(me, path)
+            names, after = _part(me.components(listed), offset, limit)
+            objects = []
+            for name in names:
+                try:
+                    objects.append({"name": name, "programs": me.programs(f"{listed.rstrip('/')}/{name}")})
+                except NoSuchObject:
+                    pass  # a file that another program removed just now
+            return {"location": location, "path": listed, "objects": objects, "next": after}
+
+    def _world_move(self, chat: str, *, step: str) -> dict[str, Any]:
+        with self._world_lock:
+            return {"location": self._agent_in_world().move(step)}
+
+    def _world_call(self, chat: str, *, path: str, program: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        arguments = _given({} if arguments is None else arguments)
+        if not isinstance(arguments, dict):
+            raise WorldError("the arguments are named values")
+        with self._world_lock:
+            whole = self._world_path(self._agent_in_world(), path)
+            file = self.world.resolve(whole)
+        if file is not None and file.backend == "workspace" and program != "read":
+            self._approve_file_change(chat, file, program, arguments)
+        with self._world_lock:
+            me = self._agent_in_world()
+            before = self._last_execution()
+            self._world_asker.turn = chat, self.levels.get(chat, "own")
+            try:
+                result = me.call(whole, program, arguments)
+            finally:
+                del self._world_asker.turn
+                self._world_changed()
+            for execution in self.world.executions(before):
+                for change in execution.changed:
+                    self._world_knows(chat, change.path, execution.number)
+            return {"result": _shown(result)}
+
+    def _approve_file_change(self, chat: str, file: WorldObject, program: str, arguments: dict[str, Any]) -> None:
+        """A file of the work directory is an object, and what a conversation has to pass before it changes one holds here too."""
+        place = self.identity.workspace_dir() / file.key
+        if isinstance(name := arguments.get("name"), str):
+            place = place / name
+        removes = program == "remove"
+        asked = {"kind": "delete" if removes else "edit", "title": f"{'Delete' if removes else 'Write'} {place.name}",
+                 "input": {"path": str(place), **({"content": arguments["data"]} if "data" in arguments else {})}}
+        accepted, reason = self._mediate_approval(chat, self._home_place_row(), asked)
+        if not accepted:
+            raise WorldError(reason or "the change was refused")
+
+    def _world_wait(self, chat: str, *, path: str, seconds: float = WAIT) -> dict[str, Any]:
+        """Until the Agent has taken an external event about the object at a path, or about one inside it: one that came after
+        this chat last changed something there, or was last given one here. If this chat did neither, after the Agent last
+        changed something there, and else from now on."""
+        if type(seconds) not in (int, float) or not 0 <= seconds <= WAIT_AT_MOST:
+            raise WorldError(f"the seconds are a number up to {WAIT_AT_MOST:g}")
+        until = time.monotonic() + seconds
+        with self._world_lock:
+            whole = self._world_path(self._agent_in_world(), path)
+            known = [number for there, number in self._world_known.get(chat, {}).items() if _inside(there, whole)]
+            since = max(known) if known else self._last_change_by_agent(whole)
+        while True:
+            with self._world_received:
+                receipts = self._world_receipts
+            with self._world_lock:
+                me = self._agent_in_world()
+                for execution in self.world.executions(since, object=me.object, program=RECEIVE):
+                    since, happened = execution.number, execution.arguments["value"]
+                    if happened["object"] is not None and _inside(happened["object"], whole):
+                        self._world_knows(chat, whole, since)
+                        return happened
+            if stopped := self.stopping(chat) or (self.closing.is_set() and "the host quit"):
+                raise WorldError(stopped)
+            left = until - time.monotonic()
+            if left <= 0:
+                return {"object": whole, "kind": None, "reason": f"no external event about it in {seconds:g} seconds"}
+            with self._world_received:
+                self._world_received.wait_for(lambda: self._world_receipts != receipts, min(left, 1.0))
+
+    def _world_knows(self, chat: str, path: str, number: int) -> None:
+        known = self._world_known.setdefault(chat, {})
+        known.pop(path, None)  # the one known of last is the last
+        known[path] = number
+        while len(known) > REMEMBERED:
+            del known[next(iter(known))]
+
+    def _last_execution(self) -> int:
+        return next((last.number for last in self.world.executions(limit=1, latest_first=True)), 0)
+
+    def _last_change_by_agent(self, path: str) -> int:
+        """The last execution that changed something at a path or inside it because the Agent called; else the last of all."""
+        def by_agent(cause: Any) -> bool:
+            while isinstance(cause, Call) and cause.number != self._world_agent.number:
+                cause = next(self.world.executions(cause.number - 1, before=cause.number + 1)).cause
+            return isinstance(cause, Call)
+
+        for execution in self.world.executions(limit=LOOKED_BACK, latest_first=True):
+            if any(_inside(change.path, path) for change in execution.changed) and by_agent(execution.cause):
+                return execution.number
+        return self._last_execution()
+
+    # Showing it.
+
+    def world_view(self, path: str = "/", *, offset: int = 0, limit: int = LISTED) -> dict[str, Any] | None:
+        """An object as it is, for a frontend; the top level has neither programs nor content. None if no world is open. Executes
+        nothing."""
+        with self._world_lock:
+            world = self.world
+            if world is None:
+                return None
+            obj = world.resolve(path)
+            names, after = _part([name for name, _ in world.components(obj)], offset, limit)
+            view = {"path": world.path(obj), "objects": names, "next": after, "programs": [], "content": {}}
+            if obj is None:
+                return view
+            view["programs"] = world.programs(obj)
+            if obj.backend == "workspace":
+                size = os.path.getsize(self._world_workspace / obj.key)
+                if size > SHOWN_FILE:
+                    return view | {"content": {"data": f"... [{size} bytes]"}}
+            return view | {"content": _shown(shortened(world.content(obj)))}
+
+
+def _part(names: list[str], offset: Any, limit: Any) -> tuple[list[str], int | None]:
+    """So many names from the one with this number on, and the number of what follows, None if nothing does."""
+    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= LISTED_AT_MOST:
+        raise WorldError(f"the offset is 0 or more, and the limit a number from 1 to {LISTED_AT_MOST}")
+    end = offset + limit
+    return names[offset:end], end if end < len(names) else None

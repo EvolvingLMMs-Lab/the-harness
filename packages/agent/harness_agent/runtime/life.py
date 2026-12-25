@@ -99,6 +99,7 @@ from harness_agent.runtime.life_skills import (
     _is_read_only_skill,
 )
 from harness_agent.runtime.life_tree import _LifeTreeMixin
+from harness_agent.runtime.life_world import _LifeWorldMixin
 from harness_agent.runtime.maintenance import MaintenanceEngine, arbitrate_tick
 from harness_agent.runtime.scope import Scope, resolve_action_targets, scope_of
 from harness_agent.runtime.session import Interrupted, Session
@@ -271,6 +272,7 @@ class Life(
     _LifeCommonsMixin,
     _LifeChatsMixin,
     _LifeTreeMixin,
+    _LifeWorldMixin,
 ):
     """One identity's life (see the module)."""
 
@@ -477,6 +479,8 @@ class Life(
         self.hooks["action:commons"] = self.commons_action
         self.hooks["action:feeds"] = self.feeds_action
         self.hooks["action:showcase"] = self.showcase_action
+        self._init_world()
+        self.hooks["action:world"] = self.world_action
         if self.commons_space is not None:
             self.commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
 
@@ -487,6 +491,7 @@ class Life(
             self.chats.record(MAIN, "life", state="started", paused=self.paused)
         except sqlite3.OperationalError as error:
             print(json.dumps({"agent": self.identity.id, "warn": f"life start record failed: {error}"}), flush=True)
+        self._open_world()
         for row in places_module.load(self.identity):
             self._open_place(row)
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
@@ -1078,6 +1083,10 @@ class Life(
             except Exception:
                 pass
             try:
+                self._close_world()
+            except Exception:
+                traceback.print_exc()
+            try:
                 self.chats.close()
             except Exception:
                 pass
@@ -1544,6 +1553,7 @@ class Life(
         (`_next_loop_wake_time`), re-planned after every wake; never a fixed tick."""
         self._loop_thread_ident = threading.get_ident()
         while not self.closing.is_set():
+            self._world_look()  # so that what is past already takes no look at everything else
             planned = self._plan_loop_wake()
             now = self.clock()
             # The next midnight is always planned, so a wait stays under a day; capped regardless.
@@ -1557,6 +1567,7 @@ class Life(
                 item = ("tick",)
             if self.closing.is_set() or item is None:
                 break
+            self._world_look()
             self._loop_item(item)
             if item[0] in ("tick", "rearm") or not self.inbox.empty():
                 continue
@@ -1589,6 +1600,8 @@ class Life(
                     self._route(q_chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": q_chat}})
             elif item[0] == "feed_items":
                 self._handle_feed_items(item[1])
+            elif item[0] == "world_event":
+                self._world_item(item[1], item[2])
             else:
                 self._loop_look()
         except Exception:
@@ -3418,7 +3431,7 @@ class Life(
         if not on:
             self._external_look()
 
-    def _mediate_approval(self, chat, row, request: dict) -> tuple[bool, str]:
+    def _mediate_approval(self, chat, row, request: dict, *, level: str | None = None) -> tuple[bool, str]:
         """Single canonical approval mediation pipeline shared by ACP sessions, native
         TaskRun sessions, and background tasks:
           1. Exempt host-owned loopback MCP bridge tools (`harness-host`, `end_turn_silent`).
@@ -3426,6 +3439,7 @@ class Life(
           3. Classify & format via core SSOT `approval.present(...)` and resolve exact `(Space, effect)` targets.
           4. Enforce L4 disk quota on quota-enforced spaces (reads & pure cleanups never deadlock).
           5. Evaluate every touched space through `safety.evaluate_policy` and join monotonically (`refuse > approve > allow`).
+        `level` is the authority of the turn that asked, when it may be over; else that of the one running in `chat`.
         """
         from harness.sdk import approval as approval_ssot
 
@@ -3441,11 +3455,11 @@ class Life(
             return False, quota_reason
 
         evaluated = [
-            (target, self._check_space(chat, target.space, presented["verb"], effect=target.effect))
+            (target, self._check_space(chat, target.space, presented["verb"], effect=target.effect, level=level))
             for target in targets
         ]
         verdict, reason = safety.combine_verdicts(vr for _, vr in evaluated)
-        level = self.levels.get(chat, "own")
+        level = level or self.levels.get(chat, "own")
         explicit_host_ask = bool(
             isinstance(request, dict)
             and (request.get("sensitive") or (request.get("app") and request.get("doing")))
@@ -4255,6 +4269,8 @@ class Life(
             return op in ("read", "list", "read_article")
         if verb == "showcase":
             return op in ("list", "read")
+        if verb == "world":
+            return op in ("", "list", "wait")
         if verb == "app_update":
             return op in ("", "status")
         if verb == "contribute":

@@ -497,6 +497,24 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "additionalProperties": False,
         },
     ),
+    "world": (
+        "Act in your world: list the objects somewhere with their programs (default: your current location), move one step "
+        "(an adjacent object's name, or .. ), call a program of the object at a path, or wait for an external event about an object.",
+        {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["list", "move", "call", "wait"]},
+                "path": {"type": "string", "description": "From the top level (/App/chat), or from your current location."},
+                "step": {"type": "string"},
+                "program": {"type": "string"},
+                "arguments": {"type": "object", "description": "Bytes as {\"$bytes\": base64}."},
+                "seconds": {"type": "number", "minimum": 0, "maximum": 120},
+                "offset": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+            "additionalProperties": False,
+        },
+    ),
     "react": (
         "React without sending a full reply. In Commons use active=false to remove your reaction.",
         {
@@ -1086,6 +1104,7 @@ SHARED_ROOM_BLOCKED_LIFE_TOOLS = frozenset({
     "calendar",
     "feeds",
     "showcase",
+    "world",
     "state",
     "write_artifact",
 })
@@ -1768,6 +1787,8 @@ class Session:
             items.append("passive showcase (`life__showcase`)")
         if "feeds" in registered:
             items.append("world subscriptions (`life__feeds`)")
+        if "world" in registered:
+            items.append("objects of your world and their programs (`life__world`)")
         if "commons" in registered:
             items.append("local multi-agent Commons (`life__commons`)")
         if "act" in registered and self.place is not None and bool(self.place.get("verbs")):
@@ -1965,6 +1986,7 @@ class Session:
             ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file|feeds|feed_items|feed_article", room="lounge", text="", reply_to=None, handoff_id=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="", feed_id=None, item_id=None, max_chars=4000, offset=0, limit=20)  # from personal workspace, send routes to the room; overwrite needs expected_sha or append=True'),
             ("feeds", '- life.feeds(op="list|subscribe|unsubscribe|read|read_article|poll", scope="all|shared|personal", url=None, title="", id=None, item_id=None, max_chars=4000, offset=0, limit=20)'),
             ("showcase", '- life.showcase(op="list|publish|read|remove", title="", content=None, path=None, name=None, summary="", id=None)'),
+            ("world", '- life.world(op="list|move|call|wait", path=None, step=None, program=None, arguments=None, seconds=30, offset=0, limit=50)'),
             ("persona", '- life.persona(name=None, soul=None, mode="append") -> update Ghost Bot name or SOUL.md (mode="append"|"replace", owner in main chat only)'),
             ("place_policy", '- life.place_policy(place, proactive) -> change a connected place policy ("off"|"learn"|"do"; downgrades apply at once, upgrades ask owner approval)'),
             ("tree_evolve", '- life.tree_evolve(op="add|edit|move|wrap|enable|disable|remove|batch|preview|git_*", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None, preview_op=None, window_hours=None)'),

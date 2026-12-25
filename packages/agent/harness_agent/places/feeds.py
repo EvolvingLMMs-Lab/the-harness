@@ -1006,6 +1006,16 @@ def extract_article_text(
     return (text, False)
 
 
+def page_title(raw_bytes: bytes, *, content_type: str = "text/html", charset: str = "utf-8") -> str | None:
+    """The title that an HTML page gives itself; None if it has none."""
+    if str(content_type or "").split(";", 1)[0].strip().lower() not in _HTML_ARTICLE_MIMES:
+        return None
+    extractor = _WebpageTextExtractor()
+    extractor.feed(raw_bytes.decode(charset, errors="replace"))
+    extractor.close()
+    return _collapse_ws("".join(extractor.title_chunks)) or None
+
+
 def _item_version_fingerprint(item: dict[str, Any]) -> str:
     raw_fp = f"{item.get('published', '')}|{item.get('seen_at', '')}|{item.get('summary', '')}"
     return hashlib.sha256(raw_fp.encode("utf-8")).hexdigest()[:16]

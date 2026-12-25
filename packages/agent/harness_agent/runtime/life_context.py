@@ -2332,7 +2332,7 @@ class _LifeContextMixin:
             )
         return True, ""
 
-    def _check_space(self, chat: str, space: Space, verb: str, *, effect: str, obj=None) -> tuple[str, str]:
+    def _check_space(self, chat: str, space: Space, verb: str, *, effect: str, obj=None, level: str | None = None) -> tuple[str, str]:
         """Evaluate one `(Space, effect)` pair through the single canonical safety policy."""
         meta = self.chats.meta(chat)
         desktop_seen = self.facts.get("desktop_input_seen")
@@ -2343,7 +2343,7 @@ class _LifeContextMixin:
         thing = meta.get("thing")
         in_chat = obj is None or thing is None or str(obj).startswith("msg:") or obj == thing
         return safety.evaluate_policy(
-            level=self.levels.get(chat, "own"),
+            level=level or self.levels.get(chat, "own"),
             effect=effect,
             place_kind=space.kind,
             proactive=space.proactive,

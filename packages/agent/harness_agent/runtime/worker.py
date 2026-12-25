@@ -69,6 +69,7 @@ WORKER_IDENTITY_WRITE_TOOLS: frozenset[str] = frozenset({
     "contribute",
     "showcase",
     "feeds",
+    "world",
     "chat",
     "note_parent",
     "send",
