@@ -126,13 +126,14 @@ def _trigger(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     """What a trigger led to is over: its `result` goes into the `record`. For a wake there is more, in this order: with `grown` a node grows
-    (`behavior_tree`); with `settled` it is judged whether the model was due to be woken, and the thresholds of the `node` that woke it change;
-    and after the record the context of the wake is dropped. The model was due if and only if by its calls something `changed`, or a node grew.
+    (`behavior_tree`), or if it names a node as `again`, that one has the given `condition` from now on; with `settled` it is judged whether
+    the model was due to be woken, and the thresholds of the `node` that woke it change; and after the record the context of the wake is
+    dropped. The model was due if and only if by its calls something `changed`, or a node grew or got another condition in place of that.
     All of it is one change of the world, or none of it if the tree has changed meanwhile: then this gives None."""
     number = only_in(me, me.id(), TICK, WAKE)
     result, grown = arguments["result"], None
     if arguments.get("grown") is not None:
-        grown = me.call(behavior_tree.NAME, "grow", arguments["grown"])
+        grown = _again(me, **arguments["grown"]) if "again" in arguments["grown"] else me.call(behavior_tree.NAME, "grow", arguments["grown"])
         if grown is None:
             return None
     if arguments.get("settled"):
@@ -145,10 +146,27 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     return {"grown": grown, "due": result.get("due")}
 
 
+def _again(me: Any, again: str, condition: list[dict[str, Any]], beside: list[str]) -> str | None:
+    """As `grow` of the behavior tree, for a node that is there."""
+    [root] = me.components(behavior_tree.NAME)
+    if me.call(f"{behavior_tree.NAME}/{root}", "read")["children"] != beside:
+        return None
+    me.call(again, "determine", {"condition": condition})
+    return again
+
+
 def _determine(me: Any, arguments: dict[str, Any]) -> None:
     """The `condition` of a `node` is determined anew. Or it is of a world that began with an earlier version, and gets the calls `before` it wakes
     the model that it has now; this Agent gets the programs that these call."""
     only_in(me, me.id(), TICK, WAKE)
+    if "before" in arguments:
+        own = me.content()
+        new = {call["program"] for call in arguments["before"]} & set(context.PROGRAMS) - set(own["programs"])
+        if new:
+            me.change(own | {"programs": own["programs"] | {name: native(f"Agent.{name}") for name in new},
+                             "permissions": own["permissions"] | {name: only(me.id()) for name in new}})
+        me.call(arguments["node"], "determine", {"before": arguments["before"]})
+        return
     me.call(arguments["node"], "determine", {"condition": arguments["condition"]})
 
 
@@ -159,14 +177,6 @@ def _split(me: Any, arguments: dict[str, Any]) -> None:
 
 
 def _wake(me: Any, arguments: dict[str, Any]) -> None:
-    if "before" in arguments:
-        own = me.content()
-        new = {call["program"] for call in arguments["before"]} & set(context.PROGRAMS) - set(own["programs"])
-        if new:
-            me.change(own | {"programs": own["programs"] | {name: native(f"Agent.{name}") for name in new},
-                             "permissions": own["permissions"] | {name: only(me.id()) for name in new}})
-        me.call(arguments["node"], "determine", {"before": arguments["before"]})
-        return
     """Begin a wake, with the context that the node has written."""
     tick = only_in(me, me.id(), TICK)
     me.change(context.take(me.content(), tick, me.execution()["number"]))

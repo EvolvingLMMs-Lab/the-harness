@@ -2,7 +2,7 @@
 its nodes. A node is named by a number that says nothing about the order.
 
 The tree has programs to `add` a node and to `read` the nodes; by `plant` the Agent gives a tree without nodes its root, and by `grow` a node is
-added at the end of a wake (`growth`). None removes a node. A
+added at the end of a wake, or one that is there gets another condition in place of that (`growth`). None removes a node. A
 node has programs that change its own thresholds, one by which its condition is determined anew and one by which it splits, all steps of the
 Agent. How the tree is walked is in `tick`."""
 
@@ -212,8 +212,8 @@ def _settle(me: Any, arguments: dict[str, Any]) -> None:
 
 
 def _determine(me: Any, arguments: dict[str, Any]) -> None:
-    """The `condition` of this leaf is determined anew, as it no longer held for what is recorded."""
-    only_in(me, _agent(me), nodes.DETERMINE)
+    """The `condition` of this leaf is determined anew, as it no longer held for what is recorded, or for the situation of a wake that ends."""
+    only_in(me, _agent(me), nodes.DETERMINE, nodes.CONCLUDE)
     own = me.content()
     if "before" in arguments:  # what it calls before it wakes the model, in a world that began with an earlier version
         if nodes.wakes(own):

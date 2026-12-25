@@ -3,7 +3,8 @@ time it was created, or of what the Agent had recorded before it had this memory
 
 There is one kind of record. What the model records has a `text`, and so has what was recorded before. What is recorded of a trigger has the
 `node` that was triggered, the `situation` then, all of it, the number of the `tick`, and the `result`. That is, of a leaf, `{"calls":
-[{"path", "program", "arguments", "result" or "failed"}, ...]}` and what it `returned`; if it woke the model, in place of that how the wake `ended`, the `reason`, whether the
+[{"path", "program", "arguments", "result" or "failed"}, ...]}`, only the beginning if they are long, how many of them `failed`, `changed_by`, which has `{"path", "program"}` of
+those by which objects changed, and what it `returned`; if it woke the model, in place of that how the wake `ended`, the `reason`, whether the
 model `executed` at all, and if it did whether it was `due` to be woken. Of another node it is only what it `returned`. The record is created
 with the trigger, and has None as the result until that is over.
 

@@ -3,7 +3,9 @@
 CHOICE, REPLACEABLE: all of this file. Whoever is not in it takes a threshold as a value that only the six operations here can read, and has
 neither a formula nor a number of them. Each only computes. `what` is what the value is of (`situation`), None for whatever caused the tick.
 
-    initial(what, direction, draw, number)          the threshold that a new condition begins with
+    initial(what, direction, draw, number, seconds) the threshold that a new condition begins with. `seconds` is for the clock only: it is
+                                                    perturbed then, and neither that nor all triggers and wakes there can be make it
+                                                    easier than the number by as much as that
     holds(threshold, what, direction, value)        whether the condition holds for a value
     triggered(threshold, what, direction)           after the node was triggered
     after_wake(threshold, what, direction, due)     after a wake that the node began, whether or not the model was due to be woken
@@ -15,7 +17,8 @@ A `draw` is a number at least 0 and below 1, from the world.
 
 A threshold is a number on the scale of the value it is compared with. A strength, an event and the remaining quota are from 0 to 100. The
 clock shows seconds since the epoch, which have no scale: a threshold for it is `{"at": time, "given": time}`, and its scale is a stretch of
-`CLOCK_RANGE` around the time that was given.
+`CLOCK_RANGE` around the time that was given, or of the `seconds` that were given with it, which are then in it too. The easiest end of a scale
+is less than the whole of it away from the time that was given, whatever the numbers below are, so the threshold stays within these seconds.
 
 How it changes is one rule for every value and both directions. Its hardness is how far it is on the scale from where every value holds:
 for "not below" the threshold, for "not above" 100 less that. Every change goes a share of the way that is left to one of two ends, to
@@ -56,8 +59,8 @@ INHERITED_PERTURBATION = 0.10
 CLOCK_RANGE = 7 * 86400.0  # seconds
 
 
-def initial(what: str | None, direction: str, draw: float, number: Any = None) -> Any:
-    """With a number, that one, as whoever adds a condition gives it."""
+def initial(what: str | None, direction: str, draw: float, number: Any = None, seconds: float | None = None) -> Any:
+    """With a number, that one, as whoever adds a condition gives it, or with `seconds` near it."""
     if number is None:
         if what == CLOCK:
             raise ValueError("a threshold for the clock is a time, and has to be given")
@@ -65,7 +68,9 @@ def initial(what: str | None, direction: str, draw: float, number: Any = None) -
     if type(number) not in (int, float) or not math.isfinite(number):
         raise ValueError(f"a threshold is a finite number, not {number!r}")
     if what == CLOCK:
-        return {"at": number, "given": number}
+        if seconds is None:
+            return {"at": number, "given": number}
+        return _threshold(_perturbed(INITIAL, INITIAL_PERTURBATION, draw), {"given": number, "seconds": seconds}, direction)
     return number if _hardness(number, what, direction) <= HARDEST else _threshold(HARDEST, None, direction)
 
 
@@ -102,11 +107,11 @@ def inherited(threshold: Any, source: tuple[str | None, str], target: tuple[str 
     what, direction = target
     if what == CLOCK and source[0] != CLOCK:
         raise ValueError("a threshold for the clock is inherited only from one for the clock")
-    given = threshold["given"] if what == CLOCK else None
+    given = threshold if what == CLOCK else None
     new = _threshold(_perturbed(_hardness(threshold, *source), INHERITED_PERTURBATION, draw), given, direction)
     for value in values:
         if not holds(new, what, direction, value):
-            new = value if given is None else {"at": value, "given": given}
+            new = value if given is None else given | {"at": value}
     return new
 
 
@@ -123,29 +128,29 @@ def _perturbed(hardness: float, most: float, draw: float) -> float:
     return EASIEST + (hardness - EASIEST) * (1 + most * (2 * draw - 1))
 
 
-def _scale(given: float | None, direction: str) -> tuple[float, float]:
-    """Where the hardness is 0, and what one more of it adds to the threshold."""
+def _scale(given: dict[str, float] | None, direction: str) -> tuple[float, float]:
+    """Where the hardness is 0, and what one more of it adds to the threshold. Of the clock a threshold is `given` that has the same scale."""
     sign = 1.0 if direction == NOT_BELOW else -1.0
     if given is None:
         return (0.0 if direction == NOT_BELOW else 100.0), sign
-    one = sign * CLOCK_RANGE / 100
-    return given - INITIAL * one, one
+    one = sign * given.get("seconds", CLOCK_RANGE) / 100
+    return given["given"] - INITIAL * one, one
 
 
 def _hardness(threshold: Any, what: str | None, direction: str) -> float:
-    at, given = (threshold["at"], threshold["given"]) if what == CLOCK else (threshold, None)
+    at, given = (threshold["at"], threshold) if what == CLOCK else (threshold, None)
     zero, one = _scale(given, direction)
     return (at - zero) / one
 
 
-def _threshold(hardness: float, given: float | None, direction: str) -> Any:
+def _threshold(hardness: float, given: dict[str, float] | None, direction: str) -> Any:
     zero, one = _scale(given, direction)
     at = zero + hardness * one
-    return at if given is None else {"at": at, "given": given}
+    return at if given is None else given | {"at": at}
 
 
 def _moved(threshold: Any, what: str | None, direction: str, move: Any) -> Any:
     hardness = _hardness(threshold, what, direction)
     if (moved := move(hardness)) == hardness:
         return threshold
-    return _threshold(moved, threshold["given"] if what == CLOCK else None, direction)
+    return _threshold(moved, threshold if what == CLOCK else None, direction)
