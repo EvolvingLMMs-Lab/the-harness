@@ -8,6 +8,7 @@ from typing import Any
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT
 from harness_agent.app.component import NOBODY, Component, having
+from harness_agent.app.terminal import TERMINAL
 from harness_agent.world.backends import Native, NoSuchObject
 from harness_agent.world.objects import World
 
@@ -19,6 +20,7 @@ STORAGE = "app"  # what the storage of the components is attached to a world as
 COMPONENTS: tuple[Component, ...] = (
     CHAT,
     BROWSER,
+    TERMINAL,
 )
 
 _START = """
