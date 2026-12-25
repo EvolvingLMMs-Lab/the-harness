@@ -281,7 +281,8 @@ class MessageTests(GroupCase):
                         for record in self.w.executions(before)])
             for n, word in enumerate(words):
                 self.assertIn(word, told)
-                told = told.replace(word, f"WORD{n}")
+                # Only where it stands by itself: the name of the folder of the test may hold the same letters.
+                told = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])", f"WORD{n}", told)
             found.append(re.sub(r"key='\d+'", "key", told))
         for other in found[1:]:
             self.assertEqual(other, found[0])
