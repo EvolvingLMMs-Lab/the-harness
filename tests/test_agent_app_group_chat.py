@@ -18,7 +18,7 @@ from harness_agent.app import NOT_SENT, SENT, exchanged
 from harness_agent.app.group_chat import JOIN, JOINED, LEAVE, MESSAGE, NOT_JOINED, _message, group_name
 from harness_agent.world import CLOCK_EVENT, WorldError
 from test_agent_app import AppCase
-from test_agent_app_chat import gave
+from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -236,6 +236,18 @@ class MessageTests(GroupCase):
             with self.subTest(kind, path=path):
                 self.assertEqual(gave(self, "group_chat", happen), [{"kind": kind, "object": path}])
                 self.content(path)
+
+    def test_a_message_that_comes_in_twice_is_created_once(self):
+        self.begin()
+        hi = {"participant": ADA, "content": {"group": HERE, "message": {"text": "hi"}}}
+        self.assertEqual(comes_twice(self, "group_chat", MESSAGE, **hi), G + "/1")
+        self.assertEqual(comes_twice(self, "group_chat", MESSAGE, **hi | {"participant": BOB}), G + "/2")
+        self.comes(ADA, "hi")
+        self.comes(ADA, "hi")
+        self.assertEqual(self.names(G), ["1", "2", "3", "4"])
+        self.is_in(kind=NOT_JOINED)
+        self.external("group_chat", MESSAGE, id="e1", **hi)  # it tells nothing of now
+        self.assertEqual((self.state(), self.names(G)), ("not joined", ["1", "2", "3", "4"]))
 
     def alike(self, *runs):
         """What each run executed, but for the words that are its own, is the same."""

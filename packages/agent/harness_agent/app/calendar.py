@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only
-from harness_agent.app.exchange import participant_name
+from harness_agent.app.exchange import created_for, event_key, participant_name, remembering
 from harness_agent.world.events import CLOCK_EVENT, check_time
 
 NAME = "calendar"
@@ -161,9 +161,23 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"nothing of the kind {kind!r} happens to the calendar")
     participant_name(participant)  # it is one
     given = {} if value["content"] is None else value["content"]
-    path = None if kind == CREATE else me.path(value["object"])
-    made = me.call(".", kind, given | {"participant": participant} | ({} if kind == CREATE else {"entry": value["object"]}))
-    return {"kind": kind, "object": path or made}
+    given |= {"participant": participant}
+    if kind == CREATE:
+        path = _create_once(me, given, event_key(value))
+    else:
+        path = me.path(value["object"])
+        me.call(".", kind, given | {"entry": value["object"]})
+    return {"kind": kind, "object": path}
+
+
+def _create_once(me: Any, given: dict[str, Any], event: str | None) -> str | None:
+    """The path of the entry for an event. If the entry was removed since, that stays so, and there is none."""
+    if name := created_for(me.content(), event):
+        return me.path(name)
+    path = me.call(".", CREATE, given)
+    if event is not None:
+        me.change(remembering(me.content(), event, _name(me, path)))
+    return path
 
 
 def _asked(me: Any, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:

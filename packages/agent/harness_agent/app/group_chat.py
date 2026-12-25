@@ -26,7 +26,7 @@ from typing import Any
 # A group is read, and a message in it kept, as in a conversation of the chat.
 from harness_agent.app.chat import MESSAGE, RECEIVED, SENDING, _read_conversation, _read_message, _settle
 from harness_agent.app.component import ANYONE, Component, having, native, only
-from harness_agent.app.exchange import NOT_SENT, SENT, exchanged, participant_name
+from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "group_chat"
 JOIN = "join"
@@ -100,7 +100,8 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     """Take what an external event brought. Gives its kind and the message or the group."""
     kind, content = value["kind"], value["content"]
     if kind == MESSAGE:
-        path = me.call(_group_of(me, content["group"]), "receive", {"content": content["message"], "sender": value["participant"]})
+        path = me.call(_group_of(me, content["group"]), "receive",
+                       {"content": content["message"], "sender": value["participant"], "event": event_key(value)})
     elif kind in (SENT, NOT_SENT):
         path = me.path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
@@ -177,9 +178,13 @@ def _settled(own: dict[str, Any], kind: str) -> dict[str, Any]:
 
 
 def _receive_message(me: Any, arguments: dict[str, Any]) -> str:
-    """A message that a participant sent, which came in because the agent is in the group."""
+    """A message that a participant sent, which came in because the agent is in the group. One that came before tells
+    nothing of now."""
     participant_name(arguments["sender"])  # it is one
-    return _create_message(me, _settled(me.content(), JOINED), arguments["content"], arguments["sender"], RECEIVED)
+    own, event = me.content(), arguments["event"]
+    if name := created_for(own, event):
+        return me.path(name)
+    return _create_message(me, _settled(own, JOINED), arguments["content"], arguments["sender"], RECEIVED, event)
 
 
 def _send_message(me: Any, arguments: dict[str, Any]) -> str:
@@ -191,12 +196,12 @@ def _send_message(me: Any, arguments: dict[str, Any]) -> str:
     return path
 
 
-def _create_message(me: Any, own: dict[str, Any], content: Any, sender: dict[str, str], state: str) -> str:
+def _create_message(me: Any, own: dict[str, Any], content: Any, sender: dict[str, str], state: str, event: str | None = None) -> str:
     """Create a message, and have the group be what `own` says with one more."""
     if not isinstance(content, dict) or not isinstance(content.get("text"), str):
         raise ValueError("the content of a message is named fields, one of them its text")
     number = own["messages"] + 1
-    me.change(own | {"messages": number})
+    me.change(remembering(own | {"messages": number}, event, str(number)))
     me.create(str(number), _message({"sender": sender, "content": content, "time": me.time(), "state": state}, me.id("..")))
     return me.path(str(number))
 

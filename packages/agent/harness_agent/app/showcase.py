@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only
-from harness_agent.app.exchange import NOT_SENT, SENT, exchanged, participant_name
+from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "showcase"
 WORK = "work"
@@ -106,9 +106,12 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
         participant_name(participant)  # it is one
         _check(content, ("title", "kind", "body") if kind == WORK else ("text",))
         if kind == WORK:
-            path = me.path(_create_work(me, content | {"body": _text(content, "body", empty=True)}, participant, PUBLISHED))
+            event = event_key(value)
+            path = me.path(created_for(me.content(), event)
+                           or _create_work(me, content | {"body": _text(content, "body", empty=True)}, participant, PUBLISHED, event))
         else:
-            path = me.call(_name(me, value["object"]), "receive", {"text": _text(content, "text"), "commenter": participant})
+            path = me.call(_name(me, value["object"]), "receive",
+                           {"comment": {"text": _text(content, "text"), "commenter": participant}, "event": event_key(value)})
     elif kind in (SENT, NOT_SENT):
         path = _inside(me, value["object"])
         me.call(path, "settle", {"kind": kind, "reason": (content or {}).get("reason")})
@@ -117,13 +120,13 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     return {"kind": kind, "object": path}
 
 
-def _create_work(me: Any, content: dict[str, Any], publisher: dict[str, str], state: str) -> str:
+def _create_work(me: Any, content: dict[str, Any], publisher: dict[str, str], state: str, event: str | None = None) -> str:
     """Create a work and give its name."""
     for name in content.keys() | {"title", "kind"}:
         _text(content, name, empty=name == "body")
     own = me.content()
     number = own["works"] + 1
-    me.change(own | {"works": number})
+    me.change(remembering(own | {"works": number}, event, str(number)))
     me.create(str(number), _work(content | {"publisher": publisher, "time": me.time(), "state": state}, me.id()))
     return str(number)
 
@@ -159,13 +162,16 @@ def _send_comment(me: Any, arguments: dict[str, Any]) -> str:
 
 
 def _receive_comment(me: Any, arguments: dict[str, Any]) -> str:
-    return _create_comment(me, arguments, RECEIVED)
+    event = arguments["event"]
+    if name := created_for(me.content(), event):
+        return me.path(name)
+    return _create_comment(me, arguments["comment"], RECEIVED, event)
 
 
-def _create_comment(me: Any, fields: dict[str, Any], state: str) -> str:
+def _create_comment(me: Any, fields: dict[str, Any], state: str, event: str | None = None) -> str:
     own = me.content()
     number = own["comments"] + 1
-    me.change(own | {"comments": number})
+    me.change(remembering(own | {"comments": number}, event, str(number)))
     me.create(str(number), _comment(fields | {"time": me.time(), "state": state}, me.id("..")))
     return me.path(str(number))
 

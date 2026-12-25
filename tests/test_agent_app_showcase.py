@@ -17,7 +17,7 @@ from harness_agent.app import NOT_SENT, SENT, STORAGE, ObjectStore, exchanged, n
 from harness_agent.app.showcase import COMMENT, WORK, _comment, _work
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorkDirectory, WorldError
 from test_agent_app import AppCase
-from test_agent_app_chat import gave
+from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -145,6 +145,18 @@ class ReceivingTests(ShowcaseCase):
         created = [(record.path, change.path) for record in records for change in record.changed if change.how == "created"]
         self.assertEqual(created, [(SHOWCASE, path), (path, f"{path}/1")])
         self.assertEqual(self.sent, [])
+
+    def test_what_comes_in_twice_is_created_once(self):
+        self.begin()
+        path = comes_twice(self, "showcase", WORK, participant=ADA, content=POEM)
+        self.assertEqual((path, self.names(SHOWCASE)), (f"{SHOWCASE}/1", ["1"]))
+        comment = {"participant": ADA, "content": {"text": "lovely"}, "object": path}
+        self.assertEqual(comes_twice(self, "showcase", COMMENT, **comment), f"{path}/1")
+        for _ in range(2):
+            self.comes()
+            self.comment_comes("lovely")
+        self.assertEqual((self.names(SHOWCASE), self.names(path)), (["1", "2", "3"], ["1", "2", "3"]))
+        self.assertEqual((self.titles()[0], self.texts()[0]), (["Rain"] * 3, ["lovely"] * 3))
 
     def test_the_showcase_says_what_happened(self):
         self.begin()

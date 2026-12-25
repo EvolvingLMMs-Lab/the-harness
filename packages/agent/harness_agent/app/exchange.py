@@ -1,12 +1,15 @@
 """What passes between the App and the outside of the world, and how a participant is known.
 
-Every value has the same five fields, whichever component it is for or from:
+Every value has the same fields, whichever component it is for or from:
 
 - `component`: the name of the component of the App.
 - `kind`: what happened, or what is to be done. Each component has its own kinds, except for the two below.
 - `participant`: who it is about, `{"platform": text, "account": text}`; None if nobody.
 - `content`: named fields that belong to the kind; None if there are none.
 - `object`: the path of the object it is about; None if there is none.
+- `id`: only if there is one, what the platform calls this event. A platform can hand on an event more than once, when it had
+  no answer or was connected again. One with the same `kind`, `participant` and `id` as before is the same event: it enters,
+  and nothing is created for it again. One without an `id` is always another.
 
 A value that is sent out names in `object` the object that waits to know what became of it. That comes back as an external
 event with the same `component` and `object`. Its kind is `SENT` or `NOT_SENT`, the latter with the content
@@ -19,17 +22,46 @@ there. A program that knows nothing of such an event fails, and the event does n
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import Any
 
 SENT = "sent"
 NOT_SENT = "not sent"
 
+EVENTS_KEPT = 256  # what an object remembers of the events it created something for; a platform repeats what is recent
+
 
 def exchanged(component: str, kind: str, *, participant: dict[str, str] | None = None,
-              content: dict[str, Any] | None = None, object: str | None = None) -> dict[str, Any]:
+              content: dict[str, Any] | None = None, object: str | None = None, id: str | None = None) -> dict[str, Any]:
     """The value of an external event for a component, or one that a component sends."""
-    return {"component": component, "kind": kind, "participant": participant, "content": content, "object": object}
+    value = {"component": component, "kind": kind, "participant": participant, "content": content, "object": object}
+    return value if id is None else value | {"id": id}
+
+
+# An object whose components are numbered remembers in its own content, as `events`, for which event it created which of
+# them last. So a repeated event is found without reading a component, and the content stays of a limited size.
+
+
+def event_key(value: dict[str, Any]) -> str | None:
+    """What the event with this value is remembered by, of the same length for all; None if it has no `id`."""
+    if (id := value.get("id")) is None:
+        return None
+    if not isinstance(id, str) or not id:
+        raise ValueError(f"the id of an event is text and not empty, not {id!r}")
+    event = json.dumps([value["kind"], participant_name(value["participant"]), id])
+    return hashlib.blake2b(event.encode(), digest_size=16).hexdigest()
+
+
+def created_for(content: dict[str, Any], key: str | None) -> str | None:
+    """The name of what an object with this content created for an event; None if it does not remember one."""
+    return None if key is None else next((name for known, name in content.get("events", ()) if known == key), None)
+
+
+def remembering(content: dict[str, Any], key: str | None, name: str) -> dict[str, Any]:
+    """The content of an object that creates something with this name for an event."""
+    return content if key is None else content | {"events": [*content.get("events", ()), [key, name]][-EVENTS_KEPT:]}
 
 
 def participant_name(participant: Any) -> str:

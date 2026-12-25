@@ -20,7 +20,7 @@ from harness_agent.app import calendar, exchanged
 from harness_agent.app.calendar import CHANGE, CREATE, REMOVE
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Event, WorldError
 from test_agent_app import AppCase
-from test_agent_app_chat import gave
+from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -240,6 +240,19 @@ class ParticipantTests(CalendarCase):
             runs.append(told.replace(participant["account"], "WHO").replace(path, "ENTRY"))
         self.assertEqual(*runs)
         self.assertIn("WHO", runs[0])
+
+    def test_an_entry_that_comes_in_twice_is_created_once(self):
+        self.begin()
+        tea = {"text": "tea", "time": NINE}
+        path = comes_twice(self, "calendar", CREATE, participant=ADA, content=tea)
+        self.assertEqual((path, self.names(CALENDAR), self.times()), (f"{CALENDAR}/1", ["1"], ([("tea", NINE)], None)))
+        self.comes(CREATE, tea)
+        self.comes(CREATE, tea)
+        self.assertEqual(self.names(CALENDAR), ["1", "2", "3"])
+        self.ask("remove", entry=path)
+        again = lambda: self.external("calendar", CREATE, participant=ADA, content=tea, id="e1")
+        self.assertEqual(gave(self, "calendar", again), [{"kind": CREATE, "object": None}])  # it stays removed
+        self.assertEqual(self.names(CALENDAR), ["2", "3"])
 
     def test_the_calendar_says_what_happened(self):
         self.begin()

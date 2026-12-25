@@ -26,7 +26,7 @@ from math import inf
 from typing import Any
 
 from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only
-from harness_agent.app.exchange import participant_name
+from harness_agent.app.exchange import created_for, event_key, participant_name, remembering
 from harness_agent.app.tasks import defaults
 from harness_agent.world.backends import is_text
 from harness_agent.world.events import CLOCK_EVENT, check_time
@@ -129,14 +129,19 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     """Take what an external event brought: the same as a call, for the participant it is from. Gives its kind and the
     task."""
     participant_name(value["participant"])
+    event = None
     if value["kind"] == CREATE:
-        given = value["content"]
+        given, event = value["content"], event_key(value)
         _only(given, *_ASKED, "delivers")
+        if name := created_for(me.content(), event):
+            return {"kind": CREATE, "object": me.path(name)}
     elif value["kind"] == CLAIM:
         given = {"task": value["object"]}
     else:
         raise ValueError(f"nothing of the kind {value['kind']!r} happens to the tasks")
     made = me.call(".", value["kind"], given | {"participant": value["participant"]})
+    if event is not None:
+        me.change(remembering(me.content(), event, _number(me, made)))
     return {"kind": value["kind"], "object": me.path(value["object"]) if made is None else made}
 
 

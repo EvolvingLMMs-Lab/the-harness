@@ -13,6 +13,9 @@ the comment, None for a like. External events for moments: `POST`, with what the
 `{"id": text, "post": fields}`; `COMMENT`, with its content, and `LIKE`, in which `object` is the post and
 `participant` the one who did it; and `SENT` or `NOT_SENT` for what was sent out. The object of each is the post, the comment or
 the like.
+
+A post has the name its platform gave it, so one that comes in again is found by it. A comment or a like that comes in again is
+found by the `id` of the event.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from typing import Any
 
 from harness_agent.app.chat import READ, READ_AT_MOST, RECEIVED, SENDING, _settle
 from harness_agent.app.component import ANYONE, Component, having, native, only
-from harness_agent.app.exchange import NOT_SENT, SENT, exchanged, participant_name
+from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "moments"
 POST = "post"
@@ -95,11 +98,15 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     kind, participant, content = value["kind"], value["participant"], value["content"]
     if kind == POST:
         participant_name(participant)  # it is one
-        name = post_name(participant["platform"], content["id"])
-        _create_post(me, name, {"participant": participant, "content": _with_text(content["post"]), "state": RECEIVED})
+        name, post = post_name(participant["platform"], content["id"]), _with_text(content["post"])
+        if me.path(name) is None:
+            _create_post(me, name, {"participant": participant, "content": post, "state": RECEIVED})
+        elif me.call(name, "read")["participant"] != participant:
+            raise ValueError(f"the post {name!r} is of another participant")
         path = me.path(name)
     elif kind in (COMMENT, LIKE):
-        path = me.call(_post_at(me, value["object"]), "receive", {"kind": kind, "participant": participant, "content": content})
+        path = me.call(_post_at(me, value["object"]), "receive",
+                       {"kind": kind, "participant": participant, "content": content, "event": event_key(value)})
     elif kind in (SENT, NOT_SENT):
         path = me.path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
@@ -135,11 +142,13 @@ def _with_text(content: Any) -> dict[str, Any]:
 
 def _receive_in_post(me: Any, arguments: dict[str, Any]) -> str:
     """A comment or a like of a participant, who likes a post once."""
-    name = participant_name(arguments["participant"])
+    name, event = participant_name(arguments["participant"]), arguments["event"]
+    if known := created_for(me.content(), event):
+        return me.path(known)
     if arguments["kind"] == COMMENT:
         name = _create_comment(me, arguments, RECEIVED)
     else:
-        _create_in_post(me, name, {"kind": LIKE, "participant": arguments["participant"], "state": RECEIVED})
+        _create_in_post(me, name, {"kind": LIKE, "participant": arguments["participant"], "state": RECEIVED}, event)
     return me.path(name)
 
 
@@ -166,13 +175,14 @@ def _create_comment(me: Any, given: dict[str, Any], state: str) -> str:
     content = _with_text(given["content"])
     number = me.content()["comments"] + 1
     me.change(me.content() | {"comments": number})
-    _create_in_post(me, str(number), {"kind": COMMENT, "participant": given["participant"], "content": content, "state": state})
+    _create_in_post(me, str(number), {"kind": COMMENT, "participant": given["participant"], "content": content, "state": state},
+                    given.get("event"))
     return str(number)
 
 
-def _create_in_post(me: Any, name: str, fields: dict[str, Any]) -> None:
+def _create_in_post(me: Any, name: str, fields: dict[str, Any], event: str | None = None) -> None:
     own = me.content()
-    me.change(own | {"last": name})
+    me.change(remembering(own | {"last": name}, event, name))
     me.create(name, _comment_or_like(fields | {"time": me.time(), "previous": own["last"]}, me.id(".."), me.id()))
 
 

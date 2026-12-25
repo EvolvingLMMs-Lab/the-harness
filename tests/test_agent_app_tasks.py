@@ -21,7 +21,7 @@ from harness_agent.app.chat import CHAT, MESSAGE
 from harness_agent.app.tasks import TASKS, defaults, programs
 from harness_agent.world import CLOCK_EVENT, WorldError
 from test_agent_app import AppCase
-from test_agent_app_chat import gave
+from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -349,6 +349,18 @@ class CommissionTests(TasksCase):
         mine = self.ask("create", text="chess")
         self.comes(BOB, "claim", mine)
         self.assertEqual((self.all_of(mine)["claim"]["participant"], self.state(mine)), (BOB, "claimed"))
+
+    def test_a_task_that_comes_in_twice_is_created_once(self):
+        self.assertEqual(comes_twice(self, "tasks", "create", participant=ADA, content={"text": "a"}), "/App/tasks/9")
+        self.assertEqual(len(self.names("/App/tasks")), 9)
+        self.comes(ADA, text="a")
+        self.comes(ADA, text="a")
+        self.assertEqual(self.listed("/other")[0], ["a"] * 3)
+        self.ask("claim", "/other", task="9")
+        delivered = self.ask("create", "/other", delivers="9")
+        self.assertEqual(comes_twice(self, "tasks", "create", participant=ADA, content={"text": "a"}), "/App/tasks/9")
+        self.comes(ADA, "claim", delivered)
+        self.assertEqual(self.state("/App/tasks/9"), "completed")
 
     def test_the_tasks_say_what_happened(self):
         self.assertEqual(gave(self, "tasks", lambda: self.comes(ADA, text="a")), [{"kind": "create", "object": "/App/tasks/9"}])
