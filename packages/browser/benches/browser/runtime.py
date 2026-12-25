@@ -55,7 +55,7 @@ KEYS = {"ctrl": "Control", "command": "Meta", "win": "Meta", "alt": "Alt", "opti
 
 class BrowserShield(DesktopShield):
     """`local_resolver`, when given, authorizes local pages: called with a `file://` URI or path, it
-    returns the resolved path inside the authorized roots or raises (SharedSubstrate.resolve_uri).
+    returns the resolved path inside the authorized roots or raises.
     The command then navigates to that path's canonical `file://` URI. Without it only http(s)."""
 
     def __init__(self, profile, *, local_resolver=None, **options):

@@ -1,4 +1,4 @@
-"""Bidirectional Moments timeline store and HTTP/WorldObject dispatch (Ghost Bot v2 Wave 2A).
+"""Bidirectional Moments timeline store and HTTP dispatch (Ghost Bot v2 Wave 2A).
 
 Provides atomic, lock-serialized persistence under ``<moments_root>/``:
 - ``moments.json``: posts, likes, comments, per-viewer read sets and read watermarks.
@@ -796,41 +796,6 @@ class MomentsStore:
             "source_moment_id": mid,
             "moment_excerpt": excerpt,
         }
-
-    def contact_watermarks(self, viewer: str) -> dict[str, Any]:
-        """Per-author Moments summary for ``AppWorldObject.view(actor_id)`` (§2.5)."""
-        clean_viewer = str(viewer or "").strip()
-        with self._lock, file_lock(self._lock_path):
-            store = self._read_unlocked()
-            read_set = set(store["read_by_viewer"].get(clean_viewer) or ()) if clean_viewer else set()
-            ordered = self._sorted_posts(store["posts"])
-            by_author: dict[str, dict[str, Any]] = {}
-            unread_total = 0
-            for post in ordered:
-                author = str(post.get("author_id") or "owner")
-                is_unread = self._is_unread_for(post, clean_viewer, read_set) if clean_viewer else False
-                if is_unread:
-                    unread_total += 1
-                entry = by_author.get(author)
-                if entry is None:
-                    entry = {
-                        "author_id": author,
-                        "author_name": str(post.get("author_name") or author),
-                        "moment_count": 0,
-                        "unread_moments_count": 0,
-                        "latest_moment_id": str(post["id"]),
-                        "latest_moment_ts": float(post.get("created_at") or 0.0),
-                    }
-                    by_author[author] = entry
-                entry["moment_count"] += 1
-                if is_unread:
-                    entry["unread_moments_count"] += 1
-            return {
-                "total_count": len(ordered),
-                "unread_count": unread_total,
-                "watermark": store["read_watermarks"].get(clean_viewer) if clean_viewer else None,
-                "by_author": by_author,
-            }
 
     def dispatch(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """Dispatch a read or write operation dictionary from ``api['moments']``."""
