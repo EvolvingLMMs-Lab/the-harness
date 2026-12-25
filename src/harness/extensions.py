@@ -32,6 +32,9 @@ by name and imports no package itself. A host module may define:
                                       one prompt to the ACP agent that `chat` (an AgentChoice) names, in a session of
                                       its own whose only tools are `tools` ({name: function}), as one execution of the
                                       model of a world (the agent package's world.Model)
+    has_only_given_tools(agent) -> bool
+                                      whether the ACP agent "acp:<id>" can be asked by `complete_with_tool`: its own
+                                      tools can be turned off
     agents() -> list                  the external agents it knows ({id, name, kind, installed, ...})
     agent_ready(name, log)            have the ACP agent "acp:<id>" installed (onboarding.py); a
                                       ValueError says what is missing

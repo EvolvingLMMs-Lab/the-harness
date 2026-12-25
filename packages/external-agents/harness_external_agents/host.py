@@ -360,6 +360,18 @@ def blank_complete(
     )
 
 
+def has_only_given_tools(agent) -> bool:
+    """Whether the ACP agent "acp:<id>" has in a session of `complete_with_tool` no tools but those it is given: its own can be turned
+    off (restricted.OWN_TOOLS)."""
+    from .restricted import check_own_tools
+
+    try:
+        check_own_tools(agent)
+    except ValueError:
+        return False
+    return True
+
+
 def complete_with_tool(chat, tools, **given) -> str:
     """One prompt to the ACP agent that `chat` names (an AgentChoice), in a session of its own whose only tools are `tools`
     ({name: function}). See conversation.complete_acp_with_tool, which takes the rest."""
