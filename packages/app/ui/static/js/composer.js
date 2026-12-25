@@ -20,6 +20,7 @@ import * as models from './models.js'
 import * as onboarding from './onboarding.js'
 import * as plugins from './plugins.js'
 import { at, isRemote, isWorkspace, nameOf, whereOf } from './workspaces.js'
+import { buildScopedFileMentionMenu } from './file_mention_logic.js'
 
 const drafts = perChat('draft')
 const state = new Map() // "identity/chat" -> {files: [attachment]}
@@ -192,6 +193,16 @@ function applyAc(app, idx, { insertOnly = false } = {}) {
     if (!selectable(item)) return
     const a = area()
     const start = ac.start, end = ac.end
+    if (item.drill) {
+        const val = a.value
+        const rep = item.drill
+        a.value = val.slice(0, start) + rep + val.slice(end)
+        const pos = start + rep.length
+        drafts.set(app, a.value)
+        inputChanged(); a.focus(); a.setSelectionRange(pos, pos)
+        updateAc(app)
+        return
+    }
     closeAc()
     if (item.run && !insertOnly) {
         a.value = ''; inputChanged(); drafts.set(app, '')
@@ -209,11 +220,15 @@ function applyAc(app, idx, { insertOnly = false } = {}) {
 async function loadFiles(app, q, mySeq) {
     const got = await get('/api/app/place_search', { identity: app.identity.id, ...app.chatScope(), q })
     if (mySeq !== ac.seq) return
-    ac.items = ((got && got.matches) || []).slice(0, 14).map((m) => ({
-        icon: m.dir ? 'folder' : 'file', label: m.path, sub: m.dir ? tt('文件夹', 'Folder') : '', insert: `@file:${m.path} `, mono: true,
-    }))
-    if (!ac.items.length) ac.items = [{ icon: 'folder', label: got && got.folder ? tt('没有匹配的文件', 'No matching files') : tt('文件夹不可用', 'Folder unavailable'), hint: true }]
-    ac.index = firstSelectable(ac.items)
+    const menu = buildScopedFileMentionMenu({
+        q,
+        folder: got && got.folder,
+        matches: (got && got.matches) || [],
+        inDir: got ? got.in_dir : undefined,
+        tt,
+    })
+    ac.items = menu.items
+    ac.index = menu.index
     ac.open = true
     drawAc(app)
 }

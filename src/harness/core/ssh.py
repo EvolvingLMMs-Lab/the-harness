@@ -987,31 +987,106 @@ def _handle(req):
         return {"path": str(target), "sha256": _digest(target)}
     if m == "search":
         root = _resolve_root(p["root"])
-        query = str(p.get("query") or "").strip().lower()
-        limit = int(p.get("limit") or 40)
-        matches, q, visited = [], [root], 0
-        while q and visited < 3000 and len(matches) < limit:
-            cur = q.pop(0)
+        raw_query = str(p.get("query") or "").strip().replace("\\", "/")
+        while raw_query.startswith("./"):
+            raw_query = raw_query[2:]
+        try:
+            limit = max(1, min(100, int(p.get("limit") or 40)))
+        except (TypeError, ValueError):
+            limit = 40
+        if "\x00" in raw_query or raw_query.startswith("/"):
+            return {"folder": root.name, "matches": [], "in_dir": False}
+
+        def _is_dir_safe(x):
             try:
-                children = sorted(cur.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+                return x.is_dir()
             except OSError:
-                continue
+                return False
+
+        def _resolve_dir(dir_prefix):
+            clean = dir_prefix.strip("/")
+            if not clean:
+                return root
+            cur = root
+            for part in clean.split("/"):
+                if not part or part in (".", "..") or part in _SKIP_DIRS or part.startswith(".") or ":" in part or "\x00" in part:
+                    return None
+                nxt = cur / part
+                try:
+                    if nxt.is_symlink() or not nxt.is_dir():
+                        return None
+                except (OSError, ValueError):
+                    return None
+                cur = nxt
+            try:
+                resolved = cur.resolve()
+            except OSError:
+                return None
+            if resolved != root and root not in resolved.parents:
+                return None
+            return resolved
+
+        def _list_direct(directory):
+            rows = []
+            try:
+                children = sorted(directory.iterdir(), key=lambda x: (not _is_dir_safe(x), x.name.lower()))
+            except OSError:
+                return rows
             for item in children:
                 if item.name in _SKIP_DIRS or item.name.startswith("."):
                     continue
-                visited += 1
                 try:
+                    if item.is_symlink():
+                        continue
                     is_dir = item.is_dir()
                 except OSError:
                     continue
                 rel = item.relative_to(root).as_posix()
-                if not query or query in rel.lower():
-                    matches.append({"path": rel, "name": item.name, "dir": is_dir})
-                    if len(matches) >= limit:
-                        break
-                if is_dir and not item.is_symlink() and visited < 2000:
-                    q.append(item)
-        return {"folder": root.name, "matches": matches}
+                rows.append({"path": rel, "name": item.name, "dir": is_dir})
+                if len(rows) >= limit:
+                    break
+            return rows
+
+        def _bfs(start_dir, needle, rel_from):
+            rows, q, visited = [], [start_dir], 0
+            while q and visited < 3000 and len(rows) < limit:
+                cur = q.pop(0)
+                try:
+                    children = sorted(cur.iterdir(), key=lambda x: (not _is_dir_safe(x), x.name.lower()))
+                except OSError:
+                    continue
+                for item in children:
+                    if item.name in _SKIP_DIRS or item.name.startswith("."):
+                        continue
+                    visited += 1
+                    try:
+                        if item.is_symlink():
+                            continue
+                        is_dir = item.is_dir()
+                    except OSError:
+                        continue
+                    rel = item.relative_to(root).as_posix()
+                    scoped_rel = item.relative_to(rel_from).as_posix()
+                    if not needle or needle in scoped_rel.lower():
+                        rows.append({"path": rel, "name": item.name, "dir": is_dir})
+                        if len(rows) >= limit:
+                            break
+                    if is_dir and visited < 2000:
+                        q.append(item)
+            return rows
+
+        if not raw_query:
+            return {"folder": root.name, "matches": _list_direct(root), "in_dir": True}
+        if "/" in raw_query:
+            dir_prefix, _, name_filter = raw_query.rpartition("/")
+            target_dir = _resolve_dir(dir_prefix)
+            if target_dir is not None:
+                if not name_filter:
+                    return {"folder": root.name, "matches": _list_direct(target_dir), "in_dir": True}
+                return {"folder": root.name, "matches": _bfs(target_dir, name_filter.lower(), target_dir), "in_dir": True}
+            if raw_query.endswith("/"):
+                return {"folder": root.name, "matches": [], "in_dir": False}
+        return {"folder": root.name, "matches": _bfs(root, raw_query.lower(), root), "in_dir": False}
     if m == "git_info":
         root = _resolve_root(p["root"])
         return _git_info(root)
