@@ -117,7 +117,7 @@ class AgentExecutions:
                 self._interrupt(execution)
                 return
             root = read_tree(world, world.resolve(behavior_tree.NAME, execution.object))
-            tick.situation = execution.call(".", MEASURE, {"cause": execution.value, "signals": signals_asked_for(root)})
+            tick.situation = execution.call(".", MEASURE, {"came": execution.value, "signals": signals_asked_for(root)})
             tick.result = walk(root, tick.situation, lambda node: self._act(tick, node))
             execution.end(tick.told())
         finally:

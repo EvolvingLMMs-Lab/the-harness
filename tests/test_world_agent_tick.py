@@ -14,7 +14,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness.sdk import SpendingLimit
-from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, initial, thresholds
+from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, initial, situation, thresholds
 from harness_agent.app import (AGENT, AGENT_STORAGE, ANYONE, APP, COMPONENTS, STORAGE, Component, ObjectStore, create_initial_objects,
                                exchanged, having, native, natives, only)
 from harness_agent.app.browser import BROWSER
@@ -296,7 +296,7 @@ class WalkTests(AgentCase):
         for _ in range(2):
             self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a"))
         self.assertEqual((len(left), self.log()), (2, []))
-        left[0].call(".", "measure", {"cause": left[0].value, "signals": []})  # its walk begins, and is cut short
+        left[0].call(".", "measure", {"came": left[0].value, "signals": []})  # its walk begins, and is cut short
         self.open()
         self.w.begin()
         self.assertEqual((self.log(), self.w.unfinished()), ([1], []))
@@ -350,14 +350,13 @@ class ConditionTests(AgentCase):
         self.assertEqual(self.blackboard()[0][:3], [("external event probe/b", None, MOST), ("clock", None, 1_000_005.0), ("remaining quota", None, 50)])
         self.settled()
         self.go_to("/App")  # by which its signal arrives, and is also received
-        arrived = next(one.result["situation"] for one in self.ticks()[::-1]
-                       if one.result["situation"]["items"][0]["object"] == "/App/browser")
+        arrived = self.ticks()[-1].result["situation"]
         self.assertEqual([one["value"] for one in arrived["items"] if one["object"] == "/App/browser"], [here["/App"]] * 2)
         self.assertEqual({one["what"] for one in arrived["items"] if one["object"] == "/App/browser"}, {"signal that arrived", "signal received"})
 
     def test_only_a_tick_writes_the_blackboard(self):
         before = self.blackboard()
-        for path, program, arguments in (("/Agent/blackboard", "write", {"items": [], "cause": 0}), ("/Agent", "measure", {"cause": {}, "signals": []})):
+        for path, program, arguments in (("/Agent/blackboard", "write", {"items": [], "cause": 0}), ("/Agent", "measure", {"came": [], "signals": []})):
             with self.assertRaisesRegex(Failed, "of the Agent calls this"):
                 self.do(path, program, **arguments)
         self.assertEqual(self.blackboard(), before)
@@ -386,6 +385,13 @@ class EventTests(AgentCase):
         self.assertEqual([one.result["situation"]["items"][0]["what"] for one in (external, clock, signal)],
                          ["external event probe/a", "clock event", "signal that arrived"])
 
+    def test_which_item_caused_the_tick(self):
+        signal = lambda value, object="/a": situation.item(situation.ARRIVED, value, object)
+        external, clock = situation.item("external event chat/message", 1, "/b"), situation.item("clock event", 1)
+        for came, expected in (([signal(99), external], 1), ([signal(99), clock], 1), ([clock, external, signal(99)], 1), ([signal(5), signal(7), signal(6)], 1),
+                               ([signal(5), signal(7, "/first"), signal(7, "/second")], 1), ([signal(5)], 0)):
+            self.assertEqual(situation.caused(came), expected)
+
     def test_nothing_of_the_agent_itself_causes_one(self):
         before = self.last()
         self.add(leaf("ok", 1, happens("a")))
@@ -393,7 +399,7 @@ class EventTests(AgentCase):
         self.assertEqual(self.ticks(before), [])
         self.go_to("/Agent/memory")
         self.do("/Agent/memory", "create", text="b")
-        caused = {one.result["situation"]["items"][0]["object"] for one in self.ticks(before)}
+        caused = {item["object"] for one in self.ticks(before) for item in one.result["situation"]["items"] if item["what"] == "signal that arrived"}
         self.assertTrue(caused and all(path.startswith("/App") for path in caused), caused)
 
     def test_without_an_event_nothing_is_executed(self):
@@ -406,6 +412,35 @@ class EventTests(AgentCase):
         self.assertEqual((self.disk(), self.last(), self.go.wakes), (still, last, []))
         self.w.event_occurred(CLOCK_EVENT)  # the clock is looked at, and shows no time that is waited for
         self.assertEqual((self.disk(), self.last()), (still, last))
+
+
+class StepTests(AgentCase):
+    FAR = "/a/b/c/d/e/f/g/h/i/j/k"
+
+    def test_a_step_is_one_tick_with_all_that_arrives(self):
+        before, steps = self.last(), self.FAR.strip("/").split("/")
+        for number, step in enumerate(steps, 1):
+            self.do("/Agent", "move", step=step)
+            self.settled()
+            ticks, here = self.ticks(before), self.w.location(self.agent)
+            self.assertEqual(len(ticks), number)
+            there = {self.w.path(obj): strength for obj, strength in self.w.signals(here) if not self.w.path(obj).startswith("/Agent")}
+            now = ticks[-1].result["situation"]
+            arrived = [one for one in now["items"] if one["what"] == "signal that arrived"]
+            self.assertEqual({one["object"]: one["value"] for one in arrived}, there)
+            self.assertEqual(len(arrived), len(there))
+            self.assertEqual(now["items"][now["cause"]]["value"], max(there.values()))
+        self.assertEqual(len(self.stand_in.asked), len(steps))
+
+
+class NewWorldTests(AgentCase):
+    COMPONENTS = COMPONENTS
+
+    def test_what_a_new_world_begins_with_is_one_tick(self):
+        [tick] = self.ticks()
+        arrived = [one for one in tick.result["situation"]["items"] if one["what"] == "signal that arrived"]
+        self.assertEqual((len(arrived), len(self.stand_in.asked)), (16, 1))
+        self.assertTrue(all(one["object"].startswith("/App/tasks/") for one in arrived))
 
 
 class ExampleTests(AgentCase):

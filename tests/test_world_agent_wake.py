@@ -17,6 +17,7 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness.sdk import Preempted
 from harness_agent.agent import Reply, context, initial, memory
+from harness_agent.app import exchanged
 from harness_agent.world import CLOCK_EVENT, Call, Event, Refused, WorldError
 from test_world_agent_tick import ADA, FIRST, AgentCase, happens, judged, leaf
 from test_world_objects import everything, execute
@@ -74,6 +75,7 @@ class ContextTests(WakeCase):
             self.assertIn(fact, given[0]["text"])
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", given[1]["text"])
         self.assertEqual(self.contexts(), {})
+        self.assertEqual([one[0] for one in self.blackboard()[0]], ["external event chat/message", "clock", "remaining quota"])
 
     def test_the_model_reads_and_sends_a_message(self):
         wake = self.woken(call("/App/chat", "read", participant=ADA), call("/App/chat", "send", participant=ADA, content={"text": "hello"}))
@@ -87,7 +89,7 @@ class ContextTests(WakeCase):
         while isinstance(chain[-1].cause, Call):
             chain.append(next(self.w.executions(chain[-1].cause.number - 1)))
         self.assertEqual([(one.path, one.program) for one in chain], [("/App/chat", "send"), ("/Agent", "wake"), ("/Agent", "tick")])
-        self.assertEqual((chain[-1].cause, chain[-1].arguments["value"]["kind"]), (Event("external event"), "message"))
+        self.assertEqual((chain[-1].cause, chain[-1].arguments["events"][0]["value"]["kind"]), (Event("external event"), "message"))
         self.assertEqual((wake.ended, self.contexts()), ("done", {}))
         self.assertIsNotNone(chain[1].ended)
 
@@ -190,12 +192,37 @@ class TopLevelTests(WakeCase):
 
     AT = FAR = "/"
 
-    def test_where_what_it_creates_is_received_a_message_is_three_events(self):
+    def test_a_message_and_what_it_creates_are_one_tick(self):
+        before = self.last()
         self.message()
         self.settled()
-        self.assertEqual([re.search("wake: (.*), with", given[1]["text"])[1] for given in sorted(self.stand_in.asked, key=lambda given: given[1]["text"])],
-                         ["external event chat/message, about /App/chat/test:ada/1", "signal that arrived, about /App/chat/test:ada",
-                          "signal that arrived, about /App/chat/test:ada/1"])
+        [tick], [given] = self.ticks(before), self.stand_in.asked
+        items, cause = self.blackboard()
+        self.assertEqual([one[:2] for one in items], [
+            ("external event chat/message", "/App/chat/test:ada/1"), ("signal that arrived", "/App/chat/test:ada"),
+            ("signal that arrived", "/App/chat/test:ada/1"), ("clock", None), ("remaining quota", None)])
+        self.assertEqual((cause, tick.result["situation"]["cause"]), (0, 0))
+        self.assertIn("external event chat/message, about /App/chat/test:ada/1", given[1]["text"])
+
+    def test_what_follows_when_the_model_sends_a_message(self):
+        """As it is now: the message the model creates is an object, whose signal arrives, and it wakes the model again."""
+        def answer(given, _stopped):
+            return Reply([call("/App/chat", "send", participant=ADA, content={"text": "hello"})] if len(self.stand_in.asked) == 1 else [])
+
+        before, self.stand_in.answer = self.last(), answer
+        self.message()
+        self.settled()
+        causes = lambda: [(now["items"][now["cause"]]["what"], now["items"][now["cause"]]["object"])
+                          for now in (one.result["situation"] for one in self.ticks(before))]
+        first = [("external event chat/message", "/App/chat/test:ada/1"), ("signal that arrived", "/App/chat/test:ada/2")]
+        self.assertEqual(causes(), first)
+        self.assertEqual(sorted((len(wake.calls), wake.ended) for wake in self.ended), [(0, "done"), (1, "done")])
+        self.assertEqual((len(self.stand_in.asked), self.go.wakes, self.w.unfinished()), (3, [], []))  # twice for the first wake
+        # That the message was sent comes in as an external event. It creates nothing.
+        self.w.event_occurred("external event", exchanged("chat", "sent", object="/App/chat/test:ada/2"))
+        self.settled()
+        self.assertEqual(causes(), first + [("external event chat/sent", "/App/chat/test:ada/2")])
+        self.assertEqual((len(self.ended), len(self.stand_in.asked)), (3, 4))
 
     def test_a_relative_path_goes_from_where_the_agent_is_then(self):
         seen = []

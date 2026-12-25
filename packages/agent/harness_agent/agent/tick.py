@@ -56,8 +56,8 @@ class Tick:
         return self.execution.number
 
     def told(self) -> dict[str, Any]:
-        """The result of the execution, which stays in its record."""
-        return {"situation": self.situation, "triggered": self.triggered, "result": self.result}
+        """The result of the execution. It stays in its record, but of a situation with very many items only the beginning."""
+        return {"result": self.result, "triggered": self.triggered, "situation": self.situation}
 
 
 def read_tree(world: World, tree: WorldObject) -> Node:

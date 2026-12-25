@@ -1,9 +1,10 @@
 """The Agent as a world begins with it: its content, its own programs, and the three objects it contains, the behavior tree, the blackboard
 and the memory.
 
-Its programs are for itself, whether a node calls them or the model does, and no other object may call them. `tick` is executed for each
-event the Agent waits for: an external event, a clock event, and a signal that arrives at its current location, but for those of the
-Agent itself and of what it contains. It only says that it goes on; the walk is done by whoever is handed the execution
+Its programs are for itself, whether a node calls them or the model does, and no other object may call them. `tick` is executed for the
+events the Agent waits for: an external event, a clock event, and a signal that arrives at its current location, but for those of the
+Agent itself and of what it contains. What comes by one change of the world has it executed once
+(`situation`). It only says that it goes on; the walk is done by whoever is handed the execution
 (`executions`). `measure` and `wake` are steps of that."""
 
 from __future__ import annotations
@@ -31,30 +32,30 @@ def _start(me: Any, _arguments: dict[str, Any]) -> None:
     own = me.content()
     permissions = {name: rule if name in (START, TICK) else rule | {me.id(): True} for name, rule in own["permissions"].items()}
     me.change(own | {"permissions": permissions})
-    me.wait(EXTERNAL_EVENT, TICK)
-    me.wait(SIGNAL, TICK, without=".")
-    me.wait(CLOCK_EVENT, TICK, time=me.time() + CLOCK_INTERVAL)
+    me.wait(EXTERNAL_EVENT, TICK, together=True)
+    me.wait(SIGNAL, TICK, without=".", together=True)
+    me.wait(CLOCK_EVENT, TICK, time=me.time() + CLOCK_INTERVAL, together=True)
 
 
 def _tick(me: Any, arguments: dict[str, Any]) -> None:
-    event, value = arguments["event"], arguments["value"]
-    if event == CLOCK_EVENT:
-        me.wait(CLOCK_EVENT, TICK, time=value + CLOCK_INTERVAL)
-    me.go_on(situation.of_event(event, value))
+    for one in arguments["events"]:
+        if one["event"] == CLOCK_EVENT:
+            me.wait(CLOCK_EVENT, TICK, time=one["value"] + CLOCK_INTERVAL, together=True)
+    me.go_on([situation.of_event(one["event"], one["value"]) for one in arguments["events"]])
 
 
 def _measure(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Measure, and write all of it to the blackboard: what caused the tick, the clock, the remaining quota, and the signals that are asked
-    for by the paths of their objects, those of them that are received at the current location. Gives what is on the blackboard."""
+    """Measure, and write all of it to the blackboard: all that `came` and led to the tick, the clock, the remaining
+    quota, and the signals that are asked for by the paths of their objects, those of them that are received at the current location. Gives what is on the blackboard."""
     only_in(me, me.id(), TICK)
-    items = [arguments["cause"], situation.item(situation.CLOCK, me.time())]
+    items = [*arguments["came"], situation.item(situation.CLOCK, me.time())]
     if (left := me.remaining()) is not None:
         items.append(situation.item(situation.QUOTA, left))
     here = me.location()
     for path in arguments["signals"]:
         if me.path(path) is not None and (strength := me.received(path, here)) > 0:
             items.append(situation.item(situation.RECEIVED, strength, path))
-    found = {"items": items, "cause": 0}
+    found = {"items": items, "cause": situation.caused(arguments["came"])}
     me.call(blackboard.NAME, "write", found)
     return found
 
