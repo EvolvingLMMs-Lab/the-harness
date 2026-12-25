@@ -64,6 +64,7 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
         "moments",
     }),
     "safety": frozenset({"approvals", "keys", "contribute", "novelty"}),
+    "world": frozenset({"objects", "backends"}),
     "identity": frozenset({"presets", "cards", "take", "commands", "titles", "optimize"}),
 }
 
@@ -71,7 +72,7 @@ SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
     "dynamics", "evolution", "settlement", "novelty", "optimize", "share",
     "world_engine", "world_kernel", "open_objects", "seed_objects",
     "moments",
-    "world_loop", "world_runtime",
+    "world_loop", "world_runtime", "objects", "backends",
 }) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {
@@ -83,7 +84,7 @@ MOVED_TO_SUBPKG: dict[str, str] = {
 
 
 class TestAgentPackageLayout(unittest.TestCase):
-    def test_root_contains_only_thin_entrypoints_and_six_subpackages(self) -> None:
+    def test_root_contains_only_thin_entrypoints_and_seven_subpackages(self) -> None:
         root_py = {p.name for p in _AGENT_CODE_DIR.iterdir() if p.is_file() and p.suffix == ".py"}
         root_dirs = {
             p.name
@@ -98,7 +99,7 @@ class TestAgentPackageLayout(unittest.TestCase):
         self.assertEqual(
             root_dirs,
             frozenset(EXPECTED_SUBPACKAGES),
-            f"Root harness_agent/ must expose exactly the 6 subpackages; diff: {root_dirs ^ set(EXPECTED_SUBPACKAGES)}",
+            f"Root harness_agent/ must expose exactly the 7 subpackages; diff: {root_dirs ^ set(EXPECTED_SUBPACKAGES)}",
         )
         for subpkg, expected_mods in EXPECTED_SUBPACKAGES.items():
             sub_dir = _AGENT_CODE_DIR / subpkg
