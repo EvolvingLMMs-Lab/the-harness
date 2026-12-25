@@ -50,7 +50,7 @@ test('each switch writes its own state and shows the answer', async () => {
     }
     let refreshed = 0
     const own = control('data-own-mode', false), life = control('data-life', true)
-    wire({ id: 'default', app: { refresh: () => { refreshed++ } } }, { querySelectorAll: () => [own, life] })
+    wire({ id: 'default', app: { refresh: () => { refreshed++ } } }, { querySelector: () => null, querySelectorAll: () => [own, life] })
     await own.onclick()
     assert.deepEqual(writes, [['/api/agent/own', { identity: 'default', on: false }]])
     assert.equal(own.getAttribute('aria-checked'), 'true')
@@ -62,6 +62,45 @@ test('each switch writes its own state and shows the answer', async () => {
 test('an unavailable life state offers retry instead of an actionable switch', async () => {
     globalThis.fetch = async () => new Response('{}', { status: 503 })
     const html = await draw(ctx)
-    assert.doesNotMatch(html, /class="tog/)
+    assert.doesNotMatch(html, /class="tog|data-quota-limit/)
     assert.match(html, /data-act="settings" data-arg="budget"/)
+})
+
+test('the quota has one field, a button that fills it up, and what is left', async () => {
+    const { setLanguage } = await import('./i18n.js')
+    setLanguage('en')
+    const quota = { limit: 10, left: 62, next: null, refused: false, refused_until: null }
+    globalThis.fetch = async (url) => Response.json(String(url).includes('usage') ? { quota } : { paused: false, paused_own: false })
+    let html = await draw(ctx)
+    assert.match(html, /data-quota-limit value="10"/)
+    assert.match(html, /Left<\/b>[\s\S]*?>62%</)
+    assert.doesNotMatch(html, /Provider|Daily|Reserve/)
+    Object.assign(quota, { limit: null, left: 0, refused: true })
+    html = await draw(ctx)
+    assert.match(html, /data-quota-limit value="" placeholder="No limit"/)
+    assert.match(html, /Provider<\/b>[\s\S]*?>Limit reached</)
+    setLanguage('system')
+})
+test('a limit that is none is not sent, and a change shows what is left after it', async () => {
+    const sent = [], attrs = {}, holder = { querySelector: () => null, append(n) { holder.said = n } }
+    const node = (extra) => ({ ...attrs, getAttribute: () => null, setAttribute() {}, removeAttribute() {}, ...extra })
+    const fill = node({ addEventListener: (_e, run) => { fill.click = run } })
+    const left = { querySelector: (s) => (s === '.ctl' ? holder : fill) }, input = node({ value: '10', parentElement: holder })
+    const pane = { querySelectorAll: () => [], querySelector: (s) => ({ '[data-quota-limit]': input, '[data-quota-left]': left })[s] }
+    globalThis.fetch = async (_url, init) => {
+        const body = JSON.parse(init.body); sent.push(body)
+        return Response.json({ quota: { limit: body.limit ?? null, left: 100, next: null, refused: false, refused_until: null } })
+    }
+    wire({ id: 'default', app: { refresh() {} } }, pane)
+    input.value = '0'
+    await input.onchange()
+    assert.deepEqual(sent, [])
+    input.value = '20'
+    await input.onchange()
+    assert.equal(input.value, '20')
+    assert.match(left.innerHTML, /100%/)
+    input.value = ''
+    await input.onchange()
+    fill.click({ preventDefault() {}, target: { parentElement: holder } })
+    assert.deepEqual(sent, [{ identity: 'default', limit: 20 }, { identity: 'default', limit: null }, { identity: 'default', fill: true }])
 })

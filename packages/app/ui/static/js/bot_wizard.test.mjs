@@ -277,7 +277,7 @@ test('bot_wizard.js uses zero raw <select>/<datalist> and preserves Improvement 
     assert.ok(src.includes('Let it contribute sanitized issues or Draft PRs to this project under your GitHub account'))
 })
 
-test('onboarding mode keeps budget & workspace primary, folds secondary limits, hides duplicate model picker, and keeps onboarding options', async () => {
+test('onboarding mode keeps budget & workspace primary, folds the space limit, hides duplicate model picker, and keeps onboarding options', async () => {
     requests.length = 0
     const dlg = new MiniEl('div')
     doc.body.append(dlg)
@@ -286,24 +286,22 @@ test('onboarding mode keeps budget & workspace primary, folds secondary limits, 
 
     assert.equal(dlg.querySelector('[data-model]'), null, 'onboarding Basics step must omit duplicate Model selector')
     const wsPath = dlg.querySelector('[data-ws-path]')
-    const budget = dlg.querySelector('[data-budget]')
+    const limit = dlg.querySelector('[data-limit]')
     const adv = dlg.querySelector('[data-bw-advanced]')
     assert.ok(wsPath, 'onboarding must keep personal space folder visible on Page 1')
-    assert.ok(budget, 'onboarding must keep daily budget visible on Page 1')
-    assert.ok(adv && adv.tagName === 'DETAILS', 'secondary limits must live inside collapsible <details data-bw-advanced>')
-    assert.equal(adv.open, false, 'Advanced limits must be collapsed by default when empty')
-    assert.equal(adv.contains(wsPath), false, 'personal space folder must stay outside Advanced limits')
-    assert.equal(adv.contains(budget), false, 'daily budget must stay outside Advanced limits')
-    assert.ok(adv.querySelector('[data-calls]'), 'Unpriced calls must live inside Advanced limits')
-    assert.ok(adv.querySelector('[data-reserve]'), 'Reserved budget must live inside Advanced limits')
-    assert.ok(adv.querySelector('[data-ws-quota]'), 'Space limit (MB) must live inside Advanced limits')
+    assert.ok(limit, 'onboarding must keep the 24-hour limit visible on Page 1')
+    assert.ok(adv && adv.tagName === 'DETAILS', 'the space limit must live inside collapsible <details data-bw-advanced>')
+    assert.equal(adv.open, false, 'Advanced must be collapsed by default when empty')
+    assert.equal(adv.contains(wsPath), false, 'personal space folder must stay outside Advanced')
+    assert.equal(adv.contains(limit), false, 'the 24-hour limit must stay outside Advanced')
+    assert.ok(adv.querySelector('[data-ws-quota]'), 'Space limit (MB) must live inside Advanced')
 
     assert.ok(dlg.querySelector('[data-improvement-program]'), 'onboarding must show Improvement Program opt-in')
     assert.ok(dlg.querySelector('[data-autostart]'), 'onboarding must show Keep working after restart opt-in')
     dlg.remove()
 })
 
-test('new bot mode shows model picker, hides onboarding-only checkboxes, auto-opens populated Advanced limits, and themes clone selector', async () => {
+test('new bot mode shows model picker, hides onboarding-only checkboxes, auto-opens populated Advanced, and themes clone selector', async () => {
     requests.length = 0
     const dlg = new MiniEl('div')
     doc.body.append(dlg)
@@ -315,9 +313,7 @@ test('new bot mode shows model picker, hides onboarding-only checkboxes, auto-op
             startFrom: 'clone',
             name: 'Clone Bot',
             id: 'clone-bot',
-            budget: '15',
-            calls: '200',
-            reserve: '2',
+            limit: '15',
             workspacePath: '/tmp/ws',
             workspaceQuotaMb: '2048',
         },
@@ -328,7 +324,7 @@ test('new bot mode shows model picker, hides onboarding-only checkboxes, auto-op
     assert.equal(dlg.querySelector('[data-autostart]'), null, '+ New Ghost Bot must omit Keep working after restart checkbox')
 
     const adv = dlg.querySelector('[data-bw-advanced]')
-    assert.ok(adv && adv.open === true, 'Advanced limits must auto-open when secondary limits are pre-populated')
+    assert.ok(adv && adv.open === true, 'Advanced must auto-open when secondary limits are pre-populated')
 
     const cloneBtn = dlg.querySelector('[data-clone-src]')
     assert.ok(cloneBtn && cloneBtn.tagName === 'BUTTON', 'clone source must render as themed button trigger')
@@ -345,9 +341,7 @@ test('new bot mode shows model picker, hides onboarding-only checkboxes, auto-op
     assert.ok(postReq, 'expected POST /api/agent/identity on clone submit')
     assert.equal(postReq.body.action, 'new')
     assert.equal(postReq.body.from, 'helper')
-    assert.equal(postReq.body.daily_budget, 15)
-    assert.equal(postReq.body.daily_calls, 200)
-    assert.equal(postReq.body.reserve, 2)
+    assert.equal(postReq.body.limit, 15)
     assert.equal(postReq.body.workspace_path, '/tmp/ws')
     assert.equal(postReq.body.workspace_quota_mb, 2048)
     assert.equal(postReq.body.improvement_program, false)

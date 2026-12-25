@@ -25,15 +25,15 @@ description: "Harness 的 Ghost Bot 如何在四层架构下持续自主工作�
 
 | 部分 | 是什么 |
 |---|---|
-| 条件 | 何时在黑板 `B` 上成立（`when`）：某个地方的事件及其字段、动作结果、当前激活的认知或技能动作（`action`），或任意黑板事实（`battery`、`owner_active`、`working_in`、`asleep`、`chat_place`、`chat_others`、`context_fill_ratio` 等），支持 `all`、`any`、`not` 组合。 |
+| 条件 | 何时在黑板 `B` 上成立（`when`）：某个地方的事件及其字段、动作结果、当前激活的认知或技能动作（`action`），或任意黑板事实（`battery`、`owner_active`、`working_in`、`quota_left`、`chat_place`、`chat_others`、`context_fill_ratio` 等），支持 `all`、`any`、`not` 组合。 |
 | 应对 | **六种**之一（`U_tree = {skill, inject, wake, stop, remind, nothing}`）：`skill`（执行已验证的可执行技能）、`inject`（把情境文本、上下文提供器或 `scoped` 记忆装配进黑板）、`wake`（叫醒语言模型）、`stop`（停止指定地方正在运行的工作）、`remind`（发送系统通知或提醒）、`nothing`（以零模型成本静默吸收事件）。 |
 | 拓扑 | 标准行为树组合节点（带 `collect` / `all` / `any` 策略的 `Parallel`、`Selector`、`Sequence`）与 `leaf` 叶节点，按浮点 `(parent, order)` 排序，支持可选标准装饰器（`inverter`、`cooldown`、`retry`、`force_success`、`subtree`）以及不变量标记 `invariant`（`hard` 与 `soft`）。任意 `soft` 节点都可以编辑、移动、停用、删除，或原地包裹（`op="wrap"`）生长为更深的语义子树；显式删除 `soft` 种子节点会在 Git 历史中留下删除墓碑，后续升级绝不重新插入。 |
 
 树中不存在孤立的 `learned_reactive` 或 `learned_proactive` 容器槽。在唯一根节点 `root`（`Parallel[collect]`）之下，每次 tick 依次求值四个平面：
 
-1. **`safety`**（`Selector`，`hard`）：L4 硬安全护栏与关键系统通知（`desktop_yield`、`approval_waiting`、`channel_login_expired`、`sleep_entered`）。
+1. **`safety`**（`Selector`，`hard`）：L4 硬安全护栏与关键系统通知（`desktop_yield`、`approval_waiting`、`channel_login_expired`）。
 2. **`context_assembly`**（`Parallel[collect]`，`soft`）：由 `inject` 叶节点与子树按情境装配有界热记忆（`hot_memory_context`）、按需 `scoped` 规则、空间与规划契约、候选习惯提示，以及按可见性门控的跨空间经历（`experience_context` → `shared_room_exp` / `private_exp`）。
-3. **`dispatch`**（`Selector`，`hard`）：从左到右按优先级抢占调度——先处理主人的直接消息、被点名事件与动作失败（`owner_message`、`owner_calendar_due`、`named`、`action_failed`），再进入自主预算子树（`awake_own` → `deferred_wakeup`、技能求助与 CDL 目标检查恢复 `skill_escalated` / `skill_unachieved_model_step` / `skill_unachieved` / `skill_achieve_hole`、`learning_evolution`、`agent_calendar_due`、`paced_own` → `intention_due` / `commons_sidebar_quiet` / `thought_momentum` / `active_idle`、`unhandled_world` 以及 `practice_due`）。`unhandled_world`（`{"event": "*", "match": {"scope": "world"}}`，带感官合并与冷却节流）会将未被上方分支吸收的外部世界观测交给语言模型；唤醒后由 `SOUL.md` 决定发声、只读检查、安排意图、演进生长行为树或通过 `end_turn_silent` 静默结束。
+3. **`dispatch`**（`Selector`，`hard`）：从左到右按优先级抢占调度——先处理主人的直接消息、被点名事件与动作失败（`owner_message`、`owner_calendar_due`、`named`、`action_failed`），再进入它自己的事的子树（`awake_own` → 技能求助与 CDL 目标检查恢复 `skill_escalated` / `skill_unachieved_model_step` / `skill_unachieved` / `skill_achieve_hole`、`learning_evolution`、`agent_calendar_due`、`paced_own` → `intention_due` / `commons_sidebar_quiet` / `thought_momentum` / `active_idle`、`unhandled_world` 以及 `practice_due`）。`unhandled_world`（`{"event": "*", "match": {"scope": "world"}}`，带感官合并与冷却节流）会将未被上方分支吸收的外部世界观测交给语言模型；唤醒后由 `SOUL.md` 决定发声、只读检查、安排意图、演进生长行为树或通过 `end_turn_silent` 静默结束。
 4. **`self_maintenance`**（`Parallel[collect]`，`soft`）：同一 tick 内统一仲裁的正交自主维护技能（`context_compaction` → `builtin.compact_context`，以及 `own_consolidation` → `builtin.curate_experience`、`builtin.update_memory`、`builtin.evolve_tree`）。
 
 当你描述一条客观反应规则（如“电量低于 20% 就停下”）时，它会通过 `life.tree_evolve(...)` 立即提交到最窄匹配分支下并标为*主人添加*。空闲整合阶段，`PolicyCompiler` 会跨 API 与 ACP 后端从 `decision-trace.jsonl` 中将反复一致的语言模型决策蒸馏为零成本 `nothing` 过滤节点或已验证 `skill` 节点，并强制通过 0-LLM 历史回放精度门控（一致率 ≥ 80% 且主人负向反馈为 0）。目标、计划和偏好则留在意图、日历和记忆中。
@@ -87,7 +87,7 @@ description: "Harness 的 Ghost Bot 如何在四层架构下持续自主工作�
 
 ## 花费
 
-每个身份可设置可选的每日预算 `agent.daily_budget`（默认 `0` / 未设：不设上限），本地时间 0:00 重置；设置每日预算后，`agent.reserve`（默认 `0`）把其中一部分留给你的事：你的消息、点名和你批准之后的工作。它自己的事使用其余部分，按今天剩余额度与时间平滑分配。自主额度用尽后进入 `asleep`：生长行为树照常运行，事件照常记录，你仍然可以叫醒它，自主唤醒则等到额度恢复后再处理。见[限制身份的花费](/docs/zh-cn/use/spending/)。
+每个身份的模型可以有一个以美元计的 24 小时上限（默认没有）。模型做的所有事共用这一份额度，不管是为谁做的。用完之后不再请求模型；生长行为树照常运行，事件照常记录，剩余多少（`quota_left`、`quota_executions`、`quota_per_hour`）是它的条件可以读取的事实。见[限制身份的花费](/docs/zh-cn/use/spending/)。
 
 ## 四种前端
 

@@ -123,7 +123,7 @@ default model and effort that new chats start with.
 
 Under the composer: what the agent asks you about first (click to change it; it is the same
 for every chat), how much the last model call read, where the chat works, its model, and
-what was spent today of the daily limit.
+what was spent today.
 
 ## The list of chats
 
@@ -159,8 +159,8 @@ asleep. Each looks different, and each carries a mark for how it ended.
   for it. Dragged to a time ahead, it comes due as usual.
 - **Search** looks through the titles and notes of a year either side of today.
 - **Shown**, on the left, hides and shows each kind of entry. **Let it act on its own**
-  pauses what it starts by itself; what you ask for still runs. **Today's budget** shows what
-  it used on its own and what is kept for you.
+  pauses what it starts by itself; what you ask for still runs. **Model quota** shows what is
+  left of the 24-hour limit, when there is one.
 
 ## Settings
 
@@ -176,8 +176,8 @@ with **Edit…**, where rules are added and removed.
 |---|---|
 | General | Language, theme, whether thinking is shown, notifications, starting with the computer |
 | Model | The default model (listed under its source) and its reasoning effort (the levels that model has), and the identity's own model, applied with **Apply** after one test call; the saved models under their sources (enable, disable, remove, **More models of …**); the sources found on this computer that are not set up yet; **Add a source** |
-| Usage | What was spent and how many calls were made, by day, by chat, by kind and by model, for today, 7 days or 30 days; today's limit with **Raise today's limit** (see [Limit what an identity spends](/docs/use/spending/)) |
-| Permissions and limits | What waits for you, what it asks before doing, the daily limit and the part kept for you, pause, and how much it does on its own |
+| Usage | What was spent and how many calls were made, by day, by chat, by kind and by model, for today, 7 days or 30 days; what is left of the 24-hour limit (see [Limit what an identity spends](/docs/use/spending/)) |
+| Permissions and limits | What waits for you, what it asks before doing, the model's 24-hour limit with **Left** and **Fill up**, pause, and how much it does on its own |
 | Tools & Access | Per-identity default policy (`all` or `selected`), toggles for MCP servers, global skills, and system capabilities, and **Share to Global** to promote a learned skill into `$HARNESS_DATA/skills` |
 | Packages | Installed packages (switch, update, remove) and the registry to search and install from |
 | What it learned | Skills, the Growing Behavior Tree and memory: what each is from, how often it was used, the change against the version before, undo, delete; shared libraries, read only |

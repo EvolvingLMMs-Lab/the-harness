@@ -116,7 +116,7 @@ export function draw(app) {
     rightParts.push(`<button type="button" class="sb ctx-btn${ctxTone}" data-act="ctx-inspect" aria-haspopup="dialog" aria-expanded="${activePop ? 'true' : 'false'}" data-tip="${esc(ctxTip)}">${icon('context', 12)}<span>${esc(ctxLbl)}</span></button>`)
 
     if (showSpend) {
-        rightParts.push(`<button type="button" class="sb" data-act="settings" data-arg="usage" data-tip="${esc(tt('今日用量', "Today's usage"))}"><span>${usd(spent)}${day.daily_budget ? ` / ${usd(day.daily_budget)}` : ''}</span></button>`)
+        rightParts.push(`<button type="button" class="sb" data-act="settings" data-arg="usage" data-tip="${esc(tt('今日用量', "Today's usage"))}"><span>${usd(spent)}</span></button>`)
     }
     const html = `${leftParts.join('')}<span class="grow"></span>${rightParts.join('')}`
     if (meta._html !== html) { meta._html = html; meta.innerHTML = html }

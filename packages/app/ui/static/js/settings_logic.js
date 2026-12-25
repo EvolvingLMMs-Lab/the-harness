@@ -329,3 +329,26 @@ export function reconcileOptimizeSessionItems(sessionItems, freshItems) {
     }
     return out
 }
+
+// The quota of an agent's model as every page shows it ({limit, left, next, refused, refused_until} of
+// /api/agent/usage; times in seconds): what is left, and the provider when it refuses ('' when it does not).
+export function quotaText(quota, zh = false) {
+    const at = (seconds) => {
+        if (seconds == null) return ''
+        const d = new Date(seconds * 1000)
+        return ` · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+    }
+    return {
+        limit: quota.limit == null ? (zh ? '不限' : 'No limit') : `$${quota.limit}`,
+        left: `${quota.left}%${at(quota.next)}`,
+        provider: quota.refused ? (zh ? '已达上限' : 'Limit reached') + at(quota.refused_until) : '',
+    }
+}
+
+// The 24-hour limit as it is typed: null for none (empty), a number of dollars, or undefined when it is neither.
+export function quotaLimit(text) {
+    const value = String(text ?? '').trim()
+    if (!value) return null
+    const dollars = Number(value)
+    return dollars >= 1 && dollars <= 1000 ? dollars : undefined
+}

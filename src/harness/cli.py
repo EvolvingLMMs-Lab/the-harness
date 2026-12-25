@@ -2267,9 +2267,9 @@ def status_report() -> dict:
             for row in host.get("/api/agent/identities"):
                 life = host.get(f"/api/agent/life?identity={quote(row['id'])}")
                 report["identities"].append({"id": row["id"], "name": row.get("name"), "current": bool(row.get("current")),
-                                             "paused": life.get("paused"), "asleep": life.get("asleep"),
+                                             "paused": life.get("paused"), "quota": life.get("quota"),
                                              "working": len(life.get("busy") or []),
-                                             "spent_today": life.get("spent_today"), "budget": life.get("budget")})
+                                             "spent_today": life.get("spent_today")})
                 for account in host.get(f"/api/agent/channels?identity={quote(row['id'])}")["channels"]:
                     report["channels"].append({"identity": row["id"], "account": account["account"],
                                                "kind": account["kind"], "state": account["state"]})
@@ -2312,11 +2312,9 @@ def status_lines(report: dict) -> list[str]:
         lines.append(f"  model      not set up ({model['detail']}): the-harness setup")
     current = [row for row in report["identities"] if row.get("current")] or report["identities"][:1]
     for row in report["identities"]:
-        state = "paused" if row.get("paused") else "asleep until 0:00" if row.get("asleep") else \
+        state = "paused" if row.get("paused") else "quota used up" if (row.get("quota") or {}).get("left") == 0 else \
             f"{row['working']} working" if row.get("working") else "" if "working" not in row else "idle"
-        if row.get("budget"):
-            spent = f" · today ${row['spent_today']:.2f} of ${row['budget']:.2f}"
-        elif row.get("spent_today"):
+        if row.get("spent_today"):
             spent = f" · today ${row['spent_today']:.2f}"
         else:
             spent = ""
@@ -2777,7 +2775,7 @@ def _completion(words) -> int:
               "agent": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "compact",
                         "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
               "library": ("ls", "show", "skills", "tree", "memory", "undo"), "logs": ("list", "host"),
-              "usage": ("--range", "--week", "--raise-today")}
+              "usage": ("--range", "--week", "--limit", "--fill")}
     first = sorted(known_commands() - {"chat", "rpc", "help"})
     if args.shell == "bash":
         cases = "\n".join(f"        {name}) words=\"{' '.join(found)}\" ;;" for name, found in sorted(second.items()))

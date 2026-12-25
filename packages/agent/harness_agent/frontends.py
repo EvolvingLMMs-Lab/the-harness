@@ -155,6 +155,9 @@ class Client:
     def usage(self, week=False, range=None, start=None, end=None) -> dict:
         return self.get("usage", week=1 if week else None, range=range, **{"from": start, "to": end})
 
+    def quota(self, **change) -> dict:
+        return (self.post("usage", change) if change else self.get("usage"))["quota"]
+
     def calendar(self, start=None, end=None, q=None) -> dict:
         return self.get("calendar", **{"from": _iso(start), "to": _iso(end)}, q=q)
 
@@ -299,15 +302,8 @@ def calendar_lines(week, usage=None, name="") -> list:
     lines = [head + (f" · {name}" if name else "")]
     if usage:
         today = usage.get("today") or usage
-        budget_ok = usage.get("budget_available") is not False and today.get("budget_available") is not False
-        if budget_ok:
-            budget = float(today.get("daily_budget") or 0)
-            if budget > 0:
-                lines.append(f"on its own ${float(today.get('own_usd') or 0):.2f} / "
-                             f"${max(0.0, budget - float(today.get('reserve') or 0)):.2f} · "
-                             f"${float(today.get('reserve') or 0):.2f} kept for you")
-            else:
-                lines.append(f"on its own ${float(today.get('own_usd') or 0):.2f} · no daily limit")
+        if usage.get("budget_available") is not False and today.get("budget_available") is not False:
+            lines.append(f"on its own ${float(today.get('own_usd') or 0):.2f}")
     lines.append("─" * 76)
     rows = calendar_rows(week)
     done = [row for row in rows if not row["upcoming"]]

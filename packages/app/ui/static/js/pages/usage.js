@@ -1,10 +1,10 @@
-// Settings › Usage (Identity): KPI strip with today's budget prioritized at the top,
+// Settings › Usage (Identity): KPI strip with what is left of the model's quota,
 // daily activity chart, and tabbed breakdown (By chat / By model / By type) with search,
 // sorting, hide-deleted filter, Top-N pagination, and click-to-open chat navigation.
-import { esc, tt, usd, formatDuration, modelName } from '../i18n.js'
-import { post, failed } from '../api.js'
-import { $, on, dialog, closeDialog, press, toast, empty, problem, radios, mark, selectTriggerHtml, wireSelect } from '../ui.js'
-import { filterUsageRows } from '../settings_logic.js'
+import { esc, tt, usd, formatDuration, modelName, language } from '../i18n.js'
+import { failed } from '../api.js'
+import { $, on, empty, problem, radios, mark, selectTriggerHtml, wireSelect } from '../ui.js'
+import { filterUsageRows, quotaText } from '../settings_logic.js'
 
 export const identity = true
 let c = null
@@ -48,29 +48,14 @@ function bars(days) {
         }).join('') + `</div></div>`
 }
 
-function todayCard(t, budgetAvailable = true) {
-    if (budgetAvailable === false || t.budget_available === false) {
-        return `<div class="kpi kpi-budget"><div class="kpi-top"><b class="dim">${tt('不可用', 'Unavailable')}</b></div>`
-            + `<span>${tt('今日额度', "Today's limit")}${t.calls ? ` · ${tt(`今日 ${t.calls} 次`, `${t.calls} today`)}` : ''}</span></div>`
-    }
-    const budget = Number(t.daily_budget) || 0
-    const spent = Number(t.cost_usd) || 0
-    const unpriced = Number(t.unpriced_calls) || 0
-    const cap = Number(t.daily_calls) || 0
-    if (budget > 0) {
-        const pct = Math.min(100, Math.round((spent / budget) * 100))
-        return `<div class="kpi kpi-budget"><div class="kpi-top"><b>${money(spent)} <small>/ ${money(budget)}</small></b><button type="button" class="lb" data-act="usage-raise">${tt('临时提额', 'Raise')}</button></div>`
-            + `<div class="meter compact"><i style="width:${pct}%"></i></div>`
-            + `<span>${tt('今日额度', "Today's limit")} · ${tt(`剩 ${money(t.left_usd)}`, `${money(t.left_usd)} left`)}${t.raised ? ` · ${tt('已提额', 'raised')}` : ''}</span></div>`
-    }
-    if (cap > 0) {
-        const pct = Math.min(100, Math.round((unpriced / cap) * 100))
-        return `<div class="kpi kpi-budget"><div class="kpi-top"><b>${unpriced} <small>/ ${cap}</small></b><button type="button" class="lb" data-act="settings" data-arg="budget">${tt('调整', 'Edit')}</button></div>`
-            + `<div class="meter compact"><i style="width:${pct}%"></i></div>`
-            + `<span>${tt('今日无计费调用', 'Unpriced calls today')}</span></div>`
-    }
-    return `<div class="kpi kpi-budget"><div class="kpi-top"><b>${tt('不限', 'Unlimited')}</b><button type="button" class="lb" data-act="settings" data-arg="budget">${tt('设上限', 'Set limit')}</button></div>`
-        + `<span>${tt('今日额度', "Today's limit")} · ${tt(`今日 ${t.calls || 0} 次`, `${t.calls || 0} today`)}</span></div>`
+function quotaCard(quota) {
+    if (!quota) return ''
+    const text = quotaText(quota, language() === 'zh')
+    const name = quota.limit == null && !quota.refused ? '' : `${tt('剩余', 'Left')} · `
+    return `<div class="kpi kpi-budget"><div class="kpi-top"><b>${esc(name ? text.left : text.limit)}</b>`
+        + `<button type="button" class="lb" data-act="settings" data-arg="budget">${quota.limit == null ? tt('设上限', 'Set limit') : tt('调整', 'Edit')}</button></div>`
+        + (name ? `<div class="meter compact"><i style="width:${quota.left}%"></i></div>` : '')
+        + `<span>${name}${tt('24 小时上限', '24-hour limit')}${name ? ` ${esc(text.limit)}` : ''}${text.provider ? ` · ${tt('服务商', 'Provider')} ${esc(text.provider)}` : ''}</span></div>`
 }
 
 function rowLabel(u, r) {
@@ -167,7 +152,7 @@ export async function draw(ctx) {
         + `<div class="kpi">${totalCostHtml}<span>${tt('总花费', 'Total cost')}${u.plan_usd > 0 ? ` · ${tt(`订阅折算 ${money(u.plan_usd)}`, `plan list ${money(u.plan_usd)}`)}` : ''}</span></div>`
         + `<div class="kpi"><b>${calls.total || 0}</b><span>${tt('模型调用', 'Model calls')}${split ? ` · ${esc(split)}` : ''}</span></div>`
         + `<div class="kpi"><b>${esc(took(u.seconds, calls.total))}</b><span>${tt('模型用时', 'Model time')}</span></div>`
-        + todayCard(today, budgetAvailable)
+        + quotaCard(u.quota)
         + `</div>`
         + (days.length ? bars(days) + renderBreakdown(u) : empty(tt('这段时间暂无模型调用', 'No model calls in this range')))
 }
@@ -212,23 +197,9 @@ export function wire(ctx, pane) {
     wireBreakdown(pane)
 }
 
-function raise() {
-    const d = dialog(`<h5>${tt('临时提高今日额度', "Raise today's limit")}</h5>
-<label><span>${tt('今日额度（美元）', "Today's limit (US$)")}</span><input class="field" data-dollars type="number" min="0" step="1" placeholder="20"></label>
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('确定', 'Raise')}</button></div>`)
-    d.querySelector('[data-no]').onclick = closeDialog
-    press(d.querySelector('[data-default]'), async () => {
-        const value = parseFloat(d.querySelector('[data-dollars]').value)
-        const r = await post('/api/agent/usage', { identity: c.id, raise_today: value })
-        if (!r.ok) { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
-        closeDialog(); toast(tt('已提高今日额度', "Today's limit raised")); c.reload()
-    })
-}
-
 export function actions(app) {
     on('usage-range', (n) => { stretch = n.dataset.arg; limit = 10; return c.reload() })
     on('usage-tab', (n) => { tab = n.dataset.arg; if (tab === 'models' && (sortBy === 'seconds' || sortBy === 'last')) sortBy = 'calls'; if (tab === 'tasks' && sortBy === 'last') sortBy = 'calls'; limit = 10; updateBreakdownOnly() })
     on('usage-more', () => { limit += 20; updateBreakdownOnly() })
-    on('usage-raise', raise)
     on('usage-open-chat', async (n) => { await app.openChat(n.dataset.arg) })
 }

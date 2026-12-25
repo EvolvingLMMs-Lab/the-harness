@@ -25,6 +25,7 @@ from harness_agent.sdk import Agent, Ghost  # noqa: F401  (harness.sdk.Ghost / h
 from harness_agent.memory.state import Identity
 from harness_agent.places.chats import INTERNAL_CHATS, MAIN, compact_commons_reactions, commons_reaction_segment
 from harness_agent.runtime.session import Session
+from harness_agent.world.model import open_model
 
 # Transparent HTTP/SSE API prefix alias: /api/ghost/* routes to the exact same handlers as /api/agent/*.
 api_aliases = ("ghost",)
@@ -94,8 +95,8 @@ def dialogue(server, body):
         life = _life(server, body)
         chat = body.get("session") or body.get("chat") or "main"
         result = life.say(chat, body["text"], wait=True, timeout=float(body.get("timeout") or 900)) or {}
-        if result.get("error") or result.get("asleep"):
-            raise ValueError(result.get("error") or result.get("asleep"))
+        if result.get("error") or result.get("out_of_quota"):
+            raise ValueError(result.get("error") or result.get("out_of_quota"))
         return {"identity": life.identity.id, "session": chat, "answer": result.get("answer"),
                 **({"interrupted": result["interrupted"]} if result.get("interrupted") else {}),
                 **({"removed": True} if result.get("removed") else {})}
@@ -396,8 +397,6 @@ def _extract_init_settings(body: dict) -> dict:
     for short, full in (("model", "agent.model"),
                         ("reasoning_effort", "agent.reasoning_effort"),
                         ("model_options", "agent.model_options"),
-                        ("daily_budget", "agent.daily_budget"),
-                        ("daily_calls", "agent.daily_calls"), ("reserve", "agent.reserve"),
                         ("proactive", "agent.proactive"), ("learning_mode", "learning.mode"),
                         ("workspace_path", "agent.workspace_path"),
                         ("workspace_quota_mb", "agent.workspace_quota_mb"),
@@ -495,6 +494,7 @@ def identity_change(server, body):
             raise Problem(str(err), "check avatar_source and iris_mounts", code="invalid_avatar") from None
         if body.get("name") or body.get("soul") or combined_user:
             state.save(created.directory / "named.json", {"at": _time.time(), "source": "new"})
+        _change_quota(created, body)
         _orient_after_setup(server, created.id, proactive=str(init_settings.get("agent.proactive") or ""))
     elif action == "use":
         state.use(name)
@@ -556,6 +556,7 @@ def identity_change(server, body):
                 _apply_identity_settings(target, init_settings)
         if display or new_id or soul or combined_user or avatar_preset or avatar_bytes is not None:
             state.save(target.directory / "named.json", {"at": _time.time(), "source": "onboarding"})
+        _change_quota(target, body)
         if "autostart" in body and body.get("autostart") is not None:
             app_obj = getattr(server, "app", None)
             if app_obj is not None and hasattr(app_obj, "settings"):
@@ -570,32 +571,27 @@ def identity_change(server, body):
     return Agent.list()
 
 
+def _change_quota(identity, body) -> dict:
+    """What `body` says of the quota of the identity's model ({limit, fill}, see usage), done; the quota after it."""
+    try:
+        return open_model(identity, clock=time.time).change(
+            fill=body.get("fill") is True, **({"limit": body["limit"]} if "limit" in body else {}))
+    except ValueError as error:
+        raise Problem(str(error), "give the dollars, or null for no limit", code="quota_limit") from None
+
+
 def usage(server, body):
     """GET {range: today | week | month} (or {from, to}: days YYYY-MM-DD): what an identity
     spent over that stretch (spending.Account.span), split by conversation (`by_chat`) and by
-    what else it was for (`by_task`: tasks, learning), with `today`: today's budget and what
-    is left of it. POST {raise_today: dollars} raises today's limit only."""
+    what else it was for (`by_task`: tasks, learning), with `today` and `quota`: the quota of
+    its model (world.Model.change). POST {limit: dollars or null} sets its 24 hour limit, POST
+    {fill: true} fills it up."""
     from harness_agent.places.chats import Chats
 
     identity = _identity(body)
     account = identity.account()
     budget_ok = identity.budget_available()
-    if body.get("raise_today") is not None and not isinstance(body.get("raise_today"), list):
-        if not budget_ok:
-            raise Problem(
-                "daily dollar budget is unavailable for ACP agents",
-                "switch this identity to an API model to configure a daily dollar limit",
-                code="budget_unavailable",
-            )
-        try:
-            account.raise_today(float(body["raise_today"]))
-        except (ValueError, TypeError) as error:
-            limit = account.limits()["daily_budget"]
-            fix = (f"give an amount above ${limit:.2f}; the limit of every day is the setting agent.daily_budget"
-                   if limit > 0 else "no daily limit is set; set agent.daily_budget to add one")
-            raise Problem(str(error) if isinstance(error, ValueError) and "budget" in str(error)
-                          else "today's limit is a number of dollars",
-                          fix, code="budget_not_raised") from None
+    quota = _change_quota(identity, body)
     start, end = _one(body.get("from")), _one(body.get("to"))
     span = account.span(_one(body.get("range")) or "today", start=start, end=end)
     with Chats(identity) as chats:
@@ -613,7 +609,7 @@ def usage(server, body):
                                                              "seconds", "last")})
     today = {**account.day(), "budget_available": budget_ok}
     return {"identity": identity.id, "budget_available": budget_ok, **span, "by_chat": by_chat, "by_task": by_task,
-            "today": today, **({"week": account.week()} if _one(body.get("week")) else {})}
+            "today": today, "quota": quota, **({"week": account.week()} if _one(body.get("week")) else {})}
 
 
 def life(server, body):
@@ -1635,13 +1631,13 @@ def _pulse(server, found) -> dict:
     now = {
         "chats": {life.identity.id: life.chats.version for life in lives},
         "approvals": {life.identity.id: life.approvals.pending() for life in lives},
-        "life": [found.identity.id, found.alive, found.paused, found.paused_own, bool(found.asleep_since),
+        "life": [found.identity.id, found.alive, found.paused, found.paused_own, not found.world_model.remaining().left,
                  sorted(found.busy), sorted(c for c in list(found.current) if found.stopping(c)),
                  len(found._queued), sorted(found.holding), sorted(found.places)],
         "commons": _stamp(space.meta_path, space.files_meta_path, *sorted(space.rooms_dir.glob("*.jsonl")))
         + ":" + ",".join(sorted(f"{row['id']}={int(bool(row.get('online')))}" for row in list(space._members.values()))),
         "moments": _stamp(_moments_store(server).store_path),
-        "asleep": sorted(life.identity.id for life in lives if life.asleep_since),
+        "out_of_quota": sorted(life.identity.id for life in lives if not life.world_model.remaining().left),
     }
     token = hashlib.sha256(json.dumps(now, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"token": token, **now}
@@ -1652,7 +1648,7 @@ def pulse(server, body):
     answer waits until something differs from `seen` (the `token` of the last answer), at most
     PULSE_HOLD_SEC, and names each part with its own stamp, so a frontend reads again only the
     parts whose stamp moved: `chats` per identity, `approvals` (the waiting requests themselves),
-    `life` of this identity, `commons`, `moments`, and who is `asleep`."""
+    `life` of this identity, `commons`, `moments`, and whose model is `out_of_quota`."""
     found = _life(server, body)
     seen = str(_one(body.get("seen")) or "")
     deadline = time.monotonic() + PULSE_HOLD_SEC
@@ -1730,7 +1726,7 @@ def summary(server, body):
 
 def setting_name(body) -> tuple:
     """(section, key) of the setting a request names. A setting has one name everywhere,
-    section.key (agent.daily_budget; spaces.<place>.proactive for a place): given whole as
+    section.key (agent.proactive; spaces.<place>.proactive for a place): given whole as
     `key`, or as `section` and `key`."""
     key, section = str(_one(body.get("key")) or ""), _one(body.get("section"))
     if section:
@@ -1738,7 +1734,7 @@ def setting_name(body) -> tuple:
     else:
         section, _, key = key.partition(".")
     if not section or not key:
-        raise Problem("name the setting as section.key", "for example ghost.daily_budget", code="no_setting")
+        raise Problem("name the setting as section.key", "for example agent.proactive", code="no_setting")
     section_text = str(section)
     if section_text == "ghost":
         section_text = "agent"
@@ -3089,6 +3085,12 @@ def identity(name=None, ask=None) -> dict:
     runtime = {"identity": chosen.id, "account": str(chosen.account().directory)}
     return {"id": chosen.id, "name": chosen.name, "runtime": runtime, "account": runtime["account"],
             "release": (lambda: None) if claimed["attached"] else (lambda: state.release(chosen))}
+
+
+def world_model(identity: str):
+    """What lets a model execute in the world of the identity `identity`: every model call of a
+    conversation that is its asks it (extensions.py)."""
+    return open_model(Identity(identity, create=False), clock=time.time)
 
 
 # The channels (harness channels, /channels, Settings › Connectors) and harness library's

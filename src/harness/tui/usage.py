@@ -1,10 +1,11 @@
 """/usage in the terminal, aligned with the desktop app's redesigned Usage dashboard:
 today / 7d / 30d range (t, w, m), tabbed breakdown (c chats / o models / k tasks / a all),
-Top-N folding (e expand), hide-deleted toggle (d), identity switching (i), raise today's
-limit (r), and bilingual zh/en display."""
+Top-N folding (e expand), hide-deleted toggle (d), identity switching (i), the quota's 24-hour
+limit (l) and filling it up (f), and bilingual zh/en display."""
 
 import asyncio
 
+from .. import spending
 from ..core import format as formats
 from . import settings as tui_settings, views
 
@@ -46,31 +47,11 @@ def rows(answer: dict, label: str, *, lang: str = "en", tab: str = "all",
     zh = lang == "zh"
     today = answer.get("today") or {}
     budget_ok = answer.get("budget_available") is not False and today.get("budget_available") is not False
-    spent, budget = float(today.get("cost_usd") or 0), float(today.get("daily_budget") or 0)
-    limit_lbl = "今日额度" if zh else "Today's limit"
-    if not budget_ok:
-        head = f"{limit_lbl}   {'不可用' if zh else 'Unavailable'}"
-        out = [head, ""]
-    elif budget > 0:
-        filled = round(BAR * min(1.0, spent / budget))
-        head = (f"{limit_lbl}   {_money(spent)} / {_money(budget)}  "
-                f"{'█' * filled}{'░' * (BAR - filled)}  "
-                + (f"剩 {_money(today.get('left_usd'))}" if zh else f"{_money(today.get('left_usd'))} left")
-                + (("（已提额）" if zh else " (raised for today)") if today.get("raised") else ""))
-        sub = ((f"  自主运行 {_money(today.get('own_usd'))} · 预留 {_money(today.get('reserve'))}"
-                if zh else f"  on its own {_money(today.get('own_usd'))} · {_money(today.get('reserve'))} reserved")
-               + ((f" · 无计费调用 {int(today.get('unpriced_calls') or 0)}/{int(today['daily_calls'])}"
-                   if zh else f" · unpriced calls {int(today.get('unpriced_calls') or 0)}/{int(today['daily_calls'])}")
-                  if today.get("daily_calls") else ""))
-        out = [head, sub, ""]
-    else:
-        head = (f"{limit_lbl}   "
-                + (f"不限（今日已花 {_money(spent)}）" if zh else f"unlimited ({_money(spent)} spent today)"))
-        sub = ((f"  自主运行 {_money(today.get('own_usd'))}" if zh else f"  on its own {_money(today.get('own_usd'))}")
-               + ((f" · 无计费调用 {int(today.get('unpriced_calls') or 0)}/{int(today['daily_calls'])}"
-                   if zh else f" · unpriced calls {int(today.get('unpriced_calls') or 0)}/{int(today['daily_calls'])}")
-                  if today.get("daily_calls") else ""))
-        out = [head, sub, ""]
+    out = [f"{name:<{14 if zh else 16}}{value}" for name, value in spending.quota_rows(answer.get("quota") or {}, zh)]
+    if budget_ok:
+        out.append((f"今日花费 {_money(today.get('cost_usd'))} · 自主运行 {_money(today.get('own_usd'))}" if zh else
+                    f"Today {_money(today.get('cost_usd'))} · on its own {_money(today.get('own_usd'))}"))
+    out.append("")
     calls = answer.get("calls") or {}
     out.append(f"{label} · {answer.get('start')} – {answer.get('end')}" if answer.get("start") else label)
     if not answer.get("days"):
@@ -174,17 +155,13 @@ async def usage_view(client, note, stretch: str = "today") -> None:
             await views.failed("无法读取用量" if zh else "The usage could not be read", error)
             return
         listed = rows(answer, label, lang=lang, tab=tab, hide_deleted=hide_deleted, limit=limit)
-        today_data = answer.get("today") or {}
-        budget_ok = answer.get("budget_available") is not False and today_data.get("budget_available") is not False
-        browse_keys = ["t", "w", "m", "c", "o", "k", "a", "d", "e", "i", *(["r"] if budget_ok else [])]
-        raise_hint = (" · r 提额" if zh else " · r raise") if budget_ok else ""
         picked = await views.browse(
             f"{'用量' if zh else 'Usage'} · {active_identity or client.identity} · {label}",
             listed, headers=range(len(listed)),
-            keys=browse_keys,
-            hint=(f"t 今天 · w 7天 · m 30天 · c 对话 · o 模型 · k 任务 · d 隐藏已删 · e 展开 · i 切身份{raise_hint} · Esc 返回"
+            keys=["t", "w", "m", "c", "o", "k", "a", "d", "e", "i", "l", "f"],
+            hint=("t 今天 · w 7天 · m 30天 · c 对话 · o 模型 · k 任务 · d 隐藏已删 · e 展开 · i 切身份 · l 上限 · f 补满 · Esc 返回"
                   if zh else
-                  f"t today · w 7d · m 30d · c chats · o models · k tasks · d hide del · e expand · i identity{raise_hint} · esc back"),
+                  "t today · w 7d · m 30d · c chats · o models · k tasks · d hide del · e expand · i identity · l limit · f fill · esc back"),
         )
         if picked is None:
             return
@@ -217,19 +194,31 @@ async def usage_view(client, note, stretch: str = "today") -> None:
                     limit = DEFAULT_TOP
             except Exception:
                 pass
-        elif cmd == "r":
-            dollars = await views.ask(
-                "今日额度（美元，仅今天生效）" if zh else "Today's limit in dollars (for today only)",
-                f"{float((answer.get('today') or {}).get('daily_budget') or 0):.2f}",
-                hint="Enter 确定 · Esc 取消" if zh else "Enter raise · Esc cancel",
-            )
-            if not dollars:
-                continue
-            try:
-                if host is not None and active_identity:
-                    await asyncio.to_thread(host.post, "/api/agent/usage", {"identity": active_identity, "raise_today": float(dollars)})
-                else:
-                    await asyncio.to_thread(client.post, "usage", {"raise_today": float(dollars)})
-                note((f"今日额度已提高至 ${float(dollars):.2f}" if zh else f"today's limit is ${float(dollars):.2f}"))
-            except Exception as error:  # noqa: BLE001
-                await views.failed("提额失败" if zh else "The limit was not raised", error)
+        elif cmd in ("l", "f"):
+            await change_quota(host, active_identity, answer.get("quota") or {}, note, fill=cmd == "f", zh=zh, client=client)
+
+
+async def change_quota(host, identity, quota: dict, note, *, fill: bool = False, zh: bool = False, client=None) -> None:
+    """Fill the quota of the identity's model up, or ask for its 24-hour limit and set it."""
+    if fill:
+        change = {"fill": True}
+    else:
+        limit = quota.get("limit")
+        said = await views.ask("24 小时上限（美元）" if zh else "24-hour limit (US$)", "" if limit is None else f"{limit:g}",
+                               hint="留空为不限 · Enter 确定 · Esc 取消" if zh else "empty: no limit · Enter set · Esc cancel")
+        if said is None:
+            return
+        try:
+            change = {"limit": float(said) if said.strip() else None}
+        except ValueError as error:
+            await views.failed("上限未修改" if zh else "The limit was not changed", error)
+            return
+    try:
+        if host is not None and identity:
+            answer = await asyncio.to_thread(host.post, "/api/agent/usage", {"identity": identity, **change})
+        else:
+            answer = await asyncio.to_thread(client.post, "usage", change)
+    except Exception as error:  # noqa: BLE001
+        await views.failed("额度未修改" if zh else "The quota was not changed", error)
+        return
+    note(" · ".join(f"{name} {value}" for name, value in spending.quota_rows(answer["quota"], zh)))

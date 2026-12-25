@@ -27,7 +27,7 @@ setLanguage('en')
 
 test('settings show optional localized hints without falling back to the config reference', async () => {
     const spec = { type: 'int', about: { en: 'the-harness usage --budget', zh: 'the-harness usage' }, description: 'reference' }
-    const render = () => settingRow({ name: 'agent.daily_budget', spec, value: 5 })
+    const render = () => settingRow({ name: 'agent.stale_hours', spec, value: 5 })
     assert.doesNotMatch(render(), /the-harness|reference|<small>/)
     spec.hint = { en: 'Resets at midnight', zh: '午夜重置' }
     try {

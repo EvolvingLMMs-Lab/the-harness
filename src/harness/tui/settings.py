@@ -13,7 +13,7 @@ import os
 from types import SimpleNamespace
 from urllib.parse import quote
 
-from .. import access as access_mod, model_list
+from .. import access as access_mod, model_list, spending
 from ..core import format as formats
 from ..settings import CATALOG_PAGES, page_of as _catalog_page_of, resolve_page as _catalog_resolve_page
 from . import views
@@ -187,8 +187,6 @@ def shown(description: dict, value, lang: str = "en") -> str:
         return tr((description.get("labels") or {}).get(value), lang, str(value))
     if description.get("widget") == "model" and value in ("", None):
         return t("跟随全局默认", "Follow default", lang)
-    if description.get("widget") == "currency" and (value in ("", None) or float(value or 0) == 0):
-        return t("不限", "unlimited", lang)
     return formats.clip(str(value).replace("\n", " "), 50) if value not in ("", None) else t("（空）", "(empty)", lang)
 
 
@@ -1293,18 +1291,30 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 ))
                 about.append(t(f"身份 {active_identity}", f"identity {active_identity}", lang))
 
-        cur_id_meta = next((i for i in identities if i.get("id") == active_identity), None)
-        budget_ok = cur_id_meta.get("budget_available", True) if isinstance(cur_id_meta, dict) else True
-        _BUDGET_KEYS = ("agent.daily_budget", "agent.reserve", "agent.daily_calls")
+        quota = None
+        if active_identity and resolved_host is not None and scope_filter != "global" and (
+            pages is None or "budget" in {resolve_page(page) for page in pages}
+        ):
+            try:
+                quota = (await asyncio.to_thread(resolved_host.get, f"/api/agent/usage?identity={active_identity}"))["quota"]
+            except Exception:  # noqa: BLE001
+                quota = None
+        if quota:
+            (name, value), *states = spending.quota_rows(quota, lang == "zh")
+            head = f"[{t('身份', 'ID', lang)}] {page_title('budget', lang)} › "
+            entries += [{"_action": "quota"}, {"_action": "fill"}]
+            lines += [f"{formats.clip(head + name, 62):<64} {value}",
+                      f"{formats.clip(head + t('补满', 'Fill up', lang), 62):<64} "
+                      + " · ".join(f"{state} {shown_}" for state, shown_ in states)]
+            about += ["", ""]
 
         keywords = [""] * len(entries)
         for row in found:
-            unavailable = not budget_ok and row["name"] in _BUDGET_KEYS
-            entries.append({**row, "_unavailable": unavailable} if unavailable else row)
+            entries.append(row)
             scope_badge = t("身份", "ID", lang) if row["scope"] == "identity" else t("本机", "GL", lang)
             adv = t(" › 高级 › ", " › Advanced › ", lang) if row["advanced"] else " › "
             prefix = f"[{scope_badge}] {row['page']}{adv}{row['title']}"
-            val_text = t("不可用", "Unavailable", lang) if unavailable else shown(row["description"], row["value"], lang)
+            val_text = shown(row["description"], row["value"], lang)
             lines.append(f"{formats.clip(prefix, 62):<64} {val_text}")
             detail = row["hint"]
             if row["scope"] == "identity" and active_identity:
@@ -1322,9 +1332,10 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
         if at is None:
             return changed
         picked = entries[at]
-        if picked.get("_unavailable"):
-            await views.failed(t("每日额度不可用", "Daily limits unavailable", lang),
-                               t("ACP 模式下不支持美元额度配置", "Dollar limits are unavailable for ACP agents", lang))
+        if picked.get("_action") in ("quota", "fill"):
+            from .usage import change_quota
+
+            await change_quota(resolved_host, active_identity, quota, lambda _said: None, fill=picked["_action"] == "fill", zh=lang == "zh")
             continue
         if picked.get("_action") == "switch_identity":
             id_lines = [
@@ -1521,31 +1532,12 @@ async def identities_view(host, current: str | None):
                 model_val = await _pick_model(host, t("默认模型", "Default model", lang), "", lang, allow_default=True)
                 if model_val is None:
                     continue
-                is_acp_model = False
-                try:
-                    if model_val:
-                        listed = await asyncio.to_thread(host.get, "/api/app/models")
-                        hit = next((m for m in ((listed or {}).get("models") or ()) if m.get("id") == model_val), None)
-                        is_acp_model = str((hit or {}).get("provider") or model_val).startswith("acp:")
-                    else:
-                        app_info = await asyncio.to_thread(host.get, "/api/app")
-                        is_acp_model = str(((app_info or {}).get("llm") or {}).get("provider") or "").startswith("acp:")
-                except Exception:
-                    is_acp_model = str(model_val or "").startswith("acp:")
-                budget_raw, calls_raw = "", ""
-                if not is_acp_model:
-                    budget_raw = await views.ask(
-                        t("每日额度（美元，留空不限）", "Daily budget in US$ (empty: unlimited)", lang),
-                        "", hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
-                    )
-                    if budget_raw is None:
-                        continue
-                    calls_raw = await views.ask(
-                        t("每日无计费调用上限（留空不限）", "Daily unpriced call cap (empty: unlimited)", lang),
-                        "", hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
-                    )
-                    if calls_raw is None:
-                        continue
+                limit_raw = await views.ask(
+                    t("24 小时上限（美元，留空不限）", "24-hour limit in US$ (empty: no limit)", lang),
+                    "", hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
+                )
+                if limit_raw is None:
+                    continue
                 proactive_choices = ("off", "learn_only", "on")
                 proactive_idx = await views.choose(
                     t("自主运行模式", "Autonomous mode", lang),
@@ -1593,8 +1585,7 @@ async def identities_view(host, current: str | None):
                     **({"name": display.strip()} if display.strip() else {}),
                     **({"from": found[source_idx - 1]["id"], "clone": clone_opts} if source_idx > 0 else {}),
                     **({"model": model_val} if model_val else {}),
-                    **({"daily_budget": float(budget_raw.strip())} if budget_raw.strip() else {}),
-                    **({"daily_calls": int(calls_raw.strip())} if calls_raw.strip() else {}),
+                    **({"limit": float(limit_raw)} if limit_raw.strip() else {}),
                     **({"proactive": proactive_choices[proactive_idx]} if proactive_choices[proactive_idx] != "off" else {}),
                 }
                 await asyncio.to_thread(change, body)

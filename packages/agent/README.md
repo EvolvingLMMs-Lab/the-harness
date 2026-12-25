@@ -100,10 +100,9 @@ first, so position is priority and an earlier node interrupts what a later one d
   time, after some minutes, or once an event happens; `intentions.json`), the calendar,
   practice, events piling up in a place (20, or 4 hours old). Awake it decides whether to do
   something and what, and leaves intentions before it ends. Otherwise the model does not run.
-- `agent.reserve` ($0.50) of the daily budget is kept for the owner's matters; its own work
-  spends the rest, paced over the money and hours left today. When that is gone it is asleep:
-  the tree still runs, events are recorded, the owner can still wake it, and the rest waits
-  for 0:00, whose reset wakes it for what piled up. `agent.proactive` (on, learn_only, off)
+- The model has one quota for everything, whoever it is for (`world/model.py`). When it is used up
+  the model does not execute; the tree still runs and events are recorded, and `quota_left`,
+  `quota_executions` and `quota_per_hour` are facts its conditions can read. `agent.proactive` (on, learn_only, off)
   and "pause on its own" (`/api/agent/own`) stop only what it wants to do itself.
 
 `/api/agent/tree?path=a/b` lists one level of the tree like a folder (each node with its
@@ -143,8 +142,8 @@ reached, actions that failed or ended unknown, and an expired channel login
 An ordinary calendar per identity (`calendar.py`): the owner and it both put things on it
 (goals, tasks, reminders, what it arranged for itself; once, daily or weekly), and it shows
 when it did what: every turn (begun by the owner, or by it on its own), each reaction of the
-tree, how they ended, what the safety layer refused, and when it was asleep. A planned entry
-coming due wakes it (the owner's on the reserve); one missed while the computer was off is
+tree, how they ended, what the safety layer refused, and when it was paused. A planned entry
+coming due wakes it; one missed while the computer was off is
 taken up once after startup, for its latest time only. When the owner moves or removes
 something it planned, or says "don't do this kind of thing", it becomes a private memory that
 shapes later decisions. Every morning (after 6:00) the summary of the stretch, what it did,
@@ -173,7 +172,7 @@ only names and descriptions; `read_skill` reads the whole text when used.
   a memory, or practice, which it may choose to do on its own with budget left. Every day at
   0:30 dreaming merges duplicates, archives what went unused for 30 days (restorable), turns
   what it did by hand several times into a skill, and writes the day into `DREAMS.md`.
-  Review and dreaming may use `learning.review_model` and count toward the daily limit.
+  Review and dreaming may use `learning.review_model` and use the same quota.
 - `learning.mode` per identity: on (takes effect at once and can be undone), review_first
   (waits for the owner), frozen (use without learning), off (nothing learned or loaded);
   replay_always stays an advanced option. Undo goes back to the previous version, or, with
@@ -181,16 +180,17 @@ only names and descriptions; `read_skill` reads the whole text when used.
 
 ## Spending
 
-Each identity has a spending account (`usage/` in its folder, `harness.sdk.spending`):
-the setting `agent.daily_budget` (default $2) and `agent.daily_calls` (default 500 calls
-without a price), per identity with `harness usage --budget/--calls`, reset at 0:00 local
-time. Every model call it makes is checked first: its dialogue's, and those of the tasks
-it starts and their sub-agents (the run key `account`). Cost is OpenRouter's reported
-cost, else an estimate from the model entry's `prices`; a local model costs $0 and counts
-against the call cap, as does a provider with no prices. A call already made finishes; at
-the limit the dialogue refuses with exit status 3 and a task's turn ends while its
-programs go on. `harness usage [--week] [--raise-today DOLLARS]`, `/usage` and the status
-line of `harness`, and `Agent.usage()`, `raise_today()`, `set_budget()` show and change it.
+The model of an identity's world has a quota (`world/model.py`, kept in `world/model.json`): a
+24-hour limit in dollars at list prices, none by default. `Model` is the one place a model is asked
+from: `complete()` for a chat model, `begin()` and `report()` around a prompt of an agent that
+executes its model itself. Both the dialogue and the tasks it starts, with their sub-agents,
+go through it. `harness usage [--limit DOLLARS|none] [--fill]`, `/usage`, the app and
+`Agent.quota()` show and change it. At the limit the dialogue refuses with exit status 3 and a
+task's turn ends while its programs go on.
+
+What was actually spent is kept apart (`usage/`, `harness.sdk.spending`): OpenRouter's reported
+cost, else an estimate from the model entry's `prices`. `harness usage [--week]`, `/usage`, the
+status line of `harness` and `Agent.usage()` show it.
 
 ## Upgrading earlier identities
 

@@ -209,16 +209,13 @@ everything.
 
 The `agent` package's settings. They apply per agent identity: the value in `config.toml`
 is every identity's, and an identity's own value, kept in its folder, wins over it:
-`the-harness config set agent.daily_budget 3 --identity work` sets one, `the-harness config unset
+`the-harness config set agent.stale_hours 6 --identity work` sets one, `the-harness config unset
 ... --identity work` goes back to the global value, `the-harness config show --identity work`
 lists what holds for it. `learning.mode`, `learning.admission` and `learning.review_model`
 may be an identity's own in the same way.
 
 | Key | Values (default) | What it does |
 |---|---|---|
-| `agent.daily_budget` | US dollars, 0 to 10000 (default `0.0`: no limit) | what an identity's model calls may cost a day, reset at 0:00 local time (0: no limit); checked before every call; a call already made finishes. `the-harness usage --raise-today DOLLARS` raises it for today only ([Limit what an identity spends](/docs/use/spending/)) |
-| `agent.daily_calls` | 0 to 1000000 (default `0`: no limit) | an identity's model calls a day that have no price (0: no limit): a model on this computer or this network, or a provider that reports no cost and has no `prices` in the model list |
-| `agent.reserve` | US dollars (default `0.0`: none) | the part of the daily budget kept for what you ask; its own work cannot use it |
 | `agent.proactive` | `on`, `learn_only`, `off` (default `on`) | whether it acts on its own when the world changes, an intention or calendar entry is due, or practice is ready: on (`on`), only to learn (`learn_only`), or only when invoked (`off`) |
 | `agent.stale_hours` | 0 to 720 (default `0`: keep real timestamps) | on waking, events older than this reach the model as one summary (`0`: keep all events with their real timestamps) |
 | `agent.keep_days` | 0 to 3650 (default `0`: for good) | days the raw record of its conversations is kept (0: for good); what it learned and its summaries stay, and an item whose record is gone shows it as expired |

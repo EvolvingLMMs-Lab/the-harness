@@ -106,18 +106,6 @@ def resolve_lang(lang: str | None = None, global_values: dict[str, Any] | None =
     return "zh" if env_lang.lower().startswith("zh") else "en"
 
 
-def format_usd(value: float | int | None) -> str:
-    try:
-        n = float(value or 0.0)
-    except (TypeError, ValueError):
-        n = 0.0
-    if not math.isfinite(n):
-        n = 0.0
-    if 0.0 < n < 0.01:
-        return f"${n:.4f}"
-    return f"${n:.2f}"
-
-
 def _finite_number(value: Any, default: float = 0.0) -> float:
     try:
         n = float(value)
@@ -389,7 +377,6 @@ def build_recommendations(
     schema: dict[str, Any] | None = None,
     models_list: list[dict[str, Any]] | None = None,
     global_llm: dict[str, Any] | None = None,
-    budget_available: bool = True,
     places_count: int = 0,
     channels_count: int = 0,
     waiting_skills_count: int = 0,
@@ -482,39 +469,11 @@ def build_recommendations(
             })
 
     proactive = str("on" if vals.get("agent.proactive") is None else vals.get("agent.proactive"))
-    daily_budget = _finite_number(vals.get("agent.daily_budget"), 0.0)
-    reserve = _finite_number(vals.get("agent.reserve"), 0.0)
     places = int(places_count or 0)
     channels = int(channels_count or 0)
     stale_hours = _finite_number(vals.get("agent.stale_hours"), 0.0)
     admission = str(vals.get("learning.admission") or "fixture")
     waiting_skills = int(waiting_skills_count or 0)
-
-    if budget_available is not False and proactive != "off" and daily_budget == 0.0:
-        out.append({
-            "key": "agent.daily_budget",
-            "action_kind": "accept",
-            "icon": "shield",
-            "title": _setting_title(sch, "agent.daily_budget", use_lang, "每日额度（美元）" if zh else "Daily limit (US$)"),
-            "current_value": 0,
-            "recommended_value": 2,
-            "from_label": "不限" if zh else "Unlimited",
-            "to_label": format_usd(2),
-        })
-
-    if budget_available is not False and proactive != "off" and daily_budget >= 0.4 and reserve == 0.0:
-        rec_reserve = round(daily_budget * 0.25, 2)
-        if rec_reserve > 0:
-            out.append({
-                "key": "agent.reserve",
-                "action_kind": "accept",
-                "icon": "sliders",
-                "title": _setting_title(sch, "agent.reserve", use_lang, "用户预留额度（美元）" if zh else "Reserved for you (US$)"),
-                "current_value": 0,
-                "recommended_value": rec_reserve,
-                "from_label": format_usd(0),
-                "to_label": format_usd(rec_reserve),
-            })
 
     if proactive == "on" and places == 0 and channels == 0:
         out.append({
@@ -705,7 +664,6 @@ def evaluate_life(
         use_models = models_list
         use_llm = global_llm
 
-    budget_ok = identity.budget_available()
     raw_places = [place.describe() for place in found.places.values()]
     workspaces = [p for p in raw_places if isinstance(p, dict) and p.get("kind") in PLACE_KINDS]
     folder_places = [p for p in workspaces if p.get("kind") == "folder"]
@@ -724,7 +682,6 @@ def evaluate_life(
         schema=schema,
         models_list=use_models,
         global_llm=use_llm,
-        budget_available=budget_ok,
         places_count=places_count,
         channels_count=channels_count,
         waiting_skills_count=waiting_skills_count,
@@ -746,7 +703,6 @@ def evaluate_life(
         "name": current_name,
         "eligible": True,
         "lang": use_lang,
-        "budget_available": budget_ok,
         "home_dir": home_dir,
         "workspaces_root": workspaces_root,
         "folder_place_ids": folder_place_ids,
