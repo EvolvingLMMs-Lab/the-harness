@@ -2,8 +2,8 @@
 1. Main-loop zero-context blank-model maintenance (`builtin.evolve_blank`) triggered from
    `Life` settled episodes (`settled_unmaintained_episodes`) via `self_maintenance`, enforcing:
    - strict zero cognitive context (`has_cognitive_context == False`)
-   - `valuable` verdict reinforcing upstream branch slow_weight & easing fatigue
-   - `wasted` verdict attenuating upstream branch slow_weight & raising fatigue + 1-shot
+   - `valuable` verdict counted
+   - `wasted` verdict counted + 1-shot
      solidifying a 0-LLM leaf (next matching event handled at 0-LLM)
    - `context_gap` verdict preserving wake branch weight & recording context branch for refinement
    - automatic counterexample wrap-splitting (`split_on_counterexample`) when a solidified soft
@@ -167,14 +167,14 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
 
     def test_01_main_loop_blank_maintenance_verdicts_dynamics_solidify_and_autosplit(self) -> None:
         replies = [
-            # Pass 1: valuable wake -> reinforce `cognitive_world_probe`
+            # Pass 1: valuable wake
             json.dumps({
                 "wake_verdict": "valuable",
                 "target_branch": "cognitive_world_probe",
                 "action": "none",
                 "reason": "substantive progress on novel world change",
             }),
-            # Pass 2: wasted wake -> attenuate `unhandled_world` + 1-shot solidify 0-LLM reflex
+            # Pass 2: wasted wake -> 1-shot solidify 0-LLM reflex
             json.dumps({
                 "wake_verdict": "wasted",
                 "target_branch": "unhandled_world",
@@ -202,7 +202,6 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
         self.assertEqual(ebm["do"], {"skill": "builtin.evolve_blank"})
 
         # Step A: Record a valuable settled episode -> situation tick fires evolution_blank_maintenance
-        w_probe_before = life.tree.dynamics.effective_drive("cognitive_world_probe", now=clock())
         life._record_settled_turn_episode(
             MAIN,
             SimpleNamespace(data={"node": "cognitive_world_probe"}),
@@ -228,13 +227,8 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
         self.assertEqual(st1["maintenance"]["settled_unmaintained_episodes"], 0)
         self.assertEqual(st1["health"]["valuable_wakes"], 1)
         self.assertEqual(st1["health"]["wake_value_ratio"], 1.0)
-        # Credit comes only from settlement (r_k = y_k - c(lambda)): the verdict is booked, but
-        # this wake drew no consequence by its deadline, so it pays c(lambda) and weakens.
-        w_probe_after_val = life.tree.dynamics.state_of("cognitive_world_probe").slow_weight
-        self.assertLess(w_probe_after_val, w_probe_before)
 
-        # Step B: Record a wasted silent wake on world.heartbeat -> blank pass attenuates branch & 1-shot solidifies
-        w_unhandled_before = life.tree.dynamics.ensure_node("unhandled_world", now=clock()).slow_weight
+        # Step B: Record a wasted silent wake on world.heartbeat -> blank pass 1-shot solidifies
         life._record_settled_turn_episode(
             MAIN,
             SimpleNamespace(data={"node": "unhandled_world"}),
@@ -251,9 +245,6 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
         self.assertEqual(st2["maintenance"]["wasted_wakes"], 1)
         self.assertEqual(st2["maintenance"]["oneshot_solidified"], 1)
         self.assertAlmostEqual(st2["health"]["wake_value_ratio"], 0.5, places=3)
-        unhandled_st = life.tree.dynamics.state_of("unhandled_world")
-        # Settlement applies one reinforce_chain (r_k = -c(lambda)); there is no extra verdict fatigue.
-        self.assertLess(unhandled_st.slow_weight, w_unhandled_before)
 
         # Next matching world.heartbeat is immediately absorbed at 0-LLM by `absorb_routine_heartbeat`!
         calls_before_0llm = len(stub.calls)
@@ -265,8 +256,8 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
         self.assertTrue(life._answer(MAIN, hb_res.primary, hb_ev, view=hb_view))
         self.assertEqual(len(stub.calls), calls_before_0llm)
 
-        # Step C: Record a context_gap episode -> does NOT penalize wake branch weight, marks context branch
-        w_probe_pre_gap = life.tree.dynamics.state_of("cognitive_world_probe").slow_weight
+        # Step C: Record a context_gap episode -> marks context branch, moves no weight
+        w_probe_pre_gap = life.tree.dynamics.ensure_node("cognitive_world_probe", now=clock()).slow_weight
         life._record_settled_turn_episode(
             MAIN,
             SimpleNamespace(data={"node": "cognitive_world_probe"}),
@@ -280,11 +271,7 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
         st3 = life.state_snapshot(MAIN)
         self.assertEqual(st3["maintenance"]["context_gap_wakes"], 1)
         self.assertIn("base_context", st3["maintenance"]["context_gap_branches"])
-        # The context_gap verdict adds no penalty of its own; the unanswered wake still pays
-        # c(lambda) once, through settlement.
-        settled_c = life.maintenance._read_state_unlocked()["settler"]["settled"][-1]
-        self.assertEqual((settled_c["branch"], settled_c["y_k"]), ("cognitive_world_probe", 0))
-        self.assertLess(life.tree.dynamics.state_of("cognitive_world_probe").slow_weight, w_probe_pre_gap)
+        self.assertEqual(life.tree.dynamics.state_of("cognitive_world_probe").slow_weight, w_probe_pre_gap)
 
         # Step D: Counterexample misfire on a solidified soft skill leaf automatically wraps/splits in place!
         sol_sk = life.maintenance.solidify_one_shot(
@@ -491,32 +478,18 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
         self.assertEqual(env["HARNESS_DATA"], str(dev_data))
         self.assertEqual(env["PYTHONUTF8"], "1")
 
-    # ── 5. Host `/api/agent/state` SSOT endpoint (with optional `world`) ──
+    # ── 5. Host `/api/agent/state` SSOT endpoint ──
 
-    def test_06_host_state_api_exposes_ssot_health_maintenance_body_and_optional_world(self) -> None:
+    def test_06_host_state_api_exposes_ssot_health_and_maintenance(self) -> None:
         life, ident, _clock, _stub = self._make_life("p5b-state")
         fake_server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda _id: life)})
 
-        # With live Phase 5A unified WorldEngine attached -> `health`, `maintenance`, and `world` included
         snap1 = agent_host.agent_state(fake_server, {"identity": ident.id})
         self.assertIn("health", snap1)
         self.assertIn("maintenance", snap1)
         self.assertIn("wake_value_ratio", snap1["health"])
         self.assertIn("zero_llm_ratio", snap1["health"])
-        self.assertIn("world", snap1)
-        self.assertIn("version", snap1["world"])
-        self.assertIn("entity_count", snap1["world"])
-
-        # Without world engine -> `world` omitted cleanly (graceful degradation)
-        orig_world = getattr(life, "world", None)
-        try:
-            life.world = None
-            snap2 = agent_host.agent_state(fake_server, {"identity": ident.id})
-            self.assertNotIn("world", snap2)
-        finally:
-            life.world = orig_world
         self.assertIn("state", agent_host.api)
-        self.assertIn("world", agent_host.api)
 
     # ── 6. Real-LLM blank maintenance matching, trigger_data exposure & fallback node_name ──
 
@@ -651,8 +624,6 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
         life.paused = False
         self._closables.append(life)
 
-        w_probe_before = life.tree.dynamics.ensure_node("cognitive_world_probe", now=clock()).slow_weight
-        w_unhandled_before = life.tree.dynamics.ensure_node("unhandled_world", now=clock()).slow_weight
 
         # Record 1 substantive episode + 1 silent noise episode
         life._record_settled_turn_episode(
@@ -684,9 +655,6 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
         self.assertEqual(st1["settled_unmaintained_episodes"], 0)
         self.assertEqual(st1["valuable_wakes"], 1)
         self.assertEqual(st1["wasted_wakes"], 1)
-        # Both wakes settle with no consequence: each pays c(lambda) once (r_k = y_k - c(lambda)).
-        self.assertLess(life.tree.dynamics.state_of("cognitive_world_probe").slow_weight, w_probe_before)
-        self.assertLess(life.tree.dynamics.state_of("unhandled_world").slow_weight, w_unhandled_before)
         self.assertEqual(acp_close_calls, 0, "Shared MAIN model handle must never be closed by blank maintenance")
 
         # A tick at the same time must not repeat completed work.

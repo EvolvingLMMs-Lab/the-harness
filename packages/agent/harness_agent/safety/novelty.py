@@ -28,13 +28,6 @@ COALESCIBLE_EVENT_KINDS: frozenset[str] = frozenset(
         "commons.message",
         "room.message",
         "world.board_updated",
-        "world.rule.quality_stale",
-        "world.rule.quality_changed",
-        "world.rule.board_collided",
-        "world.rule.artifact_collided",
-        "world.rule.world_signal",
-        "world.rule.room_active",
-        "world.peer_observed",
         "workspace.tests_failed",
         "workspace.tests_passed",
         "resource.depleted",
@@ -104,7 +97,6 @@ _MOTIF_NOISE_KEYS: frozenset[str] = frozenset(
         "touch_count",
         "count",
         "seq",
-        "world_seq",
         "event_seq",
         "version",
         "nonce",
@@ -267,20 +259,17 @@ def extract_event_motif(event_or_signal: Any) -> str:
 
 
 def event_delivery_seq(event: dict[str, Any]) -> int:
-    """Return the positive world/room delivery sequence number carried by `event`, or 0."""
+    """Return the positive room delivery sequence number carried by `event`, or 0."""
     if not isinstance(event, dict):
         return 0
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
-    for candidate in (data.get("seq"), data.get("world_seq"), event.get("world_seq")):
-        if isinstance(candidate, bool) or candidate is None:
-            continue
-        try:
-            val = int(candidate)
-        except (TypeError, ValueError):
-            continue
-        if val > 0:
-            return val
-    return 0
+    seq = data.get("seq")
+    if isinstance(seq, bool) or seq is None:
+        return 0
+    try:
+        return max(0, int(seq))
+    except (TypeError, ValueError):
+        return 0
 
 
 def event_coalesce_key(event: dict[str, Any]) -> tuple[str, str] | None:

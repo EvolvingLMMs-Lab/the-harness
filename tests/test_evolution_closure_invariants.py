@@ -1,17 +1,11 @@
-"""Stage-2 evolution closure on real objects: Life + WorldEngine + CommonsSpace (one manual clock),
-EquilibriumDynamics, ModulatedTreeDispatcher and MaintenanceEngine. Each test checks one ANCHOR
-invariant of the closure:
+"""Evolution closure on real objects: Life + CommonsSpace (one manual clock), EquilibriumDynamics,
+ModulatedTreeDispatcher and MaintenanceEngine.
 
-1. A wake's consequences are read from its own dispatch version, cut at its deadline, and the
-   pending settlement survives a restart.
-2. x in S_t: a wake the tree could have covered settles with y_k = 0 and r_k = -c(lambda) < 0,
-   even when the world answered it.
-3. A reversible plan is absorbed once and the next matching event is handled at zero model cost;
-   an irreversible plan is refused by Gate 0 and never grows a leaf.
-4. A misfiring zero-model leaf splits in place: the positive case stays zero-model, the
+1. A misfiring zero-model leaf splits in place: the positive case stays zero-model, the
    counterexample goes back to a wake.
-5. Absorption moves the absorbed class off the model while the total wake rate stays near
-   lambda* and the active wakes keep their share.
+2. Growing a leaf over a class of events moves it off the model while the total wake rate stays
+   near lambda* and the active wakes keep their share.
+3. Growth never silences self-paced waking, and prunes a dead leaf by its stored weight.
 """
 
 from __future__ import annotations
@@ -29,7 +23,7 @@ import helpers  # noqa: F401
 from harness.runtime.decision.model import AgentChoice
 from harness_agent.memory import state
 from harness_agent.places.commons import CommonsSpace
-from harness_agent.runtime.life import Job, Life, MAIN
+from harness_agent.runtime.life import Life, MAIN
 
 
 class _ManualClock:
@@ -79,119 +73,11 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
         self._closables.append(life)
         return life
 
-    def _wake(self, life: Life, event: dict, *, branch: str = "cognitive_world_probe", post: str | None = None):
-        """Run one wake through the real dispatch stamp and turn settlement. Returns the message
-        the wake posted (if any), so a peer can answer it."""
-        job = Job("wake", MAIN, node=branch)
-        job.started = self.clock()
-        life._stamp_wake_dispatch(job)
-        msg = None
-        if post:
-            msg = self.commons.post_message("lounge", post, sender_id=life.identity.id, sender_name=life.identity.name)
-        life._record_settled_turn_episode(
-            MAIN, job, [event], [{"event": "action", "verb": "life__commons"}],
-            has_substantive_work=True, ended_silently=False,
-        )
-        return msg
-
-    def _settled(self, life: Life) -> list[dict]:
-        return life.maintenance._read_state_unlocked()["settler"]["settled"]
-
     # 1 -------------------------------------------------------------------------------------
-    def test_01_delayed_consequences_cut_at_deadline_and_survive_restart(self) -> None:
-        ident = state.create("closure-one")
-        life = self._life(ident)
-        ev = {"kind": "world.changed", "place": "commons", "scope": "world", "own": False, "data": {"topic": "plan"}}
-        on_time = self._wake(life, ev, post="plan draft is up")
-        self.clock.advance(5.0)
-        self.commons.post_message("lounge", "looks good", sender_id="bob", sender_name="Bob", reply_to=on_time["id"])
-        late = self._wake(life, ev, post="second draft is up")
-        late_deadline = max(
-            p["deadline_ts"] for p in life.maintenance._read_state_unlocked()["settler"]["pending"]
-        )
-        self.clock.advance((late_deadline - self.clock()) + 5.0)  # past the second wake's deadline, then the answer arrives
-        self.commons.post_message("lounge", "too late", sender_id="bob", sender_name="Bob", reply_to=late["id"])
-        pending = life.maintenance._read_state_unlocked()["settler"]["pending"]
-        self.assertEqual(len(pending), 2)
-
-        life.close()  # restart: the queue and the wake-time trees live in the maintenance state
-        life = self._life(ident)
-        out = {r["episode_id"]: r for r in life.maintenance.settle_due_wakes(blank_runner=_no_model)}
-        first, second = sorted(out)
-        self.assertEqual((out[first]["gain"], out[first]["y_k"]), (1, 1), "answer inside the window counts")
-        self.assertEqual((out[second]["gain"], out[second]["y_k"]), (0, 0), "an answer after the deadline does not")
-        self.assertEqual(life.maintenance._read_state_unlocked()["settler"]["pending"], [])
-        self.assertEqual(life.maintenance.settle_due_wakes(blank_runner=_no_model), [], "each wake settles once")
-
     # 2 -------------------------------------------------------------------------------------
-    def test_02_coverable_wake_settles_negative_even_when_answered(self) -> None:
-        life = self._life(state.create("closure-two"))
-        life.tree.add(
-            "absorb_routine_plan_change", when={"event": "world.changed", "match": {"topic": "routine"}},
-            do={"nothing": True}, parent="awake_own", kind="leaf", about="routine change -> absorb",
-            authority="owner",
-        )
-        dyn = life.tree.dynamics
-        w0 = dyn.ensure_node("cognitive_world_probe", now=self.clock()).slow_weight
-        ev = {"kind": "world.changed", "place": "commons", "scope": "world", "own": False, "data": {"topic": "routine"}}
-        msg = self._wake(life, ev, post="handled the routine change")
-        self.commons.post_message("lounge", "thanks", sender_id="bob", sender_name="Bob", reply_to=msg["id"])
-        self.clock.advance(life.maintenance.next_settlement_deadline() - self.clock() + 1.0)
-        (out,) = life.maintenance.settle_due_wakes(blank_runner=_no_model)
-        self.assertEqual((out["gain"], out["coverable"], out["cover_leaf"], out["y_k"]),
-                         (1, True, "absorb_routine_plan_change", 0))
-        self.assertLess(out["net_reward"], 0.0)
-        self.assertAlmostEqual(out["net_reward"], -dyn.marginal_cost(self.clock()), places=6)
-        self.assertLess(dyn.state_of("cognitive_world_probe").slow_weight, w0)
-
     # 3 -------------------------------------------------------------------------------------
-    def test_03_reversible_absorbed_once_then_zero_model_and_irreversible_refused(self) -> None:
-        life = self._life(state.create("closure-three"))
-        hb = {"kind": "world.heartbeat", "place": "ops", "scope": "world", "own": False, "data": {"level": "routine"}}
-        quiet_plan = {"node_name": "absorb_routine_heartbeat", "parent": "awake_own",
-                      "when": {"event": "world.heartbeat", "match": {"level": "routine"}},
-                      "do": {"nothing": True}, "about": "routine heartbeat needs no model"}
-        self._wake(life, hb, branch="unhandled_world", post="heartbeat looks routine")
-
-        def settlement_reply(req) -> str:
-            ep = json.loads(req["prompt"].split("Settled wakes: ", 1)[1].split("\n", 1)[0])[0]["episode_id"]
-            return json.dumps({"settlements": [{"episode_id": ep, "gain": 0, "absorb": quiet_plan}]})
-
-        self.clock.advance(life.maintenance.next_settlement_deadline() - self.clock() + 1.0)
-        (out,) = life.maintenance.settle_due_wakes(blank_runner=settlement_reply)
-        self.assertEqual((out["y_k"], out["absorbed"]), (0, "solidified"))
-        view = life._view(hb, chat=MAIN, now=self.clock())
-        res = life.tree.judge_tick(view)
-        self.assertEqual(res.primary["node"], "absorb_routine_heartbeat", "the next heartbeat is taken at zero model cost")
-        self.assertNotIn("wake", res.primary.get("answer") or {})
-
-        # Same class again: the absorbed leaf already covers it, so no duplicate grows and y_k = 0.
-        self._wake(life, hb, branch="unhandled_world", post="heartbeat looks routine again")
-        self.clock.advance(life.maintenance.next_settlement_deadline() - self.clock() + 1.0)
-        (dup,) = life.maintenance.settle_due_wakes(blank_runner=settlement_reply)
-        self.assertTrue(dup["coverable"])
-        self.assertTrue(dup["absorbed"].startswith("skipped") or dup["absorbed"].startswith("duplicate"))
-
-        # Irreversible: an answered wake whose plan sends is refused by Gate 0 and grows nothing.
-        alert = {"kind": "world.alert", "place": "ops", "scope": "world", "own": False, "data": {"level": "high"}}
-        msg = self._wake(life, alert, post="paged on-call")
-        self.commons.post_message("lounge", "ack", sender_id="bob", sender_name="Bob", reply_to=msg["id"])
-        send_plan = {"node_name": "auto_page_oncall", "parent": "awake_own",
-                     "when": {"event": "world.alert", "match": {"level": "high"}},
-                     "do": {"skill": "page_oncall", "args": {}}, "effects": ["send"], "about": "page"}
-
-        def send_reply(req) -> str:
-            ep = json.loads(req["prompt"].split("Settled wakes: ", 1)[1].split("\n", 1)[0])[0]["episode_id"]
-            return json.dumps({"settlements": [{"episode_id": ep, "gain": 1, "absorb": send_plan}]})
-
-        self.clock.advance(life.maintenance.next_settlement_deadline() - self.clock() + 1.0)
-        (irr,) = life.maintenance.settle_due_wakes(blank_runner=send_reply)
-        self.assertEqual(irr["y_k"], 1)
-        self.assertTrue(irr["absorbed"].startswith("rejected: gate0"), irr["absorbed"])
-        self.assertIsNone(life.tree.node("auto_page_oncall"))
-
-    # 4 -------------------------------------------------------------------------------------
-    def test_04_misfiring_zero_model_leaf_splits_in_place(self) -> None:
+    # -------------------------------------------------------------------------------------
+    def test_01_misfiring_zero_model_leaf_splits_in_place(self) -> None:
         life = self._life(state.create("closure-four"))
         sol = life.maintenance.solidify_one_shot(
             node_name="absorb_ops_heartbeat", when={"event": "world.heartbeat", "place": "ops"},
@@ -209,8 +95,8 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
         res_neg = life.tree.judge_tick(life._view(critical, chat=MAIN, now=self.clock()))
         self.assertIn("wake", res_neg.primary.get("answer") or {}, "the counterexample goes back to a wake")
 
-    # 5 -------------------------------------------------------------------------------------
-    def test_05_absorption_moves_class_off_model_and_total_rate_holds(self) -> None:
+    # -------------------------------------------------------------------------------------
+    def test_02_absorption_moves_class_off_model_and_total_rate_holds(self) -> None:
         life = self._life(state.create("closure-five"))
         tree, dyn = life.tree, life.tree.dynamics
         # Resource-bound phase: configure a real physical daily call limit (72 calls/day = 3.0/h).
@@ -247,17 +133,12 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
                 flip[0] = tree.next_flip_time(now=now, loops=loops(now))
 
         run(6 * 60)
-        # Absorb the class through the real settlement path: an acting wake judged gain 0 with a quiet plan.
-        plan = {"node_name": "absorb_digest_change", "parent": "awake_own",
-                "when": {"event": "world.changed", "match": {"topic": "digest"}}, "do": {"nothing": True},
-                "about": "digest changes need no model"}
-        ev = {"kind": "world.changed", "place": "commons", "scope": "world", "own": False, "data": {"topic": "digest"}}
-        self._wake(life, ev, branch="unhandled_world", post="digest changed, nothing to do")
-        self.clock.advance(life.maintenance.next_settlement_deadline() - self.clock() + 1.0)
-        (out,) = life.maintenance.settle_due_wakes(blank_runner=lambda req: json.dumps({"settlements": [
-            {"episode_id": json.loads(req["prompt"].split("Settled wakes: ", 1)[1].split("\n", 1)[0])[0]["episode_id"],
-             "gain": 0, "absorb": plan}]}))
-        self.assertEqual(out["absorbed"], "solidified")
+        sol = life.maintenance.solidify_one_shot(
+            node_name="absorb_digest_change", parent="awake_own", before="paced_own",
+            when={"event": "world.changed", "match": {"topic": "digest"}}, do={"nothing": True},
+            about="digest changes need no model",
+        )
+        self.assertTrue(sol.ok, sol.reason)
         split = self.clock() - t0
         run(12 * 60)
 
@@ -271,23 +152,7 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
         self.assertLess(rate, 2.0 * lam_star_per_h, f"wake rate {rate:.2f}/h vs lambda* {lam_star_per_h:.2f}/h")
 
     # Regressions from the stage-2 review (ghost-in-the-shell seq 361) -----------------------
-    def test_06_own_post_does_not_close_the_window(self) -> None:
-        life = self._life(state.create("closure-six"))
-        dyn = life.tree.dynamics
-        ev = {"kind": "world.changed", "place": "commons", "scope": "world", "own": False, "data": {"topic": "plan"}}
-        msg = self._wake(life, ev, post="plan draft is up")
-        w0 = dyn.ensure_node("cognitive_world_probe", now=self.clock()).slow_weight
-        self.assertEqual(life.maintenance.settle_due_wakes(blank_runner=_no_model), [],
-                         "the wake's own post is its action, not a consequence")
-        self.assertEqual(len(life.maintenance._read_state_unlocked()["settler"]["pending"]), 1)
-        self.assertEqual(dyn.state_of("cognitive_world_probe").slow_weight, w0)
-        self.clock.advance(5.0)
-        self.commons.post_message("lounge", "looks good", sender_id="bob", sender_name="Bob", reply_to=msg["id"])
-        (out,) = life.maintenance.settle_due_wakes(blank_runner=_no_model)
-        self.assertEqual((out["gain"], out["y_k"]), (1, 1))
-        self.assertEqual(life.maintenance.settle_due_wakes(blank_runner=_no_model), [])
-
-    def test_07_self_paced_wakes_are_never_silenced(self) -> None:
+    def test_03_self_paced_wakes_are_never_silenced(self) -> None:
         life = self._life(state.create("closure-seven"))
         idle = {"kind": "world.idle", "scope": "internal", "place": "main", "own": True, "data": {"idle_seconds": 900}}
         # Growth pass: an unanswered exploration wake on world.idle must not become a quiet leaf,
@@ -308,21 +173,10 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
             self.assertFalse(res.get("solidified"), res.get("reason"))
             self.assertEqual(res.get("reason"), "self_paced_wake_not_silenced")
             self.assertIsNone(life.tree.node(name))
-        # Settlement: a gain-0 quiet plan seated inside the self-paced competition is refused too.
-        ev = {"kind": "world.changed", "place": "commons", "scope": "world", "own": False, "data": {"topic": "x"}}
-        self._wake(life, ev, branch="active_idle", post="looked around")
-        plan = {"node_name": "quiet_active_idle", "parent": "paced_own",
-                "when": {"event": "world.changed", "match": {"topic": "x"}}, "do": {"nothing": True}, "about": "x"}
-        self.clock.advance(life.maintenance.next_settlement_deadline() - self.clock() + 1.0)
-        (out,) = life.maintenance.settle_due_wakes(blank_runner=lambda req: json.dumps({"settlements": [
-            {"episode_id": json.loads(req["prompt"].split("Settled wakes: ", 1)[1].split("\n", 1)[0])[0]["episode_id"],
-             "gain": 0, "absorb": plan}]}))
-        self.assertEqual(out["absorbed"], "refused: self-paced wake is not silenced")
-        self.assertIsNone(life.tree.node("quiet_active_idle"))
 
-    def test_08_dead_leaf_pruned_after_its_weight_recovers(self) -> None:
-        # Neon's cold probe (ghost-in-the-shell seq 370): a solidified leaf driven below the floor
-        # and left idle past the TTL must be pruned, even though its recovered weight is back up.
+    def test_04_dead_leaf_pruned_after_its_weight_recovers(self) -> None:
+        # A leaf whose stored weight is below the floor
+        # and that is idle past the TTL must be pruned, even though its recovered weight is back up.
         life = self._life(state.create("closure-eight"))
         dyn = life.tree.dynamics
         sol = life.maintenance.solidify_one_shot(
@@ -330,18 +184,15 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
             do={"nothing": True}, about="ops noise needs no model", parent="awake_own",
         )
         self.assertTrue(sol.ok, sol.reason)
-        while dyn.ensure_node("absorb_ops_noise", now=self.clock()).slow_weight >= 0.25:
-            dyn.reinforce_chain(["absorb_ops_noise"], reward=-1.0, now=self.clock())
+        dyn.ensure_node("absorb_ops_noise", now=self.clock())
+        dyn.set_slow_weight("absorb_ops_noise", 0.2, now=self.clock())
         self.clock.advance(90000.0)
         self.assertGreater(dyn.current_weight("absorb_ops_noise", now=self.clock()),
                            dyn.state_of("absorb_ops_noise").slow_weight, "the recovered weight is back up")
         self.assertIn("absorb_ops_noise", life.maintenance.prune_dead_soft_leaves())
         self.assertIsNone(life.tree.node("absorb_ops_noise"))
 
-    def test_09_exception_wake_after_split_is_not_coverable(self) -> None:
-        # Carbon's cold probe step 4(b) (stage2_cold_acceptance_carbon.md section 5.1): once a leaf
-        # splits, the counterexample region has left the zero-model set, so an answered exception
-        # wake there settles y_k = 1 with a positive reward.
+    def test_05_a_split_narrows_the_kept_leaf(self) -> None:
         life = self._life(state.create("closure-nine"))
         sol = life.maintenance.solidify_one_shot(
             node_name="ack_ops_ticket", when={"event": "world.ticket", "place": "ops"},
@@ -354,14 +205,6 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
             leaf_name="ack_ops_ticket", positive_event=routine, counterexample_event=urgent,
         )
         self.assertTrue(split.ok, split.reason)
-        dyn = life.tree.dynamics
-        w0 = dyn.ensure_node(split.exception_node_name, now=self.clock()).slow_weight
-        msg = self._wake(life, urgent, branch=split.exception_node_name, post="paging on the p0")
-        self.commons.post_message("lounge", "on it", sender_id="bob", sender_name="Bob", reply_to=msg["id"])
-        (out,) = life.maintenance.settle_due_wakes(blank_runner=_no_model)
-        self.assertEqual((out["gain"], out["coverable"], out["y_k"]), (1, False, 1), out)
-        self.assertGreater(out["net_reward"], 0.0)
-        self.assertGreater(dyn.state_of(split.exception_node_name).slow_weight, w0)
         res = life.tree.judge_tick(life._view(routine, chat=MAIN, now=self.clock()))
         self.assertEqual(res.primary["node"], "ack_ops_ticket", "the positive case stays zero-model")
         from harness_agent.tree.evolution import normalize_event_view
@@ -371,52 +214,6 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
         self.assertFalse(holds(kept, normalize_event_view(urgent)), "the kept leaf is narrowed to phi and not psi")
         self.assertTrue(holds(kept, normalize_event_view(routine)))
 
-        # Independently of the narrowing: on the pre-narrowing shape (ordered selector
-        # [exception(phi and psi) -> wake, original(phi) -> zero-model]) the exception wake
-        # preempts the original, so the counterexample is still not coverable (astra seq 376).
-        from copy import deepcopy
-
-        from harness_agent.tree.settlement import EvolutionSettler
-
-        old_shape = deepcopy(list(life.tree.data["nodes"]))
-        for node in old_shape:
-            if node["name"] == "ack_ops_ticket":
-                node["when"] = {"event": "world.ticket", "place": "ops"}
-        self.assertEqual(EvolutionSettler.is_coverable(old_shape, urgent), (False, ""))
-        self.assertEqual(EvolutionSettler.is_coverable(old_shape, routine), (True, "ack_ops_ticket"))
-
-    def test_10_absorbed_leaf_seats_ahead_of_triggering_wake_branch(self) -> None:
-        life = self._life(state.create("closure-ten"))
-        life.tree.add(
-            "watch_digest_wake",
-            {"event": "world.changed", "match": {"topic": "digest"}},
-            {"wake": {"mode": "wake", "whose": "own"}},
-            parent="awake_own",
-            before="paced_own",
-            about="watch routine digest events before absorption",
-        )
-        ev = {"kind": "world.changed", "place": "commons", "scope": "world", "own": False, "data": {"topic": "digest"}}
-        self._wake(life, ev, branch="watch_digest_wake", post="checked digest")
-        self.clock.advance(life.maintenance.next_settlement_deadline() - self.clock() + 1.0)
-        plan = {
-            "node_name": "absorb_digest_change",
-            "parent": "awake_own",
-            "when": {"event": "world.changed", "match": {"topic": "digest"}},
-            "do": {"nothing": True},
-            "about": "routine digest needs no model",
-        }
-        (out,) = life.maintenance.settle_due_wakes(blank_runner=lambda req: json.dumps({"settlements": [
-            {"episode_id": json.loads(req["prompt"].split("Settled wakes: ", 1)[1].split("\n", 1)[0])[0]["episode_id"],
-             "gain": 0, "absorb": plan}]}))
-        self.assertEqual(out["absorbed"], "solidified")
-        res = life.tree.judge_tick(life._view(ev, chat=MAIN, now=self.clock()))
-        self.assertEqual(res.primary["node"], "absorb_digest_change", "absorbed leaf must not be shadowed by watch_digest_wake")
-        self.assertNotIn("wake", res.primary.get("answer") or {})
-        from harness_agent.tree.settlement import EvolutionSettler
-        self.assertEqual(
-            EvolutionSettler.is_coverable(list(life.tree.data["nodes"]), ev),
-            (True, "absorb_digest_change"),
-        )
 
 
 if __name__ == "__main__":

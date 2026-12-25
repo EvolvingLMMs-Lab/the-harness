@@ -479,7 +479,6 @@ class Life(
         self.hooks["action:showcase"] = self.showcase_action
         if self.commons_space is not None:
             self.commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
-        self._init_world_engine()
 
     def start(self) -> None:
         self.identity.live()
@@ -837,8 +836,6 @@ class Life(
         except Exception:
             key = None
         place = places_module.open_place(row, self.tell, key=key, folder=str(self.identity.directory))
-        if hasattr(place, "bind_world") and hasattr(self, "world"):
-            place.bind_world(self.world)
         self.places[row["id"]] = place
         if row.get("channel"):
             # The verbs and events of its channel, as the package that provides it declares them.
@@ -1063,12 +1060,6 @@ class Life(
                         self.commons_space.unregister_member(self.identity.id)
                     except Exception:
                         pass
-            if getattr(self, "world", None) is not None:
-                try:
-                    self._sync_world_agent(busy=False, emit_rules=False)
-                    self.world.unsubscribe(self.identity.id)
-                except Exception:
-                    pass
             try:
                 self.chats.record(MAIN, "life", state="stopped")
             except Exception:
@@ -1579,8 +1570,6 @@ class Life(
         try:
             if item[0] == "rearm":
                 self._loop_rearm_pending.clear()
-                if self._has_due_settlement(self.clock()):
-                    self._settle_due_now()
                 return
             if item[0] == "event":
                 self._event(item[1], item[2])
@@ -1866,7 +1855,6 @@ class Life(
                                     **({"own": True} if own else {}))
         if kind == "commons.message" and not own:
             self.novelty.record_reciprocation(f"room:{str(data.get('room') or COMMONS_DEFAULT_ROOM).strip()}")
-        self._ingest_world_event(place, kind, entry, data, own=own)
         is_mediated_ev = self._event_is_mediated(data)
         if own and kind not in ("asp.outcome", "folder.changed") and not is_mediated_ev:
             if kind not in self._INTERNAL_KINDS and kind != "commons.message":
@@ -2022,11 +2010,6 @@ class Life(
         "commons.room_deleted",
         "commons.message_deleted",
         "commons.file_updated",
-        "world.rule.quality_stale",
-        "world.rule.quality_changed",
-        "world.rule.board_collided",
-        "world.peer_observed",
-        "world.boundary_refused",
         "room.handoff",
         "skill.escalated",
         "skill.completed",
@@ -2428,12 +2411,11 @@ class Life(
                 facts["room_from_owner"] = True
         if isinstance(action, dict):
             facts["action"] = action
-        unread_world_changes, loops = self._build_drive_loops(
+        loops = self._build_drive_loops(
             now=t,
             last_act=last_act,
             has_pending_work=has_pending_work,
         )
-        facts["unread_world_changes"] = unread_world_changes
         return {"event": event, "action": action, "facts": facts, "now": t, "loops": loops}
 
     @staticmethod
@@ -2813,7 +2795,6 @@ class Life(
                     "world.idle",
                     "world.changed",
                     "world.collision",
-                    "world.peer_observed",
                     "turn.settled",
                     "skill.escalated",
                     "skill.unachieved",
@@ -2823,7 +2804,6 @@ class Life(
                     "session.model_changed",
                     "session.compacted",
                 )
-                or str(event.get("kind") or "").startswith("world.rule.")
                 or (event.get("own") and event.get("kind") == "folder.changed")
             ):
                 extra["trigger_events"] = [event]
@@ -3324,7 +3304,6 @@ class Life(
         since = self.asleep_since
         self.asleep_since = None
         self._sleep_notified = False
-        self._sync_world_agent(asleep=False, emit_rules=False)
         for n in list(self.held):
             node_obj = self.tree.node(n)
             if node_obj is None or (node_obj.get("do") or {}).get("notify") == "limit":
@@ -3381,7 +3360,6 @@ class Life(
                 reason = (f"{spent['unpriced_calls']} of {spent['daily_calls']} daily unpriced calls used; "
                           "only the tree runs until the call limit resets, and you can still wake it")
             self.chats.record(MAIN, "asleep", reason=reason)
-            self._sync_world_agent(asleep=True, emit_rules=False)
             self._persist()
         elif not gone and self.asleep_since:
             self._wake_from_sleep("own budget replenished")
@@ -3781,7 +3759,6 @@ class Life(
                     # Taken and running are one step: a job is never in neither list while it lives.
                     waiting.remove(job)
                     job.started = self.clock()
-                    self._stamp_wake_dispatch(job)
                     self.current[chat] = job
                     self.chats.notify(None if chat == MAINTENANCE else chat)
                     return job
@@ -3896,7 +3873,6 @@ class Life(
                     job.result = self._record_interrupted(chat, job, reason)
                 else:
                     self.busy.add(chat)
-                    self._sync_world_agent(chat=chat, busy=True, emit_rules=False)
                     target_model_info = self._resolve_target_model_info(chat)
                     session = self._session(chat)
                     if job.stopped or self.closing.is_set():
@@ -4064,7 +4040,6 @@ class Life(
                         if stale and chat in stale:
                             stale.discard(chat)
                             stale_sess = self.sessions.pop(chat, None)
-                    self._sync_world_agent(chat=chat, emit_rules=False)
                     if stale_sess is not None:
                         try:
                             stale_sess.close()
@@ -5164,16 +5139,6 @@ class Life(
                     self._record_owner_trace(chat, job, None, start_seq, error=exc, facts=turn_facts)
                 elif job.kind == "wake" and not is_review_only:
                     self._record_wake_trace(chat, job, events, None, start_seq, error=exc, facts=turn_facts)
-                    if not getattr(job, "_settlement_registered", False):
-                        # A real failure still settles (budget sleep / interruption exit above).
-                        try:
-                            failed_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
-                        except Exception:
-                            failed_rows = []
-                        self._record_settled_turn_episode(
-                            chat, job, events, failed_rows,
-                            has_substantive_work=False, ended_silently=False, status="failed",
-                        )
             raise
         finally:
             if hasattr(session, "_pending_handoff_action_ids"):

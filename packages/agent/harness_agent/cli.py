@@ -285,7 +285,7 @@ def _active_identities() -> list[Identity]:
 
 
 def _read_ssot_telemetry(identity: Identity) -> dict:
-    """Read-only SSOT health/maintenance/body/world summary for CLI `doctor` and `status`."""
+    """Read-only SSOT health/maintenance summary for CLI `doctor` and `status`."""
     maint_raw = state.read(identity.directory / "maintenance-state.json", {})
     evo = maint_raw.get("evolution_stats") if isinstance(maint_raw, dict) and isinstance(maint_raw.get("evolution_stats"), dict) else {}
     valuable = int(evo.get("valuable_wakes") or 0)
@@ -308,9 +308,6 @@ def _read_ssot_telemetry(identity: Identity) -> dict:
             "zero_llm_ratio": None,
         },
     }
-    world_raw = state.read(identity.directory / "world-state.json", None)
-    if isinstance(world_raw, dict):
-        out["world"] = world_raw
     return out
 
 
@@ -334,26 +331,6 @@ def _format_ssot_line(report: dict, telem: dict) -> str:
         f" solidified={int(maint.get('oneshot_solidified') or 0)}"
         f" splits={int(maint.get('counterexample_splits') or 0)}"
     )
-    world = telem.get("world") if isinstance(telem.get("world"), dict) else None
-    if world is not None:
-        wver = world.get("version", world.get("tick", world.get("seq")))
-        ents = world.get("entity_count")
-        if ents is None:
-            ents = world.get("entities_count")
-        if ents is None and isinstance(world.get("entities"), (list, dict)):
-            ents = len(world["entities"])
-        cols = world.get("collisions_count")
-        if cols is None and isinstance(world.get("recent_collisions"), list):
-            cols = len(world["recent_collisions"])
-        wbits = []
-        if wver is not None:
-            wbits.append(f"v{wver}")
-        if ents is not None:
-            wbits.append(f"{ents}ent")
-        if isinstance(cols, int) and cols > 0:
-            wbits.append(f"{cols}col")
-        if wbits:
-            parts.append("world=" + "/".join(wbits))
     return "  ".join(parts)
 
 

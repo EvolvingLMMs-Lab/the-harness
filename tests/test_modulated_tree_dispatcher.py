@@ -280,13 +280,6 @@ class ReferenceEquilibriumDynamics(CognitiveDynamics):
             "cost": self._cost_of(lam),
         }
 
-    def marginal_cost(self, now: float) -> float:
-        lam, _ = self._evolve_projected(float(now))
-        return self._cost_of(lam)
-
-    def net_reward(self, y_k: int, *, now: float) -> float:
-        return (1.0 if bool(y_k) else 0.0) - self.marginal_cost(float(now))
-
     def record_wake(
         self,
         now: float,

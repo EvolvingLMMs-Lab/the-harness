@@ -524,6 +524,7 @@ class TestCommonsWriteFileCasLockAndStaleCursor(unittest.TestCase):
 
         life = self._track(Life(ident, model=_model_factory, orient_on_start=False))
         life.attach_commons(commons)
+        life.blank_llm_fn = lambda *_a, **_k: ""   # growth after the wake asks a model of its own
         # Open-slot exploration may wake the agent as soon as a turn ends; it is not under test.
         life.tree.evolve(authority="owner", op="disable", name="active_idle")
         life.start()
