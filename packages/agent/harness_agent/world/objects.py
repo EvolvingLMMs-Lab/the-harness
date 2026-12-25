@@ -61,14 +61,14 @@ import threading
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
 from harness_agent.world import signals
-from harness_agent.world.arrivals import Changes, Creation, arrivals
+from harness_agent.world.arrivals import Arrival, Changes, Creation, arrivals, written
 from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
                                           WorldError, WorldStore, is_text, said_to_take)
 from harness_agent.world.distances import Distances, LinkWays, Surroundings
@@ -79,11 +79,21 @@ from harness_agent.world.programs import (PARAMETERS, Changed, Execution, Execut
 from harness_agent.world.sandbox import source_error
 
 _LOG = logging.getLogger(__name__)
-ARRIVALS = 256  # of signals, that have programs executed before the code outside goes on; the others are left for the next event
+ARRIVALS = 256  # programs executed for signals before the code outside goes on; the others are left for the next event
+TOGETHER = 20_000  # signals given to one execution: what one value can hold (`programs.VALUE_SIZE`). For more there is another execution
 
 
 class _NotAwaited(Exception):
     """What a program was to be executed for is no longer waited for."""
+
+
+@dataclass
+class _Held:
+    """What arrives by the change of an external event for objects that also wait for that event, and does so `together`. It is held back
+    until their programs are executed for the event."""
+
+    awaited: set[tuple[str, str]]  # the ids of these objects, each with the program
+    arrived: list[tuple[int, str, dict[str, Any], list[Any]]] = field(default_factory=list)  # as they are kept
 
 
 # A program to execute for a startup or an event: its object, its name, and what is called first as part of the same
@@ -159,6 +169,7 @@ class World:
         self._go_on, self._handing_over, self._handing_over_lock = go_on, set(), threading.RLock()
         self._changes: Changes | None = None  # of the change under way
         self._arriving, self._arriving_lock = False, threading.RLock()
+        self._held: set[int] = set()  # the numbers of arrivals that are given to a program with an external event (`_Held`)
         self._ways: tuple[int, LinkWays] | None = None  # with how many changes the world had had
         folder.mkdir(parents=True, exist_ok=True)
         self._undo = folder / "undo"
@@ -240,6 +251,10 @@ class World:
         did, and one that fails is logged, changes nothing and keeps no other from being executed. One whose object
         was removed or has cancelled the wait before its turn is left out. What begins to wait meanwhile waits for
         the next event. A wait for a clock event is over with the execution, whether or not that failed.
+
+        A program that waits `together` for the external event and for signals is executed once for the event and for the signals that
+        arrive by the change with which it entered. A clock event is no change of the world, so nothing arrives with it: what the
+        programs do that waited for the same time arrives by their changes.
         """
         check_event(event)
         if event == CLOCK_EVENT and value is not None:
@@ -259,24 +274,52 @@ class World:
             self._entry(entrance)  # it exists
         self._see_others()
         with self._own.reading():
-            awaited = [(obj, wait["program"], partial(self._take, obj, wait)) for obj, wait in self._waiting()
+            awaited = [(obj, wait) for obj, wait in self._waiting()
                        if wait["event"] == event and (event != CLOCK_EVENT or wait["time"] <= value)]
         executed: list[Execution] = []
         given = [arguments]
-        if entrance is not None:
-            entering = [one for one in awaited if one[0] == entrance]
-            awaited = [one for one in awaited if one[0] != entrance]
-            executed, reason = self._awaken(Event(event), entering, arguments) if entering else ([], "no program waits for it")
-            if reason is not None:
-                return Occurred(False, reason)
-            given = [arguments | {"value": first.result} for first in executed
-                     if not isinstance(first.cause, Call) and first.result is not None]
-        for arguments in given:
-            for one in awaited:
-                executed += self._awaken(Event(event), [one], arguments, once=event == CLOCK_EVENT)[0]
+        held = _Held({(obj.id, wait["program"]) for obj, wait in awaited if wait.get("together")} if entrance is not None else set())
+        try:
+            if entrance is not None:
+                entering = [(obj, wait["program"], partial(self._take, obj, wait)) for obj, wait in awaited if obj == entrance]
+                awaited = [one for one in awaited if one[0] != entrance]
+                executed, reason = self._awaken(Event(event), entering, arguments, held=held) if entering else ([], "no program waits for it")
+                if reason is not None:
+                    return Occurred(False, reason)
+                given = [arguments | {"value": first.result} for first in executed
+                         if not isinstance(first.cause, Call) and first.result is not None]
+            for arguments in given:
+                for obj, wait in awaited:
+                    executed += self._awaken_for(event, obj, wait, arguments, held)
+        finally:
+            self._held.difference_update([number for number, *_ in held.arrived])  # what is left arrives by itself
         executed += self._arrive()
         self._hand_over([execution.number for execution in executed if execution.ended is None])
         return Occurred(True, None, tuple(execution.number for execution in executed))
+
+    def _awaken_for(self, event: str, obj: WorldObject, wait: dict[str, Any], arguments: dict[str, Any], held: _Held) -> list[Execution]:
+        """Execute the program that waits for an event, and if it does so `together`, also for what is held for it."""
+        with_it = None
+        if wait.get("together"):
+            with_it = next((row for row in held.arrived if (row[1], row[2]["program"]) == (obj.id, wait["program"]) and self._awaits(obj, row[2])), None)
+            arguments = {"events": [arguments, *({"event": SIGNAL, "value": value} for value in (with_it[3] if with_it else ()))]}
+
+        def take() -> None:
+            self._take(obj, wait)
+            if with_it is not None:
+                self._own.take_arrival(with_it[0])
+
+        executed, _ = self._awaken(Event(event), [(obj, wait["program"], take)], arguments, once=event == CLOCK_EVENT)
+        if executed and with_it is not None:
+            held.arrived.remove(with_it)
+            self._held.discard(with_it[0])
+        return executed
+
+    def _awaits(self, obj: WorldObject, wait: dict[str, Any]) -> bool:
+        try:
+            return wait in self._waits(obj)
+        except NoSuchObject:
+            return False
 
     def _arrive(self) -> list[Execution]:
         """Execute the programs that wait for the signals that have arrived, one after another, each as a change of its own, as for
@@ -290,7 +333,7 @@ class World:
         try:
             for _ in range(ARRIVALS):
                 with self._arriving_lock:  # or what arrives now would be left by both
-                    arrived = self._own.next_arrival()
+                    arrived = self._own.next_arrival(self._held)
                     if arrived is None:
                         self._arriving = False
                         break
@@ -302,7 +345,9 @@ class World:
                     if not self._own.take_arrival(number):
                         raise _NotAwaited
 
-                found, _ = self._awaken(Event(SIGNAL), [(obj, wait["program"], take)], {"event": SIGNAL, "value": value})
+                arguments = {"events": [{"event": SIGNAL, "value": one} for one in value]} if wait.get("together") \
+                    else {"event": SIGNAL, "value": value}
+                found, _ = self._awaken(Event(SIGNAL), [(obj, wait["program"], take)], arguments)
                 if not found:
                     self._own.forget_arrival(number)
                 executed += found
@@ -324,11 +369,11 @@ class World:
             self._set_waits(obj, [other for other in waits if other != wait])
 
     def _awaken(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any], *,
-                once: bool = False) -> tuple[list[Execution], str | None]:
+                once: bool = False, held: _Held | None = None) -> tuple[list[Execution], str | None]:
         """Execute programs for a startup or an event, as one change. If what they are executed for happens only
         `once`, it has also happened when they fail. Returns the executions, or why there are none."""
         try:
-            return self._execute_programs(cause, programs, arguments), None
+            return self._execute_programs(cause, programs, arguments, **({} if held is None else {"held": held})), None
         except _NotAwaited:
             return [], "no program waits for it"
         except WorldError as err:
@@ -343,7 +388,8 @@ class World:
                     pass
             return [], reason
 
-    def _execute_programs(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any]) -> list[Execution]:
+    def _execute_programs(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any],
+                          held: _Held | None = None) -> list[Execution]:
         """Execute programs of objects one after another as one change, and return every execution of it. Only
         `begin`, `event_occurred` and the arrival of a signal lead here. Raises `_NotAwaited` if none of the programs is awaited any more.
 
@@ -351,7 +397,7 @@ class World:
         Raises `WorldError` when a program on the way fails or something is refused. Whatever is raised, the
         world is as it was and nothing is recorded.
         """
-        with self._executing() as tree:
+        with self._executing(held=held) as tree:
             for obj, program, take in programs:
                 try:
                     take()
@@ -364,11 +410,11 @@ class World:
         return tree.executions
 
     @contextmanager
-    def _executing(self, inside: int = 0) -> Iterator[ExecutionTree]:
+    def _executing(self, inside: int = 0, held: _Held | None = None) -> Iterator[ExecutionTree]:
         """One change of the world by executions, which are recorded with it."""
         tree = ExecutionTree(self, 0)
         try:
-            with self._changing():
+            with self._changing(held):
                 if not self._own.begun():
                     raise Refused("this world has not begun")
                 tree = ExecutionTree(self, self._own.last_execution() + 1, inside)
@@ -497,7 +543,7 @@ class World:
                 state._over = True
 
     @contextmanager
-    def _changing(self) -> Iterator[None]:
+    def _changing(self, held: _Held | None = None) -> Iterator[None]:
         """One change of the world as a whole, over all its storage: committed at the end, or undone."""
         with self._own.transaction():
             self._changes = Changes()
@@ -505,9 +551,7 @@ class World:
                 self._begin_change()
                 yield
                 self._determine_strengths()
-                self._own.keep_arrivals([
-                    (one.object.id, one.wait, {"object": {"id": one.emitted_by.id, "path": self.path(one.emitted_by)}, "strength": one.strength})
-                    for one in arrivals(self, self._changes)])
+                self._keep_arrivals(held)
                 ways, number, same = self._ways, self._own.changes(), not self._changes.links_differ
                 self._own.commit()  # decides: before it everything is undone, after it nothing is
                 if ways is not None and ways[0] == number and same:
@@ -519,6 +563,27 @@ class World:
                 self._changes = None
             for backend in self._outside.values():
                 backend.commit()
+
+    def _keep_arrivals(self, held: _Held | None) -> None:
+        """Keep what has arrived by the change under way until programs are executed for it."""
+        together: defaultdict[tuple[str, str], list[Arrival]] = defaultdict(list)
+        for one in arrivals(self, self._changes):
+            if one.wait.get("together"):
+                together[one.object.id, written(one.wait)].append(one)
+            else:
+                self._own.keep_arrival(one.object.id, one.wait, self._told(one))
+        for (id, _), arrived in together.items():
+            numbers, wait = self._own.creation_numbers([one.emitted_by.id for one in arrived]), arrived[0].wait
+            arrived.sort(key=lambda one: (numbers.get(one.emitted_by.id, math.inf), one.emitted_by.id))
+            for start in range(0, len(arrived), TOGETHER):
+                values = [self._told(one) for one in arrived[start:start + TOGETHER]]
+                number = self._own.keep_arrival(id, wait, values)
+                if held is not None and (id, wait["program"]) in held.awaited:
+                    held.arrived.append((number, id, wait, values))
+                    self._held.add(number)
+
+    def _told(self, one: Arrival) -> dict[str, Any]:
+        return {"object": {"id": one.emitted_by.id, "path": self.path(one.emitted_by)}, "strength": one.strength}
 
     def _begin_change(self) -> None:
         number = self._own.changes() + 1
@@ -594,6 +659,8 @@ class World:
         waits = self._waits(obj)
         if wait in waits:
             return False
+        if wait["event"] == EXTERNAL_EVENT and wait.get("together") and obj == self._entrance():
+            raise Refused("nothing arrives with an external event for the object at which it enters")
         if wait["event"] == SIGNAL:
             if not self._signals_awaited():
                 for name, storage in self._backends():

@@ -17,7 +17,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.memory.state import Identity
-from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, Failed, NoSuchObject, Occurred, Refused, Startup, World,
+from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, Failed, Model, NoSuchObject, Occurred, Refused, Startup, World,
                                  WorldError, WorldObject, open_world, programs)
 from test_world_events import NOTE, WAITING, EventCase, noting, starting
 from test_world_objects import MESSAGES, Records, everything, execute
@@ -259,6 +259,26 @@ class ThreeLevelsTests(EventCase):
             state.attach(state.create(None, "chats"), "two")
         self.assertEqual(len(list(itertools.islice(w.components(w.resolve("/chats/ada")), 10))), 10)
         self.assertEqual(listed.read, 10)
+
+
+class ExecutionTests(EventCase):
+    def test_a_program_knows_its_execution_and_which_program_called_it(self):
+        ask = source("own = me.execution()\nme.change(me.content() | {'own': own})\nreturn own")
+        a, b = self.begun(a=having(call=CALL, ask=ask), b=having(ask=ask))
+        own = execute(self.w, a, "call", {"path": "/b", "program": "ask", "with": {"x": 1}})
+        first, second = self.w.executions()
+        self.assertEqual(own["cause"], {"kind": "call", "number": first.number, "object": a.id, "path": "/a", "program": "call"})
+        self.assertEqual((own["number"], own["program"], own["arguments"]), (second.number, "ask", {"x": 1}))
+        self.assertEqual(execute(self.w, a, "ask")["cause"], {"kind": EXTERNAL_EVENT})
+
+    def test_a_program_knows_what_remains_of_the_quota(self):
+        ask = source("return me.remaining()")
+        [a] = self.begun(a=having(ask=ask))
+        self.assertIsNone(execute(self.w, a, "ask"))
+        self.w.model = Model(self.base / "world", clock=self.world_clock, limit=6)
+        self.assertEqual(execute(self.w, a, "ask"), 100)
+        self.w.model.report(self.w.model.begin(None), {"cost_usd": 1.0}, finished=True)
+        self.assertEqual(execute(self.w, a, "ask"), 50)
 
 
 class CallerTests(EventCase):

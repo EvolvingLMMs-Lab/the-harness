@@ -400,24 +400,35 @@ class Own:
     @takes({"event": '"external event", "clock event" or "signal"', "program": "the name of the program of this object to execute"},
            {"time": "of a clock event, and required for it: seconds since the epoch",
             "object": "of a signal: the path of the only object whose signal is waited for; without it, any",
-            "strength": "of a signal: the least that it has to be received with"})
-    def wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None) -> None:
+            "strength": "of a signal: the least that it has to be received with",
+            "without": "of a signal: the path of an object; its signal and those of all it contains are not waited for",
+            "together": "true to have the program executed once for all that one change of the world has occur"})
+    def wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None,
+             without: Any = None, together: bool = False) -> None:
         """From now on this object waits for an event, an "external event", a "clock event" or a "signal", and
         when it occurs this program of the object is executed with `{"event": event, "value": value}`. A clock
         event is waited for with a time and occurs once; the others are waited for until `cancel_wait`. A signal
         occurs for this object when it arrives at its current location (`arrivals`), and the value is
         `{"object": {"id": id, "path": path}, "strength": what it is received with}`. What is received when the object begins to wait
-        has not arrived. `object` can also be given as it is in such a value. The field `waits` of the content shows
-        what the object waits for. Waiting twice for the same is waiting once."""
-        if self._world._wait(self._execution.object, waiting_for(event, program, time, self._meant(object), strength)):
+        has not arrived. `object` and `without` can also be given as an object is in such a value. The field `waits` of the content shows
+        what the object waits for. Waiting twice for the same is waiting once.
+
+        One change of the world can have several things occur for an object: the signals of all that is received arrive by one step to
+        another location, and what an external event had the App create arrives with that event. Without `together` the program is
+        executed for each. With it, it is executed once, with `{"events": [{"event": event, "value": value}, ...]}`: the external event
+        first if there is one, and then the signals in the order their objects were created, as far as that is known."""
+        if self._world._wait(self._execution.object, waiting_for(event, program, time, self._meant(object), strength,
+                                                                         self._meant(without), together)):
             self._did("changed", self._execution.object, self._execution.path)
 
     @_operation
     @takes({"event": "as for `wait`", "program": "as for `wait`"},
-           {name: "as for `wait`" for name in ("time", "object", "strength")})
-    def cancel_wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None) -> None:
+           {name: "as for `wait`" for name in ("time", "object", "strength", "without", "together")})
+    def cancel_wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None,
+                    without: Any = None, together: bool = False) -> None:
         """This object no longer waits for what it asked for with the same words."""
-        self._world._cancel_wait(self._execution.object, waiting_for(event, program, time, self._meant(object), strength))
+        self._world._cancel_wait(self._execution.object, waiting_for(event, program, time, self._meant(object), strength,
+                                                                     self._meant(without), together))
         self._did("changed", self._execution.object, self._execution.path)
 
     def _meant(self, object: Any) -> str | None:
@@ -461,6 +472,18 @@ class Own:
         the program is executed for a startup or an event."""
         cause = self._execution.cause
         return {"id": cause.object.id, "path": cause.path} if isinstance(cause, Call) else None
+
+    @_operation
+    def execution(self) -> dict[str, Any]:
+        """This execution as `executions` gives others once they are recorded. Its `cause` says why the program is executed, and
+        of a call also which program of the caller called, and in which execution."""
+        return copied(self._execution.told())
+
+    @_operation
+    def remaining(self) -> int | None:
+        """What is left of the quota by which the world lets its model execute, 0 to 100; None if the world has no model."""
+        model = self._world.model
+        return None if model is None else model.remaining().left
 
     @_operation
     def time(self) -> float:
@@ -590,7 +613,7 @@ class UnfinishedExecution:
     program belongs to, and calls programs of others as that object. Each step is a change of its own. It has taken
     effect when it returns; other programs are executed, and events occur, between one step and the next. So what
     was read in one step may not hold in the next: to change a content according to what it holds, call a program of
-    the object that does both, `call(".", program)`.
+    the object that does both, `call(".", program)`, or `revise`.
 
     A step that is refused or fails raises a `WorldError` that says why. The world is as it was before the step, and the
     execution goes on. After `end`, and after the object is gone, every step is refused; such an execution can still
@@ -615,6 +638,16 @@ class UnfinishedExecution:
     def object(self) -> WorldObject:
         """The object the program belongs to."""
         return self.record.object
+
+    @property
+    def world(self) -> World:
+        """The world as the code outside has it that opened it, to read there."""
+        return self._world
+
+    def revise(self, function: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+        """Replace the content of the object by what a function makes of it, in one step: nothing comes between reading and changing
+        it. The function does nothing else."""
+        self._world._step(self.number, lambda me: me.change(function(me.content())), changes=True)
 
     def end(self, result: Any = NOT_GIVEN) -> None:
         """The execution ends. A result takes the place, in the record, of what the program returned."""

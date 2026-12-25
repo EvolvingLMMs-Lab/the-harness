@@ -1,0 +1,88 @@
+"""The context: what the model is given in one wake, and nothing else.
+
+A context is a value in the content of the Agent and no object: `contexts` has one for each wake that goes on, by the number of its
+execution. It is a list of entries from two sources. A node writes, before it wakes the model: `{"from": "node", "text": text}`. And
+each call the model asks for is written there with what came of it, `{"from": "call", "path", "program", "arguments", "result"}`, or in
+place of the result `"failed"`, the reason why there is none.
+
+What a node writes is kept by the number of the tick until the wake takes it over (`take`). `drop` ends a context.
+
+All that is always written, whatever happened, is text in this file, and is only what is so."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from harness_agent.agent import situation
+from harness_agent.agent.callers import only_in
+from harness_agent.app.component import takes
+
+CONTEXTS = "contexts"
+TICK = "tick"  # the program of the Agent that is executed for a tick
+
+FACTS = """\
+This is a wake of the object {name}, whose path is {path}, in a world of objects. Its current location is {location}.
+{name} contains the objects {components}.
+What {name} can do is call programs of objects. A call consists of `path`, `program` and `arguments`: the path of an object, the name of \
+one of its programs, and the values it takes by their names. A path that begins with / goes from the top level of the world, any other \
+from the current location. What a call returns, or why it failed, is part of the next input.
+The program `adjacent_objects` of {path} gives the objects at the current location and what their programs take.
+Text that is no call reaches no object. The wake ends with a reply that has no call."""
+
+CAUSED = "What caused this wake: {what}{about}, with the value {value:g}."
+
+
+def written_by_node(text: str) -> dict[str, Any]:
+    return {"from": "node", "text": text}
+
+
+def of_call(call: dict[str, Any], **outcome: Any) -> dict[str, Any]:
+    return {"from": "call"} | call | outcome
+
+
+# On the content of the Agent, each giving another one.
+
+
+def add(content: dict[str, Any], number: int, entry: dict[str, Any]) -> dict[str, Any]:
+    contexts = content[CONTEXTS]
+    return content | {CONTEXTS: contexts | {str(number): [*contexts.get(str(number), []), entry]}}
+
+
+def take(content: dict[str, Any], tick: int, wake: int) -> dict[str, Any]:
+    return drop(content | {CONTEXTS: content[CONTEXTS] | {str(wake): content[CONTEXTS].get(str(tick), [])}}, tick)
+
+
+def drop(content: dict[str, Any], number: int) -> dict[str, Any]:
+    return content | {CONTEXTS: {name: entries for name, entries in content[CONTEXTS].items() if name != str(number)}}
+
+
+# Programs of the Agent. A node calls them, and nobody else can. Each gives the text it wrote.
+
+
+def _write_text(me: Any, text: str) -> str:
+    me.change(add(me.content(), only_in(me, me.id(), TICK), written_by_node(text)))
+    return text
+
+
+@takes({"text": "what to write to the context of the wake that follows in the same action"})
+def _write(me: Any, arguments: dict[str, Any]) -> str:
+    text = arguments.get("text")
+    if set(arguments) != {"text"} or not isinstance(text, str):
+        raise ValueError("what is written is a text")
+    return _write_text(me, text)
+
+
+@takes()
+def _write_facts(me: Any, _arguments: dict[str, Any]) -> str:
+    path = me.path()
+    return _write_text(me, FACTS.format(name=path.rpartition("/")[2], path=path, location=me.location(), components=", ".join(me.components())))
+
+
+@takes()
+def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
+    cause = situation.cause(me.call("blackboard", "read"))
+    about = "" if cause["object"] is None else f", about {cause['object']}"
+    return _write_text(me, CAUSED.format(what=cause["what"], about=about, value=cause["value"]))
+
+
+PROGRAMS = {"write": _write, "write_facts": _write_facts, "write_cause": _write_cause}

@@ -1,0 +1,93 @@
+"""One tick: the behavior tree is walked once from its root, by the rules of every behavior tree.
+
+A node whose condition does not hold fails. A leaf whose condition holds is triggered: its action is done, and what comes of it is what the
+leaf returns. A Selector goes through its nodes in their order and returns what the first returns that does not fail; if all fail, so does
+it. A Sequence returns what the first returns that does not succeed; if all succeed, so does it. A Parallel walks all of its nodes: it fails
+if one of them does, else it is running if one of them is, and else it succeeds.
+
+All conditions of a tick are judged by one situation, which is measured when it begins. A node that is added meanwhile is there for the
+next one."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from typing import Any
+
+from harness_agent.agent import nodes
+from harness_agent.agent.situation import RECEIVED
+from harness_agent.world import UnfinishedExecution, World, WorldObject
+
+SUCCESS = "success"
+FAILURE = "failure"
+RUNNING = "running"
+
+
+@dataclass(frozen=True)
+class Node:
+    """A node as the tick found it."""
+
+    path: str
+    kind: str
+    condition: list[dict[str, Any]]
+    action: dict[str, Any] | None
+    children: tuple[Node, ...]
+
+    def each(self) -> Iterator[Node]:
+        yield self
+        for child in self.children:
+            yield from child.each()
+
+
+@dataclass
+class Tick:
+    """A tick and what it did. `triggered` has each leaf that was, in this order: `{"node": path, "result": what it returned}`, with the
+    `reason` why it failed and the number of the `wake` it began."""
+
+    execution: UnfinishedExecution
+    situation: dict[str, Any] | None = None
+    triggered: list[dict[str, Any]] = field(default_factory=list)
+    result: str | None = None
+    over: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def number(self) -> int:
+        return self.execution.number
+
+    def told(self) -> dict[str, Any]:
+        """The result of the execution. It stays in its record, but of a situation with very many items only the beginning."""
+        return {"result": self.result, "triggered": self.triggered, "situation": self.situation}
+
+
+def read_tree(world: World, tree: WorldObject) -> Node:
+    """The nodes as they are now. Reading executes nothing."""
+    def read(obj: WorldObject) -> Node:
+        node = nodes.fields(world.content(obj))
+        return Node(world.path(obj), node["kind"], node["condition"], node.get("action"),
+                    tuple(read(world.resolve(name, obj)) for name in node.get("children", ())))
+
+    [(_, root)] = world.components(tree)
+    return read(root)
+
+
+def signals_asked_for(root: Node) -> list[str]:
+    """The paths of the objects whose signals, as received at the current location, a condition of the tree judges."""
+    asked = [judgment["item"] for node in root.each() for judgment in node.condition]
+    return list(dict.fromkeys(item["object"] for item in asked if item != nodes.CAUSE and item["what"] == RECEIVED))
+
+
+def walk(node: Node, situation: dict[str, Any], act: Callable[[Node], str]) -> str:
+    """What a node returns. `act` does the action of a leaf and gives what came of it."""
+    if not nodes.holds(node.condition, situation):
+        return FAILURE
+    if node.kind == nodes.LEAF:
+        return act(node)
+    if node.kind == nodes.PARALLEL:
+        results = [walk(child, situation, act) for child in node.children]
+        return next((result for result in (FAILURE, RUNNING) if result in results), SUCCESS)
+    goes_on = FAILURE if node.kind == nodes.SELECTOR else SUCCESS
+    for child in node.children:
+        if (result := walk(child, situation, act)) != goes_on:
+            return result
+    return goes_on
