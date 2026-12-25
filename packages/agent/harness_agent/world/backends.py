@@ -8,6 +8,7 @@ of the top level or the components of one object, as the world says.
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import json
 import logging
@@ -15,6 +16,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import struct
 import sys
 import threading
 import uuid
@@ -117,6 +119,10 @@ class Backend(Protocol):
     def containers(self, key: str) -> Iterator[str]:
         """The key of each object in a container that can contain objects. Only asked of a storage that is `shared`."""
 
+    def appeared(self, key: str) -> Iterator[tuple[str, str, float | None]]:
+        """The name and the key of each object in a container and when it appeared there, in seconds since the epoch, None if this storage does not
+        know. It stays the same as long as the object is there. Only asked of a storage that is `shared`."""
+
     def content(self, key: str) -> dict[str, Any]:
         """The content of an object: named fields. A reader ignores the fields it does not know."""
 
@@ -209,8 +215,8 @@ class WorldStore:
 
     top = "0"
     shared = False
-    FORMAT = 8
-    UPGRADED = (7,)  # the formats that `add_signals` makes the present one of
+    FORMAT = 9
+    UPGRADED = (7, 8)  # the formats that `add_signals` and `add_times` make the present one of
     PAGE = 256
     FEW = 32  # the signals that are read at once
 
@@ -286,11 +292,12 @@ class WorldStore:
         self.note_storage("")
 
     # Signals. Every object that a change of the world created in a storage that is not shared has a row in `signals`. In `seen`
-    # are the objects of shared storages that the world knows: those it created, and all of them while something waits for signals.
+    # are the objects of shared storages whose strength was computed. Those that are `noticed` the world knows to be there: the ones it created,
+    # and all of them while something waits for signals. `time` is when an object appeared, NULL if that is not known.
 
-    def lacks_signals(self) -> bool:
-        """Whether the file is still as an earlier version wrote it."""
-        return self._row("PRAGMA user_version")[0] != self.FORMAT
+    def format(self) -> int:
+        """The format of the file, which is still an earlier one if an earlier version wrote it."""
+        return self._row("PRAGMA user_version")[0]
 
     def add_signals(self) -> None:
         self._db.execute("CREATE TABLE creations (seed TEXT NOT NULL, number INTEGER NOT NULL)")  # how many there were
@@ -302,18 +309,30 @@ class WorldStore:
                 container TEXT NOT NULL,
                 moved     INTEGER NOT NULL, -- whether the content has the field `location`
                 strength  REAL NOT NULL,
-                within    REAL  -- no signal of what was ever contained in the object is stronger; NULL if nothing was
+                within    REAL, -- no signal of what was ever contained in the object is stronger; NULL if nothing was
+                time      REAL
             )"""
         )
         self._db.execute("CREATE INDEX strongest_in ON signals (container, strength DESC, number DESC) WHERE moved = 0")
         self._db.execute("CREATE INDEX strongest_within ON signals (container, within DESC, number DESC) WHERE within IS NOT NULL")
         self._db.execute("CREATE INDEX moved ON signals (number) WHERE moved = 1")
-        self._db.execute("CREATE TABLE seen (object TEXT PRIMARY KEY, strength REAL NOT NULL)")
-        self._db.execute("CREATE TABLE noted (container TEXT PRIMARY KEY, value TEXT NOT NULL)")  # by `signals.strengths`
+        self._db.execute("CREATE INDEX appeared_in ON signals (container, time)")
+        self._db.execute("CREATE TABLE seen (object TEXT PRIMARY KEY, strength REAL NOT NULL, time REAL, noticed INTEGER NOT NULL DEFAULT 1)")
         self._db.execute("CREATE TABLE storages (name TEXT PRIMARY KEY)")  # those whose objects all were given a strength, or seen
         # What arrived and has no program executed yet: the id of the object, what it waits for, and the value of the event.
         self._db.execute("CREATE TABLE arrivals (number INTEGER PRIMARY KEY AUTOINCREMENT, object TEXT NOT NULL, wait TEXT NOT NULL, "
                          "value TEXT NOT NULL)")
+        self._db.execute(f"PRAGMA user_version={self.FORMAT}")
+
+    def add_times(self) -> None:
+        """Add to a file of format 8 when its objects appeared, as far as the records say it. The strengths stay as they are."""
+        for change in ("signals ADD COLUMN time REAL", "seen ADD COLUMN time REAL", "seen ADD COLUMN noticed INTEGER NOT NULL DEFAULT 1"):
+            self._db.execute(f"ALTER TABLE {change}")
+        self._db.execute("DROP TABLE noted")
+        self._db.execute("CREATE INDEX appeared_in ON signals (container, time)")
+        times = [(time, json.dumps(id)) for id, (time, _) in self.recorded_creations().items()]
+        for table in ("signals", "seen"):
+            self._db.executemany(f"UPDATE {table} SET time = ? WHERE object = ?", times)
         self._db.execute(f"PRAGMA user_version={self.FORMAT}")
 
     def commit_only(self) -> None:
@@ -335,16 +354,15 @@ class WorldStore:
         last = self._row("SELECT number FROM creations")[0]
         return range(last - count + 1, last + 1)
 
-    def noted(self, container: str) -> Any:
-        row = self._row("SELECT value FROM noted WHERE container = ?", json.dumps(container))
-        return None if row is None else json.loads(row[0])
+    def times_in(self, container: str, after: float, until: float) -> dict[float, int]:
+        """How many objects appeared in a container at each time after the one and up to the other."""
+        with self._lock:
+            return dict(self._db.execute("SELECT time, COUNT(*) FROM signals WHERE container = ? AND time > ? AND time <= ? GROUP BY time",
+                                         (json.dumps(container), after, until)).fetchall())
 
-    def note(self, container: str, value: Any) -> None:
-        self._db.execute("INSERT OR REPLACE INTO noted VALUES (?, ?)", (json.dumps(container), json.dumps(value)))
-
-    def add_signal(self, number: int, object: str, container: str, moved: bool, strength: float) -> None:
-        self._db.execute("INSERT INTO signals (number, object, container, moved, strength) VALUES (?, ?, ?, ?, ?)",
-                         (number, json.dumps(object), json.dumps(container), moved, strength))
+    def add_signal(self, number: int, object: str, container: str, moved: bool, strength: float, time: float | None) -> None:
+        self._db.execute("INSERT INTO signals (number, object, container, moved, strength, time) VALUES (?, ?, ?, ?, ?, ?)",
+                         (number, json.dumps(object), json.dumps(container), moved, strength, time))
 
     def note_within(self, object: str, strength: float) -> bool:
         """A signal of this strength is in an object. False if one as strong was already."""
@@ -354,25 +372,36 @@ class WorldStore:
     def note_moved(self, object: str, moved: bool) -> None:
         self._db.execute("UPDATE signals SET moved = ? WHERE object = ?", (moved, json.dumps(object)))
 
-    def see(self, object: str, strength: float) -> None:
-        self._db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?)", (json.dumps(object), strength))
+    def see(self, object: str, strength: float, time: float | None) -> None:
+        """The world has created this object in a shared storage."""
+        self._db.execute("INSERT OR REPLACE INTO seen (object, strength, time) VALUES (?, ?, ?)", (json.dumps(object), strength, time))
 
-    def seen(self) -> set[str]:
+    def keep_strength(self, object: str, strength: float, time: float | None) -> None:
+        """The strength of one that others created was computed. One that is kept already stays."""
+        self._db.execute("INSERT OR IGNORE INTO seen (object, strength, time, noticed) VALUES (?, ?, ?, 0)", (json.dumps(object), strength, time))
+
+    def notice(self, object: str) -> None:
+        """The world knows from now on that this object is there. Its strength is kept."""
+        self._db.execute("UPDATE seen SET noticed = 1 WHERE object = ?", (json.dumps(object),))
+
+    def seen(self) -> dict[str, bool]:
+        """The id of each object of a shared storage whose strength is kept, and whether it is noticed."""
         with self._lock:
-            return {json.loads(id) for id, in self._db.execute("SELECT object FROM seen")}
+            return {json.loads(id): bool(noticed) for id, noticed in self._db.execute("SELECT object, noticed FROM seen")}
 
     def strength(self, object: str) -> float | None:
         row = self._row("SELECT strength FROM signals WHERE object = ?1 UNION ALL SELECT strength FROM seen WHERE object = ?1",
                         json.dumps(object))
         return None if row is None else row[0]
 
-    def seen_strengths(self, objects: list[str]) -> dict[str, float]:
+    def seen_as(self, objects: list[str]) -> dict[str, tuple[float, float | None]]:
+        """The strength and the time of those of some objects of which they are kept."""
         found = {}
         for start in range(0, len(objects), self.PAGE):
             asked = [json.dumps(id) for id in objects[start:start + self.PAGE]]
             with self._lock:
-                rows = self._db.execute(f"SELECT object, strength FROM seen WHERE object IN ({', '.join('?' * len(asked))})", asked)
-                found |= {json.loads(id): strength for id, strength in rows}
+                rows = self._db.execute(f"SELECT object, strength, time FROM seen WHERE object IN ({', '.join('?' * len(asked))})", asked)
+                found |= {json.loads(id): (strength, time) for id, strength, time in rows}
         return found
 
     def strongest_within(self, object: str) -> float | None:
@@ -409,8 +438,8 @@ class WorldStore:
 
     def forget_signals(self, objects: list[str]) -> None:
         """These objects are gone."""
-        for table, column in (("signals", "object"), ("seen", "object"), ("noted", "container")):
-            self._db.executemany(f"DELETE FROM {table} WHERE {column} = ?", [(json.dumps(id),) for id in objects])
+        for table in ("signals", "seen"):
+            self._db.executemany(f"DELETE FROM {table} WHERE object = ?", [(json.dumps(id),) for id in objects])
 
     def creation_numbers(self, objects: list[str]) -> dict[str, int]:
         """Which creation that of each object was, of those of which it is known."""
@@ -758,6 +787,31 @@ def _is_link(found: os.stat_result) -> bool:
     return stat.S_ISLNK(found.st_mode) or bool(getattr(found, "st_reparse_tag", 0) & _LINK_TAG)
 
 
+def _appeared_at(file: str, found: os.stat_result) -> float | None:
+    """When a file or directory was created, as its file system has it; None if it does not. Nothing that is done with the file changes it, unlike
+    the other times of a file."""
+    if (born := getattr(found, "st_birthtime", None)) is not None:
+        return born
+    if os.name == "nt":  # an earlier Python gives it under this name there
+        return found.st_ctime
+    return _born_on_linux(file) if sys.platform == "linux" else None
+
+
+def _born_on_linux(file: str) -> float | None:
+    """Python does not give this time on Linux; the call `statx` of the C library does, if the kernel and the file system know it."""
+    try:
+        statx = ctypes.CDLL(None, use_errno=True).statx
+    except (OSError, AttributeError):
+        return None
+    statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_char_p]
+    got = ctypes.create_string_buffer(256)  # `struct statx`: what was filled in is its first field, the time is at 80
+    here, follow_no_link, birth = -100, 0x100, 0x800
+    if statx(here, os.fsencode(file), follow_no_link, birth, got) != 0 or not struct.unpack_from("=I", got, 0)[0] & birth:
+        return None
+    seconds, nanoseconds = struct.unpack_from("=qI", got, 80)
+    return seconds + nanoseconds / 1e9
+
+
 @takes(optional={"text": "true to get text, which fails if the file is not UTF-8; without it, bytes"})
 def _read_file(me: Any, arguments: dict[str, Any]) -> bytes | str:
     as_text = arguments.get("text", False)
@@ -967,6 +1021,10 @@ class WorkDirectory:
     def containers(self, key: str) -> Iterator[str]:
         if self._is_directory(key):
             yield from (self._join(key, entry.name) for entry, found in self._entries(key) if stat.S_ISDIR(found.st_mode))
+
+    def appeared(self, key: str) -> Iterator[tuple[str, str, float | None]]:
+        if self._is_directory(key):
+            yield from ((entry.name, self._join(key, entry.name), _appeared_at(entry.path, found)) for entry, found in self._entries(key))
 
     def content(self, key: str) -> dict[str, Any]:
         found = self._found(key)

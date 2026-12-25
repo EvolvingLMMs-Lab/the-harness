@@ -60,7 +60,7 @@ import math
 import os
 import sqlite3
 import threading
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -171,6 +171,8 @@ class World:
         self._go_on, self._handing_over, self._handing_over_lock = go_on, set(), threading.RLock()
         self._changes: Changes | None = None  # of the change under way
         self._arriving, self._arriving_lock = False, threading.RLock()
+        # By the id of an object that others created: its strength and when it appeared, computed and not yet kept in the world's own storage.
+        self._computed: dict[str, tuple[float, float | None]] = {}
         self._held: set[int] = set()  # the numbers of arrivals that are given to a program with an external event (`_Held`)
         self._ways: tuple[int, LinkWays] | None = None  # with how many changes the world had had
         folder.mkdir(parents=True, exist_ok=True)
@@ -189,6 +191,13 @@ class World:
             raise
 
     def close(self) -> None:
+        if self._computed:
+            try:
+                with self._own.transaction():
+                    self._keep_computed()
+                    self._own.commit_only()
+            except (WorldError, sqlite3.Error, OSError) as err:
+                _LOG.info("the strengths of some files are computed again: %s", err)
         self._own.close()
 
     def __enter__(self) -> World:
@@ -548,12 +557,13 @@ class World:
     def _changing(self, held: _Held | None = None) -> Iterator[None]:
         """One change of the world as a whole, over all its storage: committed at the end, or undone."""
         with self._own.transaction():
-            self._changes = Changes()
+            self._changes, computed = Changes(), dict(self._computed)
             try:
                 self._begin_change()
                 yield
                 self._determine_strengths()
                 self._keep_arrivals(held)
+                self._keep_computed()
                 (ways, new), number = self._kept_link_ways(), self._own.changes()
                 if ways is not None:
                     ways.include(new)
@@ -563,11 +573,12 @@ class World:
                 if ways is not None:
                     self._ways = number + 1, ways
             except BaseException:
-                self._ways = None  # it can have what is undone
+                self._ways, self._computed = None, computed  # they can have what is undone
                 self._rollback()
                 raise
             finally:
                 self._changes = None
+            self._computed.clear()
             for backend in self._outside.values():
                 backend.commit()
 
@@ -722,7 +733,7 @@ class World:
         backend = self._backend(obj.backend)
         gone = {obj, *self._inside(obj)}
         if backend.shared:  # the world can know some in there that others have removed
-            gone |= {self._named(id) for id in self._own.seen() if id.startswith(obj.id + "/")}
+            gone |= {self._named(id) for id in self._known() if id.startswith(obj.id + "/")}
         backend.remove(obj.key)
         self._forget(gone)
 
@@ -740,6 +751,8 @@ class World:
         somewhere else now."""
         ids = {obj.id for obj in gone}
         self._own.forget_signals(sorted(ids))
+        for id in ids & self._computed.keys():
+            del self._computed[id]
         self._changes.remove(gone)
         for obj in [*(self._named(id) for id, _ in self._own.moved()), *self._changes.undetermined]:
             left = self._backend(obj.backend).location(obj.key)
@@ -767,16 +780,15 @@ class World:
     def _determine(self, container: WorldObject | None, created: list[tuple[WorldObject, int]], time: float | None) -> None:
         """The strengths of objects that are created together in a container, each with the number of its creation."""
         place, around = self.TOP_LEVEL if container is None else container.id, self._ids_around(container)
-        found, noted = signals.strengths([Creation(str(number), around, time) for _, number in created], self._own.seed(),
-                                         self._own.noted(place))
-        if noted is not None:
-            self._own.note(place, noted)
+        found = signals.strengths([Creation(str(number), around, time) for _, number in created], self._own.seed(),
+                                  self._others_in(container, {obj.id for obj, _ in created}))
         for (obj, number), strength in zip(created, found):
             backend = self._backend(obj.backend)
             if backend.shared:
-                self._own.see(obj.id, strength)
+                self._own.see(obj.id, strength, time)
+                self._computed.pop(obj.id, None)
                 continue
-            self._own.add_signal(number, obj.id, place, backend.location(obj.key) is not None, strength)
+            self._own.add_signal(number, obj.id, place, backend.location(obj.key) is not None, strength, time)
             self._note_within(container, strength)
 
     def _note_within(self, container: WorldObject | None, strength: float) -> None:
@@ -784,12 +796,51 @@ class World:
             container = self.container(container)
 
     def _strengths_of_others(self, objects: list[WorldObject], container: WorldObject | None) -> list[float]:
-        """The strengths of objects of a shared storage, all in one container. The world kept them for those that it created. When
-        and among what another was created nobody can look up later, so what goes into its strength is only what holds as long
-        as it is where it is, and it is the same whether or not the world has seen the object yet."""
-        kept, around, seed = self._own.seen_strengths([obj.id for obj in objects]), self._ids_around(container), self._own.seed()
-        return [kept[obj.id] if obj.id in kept else signals.strengths([Creation(obj.id, around, None)], seed, None)[0][0]
-                for obj in objects]
+        """The strengths of objects of a shared storage, all in one container. The world kept them for those that it created. That of another is
+        computed when it is asked for the first time, from when the storage says that it and those around it appeared, and stays from then on. So
+        it is the same whether the world has seen the object at once or sees it later."""
+        kept = self._computed | self._own.seen_as([obj.id for obj in objects])
+        if new := {obj.id for obj in objects if obj.id not in kept}:
+            times, around = self._appeared_in(container), self._ids_around(container)
+            creations = [Creation(id, around, times.get(id)) for id in sorted(new)]
+            for one, strength in zip(creations, signals.strengths(creations, self._own.seed(), self._others_in(container, new, times))):
+                self._computed[one.name] = kept[one.name] = strength, one.time
+        return [kept[obj.id][0] for obj in objects]
+
+    def _keep_computed(self) -> None:
+        """Keep the strengths that were computed, as part of the transaction under way."""
+        for id, (strength, time) in self._computed.items():
+            if self._exists(self._named(id)):
+                self._own.keep_strength(id, strength, time)
+
+    def _known(self) -> dict[str, bool]:
+        """The id of each object of a shared storage whose strength is known, and whether the world has noticed that it is there."""
+        return dict.fromkeys(self._computed, False) | self._own.seen()
+
+    def _appeared_in(self, container: WorldObject | None) -> dict[str, float | None]:
+        """When each object of a shared storage in a container appeared, by its id: as it is kept, and else as the storage says."""
+        found: dict[str, float | None] = {}
+        for name, key in self._storages_in(container)[1]:
+            try:
+                found |= {self._object(name, inside).id: time for step, inside, time in self._backend(name).appeared(key)
+                          if container is not None or self._at_top_level(step, before=name) is None}
+            except (OSError, WorldError) as err:
+                _LOG.info("%r cannot be looked at: %s", key, err)
+        kept = {id: self._computed[id] for id in found.keys() & self._computed.keys()} | self._own.seen_as(list(found))
+        return found | {id: time for id, (_, time) in kept.items() if time is not None}
+
+    def _others_in(self, container: WorldObject | None, but: set[str], shared: dict[str, float | None] | None = None,
+                   ) -> Callable[[float, float], Mapping[float, int]]:
+        """What `signals.strengths` asks: how many objects appeared in a container when, `but` for these. The same for every object, whichever
+        storage it is in. `shared` is what `_appeared_in` gives, if that is known."""
+        def others(after: float, until: float) -> Mapping[float, int]:
+            place, _ = self._storages_in(container)
+            found = Counter() if place is None else Counter(self._own.times_in(place, after, until))
+            found.update(time for id, time in (self._appeared_in(container) if shared is None else shared).items()
+                         if id not in but and time is not None and after < time <= until)
+            return found
+
+        return others
 
     def _strength(self, obj: WorldObject) -> float:
         self._determine_strengths()
@@ -808,16 +859,18 @@ class World:
     def _determine_earlier(self) -> None:
         """Determine the strengths of what was created in this world before it knew signals, or was in a storage before that was
         given to the world. All of it is done or, if it cannot be, the files stay as they are."""
-        earlier = self._own.lacks_signals()
         kept = [name for name, storage in self._backends() if not storage.shared]
-        if not earlier and not set(kept) - self._own.storages():
+        if self._own.format() == self._own.FORMAT and not set(kept) - self._own.storages():
             return
         try:
             with self._own.transaction():
-                if self._own.lacks_signals():  # and no other opening of it has done it meanwhile
+                found = self._own.format()  # another opening of it can have done it meanwhile
+                if found == 7:
                     self._own.add_signals()
                     self._adopt([name for name, _ in self._backends()])
                 else:
+                    if found == 8:
+                        self._own.add_times()
                     self._adopt([name for name in kept if name not in self._own.storages()])
                 self._own.commit_only()
         except Exception as err:
@@ -871,7 +924,7 @@ class World:
         with self._own.reading():
             if not self._signals_awaited():
                 return
-            known, storages = self._own.seen(), self._own.storages()
+            known, storages = self._known(), self._own.storages()
             differs = any(name not in storages or any(self._difference(name, known)) for name in shared)
         if differs:
             with self._changing():
@@ -882,7 +935,7 @@ class World:
     def _see(self, name: str, *, arrives: bool) -> None:
         """Note what is in a shared storage now. An object is created, for the world, when it is seen for the first time; without
         `arrives` what is there counts as having been there."""
-        new, gone = self._difference(name, self._own.seen())
+        new, gone = self._difference(name, self._known())
         if name not in self._own.storages():
             self._own.note_storage(name)
         self._forget({self._named(id) for id in gone})
@@ -891,14 +944,17 @@ class World:
             if obj not in self._changes.created:  # else its strength is determined with what was created with it
                 by_container[container].append(obj)
         for container, objects in by_container.items():
-            for obj, strength in zip(objects, self._strengths_of_others(objects, container)):
-                self._own.see(obj.id, strength)
+            self._strengths_of_others(objects, container)
+            for obj in objects:
+                if obj.id in self._computed:
+                    self._own.keep_strength(obj.id, *self._computed[obj.id])
+                self._own.notice(obj.id)
                 if arrives:
                     self._changes.create(obj)
 
-    def _difference(self, name: str, known: set[str]) -> tuple[dict[WorldObject, WorldObject | None], set[str]]:
-        """Each object in a shared storage whose id is not `known`, with its container, and the ids that are known of what is not there
-        any more."""
+    def _difference(self, name: str, known: dict[str, bool]) -> tuple[dict[WorldObject, WorldObject | None], set[str]]:
+        """Each object in a shared storage that is not noticed according to what is `known`, with its container, and the ids that are known of
+        what is not there any more."""
         storage, gone = self._backend(name), {id for id in known if id.startswith(name + "/")}
         new: dict[WorldObject, WorldObject | None] = {}
         ahead = [storage.top]
@@ -914,9 +970,8 @@ class World:
                 continue
             container = self._place(name) if key == storage.top else self._object(name, key)
             for obj in (self._object(name, found) for found in inside):
-                if obj.id in known:
-                    gone.discard(obj.id)
-                else:
+                gone.discard(obj.id)
+                if not known.get(obj.id):
                     new[obj] = container
             ahead += containers
         return new, gone

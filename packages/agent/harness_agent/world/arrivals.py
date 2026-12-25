@@ -39,7 +39,7 @@ class Creation(NamedTuple):
 
     name: str  # which creation it is; no other in the world has the name
     containers: tuple[str, ...]  # the ids of the objects around it, from its container outwards
-    time: float | None  # what the clock of the world showed; None if that is not known, or not known any more
+    time: float | None  # when it appeared: what the clock of the world showed, or of what the world did not create, what its storage says; None if unknown
 
 
 class Arrival(NamedTuple):

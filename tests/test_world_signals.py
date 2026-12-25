@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,7 +27,8 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.app import AGENT, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, exchanged, natives
 from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, NoSuchObject, OtherFormat, Refused, WorkDirectory, World, WorldError,
-                                 objects, signals)
+                                 backends, objects, signals)
+from harness_agent.world.arrivals import Creation
 from harness_agent.world.programs import Own
 from test_agent_app import AppCase
 from test_world_events import CANCEL, EventCase, noting, starting
@@ -686,6 +688,15 @@ class FileTests(SignalCase):
         self.w.begin()
         self.assertEqual(self.seen("/a"), ["/new"])
 
+    def test_one_whose_strength_was_asked_for_arrives_all_the_same(self):
+        self.begun(a=ANY)
+        self.do("/a", "wait")
+        (self.dir / "new").write_bytes(b"")
+        strength = self.w.strength(self.w.resolve("/new"))
+        self.reopen()  # which keeps it
+        self.w.begin()
+        self.assertEqual([(value["object"]["path"], value["strength"]) for value in self.values("/a")], [("/new", strength)])
+
     def test_a_file_is_its_place(self):
         self.begun(a=ANY, maker=having(make=source("for n in range(9):\n    me.create_at_top_level('f' + str(n), {'data': 'x'.encode()})")))
         self.do("/maker", "make")
@@ -742,6 +753,90 @@ class FileTests(SignalCase):
             self.assertIn("/new", [self.w.path(obj) for obj, _ in self.w.signals(None)])
         self.tick()
         self.assertEqual(self.seen("/a"), ["/new"])
+
+
+class FileStrengthTests(SignalCase):
+    """The strength of what a command makes is computed as that of every other object, from when the objects in a place appeared."""
+
+    def crowded(self, times):
+        """A world where the file system says of the files with these names that they appeared at these times, and nothing is drawn."""
+        for patch in (mock.patch.object(backends, "_appeared_at", lambda file, _found: times.get(os.path.basename(file))),
+                      mock.patch.object(signals, "_drawn", lambda seed, name: 0.0)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_what_a_command_makes_is_as_strong_as_what_a_program_makes(self):
+        """As many objects at the same times in two places like each other: the ones made by programs, the others by a command."""
+        made = source("for name in a['names']:\n    me.create(name)")
+        self.begun(box=having(make=made))
+        self.world_clock.now = NOW
+        times = {f"n{number}": NOW + 60.0 * (number // 3) for number in range(12)}
+        self.crowded(times)
+        (self.dir / "folder").mkdir()
+        for start in range(0, 12, 3):
+            self.world_clock.now = NOW + 60 * (start // 3)
+            self.do("/box", "make", names=[f"n{number}" for number in range(start, start + 3)])
+        for name in times:
+            (self.dir / "folder" / name).write_bytes(b"")
+        by_program = [self.w.strength(self.w.resolve(f"/box/{name}")) for name in times]
+        self.assertEqual([self.w.strength(self.w.resolve(f"/folder/{name}")) for name in times], by_program)
+        self.assertEqual(len(set(by_program)), 4)
+        self.assertEqual(by_program, sorted(by_program, reverse=True))
+
+    def test_files_and_objects_in_one_place_count_for_each_other(self):
+        self.begun(box=having(make=source("me.create_at_top_level(a['name'], {'data': 'x'.encode()} if a['file'] else {})")))
+        self.crowded({f"f{n}": NOW + 1.0 for n in range(9)} | {"last": NOW + 3.0})
+        self.world_clock.now = NOW
+        self.do("/box", "make", name="before", file=False)
+        for n in range(9):
+            (self.dir / f"f{n}").write_bytes(b"")
+        self.world_clock.now = NOW + 2
+        self.do("/box", "make", name="object", file=False)
+        self.world_clock.now = NOW + 2 + signals.CROWD_COUNTED
+        self.do("/box", "make", name="later", file=True)
+        strength = {name: self.w.strength(self.w.resolve(f"/{name}")) for name in ("before", "f0", "object", "later")}
+        self.assertGreater(strength["before"], strength["f0"])
+        self.assertGreater(strength["f0"], strength["object"])
+        self.assertEqual(strength["later"], strength["before"])
+        (self.dir / "last").write_bytes(b"")
+        self.assertLess(self.w.strength(self.w.resolve("/last")), strength["object"])
+
+    def test_it_is_the_same_whether_a_file_is_seen_early_or_late(self):
+        """With the times that the file system itself gives."""
+        self.begun(a=ANY)
+        shutil.copytree(self.base / "world", self.base / "late")  # another opening of what was the same world
+        early = []
+        self.do("/a", "wait")
+        for number in range(8):
+            (self.dir / "src" / f"made{number}").write_bytes(b"x")
+            time.sleep(0.02)
+            self.w.event_occurred(CLOCK_EVENT)
+            early.append(self.w.strength(self.w.resolve(f"/src/made{number}")))
+        with self.world("late", top_level={"work": WorkDirectory(self.dir)}) as other:
+            self.assertEqual([other.strength(other.resolve(f"/src/made{number}")) for number in range(8)], early)
+            with mock.patch.object(signals, "_drawn", lambda seed, name: 0.0):
+                (self.dir / "src" / "crowd").write_bytes(b"")
+                self.assertLess(other.strength(other.resolve("/src/crowd")), signals.START - signals.LAYER)  # the others count
+
+    def test_it_stays_when_what_is_beside_it_is_removed(self):
+        self.begun(a=ANY)
+        for number in range(30):
+            (self.dir / f"n{number}").write_bytes(b"")
+        time.sleep(0.02)
+        (self.dir / "one").write_bytes(b"")
+        obj, still = self.w.resolve("/one"), self.disk()
+        before = self.w.strength(obj)
+        self.assertEqual(self.disk(), still)  # reading it changes nothing
+        for number in range(30):
+            (self.dir / f"n{number}").unlink()
+        self.assertEqual(self.w.strength(obj), before)
+        self.reopen()
+        self.assertEqual(self.w.strength(obj), before)
+        self.do("/a", "wait")
+        self.w.event_occurred(CLOCK_EVENT)
+        self.assertEqual((self.seen("/a"), self.w.strength(obj)), ([], before))
+        fresh = signals.strengths([Creation(obj.id, (), 0.0)], self.w._own.seed(), lambda after, until: {})
+        self.assertNotEqual(fresh, [before])  # what it would be now
 
 
 class ManyObjectsTests(SignalCase):
@@ -803,8 +898,8 @@ stand_in = types.ModuleType("harness_agent.world.signals")
 exec("""
 MOST = 30.0
 
-def strengths(creations, seed, noted):
-    return [30.0 for _ in creations], None
+def strengths(creations, seed, others):
+    return [30.0 for _ in creations]
 
 def received(strength, distance):
     return max(0.0, strength - 4 * distance)
@@ -840,12 +935,22 @@ class ReplaceableTests(unittest.TestCase):
 
 
 def as_format_7(folder):
-    """Take from the file of a world what this version adds to it."""
+    """Take from the file of a world what came after format 7."""
     with contextlib.closing(sqlite3.connect(folder / "world.db", isolation_level=None)) as db:
-        for table in ("creations", "signals", "seen", "noted", "storages", "arrivals"):
+        for table in ("creations", "signals", "seen", "storages", "arrivals"):
             db.execute(f"DROP TABLE {table}")
         db.execute("PRAGMA user_version=7")
         db.execute("VACUUM")
+
+
+def as_format_8(folder):
+    """Take from the file of a world what came after format 8."""
+    with contextlib.closing(sqlite3.connect(folder / "world.db", isolation_level=None)) as db:
+        db.execute("DROP INDEX appeared_in")
+        for column in ("signals DROP COLUMN time", "seen DROP COLUMN time", "seen DROP COLUMN noticed"):
+            db.execute(f"ALTER TABLE {column}")
+        db.execute("CREATE TABLE noted (container TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("PRAGMA user_version=8")
 
 
 class EarlierWorldCase(SignalCase):
@@ -889,7 +994,7 @@ class UpgradeTests(EarlierWorldCase):
         found = self.strengths()
         self.assertEqual({path for path in found if path.startswith(("/a", "/app"))},
                          {"/a", "/app", "/app/chat", "/app/chat/later", *(f"/app/chat/{n}" for n in range(5))})
-        self.assertEqual(self.w._own._db.execute("PRAGMA user_version").fetchone(), (8,))
+        self.assertEqual(self.w._own._db.execute("PRAGMA user_version").fetchone(), (9,))
         self.assertLessEqual({"/a", "/app/chat/later"}, {self.w.path(obj) for obj, _ in self.w.signals(None)})
         names = [self.w.path(self.w._named(json.loads(id))) for id, in self.w._own._db.execute("SELECT object FROM signals ORDER BY number")]
         self.assertEqual([name for name in names if name.startswith("/app/chat/")], [*(f"/app/chat/{n}" for n in range(5)), "/app/chat/later"])
@@ -926,7 +1031,7 @@ class UpgradeTests(EarlierWorldCase):
         self.assertIn("/app/chat/later", self.strengths())
 
     def test_a_format_this_version_does_not_know_is_left(self):
-        for number in (6, 9):
+        for number in (6, 10):
             with contextlib.closing(sqlite3.connect(self.base / "world" / "world.db", isolation_level=None)) as db:
                 db.execute(f"PRAGMA user_version={number}")
             before = self.disk()
@@ -936,6 +1041,24 @@ class UpgradeTests(EarlierWorldCase):
                 self.opened()
             store.close()
             self.assertEqual(self.disk(), before)
+
+
+class Format8Tests(SignalCase):
+    def test_the_strengths_stay_and_the_times_are_those_of_the_records(self):
+        self.begun(box=ANY)
+        self.world_clock.now = NOW
+        with mock.patch.object(signals, "_drawn", lambda seed, name: 0.0):
+            for number in range(5):
+                self.do("/box", "make", name=str(number))
+            self.do("/box", "wait")
+            before = self.strengths()
+            self.w.close()
+            as_format_8(self.base / "world")
+            self.w = self.world(top_level={"work": WorkDirectory(self.dir)})
+            self.assertEqual(self.w._own._db.execute("PRAGMA user_version").fetchone(), (9,))
+            self.assertEqual(self.strengths(), before)
+            self.do("/box", "make", name="more")
+            self.assertLess(self.w.strength(self.w.resolve("/box/more")), before["/box/4"])  # the five before it count
 
 
 class RecordedTimesTests(EarlierWorldCase):

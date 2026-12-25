@@ -114,6 +114,9 @@ class Records:
     def containers(self, key):
         return iter(self.counts if key == "all" else ())
 
+    def appeared(self, key):
+        return iter(())  # it does not know that of any
+
     def content(self, key):
         return {"text": key}
 
