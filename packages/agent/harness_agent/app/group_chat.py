@@ -1,15 +1,20 @@
-"""The group chat: the groups the agent joined or asked to join, and a group contains its messages.
+"""The group chat: the groups the agent is or was in or asked to join, and a group contains its messages.
 
 A group is known by its platform and what the platform calls it, `{"platform": text, "group": text}`. It is
 `/App/group_chat/<group>` (`group_name`), a message in it `/App/group_chat/<group>/<number>`, numbered from 1 in the
-order they were created. Whether the agent joined a group is a part of the content of the group, its `state`. The
+order they were created. Whether the agent is in a group is a part of the content of the group, its `state`. The
 programs `send`, `read`, `join` and `leave` of the group chat are for every object. The other programs are steps of
 these and of what the App hands in, and only the object that needs a step may call it.
 
 The group chat sends out `MESSAGE`, with the content `{"group": group, "message": fields}`, and `JOIN` and `LEAVE`, with
-`{"group": group}`; `object` is the message or the group. External events for it: `MESSAGE` with the same content, which
-a participant sent in a group the agent is in; and `SENT` or `NOT_SENT` for what was sent out. A group that was to be
-joined is so with `SENT`, and one that was to be left is left with it; with `NOT_SENT` it is as it was before.
+`{"group": group}`; `object` is the message or the group. External events for it:
+
+- `MESSAGE` with the same content, which a participant sent in a group. A platform hands on only what is sent in the
+  groups the agent is in, so the agent is in that one, whatever was known before.
+- `SENT` or `NOT_SENT` for what was sent out. A group that was to be joined is so with `SENT`, and one that was to be left is
+  left with it; with `NOT_SENT` it is as it was before.
+- `JOINED` and `NOT_JOINED` with `{"group": group}`, and a `reason` if there is one: the agent is in the group now, or no
+  longer, whoever brought that about.
 """
 
 from __future__ import annotations
@@ -25,14 +30,13 @@ NAME = "group_chat"
 JOIN = "join"
 LEAVE = "leave"
 
-# The states of a group.
-JOINING = "joining"
 JOINED = "joined"
-LEAVING = "leaving"
 NOT_JOINED = "not joined"
 
-# What a state becomes with `SENT` and with `NOT_SENT`.
-_BECOMES = {JOINING: {SENT: JOINED, NOT_SENT: NOT_JOINED}, LEAVING: {SENT: NOT_JOINED, NOT_SENT: JOINED}}
+# The states of a group, besides `JOINED` and `NOT_JOINED`. The agent is in a group until it has left it.
+JOINING = "joining"
+LEAVING = "leaving"
+_IN = (JOINED, LEAVING)
 
 
 def group_name(group: Any) -> str:
@@ -78,9 +82,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _join(me: Any, arguments: dict[str, Any]) -> str:
     """Join a `group`. Gives the path of the group."""
-    name = group_name(arguments["group"])
-    if me.path(name) is None:
-        me.create(name, _group(arguments["group"], me.id()))
+    name = _group_of(me, arguments["group"])
     me.call(name, "join")
     return me.path(name)
 
@@ -94,16 +96,27 @@ def _leave(me: Any, arguments: dict[str, Any]) -> str:
 
 def _receive(me: Any, value: dict[str, Any]) -> None:
     """Take what an external event brought."""
-    if value["kind"] == MESSAGE:
-        me.call(_known(me, value["content"]["group"]), "receive",
-                {"content": value["content"]["message"], "sender": value["participant"]})
-    elif value["kind"] in (SENT, NOT_SENT):
+    kind, content = value["kind"], value["content"]
+    if kind == MESSAGE:
+        me.call(_group_of(me, content["group"]), "receive", {"content": content["message"], "sender": value["participant"]})
+    elif kind in (SENT, NOT_SENT):
         path = me.path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
             raise ValueError(f"the group chat contains no {value['object']!r}")
-        me.call(path, "settle", {"state": value["kind"], "reason": (value["content"] or {}).get("reason")})
+        me.call(path, "settle", {"state": kind, "reason": (content or {}).get("reason")})
+    elif kind in (JOINED, NOT_JOINED):
+        name = _group_of(me, content["group"]) if kind == JOINED else _known(me, content["group"])
+        me.call(name, "settle", {"state": kind, "reason": content.get("reason")})
     else:
-        raise ValueError(f"nothing of the kind {value['kind']!r} happens to the group chat")
+        raise ValueError(f"nothing of the kind {kind!r} happens to the group chat")
+
+
+def _group_of(me: Any, group: Any) -> str:
+    """The name of the object of a group, which is created if there is none."""
+    name = group_name(group)
+    if me.path(name) is None:
+        me.create(name, _group(group, me.id()))
+    return name
 
 
 def _known(me: Any, group: Any) -> str:
@@ -130,37 +143,55 @@ def _ask(me: Any, before: str, state: str, kind: str) -> None:
     if own["state"] != before:
         raise ValueError(f"the group is {own['state']}")
     own.pop("reason", None)
-    me.change(own | {"state": state})
+    me.change(own | {"state": state, "asked": kind})
     me.send(exchanged(NAME, kind, content={"group": own["group"]}, object=me.path()))
 
 
 def _settle_group(me: Any, arguments: dict[str, Any]) -> None:
-    """What became of joining or leaving."""
-    own = me.content()
-    if own["state"] not in _BECOMES:
-        raise ValueError(f"the group is neither being joined nor left: it is {own['state']}")
-    reason = arguments["reason"]
-    me.change(own | {"state": _BECOMES[own["state"]][arguments["state"]]} | ({} if reason is None else {"reason": reason}))
+    """Whether the agent is in the group now: what became of joining or leaving it, or what the platform says of its
+    own accord."""
+    own, reason = me.content(), arguments["reason"]
+    settled = _settled(own, arguments["state"]) | ({} if reason is None else {"reason": reason})
+    if settled != own:
+        me.change(settled)
+
+
+def _settled(own: dict[str, Any], kind: str) -> dict[str, Any]:
+    """The content of a group after `SENT`, `NOT_SENT`, `JOINED` or `NOT_JOINED`. The latter two can come before what became
+    of joining or leaving, so that is still awaited, as `asked`, after them."""
+    own, state = dict(own), own["state"]
+    if kind in (JOINED, NOT_JOINED):
+        if (kind == JOINED) == (state in _IN):
+            return own
+        own.pop("reason", None)  # of what is over
+        return own | {"state": kind}
+    asked = own.pop("asked", None)
+    if asked is None:
+        raise ValueError(f"the group is neither being joined nor left: it is {state}")
+    if kind == SENT:
+        return own | {"state": JOINED if asked == JOIN else NOT_JOINED}
+    return own | {"state": {JOINING: NOT_JOINED, LEAVING: JOINED}.get(state, state)}
 
 
 def _receive_message(me: Any, arguments: dict[str, Any]) -> None:
-    """A message that a participant sent. The agent is in a group until it has left it."""
+    """A message that a participant sent, which came in because the agent is in the group."""
     participant_name(arguments["sender"])  # it is one
-    _create_message(me, arguments["content"], arguments["sender"], RECEIVED, (JOINED, LEAVING))
+    _create_message(me, _settled(me.content(), JOINED), arguments["content"], arguments["sender"], RECEIVED)
 
 
 def _send_message(me: Any, arguments: dict[str, Any]) -> str:
-    path = _create_message(me, arguments["content"], arguments["sender"], SENDING, (JOINED,))
-    me.send(exchanged(NAME, MESSAGE, content={"group": me.content()["group"], "message": arguments["content"]}, object=path))
+    own = me.content()
+    if own["state"] != JOINED:
+        raise ValueError(f"the group is {own['state']}")
+    path = _create_message(me, own, arguments["content"], arguments["sender"], SENDING)
+    me.send(exchanged(NAME, MESSAGE, content={"group": own["group"], "message": arguments["content"]}, object=path))
     return path
 
 
-def _create_message(me: Any, content: Any, sender: dict[str, str], state: str, only_when: tuple[str, ...]) -> str:
+def _create_message(me: Any, own: dict[str, Any], content: Any, sender: dict[str, str], state: str) -> str:
+    """Create a message, and have the group be what `own` says with one more."""
     if not isinstance(content, dict) or not isinstance(content.get("text"), str):
         raise ValueError("the content of a message is named fields, one of them its text")
-    own = me.content()
-    if own["state"] not in only_when:
-        raise ValueError(f"the group is {own['state']}")
     number = own["messages"] + 1
     me.change(own | {"messages": number})
     me.create(str(number), _message({"sender": sender, "content": content, "time": me.time(), "state": state}, me.id("..")))
