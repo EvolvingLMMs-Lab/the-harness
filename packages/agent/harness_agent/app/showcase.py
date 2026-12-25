@@ -10,6 +10,7 @@ External events for the showcase: `WORK`, a participant published a work, whose 
 `COMMENT`, a participant commented on the work that `object` names, with the text as the content; and `SENT` or
 `NOT_SENT` for a work or a comment that was sent out. The showcase sends out both kinds, a work with the path of the
 object in place of the body if it is one, and a comment with the path of its own, which begins with that of the work.
+The object of each event is the work or the comment.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only
-from harness_agent.app.exchange import NOT_SENT, SENT, exchanged, participant_name
+from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "showcase"
 WORK = "work"
@@ -98,29 +99,34 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"works": works, "before": before}
 
 
-def _receive(me: Any, value: dict[str, Any]) -> None:
-    """Take what an external event brought."""
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    """Take what an external event brought. Gives its kind and the work or the comment."""
     kind, participant, content = value["kind"], value["participant"], value["content"]
     if kind in (WORK, COMMENT):
         participant_name(participant)  # it is one
         _check(content, ("title", "kind", "body") if kind == WORK else ("text",))
         if kind == WORK:
-            _create_work(me, content | {"body": _text(content, "body", empty=True)}, participant, PUBLISHED)
+            event = event_key(value)
+            path = me.path(created_for(me.content(), event)
+                           or _create_work(me, content | {"body": _text(content, "body", empty=True)}, participant, PUBLISHED, event))
         else:
-            me.call(_name(me, value["object"]), "receive", {"text": _text(content, "text"), "commenter": participant})
+            path = me.call(_name(me, value["object"]), "receive",
+                           {"comment": {"text": _text(content, "text"), "commenter": participant}, "event": event_key(value)})
     elif kind in (SENT, NOT_SENT):
-        me.call(_inside(me, value["object"]), "settle", {"kind": kind, "reason": (content or {}).get("reason")})
+        path = _inside(me, value["object"])
+        me.call(path, "settle", {"kind": kind, "reason": (content or {}).get("reason")})
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to the showcase")
+    return {"kind": kind, "object": path}
 
 
-def _create_work(me: Any, content: dict[str, Any], publisher: dict[str, str], state: str) -> str:
+def _create_work(me: Any, content: dict[str, Any], publisher: dict[str, str], state: str, event: str | None = None) -> str:
     """Create a work and give its name."""
     for name in content.keys() | {"title", "kind"}:
         _text(content, name, empty=name == "body")
     own = me.content()
     number = own["works"] + 1
-    me.change(own | {"works": number})
+    me.change(remembering(own | {"works": number}, event, str(number)))
     me.create(str(number), _work(content | {"publisher": publisher, "time": me.time(), "state": state}, me.id()))
     return str(number)
 
@@ -155,14 +161,17 @@ def _send_comment(me: Any, arguments: dict[str, Any]) -> str:
     return path
 
 
-def _receive_comment(me: Any, arguments: dict[str, Any]) -> None:
-    _create_comment(me, arguments, RECEIVED)
+def _receive_comment(me: Any, arguments: dict[str, Any]) -> str:
+    event = arguments["event"]
+    if name := created_for(me.content(), event):
+        return me.path(name)
+    return _create_comment(me, arguments["comment"], RECEIVED, event)
 
 
-def _create_comment(me: Any, fields: dict[str, Any], state: str) -> str:
+def _create_comment(me: Any, fields: dict[str, Any], state: str, event: str | None = None) -> str:
     own = me.content()
     number = own["comments"] + 1
-    me.change(own | {"comments": number})
+    me.change(remembering(own | {"comments": number}, event, str(number)))
     me.create(str(number), _comment(fields | {"time": me.time(), "state": state}, me.id("..")))
     return me.path(str(number))
 

@@ -6,7 +6,7 @@ messages; both are for every object. The other programs are steps of these and o
 the object that needs a step may call it.
 
 External events for the chat: `MESSAGE`, a participant sent a message, whose fields are the content; and `SENT` or
-`NOT_SENT` for a message that was sent out. The chat sends out `MESSAGE`.
+`NOT_SENT` for a message that was sent out. The object of each is the message. The chat sends out `MESSAGE`.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only
-from harness_agent.app.exchange import NOT_SENT, SENT, exchanged, participant_name
+from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "chat"
 MESSAGE = "message"
@@ -57,10 +57,11 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"messages": [], "before": None} if me.path(name) is None else me.call(name, "read", asked)
 
 
-def _receive(me: Any, value: dict[str, Any]) -> None:
-    """Take what an external event brought."""
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    """Take what an external event brought. Gives its kind and the message."""
     if value["kind"] == MESSAGE:
-        me.call(_conversation_with(me, value["participant"]), "receive", {"content": value["content"]})
+        path = me.call(_conversation_with(me, value["participant"]), "receive",
+                       {"content": value["content"], "event": event_key(value)})
     elif value["kind"] in (SENT, NOT_SENT):
         path = me.path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
@@ -68,6 +69,7 @@ def _receive(me: Any, value: dict[str, Any]) -> None:
         me.call(path, "settle", {"state": value["kind"], "reason": (value["content"] or {}).get("reason")})
     else:
         raise ValueError(f"nothing of the kind {value['kind']!r} happens to the chat")
+    return {"kind": value["kind"], "object": path}
 
 
 def _conversation_with(me: Any, participant: Any) -> str:
@@ -81,8 +83,11 @@ def _conversation_with(me: Any, participant: Any) -> str:
 # Programs of a conversation.
 
 
-def _receive_message(me: Any, arguments: dict[str, Any]) -> None:
-    _create_message(me, arguments["content"], me.content()["participant"], RECEIVED)
+def _receive_message(me: Any, arguments: dict[str, Any]) -> str:
+    own, event = me.content(), arguments["event"]
+    if name := created_for(own, event):
+        return me.path(name)
+    return _create_message(me, arguments["content"], own["participant"], RECEIVED, event)
 
 
 def _send_message(me: Any, arguments: dict[str, Any]) -> str:
@@ -91,12 +96,12 @@ def _send_message(me: Any, arguments: dict[str, Any]) -> str:
     return path
 
 
-def _create_message(me: Any, content: Any, sender: dict[str, str], state: str) -> str:
+def _create_message(me: Any, content: Any, sender: dict[str, str], state: str, event: str | None = None) -> str:
     if not isinstance(content, dict) or not isinstance(content.get("text"), str):
         raise ValueError("the content of a message is named fields, one of them its text")
     own = me.content()
     number = own["messages"] + 1
-    me.change(own | {"messages": number})
+    me.change(remembering(own | {"messages": number}, event, str(number)))
     me.create(str(number), _message({"sender": sender, "content": content, "time": me.time(), "state": state}, me.id("..")))
     return me.path(str(number))
 

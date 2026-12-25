@@ -1,67 +1,129 @@
-"""The Terminal: it executes commands in the agent's work directory, and contains nothing.
+"""The Terminal: it has commands executed in the agent's work directory, and contains nothing.
 
-The files of the work directory are themselves objects of the top level. A command that reads or writes one does what the
-programs of that object do, by way of the file system, and a file it makes is an object as soon as it is there. The
-record of an execution of `execute` has the command and what became of it.
+A command is executed outside the world, and several can be at the same time. What the Terminal knows of each is a value
+in its own content, `commands`: the `number` of the command, counted from 1, the `command`, the `seconds` it is given, the
+`time` it was started, its `state`, and once that is `ENDED` or `FAILED` the `exit_code`, the `output`, as `left_out` how many
+characters were left out of the middle of the output, and the `reason` why it was not executed to its end. Only the last
+`KEPT` are there.
 
-The program is for every object. How a command is executed is given by the code that opens the world (`natives_with`);
-this file has no way to do it. No external event is for the Terminal, and it sends out nothing.
+The files of the work directory are themselves objects of the top level. A command that reads or writes one does at that
+moment what the programs of that object do, by way of the file system, and a file it makes is an object as soon as it is
+there.
+
+The programs `execute` and `read` are for every object. The Terminal sends out `EXECUTE`, with the content
+`{"number": number, "command": text, "seconds": number}`. External events for it: `ENDED`, the command was executed to its
+end, with the content `{"number": number, "exit_code": number, "output": text}`; and `FAILED`, it was not executed or it was
+stopped, as when its seconds were over, with `{"number": number, "reason": text}` and the `output` if there is some. In all of
+them `object` is the Terminal. What `receive` gives also has the number, as `command`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from functools import partial
-from pathlib import Path
 from typing import Any
 
-from harness_agent.app.component import ANYONE, Component, having, native
-from harness_agent.world.backends import Native
+from harness_agent.app.component import ANYONE, Component, having, native, only
+from harness_agent.app.exchange import exchanged
 
 NAME = "terminal"
+EXECUTE = "execute"
+ENDED = "ended"
+FAILED = "failed"
+
+# The state of a command, besides `ENDED` and `FAILED`.
+STARTED = "started"
 
 SECONDS = 120  # for a command, if the caller does not say
 SECONDS_AT_MOST = 600
-OUTPUT = 30_000  # characters of the output that are given
-
-Run = Callable[[str, str, float], tuple[int | None, str]]
-
-
-def natives_with(run: Run | None = None, directory: Path | str | None = None) -> dict[str, Native]:
-    """The native program of the Terminal, for `ObjectStore(file, natives() | natives_with(...))`.
-
-    `run(command, directory, seconds)` executes a command in a directory and gives its exit code and its output; the
-    code is None if it was not over after so many seconds and was ended. It raises what went wrong if the command could
-    not be executed. `directory` is the work directory whose files are objects of this world. Without both the program
-    fails. The world is held until the command is over.
-    """
-    return {"terminal.execute": partial(_execute, run, directory)}
+KEPT = 50  # commands
+OUTPUT = 30_000  # characters of an output that are kept
+COMMAND = 30_000  # characters of a command at most: it is kept whole
+READ = 20  # commands at once, if the reader does not say
 
 
-def _terminal(_app: str) -> dict[str, Any]:
-    return having(execute=(native("terminal.execute"), ANYONE))
+def _terminal(app: str) -> dict[str, Any]:
+    return {"last": 0, "commands": []} | having(
+        execute=(native("terminal.execute"), ANYONE), read=(native("terminal.read"), ANYONE),
+        receive=(native("terminal.receive"), only(app)))
 
 
-def _execute(run: Run | None, directory: Path | str | None, me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Execute a `command`, for at most so many `seconds`. Gives the `exit_code`, the `output`, and as `left_out` how many
-    characters were left out of its middle; if the command was not executed to its end, the code is None and `failed`
-    says why, otherwise `failed` is None."""
-    if unknown := set(arguments) - {"command", "seconds"}:
-        raise ValueError(f"a command is not executed with {', '.join(sorted(unknown))}")
+def _execute(me: Any, arguments: dict[str, Any]) -> int:
+    """Execute a `command`, for at most so many `seconds`. Gives its number, by which `read` tells what became of it."""
+    _check(arguments, "command", "seconds")
     command, seconds = arguments["command"], arguments.get("seconds", SECONDS)
-    if not isinstance(command, str) or not command.strip():
-        raise ValueError("the command is text and not empty")
+    if not isinstance(command, str) or not command.strip() or len(command) > COMMAND:
+        raise ValueError(f"the command is text, not empty, and of at most {COMMAND} characters")
     if type(seconds) not in (int, float) or not 0 < seconds <= SECONDS_AT_MOST:
         raise ValueError(f"the seconds are a number up to {SECONDS_AT_MOST}")
-    if run is None or directory is None:
-        raise ValueError("this Terminal was given nothing to execute commands with")
-    try:
-        code, output = run(command, str(directory), seconds)
-        failed = f"timed out after {seconds} seconds" if code is None else None
-    except Exception as err:  # it may have done something: that it was tried stays on record
-        code, output, failed = None, "", str(err) or type(err).__name__
+    own = me.content()
+    number, commands = own["last"] + 1, own["commands"]
+    if len(commands) >= KEPT:  # one that is not over is kept for what will become of it, unless there are no others
+        oldest = next((one for one in commands if one["state"] != STARTED), commands[0])
+        commands = [one for one in commands if one is not oldest]
+    started = {"number": number, "command": command, "seconds": seconds, "time": me.time(), "state": STARTED}
+    me.change(own | {"last": number, "commands": [*commands, started]})
+    me.send(exchanged(NAME, EXECUTE, content={"number": number, "command": command, "seconds": seconds}, object=me.path()))
+    return number
+
+
+def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Everything that is known of the command with a `number`. Without one the last `commands`, the earliest of them first
+    and without their output: at most `limit`, and only those with a lower number than `before`. `before` in the result is
+    what to give for those that precede, None if there are no more."""
+    commands = me.content()["commands"]
+    if "number" in arguments:
+        _check(arguments, "number")
+        return commands[_place(commands, arguments["number"])]
+    _check(arguments, "before", "limit")
+    before, limit = arguments.get("before"), arguments.get("limit", READ)
+    if type(limit) is not int or not 1 <= limit <= KEPT:
+        raise ValueError(f"the limit is a number from 1 to {KEPT}")
+    if before is not None and type(before) is not int:
+        raise ValueError("before is the number of a command")
+    asked = [one for one in commands if before is None or one["number"] < before]
+    found = [{name: value for name, value in one.items() if name != "output"} for one in asked[-limit:]]
+    return {"commands": found, "before": found[0]["number"] if len(asked) > limit else None}
+
+
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    """Take what an external event brought: write down what became of a command."""
+    kind, content = value["kind"], value["content"]
+    if kind not in (ENDED, FAILED):
+        raise ValueError(f"nothing of the kind {kind!r} happens to the Terminal")
+    if me.path(value["object"]) != me.path():
+        raise ValueError(f"{value['object']!r} is not the Terminal")
+    own = me.content()
+    commands = own["commands"]
+    place = _place(commands, content["number"])
+    if commands[place]["state"] != STARTED:
+        raise ValueError(f"the command is not being executed: it is {commands[place]['state']}")
+    code, output, reason = None, content.get("output", ""), None
+    if kind == ENDED:
+        code, output = content["exit_code"], content["output"]
+        if type(code) is not int:
+            raise ValueError("the exit code is a number")
+    else:
+        reason = content["reason"]
+        if not isinstance(reason, str) or not reason:
+            raise ValueError("the reason is text and not empty")
+        reason, _ = _shortened(reason)
+    if not isinstance(output, str):
+        raise ValueError("the output is text")
     output, left_out = _shortened(output)
-    return {"exit_code": code, "output": output, "left_out": left_out, "failed": failed}
+    commands[place] |= {"state": kind, "exit_code": code, "output": output, "left_out": left_out, "reason": reason}
+    me.change(own | {"commands": commands})
+    return {"kind": kind, "object": me.path(), "command": content["number"]}
+
+
+def _place(commands: list[dict[str, Any]], number: Any) -> int:
+    for place, one in enumerate(commands):
+        if type(number) is int and one["number"] == number:
+            return place
+    raise ValueError(f"the Terminal has no command {number!r}, or no longer")
+
+
+def _check(given: dict[str, Any], *known: str) -> None:
+    if unknown := set(given) - set(known):
+        raise ValueError(f"not among {', '.join(known)}: {', '.join(sorted(unknown))}")
 
 
 def _shortened(output: str) -> tuple[str, int]:
@@ -73,5 +135,8 @@ def _shortened(output: str) -> tuple[str, int]:
     return f"{output[:half]}\n[{left_out} characters left out]\n{output[-half:]}", left_out
 
 
-# `receive` names no program it has, so every external event for the Terminal is refused.
-TERMINAL = Component(NAME, _terminal, "receive", natives_with())
+TERMINAL = Component(NAME, _terminal, "receive", {
+    "terminal.execute": _execute,
+    "terminal.read": _read,
+    "terminal.receive": _receive,
+})

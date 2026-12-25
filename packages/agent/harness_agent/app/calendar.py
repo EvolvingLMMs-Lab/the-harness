@@ -8,7 +8,8 @@ An entry itself waits for the clock to reach its time. The program executed then
 came due and, if it repeats, waits for the next time.
 
 External events for the calendar: `CREATE`, `CHANGE` and `REMOVE`, a participant did that with an entry. The content is
-what the program of that name is given, except for the entry, which `object` names. The calendar sends nothing out.
+what the program of that name is given, except for the entry, which `object` names. The object of each is the entry. The
+calendar sends nothing out.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only
-from harness_agent.app.exchange import participant_name
+from harness_agent.app.exchange import created_for, event_key, participant_name, remembering
 from harness_agent.world.events import CLOCK_EVENT, check_time
 
 NAME = "calendar"
@@ -152,14 +153,31 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"entries": entries, "after": found[limit - 1] if len(found) > limit else None}
 
 
-def _receive(me: Any, value: dict[str, Any]) -> None:
-    """Take what an external event brought: it is done by the program that every object calls."""
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    """Take what an external event brought: it is done by the program that every object calls. Gives its kind and the
+    entry, of one that was removed the path it had."""
     kind, participant = value["kind"], value["participant"]
     if kind not in (CREATE, CHANGE, REMOVE):
         raise ValueError(f"nothing of the kind {kind!r} happens to the calendar")
     participant_name(participant)  # it is one
     given = {} if value["content"] is None else value["content"]
-    me.call(".", kind, given | {"participant": participant} | ({} if kind == CREATE else {"entry": value["object"]}))
+    given |= {"participant": participant}
+    if kind == CREATE:
+        path = _create_once(me, given, event_key(value))
+    else:
+        path = me.path(value["object"])
+        me.call(".", kind, given | {"entry": value["object"]})
+    return {"kind": kind, "object": path}
+
+
+def _create_once(me: Any, given: dict[str, Any], event: str | None) -> str | None:
+    """The path of the entry for an event. If the entry was removed since, that stays so, and there is none."""
+    if name := created_for(me.content(), event):
+        return me.path(name)
+    path = me.call(".", CREATE, given)
+    if event is not None:
+        me.change(remembering(me.content(), event, _name(me, path)))
+    return path
 
 
 def _asked(me: Any, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:

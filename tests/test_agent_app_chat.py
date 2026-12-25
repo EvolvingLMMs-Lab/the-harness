@@ -15,7 +15,7 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.app import NOT_SENT, SENT, exchanged
+from harness_agent.app import NOT_SENT, SENT, exchange, exchanged
 from harness_agent.app.chat import MESSAGE, _message
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Call, Event, WorldError
 from test_agent_app import AppCase
@@ -24,6 +24,29 @@ from test_world_programs import CALL, source
 
 ADA, BOB = {"platform": "mail", "account": "ada"}, {"platform": "mail", "account": "bob"}
 APP = REPO / "packages" / "agent" / "harness_agent" / "app"
+
+
+def gave(case, component, happen):
+    """What the program of a component that takes external events gave when this happened."""
+    before = case.last()
+    happen()
+    return [record.result for record in case.w.executions(before)
+            if record.path == f"/App/{component}" and record.program == "receive"]
+
+
+def comes_twice(case, component, *shape, id="e1", **fields):
+    """The path of what is created for an external event that comes in twice. What has another id, or none, is another event."""
+    value = exchanged(component, *shape, id=id, **fields)
+
+    def twice():
+        for _ in range(2):
+            case.w.event_occurred(EXTERNAL_EVENT, value)
+
+    first, second = gave(case, component, twice)
+    case.assertEqual(first, second)
+    case.assertEqual(first["kind"], shape[0])
+    case.content(first["object"])  # it is there
+    return first["object"]
 
 
 class ChatCase(AppCase):
@@ -77,6 +100,43 @@ class ReceivingTests(ChatCase):
         self.assertEqual((self.names("/App/chat/mail:ada"), self.names("/App/chat/mail:bob")), (["1", "2"], ["1"]))
         self.assertEqual(self.content("/App/chat/mail:ada/2")["time"], 101)
         self.assertEqual(self.sent, [])
+
+    def test_the_chat_says_what_happened(self):
+        self.begin()
+        self.assertEqual(gave(self, "chat", lambda: self.comes(ADA, "hi")), [{"kind": "message", "object": "/App/chat/mail:ada/1"}])
+        one, two = self.say(ADA, "one"), self.say(ADA, "two")
+        self.assertEqual(gave(self, "chat", lambda: self.external("chat", SENT, object=one)), [{"kind": "sent", "object": one}])
+        self.assertEqual(gave(self, "chat", lambda: self.external("chat", NOT_SENT, object=two)), [{"kind": "not sent", "object": two}])
+        self.assertEqual(self.ask("read", two)["state"], "not sent")
+
+    def test_a_message_that_comes_in_twice_is_created_once(self):
+        self.begin()
+        hi = {"participant": ADA, "content": {"text": "hi"}}
+        path = comes_twice(self, "chat", MESSAGE, **hi)
+        self.assertEqual((path, self.names("/App/chat/mail:ada")), ("/App/chat/mail:ada/1", ["1"]))
+        self.assertEqual(comes_twice(self, "chat", MESSAGE, id="e2", **hi), "/App/chat/mail:ada/2")
+        self.assertEqual(comes_twice(self, "chat", MESSAGE, **hi | {"participant": BOB}), "/App/chat/mail:bob/1")
+        self.comes(ADA, "hi")
+        self.comes(ADA, "hi")
+        self.assertEqual(self.names("/App/chat/mail:ada"), ["1", "2", "3", "4"])
+        self.open()
+        self.external("chat", MESSAGE, id="e1", **hi)
+        self.assertEqual(self.names("/App/chat/mail:ada"), ["1", "2", "3", "4"])
+        for wrong in ("", 7, ["e1"]):
+            with self.subTest(wrong):
+                self.refused(exchanged("chat", MESSAGE, id=wrong, **hi))
+
+    def test_what_is_remembered_of_events_is_of_a_limited_size(self):
+        self.begin()
+        path, sizes = "/App/chat/mail:ada", []
+        with mock.patch.object(exchange, "EVENTS_KEPT", 3):
+            for number in range(1, 9):
+                self.external("chat", MESSAGE, participant=ADA, content={"text": "hi"}, id=str(number) * 100 * number)
+                sizes.append(len(str(self.content(path))))
+            self.assertEqual([name for _, name in self.content(path)["events"]], ["6", "7", "8"])
+            self.assertEqual(len(set(sizes[2:])), 1, sizes)
+            comes_twice(self, "chat", MESSAGE, participant=ADA, content={"text": "hi"}, id="6" * 600)
+        self.assertEqual(len(self.names(path)), 8)
 
     def test_every_participant_is_handled_alike(self):
         self.begin()
@@ -267,9 +327,17 @@ class ReadingTests(ChatCase):
             self.assertEqual(self.texts(limit=2, before=3), (["1", "2"], None))
             self.assertEqual(self.texts(since=5097), (["4998", "4999", "5000"], None))
             self.comes(ADA, "new")
-        self.assertLess(len(set(read)), 20)
-        self.assertLess(self.last() - before, 40)
-        self.assertEqual(self.texts(limit=1), (["new"], 5001))
+            self.assertLess(len(set(read)), 20)
+            self.assertLess(self.last() - before, 40)
+            again = exchanged("chat", MESSAGE, participant=ADA, content={"text": "once"}, id="e1")
+            self.w.event_occurred(EXTERNAL_EVENT, again)
+            read.clear()
+            self.assertEqual(gave(self, "chat", lambda: self.w.event_occurred(EXTERNAL_EVENT, again)),
+                             [{"kind": MESSAGE, "object": "/App/chat/mail:ada/5002"}])
+            self.assertLess(len(read), 40)
+            self.assertLessEqual(len(set(read)), 4)
+        self.assertEqual(self.texts(limit=2), (["new", "once"], 5001))
+        self.assertIsNone(self.w._component(conversation, "5003"))
 
     def test_messages_before_the_first_clock_event_have_no_time(self):
         self.w.begin()
