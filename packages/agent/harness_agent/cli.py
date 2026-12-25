@@ -1,8 +1,7 @@
 """harness agent: identities and persistent dialogue, independent of the core task CLI.
 
     harness agent                      chat with the identity in this terminal
-    harness agent say "TEXT"           say it in the main conversation (--chat CHAT) and print the
-                                       answer; --no-wait: only queue it
+    harness agent say "TEXT"           send it a message and print the answer; --no-wait: only send it
     harness agent chats [-q TEXT] [--archived]      its chats; chats new | rename | pin | unpin |
                                        archive | unarchive | delete CHAT
     harness agent queue [--chat CHAT]  what waits there; queue edit | remove | send-now ID, clear, resume
@@ -36,10 +35,9 @@ from harness.sdk import providers, model_list
 from harness.sdk import data
 from harness.sdk import chat_model
 from harness.sdk import Credentials, Settings
-from harness.sdk import SpendingLimit, spending
+from harness.sdk import Problem, SpendingLimit, problems, spending
 from harness_agent.memory import state
 from harness_agent.memory.state import Identity, IdentityError
-from harness_agent.runtime.session import Session
 from harness_agent.world.model import open_model
 
 COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "memory", "chats", "queue", "stop", "compact", "doctor", "upgrade", "status")
@@ -132,20 +130,12 @@ def _parser(prog: str = "the-harness ghost"):
     parser = argparse.ArgumentParser(prog=prog, parents=[top],
                                      description="Ghost Bots (persistent identities) that live on and talk with you, over Harness tasks")
     commands = parser.add_subparsers(dest="command")
-    dialogue = argparse.ArgumentParser(add_help=False)
-    dialogue.add_argument("--session", help="continue a session of this identity")
-    dialogue.add_argument("--model")
-    dialogue.add_argument("--workspace", default="auto")
-    dialogue.add_argument("--folder", type=Path)
-    say = commands.add_parser("say", parents=[common, dialogue], help="say it in a chat of the identity and "
-                              "print the answer",
-                              description="Say TEXT to the identity: it joins the queue of its life in the session "
-                                          "host, behind what the app and the terminal chat said, and the answer is "
-                                          "printed when its turn is over. With --session, --model, --workspace or "
-                                          "--folder: one turn of a dialogue of its own in this process instead.")
+    say = commands.add_parser("say", parents=[common], help="send it a message and print what it answers",
+                              description="Send TEXT to the identity over the session host, and print what it sends in "
+                                          "the conversation until all is over that the message led to.")
     say.add_argument("text")
     say.add_argument("--chat", default="main", help="the chat (default: the main conversation)")
-    say.add_argument("--no-wait", action="store_true", help="queue it and return at once")
+    say.add_argument("--no-wait", action="store_true", help="send it and return at once")
     chats = commands.add_parser("chats", parents=[common], help="its chats: list, new, rename, pin, archive, delete, "
                                                                "place (where a chat works)")
     chats.add_argument("action", nargs="?", default="list",
@@ -216,7 +206,7 @@ def _parser(prog: str = "the-harness ghost"):
     up_mode.add_argument("--rollback", metavar="BACKUP_ID", help="restore byte-for-byte from a pre-upgrade backup")
     up.add_argument("--force", action="store_true", help="with --rollback: discard post-upgrade edits after saving a pre-rollback snapshot")
     _take_parsers(commands, common)
-    chat = argparse.ArgumentParser(prog=prog, parents=[top, dialogue])
+    chat = argparse.ArgumentParser(prog=prog, parents=[top])
     chat.add_argument("--show-memory", action="store_true", help=argparse.SUPPRESS)
     return parser, chat
 
@@ -252,7 +242,7 @@ def agent_main(arguments=None):
 
 def _first_positional(words):
     """The index of the first word that is no option or option value, or None."""
-    takes = {"--identity", "--session", "--model", "--workspace", "--folder"}
+    takes = {"--identity"}
     skip = False
     for index, word in enumerate(words):
         if skip:
@@ -593,7 +583,7 @@ def _run(args):
         return _delete(args)
     if command in TAKE:
         return _take(args)
-    if command in ("chats", "queue", "stop", "compact") or (command == "say" and _through_host(args)):
+    if command in ("chats", "queue", "stop", "compact") or command == "say":
         return _life_command(args)
     identity = open_identity(args.identity)
     if command == "about":
@@ -611,11 +601,6 @@ def _run(args):
     return _dialogue(args, identity)
 
 
-def _through_host(args) -> bool:
-    """Whether say goes into the identity's life (no option of the earlier in-process form)."""
-    return args.session is None and args.model is None and args.folder is None and args.workspace == "auto"
-
-
 def _life_command(args):
     """say, chats, queue and stop: what the terminal chat and the app do too, over the session host."""
     from harness_agent.frontends import Client, clock
@@ -626,7 +611,7 @@ def _life_command(args):
         if args.json:
             print(json.dumps(answer, ensure_ascii=False))
         elif args.no_wait:
-            print(f"queued in {answer['chat']} ({client.identity}): the-harness agent queue shows what waits")
+            print(f"waits in {client.identity}: the-harness agent queue" if answer.get("queued") else f"sent to {client.identity}")
         else:
             print(f"[{client.identity}]", file=sys.stderr)
             if answer.get("interrupted"):
@@ -641,9 +626,6 @@ def _life_command(args):
     if args.command == "stop":
         answer = client.stop(args.chat, args.hold)
         text = "stopped" if answer["stopped"] else "nothing was running"
-        if answer["queued"]:
-            text += f"; {answer['queued']} waiting" + (", held (the-harness agent queue resume)" if answer["held"] else
-                                                       ", the next one starts")
         _print(args, answer, text)
         return 0
     if args.command == "queue":
@@ -794,61 +776,25 @@ def _delete(args):
     return 0
 
 
-def format_cli_approval(request: dict) -> str:
-    """Format an approval request for CLI prompts using the core SSOT `approval.present`."""
-    from harness.sdk import approval as approval_ssot
-
-    presented = approval_ssot.present(request)
-    title = (presented.get("title") or {}).get("en") or presented.get("what") or "Approval required"
-    target = str(presented.get("target") or "").strip()
-    eff = (presented.get("effect_label") or {}).get("en") or ""
-    lines = [f"{title}" + (f" [{eff}]" if eff else "")]
-    if target and target.lower() != title.lower():
-        lines.append(f"  {target}")
-    return "\n".join(lines)
-
-
 def _dialogue(args, identity):
-    def approval(request):
-        from harness.sdk import approval as approval_ssot
+    """Say what is typed, message for message, over the session host."""
+    from harness_agent.frontends import Client
 
-        if approval_ssot.is_host_bridge_tool(request):
-            return True, "host bridge tool"
-        print(format_cli_approval(request))
-        try:
-            accepted = input("Allow? [y/N] ").strip().lower() in ("y", "yes")
-        except EOFError:
-            accepted = False
-        return accepted, "user approved" if accepted else "user declined"
-    identity.live()
-    session = Session(identity, model(args.model), session=args.session)
-    session.approval_handler = approval
+    client = Client(identity.id)
+    print(f"{identity.name} ({identity.id}). /exit ends this.")
     try:
-        if args.command == "say":
-            answer = session.turn(args.text)
-            if args.json:
-                print(json.dumps({"identity": identity.id, "session": session.id, "answer": answer}, ensure_ascii=False))
-            else:
-                print(f"[{identity.id} · {identity.name}]", file=sys.stderr)
-                print(answer)
-            return 0
-        print(f"Agent {identity.id} ({identity.name}); session {session.id}. /exit ends chat.")
-        while True:
-            text = input("You: ").strip()
-            if text == "/exit":
-                return 0
+        while (text := input("You: ").strip()) != "/exit":
             if text:
                 try:
-                    print(session.turn(text))
-                except SpendingLimit as error:
-                    print(f"({error})")
+                    print(client.say(text, wait=True).get("answer") or "")
+                except Problem as error:
+                    print(problems.said(error), file=sys.stderr)
     except EOFError:
-        return 0
+        pass
     except KeyboardInterrupt:
-        session.interrupt("interrupted")
+        client.stop()
         return 130
-    finally:
-        session.close()
+    return 0
 
 
 def _take_parsers(commands, common):

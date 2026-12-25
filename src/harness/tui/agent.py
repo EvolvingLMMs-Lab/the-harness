@@ -991,6 +991,16 @@ def presence_text(life_status) -> str:
     return _text(pres.get("text"), 48)
 
 
+def state_text(life_status) -> str:
+    """Why the identity takes nothing now or its model does not execute (`state` and `problem` of `Life.status()`), "" while it runs."""
+    found = life_status if isinstance(life_status, dict) else {}
+    state = str(found.get("state") or "")
+    if state not in ("", "running"):
+        return state
+    problem = found.get("problem")
+    return _text(f"model error: {problem.get('error')}", 80) if isinstance(problem, dict) else ""
+
+
 def background_tag(life_status) -> str:
     """Compact dim status tag for active background maintenance (empty when idle)."""
     bg = (life_status or {}).get("background") if isinstance(life_status, dict) else None

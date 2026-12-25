@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.app import SENT
-from harness_agent.app.showcase import COMMENT, NAME, REMOVE, WORK
+from harness_agent.app.showcase import COMMENT, NAME, PUBLISHED, REMOVE, WORK
 from harness_agent.places.showcase import SharedShowcase
 from harness_agent.runtime.world_outside import NotDone, Request
 from harness_agent.world import Occurred, WorldError
@@ -72,8 +72,6 @@ class ShowcasePlatform:
 
     def send_work(self, sender: Life, request: Request) -> tuple[str, dict[str, Any]]:
         mine, path = sender.showcase, request.value["object"]
-        if (was := mine.brought(path, request.id)) is not None:
-            return _as_it_was(was)
         content = mine.with_body(request.content)
         with mine.sending(path, request.id) as id, _refusing():
             self.publish(sender.identity.id, content, id)
@@ -81,8 +79,6 @@ class ShowcasePlatform:
 
     def send_comment(self, sender: Life, request: Request) -> tuple[str, dict[str, Any]]:
         mine, path = sender.showcase, request.value["object"]
-        if (was := mine.brought(path, request.id)) is not None:
-            return _as_it_was(was)
         work = mine.shared_id(path.rpartition("/")[0])
         if work is None:
             raise NotDone("the work is not published")
@@ -111,6 +107,8 @@ class ShowcasePlatform:
     def deliver(self, life: Life) -> None:
         """Have the world of a life get what it does not have yet."""
         mine, shared = life.showcase, self._shared
+        if life._world_stopped:  # it is told when the world goes on
+            return
         with mine.delivering:
             try:
                 known = mine.known_of(shared.name())
@@ -143,7 +141,7 @@ class ShowcasePlatform:
                 return
         if own:  # its world was begun anew
             try:
-                mine.create_as_agent(known, id, kind, thing["content"], work)
+                mine.keep(known, id, kind, thing["content"], PUBLISHED if kind == WORK else SENT, work)
             except WorldError as error:
                 _LOG.warning("%s does not have its %s any more: %s", life.identity.id, kind, error)
         elif path is not None:
@@ -153,19 +151,12 @@ class ShowcasePlatform:
 
     def _occurs(self, life: Life, known: dict[str, Any], account: str, kind: str, **value: Any) -> None:
         occurred = self._occur(life, account, NAME, kind, **value)
-        if occurred is None or life.closing.is_set() or life.world is None:
+        if occurred is None or life.closing.is_set() or life.world is None or life._world_stopped:
             raise _NotNow
         if not occurred.entered:
             _LOG.warning("the showcase of %s does not take a %s: %s", life.identity.id, kind, occurred.reason)
         elif (id := value.get("id")) is not None:
             life.showcase.arrived(known, id, occurred)
-
-
-def _as_it_was(was: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """What became of it before its world was begun anew."""
-    if was["reason"] is not None:
-        raise NotDone(was["reason"])
-    return SENT, {}
 
 
 @contextmanager

@@ -17,9 +17,8 @@ import logging
 import threading
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -32,6 +31,7 @@ from harness_agent.app.moments import NAME as MOMENTS
 from harness_agent.app.showcase import NAME as SHOWCASE
 from harness_agent.app.terminal import ENDED, FAILED, NAME as TERMINAL
 from harness_agent.memory.state import read, save
+from harness_agent.world import Occurred
 from harness_agent.world.programs import outgoing_text, outgoing_value
 
 _LOG = logging.getLogger(__name__)
@@ -51,17 +51,18 @@ class NotDone(Exception):
         self.content = content
 
 
+class Held(Occurred):
+    """What became of an external event that came while the world is stopped: it enters when the world goes on (`life_world`)."""
+
+
 @dataclass
 class Request:
     """One value to be sent out, as a performer is given it. `id` is the same when it is given again, and no other value of any
-    world has it, also after a world was begun anew and counts from 1 again. `chat` is where the turn runs whose call caused
-    it, None if none did, and `level` the authority that turn had."""
+    world has it, also after a world was begun anew and counts from 1 again."""
 
     number: int
     id: str
     value: dict[str, Any]
-    chat: str | None
-    level: str
     closing: threading.Event  # the agent is being closed: stop
     begin: Callable[[], None]  # called just before what may not be done twice
 
@@ -87,9 +88,8 @@ class Outside:
     """`send` is the handler of that name of a world. `answer(event, number)` is to have the world take an external event, and
     then to call `answered`. `file` is where what is under way is noted."""
 
-    def __init__(self, file: Path, answer: Callable[[dict[str, Any], int], None],
-                 asked_by: Callable[[], tuple[str | None, str]]) -> None:
-        self._file, self._answer, self._asked_by = file, answer, asked_by
+    def __init__(self, file: Path, answer: Callable[[dict[str, Any], int], None]) -> None:
+        self._file, self._answer = file, answer
         self._performers: dict[tuple[str, str], tuple[Performer, bool]] = {}
         self._lock = threading.RLock()
         self._waiting: dict[str, deque[tuple[int, dict[str, Any]]]] = {}
@@ -113,8 +113,7 @@ class Outside:
         with self._lock:
             if number <= self._last:
                 return
-            chat, level = self._asked_by()
-            row = {"id": uuid.uuid4().hex, "value": outgoing_text(value), "chat": chat, "level": level, "begun": False}
+            row = {"id": uuid.uuid4().hex, "value": outgoing_text(value), "begun": False}
             self._last, self._unanswered[number] = number, row
             try:
                 self._save()
@@ -124,10 +123,12 @@ class Outside:
                 raise
         self._start(number, row)
 
-    def resume(self) -> None:
-        """Go on with what an earlier process had taken and not answered."""
+    def resume(self, known: Container[int] = ()) -> None:
+        """Go on with what an earlier process had taken and not answered, but for the numbers of which it is `known` what became."""
         left, self._left = self._left, []
         for number in left:
+            if number in known:
+                continue
             row = self._unanswered[number]
             value = outgoing_value(row["value"])
             if row["begun"]:
@@ -201,7 +202,7 @@ class Outside:
                     self._save()
 
         try:
-            kind, content = performer(Request(number, row["id"], value, row["chat"], row["level"], self._closing, begin))
+            kind, content = performer(Request(number, row["id"], value, self._closing, begin))
             return exchanged(value["component"], kind, object=value["object"], content=content)
         except NotDone as err:
             return not_done(value, str(err), **err.content)
@@ -262,10 +263,9 @@ def search_web(identity: Any) -> Performer:
     return perform
 
 
-def execute_command(identity: Any, approve: Callable[[Request, dict[str, Any]], tuple[bool, str]]) -> Performer:
-    """Execute a command in the work directory with the environment that commands of a conversation have there
-    (`harness_workspace`): the same process tree, time limit, limit of the output and variables. `approve` is asked before,
-    with the same request as a conversation makes."""
+def execute_command(identity: Any) -> Performer:
+    """Execute a command in the work directory with the environment that commands of a coding session have there
+    (`harness_workspace`): the same process tree, time limit, limit of the output and variables."""
 
     def perform(request: Request) -> tuple[str, dict[str, Any]]:
         try:
@@ -274,13 +274,6 @@ def execute_command(identity: Any, approve: Callable[[Request, dict[str, Any]], 
             raise NotDone("the package workspace, which executes commands, is not installed") from None
         folder, content = identity.workspace_dir(), request.content
         command, seconds = content["command"], content["seconds"]
-        asked = {"kind": "execute", "title": "Run shell command", "input": {"command": command, "cwd": str(folder)}}
-        line = " ".join(command.split()).lower()
-        if any(fnmatchcase(line, pattern.lower()) for pattern in _sending(worker)):
-            asked["effect"] = "send"
-        accepted, reason = approve(request, asked)
-        if not accepted:
-            raise NotDone(reason or "the command was refused")
         if request.closing.is_set():
             raise NotDone(INTERRUPTED)
         with TemporaryDirectory(prefix="harness-world-", ignore_cleanup_errors=True) as artifacts:
@@ -308,10 +301,3 @@ def execute_command(identity: Any, approve: Callable[[Request, dict[str, Any]], 
 
     return perform
 
-
-def _sending(worker: Any) -> list[str]:
-    """The commands that the package says send something to other people."""
-    import tomllib
-
-    declared = Path(worker.__file__).parents[1] / "spaces" / "workspace.toml"
-    return tomllib.loads(declared.read_text(encoding="utf-8"))["sending"]["commands"]

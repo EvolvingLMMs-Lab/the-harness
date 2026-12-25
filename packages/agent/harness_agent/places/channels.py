@@ -408,12 +408,9 @@ def leave_group(life, account, group) -> dict:
 
 
 def owner_code(life, account) -> dict:
-    """Step 4: a one-time code the owner sends the account from their own account; shown in
-    the main conversation too."""
+    """Step 4: a one-time code the owner sends the account from their own account."""
     part = _need(_declaration(_row(life, account)["channel"]), "owner", "owner to bind")
     result = owner_act(life, account, part["code"], {}) or {}
-    life.chats.record("main", "channel", account=account, owner_code=result.get("code"),
-                      expires=result.get("expires"), text=part["text"])
     return {"code": result.get("code"), "expires": result.get("expires"), "text": part["text"]}
 
 

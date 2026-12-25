@@ -611,6 +611,7 @@ def evaluate_life(
 ) -> dict[str, Any]:
     """Evaluate a live identity and return the canonical `/api/agent/optimize` payload."""
     from harness.sdk import Settings, data as harness_data, onboarding
+    from harness_agent.memory.learning import library_of
     from harness_agent.places import channels as channels_module
 
     identity = found.identity
@@ -647,8 +648,9 @@ def evaluate_life(
             "recommendations": [],
         }
 
+    library = library_of(identity)
     values = identity.effective()
-    values["learning.mode"] = found.learning.mode()
+    values["learning.mode"] = library.mode()
     current_workspace_path = str(identity.workspace_dir(create=False))
     current_name = str(identity.name or identity.id).strip()
     values["identity.name"] = current_name
@@ -671,7 +673,7 @@ def evaluate_life(
     places_count = len(workspaces)
     has_desktop_place = any(p.get("kind") == "desktop" for p in workspaces)
     channels_count = len(channels_module.accounts(found))
-    skills = found.learning.skills()
+    skills = library.skills()
     waiting_skills_count = sum(1 for s in skills if isinstance(s, dict) and s.get("waiting"))
 
     soul_text = _read_soul_text(identity)

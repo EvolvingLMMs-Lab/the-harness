@@ -20,8 +20,8 @@ from .agent import MARKS
 DAY = 86400
 KINDS = ("task", "goal", "reminder", "plan")
 REPEATS = ("", "daily", "weekly")
-KEYS = ["d", "w", "m", "t", "n", "j", "p", "k", "left", "right", "c", "a", "e", "x", "delete", "z", "o", "/"]
-HINT = "d w m view · t today · n p next/before · c create · Enter open · e edit · x remove · z undo · / search · o its own work · esc"
+KEYS = ["d", "w", "m", "t", "n", "j", "p", "k", "left", "right", "c", "a", "e", "x", "delete", "z", "/"]
+HINT = "d w m view · t today · n p next/before · c create · Enter open · e edit · x remove · z undo · / search · esc"
 MISSED = "◌"
 
 
@@ -195,12 +195,7 @@ async def calendar_view(client, note) -> None:
             at = next((index for index, item in enumerate(items) if item == today_ or isinstance(item, dict)
                        and midnight(item["start"]) == today_[1]), 0)
         budget_ok = usage_resp.get("budget_available") is not False and today.get("budget_available") is not False
-        if not budget_ok:
-            top = "its own work is paused (o resumes it)" if found.get("paused_own") else ""
-        else:
-            top = f"on its own ${float(today.get('own_usd') or 0):.2f}"
-            if found.get("paused_own"):
-                top += " · its own work is paused (o resumes it)"
+        top = f"on its own ${float(today.get('own_usd') or 0):.2f}" if budget_ok else ""
         title = {"day": day_name(start), "week": f"{day_name(start)[:9]} – {day_name(end - DAY)[:9]}",
                  "month": time.strftime("%B %Y", time.localtime(start))}[mode]
         picked = await views.browse(f"Calendar · {mode} · {title}", listed, top=top, headers=headers, keys=KEYS,
@@ -224,8 +219,6 @@ async def calendar_view(client, note) -> None:
             anchor, at = moved(mode, anchor, 1), 0
         elif key in ("p", "k", "left"):
             anchor, at = moved(mode, anchor, -1), 0
-        elif key == "o":
-            await post({"action": "resume_own" if found.get("paused_own") else "pause_own"})
         elif key == "/":
             hit = await _search(client)
             if hit is not None:

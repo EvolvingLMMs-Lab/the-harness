@@ -3,9 +3,8 @@
     from harness.sdk import Ghost
     work = Ghost.new("work", name="工作助手")
     work.say("Remember that PRs are in English")     # into its main conversation; the answer
-    work.say("and tidy the notes", wait=False)       # queued behind it: {"queued": id, "chat"}
-    work.queue()                                     # what waits, what runs, whether it is held
-    work.stop()                                      # the turn in progress, as Esc does
+    work.say("and tidy the notes", wait=False)       # {"chat", "message_id"}
+    work.stop()                                      # what it is doing for the conversation, as Esc does
     Ghost("work").memory()
 
 Ghost() (or Agent()) with no id is the current Ghost Bot (or the only one); with several and
@@ -167,29 +166,13 @@ class Ghost:
         that is still connected, not while a turn runs in it."""
         return self._client().chat_change("delete", chat)
 
-    def say(self, text, *, chat="main", wait=True, timeout=900, files=(), session=None, model=None,
-            workspace="auto", folder=None) -> dict:
-        """Say `text` to it in `chat`: it joins the one queue of its life in the session host,
-        behind what every other frontend said. With `wait` the answer when its turn is over:
-        {identity, session, answer} (`interrupted` when the turn was stopped); without,
-        {queued: the message's id, chat} at once.
-
-        With `session`, `model`, `folder` or a `workspace`, the earlier form: one turn of a
-        dialogue of its own in this process, outside the queue ({identity, session, answer})."""
-        if session is None and model is None and folder is None and workspace == "auto":
-            if files:
-                # `files`: paths here, given to the model with the message (images as images).
-                return self._client().say(text, chat, False, timeout, files)
-            return self._client().say(text, chat, wait, timeout)
-        from harness_agent.cli import model as chat_model
-        from harness_agent.runtime.session import Session
-
-        self._identity.live()
-        dialogue = Session(self._identity, chat_model(model), session=session)
-        try:
-            return {"identity": self.id, "session": dialogue.id, "answer": dialogue.turn(text)}
-        finally:
-            dialogue.close()
+    def say(self, text, *, chat="main", wait=True, timeout=900, files=()) -> dict:
+        """Send it a message. With `wait` what it sent in the conversation until all was over that the message led to: {identity,
+        session, answer: None if it sent nothing, messages} (`interrupted` when it was stopped); without, {chat, message_id} at once, or
+        {chat, queued} while its world is stopped. `files`: paths here, sent with the message, which is not waited for then."""
+        if files:
+            return self._client().say(text, chat, False, timeout, files)
+        return self._client().say(text, chat, wait, timeout)
 
     def steer(self, text, *, chat="main", files=()) -> dict:
         """Deliver a live mid-turn message directly into the running chat brain without
@@ -265,7 +248,7 @@ class Ghost:
     def calendar(self, start=None, end=None, *, q=None) -> dict:
         """Its calendar between two times (this week by default; any stretch): {start, end,
         entries: [{id, title, start, end, kind, by, who, outcome, refused, planned, missed, ...}],
-        paused_own} (harness calendar list). `q`: only the entries whose title or note holds
+        paused} (harness calendar list). `q`: only the entries whose title or note holds
         that text (without start and end: a year back to a year ahead). An entry put at a time
         that had passed already is `missed`: nothing is woken for it."""
         return self._client().calendar(start, end, q)
@@ -290,11 +273,6 @@ class Ghost:
     def calendar_restore(self, entry=None) -> dict:
         """Put back an entry that was removed (None: the one removed last). It has a new id."""
         return self._client().calendar_change("restore", id=entry)
-
-    def pause_own(self, on=True) -> dict:
-        """Pause what it does on its own (it still answers you and mentions); on=False resumes it
-        (harness calendar pause [--off])."""
-        return self._client().calendar_change("pause_own" if on else "resume_own")
 
     @staticmethod
     def channel_kinds() -> list:

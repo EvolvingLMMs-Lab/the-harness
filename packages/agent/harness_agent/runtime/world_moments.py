@@ -7,7 +7,7 @@ it, and the platform calls it by the `id` of the request, so what is sent again 
 In: the platform tells of each new post, comment and like where it writes it, whoever did it, and `_came` has it occur as an external
 event in the worlds of the others. A like has no id of its own on the platform: a participant likes a post once.
 
-A world that was just opened, whether it was there before or is a new one, is given what it lacks of the last `CAUGHT_UP` (`_catch_up`).
+A world that goes on, whether it was opened just now, there before or not, or was stopped, is given what it lacks of the last `CAUGHT_UP` (`_catch_up`).
 So nothing of moments has to be brought from a world that cannot be read into the one that takes its place: the platform still has it,
 what the agent itself did included, which then comes in like what another client of the same account did.
 
@@ -60,7 +60,7 @@ class Moments:
         """From now on this life is told what is new, and what it lacks whenever its world is opened."""
         with self._lock:
             self._lives = [one for one in self._lives if not one.closing.is_set()] + [life]
-        life.when_world_opened(lambda: life.in_turn(partial(self._catch_up, life)))
+        life.when_world_goes_on(lambda: life.in_turn(partial(self._catch_up, life)))
 
     # The names of the participants on both sides.
 
@@ -141,7 +141,7 @@ class Moments:
     def _enter(self, life: Life, one: One) -> None:
         """Have the external event for this occur, if the world does not have it by now."""
         with life._world_lock:
-            if life.world is None:
+            if life.world is None or life._world_stopped:  # it catches up when it goes on
                 return
             held, (kind, post, _) = _Held(life), one
             path = self._path(held, post)
@@ -155,7 +155,7 @@ class Moments:
         posts = {post["id"]: number for number, (kind, post, _) in enumerate(ones) if kind == POST}
         order = sorted(range(len(ones)), key=lambda number: _time(ones[number]))
         with life._world_lock:
-            if life.world is None:
+            if life.world is None or life._world_stopped:
                 return []
             held = _Held(life)
             for number in reversed(order[-CAUGHT_UP:]):

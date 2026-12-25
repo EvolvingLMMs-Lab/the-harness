@@ -8,7 +8,6 @@ and changed through the host's /api/agent routes, never through the files the li
     harness calendar move ID --at TIME [--until TIME]
     harness calendar remove ID
     harness calendar restore [ID]                       put back what was removed (default: the last)
-    harness calendar pause [--off]                      pause (or resume) what it does on its own
     harness channels [list]                             the channel accounts and pairing requests
     harness channels kinds                              the kinds the installed packages provide
     harness channels add KIND [--FIELD VALUE ...] [--group ID ...] [--mode MODE]
@@ -319,8 +318,6 @@ def calendar_lines(week, usage=None, name="") -> list:
         lines += [_calendar_line(row, with_day=True) for row in upcoming]
     if not rows:
         lines.append("nothing this week yet")
-    lines.append("")
-    lines.append("on its own: paused" if week.get("paused_own") else "on its own: on")
     return lines
 
 
@@ -374,9 +371,6 @@ def calendar_main(arguments=None):
     remove.add_argument("id")
     restore = commands.add_parser("restore", parents=[common], help="put back an entry that was removed")
     restore.add_argument("id", nargs="?", help="its id (default: the one removed last)")
-    pause = commands.add_parser("pause", parents=[common], help="pause what it does on its own (it still answers "
-                                                                "you and mentions)")
-    pause.add_argument("--off", action="store_true", help="resume what it does on its own")
     args = parser.parse_args(arguments)
 
     def run():
@@ -412,12 +406,6 @@ def calendar_main(arguments=None):
             week = client.calendar_change("restore", id=args.id)
             entry = week.get("result") or {}
             _print(args, week, [f"✓ back on the calendar: {entry.get('title')} [{_number(entry.get('id'))}]"])
-            return 0
-        if args.command == "pause":
-            week = client.calendar_change("resume_own" if args.off else "pause_own")
-            _print(args, week, ["✓ " + ("it does things on its own again" if args.off else
-                                        "paused on its own: it still answers you and mentions") +
-                                f" ({client.identity})"])
             return 0
         week = client.calendar(args.start, args.end, args.query)
         usage = client.usage()

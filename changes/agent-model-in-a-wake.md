@@ -3,6 +3,6 @@ core: patch
 agent: minor
 external-agents: minor
 ---
-A wake of an Agent in its world can have the configured model execute: a model that is asked over HTTP is sent only what is in the context and the declaration of one tool, by which it calls a program; Claude Code or Codex gets a session of its own with only that tool, without its own tools and without the settings, connectors and instructions of its user. Stopping a wake holds between two requests as well, and for a request that waits to be sent again. The app does not use this yet.
+A wake of an Agent in its world can have the configured model execute: a model that is asked over HTTP is sent only what is in the context and the declaration of one tool, by which it calls a program; Claude Code or Codex gets a session of its own with only that tool, without its own tools and without the settings, connectors and instructions of its user. Stopping a wake holds between two requests as well, and for a request that waits to be sent again.
 <!-- zh -->
-世界里的 Agent 被唤醒时，可以让当前配置的模型真正执行：HTTP 模型只收到上下文和一个工具的声明，用这个工具调用程序；Claude Code 或 Codex 在一个单独的会话里只有这一个工具，自带的工具关掉，也不带用户的设置、连接器和指令文件。停下一次唤醒，在两次请求之间、在等待重发的时候同样有效。App 目前还没有用上。
+世界里的 Agent 被唤醒时，可以让当前配置的模型真正执行：HTTP 模型只收到上下文和一个工具的声明，用这个工具调用程序；Claude Code 或 Codex 在一个单独的会话里只有这一个工具，自带的工具关掉，也不带用户的设置、连接器和指令文件。停下一次唤醒，在两次请求之间、在等待重发的时候同样有效。

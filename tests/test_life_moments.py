@@ -185,8 +185,8 @@ class InTests(MomentsCase):
             self.came(self.ada, id)
             self.all_taken(self.ada)
             found = [(one.path, one.program, one.arguments, one.result, [(change.how, change.path) for change in one.changed])
-                     for one in self.records(self.ada) if one.number > before]
-            self.assertGreaterEqual(len(found), 3)
+                     for one in self.records(self.ada) if one.number > before and one.path.startswith("/App")]
+            self.assertGreaterEqual(len(found), 2)
             shown = json.dumps(found, sort_keys=True)
             self.assertIn(author, shown)
             created = json.dumps(self.page()[0]["created_at"])

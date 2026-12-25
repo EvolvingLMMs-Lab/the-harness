@@ -393,9 +393,9 @@ class Chat(Commands):
         name = identity["name"] if identity["name"] == identity["id"] else f"{identity['name']} ({identity['id']})"
         if isinstance(getattr(self, "conversation", None), life.AgentChat):
             parts = [name]
-            pres = life.presence_text(self.conversation.life)
-            if pres:
-                parts.append(pres)
+            for shown in (life.state_text(self.conversation.life), life.presence_text(self.conversation.life)):
+                if shown:
+                    parts.append(shown)
             spent = life.spend(self.conversation.life)
             if spent:
                 parts.append(spent)

@@ -26,7 +26,7 @@ from harness_agent.app.showcase import COMMENT as WORK_COMMENT, NAME as SHOWCASE
 from harness_agent.memory.state import agents_root
 from harness_agent.places.showcase import SharedShowcase
 from harness_agent.runtime.world_moments import Moments
-from harness_agent.runtime.world_outside import NotDone, Request
+from harness_agent.runtime.world_outside import Held, NotDone, Request
 from harness_agent.runtime.world_showcase import ShowcasePlatform
 from harness_agent.world import Occurred
 
@@ -50,7 +50,7 @@ class Exchange:
         self._performers = {(CHAT, MESSAGE): self._to_participant}
         self.moments = Moments(PLATFORM, USER)
         self._performers |= {(MOMENTS, POST): self.moments.post, (MOMENTS, COMMENT): self.moments.comment, (MOMENTS, LIKE): self.moments.like}
-        self.showcase = ShowcasePlatform(SharedShowcase(agents_root().parent / "showcase"), self._occur)
+        self.showcase = ShowcasePlatform(SharedShowcase(agents_root().parent / "showcase"), partial(self._occur, hold=False))
         self._performers |= {(SHOWCASE, WORK): self.showcase.send_work, (SHOWCASE, WORK_COMMENT): self.showcase.send_comment,
                              (SHOWCASE, REMOVE): self.showcase.send_removal}
 
@@ -65,7 +65,7 @@ class Exchange:
     def event(self, account: str, agent: str, component: str, kind: str, *, content: dict[str, Any] | None = None,
               object: str | None = None, id: str | None = None) -> Occurred:
         """The participant with this account did something in the App of an agent. Returns whether it entered the world of the
-        agent, and if not the reason. `account` is given by the code that holds the connection the event came by."""
+        agent, and if not the reason; it is `Held` if that world is stopped. `account` is given by the code that holds the connection the event came by."""
         life = self._running(agent)
         if life is None:
             return Occurred(False, f"no agent {agent!r} is running here")
@@ -73,9 +73,9 @@ class Exchange:
             False, f"{agent!r} did not answer in {ANSWER:g} seconds; it can still arrive")
 
     @staticmethod
-    def _occur(life: Life, account: str, component: str, kind: str, **value: Any) -> Occurred | None:
+    def _occur(life: Life, account: str, component: str, kind: str, *, hold: bool = True, **value: Any) -> Occurred | None:
         """None: the world did not answer."""
-        return life.world_event(exchanged(component, kind, participant={"platform": PLATFORM, "account": account}, **value), wait=ANSWER)
+        return life.world_event(exchanged(component, kind, participant={"platform": PLATFORM, "account": account}, **value), wait=ANSWER, hold=hold)
 
     # Performers.
 
@@ -91,7 +91,7 @@ class Exchange:
         value = request.value
         occurred = self.event(sender.identity.id, value["participant"]["account"], value["component"], value["kind"],
                               content=value["content"], id=request.id)
-        if not occurred.entered:
+        if not occurred.entered and not isinstance(occurred, Held):
             raise NotDone(occurred.reason or "it did not enter")
 
 

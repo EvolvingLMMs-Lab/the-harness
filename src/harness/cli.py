@@ -2145,8 +2145,7 @@ def _the_chat(host, identity: str, args, *, ask: bool) -> str | None:
 
 def _print_mode(args, prompt: str) -> int:
     """harness -p "question": the question (with what was piped in) is answered and the
-    command ends: by the agent identity in a chat of its own, -c in its most recent chat, -r
-    in the one named; without the agent package, as harness run "task" -p does it."""
+    command ends: by the agent identity in the conversation with it; without the agent package, as harness run "task" -p does it."""
     piped = _piped()
     text = "\n\n".join(part for part in (prompt, piped) if part)
     if not text:
@@ -2167,11 +2166,12 @@ def _print_mode(args, prompt: str) -> int:
     return _answer_as_identity(args, text)
 
 
-def _answer_as_identity(args, text: str) -> int:
-    import time as clock
-    from urllib.parse import quote
+ANSWER_SECONDS = 3600.0  # that -p waits for the answer of an identity
 
+
+def _answer_as_identity(args, text: str) -> int:
     from .host import Host
+    from .problems import Problem
 
     host = Host.connect(log=_note)
     rows = host.get("/api/agent/identities")
@@ -2179,41 +2179,16 @@ def _answer_as_identity(args, text: str) -> int:
         or (rows[0]["id"] if len(rows) == 1 else None)
     if wanted is None:
         raise UsageError("several agent identities and none chosen: the-harness -p --identity ID, or the-harness agent use ID")
-    chat = _the_chat(host, wanted, args, ask=False)
-    if chat is None:
-        chat = host.post("/api/agent/new_chat", {"identity": wanted, "title": " ".join(text.split())[:60]})["chat"]
-    if getattr(args, "model", None):
-        host.post("/api/agent/chats", {"identity": wanted, "action": "model", "chat": chat, "model": args.model})
-    query = f"identity={quote(wanted)}&chat={quote(chat)}"
-    before = host.get(f"/api/agent/chat?{query}")["records"]
-    after = before[-1]["seq"] if before else 0
-    job = host.post("/api/agent/say", {"identity": wanted, "chat": chat, "text": text})["queued"]
-    stream = args.output_format == "stream-json"
-    answer, problem, started = None, None, False
+    if args.session is not None or getattr(args, "model", None):
+        raise UsageError("-p is a message in the conversation with the identity, which has its own model: leave out -r and --model")
+    answer, problem = None, None
     try:
-        while True:
-            found = host.get(f"/api/agent/chat?{query}&after={after}")
-            waiting = host.get(f"/api/agent/queue?{query}")
-            over = (waiting["running"] or {}).get("id") != job and job not in [row["id"] for row in waiting["queued"]]
-            if over:  # what the turn wrote last is read once more after it ended
-                found = host.get(f"/api/agent/chat?{query}&after={after}")
-            for record in found["records"]:
-                after = record["seq"]
-                if record["event"] == "turn_started":
-                    started = record.get("job") == job
-                if not started:
-                    continue
-                if stream:
-                    print(json.dumps(record, ensure_ascii=False), flush=True)
-                if record["event"] == "reply":
-                    answer = record.get("text")
-                elif record["event"] in ("error", "asleep", "interrupted", "spending_limit") and record.get("job", job) == job:
-                    problem = record.get("error") or record.get("reason") or record["event"]
-            if over:
-                break
-            clock.sleep(0.25)
+        given = host.post("/api/agent/dialogue", {"identity": wanted, "text": text, "timeout": ANSWER_SECONDS}, ANSWER_SECONDS + 30)
+        answer, problem = given.get("answer"), given.get("interrupted")
+    except Problem as error:
+        problem = str(error)
     except KeyboardInterrupt:
-        host.post("/api/agent/stop", {"identity": wanted, "chat": chat})
+        host.post("/api/agent/stop", {"identity": wanted, "chat": "main"})
         return 130
     failed = answer is None
     if args.output_format == "text":
@@ -2223,7 +2198,7 @@ def _answer_as_identity(args, text: str) -> int:
             print(f"harness: {problem or 'it ended without an answer'}", file=sys.stderr)
     else:
         result = {"type": "result", "is_error": failed, "result": answer if answer is not None else (problem or ""),
-                  "session_id": chat, "identity": wanted}
+                  "session_id": "main", "identity": wanted}
         print(json.dumps(result, ensure_ascii=False), flush=True)
     return 1 if failed else 0
 

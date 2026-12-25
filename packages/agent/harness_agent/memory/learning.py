@@ -3549,3 +3549,10 @@ def _level(entry) -> str:
         return "proposed"
     return {"provisional": "own_test", "replayed": "replayed", "validated": "effective"}.get(entry["evidence"],
                                                                                          entry["evidence"])
+
+
+def library_of(identity) -> Learning:
+    """The skills in the library of an identity, to read them and change their files. It has no life, and so no model."""
+    from types import SimpleNamespace
+
+    return Learning(SimpleNamespace(identity=identity, clock=time.time))

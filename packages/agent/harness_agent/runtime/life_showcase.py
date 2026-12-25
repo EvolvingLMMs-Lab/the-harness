@@ -1,4 +1,4 @@
-"""The showcase of an agent as what is outside its world has it: the tool of the model, the frontends and the shared showcase.
+"""The showcase of an agent as what is outside its world has it: the frontends and the shared showcase.
 
 The works and the comments are objects of the world, `/App/showcase/<number>` and `/App/showcase/<number>/<number>`
 (`harness_agent.app.showcase`). They are read here without a program being executed. A work is shown as a row: `id` is its path, and
@@ -13,31 +13,27 @@ from __future__ import annotations
 import base64
 import json
 import os
-import sqlite3
 import threading
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, natives, participant_name
-from harness_agent.app.showcase import (COMMENT, MORE, NAME, NOT_PUBLISHED, PUBLISHING, READ_AT_MOST, REMOVE, REMOVING,
-                                        WORK, body_of)
+from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, exchanged, natives, participant_name
+from harness_agent.app.showcase import (COMMENT, KEPT, MORE, NAME, NOT_PUBLISHED, PUBLISHED, PUBLISHING, READ_AT_MOST, REMOVING, WORK,
+                                        body_of)
 from harness_agent.memory.state import read, save
 from harness_agent.places.showcase import LARGEST, body_from, mime_of, work_of
-from harness_agent.runtime.life_calendar import PERSON
+from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
 from harness_agent.runtime.world_outside import NotDone
-from harness_agent.world import Execution, NoSuchObject, Occurred, WorldError
+from harness_agent.world import NoSuchObject, Occurred, WorldError
 from harness_agent.world.programs import outgoing_text
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
 SHOWCASE = f"/{APP}/{NAME}"
-PUBLISH = "publish"
 FROM_BEFORE = "it is from an earlier version and was not published yet"  # why a work that was brought over is not published
-SETTLES = 5.0  # seconds the model waits to know what became of what it sends out
 _MIME = {"markdown": "text/markdown", "html": "text/html"}  # of a work without the name of a file
 
 # How the frontends call who published or commented; everybody else by the name of the participant.
@@ -212,44 +208,23 @@ class LifeShowcase:
 
     # What the Agent did in a world that was put aside.
 
-    def create_as_agent(self, known: dict[str, Any], id: str | None, kind: str, content: dict[str, Any], work: str | None = None,
-                        reason: str | None = None) -> str | None:
-        """Have the Agent create again a work or a comment that is its own, and say of it what is known: that it is in the shared showcase
-        with this id, or the reason why it is not. The reason is noted before, so that nothing goes out that was not to."""
+    def keep(self, known: dict[str, Any], id: str | None, kind: str, content: dict[str, Any], state: str, work: str | None = None,
+             reason: str | None = None) -> str | None:
+        """Have a work of the Agent, or a comment of it on a `work`, be in this world as it was in an earlier one. With an `id` it is that one
+        of the shared showcase."""
         life = self._life
-        with life._world_lock:
+        with life._world_lock:  # so that it is noted before anybody else asks for it
             if known is not self._known or life.world is None:
                 return None
-            container = life.world.content(life.world.resolve(work or SHOWCASE))
-            path = f"{work or SHOWCASE}/{container['works' if kind == WORK else 'comments'] + 1}"  # it will have this one
-            known["brought"][path] = {"reason": reason, "request": None}
-            if reason is not None:
-                self._save()
-            try:
-                life._agent_in_world().call(SHOWCASE, PUBLISH if kind == WORK else COMMENT, content if work is None else content | {"work": work})
-            except BaseException:
-                del known["brought"][path]
-                self._save()
-                raise
+            content = content | {"publisher" if kind == WORK else "commenter": AGENT_ITSELF, "state": state} | ({} if reason is None else {"reason": reason})
+            occurred = life._world_event(exchanged(NAME, KEPT, content=content, object=work), hold=False)
+            if not occurred.entered:
+                raise WorldError(occurred.reason)
+            path = life.world_happened(occurred)["object"]
             if id is not None:
                 known["paths"][id] = path
-            self._save()
-            life._world_changed()
+                self._save()
             return path
-
-    def brought(self, path: str, request: str) -> dict[str, Any] | None:
-        """What is known of something that `create_as_agent` created, for the first request to send it out, also when that is made again.
-        Another request means it."""
-        with self._life._world_lock:
-            was = self._known["brought"].get(path)
-            if was is None or was["request"] == request:
-                return was
-            if was["request"] is None:
-                was["request"] = request
-            else:
-                del self._known["brought"][path]
-            self._save()
-            return was if was["request"] == request else None
 
     def bring_from(self, aside: Path) -> dict[str, str]:
         """Create the works that the Agent published in a world that was put aside, as far as they can be read. The works of others, and
@@ -266,14 +241,14 @@ class LifeShowcase:
             works = [] if showcase is None else sorted((int(name), key) for name, key in store.components(showcase))
             for number, key in works:
                 own, id = store.content(key), ids.get(f"{SHOWCASE}/{number}")
-                if own["state"] == PUBLISHING and (was := before["brought"].get(f"{SHOWCASE}/{number}")) and was["reason"]:
-                    own |= {"state": NOT_PUBLISHED, "reason": was["reason"]}  # it was not to go out
-                if own["publisher"] == {"object": f"/{AGENT}"} and own["state"] != REMOVING:
+                if own["state"] == PUBLISHING and (was := before.get("brought", {}).get(f"{SHOWCASE}/{number}")) and was["reason"]:
+                    own |= {"state": NOT_PUBLISHED, "reason": was["reason"]}  # an earlier version noted that it was not to go out
+                if own["publisher"] == AGENT_ITSELF and own["state"] != REMOVING:
                     if (path := self._bring_work(own, id)) is not None:
                         moved[f"{SHOWCASE}/{number}"] = path
                 left = [store.content(comment) for name, comment in store.components(key) if name.isdigit()]
                 self._known["comments"] += [{"work": id, "text": one["text"], "reason": one.get("reason") or NOT_SENT} for one in left
-                                            if id and one["commenter"] == {"object": f"/{AGENT}"} and one["state"] == NOT_SENT]
+                                            if id and one["commenter"] == AGENT_ITSELF and one["state"] == NOT_SENT]
         finally:
             store.close()
         self._save()
@@ -284,13 +259,10 @@ class LifeShowcase:
         if "object" not in own:
             content["body"] = body_of(own)
         try:
-            if own["state"] == PUBLISHING:  # it is not known what became of it: it is sent out
-                path = self._life._agent_in_world().call(SHOWCASE, PUBLISH, content)
-                if id is not None:
-                    self._known["paths"][id] = path
-                return path
-            elif own["state"] == NOT_PUBLISHED or id is not None:
-                return self.create_as_agent(self._known, id, WORK, content, reason=own.get("reason") or NOT_PUBLISHED if own["state"] == NOT_PUBLISHED else None)
+            if own["state"] in (PUBLISHING, NOT_PUBLISHED):  # of the first it is not known what became of it: it is sent out
+                return self.keep(self._known, id, WORK, content, own["state"], reason=own.get("reason"))
+            if id is not None:
+                return self.keep(self._known, id, WORK, content, PUBLISHED)
         except WorldError as error:  # the object it was is gone; if it was published, the shared showcase has it
             self._life._world_warning(f"a work is not in the showcase: {own['title']!r}: {error}")
         return None
@@ -302,7 +274,7 @@ class LifeShowcase:
             left, known["comments"] = known["comments"], []
             for one in left:
                 if (work := known["paths"].get(one["work"])) is not None:
-                    self.create_as_agent(known, None, COMMENT, {"text": one["text"]}, work, one["reason"])
+                    self.keep(known, None, COMMENT, {"text": one["text"]}, NOT_SENT, work, one["reason"])
             if left:
                 self._save()
 
@@ -326,7 +298,7 @@ class LifeShowcase:
             try:
                 work = work_of(row | {"content": (old / "items" / str(row["file"])).read_bytes(), "path": None}, folder)
                 work["body"] = body_from(work["body"], work["name"])
-                path = self.create_as_agent(self._known, None, WORK, work, reason=FROM_BEFORE)
+                path = self.keep(self._known, None, WORK, work, NOT_PUBLISHED, reason=FROM_BEFORE)
             except (WorldError, OSError, KeyError, ValueError) as error:
                 self._life._world_warning(f"a work of showcase/index.json is not in the showcase: {row.get('title')!r}: {error}")
                 path = None
@@ -337,74 +309,13 @@ class LifeShowcase:
             if (old / name).exists():
                 os.replace(old / name, old / f"{name}.moved")
 
-    # The tool of the model. All of it is done by programs of the showcase, which the Agent calls.
-
-    def action(self, chat: str, request: dict[str, Any], op: str) -> dict[str, Any]:
-        try:
-            if op == "list":
-                self._call(chat, "read", limit=READ_AT_MOST)
-                return {"items": self.rows()}
-            if op == "read":
-                path = self.item(request.get("id"))["id"]
-                self._call(chat, "read", work=path)
-                return {"item": self.item(path)}
-            if op == PUBLISH:
-                as_it_is = request.get("id") and all(request.get(name) in (None, "", []) for name in ("title", "content", "path", "summary", "name", "tags"))
-                work = {} if as_it_is else work_of(request, self._life.identity.workspace_dir(), objects=True)
-                path = self._call(chat, PUBLISH, **work, **({"work": self.item(request["id"])["id"]} if request.get("id") else {}))
-                item = self._settled(path, PUBLISHING)
-                failed = item is not None and item["state"] == NOT_PUBLISHED
-                return ({"error": f"it is not published: {item.get('reason')}"} if failed else {"ok": True}) | {"item": item}
-            if op == REMOVE:
-                item = self.item(request.get("id"))
-                self._call(chat, REMOVE, work=item["id"])
-                left = self._settled(item["id"], REMOVING)
-                if left is not None and left["state"] != REMOVING:
-                    return {"error": f"it is not removed: {left.get('reason')}"}
-                return {"ok": True, "removed": item["id"]}
-        except (ValueError, OSError, sqlite3.Error) as error:
-            return {"error": str(error)}
-        return {"error": f"unknown showcase op {op!r} (expected list, publish, read, remove)"}
-
-    def _call(self, chat: str, program: str, **arguments: Any) -> Any:
-        return self._life._world_call(chat, path=SHOWCASE, program=program, arguments=arguments)["result"]
-
-    def _settled(self, path: str, state: str) -> dict[str, Any] | None:
-        """The row of a work once it is not in this state any more, or after a while; None if it is gone."""
-        until = time.monotonic() + (0 if threading.get_ident() == self._life._loop_thread_ident else SETTLES)
-        while True:
-            with self._life._world_received:
-                receipts = self._life._world_receipts
-            row = next((row for row in self.rows() if row["id"] == path), None)
-            left = until - time.monotonic()
-            if row is None or row["state"] != state or left <= 0 or self._life.closing.is_set():
-                return row
-            with self._life._world_received:
-                self._life._world_received.wait_for(lambda: self._life._world_receipts != receipts, min(left, 0.5))
-
 
 def _nothing_known() -> dict[str, Any]:
     """`shared` names the shared showcase, `seen` is up to where it is here, and `paths` has by its id where each work and comment is.
-    `brought` and `comments` are for a world that was begun anew: what became of what is at a path, and what is still to be created."""
-    return {"shared": None, "seen": 0, "paths": {}, "brought": {}, "comments": []}
+    `comments` is for a world that was begun anew: those that are still to be created."""
+    return {"shared": None, "seen": 0, "paths": {}, "comments": []}
 
 
 def _is_work(path: str) -> bool:
     container, _, number = path.rpartition("/")
     return container == SHOWCASE and number.isdigit()
-
-
-# The lines of the showcase in the tables of `world_onward`.
-
-
-def turn_published(life: Life, chat: str, execution: Execution) -> None:
-    work = next((row for row in life.showcase.rows() if row["id"] == execution.result), {})
-    life.chats.record(chat, "showcase", quiet=True, op=PUBLISH, id=execution.result, title=work.get("title"), kind=work.get("kind"))
-
-
-def turn_commented(life: Life, chat: str, execution: Execution) -> None:
-    life.chats.record(chat, "showcase", quiet=True, op=COMMENT, id=execution.result)
-
-
-def turn_removed(life: Life, chat: str, execution: Execution) -> None:
-    life.chats.record(chat, "showcase", quiet=True, op=REMOVE, id=execution.arguments["work"])

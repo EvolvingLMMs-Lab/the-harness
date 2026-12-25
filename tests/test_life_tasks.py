@@ -50,18 +50,20 @@ class TasksTests(ExchangeCase):
         def programs(account):
             before = self.ada._last_execution()
             path = self.call(self.ada, TASKS, "create", text="find a poem")
+            self.settled(self.ada)
             last = self.ada._last_execution()
             for kind, value in (("create", {"content": {"text": "look at this"}}), ("claim", {"object": path})):
                 self.assertTrue(self.service.exchange.event(account, "ada", "tasks", kind, **value).entered)
+            self.settled(self.ada)
             made = self.last()
             self.assertEqual((self.content(self.ada, made)["creator"], self.content(self.ada, path)["claim"]["participant"]), (on_host(account),) * 2)
             self.assertGreater(last, before)
             return [(one.path.replace(path, "CLAIMED").replace(made, "MADE"), one.program,
                      [(change.how, change.path.replace(path, "CLAIMED").replace(made, "MADE")) for change in one.changed])
-                    for one in self.records(self.ada, after=last)]
+                    for one in self.records(self.ada, after=last) if one.path.startswith("/App")]
 
         by_person = programs(USER)
-        self.assertGreater(len(by_person), 6)
+        self.assertGreater(len(by_person), 5)
         self.assertEqual(by_person, programs("bo"))
         self.assertEqual({row["claimed_by"] for row in self.shown()} & {"owner", "harness:bo"}, {"owner", "harness:bo"})
 
