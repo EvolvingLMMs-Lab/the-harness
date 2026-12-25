@@ -34,7 +34,7 @@ from harness_agent.runtime import group_platforms
 from harness_agent.runtime.world_agent import INITIAL_AGENT, RECEIVE, START
 from harness_agent.runtime.world_onward import AFTER, BEFORE, Onward, component_of
 from harness_agent.runtime.world_outside import Outside, Performer, Request, execute_command, open_page, search_web
-from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, Call, NoSuchObject, Occurred, UnfinishedExecution, World,
+from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, Call, NoSuchObject, Occurred, OtherFormat, UnfinishedExecution, World,
                                  WorldError, WorldObject, open_world)
 from harness_agent.world.programs import shortened
 
@@ -55,8 +55,9 @@ _NOT_THE_FILE = {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANT
 
 
 def _unreadable(err: BaseException | None) -> bool:
-    """Whether a world was not opened because of what its files hold."""
-    if not isinstance(err, (sqlite3.Error, ValueError, LookupError, TypeError)):
+    """Whether a world was not opened because its files are damaged. One in another format is not: the world brings an earlier
+    one to the present format itself, and one it cannot is left for a version that can."""
+    if isinstance(err, OtherFormat) or not isinstance(err, (sqlite3.Error, ValueError, LookupError, TypeError)):
         return False
     while err is not None:
         if isinstance(err, sqlite3.OperationalError) and getattr(err, "sqlite_errorcode", 0) & 0xFF in _NOT_THE_FILE:
@@ -160,8 +161,8 @@ class _LifeWorldMixin:
                 if not _unreadable(error):
                     self._world_warning(f"the world is not open: {type(error).__name__}: {error}")
                     return
-                # The new world gets of the one put aside what a component can still read there (its `bring_from`). A
-                # component that keeps here what is nowhere else needs that too; of the others nothing is brought over yet.
+                # Its files are damaged: they are put aside, and the agent has a new world. The new world gets of the one put
+                # aside what a component can still read there (its `bring_from`).
                 folder = self.identity.directory / FOLDER
                 aside = folder.with_name(f"{FOLDER}-unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000_000:09d}")
                 self._world_warning(f"the world cannot be read and is now {aside.name}: {type(error).__name__}: {error}")
@@ -475,7 +476,9 @@ class _LifeWorldMixin:
 
     def _world_move(self, chat: str, *, step: str) -> dict[str, Any]:
         with self._world_lock:
-            return {"location": self._agent_in_world().move(step)}
+            location = self._agent_in_world().move(step)
+        self._world_changed()  # signals arrive where the Agent now is, and some may be left for the loop to have executed
+        return {"location": location}
 
     def _world_call(self, chat: str, *, path: str, program: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         arguments = _given({} if arguments is None else arguments)

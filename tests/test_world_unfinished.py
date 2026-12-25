@@ -15,7 +15,7 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Event, Failed, NoSuchObject, NoSuchProgram, Occurred,
+from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Event, Failed, NoSuchObject, NoSuchProgram,
                                  Refused, Startup, UnfinishedExecution, WorldError)
 from test_world_app import Shelf
 from test_world_events import EventCase, noting, starting
@@ -47,11 +47,13 @@ LOG = having({"secret": {"*": False}}, {"n": 0},
 
 
 class UnfinishedCase(EventCase):
-    """`/worker` comes with programs that go on. It waits for signals."""
+    """`/worker` comes with programs that go on. It waits for the signal of `/bell`, which arrives with each move of that."""
 
     def setUp(self):
         super().setUp()
-        self.top = Shelf({"worker": starting("me.wait('signal', 'go_on')", call=CALL, put=PUT)}, {"worker": NATIVES})
+        self.said = None  # when the bell was rung for the last time
+        natives = NATIVES | {"rung": lambda me, arguments: go_on(me, {"value": self.said})}
+        self.top = Shelf({"worker": starting("me.wait('signal', 'rung', object='/bell')", call=CALL, put=PUT)}, {"worker": natives})
         self.taken = []
         self.w = self.opened()
         with self.w.initial_state() as state:
@@ -59,6 +61,7 @@ class UnfinishedCase(EventCase):
             self.log = state.create(None, "log", LOG)
             self.clocked = state.create(None, "clocked", noting((CLOCK_EVENT, "note", 50), (EXTERNAL_EVENT, "note")))
             self.source = state.create(None, "source", having(go=source("me.go_on(1)"), call=CALL))
+            self.bell = state.create(None, "bell", having(move=source("me.move('log' if me.location() == '/' else '..')")))
         self.w.begin()
         self.worker = self.w.resolve("/worker")
 
@@ -69,9 +72,11 @@ class UnfinishedCase(EventCase):
         self.w.close()
         self.w = self.opened(**options)
 
-    def signal(self, value="s"):
-        occurred = self.w.event_occurred(SIGNAL, value, location=None)
-        return self.taken[-1], occurred
+    def ring(self, value="s"):
+        self.said = value
+        execute(self.w, self.bell, "move")
+        self.w.begin()  # hands over what goes on
+        return self.taken[-1] if self.taken else None
 
     def record(self, number):
         [record] = self.w.executions(number - 1, limit=1)
@@ -92,20 +97,19 @@ class UnfinishedCase(EventCase):
 
 class StepTests(UnfinishedCase):
     def test_each_step_has_taken_effect_before_the_next(self):
-        execution, occurred = self.signal("go")
+        execution = self.ring("go")
         self.assertIsInstance(execution, UnfinishedExecution)
-        self.assertEqual(occurred, Occurred(True, None, (execution.number,)))
         self.assertEqual((execution.object, execution.value), (self.worker, {"given": "go", "bytes": b"\x00"}))
         self.assertTrue(self.w.content(self.worker)["began"])
         for n in (1, 2, 3):
             self.assertEqual(execution.call("/log", "add"), n)
             self.assertEqual(self.elsewhere(lambda: self.w.content(self.log)["n"]), n)
         self.assertEqual([(record.path, record.program, record.caller, record.cause) for record in self.w.executions(execution.number)],
-                         [("/log", "add", self.worker, Call(execution.number, self.worker, "/worker", "go_on"))] * 3)
+                         [("/log", "add", self.worker, Call(execution.number, self.worker, "/worker", "rung"))] * 3)
         self.assertEqual(self.w.content(self.log)["by"], {"id": self.worker.id, "path": "/worker"})
 
     def test_what_a_program_can_do_its_execution_can_do_later(self):
-        execution, _ = self.signal()
+        execution = self.ring()
         self.world_clock.now = 7
         for x in (1, 2):
             execution.change(execution.content() | {"x": x})
@@ -119,7 +123,7 @@ class StepTests(UnfinishedCase):
         execution.remove("n")
         self.assertEqual((execution.components(), execution.components("/log"), execution.programs("/log")[:2]), ([], [], ["add", "bad"]))
         self.assertEqual(execution.adjacent_objects(), [])
-        self.assertEqual([one["number"] for one in execution.executions(limit=1, latest_first=True)], [execution.number])
+        self.assertIn(execution.number, [one["number"] for one in execution.executions(limit=2, latest_first=True)])
         self.assertEqual(self.w.content(self.worker)["x"], 2)
         self.assertEqual([(change.how, change.path) for change in self.record(execution.number).changed],
                          [("changed", "/worker"), ("created", "/worker/n"), ("created", "/t"), ("removed", "/worker/n")])
@@ -129,7 +133,7 @@ class StepTests(UnfinishedCase):
             execution.change(execution.content() | {"waits": []})
 
     def test_events_occur_meanwhile(self):
-        execution, _ = self.signal()
+        execution = self.ring()
         execution.call("/log", "add")
         occurred = self.elsewhere(lambda: self.w.event_occurred(EXTERNAL_EVENT, "hi"))
         self.assertEqual((occurred.entered, len(occurred.executions), self.seen(self.clocked)), (True, 2, ["hi"]))
@@ -144,17 +148,17 @@ class StepTests(UnfinishedCase):
             entered.append(self.elsewhere(lambda: self.w.event_occurred(EXTERNAL_EVENT, "hi")).entered)
             self.elsewhere(lambda: self.w.event_occurred(CLOCK_EVENT, 60))
             if execution.value["given"] == "first":  # another one of the same object, which is handed over inside this
-                self.w.event_occurred(SIGNAL, "second", location=None)
+                self.ring("second")
             execution.end(execution.value["given"])
 
         entered = []
         self.reopened(go_on=take)
-        self.w.event_occurred(SIGNAL, "first", location=None)
+        self.ring("first")
         self.assertEqual((entered, self.w.content(self.log)["n"], self.w.unfinished()), ([True, True], 2, []))
-        self.assertEqual([record.result for record in self.w.executions(program="go_on")], ["first", "second"])
+        self.assertEqual([record.result for record in self.w.executions(program="rung")], ["first", "second"])
 
     def test_a_step_that_is_refused_or_fails_changes_nothing_and_the_execution_goes_on(self):
-        execution, _ = self.signal()
+        execution = self.ring()
         still = self.disk()
         for kind, path, program, saying in ((Refused, "/log", "secret", "does not let '/worker' call 'secret'"),
                                             (Failed, "/log", "bad", "ZeroDivisionError"), (NoSuchObject, "/none", "add", "no object"),
@@ -170,7 +174,7 @@ class StepTests(UnfinishedCase):
         self.assertEqual(execution.call("/log", "add"), 1)
 
     def test_two_executions_of_one_object_go_on_side_by_side(self):
-        (one, _), (two, _) = self.signal("one"), self.signal("two")
+        one, two = self.ring("one"), self.ring("two")
         for _ in range(2):
             one.call("/log", "add"), two.call("/log", "add")
         two.end("done")
@@ -182,7 +186,7 @@ class StepTests(UnfinishedCase):
         self.assertEqual([left.number for left in self.w.unfinished()], [one.number])
 
     def test_a_program_that_is_called_can_go_on_and_its_caller_does_not_wait(self):
-        execution, _ = self.signal()
+        execution = self.ring()
         self.assertEqual(execution.call("/log", "slow"), 2)
         inner = self.taken[-1]
         self.assertEqual((inner.value["given"], inner.caller()["path"], inner.record.result), ("called", "/log", "at once"))
@@ -193,7 +197,7 @@ class StepTests(UnfinishedCase):
 
 class EndTests(UnfinishedCase):
     def test_the_record_says_when_it_ended_and_with_what(self):
-        execution, _ = self.signal()
+        execution = self.ring()
         record = self.record(execution.number)
         self.assertEqual((record.cause, record.time, record.ended, record.result), (Event(SIGNAL), 0, None, "at once"))
         self.world_clock.now = 33
@@ -209,7 +213,7 @@ class EndTests(UnfinishedCase):
 
     def test_one_that_did_not_end_goes_on_when_the_world_is_opened_again(self):
         given = {"given": "x" * 30_000, "bytes": b"\x00"}
-        execution, _ = self.signal(given["given"])
+        execution = self.ring(given["given"])
         execution.create("before")
         self.assertEqual(execution.call("/log", "add"), 1)
         self.reopened()
@@ -222,7 +226,7 @@ class EndTests(UnfinishedCase):
         self.world_clock.now = 5
         left.end("over")
         self.assertEqual([record.cause for record in self.w.executions(object=self.log)],
-                         [Call(execution.number, self.worker, "/worker", "go_on")] * 2)
+                         [Call(execution.number, self.worker, "/worker", "rung")] * 2)
         record = self.record(left.number)
         self.assertEqual((self.w.unfinished(), record.result, record.ended), ([], "over", 5))
         self.assertEqual([change.path for change in record.changed], ["/worker", "/worker/before", "/worker/after"])
@@ -245,7 +249,7 @@ class EndTests(UnfinishedCase):
         self.assertEqual(len(self.taken), 1)
 
     def test_a_step_does_not_cost_more_after_many(self):
-        execution, _ = self.signal()
+        execution = self.ring()
         for n in range(300):
             execution.create(f"n{n}")
         size = self.w._own._db.execute("SELECT length(record) FROM executions WHERE number = ?", (execution.number,)).fetchone()[0]
@@ -254,7 +258,7 @@ class EndTests(UnfinishedCase):
 
     def test_one_that_nobody_took_is_handed_over_when_the_world_is_opened_again(self):
         self.reopened(go_on=None)
-        self.w.event_occurred(SIGNAL, "kept", location=None)
+        self.ring("kept")
         self.assertEqual([left.handed_over for left in self.w.unfinished()], [False])
         self.reopened()
         self.assertEqual(self.taken, [])
@@ -270,7 +274,7 @@ class EndTests(UnfinishedCase):
 
         self.reopened(go_on=broken)
         with self.assertLogs("harness_agent.world", "ERROR") as logs:
-            self.assertTrue(self.w.event_occurred(SIGNAL, "s", location=None).entered)
+            self.ring()
         self.assertIn("outside", logs.output[0])
         self.assertTrue(self.w.event_occurred(EXTERNAL_EVENT, "hi").entered)
         self.w.event_occurred(CLOCK_EVENT, 60)
@@ -282,8 +286,8 @@ class EndTests(UnfinishedCase):
         self.assertEqual([execution.number for execution in self.taken], [left.number])
 
     def test_the_object_can_be_gone_before_the_end(self):
-        execution, _ = self.signal()
-        self.top.natives["worker"] = NATIVES | {"leave": lambda me, a: me.remove()}
+        execution = self.ring()
+        self.top.natives["worker"]["leave"] = lambda me, a: me.remove()
         execute(self.w, self.worker, "leave")
         for what in (lambda: execution.create_at_top_level("n"), execution.content, lambda: execution.call("/log", "add")):
             with self.assertRaises(NoSuchObject):

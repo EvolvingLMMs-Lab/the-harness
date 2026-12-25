@@ -10,7 +10,12 @@ to the object what a working directory is to a process: the object records it in
 contained there. Its adjacent objects are those its current location contains. A link is an object whose
 content points to another object. One step of a move leads to an adjacent object, or from a link among them
 to what it points to, or to the container of the current location. The distance between two locations is the
-least number of steps from the one to the other.
+least number of steps from the one to the other (`distances`).
+
+Every object emits a signal, from its current location. What it carries is which object it is of. Its strength is determined by the
+world when the object is created, and nothing changes it; it is received the weaker the farther away. How the two are computed is
+in `signals` alone and can be replaced. That a signal arrives at the current location of an object is an event the object can wait for;
+when it does the world finds itself, with each change (`arrivals`). Nobody outside can say that one arrived.
 
 A world belongs to one agent and one folder on disk. Two worlds share nothing: there is no list of
 worlds, and an object of one is refused by the other.
@@ -21,8 +26,11 @@ backend gives. The rules are the same for all of them.
 
 A world is given its initial objects, `World.initial_state`, and then begins, `World.begin`: each of them
 whose content names a program under `startup` has it executed. From then on a program is executed for two
-reasons only. A program that is being executed calls it, or an event its object waits for occurs. Every event
+reasons only. A program that is being executed calls it, or an event its object waits for occurs. But for signals every event
 comes in through `World.event_occurred`; the world looks for none by itself.
+
+In a storage that is `shared` others create and remove objects too, as commands do in the work directory. The world sees such an object when it
+looks there, which it does before every event and every step while an object waits for signals; for the world it is created then.
 
 The world has a model, which is no object of it: no path leads to it (`World.model`).
 
@@ -48,18 +56,22 @@ from __future__ import annotations
 import logging
 import math
 import os
+import sqlite3
 import threading
-from collections import defaultdict, deque
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
-from itertools import chain
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
-from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSuchProgram, Refused, WorkDirectory,
+from harness_agent.world import signals
+from harness_agent.world.arrivals import Changes, Creation, arrivals
+from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
                                           WorldError, WorldStore, is_text, said_to_take)
+from harness_agent.world.distances import Distances, LinkWays, Surroundings
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time
 from harness_agent.world.model import Model
 from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
@@ -67,6 +79,7 @@ from harness_agent.world.programs import (PARAMETERS, Changed, Execution, Execut
 from harness_agent.world.sandbox import source_error
 
 _LOG = logging.getLogger(__name__)
+ARRIVALS = 256  # of signals, that have programs executed before the code outside goes on; the others are left for the next event
 
 
 class _NotAwaited(Exception):
@@ -144,6 +157,9 @@ class World:
         self.model = model
         self._send, self._sending, self._sending_lock = send, False, threading.RLock()
         self._go_on, self._handing_over, self._handing_over_lock = go_on, set(), threading.RLock()
+        self._changes: Changes | None = None  # of the change under way
+        self._arriving, self._arriving_lock = False, threading.RLock()
+        self._ways: tuple[int, LinkWays] | None = None  # with how many changes the world had had
         folder.mkdir(parents=True, exist_ok=True)
         self._undo = folder / "undo"
         self._own = WorldStore(folder / "world.db")
@@ -154,6 +170,7 @@ class World:
             with self._own.transaction():  # undoes what a crash cut short
                 self._begin_change()
                 self._rollback()
+            self._determine_earlier()
         except BaseException:
             self.close()
             raise
@@ -173,7 +190,8 @@ class World:
         """The world begins: the program that an initial object names under `startup` is executed, one object after
         another. A world begins once, so in one that has begun this does nothing, except for the startups that a
         crash kept from being executed. A startup that fails is logged and changes nothing. What was still to be
-        sent out of the world is sent first, and the executions that go on and were not taken are handed over last."""
+        sent out of the world is sent first. Then the programs are executed that wait for a signal that has arrived, and the
+        executions that go on and were not taken are handed over last."""
         self._send_out()
         if not self._own.begun():
             with self._changing():
@@ -186,6 +204,8 @@ class World:
                     raise _NotAwaited
 
             self._awaken(Startup(), [(self._named(id), program, take)], {}, once=True)
+        self._see_others()
+        self._arrive()
         self._hand_over([number for number, _, handed_over, _ in self._own.unfinished() if not handed_over])
 
     def begun(self) -> bool:
@@ -198,14 +218,16 @@ class World:
         check_time(time)
         return time
 
-    def event_occurred(self, event: str, value: Any = None, *, location: WorldObject | None = NOT_GIVEN) -> Occurred:
+    def event_occurred(self, event: str, value: Any = None) -> Occurred:
         """An event occurred: every program that waits for it is executed with `{"event": event, "value": value}`.
         This is the only way from outside to have a program executed. Returns what became of the event; raises
         `WorldError` for one that cannot occur in this world at all.
 
-        `event` is one of `EVENTS`, `value` what comes with it. A clock event is given none: the world looks at its
-        clock, the time it shows is the value, and every wait for that time or an earlier one is reached. A signal,
-        and nothing else, has the `location` it arrived at, and reaches the objects whose current location that is.
+        `event` is an external event or a clock event, `value` what comes with it. A clock event is given none: the world looks at its
+        clock, the time it shows is the value, and every wait for that time or an earlier one is reached. A signal does not
+        come from outside the world. Those that arrive by what the programs of this event do have programs executed
+        after them, and those by what these do after these, up to `ARRIVALS`; what is left is done with the next event, for which
+        `earliest_awaited_time` then is now.
 
         An external event enters the world at one object, and without one it is refused. The programs of that object
         that wait for it are executed first, together as one change. Only they are given `value`. If one of them
@@ -222,8 +244,8 @@ class World:
         check_event(event)
         if event == CLOCK_EVENT and value is not None:
             raise Refused("the time of a clock event is what the clock of the world shows; none is given")
-        if (location is NOT_GIVEN) == (event == SIGNAL):
-            raise Refused("a signal, and no other event, has a location it arrived at")
+        if event == SIGNAL:
+            raise Refused("a signal is of an object of the world and arrives by what happens there; it does not come from outside")
         if not self._own.begun():
             raise Refused("this world has not begun")
         if event == CLOCK_EVENT:
@@ -235,12 +257,10 @@ class World:
             if entrance is None:
                 raise Refused(f"no object of this world is the one that an {EXTERNAL_EVENT} enters at")
             self._entry(entrance)  # it exists
+        self._see_others()
         with self._own.reading():
-            if event == SIGNAL and location is not None:
-                self._entry(location)  # it exists
             awaited = [(obj, wait["program"], partial(self._take, obj, wait)) for obj, wait in self._waiting()
-                       if wait["event"] == event and (event != CLOCK_EVENT or wait["time"] <= value)
-                       and (event != SIGNAL or self.location(obj) == location)]
+                       if wait["event"] == event and (event != CLOCK_EVENT or wait["time"] <= value)]
         executed: list[Execution] = []
         given = [arguments]
         if entrance is not None:
@@ -254,8 +274,43 @@ class World:
         for arguments in given:
             for one in awaited:
                 executed += self._awaken(Event(event), [one], arguments, once=event == CLOCK_EVENT)[0]
+        executed += self._arrive()
         self._hand_over([execution.number for execution in executed if execution.ended is None])
         return Occurred(True, None, tuple(execution.number for execution in executed))
+
+    def _arrive(self) -> list[Execution]:
+        """Execute the programs that wait for the signals that have arrived, one after another, each as a change of its own, as for
+        any event: one that fails is logged, changes nothing and keeps no other from being executed. If a thread or a call further
+        out does it already, that one also does it for what has arrived meanwhile."""
+        with self._arriving_lock:
+            if self._arriving:
+                return []
+            self._arriving = True
+        executed: list[Execution] = []
+        try:
+            for _ in range(ARRIVALS):
+                with self._arriving_lock:  # or what arrives now would be left by both
+                    arrived = self._own.next_arrival()
+                    if arrived is None:
+                        self._arriving = False
+                        break
+                number, id, wait, value = arrived
+                obj = self._named(id)
+
+                def take(number: int = number, obj: WorldObject = obj, wait: dict[str, Any] = wait) -> None:
+                    self._take(obj, wait)
+                    if not self._own.take_arrival(number):
+                        raise _NotAwaited
+
+                found, _ = self._awaken(Event(SIGNAL), [(obj, wait["program"], take)], {"event": SIGNAL, "value": value})
+                if not found:
+                    self._own.forget_arrival(number)
+                executed += found
+        except WorldError as err:
+            _LOG.warning("signals that have arrived wait for the next event: %s", err)
+        finally:
+            self._arriving = False
+        return executed
 
     def _take(self, obj: WorldObject, wait: dict[str, Any]) -> None:
         """What an object waited for occurred."""
@@ -290,7 +345,7 @@ class World:
 
     def _execute_programs(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any]) -> list[Execution]:
         """Execute programs of objects one after another as one change, and return every execution of it. Only
-        `begin` and `event_occurred` lead here. Raises `_NotAwaited` if none of the programs is awaited any more.
+        `begin`, `event_occurred` and the arrival of a signal lead here. Raises `_NotAwaited` if none of the programs is awaited any more.
 
         `permissions` is about objects that call, so it does not apply here; it does to every call this causes.
         Raises `WorldError` when a program on the way fails or something is refused. Whatever is raised, the
@@ -355,10 +410,12 @@ class World:
         if not changes:
             with self._own.reading():
                 return self._stepped(ExecutionTree(self, 0), number, do)
+        self._see_others()
         with self._executing(inside=1) as tree:
             result = self._stepped(tree, number, do)
         self._send_out()
-        self._hand_over(list(tree.unfinished))
+        executed = self._arrive()
+        self._hand_over([*tree.unfinished, *(execution.number for execution in executed if execution.ended is None)])
         return result
 
     def _stepped(self, tree: ExecutionTree, number: int, do: Callable[[Own], Any]) -> Any:
@@ -443,13 +500,23 @@ class World:
     def _changing(self) -> Iterator[None]:
         """One change of the world as a whole, over all its storage: committed at the end, or undone."""
         with self._own.transaction():
+            self._changes = Changes()
             try:
                 self._begin_change()
                 yield
+                self._determine_strengths()
+                self._own.keep_arrivals([
+                    (one.object.id, one.wait, {"object": {"id": one.emitted_by.id, "path": self.path(one.emitted_by)}, "strength": one.strength})
+                    for one in arrivals(self, self._changes)])
+                ways, number, same = self._ways, self._own.changes(), not self._changes.links_differ
                 self._own.commit()  # decides: before it everything is undone, after it nothing is
+                if ways is not None and ways[0] == number and same:
+                    self._ways = number + 1, ways[1]
             except BaseException:
                 self._rollback()
                 raise
+            finally:
+                self._changes = None
             for backend in self._outside.values():
                 backend.commit()
 
@@ -467,9 +534,19 @@ class World:
 
     def _create(self, container: WorldObject | None, name: str, content: Mapping[str, Any],
                 stored_in: str | None = None) -> WorldObject:
+        obj = self._stored(container, name, content, stored_in)
+        if self._changes.time is None:
+            self._changes.time = self.time()
+        self._changes.create(obj, content.get("link"))
+        self._changes.undetermined.append(obj)
+        return obj
+
+    def _stored(self, container: WorldObject | None, name: str, content: Mapping[str, Any], stored_in: str | None) -> WorldObject:
         _check_name(name)
         if not isinstance(content, Mapping):
             raise Refused("the content of an object is named fields")
+        if "strength" in content:
+            raise Refused("the strength of the signal of a new object is determined by the world, and is no field of its content")
         if content.get("location") is not None:
             raise Refused("the current location of a new object is its container")
         if content.get("waits") is not None:
@@ -498,13 +575,18 @@ class World:
             raise Refused("the content of an object is named fields")
         self._entry(obj)
         backend = self._backend(obj.backend)
+        if "strength" in content and content["strength"] != backend.content(obj.key).get("strength"):
+            raise Refused("the strength of the signal of an object does not change, and is no field of its content")
         if content.get("location") != backend.location(obj.key):
             raise Refused("the current location changes only by a move; keep the field 'location' as it is")
         waits = backend.waits(obj.key)
         if content.get("waits") != waits:
             raise Refused("what an object waits for changes only by its `wait` and `cancel_wait`; "
                           "keep the field 'waits' as it is")
+        pointed = backend.link(obj.key)
         backend.change(obj.key, content if waits is None else {**content, "waits": waits})
+        if content.get("link") != pointed:
+            self._changes.point(obj, pointed)
 
     def _wait(self, obj: WorldObject, wait: dict[str, Any]) -> bool:
         """Have an object wait for an event. False if it already does."""
@@ -512,6 +594,12 @@ class World:
         waits = self._waits(obj)
         if wait in waits:
             return False
+        if wait["event"] == SIGNAL:
+            if not self._signals_awaited():
+                for name, storage in self._backends():
+                    if storage.shared:
+                        self._see(name, arrives=False)
+            self._changes.begin_to_wait(obj, wait, self.location(obj))
         self._set_waits(obj, [*waits, wait])
         return True
 
@@ -544,6 +632,9 @@ class World:
         if there != self.container(obj):
             content["location"] = self.TOP_LEVEL if there is None else there.id
         self._backend(obj.backend).change(obj.key, content)
+        self._own.note_moved(obj.id, "location" in content)
+        if there != here:
+            self._changes.move(obj, here, there)
         return True
 
     def _remove(self, obj: WorldObject) -> None:
@@ -554,7 +645,207 @@ class World:
                 if here == obj:
                     raise Refused(f"{self.path(obj)!r} stays: the components of {self.path(place)!r} are stored in {name!r}")
                 here = self.container(here)
-        self._backend(obj.backend).remove(obj.key)
+        backend = self._backend(obj.backend)
+        gone = {obj, *self._inside(obj)}
+        if backend.shared:  # the world can know some in there that others have removed
+            gone |= {self._named(id) for id in self._own.seen() if id.startswith(obj.id + "/")}
+        backend.remove(obj.key)
+        self._forget(gone)
+
+    def _inside(self, obj: WorldObject) -> Iterator[WorldObject]:
+        """Every object that one contains, however deep, in the storage that it is in itself."""
+        backend, ahead = self._backend(obj.backend), [obj.key]
+        while ahead:
+            key = ahead.pop()
+            inside = [found for _, found in backend.components(key)]
+            yield from (self._object(obj.backend, found) for found in inside)
+            ahead += backend.containers(key) if backend.shared else inside
+
+    def _forget(self, gone: set[WorldObject]) -> None:
+        """These objects are not there any more, and neither are their signals. What had its current location in one of them is
+        somewhere else now."""
+        ids = {obj.id for obj in gone}
+        self._own.forget_signals(sorted(ids))
+        self._changes.remove(gone)
+        for obj in [*(self._named(id) for id, _ in self._own.moved()), *self._changes.undetermined]:
+            left = self._backend(obj.backend).location(obj.key)
+            if left in ids and self._exists(obj):
+                self._changes.move(obj, self._named(left), self.location(obj))
+
+    # Signals.
+
+    def _determine_strengths(self) -> None:
+        """Give the new objects of the change under way their strength. That is once at its end, or before something in it reads
+        one: those created up to then have been created together."""
+        changes = self._changes
+        if changes is None or not (changes.undetermined or changes.attached):
+            return
+        new = [obj for obj in changes.undetermined if self._exists(obj)]  # another program can have removed a new file already
+        changes.undetermined = []
+        together: defaultdict[WorldObject | None, list[tuple[WorldObject, int]]] = defaultdict(list)
+        for obj, number in zip(new, self._own.number_creations(len(new))):
+            together[self.container(obj)].append((obj, number))
+        for container, created in together.items():
+            self._determine(container, created, changes.time)
+        attached, changes.attached = changes.attached, []
+        self._adopt(attached)
+
+    def _determine(self, container: WorldObject | None, created: list[tuple[WorldObject, int]], time: float | None) -> None:
+        """The strengths of objects that are created together in a container, each with the number of its creation."""
+        place, around = self.TOP_LEVEL if container is None else container.id, self._ids_around(container)
+        found, noted = signals.strengths([Creation(str(number), around, time) for _, number in created], self._own.seed(),
+                                         self._own.noted(place))
+        if noted is not None:
+            self._own.note(place, noted)
+        for (obj, number), strength in zip(created, found):
+            backend = self._backend(obj.backend)
+            if backend.shared:
+                self._own.see(obj.id, strength)
+                continue
+            self._own.add_signal(number, obj.id, place, backend.location(obj.key) is not None, strength)
+            self._note_within(container, strength)
+
+    def _note_within(self, container: WorldObject | None, strength: float) -> None:
+        while container is not None and self._own.note_within(container.id, strength):
+            container = self.container(container)
+
+    def _strengths_of_others(self, objects: list[WorldObject], container: WorldObject | None) -> list[float]:
+        """The strengths of objects of a shared storage, all in one container. The world kept them for those that it created. When
+        and among what another was created nobody can look up later, so what goes into its strength is only what holds as long
+        as it is where it is, and it is the same whether or not the world has seen the object yet."""
+        kept, around, seed = self._own.seen_strengths([obj.id for obj in objects]), self._ids_around(container), self._own.seed()
+        return [kept[obj.id] if obj.id in kept else signals.strengths([Creation(obj.id, around, None)], seed, None)[0][0]
+                for obj in objects]
+
+    def _strength(self, obj: WorldObject) -> float:
+        self._determine_strengths()
+        container, _ = self._entry(obj)
+        found = self._own.strength(obj.id)
+        return self._strengths_of_others([obj], container)[0] if found is None else found
+
+    def _ids_around(self, container: WorldObject | None) -> tuple[str, ...]:
+        """The ids of a container, of what contains that, and so on outwards."""
+        found = []
+        while container is not None:
+            found.append(container.id)
+            container = self.container(container)
+        return tuple(found)
+
+    def _determine_earlier(self) -> None:
+        """Determine the strengths of what was created in this world before it knew signals, or was in a storage before that was
+        given to the world. All of it is done or, if it cannot be, the files stay as they are."""
+        earlier = self._own.lacks_signals()
+        kept = [name for name, storage in self._backends() if not storage.shared]
+        if not earlier and not set(kept) - self._own.storages():
+            return
+        try:
+            with self._own.transaction():
+                if self._own.lacks_signals():  # and no other opening of it has done it meanwhile
+                    self._own.add_signals()
+                    self._adopt([name for name, _ in self._backends()])
+                else:
+                    self._adopt([name for name in kept if name not in self._own.storages()])
+                self._own.commit_only()
+        except Exception as err:
+            if isinstance(err, sqlite3.DatabaseError) and getattr(err, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                raise
+            raise OtherFormat(f"the world could not be brought to the present format, and is as it was: {type(err).__name__}: {err}") from err
+
+    def _adopt(self, names: list[str]) -> None:
+        """Determine afterwards, once, the strengths of all objects in some storages that have none. Of an object that an execution
+        created the record has the time, and it was created together with what the same execution created in the same place. Of
+        another it is not known, and nothing is assumed in its place. They are numbered in the order they were created, as far as that
+        is known: within one storage by their keys, between storages by the times."""
+        found: list[tuple[float, int, int, WorldObject, WorldObject | None]] = []
+        recorded: dict[str, tuple[float, int]] | None = None
+        for place, name in enumerate(names):
+            storage, outermost = self._backend(name), self._place(name)
+            if storage.shared:  # it is looked at when that is needed, and nobody says when something stronger is put there
+                self._note_within(outermost, math.inf)
+                continue
+            self._own.note_storage(name)
+            objects, ahead = [], [(storage.top, outermost)]
+            while ahead:
+                key, container = ahead.pop()
+                for _, inside in storage.components(key):
+                    obj = self._object(name, inside)
+                    objects.append((int(inside) if inside.isdecimal() else len(objects), obj, container))
+                    ahead.append((inside, obj))
+            objects = [one for one in objects if self._own.strength(one[1].id) is None]
+            if objects and recorded is None:
+                recorded = self._own.recorded_creations()
+            last = -math.inf
+            for order, obj, container in sorted(objects, key=lambda one: one[0]):
+                last = max(last, recorded.get(obj.id, (last, 0))[0])
+                found.append((last, place, order, obj, container))
+        together: dict[Any, list[tuple[WorldObject, int]]] = {}
+        numbers = self._own.number_creations(len(found))
+        for number, (_, _, _, obj, container) in zip(numbers, sorted(found, key=lambda one: one[:3])):
+            time, execution = recorded.get(obj.id, (None, None))
+            together.setdefault((container, time, obj if execution is None else execution), []).append((obj, number))
+        for (container, time, _), created in together.items():
+            self._determine(container, created, time)
+
+    def _signals_awaited(self) -> bool:
+        return any(wait["event"] == SIGNAL for _, wait in self._waiting())
+
+    def _see_others(self) -> None:
+        """While an object waits for signals: note what others created and removed in the shared storages since the last time."""
+        shared = [name for name, storage in self._backends() if storage.shared]
+        if not shared:
+            return
+        with self._own.reading():
+            if not self._signals_awaited():
+                return
+            known, storages = self._own.seen(), self._own.storages()
+            differs = any(name not in storages or any(self._difference(name, known)) for name in shared)
+        if differs:
+            with self._changing():
+                for name in shared:
+                    self._see(name, arrives=name in self._own.storages())
+            self._hand_over([execution.number for execution in self._arrive() if execution.ended is None])
+
+    def _see(self, name: str, *, arrives: bool) -> None:
+        """Note what is in a shared storage now. An object is created, for the world, when it is seen for the first time; without
+        `arrives` what is there counts as having been there."""
+        new, gone = self._difference(name, self._own.seen())
+        if name not in self._own.storages():
+            self._own.note_storage(name)
+        self._forget({self._named(id) for id in gone})
+        by_container: defaultdict[WorldObject | None, list[WorldObject]] = defaultdict(list)
+        for obj, container in sorted(new.items(), key=lambda one: one[0].id):
+            if obj not in self._changes.created:  # else its strength is determined with what was created with it
+                by_container[container].append(obj)
+        for container, objects in by_container.items():
+            for obj, strength in zip(objects, self._strengths_of_others(objects, container)):
+                self._own.see(obj.id, strength)
+                if arrives:
+                    self._changes.create(obj)
+
+    def _difference(self, name: str, known: set[str]) -> tuple[dict[WorldObject, WorldObject | None], set[str]]:
+        """Each object in a shared storage whose id is not `known`, with its container, and the ids that are known of what is not there
+        any more."""
+        storage, gone = self._backend(name), {id for id in known if id.startswith(name + "/")}
+        new: dict[WorldObject, WorldObject | None] = {}
+        ahead = [storage.top]
+        while ahead:
+            key = ahead.pop()
+            try:
+                inside = {found for step, found in storage.components(key)
+                          if key != storage.top or self._place(name) is not None or self._at_top_level(step, before=name) is None}
+                containers = inside.intersection(storage.containers(key))
+            except (OSError, WorldError) as err:  # nothing is known of what is in there, so all is as it was
+                _LOG.info("%r cannot be looked at: %s", key, err)
+                gone -= {id for id in gone if key == storage.top or id.startswith(f"{name}/{key}/")}
+                continue
+            container = self._place(name) if key == storage.top else self._object(name, key)
+            for obj in (self._object(name, found) for found in inside):
+                if obj.id in known:
+                    gone.discard(obj.id)
+                else:
+                    new[obj] = container
+            ahead += containers
+        return new, gone
 
     # Reading.
 
@@ -588,55 +879,38 @@ class World:
         return self.components(self.location(obj))
 
     def distance(self, start: WorldObject | None, goal: WorldObject | None) -> int | None:
-        """The least number of steps from one location to another; None if no steps lead there.
-
-        A shortest way goes along the tree between the start, the goal and the two ends of links, so it is
-        searched among these and what contains them. No other object is read.
-        """
+        """The least number of steps from one location to another; None if no steps lead there."""
         with self._own.reading():
-            return self._distance(start, goal)
+            return Distances(self).distance(start, goal)
 
-    def _distance(self, start: WorldObject | None, goal: WorldObject | None) -> int | None:
-        links = {WorldObject(self._id, name, key)
-                 for name, backend in self._backends() for key in backend.links()}
-        ways: defaultdict[WorldObject | None, list[WorldObject | None]] = defaultdict(list)
-        known: set[WorldObject | None] = {None}
+    def strength(self, obj: WorldObject) -> float:
+        """The strength of the signal of an object, a number that was determined when the object was created. Reading it, or one of the
+        following, executes nothing and changes nothing. What is computed with these numbers may only rely on what `signals` promises."""
+        with self._own.reading():
+            return self._strength(obj)
 
-        def include(obj: WorldObject | None) -> None:
-            while obj not in known:
-                container = self.container(obj)
-                known.add(obj)
-                ways[obj].append(container)
-                if obj not in links:  # a step to a link leads to what it points to
-                    ways[container].append(obj)
-                obj = container
+    def received(self, obj: WorldObject, location: WorldObject | None) -> float:
+        """The strength that the signal of an object is received with at a location; 0 if it is not received there. It depends on
+        how far that is from the current location of the object, and not on who asks."""
+        with self._own.reading():
+            return Distances(self).received(obj, location)
 
-        include(start)
-        include(goal)
-        for link in links:
-            try:
-                container, target = self.container(link), self._followed(link)
-            except WorldError:
-                continue  # no step leads through it
-            include(container)
-            include(target)
-            ways[container].append(target)
-
-        steps, ahead = {start: 0}, deque([start])
-        while ahead:
-            here = ahead.popleft()
-            if here == goal:
-                return steps[here]
-            for there in ways[here]:
-                if there not in steps:
-                    steps[there] = steps[here] + 1
-                    ahead.append(there)
-        return None
+    def signals(self, location: WorldObject | None, *, limit: int | None = None, offset: int = 0) -> list[tuple[WorldObject, float]]:
+        """The signals that are received at a location, the strongest first: the object each is of, and the strength it is received
+        with. At most `limit`, after the first `offset`."""
+        for number in (offset,) if limit is None else (offset, limit):
+            if type(number) is not int or number < 0:
+                raise Refused(f"a limit or an offset is a number of signals, not {number!r}")
+        with self._own.reading():
+            self._determine_strengths()
+            return list(islice(Surroundings(self).signals(location), offset, None if limit is None else offset + limit))
 
     def earliest_awaited_time(self) -> float | None:
-        """The earliest time that an object waits for the clock to reach; None if none waits for the clock."""
+        """The earliest time that an object waits for the clock to reach; None if none waits for the clock. It is now if
+        signals have arrived that still have to have programs executed."""
         with self._own.reading():
-            return min((wait["time"] for _, wait in self._waiting() if wait["event"] == CLOCK_EVENT), default=None)
+            left = [] if self._own.next_arrival() is None else [self.time()]
+            return min((*left, *(wait["time"] for _, wait in self._waiting() if wait["event"] == CLOCK_EVENT)), default=None)
 
     def _waiting(self) -> Iterator[tuple[WorldObject, dict[str, Any]]]:
         """Every wait of every object."""
@@ -778,10 +1052,40 @@ class World:
             pass
         raise NoSuchObject(f"there is no object with the id {id!r}")
 
-    def _followed(self, obj: WorldObject) -> WorldObject:
-        """What a link points to in the end; an object that is not a link is itself."""
-        passed = set()
-        while (pointed := self._backend(obj.backend).link(obj.key)) is not None:
+    def _links(self) -> Iterator[WorldObject]:
+        return (self._object(name, key) for name, backend in self._backends() for key in backend.links())
+
+    def _link_ways(self) -> LinkWays:
+        """What the links add to the distances, looked up anew only if they can have changed since the last time."""
+        number = self._own.changes()
+        if self._changes is not None and self._changes.links_differ:
+            return LinkWays(self)
+        if self._ways is None or self._ways[0] != number:
+            self._ways = number, LinkWays(self)
+        return self._ways[1]
+
+    def _leads_to_others(self, link: WorldObject) -> bool:
+        """Whether a link points, directly or through others, into a shared storage."""
+        passed: set[WorldObject] = set()
+        while link not in passed:
+            passed.add(link)
+            pointed = self._backend(link.backend).link(link.key)
+            if not isinstance(pointed, str):
+                return False
+            link = self._named(pointed)
+            if link.backend in self._outside and self._outside[link.backend].shared:
+                return True
+            try:
+                self._entry(link)
+            except (WorldError, ValueError, OverflowError):
+                return False
+        return False
+
+    def _followed(self, obj: WorldObject, instead: Mapping[WorldObject, Any] | None = None) -> WorldObject:
+        """What a link points to in the end; an object that is not a link is itself. `instead` has for some objects what is to
+        be taken as what they point to."""
+        passed, instead = set(), instead or {}
+        while (pointed := instead[obj] if obj in instead else self._backend(obj.backend).link(obj.key)) is not None:
             if obj in passed:
                 raise Refused(f"the link {self.path(obj)!r} leads back to itself")
             passed.add(obj)
@@ -824,6 +1128,27 @@ class World:
         self._entry(container)
         given = self._given().get(container)
         return (container.backend, container.key) if given is None else (given, self._outside[given].top)
+
+    def _object(self, backend: str, key: str) -> WorldObject:
+        return WorldObject(self._id, backend, key)
+
+    def _exists(self, obj: WorldObject) -> bool:
+        try:
+            self._entry(obj)
+        except WorldError:
+            return False
+        return True
+
+    def _is_location(self, location: WorldObject | None) -> bool:
+        return location is None or self._exists(location)
+
+    def _storages_in(self, location: WorldObject | None) -> tuple[str | None, list[tuple[str, str]]]:
+        """Where the components of a location are: the id by which the world has noted them, None if it does not, and the storages
+        in which others can have created some, each with the key of the container there."""
+        if location is None:
+            return self.TOP_LEVEL, [(name, storage.top) for name, storage in self._top_level.items() if storage.shared]
+        backend, key = self._container_key(location)
+        return (None, [(backend, key)]) if self._backend(backend).shared else (location.id, [])
 
     def _component(self, container: WorldObject | None, name: str) -> WorldObject | None:
         _check_name(name)
@@ -936,6 +1261,8 @@ class InitialState:
         if obj in given or next(iter(world.components(world._of_this_world(obj))), None) is not None:
             raise Refused(f"{world.path(obj)!r} already has components")
         world._own.attach(obj.id, backend)
+        world._changes.attached.append(backend)
+        world._changes.links_differ = True
 
     def external_events_enter_at(self, obj: WorldObject) -> None:
         """Name the object at which external events enter the world, and from which something is sent out."""

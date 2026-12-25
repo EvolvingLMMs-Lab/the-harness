@@ -3,7 +3,7 @@ wait for, and the programs that change it."""
 
 from __future__ import annotations
 
-from harness_agent.world.backends import (Backend, Failed, NoSuchObject, NoSuchProgram, Refused, WorkDirectory,
+from harness_agent.world.backends import (Backend, Failed, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
                                           WorldError, WorldStore)
 from harness_agent.world.events import CLOCK_EVENT, EVENTS, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup
 from harness_agent.world.model import Model, ModelExecution, Remaining, open_model
@@ -28,6 +28,7 @@ __all__ = [
     "NoSuchObject",
     "NoSuchProgram",
     "Occurred",
+    "OtherFormat",
     "Refused",
     "Remaining",
     "Startup",

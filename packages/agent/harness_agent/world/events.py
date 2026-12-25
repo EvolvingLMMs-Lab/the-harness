@@ -2,7 +2,9 @@
 
 After the startup of a world's initial objects a program is executed for one of two reasons: a program that
 is being executed calls it, or an event it waits for occurs. What an object waits for is a part of its
-content, the field `waits`: a list of `{"event": kind, "program": name}`, for a clock event with `"time"`.
+content, the field `waits`: a list of `{"event": kind, "program": name}`, for a clock event with `"time"`. For a signal
+it can have `"object"`, the id of the only object whose signal is waited for, and `"strength"`, the least that it has to be
+received with; that number belongs to the wait and not to the signal.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ if TYPE_CHECKING:
 
 EXTERNAL_EVENT = "external event"  # enters the world at one object, `InitialState.external_events_enter_at`
 CLOCK_EVENT = "clock event"  # the clock of the world reaches a time
-SIGNAL = "signal"  # arrives at a location
+SIGNAL = "signal"  # of an object, arrives at the current location of the object that waits; the world finds it itself (`arrivals`)
 EVENTS = (EXTERNAL_EVENT, CLOCK_EVENT, SIGNAL)
 
 
@@ -27,18 +29,28 @@ def check_event(event: Any) -> None:
         raise Refused(f"there is no event {event!r}; the events are {', '.join(EVENTS)}")
 
 
-def check_time(time: Any) -> None:
+def check_time(time: Any, what: str = "time") -> None:
     try:
         if type(time) in (int, float) and math.isfinite(time):
             return
     except OverflowError:  # an int beyond every float
         pass
-    raise Refused(f"a time is a finite number, not {time!r}")
+    raise Refused(f"a {what} is a finite number, not {time!r}")
 
 
-def waiting_for(event: Any, program: Any, time: Any = None) -> dict[str, Any]:
-    """One wait as it is written in a content."""
+def waiting_for(event: Any, program: Any, time: Any = None, object: str | None = None, strength: Any = None) -> dict[str, Any]:
+    """One wait as it is written in a content. `object` is an id."""
     check_event(event)
+    if event == SIGNAL and time is None:
+        wait = {"event": event, "program": program}
+        if object is not None:
+            wait["object"] = object
+        if strength is not None:
+            check_time(strength, "strength")
+            wait["strength"] = strength
+        return wait
+    if object is not None or strength is not None:
+        raise Refused(f"only a {SIGNAL} is waited for with an object or a strength")
     if event == CLOCK_EVENT:
         check_time(time)
         return {"event": event, "program": program, "time": time}

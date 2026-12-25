@@ -25,7 +25,12 @@ class ObjectStore(WorldStore):
     world commits its own file first, so a crash in between would lose this part. Each step is therefore noted on
     disk before it returns, in the folder the world gives, and the next change begins with carrying out again what
     was committed there and is not in this file. A change that is not committed leaves the file as it was.
+
+    The signals of the objects here are kept in the world's own file, so this one has the format from before there were any.
     """
+
+    FORMAT = 7
+    UPGRADED = ()
 
     def __init__(self, file: Path | str, natives: Mapping[str, Native] | None = None) -> None:
         Path(file).parent.mkdir(parents=True, exist_ok=True)
@@ -35,6 +40,9 @@ class ObjectStore(WorldStore):
         self._number: int | None = None  # of the change under way
         self._notes: Path | None = None  # what it did so far, a line for each step
         self._noted = False
+
+    def _begin_format(self) -> None:
+        self._db.execute(f"PRAGMA user_version={self.FORMAT}")
 
     def programs(self, key: str) -> Mapping[str, Any]:
         return {name: self._function(found) for name, found in super().programs(key).items()}
