@@ -109,7 +109,7 @@ class Model:
     def begin(self, chat: Any, *, on_stop: Callable[[], Any] | None = None) -> ModelExecution | None:
         """Let one execution of `chat` begin, or None when it must not. `chat` tells what it costs (a ChatModel, or
         anything with `base_url` and `prices`). `on_stop()` is called, in the thread
-        of whoever stops it, once the execution has to end before it is finished."""
+        of whoever stops it, once the execution has to end before it is finished, or `stop` is called after that."""
         with self._changing() as (state, now):
             if state["paused"]:
                 return None
@@ -165,8 +165,14 @@ class Model:
     # Whoever runs the world stops executions.
 
     def stop(self, execution: ModelExecution) -> None:
-        """Stop one execution."""
-        self._stop([execution], "stopped")
+        """Stop one execution, and what has the model execute again and again from having it execute once more: one that is
+        over is marked as well, and its `on_stop()` called."""
+        with self._shared.lock:
+            if execution.stopped:
+                return
+            execution.stopped = "stopped"
+        if execution.on_stop is not None:
+            execution.on_stop()
 
     def pause(self) -> None:
         """Stop all executions, and let none begin before `resume`."""
@@ -201,8 +207,10 @@ class Model:
 
         def request(send: Callable[[], Any], usage_of: Callable[[Any], Mapping[str, Any]]) -> Any:
             nonlocal execution
-            if execution.finished:
-                execution = begin()  # it is sent again
+            if execution.finished:  # it is sent again
+                if execution.stopped:
+                    raise Preempted()
+                execution = begin()
             try:
                 body = send()
             except BaseException as error:

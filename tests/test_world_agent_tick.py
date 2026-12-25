@@ -66,18 +66,20 @@ def happens(kind):
 
 
 class StandIn:
-    """In place of a model. It is asked as one is, and answers what the test says: `answer(context, stopped)` gives the reply."""
+    """In place of a model. It is asked as one is, and answers what the test says: `answer(context, stopped)` gives the reply.
+    It can make calls meanwhile, with `call`."""
 
     def __init__(self, model):
         self.model, self.asked, self.answer = model, [], lambda context, stopped: Reply()
 
-    def __call__(self, context, *, on_begin):
+    def __call__(self, context, *, on_begin, call):
         stopped = threading.Event()
         execution = self.model.begin(None, on_stop=stopped.set)
         if execution is None:
             raise SpendingLimit()
         on_begin(execution)
         self.asked.append(context)
+        self.call = call
         try:
             return self.answer(context, stopped)
         finally:

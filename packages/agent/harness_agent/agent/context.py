@@ -11,6 +11,7 @@ All that is always written, whatever happened, is text in this file, and is only
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from harness_agent.agent import situation
@@ -37,7 +38,34 @@ def written_by_node(text: str) -> dict[str, Any]:
 
 
 def of_call(call: dict[str, Any], **outcome: Any) -> dict[str, Any]:
-    return {"from": "call"} | call | outcome
+    """The entry for a call with its `result` or why it `failed`. If that is too long as text, it is the beginning of that text."""
+    return {"from": "call"} | call | {name: _cut(value) for name, value in outcome.items()}
+
+
+# Characters of what one call came to, as the text of `came_of`. CHOICE, REPLACEABLE: it is as much as the bridge to the external agents
+# passes on (`harness_external_agents.tool_bridge.MAX_RESULT_CHARS`), so that nothing cuts it once more.
+LONGEST = 120_000
+
+
+def came_of(entry: dict[str, Any]) -> str:
+    """What a call came to, as the text the model is given for it: `{"result": ...}` or `{"failed": ...}`."""
+    return _json({name: entry[name] for name in ("result", "failed") if name in entry})
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _cut(value: Any) -> Any:
+    most = LONGEST - 20  # for what `came_of` puts around it
+    if len(_json(value)) <= most:
+        return value
+    whole = value if isinstance(value, str) else _json(value)
+    rest = f"... [{len(whole)} characters]"
+    most, kept = most - len(rest), whole[:most]
+    while (length := len(_json(kept))) > most:  # what is escaped is longer
+        kept = kept[:len(kept) * most // length]
+    return kept + rest
 
 
 # On the content of the Agent, each giving another one.

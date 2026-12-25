@@ -345,7 +345,7 @@ class BeginTests(WakeCase):
         self.assertEqual(len(self.stand_in.asked), 1)
 
     def test_a_reply_that_did_not_begin_at_the_model_of_the_world_has_no_effect(self):
-        self.go._ask = lambda given, on_begin: Reply([call("/App/probe", "ok", n=1)])
+        self.go._ask = lambda given, on_begin, call: Reply([call("/App/probe", "ok", n=1)])
         self.assertEqual(self.message().result["triggered"][0]["result"], "failure")
         self.assertEqual((self.log(), self.contexts()), ([], {}))
 
