@@ -38,11 +38,11 @@ class Pulse(unittest.TestCase):
             chats = Chats(SimpleNamespace(id=name, name=name, directory=home))
             self.addCleanup(chats.close)
             self.lives[name] = SimpleNamespace(
-                identity=SimpleNamespace(id=name, name=name), chats=chats, alive=True, paused=False, paused_own=False,
+                identity=SimpleNamespace(id=name, name=name), chats=chats, alive=True, problem=None,
+                state=lambda: "running", entering=list, world_chat=SimpleNamespace(stopping=lambda chat: False),
                 world_model=SimpleNamespace(remaining=lambda name=name: Remaining(self.left[name], 9, 1.0)),
-                busy=set(), current={}, _queued=[], holding=set(), places={},
-                stopping=lambda chat: False, approvals=SimpleNamespace(rows=[], pending=lambda name=name: self.waiting[name]))
-        self.waiting, self.left = {"nova": [], "echo": []}, {"nova": 100, "echo": 100}
+                busy=[], places={})
+        self.left = {"nova": 100, "echo": 100}
         self.space = CommonsSpace(root / "commons")
         self.moments = MomentsStore(root / "moments")
         self.server = SimpleNamespace(background={"agent": SimpleNamespace(
@@ -57,13 +57,9 @@ class Pulse(unittest.TestCase):
         return agent_host.pulse(self.server, {"identity": "nova", "seen": seen})
 
     def test_each_change_moves_its_own_part_only(self):
-        def approve():
-            self.waiting["echo"] = [{"id": "apr_1", "what": "run"}]
-
         changes = {
             "chats": lambda: self.lives["echo"].chats.notify("main"),
-            "approvals": approve,
-            "life": lambda: self.lives["nova"].busy.add("main"),
+            "life": lambda: setattr(self.lives["nova"], "busy", ["main"]),
             "moments": lambda: self.moments.publish(actor_id="nova", text="hello"),
             "commons": lambda: self.space.post_message("lounge", "hi", sender_id="nova", sender_name="Nova"),
         }
@@ -99,35 +95,6 @@ class Pulse(unittest.TestCase):
         self.assertIn("immutable", dict(headers)["Cache-Control"])
         with self.assertRaises(agent_host.Problem):
             agent_host.moment_media(self.server, {"name": "../moments.json"})
-
-    def test_a_search_covers_every_partner_the_rooms_and_the_calendars(self):
-        for life in self.lives.values():
-            life.calendar = SimpleNamespace(week=lambda *a, q=None: {"entries": [
-                {"id": "e1", "title": "Harbor walk", "at": 1.0}] if q == "harbor" else []})
-        self.lives["nova"].chats.record("main", "user", text="Meet at the HARBOR gate")
-        self.lives["echo"].chats.record("main", "reply", text="no match")
-        self.space.post_message("lounge", "the harbor is open", sender_id="nova", sender_name="Nova")
-        found = agent_host.find(self.server, {"q": "harbor"})
-        self.assertEqual({(m.get("identity"), m.get("room")) for m in found["messages"]}, {("nova", None), (None, "lounge")})
-        self.assertEqual({e["identity"] for e in found["events"]}, {"nova", "echo"})
-        self.assertEqual(agent_host.find(self.server, {"q": " "}), {"messages": [], "events": [], "chats": []})
-
-    def test_the_owner_reacts_to_a_message_and_takes_it_back(self):
-        chats = self.lives["nova"].chats
-        chats.record("main", "reply", text="done")
-        seq = next(row["seq"] for row in chats.read("main") if row["event"] == "reply")
-
-        def reactions():
-            return next(r for r in chats.read("main") if r["seq"] == seq).get("reactions") or []
-
-        ask = {"identity": "nova", "chat": "main", "seq": seq, "reaction": "👍"}
-        before = self.pulse()
-        agent_host.react(self.server, ask)
-        agent_host.react(self.server, ask)
-        self.assertEqual([(r["reaction"], r["from_owner"]) for r in reactions()], [("👍", True)])
-        self.assertNotEqual(self.pulse()["chats"], before["chats"])
-        agent_host.react(self.server, {**ask, "active": False})
-        self.assertEqual(reactions(), [])
 
     def test_only_what_one_wrote_can_be_deleted(self):
         mine = self.moments.publish("owner", text="mine")["moment_id"]

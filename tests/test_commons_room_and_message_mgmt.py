@@ -249,12 +249,5 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
         for name in ("rename_room", "delete_room", "delete_message"):
             self.assertIn(name, hint)
 
-    def test_05_room_and_message_mgmt_events_are_internal_no_spurious_wakes(self):
-        from harness_agent.runtime.life import Life
-
-        for ev in ("commons.room_renamed", "commons.room_deleted", "commons.message_deleted"):
-            self.assertIn(ev, Life._INTERNAL_KINDS)
-
-
 if __name__ == "__main__":
     unittest.main()

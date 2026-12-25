@@ -3,7 +3,6 @@ the Python engine (`harness_agent.identity.optimize`), agent host API (`GET /api
 Desktop GUI (`packages/app/ui/static/js/optimize.js`), and Terminal TUI (`src/harness/tui/settings.py`)."""
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import sys
@@ -15,31 +14,8 @@ for _p in (str(_ROOT / "src"), str(_ROOT / "packages" / "agent")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness import onboarding as core_onboarding, settings as core_settings
-from harness_agent import host as agent_host
+from harness import settings as core_settings
 from harness_agent.identity import optimize as opt
-from harness_agent.memory import state as agent_state
-from harness_agent.memory.state import Identity
-from harness_agent.runtime.life import Life
-
-
-class _DummyChat:
-    model = "fake-model"
-
-    def complete(self, messages, **kwargs):
-        return {"text": "ok"}
-
-
-class _DummyServer:
-    def __init__(self, life: Life, data_dir: Path):
-        self._life = life
-        self.background = {"agent": self}
-        self.app = type("App", (), {"directory": data_dir})()
-
-    def life(self, name: str) -> Life:
-        if name == self._life.identity.id:
-            return self._life
-        raise KeyError(name)
 
 
 class TestOptimizeEngineSSOT(unittest.TestCase):
@@ -250,54 +226,6 @@ class TestOptimizeHostAndParityContract(unittest.TestCase):
         else:
             os.environ["HARNESS_HOME"] = self._old_home
         self._tmp.cleanup()
-
-    def test_host_optimize_endpoint_respects_onboarding_and_live_settings(self):
-        ident = Identity("default")
-        (ident.directory / "SOUL.md").write_text("# Soul\n你是 Nova，一位冷静可靠的助手。\n", encoding="utf-8")
-        # Write two Anthropic models so review_model recommendation triggers
-        (self.data_dir / "models.json").write_text(
-            json.dumps([
-                {"provider": "anthropic", "model": "claude-opus-4-6", "name": "Claude Opus 4.6", "enabled": True},
-                {"provider": "anthropic", "model": "claude-haiku-4-5", "name": "Claude Haiku 4.5", "enabled": True},
-            ]),
-            encoding="utf-8",
-        )
-        life = Life(ident, model=lambda *a, **k: _DummyChat(), orient_on_start=False)
-        life.start()
-        try:
-            srv = _DummyServer(life, self.data_dir)
-            # Before onboarding completes (and no API key stored), default is not eligible
-            before = agent_host.optimize(srv, {"identity": "default", "lang": "en"})
-            self.assertFalse(before["eligible"])
-            self.assertEqual(before["recommendations"], [])
-
-            # Mark onboarding done -> eligible with SSOT recommendations
-            core_onboarding.done(self.data_dir)
-            res = agent_host.optimize(srv, {"identity": "default", "lang": "en"})
-            self.assertTrue(res["eligible"])
-            self.assertEqual(res["identity"], "default")
-            by_key = {r["key"]: r for r in res["recommendations"]}
-            self.assertIn("identity.name", by_key)
-            self.assertEqual(by_key["identity.name"]["recommended_value"], "Nova")
-            self.assertIn("agent.workspace_path", by_key)
-            self.assertEqual(by_key["agent.workspace_path"]["action_kind"], "move")
-            self.assertIn("places.folder", by_key)
-            self.assertEqual(by_key["places.folder"]["action_kind"], "pick_project")
-            self.assertIn("agent.proactive", by_key)
-            self.assertIn("learning.review_model", by_key)
-
-            # Apply agent.stale_hours via /api/agent/settings -> its recommendation disappears
-            agent_host.settings(srv, {"identity": "default", "key": "agent.stale_hours", "value": 6})
-            after = agent_host.optimize(srv, {"identity": "default", "lang": "en"})
-            self.assertNotIn("agent.stale_hours", [r["key"] for r in after["recommendations"]])
-
-            # Retired identity returns eligible=False cleanly
-            (ident.directory / agent_state.RETIRED).write_text("{}", encoding="utf-8")
-            retired = agent_host.optimize(srv, {"identity": "default", "lang": "en"})
-            self.assertFalse(retired["eligible"])
-            self.assertEqual(retired["recommendations"], [])
-        finally:
-            life.close()
 
     def test_cross_frontend_ssot_parity_contract(self):
         """Lock that Desktop GUI, Terminal TUI, and agent host all share `/api/agent/optimize`

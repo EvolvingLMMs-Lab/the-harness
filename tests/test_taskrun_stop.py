@@ -4,20 +4,59 @@ import json
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
 from unittest import TestCase, mock
 
 import helpers  # noqa: F401  (source paths)
 import harness  # noqa: F401  (a checkout's packages on the import path)
 
+from harness.core.http import Preempted
+from harness.runtime.decision.model import USAGE, ChatReply
 from harness.sdk import TaskRun
 from harness_agent.runtime.session import Interrupted, Session
 from harness_agent.memory.state import Identity
-from test_unified_agent_invariants import ScriptedStreamChat
 
 
 def wait(event):
     assert event.wait(8), "barrier timed out"
+
+
+class ScriptedStreamChat:
+    """Deterministic streaming model that records every call (system, messages) and supports
+    real RequestCancellation preemption and optional usage/pricing."""
+
+    model = "scripted-single-brain"
+    streams_text = True
+
+    def __init__(self, replies, *, usage=None, provider=None, gate=None, reasoning=""):
+        self.replies = list(replies)
+        self.usage = dict(usage or USAGE)
+        self.provider = provider
+        self.gate = gate
+        self.reasoning = reasoning
+        self.calls = []
+        self.cut = 0
+        self._lock = threading.Lock()
+
+    def complete(self, system, messages, on_text=None, *, cancellation=None):
+        with self._lock:
+            idx = len(self.calls)
+            self.calls.append((system, messages))
+        text = self.replies[min(idx, len(self.replies) - 1)]
+        if self.reasoning and on_text is not None:
+            on_text("reasoning", self.reasoning)
+        half = max(1, len(text) // 2)
+        for pos in range(0, len(text), 6):
+            if self.gate is not None and pos >= half:
+                while not self.gate.is_set():
+                    if cancellation is not None and cancellation.event.wait(0.01):
+                        self.cut += 1
+                        raise Preempted()
+                    time.sleep(0.01)
+            if on_text is not None:
+                on_text("text", text[pos:pos + 6])
+        return ChatReply(text=text, usage=dict(self.usage), reasoning=self.reasoning)
 
 
 class Job:

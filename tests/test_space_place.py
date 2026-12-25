@@ -241,28 +241,6 @@ class TheCallers(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def test_the_models_act_tool_gets_the_outcome_as_the_space_gave_it(self):
-        from harness.runtime.decision.model import ScriptedChat
-        from harness_agent.runtime.life import Life
-        from harness_agent.memory.state import Identity
-
-        space = TestSpace()
-        self.addCleanup(space.close)
-        life = Life(Identity("default"), model=lambda: ScriptedChat([]), tasks=lambda row: None)
-        life.start()
-        self.addCleanup(life.close)
-        life.connect("space", id="t", title="T", address=space.address)
-        wait_for(lambda: life.places["t"].online)
-        chat = wait_for(lambda: life.chats.find("t"))
-        life.levels[chat] = "owner"
-        refused = life.act(chat, "test.pack", "box:1", {"balls": ["ball:2", "ball:nowhere"]})
-        self.assertEqual(refused["reason"], {"code": "test.no_such_thing", "text": "there is no ball:nowhere"})
-        life.levels[chat] = "own"   # on its own, in a place that lets it only watch
-        self.assertEqual(life.act(chat, "test.toggle", "lamp:1", {})["reason"]["code"], "forbidden")
-        life.pause()
-        self.assertEqual(life.act(chat, "test.toggle", "lamp:1", {})["reason"],
-                         {"code": "harness.paused", "text": "the identity is paused"})
-
     def test_a_recorded_outcome_keeps_the_chats_numbering_and_shows_its_reason_as_a_line(self):
         from harness_agent.places.chats import Chats, outcome_fields
         from harness_agent.memory.state import Identity

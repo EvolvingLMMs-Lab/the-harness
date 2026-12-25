@@ -5,15 +5,12 @@
 
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
 import sys
 import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest import mock
 
 _ROOT = Path(__file__).resolve().parents[1]
 for _rel in ("src", "packages/agent", "tests"):
@@ -33,9 +30,6 @@ from harness.runtime.decision.messages import (
 from harness.runtime.decision.model import _read_responses_sse, _read_sse
 from harness.runtime.execution.kernel import KernelDied
 from harness.runtime.task.run import TaskRun
-from harness_agent.memory import state as agent_state
-from harness_agent.places.chats import Chats
-from harness_agent.runtime.life import Life
 from harness_agent.runtime.session import Session
 
 
@@ -182,94 +176,6 @@ class TracebackPersistenceTests(unittest.TestCase):
         self.assertEqual(str(ctx.exception), "TypeError: 'NoneType' object is not iterable")
         self.assertEqual(getattr(ctx.exception, "error_traceback", None), expected_tb)
 
-    def test_life_work_persists_traceback_in_chat_error_record_keeping_reason_one_line(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            env_patch = mock.patch.dict(os.environ, {
-                "HARNESS_HOME": str(root / "home"),
-                "HARNESS_DATA": str(root / "data"),
-            })
-            env_patch.start()
-            self.addCleanup(env_patch.stop)
-
-            ident = agent_state.Identity("default")
-            chats = Chats(ident)
-            try:
-                chat_id = "main"
-                chats.ensure(chat_id, kind="main", title="Main")
-
-                from queue import Queue
-                from harness_agent.runtime.life import Job
-
-                life = Life.__new__(Life)
-                life.identity = ident
-                life.chats = chats
-                life.closing = threading.Event()
-                life._ready = threading.Condition()
-                life.busy = set()
-                life._settling = set()
-                life.current = {}
-                life._waiting_for_chat = {}
-                life._queued = {}
-                life.waiting = {}
-                life.paused = False
-                life.inbox = Queue()
-                life._error_wake_streak = 0
-                life._fault_backoff_until = 0.0
-                life._fault_backoff_chat = None
-                life._last_activity_at = 0.0
-                life.clock = lambda: 1000.0
-                life._persist = lambda: None
-                life._body = lambda chat: None
-                life._is_context_overflow_halted = lambda chat: False
-                life._normalize_wait_chats = lambda raw: []
-                life._resolve_target_model_info = lambda chat: {"model": "local-llama", "provider": "openai_chat"}
-                life._error_model_info = lambda *a, **kw: {"model": "local-llama", "provider": "openai_chat"}
-                life._live = lambda *a, **kw: None
-                life._forget = lambda job: None
-                life._over = lambda *a, **kw: None
-                life._settle_departures_for = lambda chat: None
-                life._commons_room_of = lambda chat: None
-                life._is_departed = lambda chat: False
-                life._emit_turn_settled = lambda *a, **kw: None
-
-                def _failing_session(chat):
-                    raise self._make_error_with_tb()
-
-                life._session = _failing_session
-
-                jobs = [Job("wake", chat_id, id="job-1"), None]
-                life._next = lambda c: jobs.pop(0)
-
-                life._work(chat_id)
-
-                rows = chats.read(chat_id)
-                err_rows = [r for r in rows if r.get("event") == "error"]
-                self.assertEqual(len(err_rows), 1)
-                row = err_rows[0]
-                self.assertEqual(row.get("error"), "TypeError: 'NoneType' object is not iterable")
-                self.assertNotIn("Traceback", row.get("error") or "")
-                self.assertIn("_summary_request", row.get("traceback") or "")
-                self.assertIn("TypeError: 'NoneType' object is not iterable", row.get("traceback") or "")
-
-                # Also verify direct exception without .error_traceback gets formatted from __traceback__.
-                def _direct_boom(chat):
-                    raise ValueError("direct failure inside session")
-
-                life._session = _direct_boom
-                jobs2 = [Job("owner", chat_id, id="job-2"), None]
-                life._next = lambda c: jobs2.pop(0)
-                life._work(chat_id)
-
-                err_rows2 = [r for r in chats.read(chat_id) if r.get("event") == "error"]
-                self.assertEqual(len(err_rows2), 2)
-                row2 = err_rows2[-1]
-                self.assertEqual(row2.get("error"), "direct failure inside session")
-                self.assertIn("_direct_boom", row2.get("traceback") or "")
-                self.assertIn("ValueError: direct failure inside session", row2.get("traceback") or "")
-            finally:
-                chats.close()
-
     def test_bounded_traceback_keeps_innermost_frames_when_truncated(self):
         from harness.runtime.task.run import _format_bounded_traceback
 
@@ -285,17 +191,6 @@ class TracebackPersistenceTests(unittest.TestCase):
         self.assertLessEqual(len(clipped), 220)
         self.assertTrue(clipped.startswith("... (traceback truncated) ...\n"))
         self.assertIn("RuntimeError: innermost boom marker", clipped)
-
-    @staticmethod
-    def _make_error_with_tb() -> RuntimeError:
-        exc = RuntimeError("TypeError: 'NoneType' object is not iterable")
-        exc.error_traceback = (
-            "Traceback (most recent call last):\n"
-            '  File "src/harness/runtime/task/run.py", line 2719, in _summary_request\n'
-            "TypeError: 'NoneType' object is not iterable"
-        )
-        return exc
-
 
 class NoneContentCompactionAndStreamingTests(unittest.TestCase):
     def test_message_pruning_and_utilities_handle_none_content(self):

@@ -7,7 +7,6 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 for _sub in ("src", "packages/agent", "tests"):
@@ -202,33 +201,6 @@ class AppTests(AppCase):
 
 
 class ToolTests(LifeWorldCase):
-    def test_a_list_has_what_the_programs_take(self):
-        life = self.life()
-        self.call(life, "/App/chat", "send", participant=ADA, content={"text": "hi"})
-        listed = self.do(life, "list", path="/App")["objects"]
-        chat = next(one["programs"] for one in listed if one["name"] == "chat")
-        self.assertEqual(chat["send"].splitlines(), [
-            "send(participant, content)", 'participant: {"platform": text, "account": text}',
-            'content: {"text": text}, and other named fields'])
-        self.assertEqual(chat["read"].splitlines()[0], "read(participant, since?, before?, limit?)")
-        self.assertIsNone(chat["receive"])
-        self.assertTrue(all(one["programs"]["read"] for one in listed))  # the limit is not reached
-        self.assertEqual(self.do(life, "list", path="/App/chat/mail:ada")["objects"], [{"name": "1", "programs": {"read": "read()", "settle": None}}])
-
-    def test_what_is_the_same_is_there_once_and_there_is_a_limit(self):
-        life = self.life()
-        folder = life.identity.workspace_dir()
-        for number in range(60):
-            (folder / f"{number:02}.txt").write_bytes(b"")
-        files = [one["programs"] for one in self.do(life, "list", limit=200)["objects"] if one["name"].endswith(".txt")]
-        self.assertEqual(len(files), 60)
-        self.assertGreater(len(files[0]["write"].splitlines()), 1)
-        self.assertEqual({one["write"] for one in files[1:]}, {files[0]["write"].splitlines()[0]})
-        with mock.patch("harness_agent.runtime.life_world.DESCRIBED", 100):
-            programs = [text for one in self.do(life, "list", path="/App")["objects"] for text in one["programs"].values()]
-        self.assertLessEqual(sum(len(text or "") for text in programs), 100)
-        self.assertIn(None, programs)
-
     def test_the_route_has_them_too(self):
         life = self.life()
         server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life)})

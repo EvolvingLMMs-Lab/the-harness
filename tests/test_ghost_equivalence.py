@@ -111,7 +111,7 @@ class GhostEquivalenceTests(unittest.TestCase):
 
     def test_http_api_ghost_routes_match_agent_routes(self):
         self.assertIn("ghost", getattr(agent_host, "api_aliases", ()))
-        for endpoint in ("identities", "tree", "settings", "say", "chats", "stream", "learned"):
+        for endpoint in ("identities", "calendar", "settings", "say", "chats", "stream", "learned"):
             self.assertIs(
                 host_http.package_api(f"/api/ghost/{endpoint}"),
                 host_http.package_api(f"/api/agent/{endpoint}"),

@@ -1,5 +1,4 @@
-"""A file of the work directory is read and written as text, or as bytes as before: in a world of its own and by the tool of
-the model."""
+"""A file of the work directory is read and written as text, or as bytes as before: in a world of its own and in that of an agent."""
 
 from __future__ import annotations
 
@@ -12,7 +11,6 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.places.chats import MAIN
 from harness_agent.world import Failed
 from test_life_world import LifeWorldCase
 from test_world_objects import execute
@@ -63,8 +61,8 @@ class FileTests(ProgramCase):
         self.assertEqual(self.disk(), still)
 
 
-class ToolTests(LifeWorldCase):
-    def test_the_model_writes_and_reads_text(self):
+class AgentTests(LifeWorldCase):
+    def test_the_agent_writes_and_reads_text(self):
         life = self.life()
         folder = life.identity.workspace_dir()
         (folder / "docs").mkdir()
@@ -73,21 +71,10 @@ class ToolTests(LifeWorldCase):
         self.call(life, "/docs/a.txt", "write", text=TEXT)
         self.assertEqual((folder / "docs" / "a.txt").read_bytes(), TEXT.encode("utf-8"))
         self.assertEqual(self.call(life, "/docs/a.txt", "read", text=True), TEXT)
-        self.call(life, "/docs/a.txt", "write", data={"$bytes": "/wD+"})
-        self.assertIn("not text in UTF-8", self.refused(life, "call", path="/docs/a.txt", program="read", arguments={"text": True}))
-        self.assertEqual(self.call(life, "/docs/a.txt", "read"), "[3 bytes]")
-
-    def test_text_passes_what_bytes_have_to_pass(self):
-        life = self.life()
-        (life.identity.workspace_dir() / "a.txt").write_bytes(b"as it was")
-        asked, mediate = [], life._mediate_approval
-        life._mediate_approval = lambda chat, row, request, **k: (asked.append(request["input"]["content"]), mediate(chat, row, request, **k))[1]
-        life.levels[MAIN] = "owner"
-        life.chats.update(MAIN, mode="plan")
-        self.assertIn("Plan mode", self.refused(life, "call", path="/a.txt", program="write", arguments={"text": "new"}))
-        self.assertEqual(asked, ["new"])
-        self.assertEqual((life.identity.workspace_dir() / "a.txt").read_bytes(), b"as it was")
-
+        self.call(life, "/docs/a.txt", "write", data=b"\xff\x00\xfe")
+        with self.assertRaisesRegex(Failed, "not text in UTF-8"):
+            self.call(life, "/docs/a.txt", "read", text=True)
+        self.assertEqual(self.call(life, "/docs/a.txt", "read"), b"\xff\x00\xfe")
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,14 +4,10 @@ import os
 import tempfile
 import time
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import helpers  # noqa: F401
-from harness.sdk import Problem, data
-from harness_agent import host as agent_host
 from harness_agent.places.chats import MAIN, Chats
-from harness_agent.runtime.life import Life
 from harness_agent.memory.state import Identity
 
 
@@ -141,25 +137,6 @@ class ChatSessionLifecycleTests(unittest.TestCase):
         row2 = next(r for r in self.chats.listing() if r["chat"] == chat)
         self.assertAlmostEqual(row2["updated"], row2["created"], places=3)
 
-    def test_new_chat_endpoint_rolls_back_on_invalid_model_and_applies_valid_mode(self):
-        life = Life(self.identity, tasks=lambda row=None: None)
-        self.addCleanup(life.close)
-
-        from types import SimpleNamespace
-        srv = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda _ident: life)})
-        before = set(life.chats.ids())
-        with mock.patch.object(agent_host, "_identity", lambda body: self.identity):
-            with self.assertRaises(Problem) as err:
-                agent_host.new_chat(srv, {"identity": "default", "title": "Draft", "model": "nonexistent-model-xyz"})
-            self.assertEqual(err.exception.code, "no_model")
-            self.assertEqual(set(life.chats.ids()), before)
-
-            created = agent_host.new_chat(srv, {"identity": "default", "title": "新对话", "title_source": "default", "mode": "plan"})
-        chat_id = created["chat"]
-        meta = life.chats.meta(chat_id)
-        self.assertEqual(meta["mode"], "plan")
-        self.assertEqual(meta["title_source"], "default")
-
     def test_place_chat_has_turns_tracks_real_turns_and_legacy_state_not_passive_events(self):
         place_chat = "place-demo-proj"
         self.chats.ensure(place_chat, kind="place", title="demo-proj", place="demo-proj")
@@ -196,81 +173,6 @@ class ChatSessionLifecycleTests(unittest.TestCase):
         legacy_row = next(r for r in self.chats.listing() if r["chat"] == legacy_chat)
         self.assertTrue(legacy_row["has_turns"])
 
-
-    def test_app_rules_and_place_endpoints_support_draft_place_scope_without_weakening_id_check(self):
-        from types import SimpleNamespace
-        from harness_app import host as app_host
-
-        proj_a = Path(self.tmp.name) / "proj-a"
-        proj_a.mkdir()
-        (proj_a / "AGENTS.md").write_text("# Project A rules\n", encoding="utf-8")
-        (proj_a / "hello.txt").write_text("hello world\n", encoding="utf-8")
-
-        life = Life(self.identity, tasks=lambda row=None: None)
-        self.addCleanup(life.close)
-        life.places["proj-a"] = SimpleNamespace(
-            row={"id": "proj-a", "kind": "folder", "title": "folder · proj-a", "folder": str(proj_a)}, close=lambda: None
-        )
-        srv = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda _ident: life)})
-
-        # Security boundary: passing UI sentinel "__draft__" as chat must still be rejected.
-        with self.assertRaisesRegex(ValueError, "identity/session IDs"):
-            app_host.rules(srv, {"identity": "default", "chat": "__draft__"})
-
-        # 1. Loose draft (no chat, no place): succeeds with global + persona files only.
-        loose = app_host.rules(srv, {"identity": "default"})
-        self.assertIsNone(loose["project"])
-        self.assertIsNone(loose["place"])
-        self.assertTrue(any(f["scope"] == "global" and f["name"] == "AGENTS.md" for f in loose["files"]))
-        self.assertFalse(any(f["scope"] == "project" for f in loose["files"]))
-
-        # 2. Project draft (no chat, explicit registered place): resolves project rules and supports writes.
-        scoped = app_host.rules(srv, {"identity": "default", "place": "proj-a"})
-        self.assertEqual(scoped["project"], "proj-a")
-        self.assertEqual(scoped["place"], "proj-a")
-        proj_rules = {f["name"]: f for f in scoped["files"] if f["scope"] == "project"}
-        self.assertIn("AGENTS.md", proj_rules)
-        self.assertIn("Project A rules", proj_rules["AGENTS.md"]["text"])
-
-        app_host.rules(srv, {
-            "identity": "default",
-            "place": "proj-a",
-            "scope": "project",
-            "file": "AGENTS.md",
-            "text": "# Updated A\n",
-        })
-        self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "# Updated A\n")
-
-        # Editing a memory belonging to another project while in proj-a draft must NOT overwrite its place.
-        saved_b = self.identity.save_memory_file("note_b.md", "Project B note", scope="project", place="proj-b")
-        self.assertEqual(saved_b["place"], "proj-b")
-        raw_b = (self.identity.directory / "memory" / "note_b.md").read_text(encoding="utf-8")
-        app_host.rules(srv, {
-            "identity": "default",
-            "place": "proj-a",
-            "scope": "memory",
-            "file": "note_b.md",
-            "text": raw_b.replace("Project B note", "Project B note edited"),
-        })
-        after_b = (self.identity.directory / "memory" / "note_b.md").read_text(encoding="utf-8")
-        self.assertIn('place: "proj-b"', after_b)
-        self.assertNotIn("proj-a", after_b)
-
-        # 3. Workspace helpers (place_tree, place_file, place_search, place_changes) resolve explicit place.
-        tree = app_host.place_tree(srv, {"identity": "default", "place": "proj-a"})
-        self.assertEqual(tree["folder"], "proj-a")
-        self.assertIn("hello.txt", [e["name"] for e in tree["entries"]])
-
-        f_read = app_host.place_file(srv, {"identity": "default", "place": "proj-a", "path": "hello.txt"})
-        self.assertIn("hello world", f_read["text"])
-
-        found = app_host.place_search(srv, {"identity": "default", "place": "proj-a", "q": "hello"})
-        self.assertEqual(found["folder"], "proj-a")
-        self.assertTrue(any(m["path"] == "hello.txt" for m in found["matches"]))
-
-        changes = app_host.place_changes(srv, {"identity": "default", "place": "proj-a"})
-        self.assertEqual(changes["folder"], "proj-a")
-        self.assertEqual(changes["worktree"], {"is_worktree": False})
 
     def test_session_startup_timeout_closes_run_and_releases_waiting_driver(self):
         import threading

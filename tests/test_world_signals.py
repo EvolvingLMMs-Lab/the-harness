@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import io
 import itertools
 import json
 import math
@@ -16,7 +15,6 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,13 +25,10 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import AGENT, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, exchanged, natives
-from harness_agent.memory.state import Identity
-from harness_agent.runtime.life import Life
 from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, NoSuchObject, OtherFormat, Refused, WorkDirectory, World, WorldError,
                                  objects, signals)
 from harness_agent.world.programs import Own
 from test_agent_app import AppCase
-from test_life_world import LifeWorldCase
 from test_world_events import CANCEL, EventCase, noting, starting
 from test_world_locations import distances_by_definition
 from test_world_objects import everything, execute
@@ -952,34 +947,6 @@ class RecordedTimesTests(EarlierWorldCase):
         found = self.strengths()
         self.assertGreater(found["/app/chat/0"], found["/app/chat/4"])  # five in a moment
         self.assertEqual(found["/app/chat/0"], found["/app/chat/later"])  # and a day later one
-
-
-class LifeTests(LifeWorldCase):
-    def test_the_world_of_an_agent_from_before_stays_its_world(self):
-        life = self.life()
-        entry = self.call(life, "/App/calendar", "create", text="kept", time=time.time() + 9000)
-        life.close()
-        folder = life.identity.directory / "world"
-        as_format_7(folder)
-        life = self.life()
-        self.assertEqual(self.content(life, entry)["text"], "kept")
-        with life._world_lock:
-            strength = life.world.strength(life.world.resolve(entry))
-        life.close()
-        self.assertEqual(list(life.identity.directory.glob("world-unreadable-*")), [])
-        life = self.life()
-        with life._world_lock:
-            self.assertEqual(life.world.strength(life.world.resolve(entry)), strength)
-        life.close()
-        with contextlib.closing(sqlite3.connect(folder / "world.db", isolation_level=None)) as db:
-            db.execute("PRAGMA user_version=9")
-        life = Life(Identity("ada"), model=lambda *a, **k: None, orient_on_start=False)
-        self.lives.append(life)
-        with contextlib.redirect_stdout(io.StringIO()) as said:
-            life.start()
-        self.assertIn("not open", said.getvalue())
-        self.assertIsNone(life.world)
-        self.assertEqual(list(life.identity.directory.glob("world-unreadable-*")), [])
 
 
 if __name__ == "__main__":

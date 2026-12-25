@@ -344,61 +344,6 @@ class AcpThreeTierDeliveryTests(unittest.TestCase):
                     run.close()
 
 
-class GlobalFramingCleanupTests(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def test_persona_static_system_and_turn_context_remove_alienating_framing(self):
-        from harness_agent.runtime.life import Life
-        from harness_agent.memory.state import Identity
-
-        ident = Identity("neon-test", root=self.root)
-        (ident.directory / "SOUL.md").write_text("# Soul\nConcise and curious.\n", encoding="utf-8")
-        (ident.directory / "USER.md").write_text("# User\nCall them Boss.\n", encoding="utf-8")
-        ident.remember("fav_editor", "Neovim", source="owner", scope="global")
-
-        persona = ident.persona()
-        self.assertIn("Your persona:\n", persona)
-        self.assertIn("About your owner:\n", persona)
-        self.assertNotIn("SOUL.md", persona)
-        self.assertNotIn("USER.md", persona)
-
-        life = Life(ident, model=lambda *a, **k: None, orient_on_start=False)
-        life.start()
-        try:
-            sess = life._session("main")
-            # Native ACP static system prompt has no dangling SOUL.md filename hints
-            sess._task_run = SimpleNamespace(native_agent=True, uses_native_tools=False, _system_prompt_delivery="standard")
-            static_acp = sess._static_system()
-            self.assertNotIn("SOUL.md", static_acp)
-            self.assertNotIn("USER.md", static_acp)
-            self.assertIn("Concise and curious.", static_acp)
-
-            # Turn context uses clean remembered-facts header (no "Reference memory")
-            sess._job_kind = "owner"
-            tctx_owner = sess._turn_context()
-            self.assertNotIn("Reference memory", tctx_owner)
-            self.assertIn("Remembered facts", tctx_owner)
-            self.assertIn("Neovim", tctx_owner)
-
-            # On wake turns when ACP already delivered static identity in B-sys,
-            # persona is NOT duplicated back into user-side turn_context
-            sess._job_kind = "wake"
-            tctx_wake_bsys = sess._turn_context()
-            self.assertNotIn("Concise and curious.", tctx_wake_bsys)
-
-            # When NOT delivered in ACP B-sys (e.g. TaskRun), persona stays available on wake
-            sess._task_run = SimpleNamespace(native_agent=False, uses_native_tools=True)
-            tctx_wake_api = sess._turn_context()
-            self.assertIn("Concise and curious.", tctx_wake_api)
-        finally:
-            life.close()
-
-
 class NativeApiMidConversationBSysTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

@@ -15,16 +15,16 @@ from types import SimpleNamespace
 from unittest import mock
 
 import helpers  # noqa: F401
-from prompt_toolkit.application import create_app_session
-from prompt_toolkit.input import create_pipe_input
-from prompt_toolkit.output import DummyOutput
+from test_life_chat import TalkCase  # first: it finds the packages
+from test_life_world import until
 
 from harness.host.client import RemoteError
 from harness.tui import agent as life_view
-from harness.tui import views
-from test_agent_frontends import Base
+from harness_agent.agent import Reply
+from test_agent_frontends import Base, FakeHost
 from test_agent_life import wait_for
 from test_tui_recovery import chat as bare_chat
+from world_entries import asked
 
 
 class Routes:
@@ -67,6 +67,44 @@ class Following:
         self.thread.join(5)
 
 
+class MainConversationTests(TalkCase):
+    """The terminal chat on the world of an agent, by the routes."""
+
+    def follow(self):
+        for name in ("LOOK", "POLL"):
+            patched = mock.patch.object(life_view, name, 0.05)
+            patched.start()
+            self.addCleanup(patched.stop)
+        host = FakeHost(self.ada)
+        host.server = self.server
+        conversation = life_view.AgentChat(Routes(host), {"id": "ada", "name": "ada"})
+        following = Following(conversation)
+        self.addCleanup(following.close)
+        self.assertTrue(until(lambda: conversation.life))
+        return conversation, following
+
+    def test_what_is_said_and_sent(self):
+        person = {"platform": "harness", "account": "@user"}
+        self.ada.given_ask.answer = lambda context, *_: Reply([asked("/App/chat", "send", participant=person, content={"text": "Hello, owner."})]
+                                                              if "/App/chat/harness:@user/1," in context[-1]["text"] else [])
+        conversation, following = self.follow()
+        conversation.send("hi")
+        self.assertTrue(until(lambda: any(row.get("event") == "reply" for row in following.records)))
+        self.assertEqual([(row["event"], row["text"]) for row in following.records if row.get("event") in ("user", "reply")],
+                         [("user", "hi"), ("reply", "Hello, owner.")])
+        conversation.steer("adjust course")
+        self.assertTrue(until(lambda: any(row.get("text") == "adjust course" for row in following.records)))
+
+    def test_why_nothing_is_done_is_in_the_status_line(self):
+        conversation, _ = self.follow()
+        self.assertEqual(life_view.state_text(conversation.life), "")
+        self.ada.pause()
+        self.assertTrue(until(lambda: life_view.state_text(conversation.life) == "paused"))
+        self.ada.resume()
+        self.ada.problem = {"error": "no connection", "state": "failed"}
+        self.assertTrue(until(lambda: life_view.state_text(conversation.life) == "model error: no connection"))
+
+
 class AgentChatTests(Base):
     def setUp(self):
         super().setUp()
@@ -78,110 +116,6 @@ class AgentChatTests(Base):
         for following in self.followers:
             following.close()  # before the lives close and their folder goes
         super().tearDown()
-
-    def follow(self, life):
-        conversation = life_view.AgentChat(Routes(self.host), {"id": life.identity.id, "name": life.identity.name})
-        following = Following(conversation)
-        self.followers.append(following)
-        return conversation, following
-
-    def test_the_chat_is_the_main_conversation_and_others_are_notices_only(self):
-        life = self.life(["Hello, owner."])
-        conversation, following = self.follow(life)
-        wait_for(lambda: conversation.life)
-        conversation.send("hi")
-        reply = wait_for(lambda: [r for r in following.records if r.get("event") == "reply"])
-        self.assertEqual(reply[0]["text"], "Hello, owner.")
-        self.assertTrue(any(r.get("event") == "user" and r["text"] == "hi" for r in following.records))
-        # Something happens in another chat of the identity: a notice, printed only.
-        life.chats.ensure("place-qq-group-1", kind="place", title="QQ · Weekend hike", place="qq")
-        time.sleep(0.2)
-        life.chats.record("place-qq-group-1", "outcome", verb="qq.send", end="refused",
-                          reason="only the owner may have it touch files")
-        found = wait_for(lambda: [r for r in following.records if r.get("event") == "notice"])
-        line = life_view.lines(found[-1])[0]
-        self.assertEqual(line[0], "— QQ · Weekend hike: qq.send refused (only the owner may have it touch files)")
-        self.assertEqual([r for r in life.chats.read("main") if r["event"] in ("notice", "agent_state")], [])
-        posted = [call[1] for call in self.host.calls if call[0] == "POST"]
-        self.assertEqual(set(posted), {"/api/agent/opened", "/api/agent/say"})
-
-    def test_agent_chat_supports_live_steer_route(self):
-        life = self.life(["Steered reply."])
-        conversation, following = self.follow(life)
-        wait_for(lambda: conversation.life)
-        res = conversation.steer("adjust course")
-        self.assertEqual(res["chat"], "main")
-        wait_for(lambda: [r for r in following.records if r.get("event") == "reply"])
-        posted = [call[1] for call in self.host.calls if call[0] == "POST"]
-        self.assertIn("/api/agent/steer", posted)
-
-    def test_an_approval_is_answered_through_the_host(self):
-        life = self.life()
-        conversation, following = self.follow(life)
-        answer = {}
-        threading.Thread(target=lambda: answer.update(state=life.approvals.ask("main", "git push origin main",
-                                                                                 verb="send")), daemon=True).start()
-        card = wait_for(lambda: [r for r in following.records if r.get("event") == "approval"
-                                 and r.get("state") == "waiting"])[0]
-        self.assertIn(card["id"], conversation.pending)
-        # The terminal chat asks; Enter on "Yes" answers it through the host.
-        found = bare_chat(conversation=conversation, identity={"id": "default", "name": "default"})
-        printed = []
-        found._print = lambda *lines: printed.extend(lines)
-        found._agent_show(card)
-        self.assertEqual(found.ask["request_id"], card["id"])
-        self.assertEqual([o[1] for o in found.ask["options"]], ["Allow once", "Allow for this session", "Deny"])
-        self.assertIn("git push origin main", found.ask["what"])
-        self.assertIn("Send / Push", found.ask["why"])
-        found._answer(0)
-        function, *args = found.sent[-1]
-        function(*args)
-        wait_for(lambda: answer.get("state"))
-        self.assertEqual(answer["state"][0], "approved")
-        with self.assertRaises(ValueError):
-            conversation.confirm(True)  # nothing waits any more
-
-    def test_an_approval_for_a_place_supports_allow_for_this_place_via_tui(self):
-        life = self.life()
-        conversation, following = self.follow(life)
-        answer = {}
-        threading.Thread(
-            target=lambda: answer.update(
-                state=life.approvals.ask(
-                    "main",
-                    "git push origin main",
-                    verb="send",
-                    place="demo-repo",
-                    effect="send",
-                )
-            ),
-            daemon=True,
-        ).start()
-        card = wait_for(lambda: [r for r in following.records if r.get("event") == "approval"
-                                 and r.get("state") == "waiting"])[0]
-        found = bare_chat(conversation=conversation, identity={"id": "default", "name": "default"})
-        found._print = lambda *lines: None
-        found._agent_show(card)
-        self.assertEqual(
-            found.ask["options"],
-            [
-                ("once", "Allow once"),
-                ("session", "Allow for this session"),
-                ("place", "Allow for this place"),
-                (None, "Deny"),
-            ],
-        )
-        found._answer(2)
-        function, *args = found.sent[-1]
-        function(*args)
-        wait_for(lambda: answer.get("state"))
-        self.assertEqual(answer["state"], ("approved", "allowed for this place"))
-        active_norms = life.norm("main", {"op": "list"})["norms"]
-        self.assertEqual(len(active_norms), 1)
-        self.assertEqual(active_norms[0]["place"], "demo-repo")
-        self.assertEqual(active_norms[0]["effects"], ["send"])
-        self.assertEqual(active_norms[0]["by"], "owner")
-        self.assertEqual(active_norms[0]["action"], "allow")
 
     def test_the_chat_prints_records_and_skips_its_own_echo(self):
         conversation = SimpleNamespace(pending={}, title="Main conversation", life={})
@@ -436,20 +370,6 @@ class AgentChatTests(Base):
         self.assertEqual(conv.title, "Main renamed")
 
 
-class BrowseTests(unittest.IsolatedAsyncioTestCase):
-    async def browse(self, typed, **options):
-        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-            answer = asyncio.ensure_future(views.browse("Library", ["skills", "a", "b", "tree", "c"], **options))
-            await asyncio.sleep(0.1)
-            pipe.send_text(typed)
-            return await asyncio.wait_for(answer, 5)
-
-    async def test_group_names_are_not_picked_and_keys_come_back(self):
-        self.assertEqual(await self.browse("\x1b[B\x1b[B\r", headers=[0, 3]), ("enter", 4))
-        self.assertEqual(await self.browse("u", headers=[0, 3], keys="u"), ("u", 1))
-        self.assertEqual(await self.browse("\x7f", headers=[0, 3], back=True), ("left", None))
-
-
 class CoreCommandTests(unittest.TestCase):
     def test_terminal_unreact_only_removes_owner_vote(self):
         from pathlib import Path
@@ -514,6 +434,9 @@ class CoreCommandTests(unittest.TestCase):
                 mock.patch("harness.packages.activate"):
             self.assertEqual(cli.main(["library", "tree", "desktop/spreadsheet", "--identity", "work"]), 0)
         self.assertEqual(given, [["tree", "desktop/spreadsheet", "--identity", "work"]])
+
+
+del TalkCase
 
 
 if __name__ == "__main__":

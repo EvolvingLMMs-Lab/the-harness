@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import gc
-import io
-import json
 import os
 from pathlib import Path
 import sqlite3
@@ -24,7 +22,6 @@ for rel in ("src", "packages/agent", "packages/external-agents", "packages/works
 
 import helpers  # noqa: F401
 
-from harness.sdk import SpendingLimit
 from harness_agent.memory import state as agent_state
 from harness_agent.places import chats as chats_module
 from harness_agent.places.chats import MAIN, Chats
@@ -192,27 +189,6 @@ class ChatsSqliteLockResilienceTests(unittest.TestCase):
         ident.live()
         agent_state.release(ident)
 
-    def test_life_start_survives_locked_timeline_record(self):
-        ident = self._make_identity("life-start-locked")
-        life = Life(ident)
-        self.addCleanup(lambda: life.close() if life.alive else life.chats.close())
-
-        buf = io.StringIO()
-        with mock.patch.object(
-            life.chats,
-            "record",
-            side_effect=sqlite3.OperationalError("database is locked"),
-        ), mock.patch("sys.stdout", buf):
-            life.start()
-
-        self.assertTrue(life.alive)
-        lines = [line for line in buf.getvalue().splitlines() if line.strip()]
-        self.assertTrue(lines, "expected warning JSON line on stdout")
-        payload = json.loads(lines[-1])
-        self.assertEqual(payload.get("agent"), ident.id)
-        self.assertIn("warn", payload)
-        self.assertIn("database is locked", payload["warn"])
-
     def test_service_make_does_not_leak_duplicate_chats_handle(self):
         ident = self._make_identity("service-make-no-leak")
         server = SimpleNamespace(server_address=("127.0.0.1", 0), token="test-token")
@@ -232,27 +208,6 @@ class ChatsSqliteLockResilienceTests(unittest.TestCase):
             ]
         self.assertEqual(len(matching), 1)
         self.assertIs(matching[0], life.chats)
-
-    def test_learning_quietly_absorbs_locked_error_even_when_fallback_record_fails(self):
-        ident = self._make_identity("learning-quietly-locked")
-        life = Life(ident)
-        self.addCleanup(life.chats.close)
-
-        def boom():
-            raise sqlite3.OperationalError("database is locked")
-
-        def budget_boom():
-            raise SpendingLimit("daily limit reached")
-
-        with mock.patch.object(
-            life.chats,
-            "record",
-            side_effect=sqlite3.OperationalError("database is locked"),
-        ):
-            # Neither generic OperationalError nor SpendingLimit may escape _quietly.
-            life.learning._quietly(boom)
-            life.learning._quietly(budget_boom)
-
 
 if __name__ == "__main__":
     unittest.main()

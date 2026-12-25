@@ -123,10 +123,10 @@ class CalendarViewTests(unittest.IsolatedAsyncioTestCase):
         now = time.time()
         entry = {"id": "c1", "title": "weekly report", "start": now + 600, "end": now + 2400, "kind": "task", "planned": True,
                  "by": "owner", "has_end": True}
-        client = Client({"calendar": {"entries": [entry], "paused_own": False}, "usage": {"today": {}},
+        client = Client({"calendar": {"entries": [entry], "paused": False}, "usage": {"today": {}},
                          "post:calendar": lambda body: {"result": {"id": "c2"}} if body["action"] == "add" else {"result": {}}})
         notes = []
-        keys = iter([("c", 1), ("e", 1), ("x", 1), ("z", 1), ("o", 1), ("/", 1), None, None])
+        keys = iter([("c", 1), ("e", 1), ("x", 1), ("z", 1), ("/", 1), None, None])
 
         async def browse(title, rows, **options):
             return next(keys)
@@ -140,7 +140,6 @@ class CalendarViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bodies[1], {"action": "update", "id": "c1", "title": "new title"})
         self.assertEqual(bodies[2], {"action": "remove", "id": "c1"})
         self.assertEqual(bodies[3], {"action": "restore", "id": "c1"})   # z puts back what was removed last
-        self.assertEqual(bodies[4], {"action": "pause_own"})
         self.assertTrue(any("z in /calendar puts it back" in note for note in notes))
         self.assertIn({"q": "report"}, client.asked)   # / asks the host for the entries with the text
 

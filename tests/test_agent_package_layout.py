@@ -44,19 +44,16 @@ _APP_CODE_DIR = _ROOT / "packages" / "app" / "harness_app"
 EXPECTED_ROOT_FILES = frozenset({"__init__.py", "cli.py", "frontends.py", "host.py", "sdk.py"})
 
 LIFE_MIXIN_MODULES: dict[str, str] = {
-    "life_context": "_LifeContextMixin",
-    "life_skills": "_LifeSkillsMixin",
-    "life_commons": "_LifeCommonsMixin",
-    "life_chats": "_LifeChatsMixin",
-    "life_tree": "_LifeTreeMixin",
     "life_world": "_LifeWorldMixin",
 }
+# Of the way an agent worked before its world had it: nothing calls them.
+EARLIER_LIFE_MODULES = frozenset({"life_context", "life_skills", "life_commons", "life_chats", "life_tree"})
 
 EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     "tree": frozenset({"reactions", "tree_git", "dynamics", "evolution", "policy_compiler", "cdl_codec", "migration", "share"}),
     "runtime": frozenset(
-        {"life", "session", "worker", "maintenance", "recover", "scope", "world_agent", "world_ask", "world_exchange", "world_onward", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "world_showcase", "life_chat", "life_group_chat", "group_platforms"}
-        | set(LIFE_MIXIN_MODULES)
+        {"life", "session", "worker", "maintenance", "recover", "scope", "world_ask", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "world_showcase", "life_chat", "life_group_chat", "group_platforms"}
+        | set(LIFE_MIXIN_MODULES) | EARLIER_LIFE_MODULES
     ),
     "memory": frozenset({"activity", "state", "experience", "learning", "sources", "task_board"}),
     "places": frozenset({
@@ -75,8 +72,8 @@ SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
     "moments",
     "objects", "backends", "programs", "events", "sandbox", "model", "signals", "distances", "arrivals",
     "storage", "component", "exchange", "initial_state", "chat", "browser", "terminal", "group_chat",
-    "world_agent", "world_ask", "world_exchange", "world_onward", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "world_showcase", "life_chat", "life_group_chat", "group_platforms", "activity",
-}) | set(LIFE_MIXIN_MODULES)
+    "world_ask", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "world_showcase", "life_chat", "life_group_chat", "group_platforms", "activity",
+}) | set(LIFE_MIXIN_MODULES) | EARLIER_LIFE_MODULES
 
 MOVED_TO_SUBPKG: dict[str, str] = {
     mod: subpkg
@@ -281,7 +278,7 @@ class TestAgentPackageLayout(unittest.TestCase):
         line_count = len(life_py.read_text(encoding="utf-8").splitlines())
         self.assertLess(
             line_count,
-            6000,
+            1000,
             f"runtime/life.py grew back to {line_count} lines; keep domain logic in runtime/life_*.py mixins",
         )
 
@@ -312,23 +309,16 @@ class TestAgentPackageLayout(unittest.TestCase):
                     owners[attr_name] = cls.__name__
         self.assertEqual(conflicts, [], "Life mixin MRO shadowing/duplicate definitions:\n" + "\n".join(conflicts))
 
-        # Preserve all public & test-imported exports on harness_agent.runtime.life.
-        for export in (
-            "Life",
-            "Job",
-            "Service",
-            "MAIN",
-            "Identity",
-            "WAKE",
-            "WAKE_NATIVE",
-            "CALENDAR",
-            "CALENDAR_NATIVE",
-            "OWNER_REACTION",
-            "OWNER_REACTION_NATIVE",
-            "ROOM_TO_PERSONAL_WAKE_COOLDOWN_SECONDS",
-            "MAX_AUTO_RESUME_ATTEMPTS",
-        ):
-            self.assertTrue(hasattr(life_mod, export), f"Missing expected export {export!r} on runtime.life")
+    def test_the_life_imports_nothing_of_the_way_an_agent_worked_before(self) -> None:
+        import subprocess
+
+        code = ("import sys\nimport harness_agent.host, harness_agent.cli, harness_agent.runtime.life\n"
+                "print(sorted(name for name in sys.modules if name.startswith('harness_agent.runtime.') or name.startswith('harness_agent.tree.')))")
+        env = dict(__import__("os").environ)
+        env["PYTHONPATH"] = __import__("os").pathsep.join(str(_ROOT / sub) for sub in ("src", "packages/agent", "packages/external-agents", "packages/workspace"))
+        proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+        loaded = {name.rpartition(".")[2] for name in ast.literal_eval(proc.stdout)}
+        self.assertEqual(loaded & (EARLIER_LIFE_MODULES | EXPECTED_SUBPACKAGES["tree"] | {"session", "maintenance", "worker"}), set())
 
 
 if __name__ == "__main__":

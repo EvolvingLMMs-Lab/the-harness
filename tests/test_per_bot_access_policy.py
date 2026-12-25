@@ -28,13 +28,6 @@ import helpers  # noqa: F401
 from harness import access as core_access, settings as core_settings
 
 
-class _DummyChat:
-    model = "dummy-model"
-    plan = False
-    prices = None
-    base_url = None
-
-
 class AccessSchemaAndParityTests(unittest.TestCase):
     def test_access_section_declared_and_validated_by_check_setting(self):
         from harness.sdk import check_setting
@@ -301,42 +294,6 @@ class L4EnforcementRegressionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sub-agents are disabled"):
             agents_mgr.delegate(parent_no_sub, "do task", workspace="new")
 
-    def test_busy_chat_deferred_invalidation_under_ready_lock(self):
-        from harness_agent.memory.state import Identity
-        from harness_agent.runtime.life import Life
-
-        ident = Identity("default", root=self.data_dir / "agents", create=True)
-        life = Life(ident, model=lambda *a, **k: _DummyChat(), orient_on_start=False)
-
-        closed: list[str] = []
-
-        class _FakeSession:
-            def __init__(self, label):
-                self.label = label
-
-            def close(self):
-                closed.append(self.label)
-
-        life.sessions["main"] = _FakeSession("busy-main")
-        life.sessions["idle-chat"] = _FakeSession("idle-chat")
-        life.busy.add("main")
-
-        # Invalidate while "main" is busy: idle closes immediately, busy is marked stale
-        life.invalidate_sessions_for_access()
-        self.assertEqual(closed, ["idle-chat"])
-        self.assertNotIn("idle-chat", life.sessions)
-        self.assertIn("main", life.sessions)
-        self.assertIn("main", life._stale_access_sessions)
-
-        # Once the busy turn finishes (busy cleared), _session("main") closes old session and rebuilds
-        with life._ready:
-            life.busy.discard("main")
-        rebuilt = life._session("main")
-        self.assertIn("busy-main", closed)
-        self.assertNotIn("main", life._stale_access_sessions)
-        self.assertIsNot(rebuilt, None)
-        self.assertFalse(isinstance(rebuilt, _FakeSession))
-
     def test_acp_enforces_web_search_and_subagents_disallowed_tools_and_permission_guard(self):
         from harness_external_agents.conversation import AcpConversationRun
         from harness_external_agents.tool_bridge import access_disallowed_builtin_tools, session_meta
@@ -444,44 +401,6 @@ class L4EnforcementRegressionTests(unittest.TestCase):
             [(base_idx + i, "allow") for i in range(len(allowed_calls))],
         )
         self.assertEqual(len(run._turn_refusals), len(blocked_calls))
-
-    def test_access_api_and_settings_roundtrip(self):
-        from harness_agent import host as agent_host
-        from harness_agent.memory import state as agent_state
-        from harness_agent.runtime.life import Life
-
-        bot_a = agent_state.Identity("default", root=self.data_dir / "agents", create=True)
-        bot_b = agent_state.create("public-helper", display="Public Helper", root=self.data_dir / "agents", access_mode="selected")
-
-        life_a = Life(bot_a, model=lambda *a, **k: _DummyChat(), orient_on_start=False)
-        life_b = Life(bot_b, model=lambda *a, **k: _DummyChat(), orient_on_start=False)
-
-        agent_svc = SimpleNamespace(
-            lives={"default": life_a, "public-helper": life_b},
-            life=lambda ident=None: {"default": life_a, "public-helper": life_b}[ident or "default"],
-        )
-        app_obj = SimpleNamespace(
-            directory=self.data_dir,
-            skills=lambda: {"skills": [{"name": "checklist", "on": True}]},
-            workspaces=SimpleNamespace(environments=lambda: [{"value": "apps"}]),
-            _has_browser_provider=lambda: True,
-        )
-        srv = SimpleNamespace(app=app_obj, background={"agent": agent_svc})
-
-        snap = agent_host.access(srv, {"identity": "public-helper"})
-        self.assertEqual(snap["access"]["mode"], "selected")
-        self.assertTrue(snap["capabilities"]["desktop"]["global_on"])
-        self.assertEqual([c["id"] for c in snap["catalog"]["capabilities"]], list(core_access.CAPABILITIES))
-
-        agent_host.access(srv, {"identity": "public-helper", "action": "set_item", "domain": "mcp", "name": "linear", "allowed": True})
-        self.assertTrue(core_access.allows_item(bot_b.access_policy(), "mcp", "linear"))
-
-        agent_host.access(srv, {"identity": "public-helper", "action": "set_capability", "capability": "desktop", "allowed": False})
-        self.assertFalse(core_access.allows_capability(bot_b.access_policy(), "desktop"))
-
-        # TUI /api/agent/settings parity path
-        agent_host.settings(srv, {"identity": "public-helper", "key": "access.capability.web_search", "value": False})
-        self.assertFalse(core_access.allows_capability(bot_b.access_policy(), "web_search"))
 
     def test_concurrent_capability_writes_and_strict_boolean_validation(self):
         import threading

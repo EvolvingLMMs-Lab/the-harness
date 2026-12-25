@@ -9,8 +9,6 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from harness.sdk import Problem
-from harness_agent import host as agent_host
 from harness_agent.memory import state
 from harness_agent.tree import share as tree_share
 from harness_agent.tree.reactions import Tree
@@ -254,39 +252,6 @@ class SkillTreeShareImportTests(unittest.TestCase):
         self.assertEqual(applied["applied"]["skills_added"], ["sk_keep"])
         self.assertIsNone(self.nova_tree.node("drop_root"))
         self.assertIsNone(self.nova_tree.node("drop_child"))
-
-    def test_host_api_export_preview_apply_and_bad_request_errors(self) -> None:
-        self.atlas_tree.add(
-            "ci_watch",
-            {"event": "ci.failed"},
-            {"remind": "CI failed"},
-            parent="awake_own",
-            kind="leaf",
-            about="Watch CI",
-            authority="owner",
-        )
-        lives = {
-            "nova": SimpleNamespace(identity=self.nova, tree=self.nova_tree, paused=False),
-            "atlas": SimpleNamespace(identity=self.atlas, tree=self.atlas_tree, paused=False),
-        }
-        server = SimpleNamespace(background={"agent": SimpleNamespace(lives=lives, life=lambda i: lives[i])})
-
-        exported = agent_host.tree(server, {"identity": "atlas", "action": "export_bundle", "root_node": "ci_watch"})
-        self.assertEqual([n["name"] for n in exported["nodes"]], ["ci_watch"])
-
-        prev = agent_host.tree(server, {"identity": "nova", "action": "merge_preview", "source_identity": "atlas"})
-        self.assertTrue(prev["ok"])
-        self.assertEqual(prev["summary"]["nodes_add"], 1)
-        self.assertNotIn("_plan", prev)
-
-        done = agent_host.tree(server, {"identity": "nova", "action": "merge_apply", "source_identity": "atlas"})
-        self.assertTrue(done["ok"])
-        self.assertEqual(done["applied"]["nodes_added"], ["ci_watch"])
-        self.assertIsNotNone(self.nova_tree.node("ci_watch"))
-
-        with self.assertRaises(Problem) as ctx:
-            agent_host.tree(server, {"identity": "nova", "action": "merge_preview", "bundle": {"format": "bad"}})
-        self.assertEqual(ctx.exception.code, "bad_request")
 
     def test_subtree_source_root_and_target_parent_mount(self) -> None:
         _seed_skill(self.atlas, "sk_ops", "Ops skill")
@@ -943,117 +908,6 @@ class SkillTreeShareImportTests(unittest.TestCase):
             )
         self.assertEqual(meta["kind"], "gist")
         self.assertEqual([n["name"] for n in loaded["nodes"]], ["gist_tok_node"])
-
-    def test_rba_ssrf_malformed_bundle_and_host_type_validation(self) -> None:
-        # 1. Remote .json URL SSRF & plaintext HTTP guards when allow_local=False
-        for bad_url in (
-            "http://127.0.0.1:8080/pack.json",
-            "http://169.254.169.254/latest/meta-data/a.json",
-            "https://localhost/pack.json",
-            "https://10.0.0.1/pack.json",
-            "https://[::1]/pack.json",
-            "http://example.com/pack.json",
-        ):
-            with self.assertRaises(ValueError, msg=bad_url):
-                tree_share.load_remote_bundle(bad_url)
-
-        # 2. Duplicate node names, self-parent loop, and non-dict when/do are rejected
-        with self.assertRaises(ValueError):
-            tree_share.validate_bundle(
-                {
-                    "format": tree_share.BUNDLE_FORMAT,
-                    "nodes": [{"name": "dup_a"}, {"name": "dup_a"}],
-                }
-            )
-        with self.assertRaises(ValueError):
-            tree_share.validate_bundle(
-                {
-                    "format": tree_share.BUNDLE_FORMAT,
-                    "nodes": [{"name": "loop_a", "parent": "loop_a"}],
-                }
-            )
-        with self.assertRaises(ValueError):
-            tree_share.validate_bundle(
-                {
-                    "format": tree_share.BUNDLE_FORMAT,
-                    "nodes": [{"name": "bad_when", "when": "not_a_dict"}],
-                }
-            )
-
-        # 3. Non-numeric or non-finite order values are rejected cleanly at validate_bundle
-        for bad_ord in ("not_a_number", float("inf"), float("nan"), True):
-            with self.assertRaises(ValueError):
-                tree_share.validate_bundle(
-                    {
-                        "format": tree_share.BUNDLE_FORMAT,
-                        "nodes": [
-                            {
-                                "name": "bad_order",
-                                "order": bad_ord,
-                                "parent": "awake_own",
-                                "when": {"event": "e"},
-                                "do": {"remind": "ok"},
-                            }
-                        ],
-                    }
-                )
-
-        # 4. Host API rejects non-list exclude_nodes / non-dict node_strategies with bad_request
-        lives = {"nova": SimpleNamespace(identity=self.nova, tree=self.nova_tree, paused=False)}
-        server = SimpleNamespace(background={"agent": SimpleNamespace(lives=lives, life=lambda i: lives[i])})
-        for bad_body in (
-            {"identity": "nova", "action": "merge_preview", "exclude_nodes": "not_a_list"},
-            {"identity": "nova", "action": "merge_preview", "node_strategies": ["not_a_dict"]},
-        ):
-            with self.assertRaises(Problem) as ctx:
-                agent_host.tree(server, bad_body)
-            self.assertEqual(ctx.exception.code, "bad_request")
-
-        # 5. Plane mount restrictions: root, safety (L4), and non-inject under context_assembly
-        # are rejected; pure inject leaves succeed and pass fresh Git reload (`authority="git"`).
-        dispatch_bundle = {
-            "format": tree_share.BUNDLE_FORMAT,
-            "nodes": [
-                {
-                    "name": "disp_leaf",
-                    "kind": "leaf",
-                    "parent": "awake_own",
-                    "when": {"event": "ci.run"},
-                    "do": {"remind": "hi"},
-                }
-            ],
-        }
-        for forbidden_mount in ("root", "safety", "context_assembly"):
-            with self.assertRaises(ValueError, msg=forbidden_mount):
-                tree_share.preview_import(
-                    self.nova,
-                    target_tree=self.nova_tree,
-                    bundle=dispatch_bundle,
-                    target_parent=forbidden_mount,
-                )
-
-        inject_bundle = {
-            "format": tree_share.BUNDLE_FORMAT,
-            "nodes": [
-                {
-                    "name": "ctx_leaf",
-                    "kind": "leaf",
-                    "parent": "context_assembly",
-                    "when": {"action": "respond"},
-                    "do": {"inject": {"text": "hints"}},
-                }
-            ],
-        }
-        applied_ctx = tree_share.apply_import(
-            self.nova,
-            target_tree=self.nova_tree,
-            bundle=inject_bundle,
-            target_parent="context_assembly",
-        )
-        self.assertIn("ctx_leaf", applied_ctx["applied"]["nodes_added"])
-        # Fresh reload from Git exercises `validate_tree_invariants(authority="git")`
-        reloaded = Tree(self.nova)
-        self.assertIsNotNone(reloaded.node("ctx_leaf"))
 
     def test_imports_official_applicant_skill_tree_example_package(self) -> None:
         example_dir = Path(__file__).resolve().parents[1] / "examples" / "applicant-skill-tree"

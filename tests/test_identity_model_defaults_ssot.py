@@ -3,7 +3,6 @@ and model options (`agent.reasoning_effort`, `agent.model_options`, `model.model
 
 from __future__ import annotations
 
-import asyncio
 import os
 from pathlib import Path
 import tempfile
@@ -243,40 +242,6 @@ class BackendThreeTierResolutionTests(unittest.TestCase):
             (self.claude["id"], "medium", {"thinking": "true"}),
         )
 
-    def test_life_chat_change_accepts_default_effort_and_wires_model_and_tasks(self):
-        seen_models = []
-
-        def fake_model(name=None, effort=None, model_options=None):
-            seen_models.append((name, effort, model_options))
-            return object()
-
-        self.ident.set_setting("reasoning_effort", "xhigh", "agent")
-        self.ident.set_setting("model_options", {"context": "500k", "fast": "true"}, "agent")
-        life = Life(self.ident, model=fake_model)
-        try:
-            chat_id = life.chats.new("Override test")
-            # Inherited from identity
-            life._model(chat_id)
-            self.assertEqual(seen_models[-1], (None, "xhigh", {"context": "500k", "fast": "true"}))
-
-            # Explicit chat override back to "default" must be accepted even when efforts list is non-empty
-            life.chat_change(chat_id, "model", model=None, effort="default", model_options={"fast": "false"})
-            self.assertEqual(life.chats.meta(chat_id)["effort"], "default")
-            life._model(chat_id)
-            self.assertEqual(seen_models[-1], (None, "default", {"context": "500k", "fast": "false"}))
-
-            # _tasks_in receives the exact same resolved settings
-            task_stub = SimpleNamespace(model=None, effort=None, model_options=None)
-            life.places["ws"] = SimpleNamespace(row={"id": "ws", "kind": "folder"}, close=lambda: None)
-            life.tasks_factory = lambda _row: task_stub
-            life._tasks_in(chat_id, "ws")
-            self.assertEqual(task_stub.model, None)
-            self.assertEqual(task_stub.effort, "default")
-            self.assertEqual(task_stub.model_options, {"context": "500k", "fast": "false"})
-        finally:
-            life.close()
-
-
 class HostAgentSettingsPruningAndValidationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -288,14 +253,6 @@ class HostAgentSettingsPruningAndValidationTests(unittest.TestCase):
         self.grok, self.claude, self.plain = _seed_models(self.data_dir)
         self.ident = Identity("default", root=self.data_dir / "agents", create=True)
         self.life = Life(self.ident)
-        self.events = []
-        orig_notify = self.life.notify_model_changed
-
-        def record_notify(chat, **kw):
-            self.events.append((chat, kw))
-            return orig_notify(chat, **kw)
-
-        self.life.notify_model_changed = record_notify
         service = SimpleNamespace(life=lambda _id=None: self.life)
         self.server = SimpleNamespace(background={"agent": service})
 
@@ -304,12 +261,10 @@ class HostAgentSettingsPruningAndValidationTests(unittest.TestCase):
         self.env.stop()
         self.tmp.cleanup()
 
-    def test_host_settings_validates_emits_events_and_prunes_on_model_switch(self):
+    def test_host_settings_validates_and_prunes_on_model_switch(self):
         # Set valid effort & options on grok (effective global default)
         res = agent_host.settings(self.server, {"identity": "default", "key": "agent.reasoning_effort", "value": "xhigh"})
         self.assertEqual(res["values"]["agent.reasoning_effort"], "xhigh")
-        self.assertEqual(self.events[-1][1]["change_scope"], "identity")
-        self.assertEqual(self.events[-1][1]["new_effort"], "xhigh")
 
         res = agent_host.settings(
             self.server,

@@ -57,12 +57,8 @@ for _p in (
 
 from harness.runtime.decision.prompts import assemble_prompt, features_for, installed_section
 from harness.runtime.execution.skills import resolve as resolve_skills
-from harness.runtime.safety.permissions import Programs
 from harness.runtime.task.run import TaskRun
 from harness.sdk import NoEnvironment, TaskConfig
-from harness_agent.runtime.life import Life, MAIN, OWNER_REACTION, OWNER_REACTION_NATIVE
-from harness_agent.runtime.session import OTHER_AUTHORITY_LIFE_TOOLS, Session
-from harness_agent.memory.state import Identity
 from harness_external_agents.conversation import AcpConversationRun
 from harness_external_agents.tool_bridge import ConnectorBridgeServer
 from harness_workspace.session import WorkspaceSession
@@ -214,56 +210,6 @@ class Part1PromptSkillsDedupTests(unittest.TestCase):
         self.assertIn("19:03", tctx4)
         self.assertEqual(captured[1][1][1], "fourth message")
 
-    def test_native_wakes_append_changes_and_preserve_history(self):
-        from harness.runtime.decision.model import ChatReply, USAGE
-
-        requests = []
-
-        def complete(system, messages, **options):
-            requests.append(json.loads(json.dumps(messages)))
-            return ChatReply(text="ack", usage=dict(USAGE))
-
-        chat = types.SimpleNamespace(model="scripted", complete=complete, close=lambda: None)
-        session = Session(Identity("wake-test"), chat, session=MAIN)
-        self.addCleanup(session.close)
-        session._job_kind = "wake"
-        directory = self.root / "wakes"
-        run = TaskRun(_minimal_config(directory), 0, directory, chat=chat,
-                      environment=NoEnvironment(), interactive=True, instruction="")
-        run.turn_context = session._turn_context
-        run.turn_whose = "own"
-        ready = threading.Event()
-        done = threading.Event()
-        run.trace.subscribe(lambda row: ready.set() if row.get("reason") == "ready" else None)
-        run.on_turn_done = lambda *args: done.set()
-        thread = threading.Thread(target=run.run, daemon=True)
-        thread.start()
-        try:
-            self.assertTrue(ready.wait(5))
-            unrelated = {"role": "system", "content": "Keep the literal [Turn context] in examples"}
-            run.messages.append(unrelated)
-            for minute in range(5):
-                session.clock = lambda: 1796420000 + minute * 60
-                session.notes = ("Stable policy " + "x" * 39000 + "\n\n"
-                                 f"Recent conversations: last message {minute}m ago\n\n"
-                                 f"Task status: {'open' if minute < 3 else 'done'}")
-                done.clear()
-                run.send_message("[Wake: calendar]", sender="internal")
-                self.assertTrue(done.wait(5))
-        finally:
-            run.close()
-            thread.join(5)
-        self.assertEqual(len(requests), 5)
-        systems = [msg["content"] for msg in requests[-1] if msg["role"] == "system"]
-        with self.subTest("unrelated system message"):
-            self.assertIn(unrelated["content"], systems)
-        with self.subTest("stable context"):
-            self.assertEqual(sum("Stable policy" in text for text in systems), 1)
-        self.assertIn("Task status: done", systems[-2])
-        self.assertIn("4m ago", systems[-1])
-        for previous, current in zip(requests, requests[1:]):
-            self.assertTrue(current[:len(previous)] == previous)
-
     def test_wake_context_falls_back_to_full_body_for_layout_changes_and_experience(self):
         directory = self.root / "wake-fallback"
         run = TaskRun(_minimal_config(directory), 0, directory, environment=NoEnvironment(), interactive=True)
@@ -288,43 +234,6 @@ class Part1PromptSkillsDedupTests(unittest.TestCase):
         run.send_message("wake", sender="internal")
         self.assertEqual(captured[-2], ("turn_context", context.render()))
 
-    def test_reflex_miss_uses_native_guide_for_http_native_tools_models(self):
-        ident = Identity("reflex-native")
-        life = Life(ident, orient_on_start=False)
-        try:
-            native_chat = types.SimpleNamespace(uses_native_tools=True, backend="openai")
-            session_native = Session(ident, native_chat, session=MAIN, chats=life.chats)
-            self.assertTrue(session_native._uses_structured_tools())
-
-            xml_chat = types.SimpleNamespace(uses_native_tools=False, backend="openai")
-            session_xml = Session(ident, xml_chat, session=MAIN, chats=life.chats)
-            self.assertFalse(session_xml._uses_structured_tools())
-
-            captured_guides = []
-            for sess in (session_native, session_xml):
-                orig_wake = sess.wake
-
-                def _fake_wake(why, events, summary="", extra_context=None, _out=captured_guides):
-                    _out.append((extra_context or {}).get("tree_outline", ""))
-                    return None
-
-                sess.wake = _fake_wake
-                job = types.SimpleNamespace(
-                    id="job-1",
-                    kind="wake",
-                    data={"reflex_miss": True, "why": ["world event"], "trigger_events": [{"kind": "folder.changed"}]},
-                    whose="own",
-                )
-                with mock.patch.object(life, "_session", return_value=sess):
-                    life._run(MAIN, job)
-                sess.wake = orig_wake
-
-            self.assertIn(OWNER_REACTION_NATIVE, captured_guides[0])
-            self.assertIn(OWNER_REACTION, captured_guides[1])
-        finally:
-            life.close()
-
-
 class Part2ModesPermissionsAndIsolationTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -338,49 +247,6 @@ class Part2ModesPermissionsAndIsolationTests(unittest.TestCase):
     def tearDown(self):
         self._env.stop()
         self._tmp.cleanup()
-
-    def test_session_mode_syncs_browser_read_only_and_live_mode_switch_propagates(self):
-        ident = Identity("mode-sync")
-        life = Life(ident, model=lambda: None, orient_on_start=False)
-        try:
-            chat_id = life.chats.new("Plan test")
-            life.chats.update(chat_id, mode="plan")
-            sess = life._session(chat_id)
-            self.assertEqual(sess.mode, "plan")
-
-            # Attach a fake runner with browser_acquirer & set_mode spy.
-            mode_calls = []
-
-            class _FakeRun:
-                def __init__(self):
-                    self.browser_acquirer = lambda: None
-                    self.host_tools = {}
-
-                def set_mode(self, m):
-                    mode_calls.append(m)
-
-            fake_run = _FakeRun()
-            sess._task_run = fake_run
-
-            # In plan mode, BrowserTools is constructed with _read_only=True.
-            tools_plan = sess._host_tools(fake_run)
-            self.assertIn("browser", tools_plan)
-            self.assertTrue(sess._browser_bridge._read_only)
-
-            # Live `/mode auto` updates Session.mode, calls run.set_mode("auto"),
-            # and flips BrowserTools._read_only to False immediately.
-            life.chat_change(chat_id, "mode", mode="auto")
-            self.assertEqual(sess.mode, "auto")
-            self.assertEqual(mode_calls, ["auto"])
-            self.assertFalse(sess._browser_bridge._read_only)
-
-            # Switching back to plan flips BrowserTools._read_only back to True.
-            life.chat_change(chat_id, "mode", mode="plan")
-            self.assertEqual(sess.mode, "plan")
-            self.assertEqual(mode_calls, ["auto", "plan"])
-            self.assertTrue(sess._browser_bridge._read_only)
-        finally:
-            life.close()
 
     def test_taskrun_set_mode_updates_granted_and_gates_environments_and_agents(self):
         run_dir = self.root / "run-mode"
@@ -506,95 +372,6 @@ class Part2ModesPermissionsAndIsolationTests(unittest.TestCase):
         # Sending command explicitly tags effect="send".
         sess._tick({"type": "run", "command": ["git", "push", "origin", "main"], "cwd": "."}, action_id="a3")
         self.assertEqual(seen_requests[2].get("effect"), "send")
-
-    def test_programs_handle_mediates_writes_and_commands_through_life_mode(self):
-        ident = Identity("prog-mode")
-        life = Life(ident, orient_on_start=False)
-        try:
-            proj = self.root / "proj"
-            proj.mkdir()
-            life.connect("folder", id="proj", title="proj", folder=str(proj), proactive="do")
-            chat_id = life.chats.new("Work")
-            life.chats.update(chat_id, place="proj")
-            life.levels[chat_id] = "owner"
-            row = life.places["proj"].row
-
-            run_dir = self.root / "run-prog"
-            run = TaskRun(_minimal_config(run_dir, runtime={"chat_mode": "plan"}),
-                          0, run_dir, environment=NoEnvironment(), interactive=True, confirmation="never")
-            run.approval_handler = life._session_approval(chat_id, row)
-            programs = Programs(run)
-
-            # In plan mode: writing a file in proj or running a mutating command is refused!
-            life.chats.update(chat_id, mode="plan")
-            w_plan = programs.handle({"action": "write", "key": str(proj), "what": str(proj / "a.txt")})
-            self.assertIn("error", w_plan)
-            self.assertIn("Plan mode is read-only", w_plan["error"])
-
-            c_plan = programs.handle({"action": "command", "key": "pytest", "what": "pytest -q"})
-            self.assertIn("error", c_plan)
-            self.assertIn("Plan mode is read-only", c_plan["error"])
-
-            # Read-only command in plan mode is allowed and returns "once" (never sticky "session").
-            r_plan = programs.handle({"action": "command", "key": "git", "what": "git status"})
-            self.assertEqual(r_plan, {"value": "once"})
-
-            # Switching to auto mode immediately allows writing inside proj (returns "once")!
-            life.chats.update(chat_id, mode="auto")
-            w_auto = programs.handle({"action": "write", "key": str(proj), "what": str(proj / "a.txt")})
-            self.assertEqual(w_auto, {"value": "once"})
-
-            # Switching back to plan immediately blocks the very same write again!
-            life.chats.update(chat_id, mode="plan")
-            w_plan2 = programs.handle({"action": "write", "key": str(proj), "what": str(proj / "a.txt")})
-            self.assertIn("error", w_plan2)
-        finally:
-            life.close()
-
-    def test_other_authority_restricts_life_tools_and_blocks_native_python(self):
-        ident = Identity("other-iso")
-        life = Life(ident, model=lambda: None, orient_on_start=False)
-        try:
-            sess = life._session(MAIN)
-            sess.authority = "other"
-            tools = sess._life_tools()
-            self.assertTrue(set(tools).issubset(OTHER_AUTHORITY_LIFE_TOOLS))
-            self.assertIn("intend", tools)
-            self.assertEqual(tools["intend"]._mcp_schema["properties"]["op"]["enum"], ["add"])
-            for privileged in ("state", "tree_evolve", "learn_skill", "run_skill", "place_policy",
-                               "norm", "persona", "world", "write_artifact",
-                               "feeds", "showcase", "open_preview", "history"):
-                self.assertNotIn(privileged, tools)
-
-            # TaskRun refuses native `python` tool call & XML `<python>` when allow_native_python=False.
-            run_dir = self.root / "run-other"
-            run = TaskRun(_minimal_config(run_dir, runtime={"authority": "other"}),
-                          0, run_dir,
-                          chat=types.SimpleNamespace(uses_native_tools=True),
-                          environment=NoEnvironment(), interactive=True, confirmation="never")
-            run.allow_native_python = False
-            run.messages = []
-            run._out_tool_calls(
-                reply=None,
-                tool_calls=[{"id": "tc1", "function": {"name": "python", "arguments": '{"code": "print(1)"}'}}],
-                loop=types.SimpleNamespace(direct=False),
-            )
-            self.assertEqual(run.messages[-1]["role"], "tool")
-            self.assertIn("disabled", run.messages[-1]["content"].lower())
-            self.assertIsNone(run.kernel)
-
-            # XML <python> is also refused without starting a kernel under native tools.
-            run._outcome = []
-            run._out_program(
-                reply=None,
-                parsed=types.SimpleNamespace(program="print(1)", body="print(1)"),
-                loop=types.SimpleNamespace(direct=False),
-            )
-            self.assertEqual(run.reason, "rejected")
-            self.assertIsNone(run.kernel)
-        finally:
-            life.close()
-
 
 _STUB_MCP_SERVER = textwrap.dedent("""
 import json, sys

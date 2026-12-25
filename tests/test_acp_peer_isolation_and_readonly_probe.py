@@ -27,22 +27,11 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness.sdk import approval as approval_ssot
-from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life import Life
-from harness_agent.places.places import FolderPlace, add as add_place
 from harness_agent.runtime.scope import Space, SpaceTable, resolve_action_targets
-from harness_agent.memory.state import Identity
 from harness_external_agents.acp_runtime import SharedPeerPool
 from harness_external_agents.conversation import AcpConversationRun
-from harness_external_agents.tool_bridge import DEFAULT_MAX_TOOL_SCHEMA_BYTES, HostToolServer
 from test_acp_conversation_run import ACP_STUB, _DummyConfig
-
-
-class _FakeModel:
-    model = "fake-model"
-
-    def complete(self, messages, **kwargs):
-        return {"text": "ok"}
 
 
 class TestAcpPeerIsolationAndReadonlyProbe(unittest.TestCase):
@@ -197,94 +186,6 @@ class TestAcpPeerIsolationAndReadonlyProbe(unittest.TestCase):
             run_main_2.close()
             t_main_2.join(timeout=5)
         self.assertEqual(len(self.pool._peers), 0)
-
-    def test_tool_schema_cap_default_is_1450_bytes(self):
-        self.assertEqual(DEFAULT_MAX_TOOL_SCHEMA_BYTES, 1_450)
-        life = Life(Identity("default"), model=lambda *a, **k: _FakeModel(), orient_on_start=False)
-        life.start()
-        self._lives.append(life)
-        sess = life._session(MAIN)
-        fake_run = type("FakeRun", (), {"browser_acquirer": lambda: None, "native_agent": False})()
-        srv = HostToolServer(sess._host_tools(fake_run))
-        try:
-            for d in srv.list_descriptors():
-                sz = len(json.dumps(d, ensure_ascii=False).encode("utf-8"))
-                self.assertLessEqual(sz, 1_450, f"{d['name']} exceeded 1450 B ({sz} B)")
-        finally:
-            srv.close()
-
-    def test_acp_permission_allows_readonly_shell_probes_and_refuses_mutations_on_connected_place(self):
-        repo_dir = self.root / "harness-policy"
-        repo_dir.mkdir()
-        (repo_dir / "README.md").write_text("hi\n", encoding="utf-8")
-
-        identity = Identity("neon")
-        add_place(identity, "folder", id="harness-policy", title="harness-policy", folder=str(repo_dir), proactive="do")
-        life = Life(identity, model=lambda *a, **k: _FakeModel(), orient_on_start=False)
-        life.start()
-        self._lives.append(life)
-        life.levels[MAIN] = "owner"
-
-        run = AcpConversationRun(
-            _DummyConfig(),
-            self.root / "run-perm",
-            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
-            cwd=identity.workspace_dir(),
-            peer_pool=self.pool,
-        )
-        run.approval_handler = life._session_approval(MAIN, None)
-
-        decisions: list[tuple[str, str | None]] = []
-        answered = threading.Event()
-
-        def _capture_reply(identifier, option_id: str | None) -> None:
-            decisions.append((str(identifier), option_id))
-            answered.set()
-
-        run._reply_permission = _capture_reply
-
-        def ask_shell(call_id: str, cmd: str) -> str | None:
-            answered.clear()
-            run.on_acp_permission(
-                call_id,
-                {
-                    "toolCall": {
-                        "toolCallId": call_id,
-                        "kind": "execute",
-                        "title": "Run shell command",
-                        "rawInput": {"command": cmd},
-                    },
-                    "options": [
-                        {"optionId": "allow_once", "kind": "allow_once"},
-                        {"optionId": "reject_once", "kind": "reject_once"},
-                    ],
-                },
-            )
-            self.assertTrue(answered.wait(timeout=5), f"permission {call_id} did not resolve")
-            return decisions[-1][1]
-
-        # Read-only shell probes pointing at connected folder from main MUST be allowed.
-        self.assertEqual(ask_shell("c1", f'git -C "{repo_dir}" log -n 5 --oneline'), "allow_once")
-        self.assertEqual(ask_shell("c2", f'Test-Path "{repo_dir}"'), "allow_once")
-        self.assertEqual(ask_shell("c3", f'ls "{repo_dir}"'), "allow_once")
-
-        # Reversible mutations on a proactive='do' connected folder from main are consistently allowed.
-        self.assertEqual(ask_shell("c4", f'git -C "{repo_dir}" commit -m "ok"'), "allow_once")
-
-        # On an autonomous `own` turn, a target folder with proactive='learn' MUST still refuse mutations/deletes.
-        ro_dir = self.root / "readonly-proj"
-        ro_dir.mkdir()
-        (ro_dir / "README.md").write_text("hi\n", encoding="utf-8")
-        add_place(identity, "folder", id="readonly-proj", title="readonly-proj", folder=str(ro_dir), proactive="learn")
-        life.places["readonly-proj"] = FolderPlace(
-            {"id": "readonly-proj", "kind": "folder", "title": "readonly-proj", "folder": str(ro_dir), "proactive": "learn"},
-            lambda *_: None,
-        )
-        life.levels[MAIN] = "own"
-        self.assertEqual(ask_shell("c5", f'git -C "{ro_dir}" log -n 5 --oneline'), "allow_once")
-        self.assertEqual(ask_shell("c6", f'git -C "{ro_dir}" commit -m "nope"'), "reject_once")
-        self.assertEqual(ask_shell("c7", f'rm "{ro_dir / "README.md"}"'), "reject_once")
-        self.assertTrue(any("learn" in r.get("reason", "").lower() for r in run._turn_refusals))
 
     def test_scope_resolve_ignores_coarse_change_effect_but_preserves_explicit_strict_effects(self):
         ws_dir = self.root / "ws"

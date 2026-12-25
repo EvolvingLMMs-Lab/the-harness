@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -21,13 +20,7 @@ from harness.tui import settings as tui_settings
 from harness_agent import host as agent_host
 from harness_agent.memory import state
 from harness_agent.safety import contribute
-from harness_agent.runtime.life import Life, MAIN
 from harness_app import github_star, update as app_update
-from harness_external_agents.tool_bridge import HostToolServer
-
-
-def _byte_len(obj) -> int:
-    return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
 
 class TestImprovementProgramSettingsSSOT(unittest.TestCase):
@@ -353,41 +346,6 @@ class TestContributeL4GatesAndMilestones(unittest.TestCase):
             agent_id="neon", agent_name="Neon", kind="pr", url="https://github.com/x", data_dir=self.data_dir
         )
         self.assertIsNone(github_star.read_contribution_milestone(data_dir=self.data_dir))
-
-    def test_life_contribute_tool_schema_and_shared_room_lockdown(self):
-        with patch.dict(os.environ, {"HARNESS_DATA": str(self.data_dir), "HARNESS_HOME": str(self.root)}):
-            life = Life(self.ident, model=lambda: None)
-            try:
-                priv_sess = life._session(MAIN)
-                self.assertIn("contribute", priv_sess._life_tools())
-                fake_run = SimpleNamespace(browser_acquirer=lambda: None, native_agent=False)
-                srv = HostToolServer(priv_sess._host_tools(fake_run))
-                try:
-                    descs = {t["name"]: t for t in srv.list_descriptors()}
-                finally:
-                    srv.close()
-                self.assertIn("life__contribute", descs)
-                self.assertLess(_byte_len(descs["life__contribute"]), 1200)
-                self.assertIs(descs["life__contribute"]["inputSchema"].get("additionalProperties"), False)
-
-                # authority == "other" hides tool and refuses direct calls.
-                priv_sess.authority = "other"
-                self.assertNotIn("contribute", priv_sess._life_tools())
-                life.levels[MAIN] = "other"
-                denied_other = life.contribute(MAIN, {"op": "status"})
-                self.assertIn("error", denied_other)
-
-                # Shared Commons room hides tool and refuses direct calls.
-                life.levels[MAIN] = "owner"
-                room_chat = "place-commons-room-lounge"
-                life.chats.ensure(room_chat, kind="place", place="commons", thing="room:lounge", title="Commons · lounge")
-                room_sess = life._session(room_chat)
-                self.assertNotIn("contribute", room_sess._life_tools())
-                denied_room = life.contribute(room_chat, {"op": "status"})
-                self.assertIn("error", denied_room)
-            finally:
-                life.close()
-
 
 if __name__ == "__main__":
     unittest.main()

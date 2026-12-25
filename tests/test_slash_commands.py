@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,28 +9,7 @@ from unittest.mock import patch
 
 import helpers  # noqa: F401
 from harness_agent.identity import commands as slash_commands
-from harness_agent.runtime.life import Life
 from harness_agent.memory.state import Identity
-
-
-class FakeReply:
-    def __init__(self, text: str):
-        self.text = text
-        self.reasoning = ""
-        self.usage = {"input_tokens": 120, "output_tokens": 20, "cost_usd": 0.0}
-        self.seconds = 0.05
-
-
-class CapturingModel:
-    model = "fake-model"
-    images = True
-
-    def __init__(self):
-        self.calls: list[dict] = []
-
-    def complete(self, system, messages, **_kw):
-        self.calls.append({"system": system, "messages": list(messages) if isinstance(messages, list) else []})
-        return FakeReply(json.dumps({"action": "reply", "text": "Done."}))
 
 
 class SlashCommandsTests(unittest.TestCase):
@@ -136,47 +114,6 @@ class SlashCommandsTests(unittest.TestCase):
             exp_plan = slash_commands.expand("/plan migrate auth to OAuth2", identity=self.ident, folder=self.project, skills=skills_meta)
             self.assertEqual(exp_plan.mode, "plan")
             self.assertIn("migrate auth to OAuth2", exp_plan.prompt)
-
-    def test_life_say_expands_workflow_without_polluting_user_record_and_switches_plan_mode(self):
-        cap = CapturingModel()
-        life = Life(self.ident, model=lambda *_a, **_kw: cap, tasks=lambda row=None: None)
-        try:
-            chat_id = life.chats.new("Slash test")
-            # Bind project with a custom .claude/commands/ship.md
-            p_dir = self.project / ".claude" / "commands"
-            p_dir.mkdir(parents=True)
-            (p_dir / "ship.md").write_text("---\ndescription: Ship release\n---\nRelease $ARGUMENTS safely.", encoding="utf-8")
-            place = life.project(str(self.project))
-            life.work_in(chat_id, place["id"])
-
-            # 1. `/goal` keeps clean user record while sending expanded goal loop prompt to model
-            res = life.say(chat_id, "/goal pass all integration tests", wait=True, timeout=15)
-            self.assertEqual(res.get("answer"), "Done.")
-            recs = [r for r in life.chats.read(chat_id) if r.get("event") == "user"]
-            self.assertEqual(recs[-1]["text"], "/goal pass all integration tests")
-            self.assertEqual(recs[-1].get("command"), "goal")
-            sent_msgs = cap.calls[-1]["messages"]
-            last_user = next(m for m in reversed(sent_msgs) if m.get("role") == "user")
-            self.assertNotIn("expanded", last_user)
-            self.assertIn("[Slash command: /goal]", last_user["content"])
-            self.assertIn("pass all integration tests", last_user["content"])
-
-            # 2. `/plan <task>` atomically switches chat mode to `plan` and expands planning prompt
-            life.say(chat_id, "/plan design caching layer", wait=True, timeout=15)
-            self.assertEqual(life.chats.meta(chat_id).get("mode"), "plan")
-            last_user = next(m for m in reversed(cap.calls[-1]["messages"]) if m.get("role") == "user")
-            self.assertIn("[Slash command: /plan]", last_user["content"])
-            self.assertIn("design caching layer", last_user["content"])
-
-            # 3. `Life.commands(chat_id)` discovers project `.claude/commands/ship.md`
-            listed = {row["name"]: row for row in life.commands(chat_id)["commands"]}
-            self.assertIn("ship", listed)
-            life.say(chat_id, "/ship v1.2", wait=True, timeout=15)
-            last_user = next(m for m in reversed(cap.calls[-1]["messages"]) if m.get("role") == "user")
-            self.assertEqual(last_user["content"], "Release v1.2 safely.")
-        finally:
-            life.close()
-
 
 if __name__ == "__main__":
     unittest.main()

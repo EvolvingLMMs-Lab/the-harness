@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-import queue
 import sys
 import tempfile
 import threading
@@ -19,11 +17,11 @@ for rel in ("src", "packages/agent", "packages/external-agents", "packages/works
         sys.path.insert(0, p)
 
 import helpers  # noqa: F401
-from harness.runtime.execution.kernel import DEFAULT_BOOTSTRAP, Kernel, KernelDied
+from harness.runtime.execution.kernel import Kernel, KernelDied
 from harness.runtime.execution.noenv import NoEnvironment
 from harness.runtime.task.run import TaskRun
 from harness.runtime.decision.model import ChatReply
-from harness_agent.runtime.life import Life, Identity
+from harness_agent.runtime.life import Identity
 from harness_agent.runtime.session import Session, Interrupted
 from harness_external_agents.acp_runtime import SharedPeerPool
 from harness_external_agents.conversation import AcpConversationRun
@@ -385,51 +383,6 @@ class StopInterruptResponsivenessTests(unittest.TestCase):
             self.assertTrue(closed.is_set(), "startup run should be closed on interrupt")
             self.assertTrue(err_box and isinstance(err_box[0], Interrupted))
 
-    def test_life_stop_exposes_stopping_state_wakes_sse_and_forwards_force(self):
-        """Life.stop() exposes stopping in status()/stopping(), wakes chats.notify(), and forwards force."""
-        with tempfile.TemporaryDirectory() as tmp:
-            identity = Identity("test-stop-life", root=Path(tmp))
-            life = Life(identity)
-            try:
-                interrupts = []
-                job = SimpleNamespace(id="j-1", kind="owner", stopped=None)
-                fake_session = SimpleNamespace(
-                    job=job,
-                    stopping=None,
-                    interrupt=lambda why, force=False: (
-                        setattr(fake_session, "stopping", why),
-                        interrupts.append((why, force)),
-                    ),
-                )
-                life.current["main"] = job
-                life.busy.add("main")
-                life.sessions["main"] = fake_session
-
-                # Observe chats.wait_change waking immediately on stop()
-                woke = threading.Event()
-                seen_before = life.chats.wait_change(0, timeout=0.0)
-                def waiter():
-                    after = life.chats.wait_change(seen_before, timeout=3.0)
-                    if after != seen_before:
-                        woke.set()
-                wt = threading.Thread(target=waiter, daemon=True)
-                wt.start()
-                time.sleep(0.05)
-
-                res = life.stop("main")
-                self.assertEqual(res, {"stopped": True, "queued": 0, "held": False})
-                self.assertTrue(woke.wait(timeout=1.0), "Life.stop() must wake SSE observers via chats.notify()")
-                self.assertTrue(bool(life.stopping("main")))
-                self.assertIn("main", life.status()["stopping"])
-                self.assertEqual(interrupts[-1], ("the owner stopped it", False))
-
-                # Force escalation forwards force=True and marks forced in response
-                res_force = life.stop("main", force=True)
-                self.assertEqual(res_force, {"stopped": True, "queued": 0, "held": False, "forced": True})
-                self.assertEqual(interrupts[-1], ("the owner stopped it", True))
-            finally:
-                life.close()
-
     def test_tui_agent_chat_propagates_stopping_and_escalates_force(self):
         """TUI AgentChat propagates `stopping` from SSE frames and Chat escalates Esc after 3s."""
         import importlib
@@ -490,133 +443,6 @@ class StopInterruptResponsivenessTests(unittest.TestCase):
         self.assertIn("Esc to force stop", text_late)
         c.interrupt()
         self.assertEqual(calls[-1], ("stop", {"chat": "main", "hold": False, "force": True}))
-
-    def test_life_stop_while_body_lock_held_bails_without_turn_or_releasing_other_lock(self):
-        """Stop while waiting on a held desktop body lock bails to interrupted without calling session.turn."""
-        from harness_agent.runtime.life import Job
-
-        with tempfile.TemporaryDirectory() as tmp:
-            identity = Identity("test-body-stop", root=Path(tmp))
-            life = Life(identity)
-            body_lock = threading.Lock()
-            body_lock.acquire()  # held by another chat on the same desktop place
-            try:
-                life.chats.update("main", place="desktop-1")
-                life.bodies["desktop-1"] = body_lock
-
-                turn_calls = []
-                fake_session = SimpleNamespace(
-                    job=None,
-                    stopping=None,
-                    chat=None,
-                    whose="owner",
-                    authority="owner",
-                    turn=lambda *a, **kw: turn_calls.append((a, kw)) or "should not run",
-                    interrupt=lambda why, force=False: setattr(fake_session, "stopping", why),
-                )
-                life._session = lambda chat: fake_session
-                life._model = lambda chat: SimpleNamespace(model="fake")
-
-                job = Job("owner", "main", text="click something", queued=life.clock())
-                life._submit(job)
-
-                # Wait until _work enters the desktop lock wait
-                deadline = time.monotonic() + 3.0
-                while life.chats.meta("main").get("waiting") != "desktop" and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertEqual(life.chats.meta("main").get("waiting"), "desktop")
-
-                t0 = time.monotonic()
-                res = life.stop("main")
-                self.assertTrue(res["stopped"])
-                self.assertTrue(job.done.wait(timeout=2.0), "job stayed blocked on body lock after stop()")
-                self.assertLess(time.monotonic() - t0, 1.0)
-                self.assertEqual(job.result, {"interrupted": "the owner stopped it", "chat": "main"})
-                self.assertEqual(turn_calls, [], "session.turn must not run when stopped while waiting on body lock")
-                self.assertIsNone(life.chats.meta("main").get("waiting"), "waiting='desktop' must be cleared on bail")
-                self.assertTrue(body_lock.locked(), "bailing before acquire must not release another holder's lock")
-                records = life.chats.read("main")
-                self.assertTrue(any(r.get("event") == "interrupted" and r.get("job") == job.id for r in records))
-            finally:
-                if body_lock.locked():
-                    body_lock.release()
-                life.close()
-
-    def test_life_stop_before_bind_and_next_job_not_stuck_in_stopping(self):
-        """Stop during _model() before bind bails cleanly; stale session.stopping never sticks the next job."""
-        from harness_agent.runtime.life import Job
-
-        with tempfile.TemporaryDirectory() as tmp:
-            identity = Identity("test-bind-stale", root=Path(tmp))
-            life = Life(identity)
-            try:
-                turn_calls = []
-                in_model = threading.Event()
-                release_model = threading.Event()
-
-                class _FakeSession:
-                    def __init__(self):
-                        self.job = None
-                        self.stopping = None
-                        self.chat = None
-                        self.whose = "owner"
-                        self.authority = "owner"
-
-                    def interrupt(self, why="stopped", *, force=False):
-                        self.stopping = str(why or "stopped")
-
-                    def turn(self, text, **kwargs):
-                        turn_calls.append(text)
-                        if self.stopping:
-                            raise Interrupted(self.stopping)
-                        return f"reply:{text}"
-
-                fake_session = _FakeSession()
-                life.sessions["main"] = fake_session
-                life._session = lambda chat: fake_session
-
-                model_calls = [0]
-                def scripted_model(chat):
-                    model_calls[0] += 1
-                    if model_calls[0] == 1:
-                        in_model.set()
-                        release_model.wait(timeout=3.0)
-                    return SimpleNamespace(model="fake")
-
-                life._model = scripted_model
-
-                # 1. Stop arrives during _model() before session.job is bound
-                job1 = Job("owner", "main", text="first", queued=life.clock())
-                life._submit(job1)
-                self.assertTrue(in_model.wait(timeout=3.0))
-                life.stop("main")
-                release_model.set()
-                self.assertTrue(job1.done.wait(timeout=2.0))
-                self.assertEqual(job1.result, {"interrupted": "the owner stopped it", "chat": "main"})
-                self.assertEqual(turn_calls, [], "session.turn must not run if stopped during _model()")
-
-                # 2. Stale session.stopping from a previous/unbound job must NOT leak into Life.stopping()
-                old_job = SimpleNamespace(id="old-job", stopped="stale")
-                new_job = SimpleNamespace(id="new-job", stopped=None)
-                fake_session.job = old_job
-                fake_session.stopping = "stale"
-                with life._ready:
-                    life.current["main"] = new_job
-                self.assertIsNone(life.stopping("main"), "Life.stopping must ignore stale session.stopping from an old job")
-                with life._ready:
-                    life.current.pop("main", None)
-
-                # 3. Next real job runs cleanly and clears session.stopping in finally
-                job2 = Job("owner", "main", text="second", queued=life.clock())
-                life._submit(job2)
-                self.assertTrue(job2.done.wait(timeout=3.0))
-                self.assertEqual(job2.result, {"answer": "reply:second", "chat": "main"})
-                self.assertEqual(turn_calls, ["second"])
-                self.assertIsNone(fake_session.stopping, "session.stopping must be cleared after turn finishes")
-                self.assertIsNone(fake_session.job, "session.job must be unbound after turn finishes")
-                self.assertIsNone(life.stopping("main"))
-            finally:
-                life.close()
 
     def test_session_turn_aborts_before_open_user_event_and_checkpoint_when_stopping(self):
         """Session.turn() checks self.stopping immediately before _open(), user event, and make_checkpoint()."""

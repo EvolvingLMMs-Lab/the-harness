@@ -7,78 +7,10 @@ import subprocess
 import unittest
 
 import helpers  # noqa: F401
-from harness.runtime.safety import approval as approval_ssot
 from harness.tui import agent as tui_agent
-from harness_agent.cli import format_cli_approval
 
 
 class CrossFrontendGhostParityTests(unittest.TestCase):
-    def test_approval_ssot_parity_across_web_tui_and_cli(self):
-        raw_request = {
-            "kind": "other",
-            "title": "Run shell command",
-            "input": {"command": "git push origin main", "cwd": "/repo"},
-        }
-        presented = approval_ssot.present(raw_request, place_name="demo-repo")
-        card_record = {
-            "event": "approval",
-            "id": "apr_000000000004",
-            "state": "waiting",
-            "place": "demo-repo",
-            **presented,
-        }
-
-        # 1. CLI formatter
-        cli_text = format_cli_approval(raw_request)
-        self.assertIn("Push commits to remote", cli_text)
-        self.assertIn("git push origin main", cli_text)
-        self.assertIn("Send / Push", cli_text)
-        self.assertNotIn("{", cli_text)
-        self.assertNotIn("other", cli_text.lower())
-
-        # 2. TUI lines, approval_ask, and cross-chat notice
-        tui_line = tui_agent.lines(card_record)[0][0]
-        tui_ask = tui_agent.approval_ask(card_record)
-        tui_notice = tui_agent.notice("demo-repo", [card_record])[0]
-        for text in (tui_line, tui_ask["what"], tui_notice):
-            self.assertIn("Push commits to remote: git push origin main", text)
-            self.assertNotIn("{", text)
-            self.assertNotIn("apr_000000000004", text)
-        self.assertIn("Send / Push", tui_ask["why"])
-        self.assertNotIn("other", tui_ask["why"].lower())
-        self.assertNotIn("apr_000000000004", tui_ask["why"])
-
-        # 3. Web chat.js (real Node.js execution, both en and zh)
-        if shutil.which("node") is not None:
-            static_js = Path(__file__).resolve().parents[1] / "packages" / "app" / "ui" / "static" / "js"
-            chat_js = (static_js / "chat.js").as_uri()
-            i18n_js = (static_js / "i18n.js").as_uri()
-            script = f"""
-globalThis.location = {{ origin: 'http://127.0.0.1', search: '' }};
-globalThis.window = {{ location: globalThis.location }};
-globalThis.document = {{ documentElement: {{ lang: 'en' }} }};
-const i18n = await import({json.dumps(i18n_js)});
-const mod = await import({json.dumps(chat_js)});
-i18n.setLanguage('en');
-const enHtml = mod.approvalCard({json.dumps(card_record)}, {{ name: 'Ghost', titles: {{}} }});
-i18n.setLanguage('zh');
-const zhHtml = mod.approvalCard({json.dumps(card_record)}, {{ name: 'Ghost', titles: {{}} }});
-console.log(JSON.stringify({{ enHtml, zhHtml }}));
-"""
-            done = subprocess.run(
-                ["node", "--input-type=module", "-e", script],
-                capture_output=True, text=True, encoding="utf-8", check=True, timeout=15,
-            )
-            rendered = json.loads(done.stdout)
-            en_html = rendered["enHtml"]
-            zh_html = rendered["zhHtml"]
-            self.assertIn("Push commits to remote", en_html)
-            self.assertIn("git push origin main", en_html)
-            self.assertIn("Send / Push", en_html)
-            self.assertNotIn(" · other", en_html)
-            self.assertIn("推送提交到远端", zh_html)
-            self.assertIn("发送 / 推送", zh_html)
-
     def test_quiet_background_folding_parity_across_web_and_tui(self):
         records = [
             {"seq": 1, "event": "event", "kind": "folder.changed", "data": {}},

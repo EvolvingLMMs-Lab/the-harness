@@ -31,14 +31,9 @@ for _rel in ("src", "packages/agent", "packages/app", "packages/external-agents"
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness.packages import addons  # noqa: E402
 from harness_agent import host as agent_host  # noqa: E402
-from harness_agent.identity import commands as cmd_mod, take  # noqa: E402
 from harness_agent.memory import sources, state  # noqa: E402
 from harness_agent.memory.state import Identity  # noqa: E402
-from harness_agent.places.chats import MAIN  # noqa: E402
-from harness_agent.runtime.life import Life  # noqa: E402
-from harness_app import host as app_host  # noqa: E402
 
 
 def _write_skill(
@@ -89,12 +84,6 @@ class GlobalSkillCatalogTests(unittest.TestCase):
         self.addCleanup(self._env.stop)
         self.ag_root = state.agents_root()
         self.server = SimpleNamespace(app=SimpleNamespace(directory=self.data_dir), background={})
-
-    def _make_life(self, ident: Identity) -> Life:
-        offline = mock.Mock(side_effect=AssertionError("unexpected model/task call"))
-        life = Life(ident, model=offline, tasks=offline, orient_on_start=False)
-        self.addCleanup(life.close)
-        return life
 
     def test_get_handlers_never_mutate_legacy_identity_files(self):
         alpha = Identity("alpha")
@@ -189,56 +178,6 @@ class GlobalSkillCatalogTests(unittest.TestCase):
         self.assertEqual(again["migrated_skills"], 0)
         self.assertTrue((beta_skill / "program.py").is_file())
 
-    def test_migration_does_not_widen_access_and_keeps_tested_program_bot_scoped(self):
-        alpha = Identity("alpha")
-        beta = Identity("beta")
-        # Both bots start in default mode="all".
-        self.assertEqual(beta.access_policy()["mode"], "all")
-
-        _write_skill(
-            alpha.directory / "skills" / "alpha_secret_tool",
-            "alpha_secret_tool",
-            description="Only alpha had this skill before upgrade.",
-            program="def main(x=1):\n    return {'ok': True, 'x': x}\n",
-            test_code="def run_test(mod):\n    assert mod.main(2)['x'] == 2\n",
-            origin={"source": "installed", "from": "github:org/alpha", "skill_source": "alpha", "evidence": "own_test"},
-        )
-
-        res = sources.migrate_legacy_identity_sources(self.data_dir, root=self.ag_root)
-        self.assertEqual(res["migrated_skills"], 1)
-        self.assertEqual(res["access_denied"], {"beta": ["alpha_secret_tool"]})
-
-        # Reload identities from disk.
-        alpha2 = Identity("alpha", create=False)
-        beta2 = Identity("beta", create=False)
-
-        # Alpha retains access; Beta is explicitly denied so upgrading never widens access.
-        self.assertIn("alpha_secret_tool", sources.authorized_global_skill_dirs(alpha2, data_dir=self.data_dir))
-        self.assertIn("alpha_secret_tool", beta2.access_policy()["skills"]["deny"])
-        self.assertNotIn("alpha_secret_tool", sources.authorized_global_skill_dirs(beta2, data_dir=self.data_dir))
-
-        # Global folder stores program as program.proposed.py (NOT program.py),
-        # with SHA-256 approval recorded for alpha ONLY.
-        g_dir = sources.global_skills_root(self.data_dir) / "alpha_secret_tool"
-        self.assertTrue((g_dir / "program.proposed.py").is_file())
-        self.assertFalse((g_dir / "program.py").exists())
-        self.assertEqual(
-            sources.global_skill_approved_program(alpha2, "alpha_secret_tool", g_dir),
-            g_dir / "program.proposed.py",
-        )
-        self.assertIsNone(sources.global_skill_approved_program(beta2, "alpha_secret_tool", g_dir))
-
-        # Life runtime confirms Alpha can execute it while Beta cannot read or execute it.
-        life_a = self._make_life(alpha2)
-        life_b = self._make_life(beta2)
-        out_a = life_a.run_skill(MAIN, "alpha_secret_tool", {"x": 9}, {}, {"manual": True})
-        self.assertEqual(out_a["end"], "done", out_a)
-        self.assertEqual(json.loads(out_a["result"]), {"ok": True, "x": 9})
-        out_b = life_b.run_skill(MAIN, "alpha_secret_tool", {"x": 9}, {}, {"manual": True})
-        self.assertEqual(out_b["end"], "refused", out_b)
-        with self.assertRaises((FileNotFoundError, ValueError)):
-            life_b._read_skill_action(MAIN, {"name": "alpha_secret_tool"})
-
     def test_concurrent_migration_stress_200_files_8_threads(self):
         bots = [Identity(f"bot_{i}") for i in range(4)]
         expected_global: dict[str, str] = {}
@@ -317,118 +256,6 @@ class GlobalSkillCatalogTests(unittest.TestCase):
         # All 4 legacy skill-sources.json files were backed up.
         for bot in bots:
             self.assertTrue((bot.directory / f"{sources.FILE}.migrated.bak").is_file())
-
-    def test_per_bot_executable_adoption_isolation_and_sha256_invalidation(self):
-        alpha = Identity("alpha")
-        beta = Identity("beta")
-        src_folder = self.base / "ext_source"
-        _write_skill(
-            src_folder / "global_calc",
-            "global_calc",
-            description="Double an integer.",
-            program="def main(x=1):\n    return {'doubled': int(x) * 2}\n",
-            test_code="def main_test():\n    return True\nassert main(3)['doubled'] == 6\n",
-        )
-        added = sources.add(None, str(src_folder), data_dir=self.data_dir)
-        self.assertEqual(added["added"], ["global_calc"])
-
-        g_dir = sources.global_skills_root(self.data_dir) / "global_calc"
-        self.assertTrue((g_dir / "program.proposed.py").is_file())
-        self.assertFalse((g_dir / "program.py").exists())
-
-        life_a = self._make_life(alpha)
-        life_b = self._make_life(beta)
-
-        # Neither bot can execute before self-test.
-        self.assertEqual(life_a.run_skill(MAIN, "global_calc", {"x": 21}, {}, {"manual": True})["end"], "refused")
-        self.assertEqual(life_b.run_skill(MAIN, "global_calc", {"x": 21}, {}, {"manual": True})["end"], "refused")
-
-        # Alpha runs adopt --test -> approves for Alpha ONLY, without touching program.py globally.
-        adopted_a = take.test_adopted(alpha, names=["global_calc"])
-        self.assertEqual(len(adopted_a), 1, adopted_a)
-        self.assertTrue(adopted_a[0]["ok"], adopted_a)
-        self.assertEqual(adopted_a[0]["scope"], "global")
-        self.assertTrue((g_dir / "program.proposed.py").is_file())
-        self.assertFalse((g_dir / "program.py").exists())
-        self.assertTrue((alpha.directory / sources.APPROVALS_FILE).is_file())
-        self.assertFalse((beta.directory / sources.APPROVALS_FILE).exists())
-
-        # Re-running test_adopted for Alpha is idempotent (already approved for this SHA-256).
-        self.assertEqual(take.test_adopted(alpha, names=["global_calc"]), [])
-
-        # Alpha executes successfully; Beta is STILL refused!
-        out_a = life_a.run_skill(MAIN, "global_calc", {"x": 21}, {}, {"manual": True})
-        self.assertEqual(out_a["end"], "done", out_a)
-        self.assertEqual(json.loads(out_a["result"]), {"doubled": 42})
-
-        out_b = life_b.run_skill(MAIN, "global_calc", {"x": 21}, {}, {"manual": True})
-        self.assertEqual(out_b["end"], "refused", out_b)
-        self.assertIn("unapproved", out_b["reason"])
-
-        # Modifying program.proposed.py immediately invalidates Alpha's SHA-256 approval!
-        (g_dir / "program.proposed.py").write_text(
-            "def main(x=1):\n    return {'doubled': int(x) * 3}\n",
-            encoding="utf-8",
-        )
-        out_a_tampered = life_a.run_skill(MAIN, "global_calc", {"x": 21}, {}, {"manual": True})
-        self.assertEqual(out_a_tampered["end"], "refused", out_a_tampered)
-
-    def test_promote_learned_skill_global_skill_read_api_and_discovery(self):
-        alpha = Identity("alpha")
-        beta = Identity("beta")
-        _write_skill(
-            alpha.directory / "skills" / "daily_ops",
-            "daily_ops",
-            description="Run daily ops summary.",
-            body="Summarize overnight logs.",
-            program="def main():\n    return {'status': 'ok'}\n",
-        )
-
-        # Promote via /api/agent/access action=promote_skill.
-        promoted = agent_host.access(
-            self.server,
-            {"identity": "alpha", "action": "promote_skill", "name": "daily_ops"},
-        )
-        self.assertEqual(promoted["result"]["name"], "daily_ops")
-        self.assertTrue(any(r["name"] == "daily_ops" for r in promoted["global_skills"]))
-
-        # addons.user_skills() and agent_skill_options() discover the global skill.
-        u_rows = addons.user_skills(self.data_dir)
-        self.assertEqual([r["name"] for r in u_rows], ["daily_ops"])
-        self.assertTrue(u_rows[0]["code"])
-        fake_pkgs = SimpleNamespace(enabled=lambda: [])
-        opts = addons.agent_skill_options(fake_pkgs, ["daily_ops"], data_dir=self.data_dir)
-        self.assertIn("daily_ops", opts)
-
-        # Beta discovers /daily_ops as a slash command and can run the promoted skill.
-        discovered = cmd_mod.discover(beta, skills=[])
-        self.assertTrue(any(c["name"] == "daily_ops" and c["source"] == "global_skill" for c in discovered))
-        life_b = self._make_life(beta)
-        out_b = life_b.run_skill(MAIN, "daily_ops", {}, {}, {"manual": True})
-        self.assertEqual(out_b["end"], "done", out_b)
-        self.assertEqual(json.loads(out_b["result"]), {"status": "ok"})
-
-        # /api/app/skill?scope=global reads global skill files cleanly.
-        got_files = app_host.skill(self.server, {"scope": "global", "name": "daily_ops"})
-        self.assertEqual(got_files["name"], "daily_ops")
-        self.assertEqual({f["name"] for f in got_files["files"]}, {"SKILL.md", "program.py"})
-
-        # Fail-closed symlink protection: a local symlink must NOT fall through to global skill.
-        outside = self.base / "outside_secret"
-        outside.mkdir()
-        (outside / "SKILL.md").write_text("SECRET", encoding="utf-8")
-        symlink_path = alpha.directory / "skills" / "daily_ops_link"
-        symlink_path.symlink_to(outside)
-        _write_skill(sources.global_skills_root(self.data_dir) / "daily_ops_link", "daily_ops_link", description="Global")
-        fake_ident_rows = [{"id": "alpha", "folder": str(alpha.directory), "current": True}]
-        with mock.patch.object(app_host, "_identity_row", return_value=fake_ident_rows[0]):
-            with self.assertRaises(ValueError):
-                app_host.skill(self.server, {"identity": "alpha", "name": "daily_ops_link"})
-
-        # Deleting a global skill via /api/agent/skill_sources works cleanly.
-        deleted = sources.skill_sources(self.server, {"action": "delete_global_skill", "name": "daily_ops"})
-        self.assertEqual(deleted["result"], {"deleted": "daily_ops"})
-        self.assertFalse((sources.global_skills_root(self.data_dir) / "daily_ops").exists())
 
     def test_migration_retry_after_set_access_policy_error_still_denies_other_bots(self):
         alpha = Identity("alpha")

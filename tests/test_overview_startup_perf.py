@@ -242,49 +242,9 @@ class OverviewOptimizationTests(unittest.TestCase):
             overview_mod._GIT_CACHE.clear()
             overview_mod._GIT_INFLIGHT.clear()
 
-    def test_overview_skips_full_context_and_deduplicates_identity_row(self):
-        ident = Identity("default")
-        life = Life(ident, model=lambda *a, **k: None, tasks=lambda row=None: None)
-        chat = life.chats.new("Perf test")
-        # Write session context state directly
-        sess_dir = ident.directory / "sessions" / chat
-        art_dir = sess_dir / "artifacts"
-        art_dir.mkdir(parents=True, exist_ok=True)
-        (art_dir / "task.md").write_text("# Plan\n- [ ] Ship fast overview\n", encoding="utf-8")
-        (sess_dir / "state.json").write_text(
-            '{"context": {"input_tokens": 4200, "window": 200000, "model": "claude-sonnet"}}',
-            encoding="utf-8",
-        )
-        life.chats.update(chat, mode="auto")
-
-        server = SimpleNamespace(
-            background={"agent": SimpleNamespace(life=lambda ident_id=None: life)},
-            conversations=SimpleNamespace(sessions=lambda: []),
-        )
-
-        id_calls = [0]
-        orig_row = {"id": "default", "folder": str(ident.directory)}
-
-        def spy_identity_row(srv, arg):
-            id_calls[0] += 1
-            return orig_row
-
-        with mock.patch.object(app_host, "_identity_row", side_effect=spy_identity_row),                 mock.patch.object(life, "context", side_effect=AssertionError("overview() must not call full life.context()")),                 mock.patch.object(overview_mod, "_cached_prs", return_value=[]):
-            snap = overview_mod.overview(server, {"identity": "default", "chat": chat})
-
-        self.assertEqual(id_calls[0], 1)
-        self.assertFalse(snap["git_pending"])
-        self.assertEqual(snap["context"]["used"], 4200)
-        self.assertEqual(snap["context"]["limit"], 200000)
-        self.assertEqual(snap["context"]["model"], "claude-sonnet")
-        self.assertEqual(snap["context"]["mode"], "auto")
-        self.assertEqual(len(snap["artifacts"]), 1)
-        self.assertEqual(snap["artifacts"][0]["name"], "task.md")
-        self.assertEqual([g["text"] for g in snap["goals"]], ["Ship fast overview"])
-
     def test_overview_monkeypatch_bypasses_git_cache(self):
         ident = Identity("default")
-        life = Life(ident, model=lambda *a, **k: None, tasks=lambda row=None: None)
+        life = Life(ident)
         chat = life.chats.new("Patch test")
         server = SimpleNamespace(
             background={"agent": SimpleNamespace(life=lambda ident_id=None: life)},
@@ -369,7 +329,7 @@ class OverviewOptimizationTests(unittest.TestCase):
         self.addCleanup(lambda: (overview_mod._PR_CACHE.clear(), overview_mod._PR_INFLIGHT.clear()))
 
         ident = Identity("default")
-        life = Life(ident, model=lambda *a, **k: None, tasks=lambda row=None: None)
+        life = Life(ident)
         chat = life.chats.new("Refresh param test")
         server = SimpleNamespace(
             background={"agent": SimpleNamespace(life=lambda ident_id=None: life)},
