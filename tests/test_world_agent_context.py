@@ -17,6 +17,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.agent import Reply, context, growth, initial, memory
+from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.agent.records import did
 from harness_agent.agent.wake import DONE
 from harness_agent.app import COMPONENTS, exchanged
@@ -137,6 +138,18 @@ class EventTests(ContextCase):
         given = self.clock_event()
         self.assertEqual(cause_in(given), "What caused this wake: clock event, with the value 100.")
         self.assertEqual((read_in(given), part(given, "What the program `read`")), (None, ""))
+
+
+class NodeTests(ContextCase):
+    def test_the_nodes_of_a_new_world_write_all_of_it(self):
+        self.says("hi", ADA, call("/App/probe", "ok", n=1))
+        grown = self.ended[-1].grown
+        for path in (LAST, grown):
+            self.assertEqual([one["program"] for one in self.content(path)["action"]["before"]], ["write_facts", *STEPS, "write_cause"])
+        self.assertEqual([one for one in self.w.executions(program="determine")], [])  # they were created so
+        self.assertIsNotNone(self.says("and"))
+        self.assertEqual(self.ended[-1].node, grown)
+        self.assertIn(f"{CHAT}/2", programs_in(self.stand_in.asked[-1]))
 
 
 class ProgramTests(ContextCase):
