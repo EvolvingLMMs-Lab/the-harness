@@ -819,8 +819,8 @@ class TaskHost:
                     raise ValueError(f"{key} must be a finite positive number")
                 if key == "max_model_calls" and type(limit) is not int:
                     raise ValueError("max_model_calls must be an integer")
-                current = getattr(config, key)
-                setattr(config, key, min(limit, current) if current is not None else limit)
+                current = getattr(config, key)  # None and 0: no limit
+                setattr(config, key, min(limit, current) if current else limit)
         unknown = set(runtime or {}) - set(RUN_KEYS)
         if unknown:
             raise ValueError(f"a conversation's own runtime keys are {', '.join(RUN_KEYS)}, not {sorted(unknown)}")
