@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date as Date, datetime, timezone
+from datetime import datetime, timezone
 import fnmatch
 import json
 from pathlib import Path
-import re
 import threading
 import traceback
 
@@ -181,7 +180,7 @@ class _LifeTreeMixin:
         `cognitive_branches`, or any grown one): zero polling timers — dispatches `world.idle` ONLY
         when an enabled competition child crosses all `(refractory, gamma(t), drive_gte)` gates
         or at `next_flip_time`."""
-        if getattr(self, "busy", None) or getattr(self, "asleep_since", None) or getattr(self, "paused", False):
+        if getattr(self, "busy", None) or getattr(self, "paused", False) or not (sit_view.get("facts") or {}).get("quota_left"):
             return
         disp = _dispatcher_of(getattr(self, "tree", None))
         if disp is None:
@@ -197,10 +196,6 @@ class _LifeTreeMixin:
     # Probe offsets (seconds) for the situation-condition clock; a change between two adjacent
     # probes is bisected down to `_SITUATION_CLOCK_RESOLUTION`.
     _SITUATION_CLOCK_PROBES = (1.0, 10.0, 60.0, 600.0, 3600.0, 14400.0, 43200.0, 86400.0)
-    # Asleep on budget, the loop re-reads the budget this often: a raise written by another
-    # process (`the-harness usage --raise-today`) or a clock that slept with the machine has no
-    # in-process write to hear. Awake, nothing is re-read on a timer.
-    _BUDGET_SLEEP_RECHECK_SECONDS = 60.0
     _SITUATION_CLOCK_RESOLUTION = 0.05
 
     def _loop_look(self) -> None:
@@ -209,42 +204,33 @@ class _LifeTreeMixin:
         self._tick()
 
     def _watch_external_writes(self) -> None:
-        """Hear this identity's settings writes and spending charges made elsewhere in the
-        process (a settings page, a turn's model call): each one queues a single look."""
-        if getattr(self, "_external_watchers", None):
+        """Hear this identity's settings writes made elsewhere in the process (a settings page):
+        each one queues a single look."""
+        if getattr(self, "_external_watcher", None):
             return
         import weakref
 
-        from harness.sdk import spending
         from harness_agent.memory import state as state_module
 
         me = weakref.ref(self)
         home = Path(self.identity.directory).resolve()
-        targets = {home, (home / "usage").resolve()}
 
-        def heard(directory, unsubscribe):
+        def on_settings(directory):
             life = me()
             if life is None or life.closing.is_set():
-                unsubscribe()
+                state_module.remove_settings_listener(on_settings)
                 return
             try:
-                if Path(directory).resolve() in targets:
+                if Path(directory).resolve() == home:
                     life._external_look()
             except Exception:
                 pass
 
-        def on_settings(directory):
-            heard(directory, lambda: state_module.remove_settings_listener(on_settings))
-
-        def on_charge(directory):
-            heard(directory, lambda: spending.remove_charge_listener(on_charge))
-
         state_module.add_settings_listener(on_settings)
-        spending.add_charge_listener(on_charge)
-        self._external_watchers = (on_settings, on_charge)
+        self._external_watcher = on_settings
 
     def _external_look(self) -> None:
-        """One coalesced look after state changed outside the loop (budget, modes, spending)."""
+        """One coalesced look after state changed outside the loop (modes, pauses, a review that is over)."""
         if self.closing.is_set() or self._loop_external_pending.is_set():
             return
         self._loop_external_pending.set()
@@ -283,189 +269,17 @@ class _LifeTreeMixin:
         due = [t for t in self._loop_wake_clocks(now).values() if t is not None and t > now]
         return min(due) if due else None
 
-    @staticmethod
-    def _extract_retry_after_seconds(error: BaseException | str | None) -> float | None:
-        """Extract an explicit provider retry/reset interval (seconds) when present."""
-        if isinstance(error, BaseException):
-            raw_attr = getattr(error, "retry_after", None)
-            if isinstance(raw_attr, (int, float)) and float(raw_attr) > 0.0:
-                return float(raw_attr)
-        text = str(error or "")
-        if not text:
-            return None
-        m = re.search(r"retry[-_ ]?after\s*[:=]\s*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
-        if m:
-            val = float(m.group(1))
-            return val if val > 0.0 else None
-        m = re.search(
-            r"(?:try again|retry|wait|reset)\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds|m|min|mins|minutes|h|hr|hrs|hours)\b",
-            text,
-            re.IGNORECASE,
-        )
-        if m:
-            val = float(m.group(1))
-            unit = m.group(2).lower()
-            mult = 3600.0 if unit.startswith("h") else (60.0 if unit.startswith("m") else 1.0)
-            return val * mult if val > 0.0 else None
-        return None
-
-    def _budget_snapshot(
-        self,
-        now: float | None = None,
-        *,
-        settings: dict | None = None,
-        read_only: bool = False,
-    ) -> dict:
-        """Compute pure objective budget & pacing telemetry in a single account read so the
-        Behavior Tree can govern pacing directly from Blackboard measurements."""
-        empty = {
-            "pace_ok": True,
-            "daily_budget": 0.0,
-            "own_left_usd": None,
-            "own_budget_ratio": None,
-            "own_spent_1h_usd": 0.0,
-            "own_hourly_allowance_usd": None,
-            "own_calls_1h": 0,
-            "own_hourly_calls_allowance": None,
-        }
-        budget_ok = self.identity.budget_available() if read_only else self._budget_available()
-        try:
-            if settings is not None or read_only:
-                from harness.sdk import spending
-                if settings is None:
-                    settings = self.identity.settings()
-                account = spending.Account(self.identity.directory / "usage")
-                account.set_limits(
-                    settings.get("daily_budget", spending.DAILY_BUDGET),
-                    settings.get("daily_calls", spending.DAILY_CALLS),
-                    settings.get("reserve", 0.0),
-                    persist=not read_only,
-                )
-            else:
-                account = self.identity.account()
-            spent = account.day()
-        except (ValueError, OSError):
-            return empty
-        t = self.clock() if now is None else float(now)
-        midnight = datetime.combine(Date.fromtimestamp(t), datetime.min.time()).timestamp() + 86400
-        hours_left = max(1.0, (midnight - t) / 3600.0)
-        pace_ok = True
-        daily_budget = float(spent.get("daily_budget") or 0.0) if budget_ok else 0.0
-        own_left: float | None = None
-        ratio: float | None = None
-        own_hourly_allowance: float | None = None
-        own_hourly_calls_allowance: float | None = None
-        calls_cache = account.calls()
-        cutoff_1h = t - 3600
-        own_rows_1h = [
-            row for row in calls_cache
-            if row.get("time", 0) >= cutoff_1h and (row.get("source") or {}).get("whose") == "own"
-        ]
-        own_calls_1h = len(own_rows_1h)
-        own_unpriced_calls_1h = sum(1 for row in own_rows_1h if not row.get("priced"))
-        own_spent_1h = round(sum(float(row.get("cost_usd") or 0) for row in own_rows_1h), 6)
-        if budget_ok and daily_budget > 0:
-            left = daily_budget - float(spent.get("reserve") or 0.0) - float(spent.get("cost_usd") or 0.0)
-            own_left = round(max(0.0, left), 6)
-            ratio = round(own_left / daily_budget, 4)
-            own_hourly_allowance = round(max(0.0, left) / hours_left, 6)
-            if left <= 0 or own_spent_1h >= own_hourly_allowance:
-                pace_ok = False
-        daily_calls = int(spent.get("daily_calls") or 0)
-        if daily_calls > 0:
-            calls_left = daily_calls - int(spent.get("unpriced_calls") or 0)
-            own_hourly_calls_allowance = round(max(0.0, calls_left / hours_left), 4)
-            if calls_left <= 0:
-                pace_ok = False
-            else:
-                calls_pace = max(1.0, calls_left / hours_left)
-                if own_unpriced_calls_1h >= calls_pace:
-                    pace_ok = False
+    def _quota_facts(self, now: float, *, read_only: bool = False) -> dict:
+        """What is left of the model's quota, for the blackboard: the three numbers the world's model gives
+        (`harness_agent.world.Remaining`). They also bound how often it wakes of its own accord."""
+        left = self.world_model.remaining()
         if not read_only:
-            self._sync_dynamics_capacity(
-                t,
-                spent,
-                calls_cache,
-                daily_budget=daily_budget,
-                daily_calls=daily_calls,
-                seconds_left_today=max(3600.0, midnight - t),
-            )
-        return {
-            "pace_ok": pace_ok,
-            "daily_budget": daily_budget,
-            "own_left_usd": own_left,
-            "own_budget_ratio": ratio,
-            "own_spent_1h_usd": own_spent_1h,
-            "own_hourly_allowance_usd": own_hourly_allowance,
-            "own_calls_1h": own_calls_1h,
-            "own_hourly_calls_allowance": own_hourly_calls_allowance,
-        }
+            self.tree.dynamics.sync_capacity(now, executions=left.executions, per_hour=left.per_hour)
+        return {"quota_left": left.left, "quota_executions": left.executions, "quota_per_hour": left.per_hour}
 
-    def _sync_dynamics_capacity(
-        self,
-        now: float,
-        spent: dict,
-        calls_cache: list,
-        *,
-        daily_budget: float,
-        daily_calls: int,
-        seconds_left_today: float,
-    ) -> None:
-        dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
-        sync_fn = getattr(dynamics, "sync_capacity", None)
-        if not callable(sync_fn):
-            return
-        recent_costs = [
-            float(row.get("cost_usd") or 0.0)
-            for row in calls_cache
-            if row.get("priced") and float(row.get("cost_usd") or 0.0) > 0.0
-        ]
-        recent_turns = [
-            float(row.get("seconds") or 0.0)
-            for row in calls_cache
-            if float(row.get("seconds") or 0.0) > 0.0
-        ]
-        try:
-            sync_fn(
-                now,
-                daily_budget=daily_budget,
-                reserve=float(spent.get("reserve") or 0.0),
-                spent_usd=float(spent.get("cost_usd") or 0.0),
-                daily_calls=daily_calls,
-                unpriced_calls=int(spent.get("unpriced_calls") or 0),
-                seconds_left_today=seconds_left_today,
-                recent_costs_usd=recent_costs,
-                recent_turn_seconds=recent_turns,
-                persist=False,
-            )
-        except Exception:
-            pass
-
-    def _record_capacity_turn_metrics(self, started: float, res_dict: dict) -> None:
-        dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
-        fn = getattr(dynamics, "record_turn_metrics", None)
-        if not callable(fn):
-            return
-        now_ts = float(self.clock())
-        duration_s = max(1.0, now_ts - float(started))
-        usage = res_dict.get("usage") if isinstance(res_dict.get("usage"), dict) else {}
-        raw_cost = usage.get("cost_usd") if usage.get("cost_usd") is not None else res_dict.get("cost_usd")
-        cost_usd = float(raw_cost) if isinstance(raw_cost, (int, float)) and float(raw_cost) > 0.0 else None
-        try:
-            fn(now_ts, duration_seconds=duration_s, cost_usd=cost_usd, persist=True)
-        except Exception:
-            pass
-
-    def _record_capacity_congestion(self, error: BaseException | str | None, *, now: float | None = None) -> None:
-        dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
-        fn = getattr(dynamics, "record_congestion", None)
-        if not callable(fn):
-            return
-        ts = float(self.clock()) if now is None else float(now)
-        try:
-            fn(ts, retry_after=self._extract_retry_after_seconds(error), persist=True)
-        except Exception:
-            pass
+    def _record_capacity_turn_metrics(self, started: float) -> None:
+        now = float(self.clock())
+        self.tree.dynamics.record_turn_metrics(now, duration_seconds=max(1.0, now - float(started)))
 
     def _loop_wake_clocks(self, now: float) -> dict[str, float | None]:
         """Every time-driven clock of the life loop at `now` (strictly-future instants only)."""
@@ -485,7 +299,6 @@ class _LifeTreeMixin:
             ("feeds", lambda: self._next_feed_due(now)),
             ("world", lambda: self._next_world_due(now)),
             ("situation", lambda: self._next_situation_change(now, view)),
-            ("budget_sleep", lambda: self._next_budget_sleep_recheck(now)),
         )
         for name, fn in sources:
             try:
@@ -494,12 +307,6 @@ class _LifeTreeMixin:
                 t = None
             clocks[name] = float(t) if t is not None and float(t) > now else None
         return clocks
-
-    def _next_budget_sleep_recheck(self, now: float) -> float | None:
-        """While asleep on budget only: the next re-read of the budget."""
-        if not getattr(self, "asleep_since", None):
-            return None
-        return float(now) + self._BUDGET_SLEEP_RECHECK_SECONDS
 
     def _next_flip_due(self, now: float, view: dict | None) -> float | None:
         """The analytic flip clock: cached world-idle crossing plus a fresh full scan."""
@@ -717,17 +524,6 @@ class _LifeTreeMixin:
             prev_t, prev = t, cur
         return None
 
-    def _budget_left_ratio(self) -> float:
-        try:
-            day = self.identity.account().day()
-            limit = float(day.get("daily_budget") or 0.0)
-            spent = float(day.get("cost_usd") or 0.0)
-            if limit > 0.0:
-                return max(0.0, min(1.0, (limit - spent) / limit))
-        except Exception:
-            pass
-        return 1.0
-
     def _record_settled_turn_episode(
         self,
         chat: str,
@@ -775,8 +571,7 @@ class _LifeTreeMixin:
                 for c, evs in (getattr(self, "waiting", None) or {}).items()
                 if c != chat
             )
-            budget_ratio = self._budget_left_ratio()
-            crowding_cost = min(0.4, 0.1 * competing_waiting) + (0.2 if budget_ratio < 0.25 else 0.0)
+            crowding_cost = min(0.4, 0.1 * competing_waiting) + (0.2 if self.world_model.remaining().left < 25 else 0.0)
             self.maintenance.record_settled_episode(
                 chat=chat,
                 branch=branch,
@@ -832,10 +627,6 @@ class _LifeTreeMixin:
                 pass
         view_facts = dict(self._view(chat=chat).get("facts") or {})
         nodes = [dict(n, source=_node_source(n)) for n in self.tree.data.get("nodes") or ()]
-        try:
-            budget = self.identity.account().day()
-        except Exception:
-            budget = {}
         try:
             has_mem = bool((self.identity.memory(private=True) or {}).get("entries"))
         except Exception:
@@ -935,8 +726,7 @@ class _LifeTreeMixin:
             "learning_mode": view_facts.get("learning_mode"),
             "paused": bool(self.paused),
             "paused_own": bool(self.paused_own),
-            "asleep": bool(view_facts.get("asleep")),
-            "pace_ok": bool(view_facts.get("pace_ok")),
+            **{key: view_facts.get(key) for key in ("quota_left", "quota_executions", "quota_per_hour")},
             "has_user_profile": self._user_profile_populated(),
             "has_memory": has_mem,
             **(
@@ -1011,7 +801,6 @@ class _LifeTreeMixin:
                 for s in all_skills_state
                 if not s.get("archived")
             ],
-            "budget": budget,
             **(
                 {
                     "health": {
@@ -2513,7 +2302,7 @@ class _LifeTreeMixin:
     def submit_quiet_review(self, source_chat: str) -> None:
         """Schedule a silent, bounded reflection wake on the dedicated internal maintenance
         lane (`MAINTENANCE`), completely decoupled from `source_chat` and `MAIN`."""
-        if self.closing.is_set() or self.paused or self.asleep_since:
+        if self.closing.is_set() or self.paused:
             return
         if not source_chat or source_chat == MAINTENANCE:
             return
@@ -2567,7 +2356,7 @@ class _LifeTreeMixin:
     ) -> bool:
         """Schedule a silent dreaming consolidation wake on the dedicated internal maintenance
         lane (`MAINTENANCE`), completely decoupled from `MAIN`."""
-        if self.closing.is_set() or self.paused or self.asleep_since:
+        if self.closing.is_set() or self.paused:
             return False
         if self.learning.mode() not in ("on", "review_first", "replay_always"):
             return False

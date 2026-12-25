@@ -9,13 +9,12 @@ Two kinds of entries, shown together on a week:
               An entry put at a time that has passed already (added there, or moved there)
               never came due: it is on the calendar as missed (`missed`), and nothing is
               woken for it; of a repeating one, the times before it was put there are missed
-              and the next one comes due as usual. When one comes due, the model is woken for it (the
-              owner's on the reserve); one missed while the computer was off is taken up once
+              and the next one comes due as usual. When one comes due, the model is woken for it; one missed while the computer was off is taken up once
               after startup, for its latest time only.
     done      what happened (calendar-log.jsonl, one line each): every turn of a chat (who
               started it: the owner, the tree, or it on its own; what came of it: the last
               outcome; whether the safety layer refused something), each reaction of the tree,
-              and when it was asleep.
+              and when it was paused.
 
 When the owner changes or removes something it put there, it is remembered as a private
 memory that shapes later decisions; so is "don't do this kind of thing" (said in a chat).
@@ -646,8 +645,6 @@ class Calendar:
                 and holds(row.get("title") or row.get("what"), row.get("note"))]
         live = []
         live_specs = []
-        if getattr(self.life, "asleep_since", None) is not None:
-            live_specs.append(("live-asleep", "asleep", "asleep", "agent", float(self.life.asleep_since)))
         if getattr(self.life, "paused", False) and getattr(self.life, "paused_since", None) is not None:
             live_specs.append(("live-paused", "paused", "paused", "owner", float(self.life.paused_since)))
         elif getattr(self.life, "paused_own", False) and getattr(self.life, "paused_own_since", None) is not None:
@@ -661,8 +658,7 @@ class Calendar:
                              "refused": False, "note": None, "live": True})
         live.extend(self._running(start, end, now, holds, done))
         return {"start": start, "end": end, "entries": sorted(planned + done + live, key=lambda r: r["start"]),
-                "paused_own": self.life.paused_own, "paused": bool(getattr(self.life, "paused", False)),
-                "asleep": bool(getattr(self.life, "asleep_since", None))}
+                "paused_own": self.life.paused_own, "paused": bool(getattr(self.life, "paused", False))}
 
     # The morning summary.
 
@@ -674,7 +670,6 @@ class Calendar:
         asked = [r for r in rows if r.get("kind") == "turn" and r.get("who") == "owner"]
         tree = [r for r in rows if r.get("kind") == "reaction"]
         refused = [r for r in rows if r.get("refused")]
-        asleep = [r for r in rows if r.get("kind") == "asleep"]
         learned = []
         for chat in self.life.chats.ids():
             learned += [r for r in self.life.chats.read(chat) if r["event"] == "learned" and r["time"] >= since]
@@ -694,8 +689,6 @@ class Calendar:
             lines.append(f"- The tree answered {len(tree)} " + ("time" if len(tree) == 1 else "times") + " without the model")
         if refused:
             lines.append(f"- Refused by the safety layer: {len(refused)}")
-        if asleep:
-            lines.append(f"- Asleep: " + ", ".join(f"{iso(r['start'])}–{iso(r['end'])}" for r in asleep))
         lines.append(f"- Learned: " + (", ".join(str(r.get("name")) for r in learned) if learned else "nothing new"))
         lines.append(f"- Spent: ${cost:.2f}")
         lines.append(

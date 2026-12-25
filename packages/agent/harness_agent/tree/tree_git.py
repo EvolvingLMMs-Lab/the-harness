@@ -307,22 +307,6 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "do": {"remind": "An action waits for your approval", "notify": "approval"},
     },
     {
-        "name": "sleep_entered",
-        "parent": "safety",
-        "order": 400.0,
-        "kind": "leaf",
-        "invariant": "hard",
-        "about": "own budget exhausted -> notify the owner on entering asleep",
-        "when": {"any": [
-            {"event": "budget.asleep"},
-            {"all": [{"fact": "asleep", "is": True}, {"not": {"fact": "sleep_notified", "is": True}}]},
-        ]},
-        "do": {
-            "remind": "Own budget reached; asleep until budget replenishes (still answering you)",
-            "notify": "limit",
-        },
-    },
-    {
         "name": "context_assembly",
         "parent": "root",
         "order": 200.0,
@@ -412,7 +396,7 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 100.0,
         "kind": "leaf",
         "invariant": "hard",
-        "about": "direct message from owner -> owner turn (uses reserve if asleep)",
+        "about": "direct message from owner -> owner turn",
         "when": {"event": "owner.message"},
         "do": {"wake": {"whose": "owner", "mode": "turn"}},
     },
@@ -442,19 +426,9 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 700.0,
         "kind": "selector",
         "invariant": "hard",
-        "about": "awake with own budget remaining (asleep == false)",
-        "when": {"fact": "asleep", "is": False},
+        "about": "the model can execute (quota_left > 0) -> what I do of my own accord",
+        "when": {"fact": "quota_left", "above": 0},
         "do": None,
-    },
-    {
-        "name": "deferred_wakeup",
-        "parent": "awake_own",
-        "order": 100.0,
-        "kind": "leaf",
-        "invariant": "hard",
-        "about": "budget replenished with sleep-deferred events -> wake to catch up",
-        "when": {"event": "sleep.deferred_ready"},
-        "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
     {
         "name": "skill_escalated",
@@ -462,7 +436,7 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 150.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "a behavior tree skill asked for model help -> wake on own budget",
+        "about": "a behavior tree skill asked for model help -> wake",
         "when": {"event": "skill.escalated"},
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
@@ -474,7 +448,7 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "invariant": "soft",
         "about": (
             "a model-dependent achieve_hole or declarative_behavior step exhausted retries without reaching "
-            "achieves -> wake on own budget to stop without demoting, mutating the tree, or lowering the "
+            "achieves -> wake to stop without demoting, mutating the tree, or lowering the "
             "target, and report achieves, step, attempts, and last check failure"
         ),
         "when": {
@@ -492,7 +466,7 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 151.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "a program skill or non-exhausted check returned unachieved -> wake on own budget to replan or repair",
+        "about": "a program skill or non-exhausted check returned unachieved -> wake to replan or repair",
         "when": {"event": "skill.unachieved"},
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
@@ -502,7 +476,7 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 152.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "hybrid skill hit a local achieve hole with no verified skill -> wake on own budget to fill and verify",
+        "about": "hybrid skill hit a local achieve hole with no verified skill -> wake to fill and verify",
         "when": {"event": "skill.achieve_hole"},
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
@@ -573,7 +547,7 @@ EXT_CALENDAR_NODES: tuple[dict[str, Any], ...] = (
         "order": 200.0,
         "kind": "leaf",
         "invariant": "hard",
-        "about": "owner-scheduled calendar entry due -> wake on owner reserve",
+        "about": "owner-scheduled calendar entry due -> wake",
         "when": {"event": "calendar.due", "match": {"by": "owner"}},
         "do": {"wake": {"whose": "owner", "mode": "wake"}},
     },
@@ -583,9 +557,8 @@ EXT_CALENDAR_NODES: tuple[dict[str, Any], ...] = (
         "order": 450.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "agent-scheduled calendar block due -> wake on own budget",
+        "about": "agent-scheduled calendar block due -> wake",
         "when": {"all": [
-            {"fact": "pace_ok", "is": True},
             {"fact": "proactive_mode", "is": "on"},
             {"event": "calendar.due", "match": {"by": "agent"}},
         ]},
@@ -670,9 +643,9 @@ EXT_LEARNING_NODES: tuple[dict[str, Any], ...] = (
         "order": 200.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "turn settled with no pending work (within pace) -> silent reflection review",
+        "about": "turn settled with no pending work -> silent reflection review",
         "when": {"all": [
-            {"fact": "pace_ok", "is": True},
+            {"fact": "quota_left", "above": 0},
             {"any": [
                 {"event": "chat.quiet"},
                 {"all": [
@@ -716,9 +689,9 @@ EXT_LEARNING_NODES: tuple[dict[str, Any], ...] = (
         "kind": "parallel",
         "policy": "collect",
         "invariant": "soft",
-        "about": "awake & learning enabled -> orthogonal read-only-stream maintenance skills",
+        "about": "the model can execute & learning enabled -> orthogonal read-only-stream maintenance skills",
         "when": {"all": [
-            {"fact": "asleep", "is": False},
+            {"fact": "quota_left", "above": 0},
             {"fact": "learning_mode", "in": ["on", "review_first", "replay_always"]},
         ]},
         "do": None,
@@ -773,7 +746,7 @@ RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
         "order": 210.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "autonomous moment -> assemble live clock, budget, and open threads",
+        "about": "autonomous moment -> assemble live clock, quota, and open threads",
         "when": {"all": [
             {"fact": "chat_others", "is": False},
             {"action": "wake"},
@@ -801,10 +774,9 @@ RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
         "kind": "selector",
         "selection": "modulated",
         "invariant": "soft",
-        "about": "autonomous acting within hourly pace (proactive == on & pace_ok), modulated competition",
+        "about": "autonomous acting (proactive == on), modulated competition",
         "when": {"all": [
             {"fact": "proactive_mode", "is": "on"},
-            {"fact": "pace_ok", "is": True},
         ]},
         "do": None,
     },
@@ -860,10 +832,9 @@ PRACTICE_DUE_NODE: dict[str, Any] = {
     "order": 600.0,
     "kind": "leaf",
     "invariant": "soft",
-    "about": "learn_only mode (within pace): practice intention or learning plan due -> continue",
+    "about": "learn_only mode: practice intention or learning plan due -> continue",
     "when": {"all": [
         {"fact": "proactive_mode", "is": "learn_only"},
-        {"fact": "pace_ok", "is": True},
         {"any": [
             {"event": "intention.due", "match": {"kind": "practice"}},
             {"event": "calendar.due", "match": {"by": "agent", "kind": "plan"}},
@@ -981,7 +952,7 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
         "selection": "modulated",
         "invariant": "soft",
         "about": "dynamic modulated competition selector for emerging soft branches",
-        "when": {"fact": "asleep", "is": False},
+        "when": {"fact": "quota_left", "above": 0},
         "do": None,
     },
     # Keep learned cognitive branches in their original slot. Only the two
@@ -994,7 +965,7 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
         "selection": "modulated",
         "invariant": "soft",
         "about": "rest or explore on idle after specific handlers decline",
-        "when": {"fact": "asleep", "is": False},
+        "when": {"fact": "quota_left", "above": 0},
         "do": None,
     },
     {
@@ -1020,7 +991,6 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
             "all": [
                 {"event": "world.idle"},
                 {"fact": "proactive_mode", "in": ["on", "active"]},
-                {"fact": "pace_ok", "is": True},
                 {"fact": "busy", "is": False},
                 {"fact": "idle_backoff_ok", "is": True},
             ],
@@ -1040,7 +1010,7 @@ EXT_NEXTGEN_NODES: tuple[dict[str, Any], ...] = (
                 {
                     "all": [
                         {"fact": "settled_unmaintained_episodes", "gte": 1},
-                        {"fact": "asleep", "is": False},
+                        {"fact": "quota_left", "above": 0},
                         {"fact": "learning_mode", "in": ["on", "review_first", "replay_always"]},
                         {"fact": "busy", "is": False},
                         {"fact": "has_pending_work", "is": False},
@@ -1086,8 +1056,8 @@ EXT_BEFORE_STOP_NODES: tuple[dict[str, Any], ...] = (
 )
 
 # ── Modulated autonomous dispatch ──
-# `paced_own` is the single competition selector for autonomous wakes. Its guard stays the budget
-# red line (proactive on & pace_ok); owner-direct and hard safety live before it in `dispatch`.
+# `paced_own` is the single competition selector for autonomous wakes. It stands under `awake_own`, whose
+# guard is that the model can execute at all; owner-direct and hard safety live before it in `dispatch`.
 # Inside it, children compete by specificity (a branch written for this very event first), then
 # zero-cost absorbers ahead of wakes, then drive (slow weight + fast activation - fatigue + open-loop
 # tension) with hysteresis; declared order only breaks exact ties. Declared pacing on builtin wakes
@@ -1195,7 +1165,6 @@ BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
     "desktop_yield": {"zh": "用户操作桌面时让出", "en": "Yield desktop to owner"},
     "approval_waiting": {"zh": "待审批提醒", "en": "Pending approval reminder"},
     "channel_login_expired": {"zh": "渠道登录失效提醒", "en": "Expired channel login reminder"},
-    "sleep_entered": {"zh": "自主额度用尽通知", "en": "Asleep budget notice"},
     # Context assembly
     "base_context": {"zh": "基础空间与规范", "en": "Base places and norms"},
     "hot_memory_context": {"zh": "热记忆上下文", "en": "Hot memory context"},
@@ -1220,8 +1189,7 @@ BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
     "cognitive_branches": {"zh": "动态竞争分支", "en": "Modulated cognitive branches"},
     "body_idle_settle": {"zh": "空闲具身舒展", "en": "Idle posture settle"},
     "cognitive_world_probe": {"zh": "高驱动世界探索", "en": "Driven world exploration"},
-    "awake_own": {"zh": "自主额度可用", "en": "Awake with own budget"},
-    "deferred_wakeup": {"zh": "额度恢复后处理积压", "en": "Catch up deferred events"},
+    "awake_own": {"zh": "模型可执行", "en": "Model can execute"},
     "skill_escalated": {"zh": "技能求助模型唤醒", "en": "Skill escalation wake"},
     "skill_unachieved_model_step": {"zh": "模型步未达成停下汇报", "en": "Model step unachieved stop & report"},
     "skill_unachieved": {"zh": "技能检查未达成唤醒", "en": "Skill check unachieved wake"},
@@ -1230,7 +1198,7 @@ BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
     "quiet_review": {"zh": "回合后静默复盘", "en": "Quiet turn review"},
     "dreaming": {"zh": "空闲整合与反思", "en": "Idle consolidation"},
     "agent_calendar_due": {"zh": "自主日程到期唤醒", "en": "Agent calendar due"},
-    "paced_own": {"zh": "自主节流运行", "en": "Paced autonomous acting"},
+    "paced_own": {"zh": "自主运行", "en": "Autonomous acting"},
     "intention_due": {"zh": "待办意图到期唤醒", "en": "Due intention wake"},
     "commons_sidebar_quiet": {"zh": "公共房间点名他人时静默", "en": "Skip bystander Commons mentions"},
     "thought_momentum": {"zh": "实质回合后延续思考", "en": "Thought momentum"},
@@ -1245,7 +1213,6 @@ BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
     "tree_evolution": {"zh": "空闲候选习惯演化", "en": "Tree habit evolution"},
     "evolution_blank_maintenance": {"zh": "白模独立维护入口", "en": "Blank-model maintenance entry"},
     # Legacy aliases
-    "sleep_notice": {"zh": "自主额度用尽通知", "en": "Asleep budget notice"},
     "failed": {"zh": "动作失败通知与复盘", "en": "Failed action review"},
     "approval": {"zh": "待审批提醒", "en": "Pending approval reminder"},
     "idle_recheck": {"zh": "空闲自主思考", "en": "Idle self-directed turn"},

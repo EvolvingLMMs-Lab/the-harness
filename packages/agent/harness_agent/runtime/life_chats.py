@@ -153,7 +153,8 @@ class _LifeChatsMixin:
                 if model_fn is None and callable(self.model_config_fn):
                     def _one_shot_complete(text):
                         cfg = self._resolve_title_model_config(model_entry)
-                        return complete_title_from_config(cfg, text, account=self.identity.account(), chat=chat)
+                        return complete_title_from_config(cfg, text, world_model=self.world_model,
+                                                          account=self.identity.account(), chat=chat)
                     model_fn = _one_shot_complete
                 title, is_fallback = generate_title_with_source(snippet, model_complete=model_fn)
                 if title:
@@ -2126,9 +2127,6 @@ class _LifeChatsMixin:
                 return {"error": f"chat {target!r} is archived"}
             whose = "owner" if actor_level == "owner" else "own"
             if whose == "own":
-                why_blocked = self.may_wake("own")
-                if why_blocked:
-                    return {"error": f"cannot run autonomous delegated turn: {why_blocked}"}
                 t_place = meta.get("place")
                 if t_place and t_place in self.places:
                     pol = places_module.proactive(self.identity, self.places[t_place].row)
@@ -2212,10 +2210,6 @@ class _LifeChatsMixin:
                 }
 
         is_autonomous = actor_level != "owner"
-        if is_autonomous and prompt:
-            why_blocked = self.may_wake("own")
-            if why_blocked:
-                return {"error": f"cannot start autonomous window right now: {why_blocked}"}
 
         # Enforce concurrent active window limits to prevent fork-bomb runaway.
         active_agent_total = 0
@@ -2531,6 +2525,10 @@ class _LifeChatsMixin:
         if had_error:
             status = "failed"
             raw_output = str(res.get("error") or "failed").strip()
+            summary = raw_output[:500]
+        elif res.get("out_of_quota"):
+            status = "failed"
+            raw_output = str(res["out_of_quota"])
             summary = raw_output[:500]
         elif res.get("interrupted"):
             status = "interrupted"

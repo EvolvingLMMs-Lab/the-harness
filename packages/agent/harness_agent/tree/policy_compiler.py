@@ -29,9 +29,8 @@ STREAK_GAP_SECONDS = 1800.0
 
 # Compact objective Blackboard facts captured on every new `decision-trace.jsonl` row.
 TRACE_SNAPSHOT_FACTS = (
-    "asleep",
     "paused",
-    "pace_ok",
+    "quota_left",
     "proactive_mode",
     "learning_mode",
     "owner_active",
@@ -843,9 +842,8 @@ class PolicyCompiler:
             legacy_routing_view = None
             if not row_has_facts and not is_direct_owner_event:
                 legacy_facts = dict(strict_view["facts"])
-                legacy_facts.setdefault("asleep", False)
+                legacy_facts.setdefault("quota_left", 100)
                 legacy_facts.setdefault("paused", False)
-                legacy_facts.setdefault("pace_ok", True)
                 legacy_facts.setdefault("proactive_mode", "on")
                 legacy_facts.setdefault("learning_mode", "on")
                 legacy_facts.setdefault("chat_busy", False)
@@ -961,9 +959,8 @@ class PolicyCompiler:
                 "data": {},
             },
             "facts": {
-                "asleep": False,
                 "paused": False,
-                "pace_ok": True,
+                "quota_left": 100,
                 "proactive_mode": "on",
                 "learning_mode": "on",
                 "owner_active": False,
