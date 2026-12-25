@@ -53,6 +53,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import tarfile
 import tempfile
 import time
@@ -649,6 +650,49 @@ def _model_keys() -> dict:
         return {}
 
 
+def _world_files(folder: Path) -> dict[str, bytes]:
+    """The files of the world in `folder` as they are between two of its changes, by their paths in it.
+
+    A change of the world holds `world.db` for writing first and then its other databases, and what is left to be carried out
+    of one that was cut short is in files beside them. So while all of the databases are held here, in the same order,
+    nothing is half written. A file that is no database is taken as it is: a world that cannot be read is no reason to have
+    no backup."""
+    databases = [folder / "world.db", *sorted(file for file in folder.glob("*.db") if file.name != "world.db")]
+    held, files = [], {}
+    with tempfile.TemporaryDirectory(prefix="harness-db-backup-") as temporary:
+        try:
+            for file in databases:
+                if not file.is_file():
+                    continue
+                holding = sqlite3.connect(str(file), timeout=30.0, isolation_level=None)
+                held.append(holding)
+                try:
+                    holding.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError:  # it is in use for too long
+                    raise
+                except sqlite3.DatabaseError:
+                    files[file.name] = file.read_bytes()
+            for file in databases:
+                if file.name in files or not file.is_file():
+                    continue
+                copy = Path(temporary) / file.name
+                source, target = sqlite3.connect(str(file), timeout=30.0), sqlite3.connect(str(copy))
+                try:
+                    source.backup(target)
+                finally:
+                    target.close()
+                    source.close()
+                files[file.name] = copy.read_bytes()
+            for file in sorted(folder.rglob("*")):
+                name = file.relative_to(folder).as_posix()
+                if file.is_file() and name not in files and not name.endswith((".tmp", ".db-journal")):
+                    files[name] = file.read_bytes()
+        finally:
+            for holding in reversed(held):
+                holding.close()  # and with it goes what it holds
+    return files
+
+
 def backup(identity, path, passphrase, *, with_keys=False) -> dict:
     """A full backup of `identity` at `path`, encrypted with `passphrase`: its folder (persona,
     memory, conversations, library, reactions, calendar, spending, channel credentials), its
@@ -665,7 +709,8 @@ def backup(identity, path, passphrase, *, with_keys=False) -> dict:
         sessions_dir = identity.directory / "sessions"
         db_rel_skip = {"sessions/chats.db", "sessions/chats.db-wal", "sessions/chats.db-shm"}
         for current, folders, names in os.walk(identity.directory):
-            folders[:] = sorted(name for name in folders if name not in NOT_BACKED_UP)
+            folders[:] = sorted(name for name in folders if name not in NOT_BACKED_UP
+                                and Path(current) / name != identity.directory / "world")
             for name in sorted(names):
                 if name in NOT_BACKED_UP or name.endswith(".tmp"):
                     continue
@@ -675,6 +720,9 @@ def backup(identity, path, passphrase, *, with_keys=False) -> dict:
                     continue
                 add("identity/" + rel, file.read_bytes())
                 count += 1
+        for rel, payload in _world_files(identity.directory / "world").items():
+            add("identity/world/" + rel, payload)
+            count += 1
         if (sessions_dir / "chats.db").is_file():
             from harness_agent.places.chats import Chats
 
