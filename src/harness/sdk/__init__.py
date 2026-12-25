@@ -49,7 +49,6 @@ version. Its names, by what they are for:
                    hosts, chat_commands (installed package host extensions);
                    TaskHost, TaskServer (the server a package's API handlers are given, and its tests')
     Settings       data, Settings, check_setting (a value of section.key as kept, or ValueError),
-                   access (per-identity capability access policy SSOT),
                    settings_schema ({section: {key: Setting}}, with each setting's scope),
                    describe_setting (a setting as a frontend draws it: title, description, choices),
                    SETTINGS_FILE (the user's configuration file),
@@ -248,7 +247,6 @@ _NAMES = {
     # Settings: the user's configuration.
     "data": "harness.paths:data",
     "Settings": "harness.settings:Settings",
-    "access": "harness.access",
     "read": "harness.settings:read",
     "change": "harness.settings:change",
     "check_setting": "harness.settings:check",
@@ -355,7 +353,6 @@ _NAMES = {
     "transcript": "harness.transcript",
     "approval": "harness.runtime.safety.approval",
     "web_search": "harness.runtime.task.search:web_search",
-    "authority": "harness.runtime.safety.authority",
     "run_name": "harness.core.episodes:new_name",
     # Agents: the trace a sub-agent of another harness writes; any trace, read.
     "Trace": "harness.core.trace:Trace",

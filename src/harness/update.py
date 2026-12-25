@@ -181,7 +181,7 @@ def main(arguments=None) -> int:
 
     after = subprocess.run([sys.executable, "-c", "import harness; print(harness.__version__)"], capture_output=True,
                            text=True, **hidden_window_kwargs()).stdout.strip() or before
-    print(f"+ the-harness install --update", flush=True)
+    print("+ the-harness install --update", flush=True)
     packages = subprocess.run([sys.executable, "-m", "harness", "install", "--update"]).returncode
     try:
         _cache_path().unlink()

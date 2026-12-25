@@ -4,7 +4,6 @@ import json
 import re
 import os
 from pathlib import Path
-import shutil
 
 from harness.sdk import home, user_env
 
@@ -287,39 +286,6 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
         session.auth_method = settings.get("auth_method")
     session.session_metadata.update(project.metadata())
     return session
-
-
-def conversation_runner(config, directory, *, cwd, restore=None, authority="owner", mode=None):
-    """Native thin-client ACP conversation runner for interactive/resident chats whose
-    model role uses `backend = "acp"`. Leaves the ACP agent unmodified (native auth,
-    system prompt, and built-in tools) while exposing caller `host_tools` via stdio MCP."""
-    main = getattr(config, "main", None) if not isinstance(config, dict) else config
-    if not isinstance(main, dict) or main.get("backend") != "acp":
-        return None
-    name = main.get("agent")
-    if not isinstance(name, str) or not name.startswith("acp:"):
-        raise ValueError('an acp model role names its agent: agent = "acp:<id>"')
-    settings = _acp_settings(name)
-    if not isinstance(settings, dict):
-        raise ValueError(f"connect {name!r} first (the-harness agents add {name.removeprefix('acp:')}) "
-                         f"or configure it in {config_path()}")
-    from .conversation import AcpConversationRun
-
-    is_restricted = bool(authority == "other" or (getattr(config, "runtime", None) or {}).get("shared_room"))
-    effective_mode = None if is_restricted else ("plan" if mode == "plan" else (main.get("mode") or None))
-    launch_argv = command(settings)
-    launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
-    return AcpConversationRun(
-        config,
-        directory,
-        launch_argv,
-        cwd=cwd,
-        environment=launch_env,
-        auth_method=settings.get("auth_method"),
-        restore=restore,
-        authority=authority,
-        mode=effective_mode,
-    )
 
 
 def blank_complete(

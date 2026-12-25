@@ -336,7 +336,7 @@ def _fold_mid_system_into_user(converted: list[dict], *, has_initial_system: boo
 
 class AgentChoice:
     """An agent chosen where a model is chosen (Claude Code, Codex, any other that speaks ACP).
-    It runs its own turns with its own prompt and tools (extensions.py conversation_runner), so
+    It runs its own turns with its own prompt and tools (extensions.py complete_with_tool), so
     it is never called as a model; this says which one it is and that it runs under its user's
     own plan (spending.py)."""
 

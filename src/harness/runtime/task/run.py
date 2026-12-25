@@ -2218,11 +2218,6 @@ class TaskRun:
                 # Old learned programs may still call this. The traced result is the only tally.
                 return {"value": None}
             if learning is None and request.get("action") in ("admit", "grade", "retire"):
-                if (isinstance(self.host_tools, dict) and "life" in self.host_tools) or self.config.runtime.get("resident"):
-                    raise ValueError(
-                        "this resident agent learns through life__learn_skill(...) / life.learn_skill(...), "
-                        "not library.propose(...): call life__learn_skill (or life.learn_skill) instead"
-                    )
                 raise ValueError("learning is off in this run: the library is frozen")
             learner = self._learner()
             value = learner.handle(request, source=learner.settings["trigger"],

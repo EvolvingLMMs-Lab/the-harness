@@ -31,7 +31,6 @@ import re
 import threading
 import tomllib
 
-from . import access as access_mod
 from .config import dumps
 from .core import atomic_read_bytes, atomic_write
 
@@ -61,9 +60,6 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
         "thinking": ("collapsed", "choice", ("collapsed", "expanded", "hidden"),
                      "how model thinking is shown in chats: collapsed (single-line header, click or Ctrl+O to inspect), "
                      "expanded (streamed while thinking), or hidden", "now"),
-        "background_activity": ("hidden", "choice", ("hidden", "collapsed"),
-                                "how silent background wakes and checks appear in chats: hidden (dialogue only) "
-                                "or collapsed (folded summary rows)", "now"),
         "open_browser": (True, "bool", None, "open the page in the browser when the app starts", "app_start"),
         "notifications": (True, "bool", None, "a notification when the agent asks or finishes, while the page "
                                               "is in the background", "now"),
@@ -166,7 +162,7 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
     },
     "learning": {
         "mode": ("on", "choice", ("on", "review_first", "frozen", "off", "replay_always"),
-                 "how an agent identity learns (each identity may set its own): on (new learning takes effect "
+                 "how the tasks started here learn: on (new learning takes effect "
                  "at once and can be undone), review_first (it waits for your review), frozen (use what it "
                  "learned without learning), off (nothing learned, and nothing learned loaded); replay_always "
                  "(an advanced option: also recheck eligible entries at the start of ordinary conversations)"),
@@ -180,9 +176,6 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
                       "provisional, marked as admitted by its own test, and it goes back to waiting when it "
                       "keeps failing in use; every other environment stays at fixture), off (no learned code "
                       "is admitted or loaded). $HARNESS_LEARNING_ADMISSION wins over it"),
-        "review_model": ("", "text", (0, 200),
-                         "the model an agent identity's background review and dreaming use: an entry of the model "
-                         "list (its ID, or provider/model); empty: the identity's own model", "now"),
     },
     "packages": {
         "auto_install": ("official", "choice", ("official", "ask", "off"),
@@ -197,22 +190,14 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
                                            "kept)", "app_start"),
     },
     "access": {
-        "mode": ("all", "choice", access_mod.MODES,
-                 "per identity: default access to newly added global MCP servers and skills: all (inherit global) "
-                 "or selected (allowlist only)", "now"),
-        "mcp": ({"allow": [], "deny": []}, "map", (0, 200),
-                "per identity: allow/deny lists for global MCP servers", "now"),
-        "skills": ({"allow": [], "deny": []}, "map", (0, 200),
-                   "per identity: allow/deny lists for global skills", "now"),
-        "capabilities": ({"web_search": True, "browser": True, "desktop": True, "subagents": True}, "map", (0, 16),
-                         "per identity: host capability switches (web_search, browser, desktop, subagents)", "now"),
+        "capabilities": ({"web_search": True, "browser": True}, "map", (0, 16),
+                         "per identity: whether its agent may search the web (web_search) and open pages (browser)", "now"),
     },
 }.items()}
 
 # The core settings an agent identity may have its own value of (the others are one for this computer).
 _IDENTITY = (
-    ("learning", "mode"), ("learning", "admission"), ("learning", "review_model"),
-    ("access", "mode"), ("access", "mcp"), ("access", "skills"), ("access", "capabilities"),
+    ("access", "capabilities"),
 )
 
 
@@ -237,9 +222,6 @@ _WORDS = {
     "general.thinking": (_t("Thinking display", "思考过程"), "对话中思考过程的显示方式：默认折叠（单行状态，点击或 Ctrl+O 查看）、展开（思考时实时展开）或隐藏。",
                          _labels(("collapsed", "Collapsed", "默认折叠"), ("expanded", "Expanded", "展开"),
                                  ("hidden", "Hidden", "隐藏"))),
-    "general.background_activity": (_t("Background checks", "后台观察"),
-                                    "对话中后台唤醒与静默观察的显示方式：隐藏（仅显示对话）或折叠（单行摘要）。",
-                                    _labels(("hidden", "Hidden", "隐藏"), ("collapsed", "Collapsed", "折叠"))),
     "general.open_browser": (_t("Open the page at start", "启动时打开页面"), "app 启动时在浏览器里打开页面。", None),
     "general.notifications": (_t("System notifications", "系统通知"),
                               "只在要你决定或知道的事上发系统通知：等你批准、额度用完、失败或结果不确定、渠道登录过期。", None),
@@ -311,7 +293,6 @@ _WORDS = {
                            "fixture：只有这台电脑提供的夹具验证过才准入；own_test：在非物理的环境里，自测通过就先准入；off：不准入也不加载。",
                            _labels(("off", "Nothing is admitted", "都不准入"), ("fixture", "Verified by a fixture here", "由这里的夹具验证"),
                                    ("own_test", "By its own test where nothing is physical", "非物理环境里自测通过"))),
-    "learning.review_model": (_t("Model for review and dreaming", "回看和 dreaming 用的模型"), "后台回看和 dreaming 用的模型（模型列表里的一项；空：用这个身份的模型）。", None),
     "packages.auto_install": (_t("Missing package handling", "缺少扩展包时的处理方式"),
                               "official：自动装 registry 里提供它的包；ask：先问你；off：停下并说该装哪个。",
                               _labels(("official", "Install the official package", "装官方的包"), ("ask", "Ask first", "先问我"),
@@ -319,18 +300,16 @@ _WORDS = {
     "packages.registry": (_t("Package registry", "扩展包来源"), "扩展包从哪里来：一个 https 地址或一个文件夹（空：官方 registry）。", None),
     "data.keep_days": (_t("Days conversations are kept", "对话保留天数"), "比这更早的对话在 app 启动时删除（0：一直保留）。", None,
                        _t("0 means no expiry", "0 表示永久保留")),
-    "access.mode": (_t("New global tools & skills", "新增全局工具与技能"),
-                    "每个身份对新增全局 MCP 服务与技能的默认策略：all（默认继承全局）或 selected（仅允许显式勾选）。",
-                    {k: dict(v) for k, v in access_mod.MODE_LABELS.items()}),
-    "access.mcp": (_t("MCP server access", "MCP 服务权限"), "每个身份对全局 MCP 服务的允许/拒绝列表。", None),
-    "access.skills": (_t("Skill access", "技能权限"), "每个身份对全局技能的允许/拒绝列表。", None),
-    "access.capabilities": (_t("System capabilities", "系统能力"), "每个身份对联网搜索、后台浏览器、桌面控制与子代理的权限开关。", None),
+    "access.capabilities": (_t("Web access", "联网"), "这个身份的 agent 能否联网搜索（web_search）和打开网页（browser）。", None),
 }
 
 
+# Core settings that only one frontend shows.
+_SECTION_TITLES = {"learning": {"en": "Tasks", "zh": "任务"}}
+_SURFACES = {"general.thinking": ("tui",)}
 # Core settings that are read and kept but no longer do anything (or rendered via structured matrices): not shown as raw rows.
 _NOT_SHOWN = ("model.think_while_acting", "model.think_interval",
-              "access.mcp", "access.skills", "access.capabilities")
+              "access.capabilities")
 # Core settings few people need: a frontend may fold them away.
 _ADVANCED = ("model.max_output_tokens", "model.checker", "model.vision", "model.stream", "instructions.files",
              "instructions.root_markers", "instructions.max_bytes", "instructions.exclude", "packages.registry",
@@ -537,12 +516,12 @@ class _Schema(Mapping):
     def surfaces(self, section: str, key: str) -> tuple[str, ...] | None:
         """Optional surface filter (e.g. ('app',), ('tui',)) declared in a package's settings.toml."""
         self._sections()
-        return self._surfaces.get((section, key))
+        return self._surfaces.get((section, key)) or _SURFACES.get(f"{section}.{key}")
 
     def section_title(self, section: str) -> dict | None:
         """Optional localized section title ({en, zh}) declared in a package's settings.toml."""
         self._sections()
-        title = self._section_titles.get(section)
+        title = self._section_titles.get(section) or _SECTION_TITLES.get(section)
         return dict(title) if title else None
 
     def __getitem__(self, section):
@@ -729,14 +708,19 @@ def _reasoning_effort(value):
     raise ValueError("default or a provider reasoning effort ID")
 
 
+def _capabilities(value):
+    """Switches by name. Names of earlier versions, which nothing asks for any more, are kept as they are."""
+    if not isinstance(value, dict) or not all(isinstance(one, bool) for one in value.values()):
+        raise ValueError("a map of names to true or false, such as web_search = false")
+    return {"web_search": True, "browser": True} | value
+
+
 _CORE_CHECKS = {
       ("general", "language"): _language,  ("session", "environment"): _environment,
     ("model", "reasoning_effort"): _reasoning_effort,
     ("environments", "rules"): _attach_rules,
     ("approvals", "rules"): _program_rules,
-    ("access", "mcp"): access_mod.check_domain_bucket,
-    ("access", "skills"): access_mod.check_domain_bucket,
-    ("access", "capabilities"): access_mod.check_capabilities,
+    ("access", "capabilities"): _capabilities,
 }
 
 
@@ -1076,11 +1060,9 @@ CATALOG_PAGES = (
     {"id": "mcp", "scope": "global", "title": {"en": "MCP", "zh": "MCP 服务"}, "aliases": ("connectors", "integrations")},
     {"id": "packages", "scope": "global", "title": {"en": "Packages", "zh": "扩展包"}, "aliases": ()},
     {"id": "about", "scope": "global", "title": {"en": "Data & About", "zh": "数据与关于"}, "aliases": ()},
-    {"id": "profile", "scope": "identity", "title": {"en": "Profile & Persona", "zh": "概览与人设"}, "aliases": ("personalization", "data")},
-    {"id": "access", "scope": "identity", "title": {"en": "Tools & Access", "zh": "工具与权限"}, "aliases": ("capabilities", "tools")},
-    {"id": "learned", "scope": "identity", "title": {"en": "Memory & Learning", "zh": "记忆与学习"}, "aliases": ("memory", "learning & memory")},
+    {"id": "profile", "scope": "identity", "title": {"en": "Profile", "zh": "概览"}, "aliases": ("personalization", "data")},
     {"id": "channels", "scope": "identity", "title": {"en": "Channels", "zh": "渠道"}, "aliases": ("channels & sources",)},
-    {"id": "budget", "scope": "identity", "title": {"en": "Budget & Autonomy", "zh": "额度与自主"}, "aliases": ()},
+    {"id": "budget", "scope": "identity", "title": {"en": "Budget", "zh": "额度"}, "aliases": ()},
     {"id": "usage", "scope": "identity", "title": {"en": "Usage", "zh": "用量"}, "aliases": ()},
 )
 
@@ -1122,26 +1104,16 @@ _SECTION_PAGE = {
     "packages": "packages",
     "data": "about",
     "app": "about",
-    "learning": "learned",
-    "spaces": "budget",
-    "access": "access",
+    "agent": "profile",
+    "learning": "skills",
+    "access": "profile",
 }
 
 _KEY_PAGE = {
     "agent.autostart": "general",
-    "agent.auto_resume": "general",
-    "agent.model": "profile",
-    "agent.reasoning_effort": "profile",
-    "agent.model_options": "profile",
-    "agent.workspace_path": "profile",
-    "agent.workspace_quota_mb": "profile",
-    "agent.improvement_program": "profile",
-    "agent.proactive": "budget",
-    "agent.stale_hours": "budget",
-    "agent.keep_days": "learned",
 }
 
-_MODEL_KEYS = frozenset({"agent.model", "learning.review_model", "model.checker", "model.vision"})
+_MODEL_KEYS = frozenset({"agent.model", "model.checker", "model.vision"})
 _EFFORT_KEYS = frozenset({"model.reasoning_effort", "agent.reasoning_effort"})
 _MODEL_OPTIONS_KEYS = frozenset({"model.model_options", "agent.model_options"})
 
