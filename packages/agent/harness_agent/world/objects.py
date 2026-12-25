@@ -804,7 +804,9 @@ class World:
             times, around = self._appeared_in(container), self._ids_around(container)
             creations = [Creation(id, around, times.get(id)) for id in sorted(new)]
             for one, strength in zip(creations, signals.strengths(creations, self._own.seed(), self._others_in(container, new, times))):
-                self._computed[one.name] = kept[one.name] = strength, one.time
+                kept[one.name] = strength, one.time
+                if one.name in times:  # else it could not be looked at just now, or is gone again
+                    self._computed[one.name] = kept[one.name]
         return [kept[obj.id][0] for obj in objects]
 
     def _keep_computed(self) -> None:
@@ -948,7 +950,8 @@ class World:
             for obj in objects:
                 if obj.id in self._computed:
                     self._own.keep_strength(obj.id, *self._computed[obj.id])
-                self._own.notice(obj.id)
+                if not self._own.notice(obj.id):
+                    continue  # it is looked at the next time
                 if arrives:
                     self._changes.create(obj)
 
