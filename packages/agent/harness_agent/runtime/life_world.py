@@ -409,8 +409,9 @@ class _LifeWorldMixin:
         if isinstance(name := arguments.get("name"), str):
             place = place / name
         removes = program == "remove"
+        content = {"content": arguments[name] for name in ("data", "text") if name in arguments}
         asked = {"kind": "delete" if removes else "edit", "title": f"{'Delete' if removes else 'Write'} {place.name}",
-                 "input": {"path": str(place), **({"content": arguments["data"]} if "data" in arguments else {})}}
+                 "input": {"path": str(place)} | content}
         accepted, reason = self._mediate_approval(chat, self._home_place_row(), asked)
         if not accepted:
             raise WorldError(reason or "the change was refused")
