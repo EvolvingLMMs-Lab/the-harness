@@ -22,14 +22,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from harness_agent.app.chat import READ, READ_AT_MOST, RECEIVED, SENDING, _settle
-from harness_agent.app.component import ANYONE, Component, having, native, only
+from harness_agent.app.chat import CONTENT, READ, READ_AT_MOST, RECEIVED, SENDING, _settle
+from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "moments"
 POST = "post"
 COMMENT = "comment"
 LIKE = "like"  # also the name of the like that is sent out from here, which a post has once
+
+# What the programs take that several have.
+ONE_POST = {"post": "the name or the path of a post"}
+BACK = {"since": "only what came after this time, in seconds since the epoch",
+        "before": "what the result before this one gave as `before`",
+        "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
 
 
 def post_name(platform: str, id: str) -> str:
@@ -60,6 +66,7 @@ def _comment_or_like(fields: dict[str, Any], moments: str, post: str) -> dict[st
 # Programs of moments.
 
 
+@takes(CONTENT)
 def _send(me: Any, arguments: dict[str, Any]) -> str:
     """Send one post: `content`, which is named fields with the `text`. Gives the path of the post."""
     content = _with_text(arguments["content"])
@@ -69,17 +76,20 @@ def _send(me: Any, arguments: dict[str, Any]) -> str:
     return me.path(name)
 
 
+@takes(ONE_POST | CONTENT)
 def _comment(me: Any, arguments: dict[str, Any]) -> str:
     """Send one comment on a `post`, given by its name or path: `content`, as of a post. Gives the path of the comment."""
     return me.call(_post_at(me, arguments["post"]), "comment",
                    {"content": arguments["content"], "participant": {"object": me.caller()["path"]}})
 
 
+@takes(ONE_POST)
 def _like(me: Any, arguments: dict[str, Any]) -> str:
     """Like a `post`, given by its name or path. Gives the path of the like."""
     return me.call(_post_at(me, arguments["post"]), "like", {"participant": {"object": me.caller()["path"]}})
 
 
+@takes(optional={"post": "the name or the path of a post, to read it with its comments and likes; without it the last posts"} | BACK)
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Read posts, or with a `post`, given by its name or path, that post and its `comments` and `likes`. Which of them,
     and `before` in the result, is as for `_read_back`; comments and likes are counted together."""
@@ -186,6 +196,7 @@ def _create_in_post(me: Any, name: str, fields: dict[str, Any], event: str | Non
     me.create(name, _comment_or_like(fields | {"time": me.time(), "previous": own["last"]}, me.id(".."), me.id()))
 
 
+@takes(optional=BACK)
 def _read_components(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     found, before = _read_back(me, arguments)
     kinds = [(one.pop("kind"), one) for one in found]
@@ -227,6 +238,7 @@ def _read_back(me: Any, arguments: dict[str, Any]) -> tuple[list[dict[str, Any]]
     return found[::-1], None
 
 
+@takes()
 def _read_one(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     return {name: value for name, value in me.content().items()
             if name in ("kind", "participant", "content", "time", "state", "reason", "previous")}

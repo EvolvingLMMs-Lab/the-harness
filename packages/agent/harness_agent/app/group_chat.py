@@ -24,8 +24,8 @@ from __future__ import annotations
 from typing import Any
 
 # A group is read, and a message in it kept, as in a conversation of the chat.
-from harness_agent.app.chat import MESSAGE, RECEIVED, SENDING, _read_conversation, _read_message, _settle
-from harness_agent.app.component import ANYONE, Component, having, native, only
+from harness_agent.app.chat import CONTENT, MESSAGE, MESSAGES, RECEIVED, SENDING, _read_conversation, _read_message, _settle
+from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "group_chat"
@@ -39,6 +39,8 @@ NOT_JOINED = "not joined"
 JOINING = "joining"
 LEAVING = "leaving"
 _IN = (JOINED, LEAVING)
+
+GROUP = {"group": '{"platform": text, "group": text}'}  # what the programs take that is a group
 
 
 def group_name(group: Any) -> str:
@@ -69,12 +71,14 @@ def _message(fields: dict[str, Any], group_chat: str) -> dict[str, Any]:
 # Programs of the group chat.
 
 
+@takes(GROUP | CONTENT)
 def _send(me: Any, arguments: dict[str, Any]) -> str:
     """Send one message in a `group`: `content`, which is named fields with the `text`. Gives the path of the message."""
     return me.call(_known(me, arguments["group"]), "send",
                    {"content": arguments["content"], "sender": {"object": me.caller()["path"]}})
 
 
+@takes(GROUP, MESSAGES)
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Read messages of a `group`, and the `state` of the group; the rest is as for `_read_conversation`."""
     asked = dict(arguments)
@@ -82,6 +86,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"state": NOT_JOINED, "messages": [], "before": None} if me.path(name) is None else me.call(name, "read", asked)
 
 
+@takes(GROUP)
 def _join(me: Any, arguments: dict[str, Any]) -> str:
     """Join a `group`. Gives the path of the group."""
     name = _group_of(me, arguments["group"])
@@ -89,6 +94,7 @@ def _join(me: Any, arguments: dict[str, Any]) -> str:
     return me.path(name)
 
 
+@takes(GROUP)
 def _leave(me: Any, arguments: dict[str, Any]) -> str:
     """Leave a `group`. Gives the path of the group."""
     name = _known(me, arguments["group"])
@@ -206,6 +212,7 @@ def _create_message(me: Any, own: dict[str, Any], content: Any, sender: dict[str
     return me.path(str(number))
 
 
+@takes(optional=MESSAGES)
 def _read_group(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     own = me.content()
     return {name: own[name] for name in ("state", "reason") if name in own} | _read_conversation(me, arguments)

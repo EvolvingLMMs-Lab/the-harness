@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from harness_agent.world.backends import Native
+from harness_agent.world.backends import Native, takes  # noqa: F401  (`takes` is for the components)
 
 # Who may call a program, as the permissions of an object say it.
 ANYONE: dict[str, bool] = {"*": True}

@@ -18,7 +18,7 @@ import heapq
 from datetime import datetime, timedelta
 from typing import Any
 
-from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only
+from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only, takes
 from harness_agent.app.exchange import created_for, event_key, participant_name, remembering
 from harness_agent.world.events import CLOCK_EVENT, check_time
 
@@ -35,6 +35,12 @@ REPEATS = {"daily": 1, "weekly": 7}  # the days from one time to the next
 
 READ = 50  # entries at once, if the reader does not say
 READ_AT_MOST = 100
+
+# What the programs take that several have.
+ENTRY = {"entry": "the path of an entry"}
+TEXT = {"text": "text"}
+TIME = {"time": "seconds since the epoch"}
+REPEAT = {"repeat": '"daily", "weekly" or null'}
 
 
 def _calendar(app: str) -> dict[str, Any]:
@@ -81,6 +87,7 @@ def _around(first: float, repeat: str | None, now: float) -> tuple[float | None,
 # Programs of the calendar.
 
 
+@takes(TEXT | TIME, REPEAT)
 def _create(me: Any, arguments: dict[str, Any]) -> str:
     """Create an entry: `text`, `time`, and `repeat`, which is "daily", "weekly" or None. Gives the path of the entry."""
     given, creator = _asked(me, arguments)
@@ -97,6 +104,7 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     return me.path(name)
 
 
+@takes(ENTRY, TEXT | TIME | REPEAT)
 def _change(me: Any, arguments: dict[str, Any]) -> None:
     """Change an `entry`, given by its path: `text`, `time`, `repeat`; what is left out stays. With another time the
     entry is planned again."""
@@ -112,6 +120,7 @@ def _change(me: Any, arguments: dict[str, Any]) -> None:
     me.call(name, "plan", given)
 
 
+@takes(ENTRY)
 def _remove(me: Any, arguments: dict[str, Any]) -> None:
     """Remove an `entry`, given by its path. What it waited for is gone with it."""
     given, _ = _asked(me, arguments)
@@ -122,6 +131,11 @@ def _remove(me: Any, arguments: dict[str, Any]) -> None:
     me.remove(name)
 
 
+@takes(optional={
+    "from": "only at this time or later, in seconds since the epoch",
+    "until": "only before this time",
+    "after": "what the result before this one gave as `after`",
+    "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"})
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The entries with a time in a range, the earliest first: not before `from`, and before `until`; at most `limit`,
     and only those that follow `after`. Each is there once, with its path as `entry` and its first time in the range as
@@ -219,6 +233,7 @@ def _times(time: float, repeat: str | None) -> list[Any]:
 # Programs of an entry.
 
 
+@takes()
 def _read_entry(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     """The fields of the entry. `due` is the last time it came due at, `next` the one it waits for; None if there is none."""
     own = me.content()

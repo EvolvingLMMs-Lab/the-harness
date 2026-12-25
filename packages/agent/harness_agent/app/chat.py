@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from harness_agent.app.component import ANYONE, Component, having, native, only
+from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "chat"
@@ -25,6 +25,13 @@ SENDING = "sending"
 
 READ = 50  # messages at once, if the reader does not say
 READ_AT_MOST = 100
+
+# What the programs take that several have.
+PARTICIPANT = {"participant": '{"platform": text, "account": text}'}
+CONTENT = {"content": '{"text": text}, and other named fields'}
+MESSAGES = {"since": "only what came after this time, in seconds since the epoch",
+            "before": "only messages with a lower number than this",
+            "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
 
 
 def _chat(app: str) -> dict[str, Any]:
@@ -44,12 +51,14 @@ def _message(fields: dict[str, Any], chat: str) -> dict[str, Any]:
 # Programs of the chat.
 
 
+@takes(PARTICIPANT | CONTENT)
 def _send(me: Any, arguments: dict[str, Any]) -> str:
     """Send one message: `participant`, `content`, which is named fields with the `text`. Gives the path of the message."""
     name = _conversation_with(me, arguments["participant"])
     return me.call(name, "send", {"content": arguments["content"], "sender": {"object": me.caller()["path"]}})
 
 
+@takes(PARTICIPANT, MESSAGES)
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Read messages of the conversation with a `participant`; the rest is as for `_read_conversation`."""
     asked = dict(arguments)
@@ -106,6 +115,7 @@ def _create_message(me: Any, content: Any, sender: dict[str, str], state: str, e
     return me.path(str(number))
 
 
+@takes(optional=MESSAGES)
 def _read_conversation(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The last messages, the earliest of them first: at most `limit`, only those after the time `since`, and only
     those with a lower number than `before`. `before` in the result is what to give for those that precede, None if
@@ -135,6 +145,7 @@ def _read_conversation(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 # Programs of a message.
 
 
+@takes()
 def _read_message(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     return {name: value for name, value in me.content().items() if name in ("sender", "content", "time", "state", "reason")}
 

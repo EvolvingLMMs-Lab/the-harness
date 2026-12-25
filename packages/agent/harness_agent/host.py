@@ -2497,8 +2497,8 @@ def showcase(server, body):
 
 def world(server, body):
     """GET {identity, path?, offset?, limit?}: an object of the agent's world (default: the top level) as it is: its path, the names
-    of the objects in it from the `offset`th on (`next`: the offset of what follows), its programs and its content, long
-    values cut short. Executes nothing."""
+    of the objects in it from the `offset`th on (`next`: the offset of what follows), its programs, what they take
+    (`parameters`) and its content, long values cut short. Executes nothing."""
     from harness_agent.world import WorldError
 
     found = _life(server, body)

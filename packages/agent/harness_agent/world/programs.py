@@ -486,9 +486,10 @@ class Own:
         return self._world.path(self._world.location(self._execution.object))
 
     @_operation
-    def programs(self, path: str = ".") -> list[str]:
-        """The names of the programs of the object at a path."""
-        return self._world.programs(self._at(path))
+    def programs(self, path: str = ".", *, parameters: bool = False) -> list[str] | dict[str, dict[str, Any] | None]:
+        """The names of the programs of the object at a path. With `parameters`, for each name what the program takes,
+        `{"required": bool, "about": text}` by the name of the argument, or None if nothing says it."""
+        return self._world.programs(self._at(path), parameters=parameters)
 
 
 class NativeOwn(Own):

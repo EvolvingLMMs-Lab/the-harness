@@ -25,7 +25,7 @@ from datetime import time as time_of_day
 from math import inf
 from typing import Any
 
-from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only
+from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only, takes
 from harness_agent.app.exchange import created_for, event_key, participant_name, remembering
 from harness_agent.app.tasks import defaults
 from harness_agent.world.backends import is_text
@@ -65,6 +65,15 @@ def _task(fields: dict[str, Any], tasks: str) -> dict[str, Any]:
 # Programs of the tasks.
 
 
+@takes({"text": "what is to be done; with `delivers`, a word on what was made, which can be left out"}, {
+    "target": "a path the task has a link to",
+    "assigned_to": 'the only one who can claim it: {"object": path} or {"platform": text, "account": text}',
+    "done_when": '{"object": path, "program": name}: it is completed by this call; without, by acceptance of what is delivered',
+    "appears": "a time, in seconds since the epoch",
+    "open_until": "a time, in seconds since the epoch",
+    "deliver_within": "seconds after the claim",
+    "attached": '{"name": name, "content": fields}: an object that is created at the top level when the task is completed',
+    "delivers": "the path of the task you claimed, which this one delivers; besides it only `text` and `target`"})
 def _create(me: Any, arguments: dict[str, Any]) -> str:
     """Create a task: its `text`. Also, where it is not to be as `defaults` says: the `target`, a path the task contains a
     link to; `assigned_to`, the only participant who can claim it; `done_when`, `{"object": path, "program": name}`,
@@ -84,6 +93,7 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     return me.path(number)
 
 
+@takes({"task": "the path of a task"})
 def _claim(me: Any, arguments: dict[str, Any]) -> None:
     """Claim the `task` at a path."""
     who, asked = _participant(me, arguments)
@@ -108,6 +118,10 @@ def _claim(me: Any, arguments: dict[str, Any]) -> None:
     _change(me, own, number, task["claim"]["until"] if task["done_when"] and task["attached"] else None)
 
 
+@takes(optional={
+    "task": "the path of a task, to read everything about it; without it the tasks that concern you",
+    "after": "what the result before this one gave as `after`",
+    "limit": f"how many at most, up to {defaults.READ_AT_MOST}; {defaults.READ} if not given"})
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The tasks that concern the reader now: those assigned to it, claimed by it, created by it and open to all, in this
     order, each group in the order they were created; none that has not appeared or has ended. At most `limit`, and

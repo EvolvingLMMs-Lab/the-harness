@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from harness_agent.app.component import ANYONE, Component, having, native, only
+from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import exchanged
 
 NAME = "terminal"
@@ -46,6 +46,7 @@ def _terminal(app: str) -> dict[str, Any]:
         receive=(native("terminal.receive"), only(app)))
 
 
+@takes({"command": "text"}, {"seconds": f"how long it may take, up to {SECONDS_AT_MOST}; {SECONDS} if not given"})
 def _execute(me: Any, arguments: dict[str, Any]) -> int:
     """Execute a `command`, for at most so many `seconds`. Gives its number, by which `read` tells what became of it."""
     _check(arguments, "command", "seconds")
@@ -65,6 +66,10 @@ def _execute(me: Any, arguments: dict[str, Any]) -> int:
     return number
 
 
+@takes(optional={
+    "number": "of one command, to read all of it with its output; without it the last commands are listed",
+    "before": "of the list: only commands with a lower number than this",
+    "limit": f"of the list: how many at most, up to {KEPT}; {READ} if not given"})
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Everything that is known of the command with a `number`. Without one the last `commands`, the earliest of them first
     and without their output: at most `limit`, and only those with a lower number than `before`. `before` in the result is

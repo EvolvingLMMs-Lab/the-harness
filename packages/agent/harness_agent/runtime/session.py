@@ -498,7 +498,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "world": (
-        "Act in your world: list the objects somewhere with their programs (default: your current location), move one step "
+        "Act in your world: list the objects somewhere with their programs and what these take (default: your current location), move one step "
         "(an adjacent object's name, or .. ), call a program of the object at a path, or wait for an external event about an object.",
         {
             "type": "object",
