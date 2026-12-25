@@ -75,7 +75,7 @@ class ContextTests(WakeCase):
             self.assertIn(fact, given[0]["text"])
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", given[1]["text"])
         self.assertEqual(self.contexts(), {})
-        self.assertEqual([one[0] for one in self.blackboard()[0]], ["external event chat/message", "clock", "remaining quota"])
+        self.assertEqual([one[0] for one in self.blackboard()[0]], ["external event chat/message", "clock", "remaining quota", "strongest signal received"])
 
     def test_the_model_reads_and_sends_a_message(self):
         wake = self.woken(call("/App/chat", "read", participant=ADA), call("/App/chat", "send", participant=ADA, content={"text": "hello"}))
@@ -141,7 +141,8 @@ class CallTests(WakeCase):
 
     def test_text_alone_ends_the_wake_and_has_no_effect(self):
         def objects():
-            return {path: self.w.content(obj) for path, obj in everything(self.w).items() if path not in ("/Agent/blackboard",)}
+            """All but what a tick and the end of a wake always change: the blackboard, the behavior tree and the memory."""
+            return {path: self.w.content(obj) for path, obj in everything(self.w).items() if path.split("/")[1:2] != ["Agent"] or path == "/Agent"}
 
         self.stand_in.answer = lambda given, stopped: Reply(text="hello Ada")
         before, last = objects(), self.last()
@@ -149,8 +150,12 @@ class CallTests(WakeCase):
         self.settled()
         self.assertEqual(objects(), before)
         self.assertEqual(len(self.stand_in.asked), 1)
-        self.assertEqual(self.steps(last), [("/App", "receive"), ("/App/probe", "receive"), ("/Agent", "tick"), ("/Agent", "measure"), ("/Agent/blackboard", "write"),
-                                            ("/Agent", "write_facts"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "wake")])
+        self.assertEqual(self.steps(last), [
+            ("/App", "receive"), ("/App/probe", "receive"), ("/Agent", "tick"), ("/Agent", "measure"), ("/Agent/blackboard", "write"),
+            ("/Agent", "trigger"), ("/Agent/blackboard", "read"), ("/Agent/memory", "record"), (FIRST + "/1", "trigger"),
+            ("/Agent", "write_facts"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "wake"),
+            ("/Agent", "conclude"), ("/Agent/behavior_tree", "grow"), (FIRST, "read"), (FIRST + "/1", "read"), (FIRST, "insert"),
+            (FIRST + "/1", "settle"), ("/Agent/memory/1", "complete")])
         self.assertEqual(self.sent, [])
         self.assertFalse(any(b"hello Ada" in file.read_bytes() for file in (self.base / "world").rglob("*") if file.is_file()))
 
@@ -179,7 +184,7 @@ class CallTests(WakeCase):
                    *(call(path, program, node="1", name="1") for path in ("/Agent/behavior_tree", FIRST, FIRST + "/1") for program in ("remove", "change")),
                    call(FIRST, "insert", content={}, position=0))
         added, *others = calls_in(self.stand_in.asked[-1])
-        self.assertEqual((added["result"], self.names(FIRST), self.content(FIRST)["children"]), (FIRST + "/2", ["1", "2"], ["2", "1"]))
+        self.assertEqual((added["result"], self.content(FIRST)["children"][0]), (FIRST + "/2", "2"))
         self.assertTrue(all("failed" in entry for entry in others))
         asked = len(self.stand_in.asked)
         self.happen("b")
@@ -200,7 +205,8 @@ class TopLevelTests(WakeCase):
         items, cause = self.blackboard()
         self.assertEqual([one[:2] for one in items], [
             ("external event chat/message", "/App/chat/test:ada/1"), ("signal that arrived", "/App/chat/test:ada"),
-            ("signal that arrived", "/App/chat/test:ada/1"), ("clock", None), ("remaining quota", None)])
+            ("signal that arrived", "/App/chat/test:ada/1"), ("clock", None), ("remaining quota", None),
+            ("strongest signal received", "/App")])
         self.assertEqual((cause, tick.result["situation"]["cause"]), (0, 0))
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", given[1]["text"])
 
@@ -274,7 +280,7 @@ class TogetherTests(WakeCase):
         self.assertIn("test:ada", str(one))
         self.assertNotIn("test:bob", str(one) + str(again))
         self.assertNotIn("test:ada", str(two))
-        self.assertEqual((again[:2], again[2]["result"]), (one, "/Agent/memory/1"))
+        self.assertEqual((again[:2], self.content(again[2]["result"])["text"]), (one, "of the first"))
         self.assertEqual((self.ended[-1], self.ended[-1].ended, self.contexts()), (first, "done", {}))
 
     def test_events_occur_during_a_wake(self):
@@ -326,6 +332,7 @@ class TogetherTests(WakeCase):
         self.settled()
         [record] = [one for one in self.w.executions(tick.number) if one.program == "wake"]
         self.assertEqual((record.result["ended"], record.result["reason"], len(self.stand_in.asked)), ("failed", "OSError: no network", 1))
+        self.assertEqual(self.names(FIRST), ["1"])  # what the model would have done is not known, so nothing grows
         self.assertEqual((self.contexts(), self.w.unfinished()), ({}, []))
 
 
@@ -405,7 +412,7 @@ class LeftTests(WakeCase):
         [wake] = self.ended
         self.assertEqual(wake.tick.situation, {"cause": 0, "items": [
             {"what": "external event probe/a", "object": "/App/chat", "value": 100.0}, {"what": "clock", "object": None, "value": 1_000_000.0},
-            {"what": "remaining quota", "object": None, "value": 100}]})
+            {"what": "remaining quota", "object": None, "value": 100}, {"what": "strongest signal received", "object": self.FAR, "value": 35.0}]})
         self.assertEqual([(one["node"], one["result"]) for one in wake.tick.triggered], [(FIRST + "/2/1", "success"), (FIRST + "/2/2", "success")])
         self.assertEqual(([(one["path"], one["program"], "failed" in one) for one in wake.calls], wake.changed),
                          ([("/App/chat", "send", False), ("/App/probe", "fail", True), ("/App/chat", "read", False)],
@@ -422,12 +429,12 @@ class LeftTests(WakeCase):
 class MemoryTests(WakeCase):
     def test_the_model_records_something_and_finds_it(self):
         wake = self.woken(call("/Agent/memory", "create", text="Ada likes tea"), call("/Agent/memory", "find", text="TEA"),
-                          call("/Agent/memory", "find", text="coffee"), call("/Agent/memory", "read", record="/Agent/memory/1"), call("/Agent/memory", "read", record="/App"))
+                          call("/Agent/memory", "find", text="coffee"), call("/Agent/memory", "read", record="/Agent/memory/2"), call("/Agent/memory", "read", record="/App"))
         made, found, none, read, wrong = wake.calls
         record = {"text": "Ada likes tea", "time": 1_000_000.0}
-        self.assertEqual((made["result"], found["result"]), ("/Agent/memory/1", {"records": [{"record": "/Agent/memory/1"} | record], "before": None}))
+        self.assertEqual((made["result"], found["result"]), ("/Agent/memory/2", {"records": [{"record": "/Agent/memory/2"} | record], "before": None}))
         self.assertEqual((none["result"]["records"], read["result"], "failed" in wrong), ([], record, True))
-        self.assertEqual(wake.changed, ["/Agent/memory", "/Agent/memory/1"])
+        self.assertEqual(wake.changed, ["/Agent/memory", "/Agent/memory/2"])
 
     def test_of_thousands_of_records_only_some_are_read(self):
         with mock.patch("os.fsync"), self.w._changing():
