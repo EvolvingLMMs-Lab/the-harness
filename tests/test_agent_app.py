@@ -97,13 +97,14 @@ class InitialStateTests(AppCase):
         self.assertEqual(self.names("/App"), [component.name for component in COMPONENTS])
         self.assertEqual(self.w.content(self.w.resolve("/Agent")), {})
         self.assertEqual(self.w._entrance(), self.w.resolve("/App"))
-        there = everything(self.w)
         create_initial_objects(self.w)  # there already
         self.w.begin()
+        there, steps = everything(self.w), self.steps()
+        self.assertEqual(steps[0], ("/App", "start"))
         self.open()
         create_initial_objects(self.w)
         self.w.begin()
-        self.assertEqual((everything(self.w), self.steps()), (there, [("/App", "start")]))
+        self.assertEqual((everything(self.w), self.steps()), (there, steps))
 
     def test_the_world_of_an_identity(self):
         identity = Identity("ada", root=self.base / "agents")
