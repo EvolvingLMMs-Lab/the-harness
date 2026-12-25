@@ -1,0 +1,68 @@
+"""Why a program is executed, and the events it can wait for.
+
+After the startup of a world's initial objects a program is executed for one of two reasons: a program that
+is being executed calls it, or an event it waits for occurs. What an object waits for is a part of its
+content, the field `waits`: a list of `{"event": kind, "program": name}`, for a clock event with `"time"`.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from harness_agent.world.backends import Refused
+
+if TYPE_CHECKING:
+    from harness_agent.world.objects import WorldObject
+
+EXTERNAL_EVENT = "external event"  # comes into the world through the app
+CLOCK_EVENT = "clock event"  # the clock of the world reaches a time
+SIGNAL = "signal"  # arrives at a location
+EVENTS = (EXTERNAL_EVENT, CLOCK_EVENT, SIGNAL)
+
+
+def check_event(event: Any) -> None:
+    if event not in EVENTS:
+        raise Refused(f"there is no event {event!r}; the events are {', '.join(EVENTS)}")
+
+
+def check_time(time: Any) -> None:
+    if type(time) is not int and not (type(time) is float and math.isfinite(time)):
+        raise Refused(f"a time is a finite number, not {time!r}")
+
+
+def waiting_for(event: Any, program: Any, time: Any = None) -> dict[str, Any]:
+    """One wait as it is written in a content."""
+    check_event(event)
+    if event == CLOCK_EVENT:
+        check_time(time)
+        return {"event": event, "program": program, "time": time}
+    if time is not None:
+        raise Refused(f"only a {CLOCK_EVENT} is waited for with a time")
+    return {"event": event, "program": program}
+
+
+@dataclass(frozen=True)
+class Startup:
+    """The cause of an execution: the world began with the object."""
+
+
+@dataclass(frozen=True)
+class Event:
+    """The cause of an execution: an event the object waited for. The arguments hold what came with it."""
+
+    kind: str
+
+
+@dataclass(frozen=True)
+class Call:
+    """The cause of an execution: the execution that called the program."""
+
+    number: int
+    object: WorldObject
+    path: str
+    program: str
+
+
+Cause = Startup | Event | Call

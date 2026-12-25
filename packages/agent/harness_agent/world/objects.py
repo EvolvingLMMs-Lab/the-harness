@@ -1,4 +1,4 @@
-"""Objects, containment, paths, current locations, links, and the execution of programs.
+"""Objects, containment, paths, current locations, links, startup, events, and the execution of programs.
 
 An object is a stretch of storage. An object can contain objects; each object is contained in exactly
 one object or stands at the top level, so a world is a tree. A path names an object by going from the
@@ -15,9 +15,13 @@ least number of steps from the one to the other.
 A world belongs to one agent and one folder on disk. Two worlds share nothing: there is no list of
 worlds, and an object of one is refused by the other.
 
-A world changes only while a program of one of its objects is executed. An execution begun from outside
-takes effect together with everything it causes, or not at all. The one exception is the state a world
-begins with, `World.initial_state`, which is over with the first execution.
+A world is given its initial objects, `World.initial_state`, and then begins, `World.begin`: each of them
+whose content names a program under `startup` has it executed. From then on a program is executed for two
+reasons only. A program that is being executed calls it, or an event its object waits for occurs. Every event
+comes in through `World.event_occurred`; the world looks for none by itself and has no clock of its own.
+
+A world changes only while a program of one of its objects is executed. An execution for a startup or an event
+takes effect together with everything it causes by calls, or not at all, whatever becomes of the others.
 
 In every signature below, `None` in place of an object means the top level.
 """
@@ -35,10 +39,16 @@ from typing import Any
 
 from harness_agent.world.backends import (Backend, NoSuchObject, NoSuchProgram, Refused, WorkDirectory, WorldError,
                                           WorldStore)
-from harness_agent.world.programs import PARAMETERS, Execution, ExecutionTree, Stopped
+from harness_agent.world.events import CLOCK_EVENT, SIGNAL, Cause, Event, Startup, check_event, check_time
+from harness_agent.world.programs import PARAMETERS, Execution, ExecutionTree, Stopped, copied
 from harness_agent.world.sandbox import source_error
 
 _LOG = logging.getLogger(__name__)
+_NOT_GIVEN: Any = object()  # `None` is the top level
+
+
+class _NotAwaited(Exception):
+    """What a program was to be executed for is no longer waited for."""
 
 
 @dataclass(frozen=True)
@@ -63,7 +73,7 @@ class World:
     that opens the world, and only for storage that nothing but this world changes; an open world
     has no operation that attaches more.
 
-    What begins with an underscore changes the world or serves an execution. It is for `programs.Own`.
+    What begins with an underscore changes the world or serves an execution. It is for this package alone.
     """
 
     TOP_LEVEL = "/"  # the top level as a current location written in a content; an object is written as its id
@@ -84,7 +94,7 @@ class World:
                 if self._own.component(self._own.top, name) is not None:
                     raise Refused(f"the world already has an object named {name!r} at the top level")
             with self._own.transaction():  # undoes what a crash cut short
-                self._begin()
+                self._begin_change()
                 self._rollback()
         except BaseException:
             self.close()
@@ -101,8 +111,84 @@ class World:
 
     # Changes.
 
-    def execute(self, obj: WorldObject, program: str, arguments: Mapping[str, Any] | None = None) -> Any:
-        """Execute a program of an object, from outside the world, and return its result.
+    def begin(self) -> None:
+        """The world begins: the program that an initial object names under `startup` is executed, one object after
+        another. A world begins once, so in one that has begun this does nothing, except for the startups that a
+        crash kept from being executed. A startup that fails is logged and changes nothing."""
+        if not self._own.begun():
+            with self._changing():
+                if not self._own.begun():  # nor has another opening of it begun it meanwhile
+                    self._own.begin_world([(WorldObject(self._id, name, key).id, program)
+                                           for name, backend in self._backends() for key, program in backend.startups()])
+        for id, program in self._own.startups_left():
+            def take(id: str = id) -> None:
+                if not self._own.take_startup(id):
+                    raise _NotAwaited
+
+            self._awaken(Startup(), self._named(id), program, {}, take, once=True)
+
+    def event_occurred(self, event: str, value: Any = None, *, location: WorldObject | None = _NOT_GIVEN) -> None:
+        """An event occurred: every program that waits for it is executed with `{"event": event, "value": value}`.
+        This is the only way from outside to have a program executed.
+
+        `event` is one of `EVENTS`, `value` what comes with it. The value of a clock event is the time the clock
+        shows, and it reaches every wait for that time or an earlier one. A signal, and nothing else, has the
+        `location` it arrived at, and reaches the objects whose current location that is.
+
+        Which programs those are is settled at once, for all of them. They are then executed one after another, in
+        the order their objects were created, each as a change of its own: a later one finds what the earlier ones
+        did, and one that fails is logged, changes nothing and keeps no other from being executed. One whose object
+        was removed or has cancelled the wait before its turn is left out. What begins to wait meanwhile waits for
+        the next event. A wait for a clock event is over with the execution, whether or not that failed.
+        """
+        check_event(event)
+        if event == CLOCK_EVENT:
+            check_time(value)
+        if (location is _NOT_GIVEN) == (event == SIGNAL):
+            raise Refused("a signal, and no other event, has a location it arrived at")
+        if not self._own.begun():
+            raise Refused("this world has not begun")
+        arguments = {"event": event, "value": copied(value)}
+        with self._own.reading():
+            if event == SIGNAL:
+                self._container_key(location)  # it exists
+            awaited = [(obj, wait) for obj, wait in self._waiting() if wait["event"] == event
+                       and (event != CLOCK_EVENT or wait["time"] <= value)
+                       and (event != SIGNAL or self.location(obj) == location)]
+        for obj, wait in awaited:
+            def take(obj: WorldObject = obj, wait: dict[str, Any] = wait) -> None:
+                try:
+                    waits = self._waits(obj)
+                except NoSuchObject:
+                    raise _NotAwaited from None
+                if wait not in waits:
+                    raise _NotAwaited
+                if event == CLOCK_EVENT:
+                    self._set_waits(obj, [other for other in waits if other != wait])
+
+            self._awaken(Event(event), obj, wait["program"], arguments, take, once=event == CLOCK_EVENT)
+
+    def _awaken(self, cause: Cause, obj: WorldObject, program: str, arguments: Mapping[str, Any],
+                take: Callable[[], None], *, once: bool) -> None:
+        """Execute a program for a startup or an event. `take` is called as part of the same change: it raises
+        `_NotAwaited` when there is nothing to execute any more, and if this happens only `once`, notes that it did."""
+        try:
+            self._execute_program(cause, obj, program, arguments, take)
+        except _NotAwaited:
+            pass
+        except WorldError as err:
+            _LOG.warning("%s: %r was not executed: %s", cause, program, err)
+            if once:
+                try:
+                    with self._changing():
+                        take()
+                except _NotAwaited:
+                    pass
+
+    def _execute_program(self, cause: Cause, obj: WorldObject, program: str, arguments: Mapping[str, Any],
+                         first: Callable[[], None] = lambda: None) -> Any:
+        """Execute a program of an object as one change, which begins with `first`, and return its result. Only
+        `begin` and `event_occurred` lead here.
 
         `permissions` is about objects that call, so it does not apply here; it does to every call this causes.
         Raises `WorldError` when a program on the way fails or something is refused. Whatever is raised, the
@@ -111,8 +197,11 @@ class World:
         tree = ExecutionTree(self, 0)
         try:
             with self._changing():
+                if not self._own.begun():
+                    raise Refused("this world has not begun")
+                first()
                 tree = ExecutionTree(self, self._own.last_execution() + 1)
-                result = tree.execute(None, obj, program, {} if arguments is None else arguments)
+                result = tree.execute(cause, obj, program, arguments)
                 self._own.record([(execution.number, execution.text()) for execution in tree.executions])
         except Stopped as stopped:
             _LOG.info("no effect: %s", tree.failure)
@@ -127,10 +216,10 @@ class World:
     @contextmanager
     def initial_state(self) -> Iterator[Callable[..., WorldObject]]:
         """Only for the state a world begins with: gives `create(container, name, content)`, which creates an
-        object without an execution. Refused once a program was executed in this world. The state is there when
-        the block ends, or none of it if the block raises."""
+        object without an execution. Refused once this world has begun. The state is there when the block ends,
+        or none of it if the block raises."""
         with self._changing():
-            if self._own.last_execution():
+            if self._own.begun():
                 raise Refused("this world has begun: it changes only by the execution of programs")
             over = False
 
@@ -149,7 +238,7 @@ class World:
         """One change of the world as a whole, over all its storage: committed at the end, or undone."""
         with self._own.transaction():
             try:
-                self._begin()
+                self._begin_change()
                 yield
                 self._own.commit()  # decides: before it everything is undone, after it nothing is
             except BaseException:
@@ -158,7 +247,7 @@ class World:
             for backend in self._attached.values():
                 backend.commit()
 
-    def _begin(self) -> None:
+    def _begin_change(self) -> None:
         number = self._own.changes() + 1
         for name, backend in self._attached.items():
             backend.begin(self._undo / name.encode("utf-8", "surrogatepass").hex(), number)
@@ -176,6 +265,10 @@ class World:
             raise Refused("the content of an object is named fields")
         if content.get("location") is not None:
             raise Refused("the current location of a new object is its container")
+        if content.get("waits") is not None:
+            raise Refused("a new object waits for nothing: only its own programs make it wait for an event")
+        if not isinstance(content.get("startup"), (str, type(None))):
+            raise Refused("the field 'startup' is the name of a program")
         backend, key = self._container_key(container)
         if container is None and name in self._attached:
             raise Refused(f"the name {name!r} is taken")
@@ -188,7 +281,31 @@ class World:
         backend = self._backend(obj.backend)
         if content.get("location") != backend.location(obj.key):
             raise Refused("the current location changes only by a move; keep the field 'location' as it is")
-        backend.change(obj.key, content)
+        waits = backend.waits(obj.key)
+        if content.get("waits") != waits:
+            raise Refused("what an object waits for changes only by its `wait` and `cancel_wait`; "
+                          "keep the field 'waits' as it is")
+        backend.change(obj.key, content if waits is None else {**content, "waits": waits})
+
+    def _wait(self, obj: WorldObject, wait: dict[str, Any]) -> bool:
+        """Have an object wait for an event. False if it already does."""
+        self._program(obj, wait["program"])  # it has one
+        waits = self._waits(obj)
+        if wait in waits:
+            return False
+        self._set_waits(obj, [*waits, wait])
+        return True
+
+    def _cancel_wait(self, obj: WorldObject, wait: dict[str, Any]) -> None:
+        waits = self._waits(obj)
+        if wait not in waits:
+            raise Refused(f"{self.path(obj)!r} does not wait for {wait!r}")
+        self._set_waits(obj, [other for other in waits if other != wait])
+
+    def _set_waits(self, obj: WorldObject, waits: list[dict[str, Any]]) -> None:
+        content = self.content(obj)
+        content.pop("waits", None)
+        self._backend(obj.backend).change(obj.key, content | {"waits": waits} if waits else content)
 
     def _move(self, obj: WorldObject, step: str) -> bool:
         """Move an object by one step: `..` or the name of an adjacent object. False if it is at the top level
@@ -264,7 +381,7 @@ class World:
 
     def _distance(self, start: WorldObject | None, goal: WorldObject | None) -> int | None:
         links = {WorldObject(self._id, name, key)
-                 for name, backend in (("", self._own), *self._attached.items()) for key in backend.links()}
+                 for name, backend in self._backends() for key in backend.links()}
         ways: defaultdict[WorldObject | None, list[WorldObject | None]] = defaultdict(list)
         known: set[WorldObject | None] = {None}
 
@@ -298,6 +415,23 @@ class World:
                     steps[there] = steps[here] + 1
                     ahead.append(there)
         return None
+
+    def earliest_awaited_time(self) -> float | None:
+        """The earliest time that an object waits for the clock to reach; None if none waits for the clock."""
+        with self._own.reading():
+            return min((wait["time"] for _, wait in self._waiting() if wait["event"] == CLOCK_EVENT), default=None)
+
+    def _waiting(self) -> Iterator[tuple[WorldObject, dict[str, Any]]]:
+        """Every wait of every object."""
+        for name, backend in self._backends():
+            for key in backend.waiting():
+                obj = WorldObject(self._id, name, key)
+                for wait in self._waits(obj):
+                    yield obj, wait
+
+    def _waits(self, obj: WorldObject) -> list[dict[str, Any]]:
+        self._entry(obj)
+        return self._backend(obj.backend).waits(obj.key) or []
 
     def content(self, obj: WorldObject) -> dict[str, Any]:
         """The content of an object: named fields, those that its storage keeps."""
@@ -396,6 +530,10 @@ class World:
         if name not in self._attached:
             raise NoSuchObject(f"nothing is attached as {name!r}")
         return self._attached[name]
+
+    def _backends(self) -> Iterator[tuple[str, Backend]]:
+        yield "", self._own
+        yield from self._attached.items()
 
     def _container_key(self, container: WorldObject | None) -> tuple[str, str]:
         """The backend and key of a container that exists."""

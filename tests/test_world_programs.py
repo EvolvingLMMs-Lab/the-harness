@@ -17,10 +17,10 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.world import (Failed, NoSuchObject, NoSuchProgram, Refused, WorkDirectory, World, WorldError,
+from harness_agent.world import (EXTERNAL_EVENT, Event, Failed, NoSuchObject, NoSuchProgram, Refused, WorkDirectory, World, WorldError,
                                  programs)
 from harness_agent.world.sandbox import source_error
-from test_world_objects import WorldCase, everything
+from test_world_objects import WorldCase, everything, execute
 
 CALL = "def run(me, a):\n    return me.call(a['path'], a['program'], a.get('with'))"
 PUT = """
@@ -61,9 +61,10 @@ class ProgramCase(WorldCase):
 
     def refused(self, kind, obj, program, arguments=None, saying=""):
         """The execution fails, and the disk and the records are as they were."""
+        self.w.begin()
         before = self.disk(), len(self.records())
         with self.assertRaisesRegex(kind, saying):
-            self.w.execute(obj, program, arguments)
+            execute(self.w, obj, program, arguments)
         self.assertEqual((self.disk(), len(self.records())), before)
 
 
@@ -72,7 +73,7 @@ class ExecutionTests(ProgramCase):
         [a] = self.begin(a=having(fields={"n": 2, "text": GET}, double=source("return me.content()['n'] * 2 + a['more']"),
                                   broken="def run(me, a) return 1", other="def go(): pass", number=7))
         self.assertEqual(self.w.programs(a), ["double"])
-        self.assertEqual(self.w.execute(a, "double", {"more": 1}), 5)
+        self.assertEqual(execute(self.w, a, "double", {"more": 1}), 5)
         for name in ("missing", "text", "n", "broken", "other", "number", "programs", None, 7):
             with self.subTest(name=name):
                 self.refused(NoSuchProgram, a, name)
@@ -81,9 +82,9 @@ class ExecutionTests(ProgramCase):
         a, b = self.begin(a=having(call=CALL), b=having(fields={"x": 1}, put=PUT))
         asked = {"path": "/b", "program": "get", "with": {"field": "x"}}
         self.refused(NoSuchProgram, a, "call", asked)
-        self.w.execute(b, "put", {"field": "programs", "value": {"put": PUT, "get": GET}})
+        execute(self.w, b, "put", {"field": "programs", "value": {"put": PUT, "get": GET}})
         self.assertEqual(self.w.programs(b), ["put", "get"])
-        self.assertEqual(self.w.execute(a, "call", asked), 1)
+        self.assertEqual(execute(self.w, a, "call", asked), 1)
 
     def test_every_change_has_a_record_and_nothing_else_writes(self):
         a, b = self.begin(a=having(call=CALL), b=having(
@@ -105,12 +106,13 @@ class ExecutionTests(ProgramCase):
                 ("top", {}, "created", "/t"), ("drop", {"name": "n"}, "removed", "/b/n"),
                 ("leave", {}, "removed", "/b")):
             before = {at: (obj, self.w.content(obj)) for at, obj in everything(self.w).items()}
-            self.w.execute(a, "call", {"path": "../b", "program": program, "with": arguments})
+            execute(self.w, a, "call", {"path": "../b", "program": program, "with": arguments})
             after = {at: (obj, self.w.content(obj)) for at, obj in everything(self.w).items()}
             self.assertEqual({at for at in before | after if before.get(at) != after.get(at)}, {path})
             outer, inner = self.records()[len(seen):]
             seen += [outer, inner]
-            self.assertEqual((outer.cause, outer.object, outer.program, outer.changed), (None, a, "call", []))
+            self.assertEqual((outer.cause, outer.object, outer.program, outer.changed),
+                             (Event(EXTERNAL_EVENT), a, "call", []))
             self.assertEqual((inner.cause.number, inner.cause.object, inner.cause.path, inner.cause.program),
                              (outer.number, a, "/a", "call"))
             self.assertEqual((inner.object, inner.path, inner.program, inner.arguments), (b, "/b", program, arguments))
@@ -121,7 +123,7 @@ class ExecutionTests(ProgramCase):
             self.assertEqual(list(again.executions()), seen)
             self.assertEqual(list(again.executions(after=8)), seen[8:])
 
-    def test_the_initial_state_ends_with_the_first_execution(self):
+    def test_the_initial_state_ends_when_the_world_begins(self):
         with self.assertRaises(ZeroDivisionError), self.w.initial_state() as create:
             create(None, "a"), create(self.w.resolve("/work"), "f", {"data": b"x"})
             1 / 0
@@ -133,7 +135,7 @@ class ExecutionTests(ProgramCase):
         self.begin(b=None)
         with self.assertRaises(Refused):
             create(None, "late")
-        self.w.execute(a, "go")
+        self.w.begin()
         still = self.disk()
         with self.assertRaises(Refused), self.w.initial_state():
             self.fail("the world has begun")
@@ -143,7 +145,7 @@ class ExecutionTests(ProgramCase):
         [a] = self.begin(a=having(echo=source("a['list'].append(4)\nreturn a"), pair=source("return (1, 2)"),
                                   me=source("return me"), deep=source("x = []\nfor _ in range(60):\n    x = [x, x]\nreturn x")))
         given = {"list": [1, None, True, 2.5], "$bytes": b"\x00\xff", "$": {"$bytes": "text"}, "s": "\ud800"}
-        self.assertEqual(self.w.execute(a, "echo", given), given | {"list": [1, None, True, 2.5, 4]})
+        self.assertEqual(execute(self.w, a, "echo", given), given | {"list": [1, None, True, 2.5, 4]})
         self.assertEqual(given["list"], [1, None, True, 2.5])
         [record] = self.records()
         self.assertEqual(record.arguments, given)
@@ -201,7 +203,7 @@ class OwnContentOnlyTests(ProgramCase):
             with self.subTest(text):
                 self.refused(WorldError, a, f"p{number}")
         self.assertEqual(self.w.content(b), kept)
-        self.w.execute(a, "call", {"path": "/b", "program": "put", "with": {"field": "x", "value": 2}})
+        execute(self.w, a, "call", {"path": "/b", "program": "put", "with": {"field": "x", "value": 2}})
         self.assertEqual(self.w.content(b), kept | {"x": 2})
 
     def test_what_a_program_is_given_is_a_copy(self):
@@ -214,7 +216,7 @@ class OwnContentOnlyTests(ProgramCase):
             mine['list'].append(3)
         """)), b=having(fields={"list": [1]}, get=GET, keep=source("a['list'].append(9)")))
         before = self.w.content(a), self.w.content(b)
-        self.w.execute(a, "go")
+        execute(self.w, a, "go")
         self.assertEqual((self.w.content(a), self.w.content(b)), before)
         self.assertEqual([record.arguments for record in self.records()][2], {"list": [1, 2]})
 
@@ -223,10 +225,10 @@ class OwnContentOnlyTests(ProgramCase):
         a, box = self.begin(a=having(call=CALL, force=source("me.create(a['path'] + '/n')"),
                                      own=source("me.create('n')")), box=having(add=add))
         asked = {"path": "/box", "program": "add", "with": {"name": "n", "text": "hi"}}
-        self.w.execute(a, "call", asked)
+        execute(self.w, a, "call", asked)
         self.assertEqual(self.w.content(self.w.resolve("/box/n")), {"text": "hi"})
         self.refused(Refused, a, "force", {"path": "/box"})
-        self.w.execute(a, "own")
+        execute(self.w, a, "own")
         self.assertEqual([name for name, _ in self.w.components(box)], ["n"])  # its own object went into itself
         self.assertEqual([name for name, _ in self.w.components(a)], ["n"])
 
@@ -235,7 +237,7 @@ class OwnContentOnlyTests(ProgramCase):
             return [me.path(), me.path('../b'), me.path('/none'), me.path('/'), me.id('/b'), me.id('/none'),
                     me.components('/'), me.components('/work'), me.components(), me.programs('/b'), me.programs('/work/notes.txt')]
         """)), b=having(fields={"x": 1}, put=PUT, bad="x"))
-        self.assertEqual(self.w.execute(a, "look"), [
+        self.assertEqual(execute(self.w, a, "look"), [
             "/a", "/b", None, "/", b.id, None, ["a", "b", "work"], ["notes.txt", "src"], [], ["put"], ["read", "write"]])
 
     def test_a_program_that_never_ends_is_stopped(self):
@@ -271,25 +273,25 @@ class PermissionTests(ProgramCase):
     def test_absolute_and_relative_paths_reach_a_program(self):
         a, _, b = self.three()
         for path in ("/b", "../b", "../a/../b", "/b/."):
-            self.assertEqual(self.w.execute(a, "call", {"path": path} | self.GET_X), 1)
+            self.assertEqual(execute(self.w, a, "call", {"path": path} | self.GET_X), 1)
         for path in ("/", "/none", "b", ""):
             self.refused(WorldError, a, "call", {"path": path} | self.GET_X)
 
     def test_an_object_can_refuse_one_other(self):
         a, c, b = self.three()
         asked = {"path": "/b"} | self.GET_X
-        self.w.execute(b, "forbid", {"program": "get", "who": "/a"})
+        execute(self.w, b, "forbid", {"program": "get", "who": "/a"})
         self.refused(Refused, a, "call", asked, "does not let '/a' call 'get'")
-        self.assertEqual(self.w.execute(c, "call", asked), 1)
-        self.w.execute(a, "call", {"path": "/b", "program": "put", "with": {"field": "y", "value": 1}})  # another program
+        self.assertEqual(execute(self.w, c, "call", asked), 1)
+        execute(self.w, a, "call", {"path": "/b", "program": "put", "with": {"field": "y", "value": 1}})  # another program
         # Through a third object it is that object that calls.
-        self.assertEqual(self.w.execute(a, "call", {"path": "/c", "program": "call", "with": asked}), 1)
+        self.assertEqual(execute(self.w, a, "call", {"path": "/c", "program": "call", "with": asked}), 1)
 
     def test_an_object_can_let_only_one_other_call(self):
         with self.w.initial_state() as create:
             a, c = create(None, "a", having(call=CALL)), create(None, "c", having(call=CALL))
             create(None, "b", having({"get": {"*": False, a.id: True}}, {"x": 1}, get=GET))
-        self.assertEqual(self.w.execute(a, "call", {"path": "/b"} | self.GET_X), 1)
+        self.assertEqual(execute(self.w, a, "call", {"path": "/b"} | self.GET_X), 1)
         self.refused(Refused, c, "call", {"path": "/b"} | self.GET_X)
 
     def test_only_its_own_programs_change_what_an_object_allows(self):
@@ -297,14 +299,14 @@ class PermissionTests(ProgramCase):
         opened = {"field": "permissions", "value": {}}
         for program, arguments in (("put", opened), ("forbid", {"program": "get", "who": "/c"})):
             self.refused(Refused, a, "call", {"path": "/b", "program": program, "with": arguments})
-        self.w.execute(b, "put", {"field": "permissions", "value": {"get": {"*": False}, "put": {a.id: True, "*": False}}})
+        execute(self.w, b, "put", {"field": "permissions", "value": {"get": {"*": False}, "put": {a.id: True, "*": False}}})
         self.refused(Refused, c, "call", {"path": "/b", "program": "put", "with": opened})
-        self.w.execute(a, "call", {"path": "/b", "program": "put", "with": opened})
-        self.assertEqual(self.w.execute(c, "call", {"path": "/b"} | self.GET_X), 1)
+        execute(self.w, a, "call", {"path": "/b", "program": "put", "with": opened})
+        self.assertEqual(execute(self.w, c, "call", {"path": "/b"} | self.GET_X), 1)
 
     def test_whoever_creates_an_object_gives_its_first_permissions_and_has_no_other_part_in_it(self):
         [a] = self.begin(a=having(call=CALL, make=source("me.create('n', a)")))
-        self.w.execute(a, "make", having({"get": {"*": False}}, {"x": 1}, get=GET))
+        execute(self.w, a, "make", having({"get": {"*": False}}, {"x": 1}, get=GET))
         self.refused(Refused, a, "call", {"path": "n"} | self.GET_X)
 
     def test_an_object_that_takes_the_place_of_another_is_another_object(self):
@@ -312,9 +314,9 @@ class PermissionTests(ProgramCase):
             old = create(None, "old", having(call=CALL, leave=source("me.remove()")))
             create(None, "b", having({"get": {"*": False, old.id: True}}, {"x": 1}, get=GET))
             maker = create(None, "maker", having(make=source("me.create_at_top_level('old', a)")))
-        self.assertEqual(self.w.execute(old, "call", {"path": "/b"} | self.GET_X), 1)
-        self.w.execute(old, "leave")
-        self.w.execute(maker, "make", having(call=CALL))
+        self.assertEqual(execute(self.w, old, "call", {"path": "/b"} | self.GET_X), 1)
+        execute(self.w, old, "leave")
+        execute(self.w, maker, "make", having(call=CALL))
         self.refused(Refused, self.w.resolve("/old"), "call", {"path": "/b"} | self.GET_X)
 
     def test_permissions_that_cannot_be_read_allows_nothing(self):
@@ -324,7 +326,7 @@ class PermissionTests(ProgramCase):
                     a = create(None, "a", having(call=CALL))
                     create(None, "b", having(permissions, {"x": 1}, get=GET))
                 with self.assertRaises(Refused):
-                    world.execute(a, "call", {"path": "/b"} | self.GET_X)
+                    execute(world, a, "call", {"path": "/b"} | self.GET_X)
 
     def test_the_default_is_kept_in_one_place(self):
         a, _, _ = self.three()
@@ -335,8 +337,8 @@ class PermissionTests(ProgramCase):
         with mock.patch.object(programs, "allowed_when_unwritten", lambda caller, called, program: False):
             for asked in calls:
                 self.refused(Refused, a, "call", asked, "does not let")
-            self.assertEqual(self.w.execute(note, "read"), b"hello")  # no object calls here
-        self.assertEqual([self.w.execute(a, "call", asked) for asked in calls], [1, b"hello", None, 1])
+            self.assertEqual(execute(self.w, note, "read"), b"hello")  # no object calls here
+        self.assertEqual([execute(self.w, a, "call", asked) for asked in calls], [1, b"hello", None, 1])
 
 
 class AllOrNothingTests(ProgramCase):
@@ -374,7 +376,7 @@ class AllOrNothingTests(ProgramCase):
                 1 / 0
         """)))
         self.refused(Failed, a, "fill", {"fail": True})
-        self.w.execute(a, "fill", {"fail": False})
+        execute(self.w, a, "fill", {"fail": False})
         self.assertEqual(len(list(self.w.components(a))), 400)
 
     def test_calls_go_only_so_deep(self):
@@ -384,7 +386,7 @@ class AllOrNothingTests(ProgramCase):
                 me.call('.', 'down', {'left': a['left'] - 1})
         """)
         [a] = self.begin(a=having(down=down))
-        self.w.execute(a, "down", {"left": programs.CALL_DEPTH - 1})
+        execute(self.w, a, "down", {"left": programs.CALL_DEPTH - 1})
         self.assertEqual(len(self.records()), programs.CALL_DEPTH)
         self.refused(Refused, a, "down", {"left": programs.CALL_DEPTH}, "inside one another")
 
@@ -398,12 +400,12 @@ class FileTests(ProgramCase):
         [a] = self.begin(a=having(call=CALL, force=source("me.change({'data': 'x'.encode()})")))
         note = self.w.resolve("/work/notes.txt")
         self.assertEqual(self.w.programs(note), ["read", "write"])
-        self.w.execute(a, "call", {"path": "/work/notes.txt", "program": "write", "with": {"data": b"new\r\n"}})
+        execute(self.w, a, "call", {"path": "/work/notes.txt", "program": "write", "with": {"data": b"new\r\n"}})
         self.assertEqual((self.dir / "notes.txt").read_bytes(), b"new\r\n")
         outer, inner = self.records()
         self.assertEqual((inner.cause.object, inner.object, inner.arguments), (a, note, {"data": b"new\r\n"}))
         self.assertEqual([(change.how, change.object) for change in inner.changed], [("changed", note)])
-        self.assertEqual(self.w.execute(note, "read"), b"new\r\n")
+        self.assertEqual(execute(self.w, note, "read"), b"new\r\n")
         self.refused(Refused, a, "force")
         for wrong in ({}, {"data": "text"}, {"data": None}):
             self.refused(WorldError, note, "write", wrong)
@@ -417,17 +419,18 @@ class FileTests(ProgramCase):
             me.call('/work', 'create', {'name': 'src', 'data': 'a file now'.encode()})
             me.call('/work/src', 'die')
         """)))
+        self.w.begin()
         self.w.close()
         before = self.disk()
         script = textwrap.dedent("""
             import os, sys
-            from harness_agent.world import World, WorkDirectory
+            from harness_agent.world import EXTERNAL_EVENT, Event, World, WorkDirectory
             class Dying(WorkDirectory):
                 FILE_PROGRAMS = WorkDirectory.FILE_PROGRAMS | {"die": lambda me, a: sys.argv[3] == "inside" and os._exit(9)}
                 def commit(self):
                     os._exit(9)
             world = World(sys.argv[1], attached={"work": Dying(sys.argv[2])})
-            world.execute(world.resolve("/a"), "all")
+            world._execute_program(Event(EXTERNAL_EVENT), world.resolve("/a"), "all", {})
         """)
         for moment in ("inside", "committed"):
             with self.subTest(moment):

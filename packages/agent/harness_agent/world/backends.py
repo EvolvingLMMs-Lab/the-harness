@@ -96,6 +96,15 @@ class Backend(Protocol):
     def location(self, key: str) -> str | None:
         """What the content says about the object's current location: `World.TOP_LEVEL` or an id; None if nothing."""
 
+    def waits(self, key: str) -> list[dict[str, Any]] | None:
+        """What the content says about the events the object waits for (`events`); None if nothing."""
+
+    def waiting(self) -> Iterator[str]:
+        """The key of every object that waits for an event, found without reading the other objects."""
+
+    def startups(self) -> Iterator[tuple[str, str]]:
+        """The key of every object whose content names a program to execute when the world begins, and the name."""
+
     def link(self, key: str) -> Any:
         """What the content of a link points to, an id; None if the object is not a link."""
 
@@ -119,7 +128,9 @@ class WorldStore:
 
     Content is JSON. The field `programs` holds the object's programs by name, each the text of its source;
     the field `permissions` says who may call them. The field `location` holds the object's current location, only
-    while that is not its container; an object with a field `link` is a link to the object with that id.
+    while that is not its container; an object with a field `link` is a link to the object with that id. The
+    field `startup` names the program to execute when the world begins with the object; `waits` holds the events
+    the object waits for (`events`).
 
     A change is one SQLite transaction. Reading writes nothing to the disk, and neither does a transaction
     that is rolled back: hence a rollback journal, not a write-ahead log.
@@ -129,7 +140,7 @@ class WorldStore:
     """
 
     top = "0"
-    FORMAT = 4
+    FORMAT = 5
     PAGE = 256
 
     def __init__(self, file: Path | str) -> None:
@@ -148,15 +159,19 @@ class WorldStore:
                             name      TEXT NOT NULL,
                             content   TEXT NOT NULL,
                             link      INTEGER NOT NULL DEFAULT 0, -- whether the content has the field `link`
+                            waits     INTEGER NOT NULL DEFAULT 0, -- and the field `waits`
                             UNIQUE (container, name),
                             CHECK ((id = 0) = (container IS NULL))
                         )"""
                     )
                     self._db.execute("CREATE INDEX objects_in_order ON objects (container, id)")
                     self._db.execute("CREATE INDEX links ON objects (id) WHERE link = 1")
+                    self._db.execute("CREATE INDEX waiting ON objects (id) WHERE waits = 1")
                     self._db.execute("INSERT INTO objects (id, container, name, content) VALUES (0, NULL, '', '{}')")
-                    self._db.execute("CREATE TABLE changes (count INTEGER NOT NULL)")
-                    self._db.execute("INSERT INTO changes VALUES (0)")
+                    self._db.execute("CREATE TABLE world (changes INTEGER NOT NULL, begun INTEGER NOT NULL)")
+                    self._db.execute("INSERT INTO world VALUES (0, 0)")
+                    # The startups still to be executed: the id of the object and, as JSON, the program.
+                    self._db.execute("CREATE TABLE startups (object TEXT PRIMARY KEY, program TEXT NOT NULL)")
                     self._db.execute("CREATE TABLE executions (number INTEGER PRIMARY KEY, record TEXT NOT NULL)")
                     self._db.execute(f"PRAGMA user_version={self.FORMAT}")
                     self._db.execute("COMMIT")
@@ -198,17 +213,34 @@ class WorldStore:
 
     def changes(self) -> int:
         """How many changes were committed."""
-        return self._row("SELECT count FROM changes")[0]
+        return self._row("SELECT changes FROM world")[0]
 
     def begin(self, folder: Path, number: int) -> None:
         pass  # `transaction` has begun it
 
     def commit(self) -> None:
-        self._db.execute("UPDATE changes SET count = count + 1")
+        self._db.execute("UPDATE world SET changes = changes + 1")
         self._db.execute("COMMIT")
 
     def rollback(self) -> None:
         pass  # leaving `transaction` does it
+
+    def begun(self) -> bool:
+        return bool(self._row("SELECT begun FROM world")[0])
+
+    def begin_world(self, startups: list[tuple[str, str]]) -> None:
+        """The world has begun; what is left to do for it are these startups, each an object's id and a program."""
+        self._db.execute("UPDATE world SET begun = 1")
+        self._db.executemany("INSERT INTO startups VALUES (?, ?)", [(id, json.dumps(name)) for id, name in startups])
+
+    def startups_left(self) -> list[tuple[str, str]]:
+        with self._lock:
+            rows = self._db.execute("SELECT object, program FROM startups ORDER BY rowid").fetchall()
+        return [(id, json.loads(name)) for id, name in rows]
+
+    def take_startup(self, id: str) -> bool:
+        """Whether this startup was still left; it no longer is."""
+        return self._db.execute("DELETE FROM startups WHERE object = ?", (id,)).rowcount == 1
 
     def executions(self, after: int, limit: int) -> list[tuple[int, str]]:
         """The number and record of the executions after a number, in order."""
@@ -270,15 +302,32 @@ class WorldStore:
         return self.content(key).get("link")
 
     def links(self) -> Iterator[str]:
+        for id, in self._pages("SELECT id FROM objects WHERE link = 1 AND id > ? ORDER BY id LIMIT ?"):
+            yield str(id)
+
+    def waits(self, key: str) -> list[dict[str, Any]] | None:
+        return self.content(key).get("waits")
+
+    def waiting(self) -> Iterator[str]:
+        for id, in self._pages("SELECT id FROM objects WHERE waits = 1 AND id > ? ORDER BY id LIMIT ?"):
+            yield str(id)
+
+    def startups(self) -> Iterator[tuple[str, str]]:
+        for id, content in self._pages("SELECT id, content FROM objects WHERE id > ? ORDER BY id LIMIT ?"):
+            if (program := json.loads(content).get("startup")) is not None:
+                yield str(id), program
+
+    def _pages(self, query: str) -> Iterator[tuple]:
+        """The rows of a query, read a page at a time. It takes the id to go on after, which begins each row,
+        and how many rows to give."""
         last = 0
         while True:
             with self._lock:
-                page = self._db.execute("SELECT id FROM objects WHERE link = 1 AND id > ? ORDER BY id LIMIT ?",
-                                        (last, self.PAGE)).fetchall()
-            for (last,) in page:
-                yield str(last)
+                page = self._db.execute(query, (last, self.PAGE)).fetchall()
+            yield from page
             if len(page) < self.PAGE:
                 return
+            last = page[-1][0]
 
     @staticmethod
     def _text(content: Mapping[str, Any]) -> str:
@@ -290,13 +339,17 @@ class WorldStore:
             raise Refused("the content is not JSON: it would not read back the same")
         return text
 
+    @staticmethod
+    def _flags(content: Mapping[str, Any]) -> tuple[bool, bool]:
+        return content.get("link") is not None, content.get("waits") is not None
+
     def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
         if not _is_text(name):
             raise Refused(f"the name {name!r} is not valid text")
         text = self._text(content)
         try:
-            made = self._db.execute("INSERT INTO objects (container, name, content, link) VALUES (?, ?, ?, ?)",
-                                    (int(key), name, text, content.get("link") is not None)).lastrowid
+            made = self._db.execute("INSERT INTO objects (container, name, content, link, waits) "
+                                    "VALUES (?, ?, ?, ?, ?)", (int(key), name, text, *self._flags(content))).lastrowid
         except sqlite3.IntegrityError as err:
             if err.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
                 raise Refused(f"the name {name!r} is taken") from None
@@ -304,8 +357,8 @@ class WorldStore:
         return str(made)
 
     def change(self, key: str, content: Mapping[str, Any]) -> None:
-        self._db.execute("UPDATE objects SET content = ?, link = ? WHERE id = ?",
-                         (self._text(content), content.get("link") is not None, int(key)))
+        self._db.execute("UPDATE objects SET content = ?, link = ?, waits = ? WHERE id = ?",
+                         (self._text(content), *self._flags(content), int(key)))
 
     def remove(self, key: str) -> None:
         self._db.execute(
@@ -408,7 +461,8 @@ class WorkDirectory:
 
     A file has the programs `read()` and `write(data)`, a directory `create(name, data)`, which makes a
     directory when there is no data, and `remove(name)`. Files have no place for a word on who may call them,
-    for a current location other than their container, or for what a link of the world points to.
+    for a current location other than their container, for what a link of the world points to, for a startup, or
+    for events to wait for.
 
     What a change removes waits in the directory `HELD` until the change is committed. `HELD` is no object.
     """
@@ -512,6 +566,11 @@ class WorkDirectory:
 
     def links(self) -> Iterator[str]:
         return iter(())
+
+    def waits(self, key: str) -> None:
+        return None
+
+    waiting = startups = links
 
     @staticmethod
     def _data(content: Mapping[str, Any]) -> bytes | None:

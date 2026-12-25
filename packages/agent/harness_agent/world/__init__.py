@@ -1,21 +1,30 @@
-"""One agent's world: its objects, what contains what, paths, locations, links, and the programs that change it."""
+"""One agent's world: its objects, what contains what, paths, locations, links, the events they
+wait for, and the programs that change it."""
 
 from __future__ import annotations
 
 from harness_agent.world.backends import (Backend, Failed, NoSuchObject, NoSuchProgram, Refused, WorkDirectory,
                                           WorldError, WorldStore)
+from harness_agent.world.events import CLOCK_EVENT, EVENTS, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Startup
 from harness_agent.world.objects import World, WorldObject, open_world
-from harness_agent.world.programs import Cause, Changed, Execution
+from harness_agent.world.programs import Changed, Execution
 
 __all__ = [
+    "CLOCK_EVENT",
+    "EVENTS",
+    "EXTERNAL_EVENT",
+    "SIGNAL",
     "Backend",
+    "Call",
     "Cause",
     "Changed",
+    "Event",
     "Execution",
     "Failed",
     "NoSuchObject",
     "NoSuchProgram",
     "Refused",
+    "Startup",
     "WorkDirectory",
     "World",
     "WorldError",

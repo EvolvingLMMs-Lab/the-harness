@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.world.backends import Failed, NoSuchObject, Refused, WorldError
+from harness_agent.world.events import Call, Cause, Event, Startup, waiting_for
 from harness_agent.world.sandbox import SandboxAbort, load_source
 
 if TYPE_CHECKING:
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
 
 PARAMETERS = ("me", "arguments")  # of `run` in a program that is source
 CALL_DEPTH = 32  # executions inside one another, the first included
-STEPS = 200_000  # of source, in one execution from outside the world and all it calls
+STEPS = 200_000  # of source, in one execution for an event or a startup and all it calls
 VALUE_SIZE = 200_000  # in one value handed from one program to another
 ANYONE = "*"
 
@@ -98,14 +99,18 @@ def _read(value: Any) -> Any:
     return value
 
 
-@dataclass(frozen=True)
-class Cause:
-    """The execution that called the program."""
+def _cause_written(cause: Cause) -> list[Any]:
+    if isinstance(cause, Call):
+        return ["call", cause.number, cause.object.id, cause.path, cause.program]
+    return ["event", cause.kind] if isinstance(cause, Event) else ["startup"]
 
-    number: int
-    object: WorldObject
-    path: str
-    program: str
+
+def _cause_read(written: list[Any], named: Callable[[str], WorldObject]) -> Cause:
+    what, *rest = written
+    if what == "call":
+        number, obj, path, program = rest
+        return Call(number, named(obj), path, program)
+    return Event(*rest) if what == "event" else Startup()
 
 
 @dataclass(frozen=True)
@@ -122,7 +127,7 @@ class Execution:
     """One finished execution of a program. Paths are those of the time."""
 
     number: int
-    cause: Cause | None  # None: it was begun from outside the world
+    cause: Cause
     object: WorldObject
     path: str
     program: str
@@ -131,10 +136,9 @@ class Execution:
     changed: list[Changed] = field(default_factory=list)
 
     def text(self) -> str:
-        cause = self.cause
         try:
             return json.dumps({
-                "cause": cause and [cause.number, cause.object.id, cause.path, cause.program],
+                "cause": _cause_written(self.cause),
                 "object": self.object.id,
                 "path": self.path,
                 "program": self.program,
@@ -149,9 +153,8 @@ class Execution:
     def from_text(cls, number: int, text: str, named: Callable[[str], WorldObject]) -> Execution:
         """`named` gives the object with an id."""
         row = json.loads(text)
-        cause = row["cause"]
         return cls(
-            number, cause and Cause(cause[0], named(cause[1]), cause[2], cause[3]),
+            number, _cause_read(row["cause"], named),
             named(row["object"]), row["path"], row["program"], _read(row["arguments"]), _read(row["result"]),
             [Changed(how, named(obj), path) for how, obj, path in row["changed"]],
         )
@@ -163,7 +166,7 @@ class Stopped(BaseException):
 
 
 class ExecutionTree:
-    """One execution begun from outside the world, with every execution it causes."""
+    """One execution for a startup or an event, with every execution it causes by calls."""
 
     def __init__(self, world: World, first: int) -> None:
         self._world = world
@@ -184,18 +187,20 @@ class ExecutionTree:
         if self._steps > STEPS:
             raise self.stop(Failed(f"more than {STEPS} steps"))
 
-    def execute(self, cause: Execution | None, obj: WorldObject, name: str, arguments: Mapping[str, Any]) -> Any:
+    def call(self, caller: Execution, obj: WorldObject, name: str, arguments: Mapping[str, Any]) -> Any:
+        """Execute a program because another one calls it, if the called object allows that."""
+        if not allows(self._world._permissions(obj), caller.object, obj, name):
+            raise Refused(f"{self._world.path(obj)!r} does not let {caller.path!r} call {name!r}")
+        return self.execute(Call(caller.number, caller.object, caller.path, caller.program), obj, name, arguments)
+
+    def execute(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any]) -> Any:
         world = self._world
         path = world.path(obj)
         if self._depth >= CALL_DEPTH:
             raise Refused(f"more than {CALL_DEPTH} executions inside one another")
-        if cause is not None and not allows(world._permissions(obj), cause.object, obj, name):
-            raise Refused(f"{path!r} does not let {cause.path!r} call {name!r}")
         program = world._program(obj, name)
         execution = Execution(
-            self._first + len(self.executions),
-            cause and Cause(cause.number, cause.object, cause.path, cause.program),
-            obj, path, name, copied(dict(arguments)),
+            self._first + len(self.executions), cause, obj, path, name, copied(dict(arguments)),
         )
         self.executions.append(execution)
         self._depth += 1
@@ -292,7 +297,23 @@ class Own:
     @_operation
     def call(self, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
         """Execute a program of the object at a path and return its result."""
-        return self._tree.execute(self._execution, self._at(path), program, {} if arguments is None else arguments)
+        return self._tree.call(self._execution, self._at(path), program, {} if arguments is None else arguments)
+
+    @_operation
+    def wait(self, event: str, program: str, time: float | None = None) -> None:
+        """From now on this object waits for an event, an "external event", a "clock event" or a "signal", and
+        when it occurs this program of the object is executed with `{"event": event, "value": value}`. A clock
+        event is waited for with a time and occurs once; the others are waited for until `cancel_wait`. A signal
+        occurs for this object when it arrives at its current location. The field `waits` of the content shows
+        what the object waits for. Waiting twice for the same is waiting once."""
+        if self._world._wait(self._execution.object, waiting_for(event, program, time)):
+            self._did("changed", self._execution.object, self._execution.path)
+
+    @_operation
+    def cancel_wait(self, event: str, program: str, time: float | None = None) -> None:
+        """This object no longer waits for what it asked for with the same words."""
+        self._world._cancel_wait(self._execution.object, waiting_for(event, program, time))
+        self._did("changed", self._execution.object, self._execution.path)
 
     @_operation
     def path(self, path: str = ".") -> str | None:
