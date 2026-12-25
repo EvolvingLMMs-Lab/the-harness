@@ -48,6 +48,7 @@ from harness_agent.places.chats import MAIN
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Life
 from harness_agent.memory.state import Identity
+from world_entries import opened
 from harness_external_agents.tool_bridge import (
     DEFAULT_MAX_TOOL_SCHEMA_BYTES,
     HostToolServer,
@@ -115,7 +116,7 @@ class TestSingleVoiceRoomHandoff(unittest.TestCase):
         if start:
             life.start()
             _wait_for(lambda: "commons" in life.places and life.places["commons"].online)
-        return life
+        return opened(life)
 
     def test_01_private_send_routes_handoff_without_direct_post(self):
         commons = self._track(CommonsSpace(self.root / "commons-1"))

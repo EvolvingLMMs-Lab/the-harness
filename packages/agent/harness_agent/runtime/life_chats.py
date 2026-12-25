@@ -1600,6 +1600,8 @@ class _LifeChatsMixin:
         origin = meta.get("title") or src.place or chat
         formatted = f"[{origin}] {text[:1200]}"
         self.chats.record(parent, "reply", text=formatted, from_chat=chat, from_place=src.place, from_scope=src.label)
+        if parent == MAIN:
+            self._deliver(parent, formatted)
         return {"posted": True, "parent": parent, "from_scope": src.label}
 
     def _is_chat_active(self, cid: str) -> bool:

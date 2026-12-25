@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import NOT_SENT, SENT, exchange, exchanged
-from harness_agent.app.chat import MESSAGE, _message
+from harness_agent.app.chat import KEPT, MESSAGE, _message
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Call, Event, WorldError
 from test_agent_app import AppCase
 from test_world_objects import execute
@@ -125,6 +125,19 @@ class ReceivingTests(ChatCase):
         for wrong in ("", 7, ["e1"]):
             with self.subTest(wrong):
                 self.refused(exchanged("chat", MESSAGE, id=wrong, **hi))
+
+    def test_what_was_said_in_an_earlier_world(self):
+        self.begin()
+        self.comes(ADA, "now")
+        kept = [{"sender": ADA, "content": {"text": "then"}, "time": 7, "state": "received",
+                 "event": exchange.event_key({"kind": MESSAGE, "participant": ADA, "id": "e1"})},
+                {"sender": {"object": "/caller"}, "content": {"text": "too"}, "time": 8, "state": "not sent", "reason": "offline"}]
+        self.external("chat", KEPT, content={"participant": ADA, "messages": kept})
+        self.assertEqual((self.texts()[0], self.states(), self.sent), (["now", "then", "too"], ["received", "received", "not sent"], []))
+        self.assertEqual([self.content(f"/App/chat/mail:ada/{number}")["time"] for number in (1, 2, 3)], [100, 7, 8])
+        self.external("chat", MESSAGE, participant=ADA, content={"text": "then"}, id="e1")  # it came before
+        self.assertEqual(len(self.names("/App/chat/mail:ada")), 3)
+        self.refused(exchanged("chat", KEPT, participant=ADA, content={"participant": BOB, "messages": kept}))
 
     def test_what_is_remembered_of_events_is_of_a_limited_size(self):
         self.begin()

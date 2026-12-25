@@ -15,7 +15,11 @@ A participant is `{"object": path}` in this world and `{"platform": text, "accou
 claims is the object that calls, or for an external event the participant it is from, in no case what an argument says.
 
 External events for the tasks: `CREATE`, whose content is what `create` is given, and `CLAIM` with the task as the
-`object`. The object of each is the task. The tasks send nothing out.
+`object`. The object of each is the task. The tasks send nothing out. `KEPT`, which no participant can bring about, has the
+tasks of an earlier world, which take the place of those there are: `{"own": the content of the object of the tasks, "waits":
+what it waited for}` first, and then, as often as it takes, `{"tasks": {number: {"content": content, "links": {name: path},
+"nowhere": {name: path}}}}`, the lower numbers first. The records of that world are not in this one, so a claim there has `done`, the
+call that completed the task.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ from harness_agent.world.events import CLOCK_EVENT, check_time
 NAME = "tasks"
 CREATE = "create"
 CLAIM = "claim"
+KEPT = "kept"
 AGENT = "/Agent"  # whose the tasks are that the App itself creates
 
 # The states of a task.
@@ -142,6 +147,9 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     """Take what an external event brought: the same as a call, for the participant it is from. Gives its kind and the
     task."""
+    if value["kind"] == KEPT and value["participant"] is None:
+        _keep(me, value["content"])
+        return {"kind": KEPT, "object": me.path()}
     participant_name(value["participant"])
     event = None
     if value["kind"] == CREATE:
@@ -157,6 +165,22 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     if event is not None:
         me.change(remembering(me.content(), event, _number(me, made)))
     return {"kind": value["kind"], "object": me.path(value["object"]) if made is None else made}
+
+
+def _keep(me: Any, kept: dict[str, Any]) -> None:
+    if "own" in kept:
+        own = me.content()
+        for wait in own.pop("waits", None) or ():
+            me.cancel_wait(**wait)
+        for number in me.components():
+            me.remove(number)
+        me.change(me.content() | kept["own"])
+        for wait in kept["waits"]:
+            me.wait(**wait)
+    for number, task in kept.get("tasks", {}).items():
+        me.create(number, _task(task["content"], me.id()))
+        if links := {name: me.id(path) or path for name, path in task["links"].items()} | task["nowhere"]:
+            me.call(number, "point", links)
 
 
 def _start(me: Any, _arguments: dict[str, Any]) -> None:
@@ -351,12 +375,15 @@ def _groups(me: Any, own: dict[str, Any]) -> list[float]:
 
 def _completed(me: Any, group: list[dict[str, Any]]) -> float:
     """When a group of the introduction was completed; infinite if it is not."""
-    done = [_first_call(me, call, {"participant": {"object": AGENT}, "time": None, "after": 0, "until": None}) for call in group]
+    done = [_first_call(me, call, {"participant": {"object": AGENT}, "time": None, "after": call.get("after", 0), "until": None,
+                                   "done": call.get("done")}) for call in group]
     return max((_or(first["time"], -inf) for first in done), default=-inf) if all(done) else inf
 
 
 def _first_call(me: Any, done_when: dict[str, Any], claim: dict[str, Any]) -> dict[str, Any] | None:
-    """The first call that completes what was claimed, from the records of executions."""
+    """The first call that completes what was claimed, from the records of executions, or as an earlier world had it."""
+    if claim.get("done"):
+        return claim["done"]
     path, who = done_when["object"], claim["participant"]["object"]
     if me.id(path) is None or me.id(who) is None:
         return None
@@ -426,6 +453,12 @@ def _position(after: Any) -> tuple[int, int]:
     return LISTS.index(name), int(number)
 
 
+def done_by_call(me: Any, number: str) -> dict[str, Any] | None:
+    """The call that completed a task, for who looks at the world from outside as with `shown`; None if none did."""
+    task = me.content(number)
+    return _first_call(me, task["done_when"], task["claim"]) if task["done_when"] and task["claim"] else None
+
+
 def _all_of(me: Any, path: str, task: dict[str, Any], state: str, done: Any, groups: list[float]) -> dict[str, Any]:
     if task["group"] is not None:
         appears = groups[task["group"] - 1]
@@ -433,7 +466,30 @@ def _all_of(me: Any, path: str, task: dict[str, Any], state: str, done: Any, gro
     del task["group"]
     if task["claim"]:
         del task["claim"]["after"]
+        task["claim"].pop("done", None)  # it is `done` besides
     return {"task": path, "state": state, "done": done} | task
+
+
+def shown(me: Any, participant: dict[str, str]) -> list[dict[str, Any]]:
+    """Every task that has appeared, in the order they were created, with its state now, for a participant that looks at them from
+    outside: `claimable` says whether it could claim the task. `me` reads as in a program; nothing is changed, and what
+    is attached to a completed task is not created by this."""
+    own = me.content()
+    groups, found = _groups(me, own), []
+    for number in me.components():
+        task = me.content(number)
+        state, _ = _judged(me, own, task, groups)
+        if state == NOT_APPEARED:
+            continue
+        appeared = _appears(me, own, task, groups)
+        # One that was claimed and not delivered in time is open again.
+        claim = task["claim"] if state in (CLAIMED, COMPLETED) else None
+        found.append({"task": me.path(number), "text": task["text"], "state": state, "creator": task["creator"],
+                      "claimed_by": claim and claim["participant"], "assigned_to": task["assigned_to"], "delivers": task["delivers"],
+                      "appeared": None if appeared in (inf, -inf) else appeared,
+                      "claimable": state == OPEN and task["assigned_to"] in (None, participant)
+                      and not (task["done_when"] and "object" not in participant)})
+    return found
 
 
 # Changes.

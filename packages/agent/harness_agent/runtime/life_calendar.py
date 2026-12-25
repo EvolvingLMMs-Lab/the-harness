@@ -403,21 +403,25 @@ class LifeCalendar:
             if (folder / name).is_file():
                 os.replace(folder / name, folder / f"{name}.moved")
 
-    def bring_from(self, aside: Path) -> None:
-        """Create the entries of a world that was put aside in this one, as far as they can be read."""
+    def bring_from(self, aside: Path) -> dict[str, str]:
+        """Create the entries of a world that was put aside in this one, as far as they can be read. Gives the new path of each by the
+        one it had."""
         if not (aside / "app.db").is_file():
-            return
+            return {}
         store = ObjectStore(aside / "app.db", natives())
         try:
             calendar = store.component(store.top, NAME)
             entries = [] if calendar is None else [(name, store.content(key)) for name, key in store.components(calendar)]
         finally:
             store.close()
-        turns = read(aside / "calendar-turns.json", {}, recover=True)
+        turns, moved = read(aside / "calendar-turns.json", {}, recover=True), {}
         for name, own in sorted(entries, key=lambda one: int(one[0])):
             creator = own["creator"]
-            self._bring({field: own.get(field) for field in FIELDS}, by_agent="object" in creator, participant=creator,
-                        id=f"{aside.name} {name}", chat=turns.get(f"{CALENDAR}/{name}", {}).get("chat"))
+            path = self._bring({field: own.get(field) for field in FIELDS}, by_agent="object" in creator, participant=creator,
+                               id=f"{aside.name} {name}", chat=turns.get(f"{CALENDAR}/{name}", {}).get("chat"))
+            if path is not None:
+                moved[f"{CALENDAR}/{name}"] = path
+        return moved
 
     def _bring(self, given: dict[str, Any], *, by_agent: bool, participant: dict[str, str], id: str, chat: str | None) -> str | None:
         life, now = self._life, self._life.clock()

@@ -107,6 +107,7 @@ test('commons.js and customizations.js export unified SSOT TABS catalogs and sid
     assert.deepEqual(commons.TABS, [
         ['commons', '房间', 'Rooms', 'chat'],
         ['showcase', '作品橱窗', 'Showcase', 'model'],
+        ['tasks', '任务', 'Tasks', 'plan'],
         ['feeds', '世界订阅', 'Feeds', 'browser'],
     ])
     assert.deepEqual(customizations.TABS, [
@@ -212,12 +213,14 @@ test('palette.buildViewCommands covers Calendar, Commons (+ sub-tabs), Behavior 
 
     byTitle.get('Commons').run()
     byTitle.get('Commons › Showcase').run()
+    byTitle.get('Commons › Tasks').run()
     byTitle.get('Commons › Feeds').run()
     byTitle.get('Behavior Tree').run()
     byTitle.get('Settings').run()
     assert.deepEqual(calls, [
         ['commons', 'commons'],
         ['commons', 'showcase'],
+        ['commons', 'tasks'],
         ['commons', 'feeds'],
         ['tree'],
         ['settings'],

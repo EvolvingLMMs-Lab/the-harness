@@ -55,7 +55,7 @@ LIFE_MIXIN_MODULES: dict[str, str] = {
 EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     "tree": frozenset({"reactions", "tree_git", "dynamics", "evolution", "policy_compiler", "cdl_codec", "migration", "share"}),
     "runtime": frozenset(
-        {"life", "session", "worker", "maintenance", "recover", "scope", "world_agent", "world_exchange", "world_onward", "world_outside", "life_calendar"}
+        {"life", "session", "worker", "maintenance", "recover", "scope", "world_agent", "world_exchange", "world_onward", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "world_showcase", "life_chat", "life_group_chat", "group_platforms"}
         | set(LIFE_MIXIN_MODULES)
     ),
     "memory": frozenset({"activity", "state", "experience", "learning", "sources", "task_board"}),
@@ -74,7 +74,7 @@ SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
     "moments",
     "objects", "backends", "programs", "events", "sandbox", "model",
     "storage", "component", "exchange", "initial_state", "chat", "browser", "terminal", "group_chat",
-    "world_agent", "world_exchange", "world_onward", "world_outside", "life_calendar", "activity",
+    "world_agent", "world_exchange", "world_onward", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "world_showcase", "life_chat", "life_group_chat", "group_platforms", "activity",
 }) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {

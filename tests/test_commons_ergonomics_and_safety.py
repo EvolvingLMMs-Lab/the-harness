@@ -30,6 +30,7 @@ from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Life
 from harness_agent.runtime.session import OTHER_AUTHORITY_LIFE_TOOLS, Session
 from harness_agent.memory.state import Identity
+from world_entries import opened
 from harness_external_agents.conversation import (
     AcpConversationRun,
     OTHER_AUTHORITY_HOST_TOOLS,
@@ -96,7 +97,7 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         commons = self._track(CommonsSpace(self.root / "commons-1"))
         commons.start()
         life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
-        life.attach_commons(commons)
+        opened(life).attach_commons(commons)
         life.chats.ensure(
             "place-commons-room-lounge", kind="place", title="Commons · #Lounge",
             place="commons", thing="room:lounge",
@@ -227,7 +228,7 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         commons.start()
         ident = Identity("neon-fresh")
         life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
-        life.attach_commons(commons)
+        opened(life).attach_commons(commons)
         life.chats.ensure(
             "place-commons-room-lounge", kind="place", title="Commons · #Lounge",
             place="commons", thing="room:lounge",

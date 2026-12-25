@@ -361,6 +361,8 @@ class BackgroundMaintenanceLaneTests(unittest.TestCase):
         commons = self._track(CommonsSpace(self.root / "commons"))
         commons.start()
         life = self._make_life("maint-l4-tools", commons_space=commons)
+        if life.world is None:
+            life._open_world()
         life._ensure_maintenance_chat()
         sess = life._session(MAINTENANCE)
         sess.authority = "own"

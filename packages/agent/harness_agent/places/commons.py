@@ -328,6 +328,7 @@ VOCABULARY: dict[str, Any] = {
         "commons.room_created": {"line": "A new room was created in Commons.", "perceived": "all"},
         "commons.room_renamed": {"line": "A Commons room title was updated.", "perceived": "all"},
         "commons.room_deleted": {"line": "A Commons room was deleted.", "perceived": "all"},
+        "commons.members_changed": {"line": "Who is in a Commons room was changed.", "perceived": "all"},
         "commons.message_deleted": {"line": "A message was deleted from a Commons room.", "perceived": "all"},
         "commons.presence": {"line": "A participant updated their ambient presence in Commons.", "perceived": "all"},
         "commons.body": {"line": "A participant updated their embodied body state in Commons.", "perceived": "all"},
@@ -752,6 +753,8 @@ class CommonsSpace:
             }
             if int(info.get("high_seq") or 0) > 0:
                 room_entry["high_seq"] = int(info["high_seq"])
+            if isinstance(info.get("left"), list) and info["left"]:
+                room_entry["left"] = [str(member) for member in info["left"]]
             parsed[slug] = room_entry
         return parsed
 
@@ -1559,6 +1562,8 @@ class CommonsSpace:
 
     @staticmethod
     def _can_access_room_info(info: dict[str, Any], actor_id: str | None) -> bool:
+        if str(actor_id or "").strip() in (info.get("left") or ()):
+            return False
         mode = str(info.get("membership_mode") or "open_default")
         if mode != "explicit":
             return True
@@ -1687,6 +1692,8 @@ class CommonsSpace:
                     if norm_members is not None:
                         existing_row["membership_mode"] = "explicit"
                         existing_row["members"] = norm_members
+                        existing_row.pop("left", None)
+                        self._emit_members_changed(slug)
                     if workspace is not None or _workspace_provided:
                         existing_row["workspace"] = norm_ws
                     self._save_meta()
@@ -1776,12 +1783,15 @@ class CommonsSpace:
         *,
         actor_id: str = "owner",
     ) -> dict[str, Any]:
-        """Add ``member_id`` to a single room's explicit member list (never alters global space members)."""
+        """Add ``member_id`` to a single room's explicit member list (never alters global space members). Who left a room by
+        itself (`remove_room_member`) can come back by itself; everybody else is added by who may manage it."""
         clean_member = str(member_id or "").strip()
         if not clean_member or "\x00" in clean_member or any(ord(ch) < 32 for ch in clean_member) or len(clean_member) > 80:
             raise ValueError("member_id must be a non-empty printable string <= 80 chars")
         with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
+            if clean_member == str(actor_id or "").strip() and not self._can_manage_room_info(self._rooms[slug], actor_id):
+                return self._come_back_unlocked(slug, clean_member)
             raw_info = self._require_room_manage_unlocked(slug, actor_id, op="add_room_member")
             cur_mode = str(raw_info.get("membership_mode") or "open_default")
             creator = str(raw_info.get("creator") or "owner").strip() or "owner"
@@ -1795,7 +1805,9 @@ class CommonsSpace:
                 seed.append(clean_member)
             raw_info["membership_mode"] = "explicit"
             raw_info["members"] = seed
+            self._forget_left(raw_info, clean_member)
             self._save_meta()
+            self._emit_members_changed(slug)
             projected = self._project_room_info_unlocked(slug, raw_info, actor_id=actor_id)
         return {"ok": True, **projected}
 
@@ -1806,12 +1818,15 @@ class CommonsSpace:
         *,
         actor_id: str = "owner",
     ) -> dict[str, Any]:
-        """Remove ``member_id`` from an explicit room's member list (never alters global space members)."""
+        """Remove ``member_id`` from an explicit room's member list (never alters global space members). Every participant can
+        remove itself from a room it is in, also from an open one, and is then kept in its `left`."""
         clean_member = str(member_id or "").strip()
         if not clean_member:
             raise ValueError("member_id is required")
         with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
+            if clean_member == str(actor_id or "").strip() and not self._can_manage_room_info(self._rooms[slug], actor_id):
+                return self._leave_unlocked(slug, clean_member)
             raw_info = self._require_room_manage_unlocked(slug, actor_id, op="remove_room_member")
             cur_mode = str(raw_info.get("membership_mode") or "open_default")
             if cur_mode != "explicit":
@@ -1823,9 +1838,50 @@ class CommonsSpace:
                 raise ValueError(f"cannot remove room creator {creator!r} from room {slug!r}")
             cur_members = [m for m in (raw_info.get("members") or ()) if m != clean_member]
             raw_info["members"] = cur_members
+            self._forget_left(raw_info, clean_member)
             self._save_meta()
+            self._emit_members_changed(slug)
             projected = self._project_room_info_unlocked(slug, raw_info, actor_id=actor_id)
         return {"ok": True, **projected}
+
+    def _leave_unlocked(self, slug: str, member: str) -> dict[str, Any]:
+        info = self._require_room_access_unlocked(slug, member, op="remove_room_member")
+        info["members"] = [one for one in info.get("members") or () if one != member]
+        info["left"] = [*(info.get("left") or ()), member]
+        self._save_meta()
+        self._emit_members_changed(slug)
+        return {"ok": True, **self._project_room_info_unlocked(slug, info, actor_id=member)}
+
+    def _come_back_unlocked(self, slug: str, member: str) -> dict[str, Any]:
+        info = self._rooms[slug]
+        if member in (info.get("left") or ()):
+            self._forget_left(info, member)
+            if str(info.get("membership_mode") or "open_default") == "explicit":
+                info["members"] = [*(info.get("members") or ()), member]
+            self._save_meta()
+            self._emit_members_changed(slug)
+        self._require_room_access_unlocked(slug, member, op="add_room_member")
+        return {"ok": True, **self._project_room_info_unlocked(slug, info, actor_id=member)}
+
+    @staticmethod
+    def _forget_left(info: dict[str, Any], member: str) -> None:
+        left = [one for one in info.pop("left", None) or () if one != member]
+        if left:
+            info["left"] = left
+
+    def _emit_members_changed(self, slug: str) -> None:
+        self._emit_asp("commons.members_changed", {"room": slug, "chat": f"room:{slug}"})
+
+    def has_member(self, room_id: str, member_id: str) -> bool:
+        """Whether there is a room with this id and this participant reads and writes in it."""
+        with self._lock:
+            self._sync_rooms_meta_from_disk_unlocked()
+            info = self._rooms.get(room_id)
+            return info is not None and self._can_access_room_info(info, member_id)
+
+    def title(self, room_id: str) -> str | None:
+        with self._lock:
+            return (self._rooms.get(room_id) or {}).get("title")
 
     def set_room_workspace(
         self,

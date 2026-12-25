@@ -6,7 +6,8 @@ Supports any public or local HTTP/HTTPS feed or webpage using standard-library P
   - JSON Feed 1.0/1.1 (`{"items": [...]}`)
   - Arbitrary webpage / plain text (SHA-256 content delta)
 
-Persists subscriptions and seen item fingerprints under `<identity>/feeds.json`.
+`FeedWatch` persists the subscriptions that the Commons shares, and their seen item fingerprints, in `feeds.json`. Those
+of one agent are objects of its world (`harness_agent.runtime.life_feeds`) and use only the fetching and the parsing here.
 Polling runs at zero LLM cost and emits `feed.new_item` deltas ONLY when genuinely new
 entries or webpage updates appear.
 """
@@ -29,6 +30,7 @@ import urllib.error
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zlib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -1016,6 +1018,43 @@ def page_title(raw_bytes: bytes, *, content_type: str = "text/html", charset: st
     return _collapse_ws("".join(extractor.title_chunks)) or None
 
 
+@dataclass(frozen=True)
+class Source:
+    """What was got of a source: `url` is where it is, `items` are as `parse_feed_payload_with_type` gives them."""
+
+    url: str
+    title: str
+    items: list[dict[str, Any]]
+    source_type: str
+    raw_bytes: bytes
+
+
+def fetch_source(url: str, fetcher, *, trusted: bool = True) -> Source:
+    """Fetch a feed or a page and parse it. Raises what the fetcher raises. `trusted` is as for `FeedWatch._default_fetch`; a
+    fetcher given by a caller sees to its own safety and is used as given."""
+    if fetcher is FeedWatch._default_fetch and not trusted:
+        raw_bytes, ctype = fetcher(url, trusted=False)
+    else:
+        raw_bytes, ctype = fetcher(url)
+    title, items, source_type = parse_feed_payload_with_type(raw_bytes, url, content_type=ctype)
+    return Source(url, title, items, source_type, raw_bytes)
+
+
+def find_source(url: str, fetcher, *, trusted: bool = True) -> Source:
+    """`fetch_source`, or for a page that names feeds of its own the first of these that is one. What the page names is
+    chosen by the page, so it is never trusted."""
+    found = fetch_source(url, fetcher, trusted=trusted)
+    if found.source_type == "html":
+        for candidate in discover_alternate_feeds(found.raw_bytes, url)[:MAX_DISCOVERY_CANDIDATES]:
+            try:
+                other = fetch_source(candidate, fetcher, trusted=False)
+            except Exception:
+                continue
+            if other.source_type in ("rss", "atom", "json"):
+                return other
+    return found
+
+
 def _item_version_fingerprint(item: dict[str, Any]) -> str:
     raw_fp = f"{item.get('published', '')}|{item.get('seen_at', '')}|{item.get('summary', '')}"
     return hashlib.sha256(raw_fp.encode("utf-8")).hexdigest()[:16]
@@ -1351,12 +1390,7 @@ class FeedWatch:
 
         seed_ts = self.clock()
         try:
-            raw_bytes, ctype = self._fetcher(clean_url)
-            detected_title, parsed_items, source_type = parse_feed_payload_with_type(
-                raw_bytes,
-                clean_url,
-                content_type=ctype,
-            )
+            found_source = find_source(clean_url, self._fetcher)
         except Exception as exc:
             with self._lock:
                 found = next((f for f in self._data.get("feeds") or [] if f.get("id") == fid), None)
@@ -1366,33 +1400,9 @@ class FeedWatch:
                     self._save()
                     return {"subscribed": self._public_feed(found)}
             return {"subscribed": self._public_feed(row)}
-
-        discovered_url: str | None = None
-        if source_type == "html":
-            candidates = discover_alternate_feeds(raw_bytes, clean_url)[:MAX_DISCOVERY_CANDIDATES]
-            for cand_url in candidates:
-                try:
-                    # Candidates come from untrusted page HTML, so fetch them through the SSRF
-                    # guard rather than as an owner-supplied URL. A caller-injected fetcher
-                    # owns its own safety and is used as given.
-                    if self._fetcher is type(self)._default_fetch:
-                        cand_bytes, cand_ctype = self._default_fetch(cand_url, trusted=False)
-                    else:
-                        cand_bytes, cand_ctype = self._fetcher(cand_url)
-                    cand_title, cand_items, cand_type = parse_feed_payload_with_type(
-                        cand_bytes,
-                        cand_url,
-                        content_type=cand_ctype,
-                    )
-                except Exception:
-                    continue
-                if cand_type in ("rss", "atom", "json"):
-                    discovered_url = cand_url
-                    raw_bytes = cand_bytes
-                    detected_title = cand_title
-                    parsed_items = cand_items
-                    source_type = cand_type
-                    break
+        raw_bytes, detected_title = found_source.raw_bytes, found_source.title
+        parsed_items, source_type = found_source.items, found_source.source_type
+        discovered_url = found_source.url if found_source.url != clean_url else None
 
         with self._lock:
             feeds = self._data.setdefault("feeds", [])

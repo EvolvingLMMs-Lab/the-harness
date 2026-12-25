@@ -2339,7 +2339,7 @@ class Commands:
         self.app.create_background_task(self._guarded(run))
 
     def do_showcase(self, words):
-        """/showcase [list | view <id> | remove <id>]: inspect the active identity's passive Showcase."""
+        """/showcase [list | view <id> | comment <id> <text> | remove <id>]: the works in the active identity's Showcase."""
         parts = str(words or "").strip().split()
         ident = (self.identity or {}).get("id") or "default"
 
@@ -2349,16 +2349,43 @@ class Commands:
                 await asyncio.to_thread(lambda: host.post("/api/agent/showcase", {"identity": ident, "action": "remove", "id": parts[1]}))
                 self.note(f"Removed showcase item {parts[1]}")
                 return
+            if parts and parts[0] == "comment" and len(parts) >= 3:
+                await asyncio.to_thread(lambda: host.post("/api/agent/showcase", {"identity": ident, "action": "comment", "id": parts[1],
+                                                                                   "text": str(words).strip().split(None, 2)[2]}))
+                self.note(f"Commented on showcase item {parts[1]}")
+                return
             if parts and parts[0] == "view" and len(parts) >= 2:
                 res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}&id={parts[1]}"))
                 it = (res or {}).get("item") or {}
-                lines = [f"{it.get('title', '')} ({it.get('name', '')})", ""] + str(it.get("content") or it.get("preview") or "").splitlines()
-                await self._view(views.tabs(f"Showcase · {it.get('title', parts[1])}", [("work", lines)]))
+                lines = [f"{it.get('title', '')} ({it.get('name', '')}) · {it.get('by', '')}", ""] + str(it.get("content") or it.get("preview") or "").splitlines()
+                comments = [f"{one['by']}: {one['text']}" for one in it.get("comments") or []] or ["(empty)"]
+                await self._view(views.tabs(f"Showcase · {it.get('title', parts[1])}", [("work", lines), ("comments", comments)]))
                 return
             res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}"))
             items = (res or {}).get("items") or []
-            lines = [f"{it['id']} · {it['title']} [{it.get('kind', 'file')}] — {it.get('summary') or it.get('preview') or ''}" for it in items] or ["(empty)"]
+            lines = [f"{str(it['id']).rpartition('/')[2]} · {it['title']} [{it.get('kind', 'file')}] · {it.get('by', '')}"
+                     f"{'' if it.get('state') == 'published' else ' · ' + str(it.get('state'))} — {it.get('summary') or it.get('preview') or ''}" for it in items] or ["(empty)"]
             await self._view(views.tabs(f"Showcase · {ident}", [("works", lines)]))
+
+        self.app.create_background_task(self._guarded(run))
+
+    def do_tasks(self, words):
+        """/tasks [list | create <text> | claim <id>]: the tasks in the world of the active identity."""
+        what, _, rest = str(words or "").strip().partition(" ")
+        rest = rest.strip()
+        ident = (self.identity or {}).get("id") or "default"
+
+        async def run():
+            host = self._host()
+            if what in ("create", "claim") and rest:
+                about = {"content": {"text": rest}} if what == "create" else {"object": rest if "/" in rest else f"/App/tasks/{rest}"}
+                res = await asyncio.to_thread(lambda: host.post("/api/agent/exchange", {"identity": ident, "component": "tasks", "kind": what, **about}))
+                self.note(f"{'Created' if what == 'create' else 'Claimed'} task {rest}" if res.get("entered") else str(res.get("reason")))
+                return
+            res = await asyncio.to_thread(lambda: host.get(f"/api/agent/tasks?identity={ident}"))
+            lines = [f"{str(one['id']).rpartition('/')[2]} · {' '.join(one['text'].split())} [{one['state']}] · {one['by']}"
+                     + (f" → {one['claimed_by']}" if one.get("claimed_by") else "") for one in (res or {}).get("tasks") or []] or ["(empty)"]
+            await self._view(views.tabs(f"Tasks · {ident}", [("tasks", lines)]))
 
         self.app.create_background_task(self._guarded(run))
 

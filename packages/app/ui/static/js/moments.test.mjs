@@ -102,14 +102,15 @@ test('duplicate writes are suppressed until settled, failures retain the retry p
     assert.equal(n, 2)
 })
 
-test('only resolve a DM to the displayed author, original post and a real chat', async () => {
-    const { matchesDirect } = await import('./moments_logic.js')
-    const p = row('reed', 'm-10', 11)
-    const r = { ok: true, peer_id: 'reed', source_moment_id: 'm-10', chat_id: 'main' }
-    assert.ok(matchesDirect(p, r))
-    for (const bad of [{ peer_id:'luna' }, { chat_id:' ' }, { chat_id: 1 }, { ok:false }, { source_moment_id:'other' }])
-        assert.equal(matchesDirect(p, { ...r, ...bad }), false)
-    assert.equal(matchesDirect({ ...p, author_id:'owner' }, { ...r, peer_id:'owner' }), false)
+test('a conversation opens with the author of the post and about that post', async () => {
+    const { directReceipt } = await import('./moments_logic.js')
+    const { directRoute } = await import('./talk_logic.js')
+    const p = { ...row('reed', 'm-10', 11), author_name: 'Reed', text: '  a\n flower ' + 'x'.repeat(200) }
+    const receipt = directReceipt(p)
+    assert.equal(receipt.peer_name, 'Reed')
+    assert.deepEqual(directRoute('reed', receipt), { chat: 'main', reference: {
+        source_moment_id: 'm-10', moment_excerpt: 'a flower ' + 'x'.repeat(151) } })
+    for (const bad of [null, { ...p, author_id: 'owner' }, { ...p, author_id: '' }, { ...p, id: '' }]) assert.equal(directReceipt(bad), null)
 })
 
 test('per-post read receipts require visibility and match only the selected timeline', async () => {

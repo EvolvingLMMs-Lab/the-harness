@@ -111,7 +111,7 @@ class AppTests(AppCase):
             ("/App/chat/mail:ada/1", "read", {}),
             ("/App/browser", "open", {"url": "https://example.org"}),
             ("/App/browser", "search", {"query": "rain"}),
-            ("/App/browser", "subscribe", {"url": "https://example.org/feed"}),
+            ("/App/browser", "subscribe", {"url": "https://example.org/feed"}, {"url": "https://example.org/feed", "title": "news"}),
             ("/App/browser", "read", {}, {"before": 2, "limit": 1}, {"page": "/App/browser/1", "start": 0}),
             ("/App/browser/1", "read", {}, {"start": 0, "limit": 5}),
             ("/App/browser/1", "describe", {}),
@@ -139,23 +139,31 @@ class AppTests(AppCase):
             ("/App/calendar", "read", {}, {"from": NOW, "until": NOW + 99, "limit": 1, "after": [NOW, 1]}),
             ("/App/calendar/1", "read", {}),
             ("/App/calendar", "remove", {"entry": "/App/calendar/1"}),
-            ("/App/showcase", "publish", {"title": "a", "kind": "b", "body": "c"}, {"title": "a", "kind": "b", "object": "/App"}),
+            ("/App/showcase", "publish", {"title": "a", "kind": "b", "body": "c"}, {"title": "a", "kind": "b", "object": "/App"},
+             {"title": "a", "kind": "b", "body": b"c", "summary": "d", "name": "e.md", "tags": ["f"]}),
+            ("published",),
+            ("/App/showcase", "publish", {"title": "a", "kind": "b", "body": "c", "work": "/App/showcase/1"}),
+            ("published",),
+            ("/App/showcase", "publish", {"work": "/App/showcase/1"}),
+            ("published",),
             ("/App/showcase", "comment", {"work": "/App/showcase/1", "text": "c"}),
             ("/App/showcase", "read", {}, {"before": 2, "limit": 1}, {"work": "/App/showcase/1"}),
             ("/App/showcase/1", "read", {}, {"before": 2, "limit": 1}),
             ("/App/showcase/1", "summary", {}),
             ("/App/showcase/1/1", "read", {}),
+            ("/App/showcase", "remove", {"work": "/App/showcase/1"}),
             ("/App/tasks", "create", {"text": "a"}, task | {"attached": {"name": "b", "content": {}}},
              {"text": "a", "done_when": {"object": "/App/chat", "program": "send"}}),
             ("/App/tasks", "claim", {"task": "TASK"}),
             ("/App/tasks", "create", {"text": "b", "delivers": "TASK"}),
             ("/App/tasks", "read", {}, {"after": "open 0", "limit": 1}, {"task": "TASK"}),
         ]
+        happens = {"joined": {"component": "group_chat", "kind": "joined", "participant": None, "content": {"group": GROUP}, "object": None},
+                   "published": {"component": "showcase", "kind": "sent", "participant": None, "content": None, "object": "/App/showcase/1"}}
         known, expected, made = {}, {}, None
         for path, *rest in calls:
             if not rest:
-                self.assertTrue(self.w.event_occurred("external event", {
-                    "component": "group_chat", "kind": "joined", "participant": None, "content": {"group": GROUP}, "object": None}).entered)
+                self.assertTrue(self.w.event_occurred("external event", happens[path]).entered)
                 continue
             program, *given = rest
             obj = self.w.resolve(path)

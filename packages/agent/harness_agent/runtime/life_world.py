@@ -26,9 +26,11 @@ from typing import Any
 
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, natives
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
+from harness_agent.app.chat import MESSAGE, NAME as CHAT
 from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
 from harness_agent.memory import state
 from harness_agent.places.chats import MAIN
+from harness_agent.runtime import group_platforms
 from harness_agent.runtime.world_agent import INITIAL_AGENT, RECEIVE, START
 from harness_agent.runtime.world_onward import AFTER, BEFORE, Onward, component_of
 from harness_agent.runtime.world_outside import Outside, Performer, Request, execute_command, open_page, search_web
@@ -136,6 +138,9 @@ class _LifeWorldMixin:
         self._world_performers: dict[tuple[str, str], tuple[Performer, bool]] = {}
         self._world_outside: Outside | None = None
         self._world_onward: Onward | None = None
+        self._when_world_opened: list[Callable[[], Any]] = []
+        self.register_outside(CHAT, MESSAGE, self.world_chat.send_out, repeatable=False)  # until an `Exchange` is connected
+        group_platforms.register(self)
         self.register_outside(BROWSER, OPEN, open_page(self.identity))
         self.register_outside(BROWSER, SEARCH, search_web(self.identity))
         self.register_outside(TERMINAL, EXECUTE, execute_command(self.identity, self._approve_command), repeatable=False)
@@ -155,7 +160,7 @@ class _LifeWorldMixin:
                 if not _unreadable(error):
                     self._world_warning(f"the world is not open: {type(error).__name__}: {error}")
                     return
-                # The new world gets of the one put aside what a component can still read there (`LifeCalendar.bring_from`). A
+                # The new world gets of the one put aside what a component can still read there (its `bring_from`). A
                 # component that keeps here what is nowhere else needs that too; of the others nothing is brought over yet.
                 folder = self.identity.directory / FOLDER
                 aside = folder.with_name(f"{FOLDER}-unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000_000:09d}")
@@ -168,12 +173,32 @@ class _LifeWorldMixin:
                     self._drop_world()
                     self._world_warning(f"the world is not open: {type(again).__name__}: {again}")
                     return
+                moved: dict[str, str] = {}  # what has another path now
                 try:
-                    self.calendar.bring_from(aside)
+                    moved |= self.calendar.bring_from(aside)
                 except Exception as unread:
                     self._world_warning(f"entries of the calendar are only in {aside.name}: {type(unread).__name__}: {unread}")
+                try:
+                    self.feeds.bring_from(aside)
+                except Exception as unread:
+                    self._world_warning(f"subscriptions of the browser are only in {aside.name}: {type(unread).__name__}: {unread}")
+                try:
+                    moved |= self.showcase.bring_from(aside)
+                except Exception as unread:
+                    self._world_warning(f"works of the agent are only in {aside.name}: {type(unread).__name__}: {unread}")
+                try:
+                    self.world_chat.bring_from(aside, lambda group: group_platforms.platform_of(group).has_messages)
+                except Exception as unread:
+                    self._world_warning(f"messages are only in {aside.name}: {type(unread).__name__}: {unread}")
+                self.group_chat.catch_up()  # of the groups whose platform has their messages still
+                try:  # the last: what they are about is here, and what the Agent did for that completes none of them
+                    self.world_tasks.bring_from(aside, moved)
+                except Exception as unread:
+                    self._world_warning(f"tasks are only in {aside.name}: {type(unread).__name__}: {unread}")
             self._world_workspace = workspace
             self._world_changed()
+            for function in self._when_world_opened:
+                function()
         state.add_settings_listener(self._world_settings_changed)
 
     @staticmethod
@@ -198,6 +223,9 @@ class _LifeWorldMixin:
         with World(folder, clock=self.clock, **storages) as world:
             create_initial_objects(world, agent=INITIAL_AGENT)
         self.calendar.open(folder)
+        self.feeds.open(folder)
+        self.showcase.open(folder)
+        self.world_tasks.open(folder)
         self._world_onward = Onward(self, folder / "onward.json")
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside, self._world_asked_by)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
@@ -220,6 +248,7 @@ class _LifeWorldMixin:
         self.world, self._world_agent, self._world_outside, self._world_storages, self._world_due = None, None, None, [], None
         self._world_onward = None
         self.calendar.world_changed()
+        self.feeds.world_changed()
         for storage in ([] if world is None else [world]) + storages:
             storage.close()
 
@@ -242,6 +271,7 @@ class _LifeWorldMixin:
                 return
             self._drop_world()
             self._open_world()
+        self.showcase.catch_up()
         self._rearm_loop()
 
     # Events. All of them occur in the thread of the loop.
@@ -262,6 +292,14 @@ class _LifeWorldMixin:
         except queue.Empty:
             return None
 
+    def in_turn(self, function: Callable[[], Any]) -> None:
+        """Have a function called by the thread of the loop, after the external events that came before and before those that come after."""
+        self.inbox.put(("world_event", function, lambda _occurred: None))
+
+    def when_world_opened(self, function: Callable[[], Any]) -> None:
+        """From now on a function is called each time a world was opened. It is not to wait for anything."""
+        self._when_world_opened.append(function)
+
     def _world_event(self, value: Any) -> Occurred:
         with self._world_lock:
             if self.world is None:
@@ -274,7 +312,10 @@ class _LifeWorldMixin:
                 self._world_changed()
 
     def _world_item(self, value: Any, answer: Callable[[Occurred], Any]) -> None:
-        """An external event has come to the loop."""
+        """An external event has come to the loop, or a function (`in_turn`)."""
+        if callable(value):
+            value()
+            return
         occurred = Occurred(False, "it could not be told to the world")
         try:
             occurred = self._world_event(value)
@@ -284,6 +325,11 @@ class _LifeWorldMixin:
     def _world_changed(self) -> None:
         """Something was done in the world. The loop sleeps until the earliest time an object waits for."""
         self.calendar.world_changed()
+        self.feeds.world_changed()
+        try:
+            self.world_tasks.world_changed()
+        except (WorldError, sqlite3.Error, OSError):  # it is looked at again with the next change
+            traceback.print_exc()
         try:
             due = None if self.world is None else self.world.earliest_awaited_time()
         except (WorldError, sqlite3.Error):
@@ -309,8 +355,8 @@ class _LifeWorldMixin:
         self._world_clock()
         onward = self._world_onward
         # While it is paused, and between a turn and what the tree makes of its end, the tree takes nothing (`_tick`).
-        if onward is not None and not (self.paused or self._settling or self._pending_turn_settled):
-            onward.tell()
+        if onward is not None:
+            onward.tell(at_rest=bool(self.paused or self._settling or self._pending_turn_settled))
 
     def world_event_for_tree(self, event: dict[str, Any], chat: Callable[[], str]) -> bool:
         """Give the behaviour tree an event of its own for something that happened in the world. Whether a node takes it; what

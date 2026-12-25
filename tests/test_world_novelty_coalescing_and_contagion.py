@@ -48,6 +48,7 @@ from harness_agent.safety.novelty import (
     canonical_structural_motif,
     coalesce_waiting_batch,
 )
+from world_entries import opened
 
 
 def _wait_for(pred, *, timeout: float = 4.0, step: float = 0.02) -> bool:
@@ -268,7 +269,7 @@ class TestWorldNoveltyCoalescingAndContagion(unittest.TestCase):
         commons.start()
         ident = Identity("neon-outreach")
         life = self._track(Life(ident, model=lambda *a, **k: _StubModel(), clock=clock, orient_on_start=False))
-        life.attach_commons(commons)
+        opened(life).attach_commons(commons)
         room_chat = "place-commons-room-lounge"
         life.chats.ensure(room_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
         life.levels[room_chat] = "other"

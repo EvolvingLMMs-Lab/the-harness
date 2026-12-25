@@ -101,6 +101,8 @@ description: "Harness 的 Ghost Bot 如何在四层架构下持续自主工作�
 | 批准 | 批准卡片、通知 | `/approve`、`/reject` | `the-harness sessions approve` | 会话接口 |
 | 渠道 | 设置 › 连接器 | `/channels` | `the-harness channels` | `Agent.channels()` |
 | 日历 | 左栏的日历 | `/calendar` | `the-harness calendar` | `Agent.calendar()` |
+| 作品橱窗 | 公共空间 › 作品橱窗 | `/showcase` | `the-harness showcase` | — |
+| 任务 | 公共空间 › 任务 | `/tasks` | `the-harness tasks` | — |
 | 用量 | 标题栏、设置 › 用量 | `/usage` | `the-harness usage` | `Agent.usage()` |
 | 常驻服务 | 托盘菜单 | `/host` | `the-harness host install/uninstall/stop` | `Host` |
 | 带走 | 设置 › 数据 | — | `the-harness agent share/adopt/backup/restore/retire` | `Agent.share()` 等 |

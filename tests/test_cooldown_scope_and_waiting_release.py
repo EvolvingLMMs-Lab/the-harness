@@ -25,6 +25,7 @@ from harness.runtime.decision.model import USAGE, ChatReply
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Life
 from harness_agent.memory.state import Identity
+from world_entries import opened
 
 
 def _wait_for(predicate, timeout: float = 5.0, interval: float = 0.02):
@@ -145,7 +146,7 @@ class CooldownScopeAndWaitingReleaseTests(unittest.TestCase):
         ident = Identity("neon-iso")
         ident.set_setting("proactive", "on")
         model = _StubModel()
-        life = self._make_life(ident, commons, model, clock)
+        life = opened(self._make_life(ident, commons, model, clock))
 
         # Unit-level _cooldown_scope checks (facts.chat, event.chat, data.room, data.chat, fallback)
         self.assertEqual(

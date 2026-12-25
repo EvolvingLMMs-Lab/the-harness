@@ -42,6 +42,7 @@ class CommonsPolicySyncAndOwnerGateTests(unittest.TestCase):
         from harness_agent.places.commons import CommonsSpace
         from harness_agent.runtime.life import Life
         from harness_agent.memory.state import Identity
+        from world_entries import opened
 
         commons = CommonsSpace(Path(self.tmp.name) / f"commons_{ident_id}")
         commons.start()
@@ -51,6 +52,7 @@ class CommonsPolicySyncAndOwnerGateTests(unittest.TestCase):
         life = Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False)
         life.attach_commons(commons)
         self.closables.append(life)
+        opened(life)
         return commons, life
 
     def test_01_settings_and_place_policy_sync_clears_stale_commons_policy_off(self):

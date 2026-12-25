@@ -180,7 +180,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const senderName = id => id === 'owner' ? owner() : byId(id)?.name || id
         const reactions = groupReactions(m.reactions).map(g => `<button class="tk-reaction${g.mine ? ' mine' : ''}" aria-pressed="${g.mine}" title="${esc(g.senders.map(senderName).join('、'))}" data-reaction="${esc(g.reaction)}">${esc(g.reaction)}${g.count > 1 ? ` ${g.count}` : ''}</button>`).join('')
         const stamp = m.time ? new Date(m.time * 1000).toLocaleString() : ''
-        const moment = m.source_moment_id ? `<small class="tk-quote" data-source-moment="${esc(m.source_moment_id)}">${tt('来自动态','From Moments')}${m.moment_excerpt ? ` · ${esc(m.moment_excerpt)}` : ''}</small>` : ''
+        const moment = m.source_moment_id ? `<small class="tk-quote" data-source-moment="${esc(m.source_moment_id)}">${tt('来自朋友圈','From Moments')}${m.moment_excerpt ? ` · ${esc(m.moment_excerpt)}` : ''}</small>` : ''
         return `<div class="tk-entry${joined ? ' tk-joined' : ''}${picking ? ' tk-pickable' : ''}" ${at}${picking ? ` role="checkbox" tabindex="0" aria-checked="${checked}"` : ''}>
             ${head}
             <div class="tk-turn${m.mine ? ' tk-mine' : ''}">
@@ -424,7 +424,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const route = directRoute(id,receipt)
         if (!route) return toast(tt('私聊入口无效','Invalid conversation'))
         search.value = ''
-        const suffix = route.chat === 'main' ? '' : tt(' · 动态',' · Moments')
+        const suffix = route.chat === 'main' ? '' : tt(' · 朋友圈',' · Moments')
         const loaded = select(ensure(id,false,label(agentRow) + suffix,route.chat), route.reference)
         showCurrent()
         input.focus()
@@ -580,7 +580,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const t = current
         find('[data-tk=file]').hidden = find('[data-tk=capture]').hidden = t.group
         input.placeholder = ctrlSend ? tt('输入消息，Ctrl+Enter 发送','Message, Ctrl+Enter to send') : tt('输入消息，Enter 发送，Shift+Enter 换行','Message, Enter to send, Shift+Enter for newline')
-        strip.innerHTML = (t.reference ? `<button data-tk="unreference">${tt('来自动态','From Moments')} · ${esc((t.reference.moment_excerpt || t.reference.source_moment_id).slice(0,96))}${icon('close',11)}</button>` : '')
+        strip.innerHTML = (t.reference ? `<button data-tk="unreference">${tt('来自朋友圈','From Moments')} · ${esc((t.reference.moment_excerpt || t.reference.source_moment_id).slice(0,96))}${icon('close',11)}</button>` : '')
             + (t.quote ? `<button data-tk="unquote">${icon('reply',12)}${esc(t.quote.text.slice(0,96))}${icon('close',11)}</button>` : '')
             + t.files.map((f,i) => `<button data-drop="${i}">${icon(isImageAttachment(f) ? 'image' : 'file',12)}${esc(f.name)}${icon('close',11)}</button>`).join('')
         find('.tk-send').disabled = !!t.uploading || (!input.value.trim() && !t.files.length)

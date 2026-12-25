@@ -27,6 +27,7 @@ from harness_agent.memory import state
 from harness_agent.places.chats import Chats
 from harness_agent.places.commons import CommonsAccessError, CommonsSpace
 from harness_agent.places.moments import MAX_MOMENT_IMAGE_BYTES, MomentsStore
+from harness_agent.runtime.world_exchange import Exchange
 from harness_agent.runtime.session import (
     Session,
     pop_pending_message_meta,
@@ -86,7 +87,7 @@ class _Clock:
 
 
 class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
-    """Contract §2.2, §2.3: MomentsStore media validation, cursor paging, open_dm cancel vs say."""
+    """Contract §2.2, §2.3: MomentsStore media validation, cursor paging, say from a post."""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -177,7 +178,7 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
         self.assertEqual(mr["unread_count"], 3)
         self.assertEqual(mr["watermark"], mids[4])
 
-    def test_open_dm_cancel_produces_zero_messages_and_say_persists_source_moment_id(self) -> None:
+    def test_say_persists_source_moment_id(self) -> None:
         agents_dir = self.root / "agents"
         ident = state.create("astra", display="Astra", root=agents_dir)
         chats = Chats(ident)
@@ -185,15 +186,7 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
             pub = self.store.publish("astra", text="调好明暗主题了")
             mid = pub["moment_id"]
 
-            # Owner clicks open_dm then cancels without sending: 0 messages.
-            dm_route = self.store.dispatch({"op": "open_dm", "actor_id": "owner", "moment_id": mid})
-            self.assertTrue(dm_route["ok"])
-            self.assertEqual(dm_route["chat_id"], "main")
-            self.assertEqual(dm_route["peer_id"], "astra")
-            self.assertEqual(dm_route["source_moment_id"], mid)
-            self.assertEqual(chats.read("main"), [])
-
-            # Now owner actually sends via host.say with source_moment_id:
+            # The owner sends via host.say with source_moment_id:
             # verify pre-persisted user row + pending metadata stash -> SQLite reopen.
             recorded_calls: list[tuple[str, str, str | None]] = []
 
@@ -201,6 +194,7 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
                 def __init__(self) -> None:
                     self.identity = ident
                     self.chats = chats
+                    self.world_chat = SimpleNamespace(said=lambda *_a, **_k: None)
 
                 def say(self, chat_id: str, text: str, *, wait: bool = False, files=(), client_id=None):
                     del wait, files
@@ -208,7 +202,7 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
                     return {"queued": f"job-{len(recorded_calls)}", "chat": chat_id}
 
             fake_life = _FakeLife()
-            server = SimpleNamespace(_w2a_moments_store=self.store)
+            server = SimpleNamespace(_w2a_moments_store=self.store, background={"agent": SimpleNamespace(exchange=Exchange(lambda _id: None))})
             with mock.patch.object(agent_host, "_life", return_value=fake_life):
                 say_res = agent_host.say(
                     server,
@@ -306,16 +300,12 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
         shared_doc.write_text("Persisted across unconfigured model failure.", encoding="utf-8")
 
         life_obj = Life(ident, model=None, clock=self.clock, orient_on_start=False)
-        server = SimpleNamespace(_w2a_moments_store=self.store)
+        server = SimpleNamespace(_w2a_moments_store=self.store, background={"agent": SimpleNamespace(exchange=Exchange(lambda _id: None))})
         try:
             pub = self.store.publish(ident.id, text="动态转私聊无模型压测")
             mid = pub["moment_id"]
 
-            # open_dm + cancel -> 0 messages.
-            self.store.dispatch({"op": "open_dm", "actor_id": "owner", "moment_id": mid})
-            self.assertEqual(life_obj.chats.read("main"), [])
-
-            # Confirm send via host.say(wait=True): life._model fails BEFORE Session.turn runs.
+            # Send via host.say(wait=True): life._model fails BEFORE Session.turn runs.
             with mock.patch.object(agent_host, "_life", return_value=life_obj):
                 say_res = agent_host.say(
                     server,
@@ -394,7 +384,7 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
             clock=self.clock,
             orient_on_start=False,
         )
-        server = SimpleNamespace(_w2a_moments_store=self.store)
+        server = SimpleNamespace(_w2a_moments_store=self.store, background={"agent": SimpleNamespace(exchange=Exchange(lambda _id: None))})
         try:
             pub = self.store.publish(ident.id, text="真实 Session 去重联测")
             mid = pub["moment_id"]

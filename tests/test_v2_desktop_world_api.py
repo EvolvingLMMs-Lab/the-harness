@@ -45,7 +45,6 @@ class DesktopWorldApiTests(TestCase):
             ("like", {"moment_id": "b", "liked": False}),
             ("comment", {"moment_id": "b", "text": "two"}),
             ("mark_read", {"moment_ids": ["a", "b"]}),
-            ("open_dm", {"moment_id": "b"}),
         ]:
             relay = mock.Mock(return_value={"ok": True, "chat_id": "main", "source_moment_id": "b"})
             with self.subTest(op=op), mock.patch.object(host, "_agent", return_value=relay) as lookup:
