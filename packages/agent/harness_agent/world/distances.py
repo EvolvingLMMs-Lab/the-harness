@@ -28,13 +28,19 @@ Location = "WorldObject | None"  # None: the top level
 
 
 class _Ways:
-    """The locations that are looked at, with from where one step leads to each."""
+    """The locations that are looked at, with from where one step leads to each. With a `base` these are the ones besides those that it has."""
 
-    def __init__(self, world: World) -> None:
-        self._world = world
+    def __init__(self, world: World, base: _Ways | None = None) -> None:
+        self._world, self._base = world, base
         self._links: set[WorldObject] = set()
         self._back: defaultdict[Location, list[Location]] = defaultdict(list)
         self._known: set[Location] = {None}
+
+    def _is_known(self, location: Location) -> bool:
+        return location in self._known or self._base is not None and self._base._is_known(location)
+
+    def _is_link(self, location: Location) -> bool:
+        return location in self._links or self._base is not None and self._base._is_link(location)
 
     def _lead(self, links: Iterable[WorldObject], pointed: Mapping[WorldObject, Any] | None = None) -> list[WorldObject]:
         """Take the steps through links into account. Returns the links through which no step leads."""
@@ -51,25 +57,31 @@ class _Ways:
         return nowhere
 
     def _include(self, location: Location) -> None:
-        while location not in self._known:
+        while not self._is_known(location):
             container = self._world.container(location)
             self._known.add(location)
             self._back[container].append(location)
-            if location not in self._links:  # a step to a link leads to what it points to
+            if not self._is_link(location):  # a step to a link leads to what it points to
                 self._back[location].append(container)
             location = container
 
 
 class LinkWays(_Ways):
-    """What the links of a world add to its distances. It stays right until a link is created, points elsewhere, or an object is
-    removed, so the world keeps it (`World._link_ways`). Links that lead nowhere yet, or to where others create and remove objects, are
-    `uncertain` and followed each time."""
+    """What the links of a world add to its distances. It stays right until a link points elsewhere or an object is removed, and a link that is
+    created is only added (`include`), so the world keeps it (`World._link_ways`). Links that lead nowhere yet, or to where others create
+    and remove objects, are `uncertain` and followed each time."""
 
     def __init__(self, world: World) -> None:
         super().__init__(world)
-        self._links = set(world._links())
-        self.uncertain = [link for link in self._links if world._leads_to_others(link)]
-        self.uncertain += self._lead(self._links.difference(self.uncertain))
+        self.uncertain: list[WorldObject] = []
+        self.include(world._links())
+
+    def include(self, links: Iterable[WorldObject]) -> None:
+        """Take links into account that were not there."""
+        new = set(links)
+        self._links |= new  # all of them, before one is found to be in another
+        others = [link for link in new if self._world._leads_to_others(link)]
+        self.uncertain += [*others, *self._lead(new.difference(others))]
 
 
 class Distances(_Ways):
@@ -78,28 +90,31 @@ class Distances(_Ways):
     for an object that was none."""
 
     def __init__(self, world: World, pointed: Mapping[WorldObject, Any] | None = None) -> None:
-        super().__init__(world)
-        self._near: dict[Location, dict[Location, int]] = {}
-        if pointed:
+        ways, new = world._link_ways()
+        if pointed and not new:  # what the world keeps is not how it was with these
+            super().__init__(world)
             self._links = {link for link in (*world._links(), *pointed) if pointed.get(link, link) is not None}
             self._lead(self._links, pointed)
         else:
-            ways = world._link_ways()
-            self._links, self._known = ways._links, set(ways._known)
-            self._back.update((location, list(back)) for location, back in ways._back.items())
-            self._lead(ways.uncertain)
+            super().__init__(world, ways)
+            if not pointed:
+                self._links = set(new)
+            self._lead([*self._links, *ways.uncertain], pointed)
+        self._near: dict[Location, dict[Location, int]] = {}
 
     def near(self, goal: Location) -> dict[Location, int]:
         """How far it is to a location from each of those that are looked at, if steps lead there."""
         if goal not in self._near:
             self._include(goal)
             found, ahead = {goal: 0}, deque([goal])
+            steps = [ways._back for ways in (self._base, self) if ways is not None]
             while ahead:
                 here = ahead.popleft()
-                for there in self._back[here]:
-                    if there not in found:
-                        found[there] = found[here] + 1
-                        ahead.append(there)
+                for back in steps:
+                    for there in back.get(here, ()):
+                        if there not in found:
+                            found[there] = found[here] + 1
+                            ahead.append(there)
             self._near[goal] = found
         return self._near[goal]
 

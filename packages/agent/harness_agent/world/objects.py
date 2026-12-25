@@ -554,11 +554,14 @@ class World:
                 yield
                 self._determine_strengths()
                 self._keep_arrivals(held)
-                ways, number, same = self._ways, self._own.changes(), not self._changes.links_differ
+                (ways, new), number = self._kept_link_ways(), self._own.changes()
+                if ways is not None:
+                    ways.include(new)
                 self._own.commit()  # decides: before it everything is undone, after it nothing is
-                if ways is not None and ways[0] == number and same:
-                    self._ways = number + 1, ways[1]
+                if ways is not None:
+                    self._ways = number + 1, ways
             except BaseException:
+                self._ways = None  # it can have what is undone
                 self._rollback()
                 raise
             finally:
@@ -930,6 +933,31 @@ class World:
         return ((name, WorldObject(self._id, backend, found)) for backend, storage in self._top_level_storages()
                 for name, found in storage.components(storage.top) if self._at_top_level(name, before=backend) is None)
 
+    def links(self, container: WorldObject) -> Iterator[tuple[str, WorldObject]]:
+        """The name of each link that an object contains, and what it leads to; not of those that lead nowhere."""
+        backend, key = self._container_key(container)
+        for name, found in self._backend(backend).links_in(key):
+            try:
+                yield name, self._followed(self._object(backend, found))
+            except WorldError:
+                continue
+
+    def linked(self, container: WorldObject) -> Iterator[tuple[str, WorldObject]]:
+        """The name of each object in a container that contains a link, and what the link leads to: once for each link that leads somewhere. The
+        objects that contain none are not read."""
+        backend, key = self._container_key(container)
+        leads_to: dict[Any, WorldObject | None] = {}
+        for name, pointed in self._backend(backend).linked(key):
+            if not isinstance(pointed, str):
+                continue
+            if pointed not in leads_to:
+                try:
+                    leads_to[pointed] = self._followed(self._pointed(pointed))
+                except WorldError:
+                    leads_to[pointed] = None
+            if leads_to[pointed] is not None:
+                yield name, leads_to[pointed]
+
     def location(self, obj: WorldObject) -> WorldObject | None:
         """The current location of an object. One that is gone counts as not written: it is the container."""
         container = self.container(obj)
@@ -1144,14 +1172,22 @@ class World:
     def _links(self) -> Iterator[WorldObject]:
         return (self._object(name, key) for name, backend in self._backends() for key in backend.links())
 
-    def _link_ways(self) -> LinkWays:
-        """What the links add to the distances, looked up anew only if they can have changed since the last time."""
-        number = self._own.changes()
-        if self._changes is not None and self._changes.links_differ:
-            return LinkWays(self)
-        if self._ways is None or self._ways[0] != number:
-            self._ways = number, LinkWays(self)
-        return self._ways[1]
+    def _link_ways(self) -> tuple[LinkWays, list[WorldObject]]:
+        """What the links add to the distances, looked up anew only if they can have changed since the last time, and the links that the change
+        under way has created and that are not in it."""
+        ways, new = self._kept_link_ways()
+        if ways is None:
+            ways = LinkWays(self)
+            if self._changes is None or not (self._changes.links_differ or self._changes.linked):
+                self._ways = self._own.changes(), ways
+        return ways, new
+
+    def _kept_link_ways(self) -> tuple[LinkWays | None, list[WorldObject]]:
+        """The same without looking it up: None if what is kept is not right."""
+        if self._ways is None or self._ways[0] != self._own.changes() or self._changes is not None and self._changes.links_differ:
+            return None, []
+        new = [] if self._changes is None else [obj for obj in self._changes.linked if self._backend(obj.backend).link(obj.key) is not None]
+        return self._ways[1], new
 
     def _leads_to_others(self, link: WorldObject) -> bool:
         """Whether a link points, directly or through others, into a shared storage."""

@@ -18,7 +18,7 @@ import stat
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
@@ -157,6 +157,13 @@ class Backend(Protocol):
 
     def links(self) -> Iterator[str]:
         """The key of every link in this storage, found without reading the other objects."""
+
+    def links_in(self, key: str) -> Iterable[tuple[str, str]]:
+        """The name and the key of every link that the object with this key contains."""
+
+    def linked(self, key: str) -> Iterable[tuple[str, Any]]:
+        """For each link that is contained in a component of the object with this key: the name of the component, and what the link points to, an id.
+        In the order the links were created, and found without reading the components."""
 
     def begin(self, folder: Path, number: int) -> None:
         """A change of the world begins, the `number`th. What it takes to undo it after a crash may be kept
@@ -649,6 +656,17 @@ class WorldStore:
         for id, in self._pages("SELECT id FROM objects WHERE link = 1 AND id > ? ORDER BY id LIMIT ?"):
             yield str(id)
 
+    def links_in(self, key: str) -> list[tuple[str, str]]:
+        with self._lock:
+            found = self._db.execute("SELECT name, id FROM objects WHERE container = ? AND link = 1 ORDER BY id", (int(key),)).fetchall()
+        return [(name, str(id)) for name, id in found]
+
+    def linked(self, key: str) -> list[tuple[str, Any]]:
+        with self._lock:
+            found = self._db.execute("SELECT one.name, link.content FROM objects AS link JOIN objects AS one ON link.container = one.id "
+                                     "WHERE link.link = 1 AND one.container = ? ORDER BY link.id", (int(key),)).fetchall()
+        return [(name, json.loads(content)["link"]) for name, content in found]
+
     def waits(self, key: str) -> list[dict[str, Any]] | None:
         return self.content(key).get("waits")
 
@@ -966,6 +984,11 @@ class WorkDirectory:
 
     def links(self) -> Iterator[str]:
         return iter(())
+
+    def links_in(self, key: str) -> Iterator[tuple[str, str]]:
+        return iter(())
+
+    linked = links_in
 
     def waits(self, key: str) -> None:
         return None
