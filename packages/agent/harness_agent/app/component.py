@@ -1,0 +1,46 @@
+"""How a component of the App is written: a file with one `Component`, listed in `initial_state.COMPONENTS`."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from harness_agent.world.backends import Native
+
+# Who may call a program, as the permissions of an object say it.
+ANYONE: dict[str, bool] = {"*": True}
+NOBODY: dict[str, bool] = {"*": False}  # it is only executed for a startup or an event
+
+
+def only(id: str) -> dict[str, bool]:
+    """The object with this id and no other."""
+    return NOBODY | {id: True}
+
+
+def native(name: str) -> dict[str, str]:
+    """A program that is the function registered under this name (`Component.natives`)."""
+    return {"native": name}
+
+
+def having(**programs: tuple[Any, dict[str, bool]]) -> dict[str, Any]:
+    """The fields of a content that hold its programs, each given with who may call it."""
+    return {"programs": {name: program for name, (program, _) in programs.items()},
+            "permissions": {name: who for name, (_, who) in programs.items()}}
+
+
+@dataclass(frozen=True)
+class Component:
+    """One object that the App contains when a world begins.
+
+    `content` gives the initial content of the object, from the id of the App. An initial content can name a
+    `startup`, which creates what the object contains from the beginning. `receive` is the program of the object that
+    the App calls with the value of an external event for this component (`exchange`); only the App should be
+    allowed to call it. `natives` are the functions behind the native programs of the object and of all that is ever
+    created in it, by names that begin with the name of the component.
+    """
+
+    name: str
+    content: Callable[[str], dict[str, Any]]
+    receive: str
+    natives: Mapping[str, Native] = field(default_factory=dict)
