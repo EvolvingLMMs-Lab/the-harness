@@ -1099,8 +1099,11 @@ class Chats:
                 self._meta_cache[chat] = (sig, dict(norm))
                 return dict(norm)
             self._meta_cache.pop(chat, None)
-            # A conversation of an earlier version (state.json, no meta): read only.
-            meta = self._recover_meta(chat, folder, kind="earlier")
+            # No meta.json at all: infer the kind as for a corrupted meta (main stays main; a
+            # conversation of an earlier version with no records is read only). Forcing
+            # "earlier" here turned the main conversation read-only for good, since the next
+            # record/update saved the recovered metadata back to disk.
+            meta = self._recover_meta(chat, folder)
             return self._normalize_title_source(chat, meta)
 
     def ensure(self, chat, *, kind, title, place=None, thing=None, title_source=None) -> dict:
