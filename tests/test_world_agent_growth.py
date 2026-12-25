@@ -669,27 +669,89 @@ class ClockTests(GrowthCase):
             self.assertEqual((len(self.log()), self.ended[-1].due), (number, True))
         self.assertEqual(len(self.children()), 2)
 
-    def test_a_part_of_a_split_that_rests_has_a_time_too(self):
-        self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
-        self.clock()
-        grown = self.ended[-1].grown
-        strong = self.records()[0]["situation"]
-        for near in (True, False):
-            self.stand_in.answer = one_after_another(*[call("/App/probe", "ok", n=1)] * near)
-            with mock.patch.object(type(self.model.remaining()), "left", 90 if near else 20):
-                for _ in range(growth.ENOUGH):
-                    self.assertEqual(self.clock()[0], grown)
+    def left(self, value):
+        return mock.patch.object(type(self.model.remaining()), "left", value)
+
+    def acts(self, *calls):
+        self.stand_in.answer = one_after_another(*calls)
+
+    def split(self, node=None):
+        """A node for clock events is split by the remaining quota: the model did something while there was much. Gives the parts."""
+        did = call("/App/probe", "ok", n=1)
+        self.acts(did)
+        with self.left(90):
+            self.clock()
+            grown = node or self.ended[-1].grown
+            for _ in range(growth.ENOUGH):
+                self.assertEqual(self.clock()[0], grown)
+        self.acts()
+        with self.left(20):
+            for _ in range(growth.ENOUGH):
+                self.assertEqual(self.clock()[0], grown)
         parts = [f"{grown}/{name}" for name in self.names(grown)]
         self.assertEqual([(self.content(path)["action"]["kind"], "clock" in [one["what"] for one in self.items(path)]) for path in parts],
                          [("wake", False), ("nothing", True)])
-        self.assertTrue(nodes.holds(self.content(parts[0])["condition"], strong))
-        woken = []
-        with mock.patch.object(type(self.model.remaining()), "left", 20):
-            for _ in range(2):
-                asked = len(self.ended)
-                self.clock()
-                woken.append(len(self.ended) > asked)
-        self.assertEqual(woken, [False, True])
+        return parts
+
+    def leaves(self):
+        return [node for node in read_tree(self.w, self.w.resolve("/Agent/behavior_tree")).each() if node.kind == "leaf"]
+
+    def test_a_part_of_a_split_that_rests_has_a_time_too_and_is_determined_anew(self):
+        for calls in ([call("/App/chat", "read", participant=ADA)], []):
+            with self.subTest(calls):
+                _, rests = self.split()
+                self.acts(*calls)
+                there, woken, before = len(self.leaves()), [], self.threshold(rests, 0)
+                with self.left(20):
+                    for _ in range(20):
+                        asked = len(self.ended)
+                        self.clock()
+                        woken.append(len(self.ended) > asked)
+                self.assertEqual((woken, len(self.leaves())), ([False, True] * 10, there))
+                self.assertEqual({wake.grown for wake in self.ended[-10:]}, {rests})
+                self.assertLessEqual(self.threshold(rests, 0), before)  # what its triggers made it is kept
+                self.doCleanups()
+                self.setUp()
+
+    def test_a_wake_that_changed_something_when_the_time_is_over_grows_as_any_other(self):
+        _, rests = self.split()
+        with self.left(20):
+            self.assertEqual(self.clock(), [rests])
+            before = self.content(rests)
+            self.acts(call("/App/probe", "ok", n=1))
+            self.assertEqual(self.clock(), [LAST])
+        self.assertEqual(self.content(rests), before)
+        self.assertNotIn(self.ended[-1].grown, (None, rests))
+        self.assertEqual(self.content(self.ended[-1].grown)["action"]["kind"], "wake")
+
+    def test_of_two_that_could_be_determined_anew_it_is_the_first(self):
+        _, part = self.split()
+        with self.left(20):
+            self.clock()
+            whole = growth.there_again  # as if the part had not been there, so that there is another that judges less
+            with mock.patch.object(growth, "there_again", lambda *_given: None):
+                self.assertEqual(self.clock(), [LAST])
+            other = self.ended[-1].grown
+            self.assertEqual(self.content(other)["action"], NOTHING)
+            self.assertIs(growth.there_again, whole)
+            self.clock()
+            both = [node.path for node in self.leaves() if node.path in (part, other)]
+            before = {path: self.content(path) for path in both}
+            self.assertEqual(self.clock(), [LAST])
+        self.assertEqual(self.ended[-1].grown, both[0])
+        self.assertNotEqual(self.content(both[0]), before[both[0]])
+        self.assertEqual(self.content(both[1]), before[both[1]])
+
+    def test_what_the_model_added_is_not_determined_anew_nor_a_part_of_it(self):
+        condition = [*judged("clock event"), *judged("strongest signal received")]
+        added = self.add({"kind": "leaf", "condition": condition, "action": self.content(LAST)["action"]})
+        _, part = self.split(added)
+        with self.left(20):
+            self.assertEqual(self.clock(), [part])
+            before = self.content(part)
+            self.assertEqual(self.clock(), [LAST])
+        self.assertEqual(self.content(part), before)
+        self.assertNotIn(self.ended[-1].grown, (None, part))
 
     def test_a_node_that_the_model_added_until_a_time_is_left_as_it_is(self):
         node = self.add({"kind": "leaf", "condition": judged("clock", threshold=self.world_clock.now + 60, direction="not above"), "action": NOTHING})

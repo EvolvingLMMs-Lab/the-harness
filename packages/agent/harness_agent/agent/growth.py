@@ -5,8 +5,8 @@ What is computed here only reads. The changes are made by programs of the behavi
 
 Growth. When a wake ends, its situation is judged by the tree as it is then. If a node other than the last of the root handles it, nothing
 grows. Else a leaf does, whose condition covers this one situation: the item that caused the tick, and which object it is about. A
-leaf that does nothing and holds for clock events holds only until a time (`until`). If one like it, whose time is over, would grow once more, that
-one is determined anew for the time that follows, and no other is added (`there_again`).
+leaf that does nothing and holds for clock events holds only until a time (`until`). When that is over, and the situation is one for which it is
+still to do nothing, it is determined anew for the time that follows, and no other is added (`there_again`).
 
 Determination. A condition covers the records of all situations it holds for now, whichever node was triggered then (`records`). It is in
 order if all of them have the same outcome. If they do not, it is determined anew with the fewest judgments, in this order:
@@ -27,7 +27,7 @@ CHOICES, REPLACEABLE, all of them here:
 - what a grown node does, and a part of a split (`action_after`, `_nothing_to_do`);
 - what the outcome of a trigger is when two are compared (`records.did`), and which judgment keeps them apart;
 - that no judgment of the clock is moved or bounded or added to keep outcomes apart: it only goes on, so it keeps what was from what comes and
-  not one situation from another;
+  not one situation from another. The price is that outcomes which differ only by when they were are not kept apart;
 - that a value the node judges already comes before any other;
 - that only leaves are looked at: what a Selector, a Sequence or a Parallel leads to is different by its nodes;
 - of the two parts of a split, the one that wakes the model comes first. Where both conditions hold it is the one that is triggered, and by
@@ -92,6 +92,9 @@ def until(time: float, draw: float) -> dict[str, Any]:
     any more. Its threshold changes as all others do. What is left between the next clock event and the one after is given as the most that can
     make it easier, so however often the node is triggered it does not come to hold for that one.
 
+    A node that does nothing for clock events and grew in a world of an earlier version has no such judgment, and does not get one by itself. In a
+    world that is to be kept, it has to be given one by the program of the node (`determine`).
+
     CHOICE, REPLACEABLE: how long that is."""
     kind, number, most = (situation.CLOCK, thresholds.NOT_ABOVE), time + HOLDS_FOR * CLOCK_INTERVAL, (2 - HOLDS_FOR) * CLOCK_INTERVAL
     return {"item": {"what": kind[0], "object": None}, "direction": kind[1], "threshold": thresholds.initial(*kind, draw, number, most)}
@@ -123,19 +126,27 @@ def _nothing_to_do(points: Iterable[Point], last: str) -> int:
     return 0 if any(one.changed or one.in_vain for _, one in every) else sum(one.let_be for node, one in every if node != last)
 
 
-def there_again(root: Node, leaf: dict[str, Any], now: dict[str, Any]) -> tuple[str, list[dict[str, Any]]] | None:
-    """The leaf of the tree that is determined anew in place of one that would grow, by its path, with its condition then. It judges the same and
-    does the same, and its time is over (`until`). The clock goes on, so it would never hold again, and there would be one more like it each time. It
-    gets the time of the other. Of its other thresholds, which have become what they are by triggers, time and wakes, only one that does not hold
-    now is that of the other."""
-    given = {_name(judgment): judgment for judgment in leaf["condition"]}
-    for node in root.each() if any(map(_is_time, leaf["condition"])) else ():
-        if node.kind != nodes.LEAF or node.action != leaf["action"] or sorted(map(_name, node.condition)) != sorted(given):
+def there_again(world: World, wake: Wake, root: Node, leaf: dict[str, Any], records: Records,
+                made: Callable[[], set[str]]) -> tuple[str, list[dict[str, Any]]] | None:
+    """The leaf of the tree that is determined anew in place of `leaf`, which would grow, by its path, with its condition then; the first in the
+    order they are walked, None if there is none. The clock goes on, so a node whose time is over (`until`) would never hold again, and there
+    would be more of them with the time. It is one for which all of this is so:
+    - it does nothing, and its time is over;
+    - all else that it judges holds in this situation, or it judges the same as `leaf`, and then what does not hold gets the threshold of that;
+    - by the condition it has then, a node that grew from this wake would do nothing (`action_after`), so not if an object was changed;
+    - it grew, or is a part of one that did: its path is in `made()`. What the model added stays as it is, with what that was split into.
+    Its other thresholds stay what triggers, time and wakes have made them. Nothing is removed, and what it does is not changed."""
+    now = wake.tick.situation
+    given = {_name(judgment): judgment for judgment in leaf["condition"] if not _is_time(judgment)}
+    for node in root.each():
+        if node.kind != nodes.LEAF or node.action["kind"] != nodes.NOTHING or not any(
+                _is_time(judgment) and not nodes.holds([judgment], now) for judgment in node.condition):
             continue
-        if any(_is_time(judgment) and not nodes.holds([judgment], now) for judgment in node.condition):
-            condition = [judgment if nodes.holds([judgment], now) else given[_name(judgment)] for judgment in node.condition]
-            if handled(_with_condition(root, node.path, condition), now):
-                return node.path, condition
+        same = {_name(judgment) for judgment in node.condition if not _is_time(judgment)} == set(given)
+        condition = [until(_clock(now), world.drawn(f"{wake.record} 2")) if _is_time(judgment)
+                     else given[_name(judgment)] if same and not nodes.holds([judgment], now) else judgment for judgment in node.condition]
+        if nodes.holds(condition, now) and action_after(wake, root.children[-1], records, condition)["kind"] == nodes.NOTHING and node.path in made():
+            return node.path, condition
     return None
 
 

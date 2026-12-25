@@ -301,7 +301,7 @@ class AgentExecutions:
                 root, node = self._tree(wake.execution), None
                 if wake.answered and not growth.handled(root, wake.tick.situation):
                     leaf = growth.grown(world, wake, root, self._recorded(wake.execution))
-                    again = growth.there_again(root, leaf, wake.tick.situation)
+                    again = growth.there_again(world, wake, root, leaf, self._recorded(wake.execution), lambda: self._grown(wake.execution))
                     node = ({"node": leaf} if again is None else dict(zip(("again", "condition"), again))) | {
                         "beside": [one.path.rpartition("/")[2] for one in root.children]}
                 done = wake.execution.call(".", CONCLUDE, given | {"grown": node})
