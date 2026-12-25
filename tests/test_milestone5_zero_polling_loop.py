@@ -207,7 +207,7 @@ class ZeroPollingLoopTests(unittest.TestCase):
 
     def test_day_rollover_wakes_at_local_midnight(self):
         midnight = (datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).timestamp()
-        life = self._life(offset=midnight - 1.0 - time.time())
+        life = self._life(offset=midnight - 3.0 - time.time())  # the first start of an agent makes its world
         life.start()
         self.assertTrue(_wait(lambda: life._loop_thread_ident is not None and life.inbox.empty()))
         before = life.day

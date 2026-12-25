@@ -49,12 +49,13 @@ LIFE_MIXIN_MODULES: dict[str, str] = {
     "life_commons": "_LifeCommonsMixin",
     "life_chats": "_LifeChatsMixin",
     "life_tree": "_LifeTreeMixin",
+    "life_world": "_LifeWorldMixin",
 }
 
 EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     "tree": frozenset({"reactions", "tree_git", "dynamics", "evolution", "policy_compiler", "cdl_codec", "migration", "share"}),
     "runtime": frozenset(
-        {"life", "session", "worker", "maintenance", "recover", "scope"}
+        {"life", "session", "worker", "maintenance", "recover", "scope", "world_agent", "world_outside"}
         | set(LIFE_MIXIN_MODULES)
     ),
     "memory": frozenset({"state", "experience", "learning", "sources", "task_board"}),
@@ -73,6 +74,7 @@ SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
     "moments",
     "objects", "backends", "programs", "events", "sandbox",
     "storage", "component", "exchange", "initial_state", "chat", "browser", "terminal", "group_chat",
+    "world_agent", "world_outside",
 }) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {

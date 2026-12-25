@@ -483,6 +483,7 @@ class _LifeTreeMixin:
             ("cooldown", lambda: self._next_cooldown_due(now)),
             ("day_rollover", lambda: self._next_day_rollover(now)),
             ("feeds", lambda: self._next_feed_due(now)),
+            ("world", lambda: self._next_world_due(now)),
             ("situation", lambda: self._next_situation_change(now, view)),
             ("budget_sleep", lambda: self._next_budget_sleep_recheck(now)),
         )
