@@ -18,6 +18,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from harness.core.http import open_url, post_json, read_sse, redact
+from harness.spending import SpendingLimit
 
 
 # The usage of model calls, one call's (ChatReply.usage, with its finish_reason) or a
@@ -655,6 +656,20 @@ class ChatModel:
             oldest = next(iter(self._reasoning_prefix_fingerprints))
             del self._reasoning_prefix_fingerprints[oldest]
 
+    @staticmethod
+    def usage_of(body) -> dict:
+        """What the provider says a request used: input_tokens (all of them; of these cached_tokens
+        read from its cache and cache_write_tokens written to it), output_tokens, cost_usd."""
+        if not isinstance(body, dict) or body.get("error"):
+            return {"cost_usd": 0.0}
+        usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+        details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
+        found = {"input_tokens": usage.get("prompt_tokens", usage.get("input_tokens")),
+                 "output_tokens": usage.get("completion_tokens", usage.get("output_tokens")),
+                 "cached_tokens": details.get("cached_tokens"), "cache_write_tokens": details.get("cache_write_tokens"),
+                 "cost_usd": usage.get("cost")}
+        return {key: value for key, value in found.items() if value is not None}
+
     def close(self) -> None:
         """Let go of what the transport holds (nothing for HTTP)."""
         close = getattr(self.transport, "close", None)
@@ -669,13 +684,15 @@ class ChatModel:
         ) or bool(getattr(self.transport, "streams_text", False))
 
     def complete(self, system: str, messages: list[dict], on_text=None, *,
-                 cancellation=None, tools: list[dict] | None = None) -> ChatReply:
+                 cancellation=None, tools: list[dict] | None = None, request=None) -> ChatReply:
         """One completion of `messages` under `system`, starting an on-demand service through
         the broker first. Failed requests are retried (`retries` times, or until
         `retry_seconds` have passed), except client errors other than HTTP 429; the last
         failure is raised as a RuntimeError. When it streams (streams_text), `on_text(kind,
         text)` gets each piece of the reply ("text") and of its reasoning ("reasoning") as
-        it comes. A cancellation closes built-in transports and stops retries."""
+        it comes. A cancellation closes built-in transports and stops retries. `request(send,
+        usage_of)` sends each request in its place: it calls `send()` for the body, whose usage
+        is `usage_of(body)`, or raises SpendingLimit and nothing is sent (an agent's quota)."""
         if cancellation is not None:
             cancellation.check()
         if self.on_demand:
@@ -722,12 +739,18 @@ class ChatModel:
             if cancellation is not None:
                 cancellation.check()
             attempt += 1
-            try:
-                body = self.transport(self.url, headers, payload, self.timeout,
+
+            def send(payload=payload):
+                return self.transport(self.url, headers, payload, self.timeout,
                                       **({"cancellation": cancellation} if cancellation is not None
                                          and (self.transport in (sse_transport, responses_sse_transport, urllib_transport)
                                               or getattr(self.transport, "cancellable", False)) else {}),
                                       **({"on_text": on_text} if on_text is not None and self.streams_text else {}))
+
+            try:
+                body = send() if request is None else request(send, self.usage_of)
+            except SpendingLimit:
+                raise
             except Exception as error:
                 if cancellation is not None:
                     cancellation.check()
