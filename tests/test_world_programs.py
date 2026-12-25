@@ -429,7 +429,7 @@ class FileTests(ProgramCase):
                 def commit(self):
                     os._exit(9)
             world = World(sys.argv[1], clock=lambda: 0, top_level={"work": Dying(sys.argv[2])})
-            world._execute_program(Event(EXTERNAL_EVENT), world.resolve("/a"), "all", {})
+            world._execute_programs(Event(EXTERNAL_EVENT), [(world.resolve("/a"), "all", lambda: None)], {})
         """)
         for moment in ("inside", "committed"):
             with self.subTest(moment):

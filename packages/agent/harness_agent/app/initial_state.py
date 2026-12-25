@@ -44,7 +44,9 @@ def run(me, arguments):
     component = value["component"]
     if component not in receive:
         raise ValueError(f"the App has no component {component!r}")
-    me.call(component, receive[component], value)
+    happened = me.call(component, receive[component], value)
+    if happened is not None:
+        return happened | {"component": component}
 """
 
 

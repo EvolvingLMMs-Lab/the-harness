@@ -28,9 +28,11 @@ The world has a clock, which is no object of it. It shows a time at every moment
 the code that opens the world gives the function that reads it. That an object waited for a time and it is reached is
 found when that code has a clock event occur, which is to have the world look at its clock.
 
-What is outside the world has to do with one object of it, which the initial state names. An external event is
-first an event for that object. And only programs that come with the storage of that object, or of one contained
-there, send something out: it is handed to the code outside after what the execution changed has taken effect.
+What is outside the world has to do with one object of it, which the initial state names. An external event enters
+there: only the programs of that object are given what came from outside, and what they return is what the other
+objects that wait for an external event are given. And only programs that come with the storage of that object, or of
+one contained there, send something out: it is handed to the code outside after what the execution changed has taken
+effect.
 
 A world changes only while a program of one of its objects is executed. An execution for a startup or an event
 takes effect together with everything it causes by calls, or not at all, whatever becomes of the others.
@@ -47,13 +49,14 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import Any
 
 from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSuchProgram, Refused, WorkDirectory,
                                           WorldError, WorldStore, is_text)
-from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Cause, Event, Startup, check_event, check_time
+from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time
 from harness_agent.world.programs import PARAMETERS, Execution, ExecutionTree, Stopped, copied, outgoing_value
 from harness_agent.world.sandbox import source_error
 
@@ -62,6 +65,11 @@ _LOG = logging.getLogger(__name__)
 
 class _NotAwaited(Exception):
     """What a program was to be executed for is no longer waited for."""
+
+
+# A program to execute for a startup or an event: its object, its name, and what is called first as part of the same
+# change: it raises `_NotAwaited`, changing nothing, when there is nothing to execute any more.
+_Awaited = tuple["WorldObject", str, Callable[[], None]]
 
 
 @dataclass(frozen=True)
@@ -157,7 +165,7 @@ class World:
                 if not self._own.take_startup(id):
                     raise _NotAwaited
 
-            self._awaken(Startup(), self._named(id), program, {}, take, once=True)
+            self._awaken(Startup(), [(self._named(id), program, take)], {}, once=True)
 
     def begun(self) -> bool:
         """Whether the world has begun."""
@@ -169,17 +177,20 @@ class World:
         check_time(time)
         return time
 
-    def event_occurred(self, event: str, value: Any = None, *, location: WorldObject | None = NOT_GIVEN) -> None:
+    def event_occurred(self, event: str, value: Any = None, *, location: WorldObject | None = NOT_GIVEN) -> Occurred:
         """An event occurred: every program that waits for it is executed with `{"event": event, "value": value}`.
-        This is the only way from outside to have a program executed.
+        This is the only way from outside to have a program executed. Returns what became of the event; raises
+        `WorldError` for one that cannot occur in this world at all.
 
         `event` is one of `EVENTS`, `value` what comes with it. A clock event is given none: the world looks at its
         clock, the time it shows is the value, and every wait for that time or an earlier one is reached. A signal,
         and nothing else, has the `location` it arrived at, and reaches the objects whose current location that is.
 
         An external event enters the world at one object, and without one it is refused. The programs of that object
-        are executed before those of others, which so find what it did. If one of them fails, the event has not
-        entered, and no other object is reached.
+        that wait for it are executed first, together as one change. Only they are given `value`. If one of them
+        fails, or none waits, the event has not entered, nothing is changed and no other object is reached. Else what
+        such a program returned is the value that the programs of the other objects are executed with; they
+        are not if it returned None, which says that nothing happened that concerns others.
 
         Which programs those are is settled at once, for all of them. They are then executed one after another, in
         the order their objects were created, each as a change of its own: a later one finds what the earlier ones
@@ -206,51 +217,58 @@ class World:
         with self._own.reading():
             if event == SIGNAL and location is not None:
                 self._entry(location)  # it exists
-            awaited = [(obj, wait) for obj, wait in self._waiting() if wait["event"] == event
-                       and (event != CLOCK_EVENT or wait["time"] <= value)
+            awaited = [(obj, wait["program"], partial(self._take, obj, wait)) for obj, wait in self._waiting()
+                       if wait["event"] == event and (event != CLOCK_EVENT or wait["time"] <= value)
                        and (event != SIGNAL or self.location(obj) == location)]
-        entered = True
-        for obj, wait in sorted(awaited, key=lambda found: found[0] != entrance):
-            if not entered and obj != entrance:
-                break
+        executed: list[Execution] = []
+        given = [arguments]
+        if entrance is not None:
+            entering = [one for one in awaited if one[0] == entrance]
+            awaited = [one for one in awaited if one[0] != entrance]
+            executed, reason = self._awaken(Event(event), entering, arguments) if entering else ([], "no program waits for it")
+            if reason is not None:
+                return Occurred(False, reason)
+            given = [arguments | {"value": first.result} for first in executed
+                     if not isinstance(first.cause, Call) and first.result is not None]
+        for arguments in given:
+            for one in awaited:
+                executed += self._awaken(Event(event), [one], arguments, once=event == CLOCK_EVENT)[0]
+        return Occurred(True, None, tuple(execution.number for execution in executed))
 
-            def take(obj: WorldObject = obj, wait: dict[str, Any] = wait) -> None:
-                try:
-                    waits = self._waits(obj)
-                except NoSuchObject:
-                    raise _NotAwaited from None
-                if wait not in waits:
-                    raise _NotAwaited
-                if event == CLOCK_EVENT:
-                    self._set_waits(obj, [other for other in waits if other != wait])
-
-            done = self._awaken(Event(event), obj, wait["program"], arguments, take, once=event == CLOCK_EVENT)
-            entered = entered and (done or obj != entrance)
-
-    def _awaken(self, cause: Cause, obj: WorldObject, program: str, arguments: Mapping[str, Any],
-                take: Callable[[], None], *, once: bool) -> bool:
-        """Execute a program for a startup or an event. `take` is called as part of the same change: it raises
-        `_NotAwaited` when there is nothing to execute any more, and if this happens only `once`, notes that it did.
-        False if the program failed."""
+    def _take(self, obj: WorldObject, wait: dict[str, Any]) -> None:
+        """What an object waited for occurred."""
         try:
-            self._execute_program(cause, obj, program, arguments, take)
+            waits = self._waits(obj)
+        except NoSuchObject:
+            raise _NotAwaited from None
+        if wait not in waits:
+            raise _NotAwaited
+        if wait["event"] == CLOCK_EVENT:
+            self._set_waits(obj, [other for other in waits if other != wait])
+
+    def _awaken(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any], *,
+                once: bool = False) -> tuple[list[Execution], str | None]:
+        """Execute programs for a startup or an event, as one change. If what they are executed for happens only
+        `once`, it has also happened when they fail. Returns the executions, or why there are none."""
+        try:
+            return self._execute_programs(cause, programs, arguments), None
         except _NotAwaited:
-            pass
+            return [], "no program waits for it"
         except WorldError as err:
-            _LOG.warning("%s: %r was not executed: %s", cause, program, err)
+            reason = " ".join(str(err).split())
+            _LOG.warning("%s: %s was not executed: %s", cause, ", ".join(repr(program) for _, program, _ in programs), reason)
             if once:
                 try:
                     with self._changing():
-                        take()
+                        for _, _, take in programs:
+                            take()
                 except _NotAwaited:
                     pass
-            return False
-        return True
+            return [], reason
 
-    def _execute_program(self, cause: Cause, obj: WorldObject, program: str, arguments: Mapping[str, Any],
-                         first: Callable[[], None] = lambda: None) -> Any:
-        """Execute a program of an object as one change, which begins with `first`, and return its result. Only
-        `begin` and `event_occurred` lead here.
+    def _execute_programs(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any]) -> list[Execution]:
+        """Execute programs of objects one after another as one change, and return every execution of it. Only
+        `begin` and `event_occurred` lead here. Raises `_NotAwaited` if none of the programs is awaited any more.
 
         `permissions` is about objects that call, so it does not apply here; it does to every call this causes.
         Raises `WorldError` when a program on the way fails or something is refused. Whatever is raised, the
@@ -261,9 +279,15 @@ class World:
             with self._changing():
                 if not self._own.begun():
                     raise Refused("this world has not begun")
-                first()
                 tree = ExecutionTree(self, self._own.last_execution() + 1)
-                result = tree.execute(cause, obj, program, arguments)
+                for obj, program, take in programs:
+                    try:
+                        take()
+                    except _NotAwaited:
+                        continue
+                    tree.execute(cause, obj, program, arguments)
+                if not tree.executions:
+                    raise _NotAwaited
                 for execution in tree.executions:
                     caller = execution.caller
                     self._own.record(execution.number, execution.object.id, execution.program,
@@ -278,7 +302,7 @@ class World:
         finally:
             tree.stop(Refused("the execution is over"))
         self._send_out()
-        return result
+        return tree.executions
 
     def _send_out(self) -> None:
         """Hand over what is to be sent out of the world. Whoever does it already, a thread or a call further

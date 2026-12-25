@@ -20,7 +20,7 @@ for _sub in ("src", "packages/agent", "tests"):
 from harness_agent.app import (AGENT, ANYONE, APP, COMPONENTS, NOBODY, SENT, STORAGE, Component, ObjectStore,
                                create_initial_objects, exchanged, having, native, natives, only, participant_name)
 from harness_agent.memory.state import Identity
-from harness_agent.world import EXTERNAL_EVENT, Refused, WorldError, open_world
+from harness_agent.world import EXTERNAL_EVENT, Occurred, Refused, WorldError, open_world
 from test_world_objects import WorldCase, everything, execute
 from test_world_programs import CALL, source
 
@@ -28,6 +28,8 @@ from test_world_programs import CALL, source
 def note(me, value):
     me.create(value["content"]["name"], {"text": value["content"]["text"]})
     me.change(me.content() | {"last": value})
+    told = {"note": {"object": me.path(value["content"]["name"])}, "lost": {"object": None, "more": [1]}}.get(value["kind"])
+    return None if told is None else {"kind": value["kind"]} | told
 
 
 def tell(me, arguments):
@@ -71,7 +73,8 @@ class AppCase(WorldCase):
         """An external event with this value changes nothing."""
         still = self.disk()
         with self.assertLogs("harness_agent.world", "WARNING"):
-            self.w.event_occurred(EXTERNAL_EVENT, value)
+            occurred = self.w.event_occurred(EXTERNAL_EVENT, value)
+        self.assertEqual((occurred.entered, occurred.executions, bool(occurred.reason)), (False, (), True))
         self.assertEqual(self.disk(), still)
 
     def disk(self):
@@ -164,6 +167,21 @@ class OneMoreComponentTests(AppCase):
         with self.assertRaisesRegex(Refused, "does not let"):
             execute(self.w, agent, "call", {"path": "/App/board", "program": "receive", "with": {}})
         self.refused(exchanged("board", "note", content={"name": "n", "text": "taken"}))
+
+    def test_what_happened_in_a_component_reaches_the_programs_that_wait(self):
+        waits = {"startup": "start", "programs": {"start": source("me.wait('external event', 'note')"),
+                                                  "note": source("me.change(me.content() | {'told': a['value']})")}}
+        agent = self.add("waiter", waits)
+        self.w.begin()
+        before = self.last()
+        self.assertEqual(self.w.event_occurred(EXTERNAL_EVENT, exchanged("board", "note", content={"name": "n", "text": "hi"})),
+                         Occurred(True, None, (before + 1, before + 2, before + 3)))
+        self.assertEqual(self.w.content(agent)["told"], {"component": "board", "kind": "note", "object": "/App/board/n"})
+        self.assertEqual(self.steps(before), [("/App", "receive"), ("/App/board", "receive"), ("/waiter", "note")])
+        self.external("board", "lost", content={"name": "l", "text": "hi"})
+        self.assertEqual(self.w.content(agent)["told"], {"component": "board", "kind": "lost", "object": None, "more": [1]})
+        self.external("board", "quiet", content={"name": "m", "text": "hi"})  # the component has nothing to tell of it
+        self.assertEqual((self.names("/App/board")[-1], self.last()), ("m", before + 8))
 
     def test_a_native_program_has_the_name_of_its_component(self):
         with self.assertRaisesRegex(ValueError, "board"):

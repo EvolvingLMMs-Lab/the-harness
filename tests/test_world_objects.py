@@ -37,7 +37,8 @@ def execute(world, obj, program, arguments=None):
     """The step inside the rules of the world that executes a program, as for an external event. It gives the
     result and raises what went wrong; `World.event_occurred` does neither."""
     world.begin()
-    return world._execute_program(Event(EXTERNAL_EVENT), obj, program, {} if arguments is None else arguments)
+    awaited = [(obj, program, lambda: None)]
+    return world._execute_programs(Event(EXTERNAL_EVENT), awaited, {} if arguments is None else arguments)[0].result
 
 
 class Clock:
