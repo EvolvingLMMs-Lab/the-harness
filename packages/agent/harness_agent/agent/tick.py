@@ -30,10 +30,9 @@ class Node:
 
     path: str
     kind: str
-    condition: list[dict[str, Any]]
+    condition: list[dict[str, Any]]  # with the thresholds as they were then
     action: dict[str, Any] | None
     children: tuple[Node, ...]
-    computed_until: float = 0.0
 
     def each(self) -> Iterator[Node]:
         yield self
@@ -44,11 +43,12 @@ class Node:
 @dataclass
 class Tick:
     """A tick and what it did. `triggered` has each leaf that was, in this order: `{"node": path, "result": what it returned}`, with the
-    `reason` why it failed and the number of the `wake` it began."""
+    `reason` why it failed and the number of the `wake` it began. `records` has the paths of the records of all that was triggered."""
 
     execution: UnfinishedExecution
     situation: dict[str, Any] | None = None
     triggered: list[dict[str, Any]] = field(default_factory=list)
+    records: list[str] = field(default_factory=list)
     result: str | None = None
     over: threading.Event = field(default_factory=threading.Event)
 
@@ -62,11 +62,13 @@ class Tick:
 
 
 def read_tree(world: World, tree: WorldObject) -> Node:
-    """The nodes as they are now. Reading executes nothing."""
+    """The nodes as they are now, with their thresholds computed up to now. Reading executes nothing."""
+    now = world.time()
+
     def read(obj: WorldObject, path: str) -> Node:
         node = world.content(obj)
-        return Node(path, node["kind"], node["condition"], node.get("action"),
-                    tuple(read(world.resolve(name, obj), f"{path}/{name}") for name in node.get("children", ())), node["computed_until"])
+        return Node(path, node["kind"], nodes.up_to(node["condition"], now - node["computed_until"]), node.get("action"),
+                    tuple(read(world.resolve(name, obj), f"{path}/{name}") for name in node.get("children", ())))
 
     [(_, root)] = world.components(tree)
     return read(root, world.path(root))

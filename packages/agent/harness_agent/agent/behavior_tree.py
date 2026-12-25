@@ -2,7 +2,8 @@
 its nodes. A node is named by a number that says nothing about the order.
 
 The tree has programs to `add` a node and to `read` the nodes; by `grow` a node is added at the end of a wake (`growth`). None removes a node. A
-node has programs that change its own thresholds and one by which it splits, all steps of the Agent. How the tree is walked is in `tick`."""
+node has programs that change its own thresholds, one by which its condition is determined anew and one by which it splits, all steps of the
+Agent. How the tree is walked is in `tick`."""
 
 from __future__ import annotations
 
@@ -72,7 +73,9 @@ def _add(me: Any, arguments: dict[str, Any]) -> str:
         position = before_the_last(children, node) if selects else len(children)
     if type(position) is not int or not 0 <= position <= len(children):
         raise ValueError(f"the position is a number from 0 to {len(children)}")
-    if selects and not (nodes.in_order([*children[:position], node, *children[position:]]) and (position < len(children) or not nodes.wakes(children[-1]))):
+    # The two parts of a split have their own order (`growth`), and a Selector that has it already keeps it.
+    in_order = not nodes.in_order(children) or nodes.in_order([*children[:position], node, *children[position:]])
+    if selects and not (in_order and (position < len(children) or not nodes.wakes(children[-1]))):
         raise ValueError(nodes.LAST)
     added = None
     ahead = deque([(under, node, position)])
@@ -114,7 +117,7 @@ def _grow(me: Any, arguments: dict[str, Any]) -> str | None:
 
 @takes(optional={"node": "the path of a node, for only this one and those it contains"})
 def _read(me: Any, arguments: dict[str, Any]) -> list[dict[str, Any]]:
-    """The nodes in the order they are walked, each with its path as `node` and its fields; `children` are names. The thresholds are as they are
+    """The nodes in the order they are walked, each with its path as `node` and its fields; `children` are names. The conditions are as they are
     now: they change by themselves."""
     here = me.path()
     start = me.path(arguments["node"]) if "node" in arguments else f"{here}/{me.components()[0]}"
@@ -147,7 +150,8 @@ def _insert(me: Any, arguments: dict[str, Any]) -> str:
 
 @takes()
 def _read_node(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
-    return nodes.fields(me.content())
+    own = me.content()
+    return nodes.fields(own | {"condition": nodes.up_to(own["condition"], me.time() - own["computed_until"])})
 
 
 def _agent(me: Any) -> str:
@@ -155,13 +159,14 @@ def _agent(me: Any) -> str:
     return me.id("/" + me.path().split("/")[1])
 
 
-def _change_thresholds(me: Any, change: Callable[..., Any], **more: Any) -> list[dict[str, Any]]:
-    """Have an operation of `thresholds` applied to each threshold of this node. Reading, computing and writing are one step. Gives the
-    condition as it was."""
-    own = me.content()
-    condition = [judgment | {"threshold": change(judgment["threshold"], *nodes.kind_of(judgment))} for judgment in own["condition"]]
-    me.change(own | {"condition": condition} | more)
-    return own["condition"]
+def _change_thresholds(me: Any, change: Callable[..., Any]) -> list[dict[str, Any]]:
+    """Have an operation of `thresholds` applied to each threshold of this node, after they are computed up to now. Reading, computing and
+    writing are one step. Gives the condition as it was."""
+    own, now = me.content(), me.time()
+    before = nodes.up_to(own["condition"], now - own["computed_until"])
+    condition = [judgment | {"threshold": change(judgment["threshold"], *nodes.kind_of(judgment))} for judgment in before]
+    me.change(own | {"condition": condition, "computed_until": max(now, own["computed_until"])})
+    return before
 
 
 def _trigger(me: Any, _arguments: dict[str, Any]) -> list[dict[str, Any]]:
@@ -177,12 +182,12 @@ def _settle(me: Any, arguments: dict[str, Any]) -> None:
     _change_thresholds(me, lambda threshold, what, direction: thresholds.after_wake(threshold, what, direction, arguments["due"]))
 
 
-def _pass_time(me: Any, arguments: dict[str, Any]) -> None:
-    """Compute the thresholds up to a `time`, in one go from when that was done last."""
-    only_in(me, _agent(me), nodes.MEASURE)
-    seconds = arguments["time"] - me.content()["computed_until"]
-    if seconds > 0:
-        _change_thresholds(me, lambda threshold, what, direction: thresholds.passed(threshold, what, direction, seconds), computed_until=arguments["time"])
+def _determine(me: Any, arguments: dict[str, Any]) -> None:
+    """The `condition` of this leaf is determined anew, as it no longer held for what is recorded."""
+    only_in(me, _agent(me), nodes.DETERMINE)
+    own = me.content()
+    if own["kind"] == nodes.LEAF:
+        me.change(own | {"condition": arguments["condition"], "computed_until": max(me.time(), own["computed_until"])})
 
 
 def _split(me: Any, arguments: dict[str, Any]) -> None:
@@ -190,8 +195,8 @@ def _split(me: Any, arguments: dict[str, Any]) -> None:
     only_in(me, _agent(me), nodes.SPLIT)
     own = me.content()
     if own["kind"] != nodes.LEAF:
-        return  # another record of it led to the same meanwhile
-    kept = {name: own[name] for name in ("programs", "permissions", "computed_until")}
+        return
+    kept = {"programs": own["programs"], "permissions": own["permissions"], "computed_until": max(me.time(), own["computed_until"])}
     children = {str(number): child for number, child in enumerate(arguments["children"], 1)}
     me.change({name: value for name, value in own.items() if name != "action"} | {"kind": nodes.SELECTOR, "condition": [], "children": list(children)})
     for name, child in children.items():
@@ -206,6 +211,6 @@ NATIVES = {
     "Agent.behavior_tree.node.read": _read_node,
     "Agent.behavior_tree.node.trigger": _trigger,
     "Agent.behavior_tree.node.settle": _settle,
-    "Agent.behavior_tree.node.pass_time": _pass_time,
+    "Agent.behavior_tree.node.determine": _determine,
     "Agent.behavior_tree.node.split": _split,
 }

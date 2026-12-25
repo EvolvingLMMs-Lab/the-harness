@@ -2,8 +2,9 @@
 
 There is one kind of object. Its content says how it is walked, `kind`: a `LEAF` has a `condition` and an `action`; a Selector, a
 Sequence and a Parallel have `children`, the names of the nodes they contain in the order they are walked, and can have a `condition`.
-Besides its programs there is one more field in it, `computed_until`: the time up to which its thresholds have been computed. What changes
-in a node are its thresholds with that time, each time by a program of its own; and a leaf can become a Selector (`split`).
+Besides its programs there is one more field in it, `computed_until`: the time up to which its thresholds have been computed. What the time
+since then does to them is computed whenever they are needed (`up_to`), and is written when they change for another reason. What changes in a
+leaf is its condition, with that time, each time by a program of its own; and it can become a Selector (`split`).
 
 A condition is a list of judgments, and holds if each of them does. A judgment is `{"item": item, "direction": direction, "threshold":
 threshold}`: the item is on the blackboard, and its value is `NOT_BELOW` or `NOT_ABOVE` the threshold (`thresholds`). `item` names it,
@@ -44,15 +45,16 @@ MEASURE = "measure"
 TRIGGER = "trigger"
 WAKE = "wake"
 CONCLUDE = "conclude"
+DETERMINE = "determine"
 SPLIT = "split"
-STEPS = (MEASURE, TRIGGER, WAKE, CONCLUDE, SPLIT)
+STEPS = (MEASURE, TRIGGER, WAKE, CONCLUDE, DETERMINE, SPLIT)
 
 DEPTH = 64  # nodes inside one another
 
 
 def content(node: dict[str, Any], tree: str, agent: str, time: float) -> dict[str, Any]:
     """The content of a node object from its fields, the ids of the behavior tree and of the Agent, and the time it is created."""
-    who = {"read": ANYONE, "insert": only(tree)} | dict.fromkeys(("trigger", "settle", "pass_time", "split"), only(agent))
+    who = {"read": ANYONE, "insert": only(tree)} | dict.fromkeys(("trigger", "settle", "determine", "split"), only(agent))
     return node | {"computed_until": time} | having(**{name: (native(f"Agent.behavior_tree.node.{name}"), may) for name, may in who.items()})
 
 
@@ -74,6 +76,13 @@ def in_order(children: Iterable[dict[str, Any]]) -> bool:
 def kind_of(judgment: dict[str, Any]) -> tuple[str | None, str]:
     """What the operations on its threshold have to know: what the value is of, None for whatever caused the tick, and the direction."""
     return None if judgment["item"] == CAUSE else judgment["item"]["what"], judgment["direction"]
+
+
+def up_to(condition: list[dict[str, Any]], seconds: float) -> list[dict[str, Any]]:
+    """A condition as it is so many seconds after its thresholds were computed."""
+    if seconds <= 0:
+        return condition
+    return [judgment | {"threshold": thresholds.passed(judgment["threshold"], *kind_of(judgment), seconds)} for judgment in condition]
 
 
 def holds(condition: list[dict[str, Any]], now: dict[str, Any]) -> bool:
