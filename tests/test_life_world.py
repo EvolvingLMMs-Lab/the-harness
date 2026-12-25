@@ -199,6 +199,7 @@ class OpeningTests(LifeWorldCase):
         def without_components(folder):
             (folder / "app.db").unlink()
 
+        before = set()
         for number, spoil in enumerate((garbage, without_components)):
             with self.subTest(spoil.__name__):
                 life = self.life()
@@ -215,9 +216,11 @@ class OpeningTests(LifeWorldCase):
                 self.assertEqual(self.names(life), [APP, AGENT])
                 self.assertEqual(self.names(life, "/App/calendar"), [])
                 self.call(life, "/App/calendar", "create", text="new", time=time.time() + 9000)
-                aside = sorted(life.identity.directory.glob("world-unreadable-*"))
-                self.assertEqual(len(aside), number + 1)
-                self.assertEqual((aside[-1] / "world.db").read_bytes(), spoiled["world.db"])
+                aside = set(life.identity.directory.glob("world-unreadable-*"))
+                self.assertEqual(len(aside), number + 1, sorted(path.name for path in aside))
+                (new,) = aside - before
+                before = aside
+                self.assertEqual((new / "world.db").read_bytes(), spoiled["world.db"], new.name)
                 life.close()
 
     def test_a_world_in_use_is_not_put_aside(self):
