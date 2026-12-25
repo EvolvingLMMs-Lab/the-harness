@@ -34,8 +34,8 @@ process that runs it holds `.life.lock`, and another data directory is refused u
 
 Of what earlier versions kept in the folder, this comes into the world once (`runtime/earlier_files.py`), when the world begins or its Agent
 becomes the present one, and when the world goes on for the first time after that: the text of `SOUL.md` as that of `beginning.json`, unless
-there is one; `USER.md` and each entry of `memory/` that is neither archived nor only proposed, as records of the memory; and what was said in
-the main conversation and in private chats on connected platforms (`sessions/chats.db`, `sessions/<chat>/events.jsonl`), as messages. All the
+there is one; `USER.md` and each entry of `memory/` that is neither archived, only proposed nor private, as records of the memory; and what
+was said in the main conversation and in private chats on connected platforms (`sessions/chats.db`, `sessions/<chat>/events.jsonl`), as messages. All the
 files stay as they are, and the others (`MEMORY.md`, `tree/`, `skills/`, `library/`, working copies of projects) are read by nothing.
 `/api/agent/worktrees` lists the working copies.
 

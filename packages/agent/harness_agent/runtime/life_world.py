@@ -5,7 +5,7 @@ has a way to another. What the Agent does there it does by itself: its ticks and
 model is asked by `_ask`.
 
 A world begins with what the agent had in files of an earlier version, or an existing one gets it when its Agent becomes the present one: the
-memory with the Agent (`_beginning`), and what was said right after, by one event (`LifeChat.bring_over`).
+memory with the Agent (`_beginning`), and what was said right after (`LifeChat.bring_over`).
 
 The world goes on or it is stopped (`why_stopped`): while whoever runs it has paused it, and while there is no model that can execute in it.
 Then no program is executed: no clock event occurs, and an external event does not enter. It is kept outside the world, in the file `ENTERING`

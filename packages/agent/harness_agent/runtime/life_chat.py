@@ -16,8 +16,8 @@ On a connected platform a participant is known as `{"platform": the id of the pl
 `{"platform": the id of the place, "group": what the platform calls the chat}`. What came from there is kept whole: the message is the text
 and, as `entry`, the rest of what the platform handed over.
 
-What was said before the world had it is in files of an earlier version, or in a world that was put aside. It comes in by one event for the
-chat, whatever there is of it (`bring_over`, `bring_from`).
+What was said before the world had it is in files of an earlier version, or in a world that was put aside. It comes in by events for the
+chat, as few as can hold it (`bring_over`, `bring_from`).
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import contextlib
 import hashlib
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -44,6 +44,8 @@ from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
 from harness_agent.runtime.world_exchange import PLATFORM
 from harness_agent.runtime.world_outside import INTERRUPTED, Held, NotDone, Request
 from harness_agent.world import NoSuchObject, Occurred, WorldError
+from harness_agent.world.objects import TOGETHER
+from harness_agent.world.programs import VALUE_SIZE, size_of
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
@@ -75,6 +77,29 @@ def _reason(outcome: dict[str, Any]) -> str:
 
 def _on_one_line(text: Any) -> str:
     return " ".join(str(text or "").split())
+
+
+def _parts(conversations: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+    """Conversations with their messages, in parts that one event can bring: one value holds each, and the signals of all that it has created
+    are given to one execution. A conversation that is too long goes on in the next part."""
+    signal = VALUE_SIZE // TOGETHER  # as much of a value as one signal may take
+    most = VALUE_SIZE - signal * size_of(exchanged(CHAT, KEPT, content={"conversations": []}))
+    part, size = [], 0
+    for one in conversations:
+        head = max(signal, size_of(one | {"messages": []}))
+        messages = None
+        for message in one["messages"] or [None]:
+            more = 0 if message is None else max(signal, size_of(message))
+            if part and size + more + (head if messages is None else 0) > most:
+                yield part
+                part, size, messages = [], 0, None
+            if messages is None:
+                messages, size = [], size + head
+                part.append(one | {"messages": messages})
+            messages += [] if message is None else [message]
+            size += more
+    if part:
+        yield part
 
 
 class LifeChat:
@@ -475,19 +500,14 @@ class LifeChat:
         try:
             if not (found := earlier_files.conversations(life.identity.directory)):
                 return
-            seen, brought = {}, []
+            brought, there = [], []
             for one in found:
-                here = [message for who in (one["participant"], *one["also"]) for message in self._said_with(who)]
-                known = earlier_files.matched(one["messages"], here)
-                new = [message for message, number in zip(one["messages"], known) if number is None]
-                seen[participant_name(one["participant"])] = [here[number]["path"] for number in known if number is not None]
+                new, known = self._not_here(one["participant"], one["messages"], also=one["also"])
                 brought += [{"participant": one["participant"], "messages": new}] if new else []
+                there.append((one, known))
             self._keep(brought)
-            for one in brought:  # they were given the last numbers in the order they were said
-                name = participant_name(one["participant"])
-                seen[name].append(f"/{APP}/{CHAT}/{name}/{self._content(f'/{APP}/{CHAT}/{name}')['messages']}")
-            for name, paths in seen.items():
-                self._has_read(f"/{APP}/{CHAT}/{name}", paths)
+            for one, known in there:
+                self._has_read(f"/{APP}/{CHAT}/{participant_name(one['participant'])}", known, one["messages"][-1]["time"])
             save(self._file, self._read)
             save(marker, {"done": True})
         except Exception as error:
@@ -500,17 +520,28 @@ class LifeChat:
             count = (self._content(path) or {}).get("messages", 0)
             return [own | {"path": message} for _, message, own in self._messages(path, 1, count)] if count else []
 
-    def _has_read(self, path: str, messages: list[str]) -> None:
-        """The person has read these messages of a conversation; those that are in another are left out."""
-        own = self._content(path)
+    def _not_here(self, participant: dict[str, str], messages: list[dict[str, Any]], *, also: Iterable[dict[str, str]] = (),
+                  ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Those of some messages that are neither in the conversation with a participant nor in that with one of `also`, and the paths of the
+        others."""
+        here = [message for who in (participant, *also) for message in self._said_with(who)]
+        known = earlier_files.matched(messages, here)
+        return ([message for message, number in zip(messages, known) if number is None], [here[number]["path"] for number in known if number is not None])
+
+    def _has_read(self, path: str, messages: list[str], until: float) -> None:
+        """The person has read what was said in a conversation up to a time, and these messages; those that are in another are left out."""
+        if not (own := self._content(path) or {}).get("messages"):
+            return
         numbers = [int(name) for container, _, name in (message.rpartition("/") for message in messages) if container == path]
-        if own is not None and numbers:
-            self._read[path] = max([self._read.get(path, 0), *numbers], key=lambda number: place_of(own, number))
+        with self._reading():
+            last = next((place for place, _, one in self._messages(path, own["messages"], 1) if one["time"] <= until), None)
+        if last is not None:
+            numbers.append(number_at(own, last))
+        self._read[path] = max([self._read.get(path, 0), *numbers], key=lambda number: place_of(own, number))
 
     def _keep(self, conversations: list[dict[str, Any]]) -> None:
-        """All of them by one event."""
-        if conversations:
-            became = self._life._world_event(exchanged(CHAT, KEPT, content={"conversations": conversations}))
+        for part in _parts(conversations):
+            became = self._life._world_event(exchanged(CHAT, KEPT, content={"conversations": part}))
             if not became.entered:
                 raise WorldError(became.reason)
 
@@ -530,7 +561,11 @@ class LifeChat:
                             for name, message in sorted(store.components(held), key=lambda one: int(one[0]))]
 
         try:
-            self._keep([{"participant": own["participant"], "messages": messages} for own, messages in held_in(CHAT)])
+            brought = []  # what is here already came before this was cut short
+            for own, messages in held_in(CHAT):
+                new, known = self._not_here(own["participant"], messages)
+                brought += [{"participant": own["participant"], "messages": new}] if new or not known else []
+            self._keep(brought)
             for own, messages in held_in(GROUP_CHAT):
                 for first in range(0, max(len(messages), 1), AT_ONCE) if not comes_again(own["group"]) else ():
                     content = {"group": own["group"], "state": own["state"], "messages": messages[first:first + AT_ONCE]}

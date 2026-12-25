@@ -10,7 +10,8 @@ for the chat (`LifeChat.bring_over`), and the rest with the Agent when it begins
   `place` and as `thing` "private:" and an account of that platform, an "event" is a message of that account if its `kind` ends with `.message`, as
   every platform names it, and one the agent sent if it ends with `.sent`; and "reply" is what the agent said there. All the
   other records are of what the agent did, and no messages.
-- `memory/*.md`: one entry each, with fields as JSON between two lines `---` and then the text. One that says it is only proposed is none.
+- `memory/*.md`: one entry each, with fields as JSON between two lines `---` and then the text. One that says it is only proposed is
+  none. One that is private stays where it is: a record of the memory cannot be that.
 """
 
 from __future__ import annotations
@@ -57,7 +58,7 @@ def records(directory: Path, warn: Any) -> list[dict[str, Any]]:
         except OSError as error:
             entry = None
             warn(f"the entry {file.name} of the memory cannot be read: {error}")
-        if entry is not None and entry.get("status") != "proposed":
+        if entry is not None and entry.get("status") != "proposed" and not _is_private(entry):
             found.append({"text": _told(entry), "time": next((float(entry[name]) for name in ("recorded_at", "updated") if _is_time(entry.get(name))), time)})
     return sorted(found, key=lambda one: one["time"])
 
@@ -81,13 +82,14 @@ def _entry(text: str) -> dict[str, Any] | None:
     return entry | {"text": rest.strip()} if isinstance(entry.get("key"), str) else None
 
 
+def _is_private(entry: dict[str, Any]) -> bool:
+    return str(entry.get("visibility")).strip().lower() == "private" or bool(entry.get("sealed_payload"))
+
+
 def _told(entry: dict[str, Any]) -> str:
-    """All that an entry says: what it is about, for what alone it holds, that it is private, and the text."""
+    """All that an entry says: what it is about, for what alone it holds, and the text."""
     of = [f"{name} {entry[name]}" for name in ("place", "chat") if entry.get(name)]
-    if entry.get("visibility") == "private" or entry.get("sealed_payload"):
-        of.append("private")
-    parts = [entry.get("outline"), entry["text"], entry.get("sealed_payload")]
-    return "\n".join([entry["key"] + (f" ({', '.join(of)})" if of else "") + ":", *(str(part) for part in parts if part)])
+    return "\n".join([entry["key"] + (f" ({', '.join(of)})" if of else "") + ":", *(str(part) for part in (entry.get("outline"), entry["text"]) if part)])
 
 
 # What was said.

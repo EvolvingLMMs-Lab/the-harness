@@ -76,13 +76,13 @@ from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSu
 from harness_agent.world.distances import Distances, LinkWays, Surroundings
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time
 from harness_agent.world.model import Model
-from harness_agent.world.programs import (PARAMETERS, VALUE_SIZE, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
+from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
                                           native_own, outgoing_value, shortened)
 from harness_agent.world.sandbox import source_error
 
 _LOG = logging.getLogger(__name__)
 ARRIVALS = 256  # programs executed for signals before the code outside goes on; the others are left for the next event
-TOGETHER = VALUE_SIZE // 10  # signals given to one execution: what one value can hold. For more there is another execution
+TOGETHER = 20_000  # signals given to one execution: what one value can hold (`programs.VALUE_SIZE`). For more there is another execution
 
 
 class _NotAwaited(Exception):

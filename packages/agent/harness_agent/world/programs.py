@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 PARAMETERS = ("me", "arguments")  # of `run` in a program that is source
 CALL_DEPTH = 32  # executions inside one another, the first included
 STEPS = 200_000  # of source, in one change of the world
-VALUE_SIZE = 2_000_000  # in one value handed from one program to another. All that one change brings has to be in one: ten and more for a message
+VALUE_SIZE = 200_000  # in one value handed from one program to another
 RECORDS = 256  # of executions, given to a program at once
 SIGNALS = 256  # given to a program at once
 RECORDED_TEXT = 2_000  # characters of one text, or bytes, in the record of an execution
@@ -82,6 +82,12 @@ def copied(value: Any) -> Any:
         return copy(value)
     except RecursionError:
         raise Refused("a value is nested too deeply") from None
+
+
+def size_of(value: Any) -> int:
+    """How many values a value holds, itself included, as `VALUE_SIZE` limits it."""
+    inside = value if isinstance(value, list) else value.values() if isinstance(value, dict) else ()
+    return 1 + sum(map(size_of, inside))
 
 
 def shortened(value: Any) -> Any:

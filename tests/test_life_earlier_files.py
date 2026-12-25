@@ -20,7 +20,9 @@ from harness_agent import host
 from harness_agent.app import exchanged
 from harness_agent.memory.state import Identity, save
 from harness_agent.runtime import earlier_files, life_chat
+from harness_agent.runtime.life_world import _LifeWorldMixin
 from harness_agent.runtime.world_exchange import USER
+from harness_agent.world.programs import size_of
 
 THEN = 1_790_000_000.0  # when the first thing was said
 LIN = {"platform": "echo", "account": "u1"}
@@ -93,6 +95,8 @@ class EarlierFilesCase(AgentCase):
         self.entry_of_the_memory("birthday", "12 March.", THEN)
         self.entry_of_the_memory("job", "A bakery.", THEN, "memory/archive")
         self.entry_of_the_memory("tea", "Likes tea.", THEN, status="proposed")
+        self.entry_of_the_memory("salary", "A secret.", THEN, visibility="private")
+        self.entry_of_the_memory("health", "", THEN, outline="Was ill.", sealed_payload="A secret.")
 
     TEXTS = [(1, "user", "look", THEN + 1), (2, "reply", "I see", THEN + 6), (3, "user", "thanks", THEN + 9), (4, "reply", "any time", THEN + 10)]
 
@@ -137,6 +141,8 @@ class BroughtTests(EarlierFilesCase):
         for context in life.given_ask.asked:
             self.assertIn("Dry humour.", context[1]["text"])
             self.assertNotIn("Helix", str(context))
+        for word in ("secret", "salary", "ill.", "tea", "bakery"):
+            self.assertEqual(life.world_gives("/Agent/memory", "find", text=word)["records"], [], word)
         [kept] = self.ticks_for(life, "external event chat/kept")
         self.assertEqual(sum("chat/kept" in context[-1]["text"] for context in life.given_ask.asked), 1)
         self.assertEqual(len(kept.arguments["came"]), 1 + 2 + 4 + 4)  # with the signals of the conversations and the messages
@@ -220,6 +226,49 @@ class OnceTests(EarlierFilesCase):
         life = self.opened()
         self.assertEqual((self.main(), len(self.names(life, "/App/chat/echo:u1"))), (self.TEXTS, 4))
         self.assertEqual((len(self.ticks_for(life, "external event chat/kept")), self.ask("chat", identity="cy")["meta"]["unread"]), (1, 0))
+
+    def test_more_than_one_event_can_bring(self):
+        """It comes in several, each of which is one tick, and is all there once also if that is cut short between two of them."""
+        self.all_of_it()
+        said, entered = self.told(), []
+
+        def parts(cut=None):
+            def event(life, value, **given):
+                if value["kind"] == "kept":
+                    if len(entered) == cut:
+                        raise OSError("cut")
+                    entered.append(value)
+                return occurs(life, value, **given)
+
+            occurs = _LifeWorldMixin._world_event
+            return mock.patch.object(_LifeWorldMixin, "_world_event", event)
+
+        small = mock.patch.multiple(life_chat, VALUE_SIZE=120, TOGETHER=12)
+        with small, parts(cut=2):
+            life = self.opened()
+        self.assertEqual((len(entered), len(self.ticks_for(life, "external event chat/kept"))), (2, 2))
+        self.assertTrue(any("cut" in one for one in said()))
+        there = sum(len(one["messages"]) for value in entered for one in value["content"]["conversations"])
+        self.assertTrue(0 < there < 8, there)
+        self.service.close_life("cy")
+        with small, parts():
+            life = self.opened()
+        self.assertEqual((self.main(), [text for _, text, _ in self.talk(life, "chat/echo:u1")]), (self.TEXTS, ["hi", "hello", "again", "from elsewhere"]))
+        self.assertGreater(len(entered), 2)
+        self.assertEqual(sum(len(one["messages"]) for value in entered for one in value["content"]["conversations"]), 8)
+        self.assertEqual(len(self.ticks_for(life, "external event chat/kept")), len(entered))
+        self.assertTrue(all(size_of(value) <= 120 for value in entered))
+        self.assertEqual(self.ask("chat", identity="cy")["meta"]["unread"], 0)
+
+        self.service.close_life("cy")
+        (self.folder / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        entered.clear()
+        with small, parts(cut=1):
+            self.opened()
+        self.service.close_life("cy")
+        with small, parts():
+            life = self.opened()
+        self.assertEqual((self.main(), len(self.names(life, "/App/chat/echo:u1"))), (self.TEXTS, 4))
 
     def test_a_world_that_has_the_last_messages_already(self):
         """The version before this one had what was said both in its files and in the world, whose Agent becomes the present one."""
