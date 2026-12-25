@@ -2,6 +2,11 @@
 
 A program is what the content of an object holds that can be executed. An execution changes only the
 content of the object the program belongs to; to change another object it calls a program of that object.
+
+What a program does before it returns takes effect as one change, together with all it calls. An execution can take longer
+than that, with other programs executed meanwhile: a native program declares that its execution goes on
+(`NativeOwn.go_on`), and what it does from then on it does through an `UnfinishedExecution`, each step a change of its
+own. It is the same execution, with one record, until it is ended.
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ if TYPE_CHECKING:
 
 PARAMETERS = ("me", "arguments")  # of `run` in a program that is source
 CALL_DEPTH = 32  # executions inside one another, the first included
-STEPS = 200_000  # of source, in one execution for an event or a startup and all it calls
+STEPS = 200_000  # of source, in one change of the world
 VALUE_SIZE = 200_000  # in one value handed from one program to another
 RECORDS = 256  # of executions, given to a program at once
 RECORDED_TEXT = 2_000  # characters of one text, or bytes, in the record of an execution
@@ -188,6 +193,7 @@ class Execution:
     result: Any = None
     changed: list[Changed] = field(default_factory=list)
     time: float = 0  # the clock of the world showed when it began
+    ended: float | None = None  # and when it ended; None while it goes on
 
     @property
     def caller(self) -> WorldObject | None:
@@ -213,6 +219,7 @@ class Execution:
                 "result": _written(self.result),
                 "changed": [[change.how, change.object.id, change.path] for change in self.changed],
                 "time": self.time,
+                "ended": self.ended,
             }, allow_nan=False)
         except (ValueError, RecursionError) as err:
             raise Refused(f"the execution cannot be recorded: {err}") from None
@@ -224,7 +231,7 @@ class Execution:
         return cls(
             number, _cause_read(row["cause"], named),
             named(row["object"]), row["path"], row["program"], _read(row["arguments"]), _read(row["result"]),
-            [Changed(how, named(obj), path) for how, obj, path in row["changed"]], row["time"],
+            [Changed(how, named(obj), path) for how, obj, path in row["changed"]], row["time"], row["ended"],
         )
 
     def told(self) -> dict[str, Any]:
@@ -236,7 +243,8 @@ class Execution:
         else:
             why = {"kind": cause.kind if isinstance(cause, Event) else "startup"}
         return {"number": self.number, "cause": why, "object": self.object.id, "path": self.path,
-                "program": self.program, "arguments": self.arguments, "result": self.result, "time": self.time}
+                "program": self.program, "arguments": self.arguments, "result": self.result, "time": self.time,
+                "ended": self.ended}
 
 
 class Stopped(BaseException):
@@ -245,14 +253,16 @@ class Stopped(BaseException):
 
 
 class ExecutionTree:
-    """One execution for a startup or an event, with every execution it causes by calls."""
+    """The executions of one change: for a startup, an event or a step of one that goes on, with every execution it causes
+    by calls. `inside` is how many executions the first is called by."""
 
-    def __init__(self, world: World, first: int) -> None:
+    def __init__(self, world: World, first: int, inside: int = 0) -> None:
         self._world = world
         self._first = first
-        self._depth = 0
+        self._depth = inside
         self._steps = 0
         self.executions: list[Execution] = []
+        self.unfinished: dict[int, str] = {}  # those that go on after this change, and what is handed over with each
         self.outgoing: list[str] = []  # registered to be sent out of the world, in order
         self.failure: WorldError | None = None
 
@@ -289,9 +299,11 @@ class ExecutionTree:
         try:
             if isinstance(program, str):
                 program = load_source(program, PARAMETERS, self._tick)
-            elif world._sends(obj):
-                given = SendingOwn
+            else:
+                given = native_own(world, obj)
             execution.result = copied(program(given(self, execution), copied(execution.arguments)))
+            if execution.number not in self.unfinished:
+                execution.ended = world.time()
         except (Exception, SandboxAbort) as err:
             reason = str(err) if isinstance(err, (WorldError, SandboxAbort)) else f"{type(err).__name__}: {err}"
             raise self.stop(Failed(f"{name!r} of {path!r}: {reason}")) from err
@@ -415,12 +427,13 @@ class Own:
     def executions(self, path: str | None = None, program: str | None = None, since: float | None = None,
                    caller: str | None = NOT_GIVEN, after: int = 0, before: int | None = None, limit: int = RECORDS,
                    latest_first: bool = False) -> list[dict[str, Any]]:
-        """The records of finished executions in the order they began, or the latest first: those of the object at a
+        """The records of executions in the order they began, or the latest first: those of the object at a
         path, of programs with a name, at a time or later, called by the object at the path `caller` or, with
         None, by no object. What is left out leaves nothing out. There are at most `limit` and never more than 256;
         for those that follow, ask again with `after`, or with `before` if the latest are first, the number of the last.
-        Each has the fields `number`, `cause`, `object`, `path`, `program`, `arguments`, `result` and `time`; of a long
-        argument or result only the beginning is recorded. What this execution belongs to is not finished."""
+        Each has the fields `number`, `cause`, `object`, `path`, `program`, `arguments`, `result`, `time` and `ended`, the
+        time it ended, None while it goes on; of a long argument or result only the beginning is recorded. What is
+        part of the present change has no record yet."""
         asked: dict[str, Any] = {}
         if path is not None:
             asked["object"] = self._at(path)
@@ -428,8 +441,8 @@ class Own:
             asked["caller"] = None if caller is None else self._at(caller)
         if limit is None:
             raise Refused("a limit is a number of records")
-        found = self._world.executions(after, before=before, program=program, since=since, latest_first=latest_first,
-                                       limit=min(limit, RECORDS), **asked)
+        found = self._world._records(after, before=before, program=program, since=since, latest_first=latest_first,
+                                     limit=min(limit, RECORDS), **({"object": None, "caller": NOT_GIVEN} | asked))
         return [execution.told() for execution in found]
 
     @_operation
@@ -478,7 +491,22 @@ class Own:
         return self._world.programs(self._at(path))
 
 
-class SendingOwn(Own):
+class NativeOwn(Own):
+    """What a program is given that comes with the storage of its object: its execution can also go on after it returned."""
+
+    __slots__ = ()
+
+    @_operation
+    def go_on(self, value: Any = None) -> None:
+        """This execution does not end when the program returns. After all that this change consists of has taken
+        effect, and not at all if it takes none, the code outside is handed an `UnfinishedExecution` with this value,
+        and by it does what is still to be done. A caller gets what the program returns, and does not wait for the end."""
+        if self._execution.number in self._tree.unfinished:
+            raise Refused("this execution goes on already")
+        self._tree.unfinished[self._execution.number] = outgoing_text(value)
+
+
+class SendingOwn(NativeOwn):
     """What a program is given that comes with its storage and belongs to the object external events enter at, or
     to one contained there: it can also send out of the world."""
 
@@ -489,3 +517,66 @@ class SendingOwn(Own):
         """Have a value sent out of the world after all that the event or startup caused has taken effect, and
         not at all if it takes none. What becomes of it comes back as an external event."""
         self._tree.outgoing.append(outgoing_text(value))
+
+
+def native_own(world: World, obj: WorldObject) -> type[Own]:
+    """What the native programs of an object are given."""
+    return SendingOwn if world._sends(obj) else NativeOwn
+
+
+def _step(name: str, *, changes: bool = True) -> Callable[..., Any]:
+    """An operation of `Own`, done as a step of an execution that goes on."""
+    @functools.wraps(getattr(SendingOwn, name))
+    def step(self: UnfinishedExecution, *values: Any, **named: Any) -> Any:
+        def do(me: Own) -> Any:
+            if not hasattr(me, name):
+                raise Refused(f"a program of this object cannot {name}")
+            return getattr(me, name)(*values, **named)
+
+        return self._world._step(self.number, do, changes=changes)
+
+    return step
+
+
+class UnfinishedExecution:
+    """An execution that goes on after its program returned (`NativeOwn.go_on`), until `end`.
+
+    It does what the program could do while it was executed, under the same rules: it reads and changes the object the
+    program belongs to, and calls programs of others as that object. Each step is a change of its own. It has taken
+    effect when it returns; other programs are executed, and events occur, between one step and the next. So what
+    was read in one step may not hold in the next: to change a content according to what it holds, call a program of
+    the object that does both, `call(".", program)`.
+
+    A step that is refused or fails raises a `WorldError` that says why. The world is as it was before the step, and the
+    execution goes on. After `end`, and after the object is gone, every step is refused; such an execution can still
+    be ended.
+
+    It is bound neither to a thread nor to an opening of the world: after the world was closed and opened again,
+    `World.unfinished` gives it anew, to go on with.
+    """
+
+    def __init__(self, world: World, record: Execution, value: Any, handed_over: bool) -> None:
+        self._world = world
+        self.record = record  # as it was when this was made
+        self.value = value  # given to `go_on`, whole
+        self.handed_over = handed_over  # whether an earlier hand-over was taken
+
+    @property
+    def number(self) -> int:
+        """The number of the execution in the records."""
+        return self.record.number
+
+    @property
+    def object(self) -> WorldObject:
+        """The object the program belongs to."""
+        return self.record.object
+
+    def end(self, result: Any = NOT_GIVEN) -> None:
+        """The execution ends. A result takes the place, in the record, of what the program returned."""
+        self._world._end(self.number, result)
+
+    change, create, create_at_top_level, remove = map(_step, ("change", "create", "create_at_top_level", "remove"))
+    move, wait, cancel_wait, call, send = map(_step, ("move", "wait", "cancel_wait", "call", "send"))
+    content, time, executions, caller, path, id, components, location, adjacent_objects, programs = (
+        _step(name, changes=False) for name in ("content", "time", "executions", "caller", "path", "id", "components",
+                                                "location", "adjacent_objects", "programs"))

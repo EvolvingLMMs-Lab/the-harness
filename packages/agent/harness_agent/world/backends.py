@@ -127,9 +127,9 @@ class Backend(Protocol):
 
 
 class WorldStore:
-    """The world's own storage: one SQLite file with the objects, the record of executions, where external
-    events enter the world, which backend gives the components of which object, and the values
-    still to be sent out of the world. Ids and names in columns of their own are JSON, which can hold any text.
+    """The world's own storage: one SQLite file with the objects, the record of executions, which of
+    them have not ended, where external events enter the world, which backend gives the components of which object, and
+    the values still to be sent out of the world. Ids and names in columns of their own are JSON, which can hold any text.
 
     Content is JSON. The field `programs` holds the object's programs by name, each the text of its source;
     the field `permissions` says who may call them. The field `location` holds the object's current location, only
@@ -198,6 +198,12 @@ class WorldStore:
                     self._db.execute("CREATE INDEX executions_for ON executions (caller, number)")
                     self._db.execute("CREATE INDEX executions_named ON executions (program, number)")
                     self._db.execute("CREATE INDEX executions_of_named ON executions (object, program, number)")
+                    # The executions that have not ended: the value handed over with each, and whether it was taken.
+                    self._db.execute("CREATE TABLE unfinished (number INTEGER PRIMARY KEY REFERENCES executions (number), "
+                                     "value TEXT NOT NULL, handed_over INTEGER NOT NULL DEFAULT 0)")
+                    # What they changed after their program returned: each object once for each way.
+                    self._db.execute("CREATE TABLE changed_later (execution INTEGER NOT NULL, how TEXT NOT NULL, object TEXT NOT NULL, "
+                                     "path TEXT NOT NULL, UNIQUE (execution, object, how))")
                     # A number is never given twice, so it tells one value from every other.
                     self._db.execute("CREATE TABLE outgoing (number INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)")
                     self._db.execute(f"PRAGMA user_version={self.FORMAT}")
@@ -310,6 +316,40 @@ class WorldStore:
         self._db.execute("INSERT INTO executions VALUES (?, ?, ?, ?, ?, ?)", (
             number, json.dumps(object), json.dumps(program), None if caller is None else json.dumps(caller),
             float(time), text))
+
+    def record_again(self, number: int, text: str) -> None:
+        self._db.execute("UPDATE executions SET record = ? WHERE number = ?", (text, number))
+
+    def record_changed(self, number: int, how: str, object: str, path: str) -> None:
+        self._db.execute("INSERT OR IGNORE INTO changed_later VALUES (?, ?, ?, ?)", (number, how, json.dumps(object), json.dumps(path)))
+
+    def changed_later(self, number: int) -> list[tuple[str, str, str]]:
+        """What an execution changed after its program returned: how, the id of the object and its path."""
+        with self._lock:
+            rows = self._db.execute("SELECT how, object, path FROM changed_later WHERE execution = ? ORDER BY rowid", (number,)).fetchall()
+        return [(how, json.loads(id), json.loads(path)) for how, id, path in rows]
+
+    def keep_unfinished(self, number: int, value: str) -> None:
+        """This execution goes on."""
+        self._db.execute("INSERT INTO unfinished (number, value) VALUES (?, ?)", (number, value))
+
+    def forget_unfinished(self, number: int) -> None:
+        """This execution has ended."""
+        self._db.execute("DELETE FROM unfinished WHERE number = ?", (number,))
+
+    def unfinished(self, number: int | None = None) -> list[tuple[int, str, bool, str]]:
+        """The number of each execution that has not ended, or of this one, what is handed over with it, whether it was,
+        and its record."""
+        with self._lock:
+            rows = self._db.execute("SELECT number, value, handed_over, record FROM unfinished JOIN executions USING (number) "
+                                    "WHERE ?1 IS NULL OR number = ?1 ORDER BY number", (number,)).fetchall()
+        return [(number, value, bool(handed_over), record) for number, value, handed_over, record in rows]
+
+    def note_handed_over(self, number: int) -> None:
+        """An execution that goes on was taken. This is a transaction of its own and no change of the world."""
+        with self.transaction():
+            self._db.execute("UPDATE unfinished SET handed_over = 1 WHERE number = ?", (number,))
+            self._db.execute("COMMIT")
 
     def keep_outgoing(self, values: list[str]) -> None:
         self._db.executemany("INSERT INTO outgoing (value) VALUES (?)", [(value,) for value in values])

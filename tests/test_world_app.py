@@ -358,7 +358,7 @@ class RecordTests(EventCase):
         found = execute(self.w, self.log, "ask", {"path": "/b"})
         self.assertEqual(found[2], {
             "number": 5, "cause": {"kind": "call", "number": 4, "object": self.b.id, "path": "/b", "program": "call"},
-            "object": self.b.id, "path": "/b", "program": "note", "arguments": {"n": b"\0"}, "result": {"n": b"\0"}, "time": 10})
+            "object": self.b.id, "path": "/b", "program": "note", "arguments": {"n": b"\0"}, "result": {"n": b"\0"}, "time": 10, "ended": 10})
         found = execute(self.w, self.log, "ask", {})
         self.assertEqual(found[0]["cause"], {"kind": EXTERNAL_EVENT})
         self.assertNotIn("s3cret", str(found))
