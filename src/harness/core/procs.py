@@ -471,6 +471,17 @@ def _attach_windows_job(process: subprocess.Popen) -> int | None:
         return None
 
 
+def _resume_windows_process(process: subprocess.Popen) -> None:
+    """Let a process run that was created suspended. Popen gives no handle of its thread; this takes the one of the process."""
+    import ctypes
+    from ctypes import wintypes
+
+    resume = ctypes.WinDLL("ntdll").NtResumeProcess
+    resume.argtypes, resume.restype = [wintypes.HANDLE], ctypes.c_long
+    if (status := resume(int(process._handle))) < 0:
+        raise OSError(f"the process was not let run (NTSTATUS {status & 0xFFFFFFFF:#x})")
+
+
 def _windows_job_processes(job) -> list:
     """Handles to wait for the processes that are in the job now. The caller closes them."""
     import ctypes
@@ -558,18 +569,17 @@ class ProcessTree:
         if os.name == "nt":
             own["creationflags"] |= _WIN32_CREATE_SUSPENDED
         process = subprocess.Popen(command, **own, **options)
-        tree = cls(process)
-        if os.name != "nt":
-            return process, tree
-        import ctypes
-        from ctypes import wintypes
-
-        # Popen gives no handle of the thread that is suspended. This takes the one of the process.
-        resume = ctypes.WinDLL("ntdll").NtResumeProcess
-        resume.argtypes, resume.restype = [wintypes.HANDLE], ctypes.c_long
-        if (status := resume(int(process._handle))) < 0:
-            tree.terminate(force=True)
-            raise OSError(f"the process was not let run (NTSTATUS {status & 0xFFFFFFFF:#x})")
+        try:
+            tree = cls(process)
+            if os.name == "nt":
+                _resume_windows_process(process)
+        except BaseException:  # nobody else has it yet
+            process.kill()
+            process.wait()
+            for pipe in (process.stdin, process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
+            raise
         return process, tree
 
     def terminate(self, *, force: bool = True, grace: float = 0.5) -> None:

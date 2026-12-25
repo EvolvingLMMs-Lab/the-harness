@@ -122,7 +122,7 @@ class SpacePlace(Place):
         if self.key is not None and "--owner" not in args:
             # The identity this account belongs to may take the owner role there.
             args += ["--owner", self.key.identity]
-        from harness.sdk import ProcessTree, hidden_window_kwargs, python_path
+        from harness.sdk import ProcessTree, python_path
 
         log = Path(self.folder or ".") / "logs" / f"place-{self.id}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -133,7 +133,6 @@ class SpacePlace(Place):
             kept = Credentials(data())
             secrets = {name: kept.secret(key) for name, key in self.row["secrets"].items() if kept.secret(key)}
 
-        spawn_kwargs = hidden_window_kwargs() if os.name == "nt" else {"start_new_session": True}
         env = {
             **os.environ,
             **secrets,
@@ -141,20 +140,14 @@ class SpacePlace(Place):
             "HARNESS_SPACE_WATCH_STDIN": "1",
         }
         with log.open("ab") as stderr_log:
-            child = subprocess.Popen(
+            child, tree = ProcessTree.start(
                 args,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=stderr_log,
                 cwd=self.folder,
                 env=env,
-                **spawn_kwargs,
             )
-        try:
-            tree = ProcessTree(child)
-        except Exception:
-            self._terminate_child(child, None)
-            raise
         with self._lock:
             if self._stop.is_set():
                 stopped_early = True

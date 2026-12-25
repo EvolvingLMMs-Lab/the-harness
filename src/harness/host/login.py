@@ -440,10 +440,8 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
     except OSError:
         written = 0
     with open(file, "ab") as log:
-        child = subprocess.Popen([sys.executable, "-m", "harness.host.server"], env=env, stdin=subprocess.DEVNULL,
-                                 stdout=log, stderr=subprocess.STDOUT,
-                                 start_new_session=os.name != "nt", **hidden_window_kwargs())
-        tree = None
+        child, tree = ProcessTree.start([sys.executable, "-m", "harness.host.server"], env=env, stdin=subprocess.DEVNULL,
+                                        stdout=log, stderr=subprocess.STDOUT)
         stopping = False
 
         def stop(*_):
@@ -451,7 +449,6 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
 
         previous_sigterm = signal.signal(signal.SIGTERM, stop) if hasattr(signal, "SIGTERM") else None
         try:
-            tree = ProcessTree(child) if isinstance(getattr(child, "pid", None), int) else None
             while True:
                 if asked and not stopping:
                     stopping = True

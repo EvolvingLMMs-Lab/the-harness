@@ -252,25 +252,18 @@ class AgentConfigOptionsTests(unittest.TestCase):
 
         captured = {}
 
-        class _DummyProc:
-            stdin = None
-            stdout = None
-
-            def poll(self):
-                return 0
-
-        def fake_popen(argv, **kwargs):
+        def start(argv, **kwargs):
             captured["env"] = kwargs.get("env")
-            return _DummyProc()
+            return None, None
 
-        with patch("harness_external_agents.acp.subprocess.Popen", side_effect=fake_popen):
+        with patch("harness_external_agents.acp.ProcessTree.start", side_effect=start):
             Peer(["echo", "hi"], str(self.root), lambda _m: None, lambda _p: None, environment={"PATH": "/usr/bin"})
         for key, val in NONINTERACTIVE_SUBPROCESS_ENV.items():
             self.assertEqual(captured["env"].get(key), val)
         self.assertEqual(captured["env"].get("PATH"), "/usr/bin")
 
         # Direct Peer caller explicitly setting a key keeps its explicit override
-        with patch("harness_external_agents.acp.subprocess.Popen", side_effect=fake_popen):
+        with patch("harness_external_agents.acp.ProcessTree.start", side_effect=start):
             Peer(
                 ["echo", "hi"],
                 str(self.root),

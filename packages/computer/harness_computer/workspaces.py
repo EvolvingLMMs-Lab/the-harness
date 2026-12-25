@@ -335,21 +335,8 @@ class Chromes:
         env = {**os.environ, "PYTHONPATH": python_path(), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1",
                **(headed or {})}
         with open(self.logs / "chrome.log", "ab") as log_file:
-            process = subprocess.Popen([python, "-m", "benches.browser.chrome"], stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=log_file, env=env,
-                                       start_new_session=os.name != "nt", **hidden_window_kwargs())
-        try:
-            tree = ProcessTree(process)
-        except BaseException:
-            try:
-                _stop_process(process)
-            finally:
-                if process.stdout is not None:
-                    try:
-                        process.stdout.close()
-                    except OSError:
-                        pass
-            raise
+            process, tree = ProcessTree.start([python, "-m", "benches.browser.chrome"], stdin=subprocess.PIPE,
+                                              stdout=subprocess.PIPE, stderr=log_file, env=env)
         line = []
         reader = threading.Thread(target=lambda: line.append(process.stdout.readline()), daemon=True)
         reader.start()
@@ -566,9 +553,7 @@ class WorkerPool(BaseWorkerPool):
             with open(self.logs / f"workspace-{worker.id}.log", "ab") as log_file:
                 stdout = subprocess.PIPE if worker._host_pipe else log_file
                 stderr = log_file if worker._host_pipe else subprocess.STDOUT
-                worker.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, env=env,
-                                                  start_new_session=os.name != "nt", **hidden_window_kwargs())
-                worker._process_tree = ProcessTree(worker.process)
+                worker.process, worker._process_tree = ProcessTree.start(command, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, env=env)
             if worker._host_pipe:
                 key = secrets.token_hex(32)
                 approval.write_approval_key(worker.process.stdin, key, host_pipe=True)

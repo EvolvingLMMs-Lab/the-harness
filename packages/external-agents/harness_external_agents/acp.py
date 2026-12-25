@@ -6,7 +6,6 @@ from base64 import b64encode
 import itertools
 import json
 import mimetypes
-import os
 from pathlib import Path
 import hashlib
 from queue import Full, Queue
@@ -15,7 +14,7 @@ import threading
 import time
 import secrets
 
-from harness.sdk import ProcessTree, SpendingLimit, approval, chat_model, file_lock, hidden_window_kwargs, home, noninteractive_environment, read_records
+from harness.sdk import ProcessTree, SpendingLimit, approval, chat_model, file_lock, home, noninteractive_environment, read_records
 
 from .session import Session
 from .scope import ProjectGrant
@@ -137,11 +136,9 @@ class AcpError(RuntimeError):
 
 class Peer:
     def __init__(self, argv, cwd, receive, lost, environment=None):
-        flags = hidden_window_kwargs() if os.name == "nt" else {"start_new_session": True}
         env = noninteractive_environment(environment, force=environment is None)
-        self.process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL, env=env, **flags)
-        self._process_tree = ProcessTree(self.process)
+        self.process, self._process_tree = ProcessTree.start(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                             stderr=subprocess.DEVNULL, env=env)
         self.receive, self.lost = receive, lost
         self.ids = itertools.count(1)
         self.pending = {}

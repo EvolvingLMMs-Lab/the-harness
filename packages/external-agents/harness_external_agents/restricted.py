@@ -15,7 +15,7 @@ import subprocess
 import tomllib
 from typing import Any
 
-from harness.sdk import ProcessTree, atomic_write, hidden_window_kwargs
+from harness.sdk import ProcessTree, atomic_write
 
 from .agents import Codex
 from .codex_config import (
@@ -373,9 +373,8 @@ def _one_tool_codex(argv: list[str], env: dict[str, str], home: Path) -> tuple[l
 
 def _codex_models(command: list[str], env: dict[str, str]) -> list[dict[str, Any]]:
     """The models Codex has for who is signed in, as it says itself. It asks for them once: with a catalog it does not when it starts."""
-    process = subprocess.Popen([*command, "debug", "models"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               **(hidden_window_kwargs() if os.name == "nt" else {"start_new_session": True}))
-    tree = ProcessTree(process)
+    process, tree = ProcessTree.start([*command, "debug", "models"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE)
     try:
         said, wrong = process.communicate(timeout=CATALOG_SECONDS)
         models = json.loads(said)["models"]
