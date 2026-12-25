@@ -19,9 +19,9 @@ desktop shell (`shell/`, a Tauri window) is installed, it opens the shell's wind
 | --- | --- |
 | Navigation rail | Messages, Workspace, Calendar, Customize, Moments, and the More menu (Settings) |
 | Messages | Direct and group chats with stickers, reactions, forwarding, recall, multi-select, and screenshots (`Alt+A`, `⌃⌘A` on macOS; from any program in the desktop app) |
-| Workspace column | The main conversation, the connected projects and remote machines, the read-only conversations of connected platforms, and the partner switcher at the bottom |
-| Chat | Title bar, messages (sent, waiting, received) with attachments, what the model is doing now, why the agent takes nothing (paused, no model, out of quota), composer (place, model, effort), and status bar |
-| Right panel & terminal | Resizable panel (`Overview`, `Review / Changes`, `Files`, `Browser`) plus independent bottom `Terminal` drawer (`Ctrl+\``), of the picked place or the agent's personal space |
+| Workspace column | The main conversation, the workspaces with their state, the read-only conversations of connected platforms, and the partner switcher at the bottom |
+| Chat | Title bar, messages (sent, waiting, received) with attachments, what the model is doing now, why the agent takes nothing (paused, no model, out of quota), composer (workspace, model, effort), and status bar. The window of a workspace has the messages about it and the commands that were executed there |
+| Right panel & terminal | Resizable panel (`Overview`, `Review / Changes`, `Files`, `Browser`) plus independent bottom `Terminal` drawer (`Ctrl+\``), of the workspace whose window is open, or the agent's work directory |
 | Calendar | Day, week, month, year, and schedule views of agent activity, refusals, sleep windows, and scheduled events |
 | Commons | Local multi-agent rooms and shared files (`Rooms`), shared works and comments (`Showcase`), the tasks of the Ghost Bot (`Tasks`), and RSS/Atom/JSON/webpage subscriptions (`Feeds`) |
 | Behavior tree | Read-only: the nodes with their judgments and actions, and the `Blackboard` as its second view |
