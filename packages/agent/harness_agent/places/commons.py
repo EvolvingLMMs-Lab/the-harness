@@ -44,7 +44,8 @@ MESSAGE_MAX_LEN = 4000
 SHARED_FILE_MAX_BYTES = 512 * 1024
 SHARED_DIR_MAX_BYTES = 16 * 1024 * 1024
 DEFAULT_MAX_CASCADE_EVENTS = 16
-BODY_FRAME_FIELDS = ("mood", "activity", "gesture", "note")
+
+
 _SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 _MENTION_RE = re.compile(r"(?:^|(?<=[\s(\[「（，、。！？:：]))@([A-Za-z0-9_\-\u4e00-\u9fff]{1,48})")
 _EXT_KINDS: dict[str, str] = {
@@ -87,7 +88,7 @@ VOCABULARY: dict[str, Any] = {
     "types": {
         "commons.room": {"line": "A shared room identified by slug (`id`), `title`, and recent messages."},
         "commons.message": {"line": "A message in a room: `id`, `room`, `sender`, `name`, `text`, `time`, `reactions`."},
-        "commons.member": {"line": "A participant present in Commons with optional ambient `presence` and embodied `body`."},
+        "commons.member": {"line": "A participant present in Commons with optional ambient `presence`."},
     },
     "verbs": {
         "commons.send": {
@@ -331,7 +332,6 @@ VOCABULARY: dict[str, Any] = {
         "commons.members_changed": {"line": "Who is in a Commons room was changed.", "perceived": "all"},
         "commons.message_deleted": {"line": "A message was deleted from a Commons room.", "perceived": "all"},
         "commons.presence": {"line": "A participant updated their ambient presence in Commons.", "perceived": "all"},
-        "commons.body": {"line": "A participant updated their embodied body state in Commons.", "perceived": "all"},
         "commons.board_updated": {"line": "A shared coordination board in Commons was updated.", "perceived": "all"},
         "commons.file_updated": {"line": "A shared file in Commons was created, updated, or removed.", "perceived": "all"},
     },
@@ -584,23 +584,6 @@ def _replay_reaction(state: dict, row: dict) -> None:
     state[key] = {"reaction": token, "sender": sender, "name": row.get("name") or sender, "time": ts}
 
 
-def normalize_body_frame(body_frame: dict[str, Any] | None, *, now: float) -> dict[str, Any]:
-    """Normalize a 0-LLM embodied body frame aligned with `packages/avatar` (`mood`, `activity`, `gesture`, `note`)."""
-    if not isinstance(body_frame, dict):
-        raise ValueError("body_frame must be a dict")
-    mood = " ".join(str(body_frame.get("mood") or "neutral").split()).strip()[:64] or "neutral"
-    activity = " ".join(str(body_frame.get("activity") or "idle").split()).strip()[:64] or "idle"
-    gesture = " ".join(str(body_frame.get("gesture") or "none").split()).strip()[:64] or "none"
-    note = " ".join(str(body_frame.get("note") or "").split()).strip()[:160]
-    return {
-        "mood": mood,
-        "activity": activity,
-        "gesture": gesture,
-        "note": note,
-        "updated": float(now),
-    }
-
-
 def _raw_file_sha256(path: Path) -> tuple[bytes, str]:
     """Read raw file bytes and compute SHA-256 directly (immune to Windows CRLF/LF text translation)."""
     raw = path.read_bytes()
@@ -664,7 +647,7 @@ class CommonsSpace:
         self._meta_txn_depth = 0  # >0 while this instance holds `rooms-meta.lock` (see `_meta_txn`)
         self._files_meta: dict[str, dict[str, Any]] = {}
         self._boards: dict[str, dict[str, Any]] = {}
-        self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated, body?}
+        self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated}
         self._room_presence: dict[str, dict[str, str]] = {}  # room_slug -> {sender_id: coarse presence override}
         self._presence_map: dict[str, tuple[str, str]] = {}  # asp presence -> (sender_id, sender_name)
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -1410,7 +1393,6 @@ class CommonsSpace:
         *,
         presence: str | None = None,
         online: bool = True,
-        body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             sid = str(member_id)
@@ -1423,95 +1405,9 @@ class CommonsSpace:
                 "online": bool(online),
                 "updated": now,
             }
-            if body is not None:
-                row["body"] = normalize_body_frame(body, now=now)
-            elif isinstance(existing.get("body"), dict):
-                row["body"] = dict(existing["body"])
             self._members[sid] = row
             out = dict(row)
-            if isinstance(out.get("body"), dict):
-                out["body"] = dict(out["body"])
         return out
-
-    def update_resident_body(
-        self,
-        sender_id: str,
-        body_frame: dict[str, Any],
-        *,
-        sender_name: str | None = None,
-        room: str | None = None,
-        source: str | None = None,
-    ) -> dict[str, Any]:
-        """Update a resident's structured 0-LLM embodied body state (`mood`, `activity`, `gesture`, `note`).
-
-        Only emits a lightweight, non-waking (`mediated=False`, `warrants_wake=False`) `commons.body`
-        event when the embodied state actually changes, preventing self-wake storms.
-        """
-        sid = str(sender_id or "").strip()
-        if not sid:
-            raise ValueError("sender_id is required")
-        slug = self._resolve_room_slug(room) if room else None
-        now = float(self.clock())
-        frame = normalize_body_frame(body_frame, now=now)
-        changed = False
-        with self._lock:
-            existing = self._members.get(sid) or {}
-            sname = str(sender_name or existing.get("name") or sid)
-            prev_body = existing.get("body") if isinstance(existing.get("body"), dict) else None
-            if prev_body is None or any(prev_body.get(k) != frame.get(k) for k in BODY_FRAME_FIELDS):
-                changed = True
-            stored_body = dict(frame) if changed else dict(prev_body)
-            row: dict[str, Any] = {
-                "id": sid,
-                "name": sname,
-                "presence": str(existing.get("presence") or "").strip()[:160],
-                "online": bool(existing.get("online", True)),
-                "updated": now if changed else float(existing.get("updated") or now),
-                "body": stored_body,
-            }
-            self._members[sid] = row
-            out = dict(row)
-            out["body"] = dict(stored_body)
-            out["changed"] = changed
-            if slug:
-                out["room"] = slug
-        if changed:
-            self._emit_asp(
-                "commons.body",
-                {
-                    "sender": sid,
-                    "name": sname,
-                    **({"room": slug} if slug else {}),
-                    "body": dict(stored_body),
-                    "mediated": False,
-                    "warrants_wake": False,
-                    "others": True,
-                    "time": now,
-                },
-                source=source,
-            )
-        return out
-
-    def get_resident_body(self, sender_id: str) -> dict[str, Any] | None:
-        """Return a copy of `sender_id`'s latest embodied body state, or `None` if unset."""
-        sid = str(sender_id or "").strip()
-        if not sid:
-            return None
-        with self._lock:
-            member = self._members.get(sid)
-            if not isinstance(member, dict):
-                return None
-            body = member.get("body")
-            return dict(body) if isinstance(body, dict) else None
-
-    def list_resident_bodies(self) -> dict[str, dict[str, Any]]:
-        """Return a snapshot mapping `resident_id -> body_frame` for all embodied residents."""
-        with self._lock:
-            return {
-                str(mid): dict(m["body"])
-                for mid, m in self._members.items()
-                if isinstance(m, dict) and isinstance(m.get("body"), dict)
-            }
 
     def unregister_member(self, member_id: str) -> bool:
         """Remove a member and its room-presence overrides and ASP presence bindings."""
@@ -2182,8 +2078,6 @@ class CommonsSpace:
             rows = []
             for m in self._members.values():
                 row = dict(m)
-                if isinstance(row.get("body"), dict):
-                    row["body"] = dict(row["body"])
                 if overrides and row["id"] in overrides:
                     row["presence"] = overrides[row["id"]]
                 rows.append(row)
@@ -2239,30 +2133,6 @@ class CommonsSpace:
                         row.setdefault("room", slug)
                         row["has_shared_artifact"] = _message_has_shared_artifact(row)
                         return row
-        return None
-
-    def verify_owner_message(self, room: str, message_id: str) -> dict[str, Any] | None:
-        """Look up `message_id` in `room`'s persisted log and return a host-verified receipt
-        ONLY when an exact matching message exists with `from_owner is True` (never spoofable
-        by peer message text or cross-room IDs). Returns `None` otherwise."""
-        slug = self._resolve_room_slug(room)
-        target_id = str(message_id or "").strip()
-        if not target_id:
-            return None
-        with self._lock, self._room_lock(slug):
-            self._sync_rooms_meta_from_disk_unlocked()
-            self._sync_room_from_disk_unlocked(slug)
-            msgs = list(self._messages.get(slug) or ())
-        for m in reversed(msgs):
-            if str(m.get("id") or "") == target_id:
-                if m.get("from_owner") is True:
-                    return {
-                        "id": str(m["id"]),
-                        "seq": int(m.get("seq") or 0),
-                        "room": slug,
-                        "excerpt": self._reply_excerpt(str(m.get("text") or ""), limit=160),
-                    }
-                return None
         return None
 
     def parse_mentions(self, text: str) -> list[str]:

@@ -1,5 +1,5 @@
 # One line for each command this package adds to the-harness (the-harness --help shows it).
-ghost = "Ghost Bots (identities): new | use | list | rename | delete; say, queue, stop; share, backup"
+ghost = "Ghost Bots (identities): new | use | list | rename | delete; say, stop, tree, memory; share, backup"
 agent = "equivalent alias for ghost (Ghost Bots / identities)"
 usage = "what a Ghost Bot spent: today, --range week | month"
 calendar = "a Ghost Bot's calendar: list | add | update | move | remove | restore"
@@ -8,5 +8,3 @@ commons = "local multi-agent Commons rooms: rooms | read | send | react | create
 showcase = "the Showcase that everybody here shares: list | read | publish | comment | remove"
 tasks = "the tasks of a Ghost Bot: list | create | claim"
 feeds = "world subscriptions (RSS/Atom/JSON/web): list | subscribe | unsubscribe | poll | read"
-skills = "skills and their sources: list | sources | add | test | remove"
-cdl = "CDL protocol codec: validate | import | export"

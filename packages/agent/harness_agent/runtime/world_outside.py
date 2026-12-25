@@ -224,9 +224,7 @@ class Outside:
 
 
 def _allowed(identity: Any, capability: str, name: str) -> None:
-    from harness.sdk import access
-
-    if not access.allows_capability(identity.access_policy(), capability):
+    if not identity.allows(capability):
         raise NotDone(f"{name} is turned off for this agent")
 
 

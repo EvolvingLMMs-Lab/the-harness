@@ -37,10 +37,9 @@ class Ghost:
         return self._identity.fingerprint
 
     @classmethod
-    def new(cls, id, *, name=None, clone=None, card=None) -> "Agent":
-        """A new identity (harness agent new): `clone` copies another's persona, skills and
-        reactions, never its memory; `card` takes a character card's name, persona and avatar."""
-        state.create(id, display=name, source=clone, card=card)
+    def new(cls, id, *, name=None, text=None) -> "Agent":
+        """A new identity (harness agent new). `text` says who it is: its world begins with it as the first record of its memory."""
+        state.create(id, display=name, text=text)
         return cls(id)
 
     @staticmethod
@@ -62,7 +61,7 @@ class Ghost:
         self._identity.rename(name)
 
     def delete(self) -> None:
-        """Remove this identity, its memory, conversations, library and key pair."""
+        """Remove this identity, its world with its conversations and its memory, and its key pair."""
         state.delete(self.id)
 
     def usage(self, range="today", *, start=None, end=None, week=False) -> dict:
@@ -83,88 +82,48 @@ class Ghost:
     def settings(self) -> dict:
         """What holds for it of every setting an identity may have its own value of:
         {values: {"section.key": value}, own: the ones it sets itself, schema: each setting
-        as a frontend draws it (title, description, type, choices), spaces: {place: off |
-        learn | do}} (harness config show --identity ID)."""
+        as a frontend draws it (title, description, type, choices)} (harness config show --identity ID)."""
         found = self._client().settings()
-        return {key: found[key] for key in ("values", "own", "schema", "spaces")}
+        return {key: found[key] for key in ("values", "own", "schema")}
 
     def set(self, key, value) -> dict:
-        """Its own value of the setting `key` ("agent.proactive", "learning.mode",
-        "agent.model", "spaces.<place>.proactive"); None: the global one again. What holds
+        """Its own value of the setting `key` ("agent.model"); None: the global one again. What holds
         after it, as settings() (harness config set KEY VALUE --identity ID)."""
         found = self._client().set_setting(key, value)
-        return {name: found[name] for name in ("values", "own", "schema", "spaces")}
+        return {name: found[name] for name in ("values", "own", "schema")}
 
-    def memory(self) -> dict:
-        """Its memory: {revision, entries: {key: {text, scope, source, chat, ...}}} (harness
-        library memory, /library), from the session host."""
-        return self._client().memory()
+    def memory(self, text=None, *, node=None, before=None, limit=None) -> dict:
+        """The records of its memory, the latest first: {records: [{record: its path, time, and text, or node, cause and result of a trigger}],
+        before: what to give for those that follow, None if there are none}. `text`: only those that hold it (harness agent memory)."""
+        return self._client().memory(text, node, before, limit)
+
+    def behavior_tree(self) -> list:
+        """The nodes of its behavior tree in the order they are walked: [{node: its path, kind, condition, action or children}] (harness agent tree)."""
+        return self._client().behavior_tree()
+
+    def blackboard(self) -> dict:
+        """What the last tick measured: {items: [{what, object, value}], cause: the number of the one that caused it}."""
+        return self._client().blackboard()
 
     # Its chats and what runs in them, over the session host: every frontend sees one life.
 
-    def chats(self, *, archived=False, q=None) -> list:
-        """Its chats, the main conversation first, then the pinned, then the newest: [{chat, kind,
-        title, place, updated, unread, waiting, busy, pinned, archived}] (harness sessions,
-        /sessions). `archived`: the archived ones instead; `q`: those whose title or words hold
-        that text (each with `match`, where it was found)."""
-        return self._client().chats(archived, q)
+    def chats(self, *, q=None) -> list:
+        """Its conversations, the main one first: [{chat, kind, title, place, thing, updated, unread, busy, preview}] (harness sessions). `q`: those
+        whose title or messages hold that text (each with `match`, where it was found)."""
+        return self._client().chats(q)
 
-    def new_chat(self, title=None, *, folder=None, place=None, worktree=False,
-                 parent_chat=None, fork=False, fork_from_seq=None, prompt=None) -> str:
-        """A new chat for one piece of work: its id. Opened on a project like a session of
-        Claude Code or Codex with `folder` (a path: the project is connected when it was not)
-        or `place` (the id of a folder, a browser or the desktop that is connected): its work
-        is done there. `worktree`: in an isolated copy of the project instead (a git worktree
-        on a branch of the chat's own), so the project itself changes only when that branch
-        is merged. `parent_chat` nests the chat as a sub-window under an existing conversation;
-        `fork=True` copies a bounded summary of the parent context into the new chat."""
-        client = self._client()
-        if folder is not None:
-            place = client.project(folder)
-        return client.new_chat(
-            title, place, "worktree" if worktree else None,
-            parent_chat=parent_chat, fork=fork, fork_from_seq=fork_from_seq, prompt=prompt,
-        )
-
-    def chat_place(self, chat, *, folder=None, place=None, worktree=False) -> list:
-        """Where a chat you started works from its next turn on (as new_chat takes it; with
-        neither `folder` nor `place`: nowhere in particular, it decides per task); the list
-        after it."""
-        client = self._client()
-        if folder is not None:
-            place = client.project(folder)
-        return client.chat_change("place", chat, place=place, isolation="worktree" if worktree else None)
+    def choose_model(self, model=None, *, effort=None) -> list:
+        """The entry of the model list it uses from now on, with the reasoning effort `effort`; None: the one of its settings again."""
+        return self._client().choose_model(model, effort)
 
     def chat(self, chat="main", *, after=0) -> dict:
         """A chat's record after the number `after` and the reply being written there:
         {chat, meta, records: [{seq, event, time, ...}], live: None | {job, text, reasoning, since}}."""
         return self._client().chat(chat, after)
 
-    def rename_chat(self, chat, title) -> list:
-        """Give a chat another title; the list after it."""
-        return self._client().chat_change("rename", chat, title)
-
-    def pin_chat(self, chat, on=True) -> list:
-        """Keep a chat on top of the list (on=False: no longer)."""
-        return self._client().chat_change("pin" if on else "unpin", chat)
-
-    def archive_chat(self, chat, on=True) -> list:
-        """Take a chat out of the list (on=False: back into it). Not the main conversation."""
-        return self._client().chat_change("archive" if on else "unarchive", chat)
-
-    def chat_model(self, chat, model=None, *, effort=None) -> list:
-        """A chat uses the model list's entry `model` (and the reasoning effort `effort`) from
-        its next turn on (None: the identity's model, the model's own effort); the list after it."""
-        return self._client().chat_change("model", chat, model=model, effort=effort)
-
     def attach(self, path, *, chat="main") -> dict:
         """Keep a file of this computer for a message of the chat: {id, name, size, type}."""
         return self._client().attach(path, chat)
-
-    def delete_chat(self, chat) -> list:
-        """Remove a chat and its record. Not the main conversation, not the chat of a place
-        that is still connected, not while a turn runs in it."""
-        return self._client().chat_change("delete", chat)
 
     def say(self, text, *, chat="main", wait=True, timeout=900, files=()) -> dict:
         """Send it a message. With `wait` what it sent in the conversation until all was over that the message led to: {identity,
@@ -174,54 +133,9 @@ class Ghost:
             return self._client().say(text, chat, False, timeout, files)
         return self._client().say(text, chat, wait, timeout)
 
-    def steer(self, text, *, chat="main", files=()) -> dict:
-        """Deliver a live mid-turn message directly into the running chat brain without
-        interrupting active programs; queues normally if idle."""
-        return self._client().steer(text, chat, files)
-
-    def compact(self, chat="main", instructions="") -> dict:
-        """Compact a chat's context now: what was said before its last messages becomes a
-        summary it goes on from; `instructions` say what the summary should keep. {compacted,
-        messages, summary, chat} (harness agent compact, /compact)."""
-        return self._client().compact(chat, instructions)
-
-    def context(self, chat="main") -> dict:
-        """How full a chat's context is: {input_tokens, output_tokens: of its last model call,
-        window: what its model reads at most (None when it does not say), model, messages,
-        summarized} (/context)."""
-        return self._client().chat(chat, after=10 ** 12)["context"]
-
-    def queue(self, chat="main") -> dict:
-        """What waits in a chat: {chat, held, running: None | {id, kind, text, since}, queued:
-        [{id, text, queued}]}: your messages whose turn has not begun, in order."""
-        return self._client().queue(chat)
-
-    def queue_edit(self, id, text, *, chat="main") -> dict:
-        """Change the text of a message that waits; the queue after it."""
-        return self._client().queue_change("edit", chat, id, text)
-
-    def queue_remove(self, id, *, chat="main") -> dict:
-        """Take a message out of the queue."""
-        return self._client().queue_change("remove", chat, id)
-
-    def queue_clear(self, *, chat="main") -> dict:
-        """Take every message of yours out of the chat's queue."""
-        return self._client().queue_change("clear", chat)
-
-    def send_now(self, id, *, chat="main") -> dict:
-        """Stop the turn in progress and do the waiting message `id` next."""
-        return self._client().queue_change("send_now", chat, id)
-
-    def queue_resume(self, *, chat="main") -> dict:
-        """Let a held queue go on, in order."""
-        return self._client().queue_change("resume", chat)
-
-    def stop(self, chat="main", *, hold=False, force=False) -> dict:
-        """Stop the turn in progress in a chat: its model call is cut off and its task
-        cancelled, what was done stands, the record says "interrupted". {stopped, stopping,
-        forced, queued, held}. `hold`: the messages that wait stay until queue_resume() or
-        send_now(). `force`: escalate to force-stopping a wedged kernel or ACP session."""
-        return self._client().stop(chat, hold, force=force)
+    def stop(self, chat="main") -> dict:
+        """Stop what it is doing for a conversation: {stopped, stopping}."""
+        return self._client().stop(chat)
 
     # Over the session host, one to one with harness library, calendar and channels.
 
@@ -229,21 +143,6 @@ class Ghost:
         from harness_agent.frontends import Client
 
         return Client(self.id)
-
-    def reactions(self, path="") -> dict:
-        """One level of its tree of reactions, like a folder: {path, nodes: [{name, about, when,
-        do, source, evidence, enabled, uses, done, children, lit}]}; `path`: node names from the
-        root ("a/b" or a list) (harness library tree PATH)."""
-        return self._client().reactions(path)
-
-    def learned(self) -> dict:
-        """What it learned: {skills: [{name, description, evidence, uses, source, ...}], memory,
-        mode, shared_libraries} (harness library skills)."""
-        return self._client().learned()
-
-    def undo(self, name) -> dict:
-        """Undo a skill it learned: no longer loaded, the revision kept (harness library undo)."""
-        return self._client().undo(name)
 
     def calendar(self, start=None, end=None, *, q=None) -> dict:
         """Its calendar between two times (this week by default; any stretch): {start, end,
@@ -318,34 +217,6 @@ class Ghost:
         with what is missing (harness channels test)."""
         return self._client().channel("test", account=account)["result"]
 
-    # Skill sources: where its skills are taken from (harness skills).
-
-    def skill_sources(self) -> dict:
-        """{sources: [{id, from, kind, added, checked, skills: [{name, evidence, there}]}],
-        shared: [{name, package, entries, read_only}]}: the sources added to it, and the
-        shared libraries (harness skills sources)."""
-        found = self._client().skill_sources()
-        return {"sources": found["sources"], "shared": found["shared"]}
-
-    def skill_source_add(self, source) -> dict:
-        """Add a source (a folder or SKILL.md here, github:OWNER/REPO[#FOLDER], git:URL, the
-        address of an archive or of a SKILL.md) and take its skills in at evidence proposed:
-        {id, from, kind, added, skipped} (harness skills add)."""
-        return self._client().skill_source("add", **{"from": str(source)})["result"]
-
-    def skill_source_test(self, source) -> dict:
-        """Read a source (or one added, by its id) without taking anything: {from, kind,
-        skills: [{name, description, program}], seconds} (harness skills test)."""
-        return self._client().skill_source("test", **{"from": str(source)})["result"]
-
-    def skill_source_update(self, id=None) -> dict:
-        """Read the sources again and take in the skills that are new: {updated: {id: [names]}}."""
-        return self._client().skill_source("update", id=id)["result"]
-
-    def skill_source_remove(self, id, *, keep=False) -> dict:
-        """Forget a source; the skills it brought go with it unless `keep`."""
-        return self._client().skill_source("remove", id=id, keep=keep)["result"]
-
     def channel_pair(self, account, code) -> dict:
         """Approve a stranger's pairing request (harness channels pair approve)."""
         return self._client().channel("pair", account=account, code=code)
@@ -360,7 +231,7 @@ class Ghost:
     # Taking it with you, one to one with harness agent share, adopt, backup, restore,
     # retire and import (take.py).
 
-    def share(self, to, *, with_memory=False, public=False, card=False, confirm=None, **options) -> dict:
+    def share(self, to, *, public=False, card=False, confirm=None, **options) -> dict:
         """Share it as a package at `to` (as harness share sends a library), or with `card` a
         Character Card V3 file. `confirm(preview)` sees every text that becomes public first;
         without it nothing is sent ({"needs_consent": True, ...}). The private key and
@@ -369,27 +240,17 @@ class Ghost:
 
         if card:
             return take.share_card(self._identity, to, confirm=confirm)
-        return take.share(self._identity, to, with_memory=with_memory, public=public, confirm=confirm, **options)
+        return take.share(self._identity, to, public=public, confirm=confirm, **options)
 
     @classmethod
-    def adopt(cls, source, *, id=None, test=False) -> "Agent":
-        """A new identity (new id, new key) from a shared one or a character card; its skills are
-        proposed until their own tests pass here (`test` runs them now), its reactions off."""
+    def adopt(cls, source, *, id=None) -> "Agent":
+        """A new identity (new id, new key) from a shared one or a character card."""
         from harness_agent.identity import take
 
-        adopted = cls(take.adopt(source, id=id)["identity"])
-        if test:
-            take.test_adopted(adopted._identity)
-        return adopted
-
-    def test_adopted(self, names=None) -> list:
-        """Run the own tests of its adopted skills that wait for them."""
-        from harness_agent.identity import take
-
-        return take.test_adopted(self._identity, names)
+        return cls(take.adopt(source, id=id)["identity"])
 
     def backup(self, path, passphrase, *, with_keys=False) -> dict:
-        """A full backup at `path` encrypted with `passphrase`: its folder, private key, memory and
+        """A full backup at `path` encrypted with `passphrase`: its folder, private key and
         channel credentials; the model keys only `with_keys`."""
         from harness_agent.identity import take
 
@@ -417,8 +278,7 @@ class Ghost:
 
     @classmethod
     def import_from(cls, kind, folder=None, *, id=None) -> "Ghost":
-        """A new Ghost Bot from an OpenClaw workspace or a Hermes profile: persona, memory and
-        skills, never channel tokens or keys."""
+        """A new Ghost Bot from an OpenClaw workspace or a Hermes profile: its name and who it is."""
         from harness_agent.identity import take
 
         return cls(take.import_from(kind, folder, id=id)["identity"])

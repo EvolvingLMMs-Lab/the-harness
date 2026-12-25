@@ -1,54 +1,5 @@
-[personal.about]
-shown = false
-default = ""
-kind = "text"
-bounds = [0, 4000]
-about = "Legacy default-agent profile, imported once when creating the default identity"
-title = { en = "About you (earlier versions)", zh = "关于你（旧版本）" }
-about_zh = "旧版本里默认 agent 的个人资料，创建默认身份时导入一次。"
-
-[personal.instructions]
-shown = false
-default = ""
-kind = "text"
-bounds = [0, 4000]
-about = "Legacy default-agent instructions, imported once; each identity then owns its configuration"
-title = { en = "Instructions (earlier versions)", zh = "指令（旧版本）" }
-about_zh = "旧版本里默认 agent 的指令，导入一次；之后每个身份有自己的配置。"
-
 [agent]
 applies = "now"
-
-[agent.stale_hours]
-advanced = true
-default = 0.0
-kind = "float"
-bounds = [0.0, 720.0]
-scope = "identity"
-about = "per identity: on waking, events older than this many hours reach the model as one summary (0: keep all events with their real timestamps)"
-title = { en = "Hours after which events are summarized", zh = "多少小时前的事件合成摘要" }
-placeholder = { en = "0 keeps events separate", zh = "0 表示保留每条事件" }
-about_zh = "醒来时，比这更早的事件合成一份摘要交给模型（0：全部保留原始时间戳）。"
-
-[agent.proactive]
-default = "on"
-kind = "choice"
-choices = ["on", "learn_only", "off"]
-scope = "identity"
-about = "per Ghost Bot: on (acts on its own when the world changes, an intention or calendar entry is due, or practice is ready), learn_only (on its own only to learn), off (wakes only when invoked)"
-title = { en = "Autonomous mode", zh = "自主运行模式" }
-about_zh = "on：环境变化、意图或日历到期、或需要学习时自主行动；learn_only：只为学习自己行动；off：只在被调用时响应。"
-labels = { on = { en = "On", zh = "打开" }, learn_only = { en = "Only to learn", zh = "只为学习" }, off = { en = "Off (only when invoked)", zh = "关闭（仅在被调用时响应）" } }
-
-[agent.keep_days]
-default = 0
-kind = "int"
-bounds = [0, 3650]
-scope = "identity"
-about = "per identity: days the raw record of its conversations is kept (0: for good); what it learned and its summaries stay, and an item whose record is gone shows it as expired"
-title = { en = "Days the raw record is kept", zh = "原始记录保留天数" }
-placeholder = { en = "0 means no expiry", zh = "0 表示永久保留" }
-about_zh = "对话原始记录保留几天（0：一直保留）；学到的东西和摘要不受影响，来源记录没了的条目显示“已过期”。"
 
 [agent.model]
 default = ""
@@ -87,25 +38,6 @@ about = "per identity: folder for this identity's personal space bound to its ma
 title = { en = "Personal space folder", zh = "个人空间目录" }
 about_zh = "绑定到主对话的个人空间目录（留空则使用该身份目录下的默认 workspace 文件夹）。"
 
-[agent.workspace_quota_mb]
-default = 1024
-kind = "int"
-bounds = [0, 1048576]
-scope = "identity"
-about = "per identity: disk space limit in MB for the personal space (0: no limit); enforced on writes while reads and deletes stay allowed"
-title = { en = "Personal space limit (MB)", zh = "个人空间上限（MB）" }
-placeholder = { en = "0 means no limit", zh = "0 表示不限" }
-about_zh = "个人空间的磁盘上限（MB，0 表示不限）；超出时拦截写入，仍允许读取和删除清理。"
-
-[agent.improvement_program]
-default = false
-kind = "bool"
-scope = "identity"
-about = "Let your Agent contribute issues and fixes it discovers back to this project for you under your GitHub account (sanitized issues & Draft PRs)"
-title = { en = "Agent Experience Improvement Program", zh = "Agent 体验提升计划" }
-hint = { en = "Open issues and draft PRs for this project with your GitHub account", zh = "用你的 GitHub 账号向此项目提交 Issue 和草稿 PR" }
-about_zh = "让你的 Agent 帮你把日常发现的问题与修复，以你的 GitHub 身份贡献回此项目（脱敏 Issue / Draft PR）"
-
 [agent.autostart]
 default = true
 kind = "bool"
@@ -113,10 +45,3 @@ system = "harness.host.login:autostart"
 about = "global: start the session host at login, so the identities carry on after a restart; the value is whether the login item exists (Windows: a scheduled task, macOS: a LaunchAgent, Linux: a systemd user service), read from the system, and changing it installs or removes the item (the-harness host install / uninstall)"
 title = { en = "Keep working after a restart", zh = "开机后继续工作" }
 about_zh = "登录时启动后台服务，身份在重启后接着生活；以系统里的登录项是否存在为准，改它就是装上或移除登录项。"
-
-[agent.auto_resume]
-default = true
-kind = "bool"
-about = "global: automatically resume work interrupted by an app restart or reboot when the host starts"
-title = { en = "Resume interrupted work on startup", zh = "启动时自动恢复未完成工作" }
-about_zh = "应用重启或开机启动后，自动从断点续跑上次被中断的工作。"

@@ -1,8 +1,7 @@
 """Self-healing for the resident agent background service, without a model.
 
   - Quarantines corrupt JSON runtime state files to `<file>.corrupt.<ts>` (preserving
-    data for inspection) and removes stale `tree/.git/index.lock` files left behind by
-    crashes or interrupted updates.
+    data for inspection).
   - Re-attempts starting the agent background service in-process via
     `server.restart_background("agent")`.
 """
@@ -16,21 +15,8 @@ import time
 from harness.sdk import atomic_read_text, data
 from harness_agent.memory import state
 
-# Recoverable runtime state files whose corruption can safely be quarantined and rebuilt.
-# Persistent user content (SOUL.md, USER.md, memory/, sessions/, identity.json) is never touched here.
-RECOVERABLE_JSON_FILES = (
-    "life-state.json",
-    "life.json",
-    "intentions.json",
-    "norms.json",
-    "tree-stats.json",
-    "tree-dynamics.json",
-    "novelty-state.json",
-    "places.json",
-    "calendar.json",
-    "approvals.json",
-    "notifications.json",
-)
+# Runtime state files that can be set aside and made anew. Nothing else is touched.
+RECOVERABLE_JSON_FILES = ("life-state.json", "life.json", "places.json")
 
 
 def _quarantine(path: Path) -> Path:
@@ -45,8 +31,7 @@ def _quarantine(path: Path) -> Path:
 
 
 def heal_identity(directory: Path) -> list[str]:
-    """Deterministically quarantine corrupt runtime state files or stale git locks in
-    one identity folder. Returns human-readable descriptions of actions taken."""
+    """Deterministically quarantine corrupt runtime state files in one identity folder. Returns human-readable descriptions of actions taken."""
     actions: list[str] = []
     if not directory.is_dir():
         return actions
@@ -63,25 +48,6 @@ def heal_identity(directory: Path) -> list[str]:
                 actions.append(f"quarantined corrupt {name} -> {moved.name}")
             except OSError:
                 continue
-
-    index_lock = directory / "tree" / ".git" / "index.lock"
-    if index_lock.is_file():
-        try:
-            index_lock.unlink()
-            actions.append("removed stale tree/.git/index.lock")
-        except OSError:
-            pass
-
-    manifest = directory / "tree" / "manifest.json"
-    if manifest.is_file():
-        try:
-            json.loads(atomic_read_text(manifest))
-        except (OSError, ValueError):
-            try:
-                moved = _quarantine(directory / "tree")
-                actions.append(f"quarantined corrupt tree/ -> {moved.name}")
-            except OSError:
-                pass
 
     return actions
 

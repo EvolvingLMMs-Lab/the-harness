@@ -31,7 +31,7 @@ from harness_agent.memory.activity import Activity
 from harness_agent.memory.state import Identity, IdentityError, agents_root, first, identities, read, release, save
 from harness_agent.places import channels as channels_module
 from harness_agent.places import places as places_module
-from harness_agent.places.chats import MAIN, Chats
+from harness_agent.places.chats import Chats
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.places.feeds import DEFAULT_INTERVAL_SECONDS
 from harness_agent.runtime.life_calendar import LifeCalendar
@@ -45,8 +45,6 @@ from harness_agent.runtime.world_exchange import Exchange
 from harness_agent.world.model import open_model
 
 CLOSING = 5.0  # seconds that closing waits for what the loop is doing
-COMMONS_POLICIES = ("do", "ask", "off")
-_POLICY_OF = {"off": "off", "learn": "ask", "do": "do"}  # by the setting `spaces.commons.proactive`
 
 
 def resolve_chat_model_settings(
@@ -221,7 +219,7 @@ class Life(_LifeWorldMixin):
 
         self.alive = False
         for step in (*(place.close for place in list(self.places.values())), leave_commons, self._close_world, self.chats.notify, self._persist,
-                     self.chats.close, lambda: release(self.identity)):
+                     lambda: release(self.identity)):
             try:
                 step()
             except Exception:
@@ -257,7 +255,7 @@ class Life(_LifeWorldMixin):
 
     def _chosen_model(self) -> tuple[str | None, str | None, dict[str, str]]:
         """The entry of the model list, the effort and the options that hold for this agent."""
-        return resolve_chat_model_settings(self.identity, self.chats.meta(MAIN))
+        return resolve_chat_model_settings(self.identity, self.chats.meta())
 
     def model_state(self) -> str:
         """Why no model can execute here now, "" if one can."""
@@ -308,7 +306,7 @@ class Life(_LifeWorldMixin):
             clean = model_list.validate_model_options(entry, options)
         except ValueError as error:
             raise Problem(str(error), "choose one of the model's declared option values", code="no_model_option") from None
-        self.chats.update(MAIN, model=entry["id"] if entry and model else None, effort=effort or None, model_options=clean or None)
+        self.chats.update(model=entry["id"] if entry and model else None, effort=effort or None, model_options=clean or None)
         self.model_changed()
 
     def model_changed(self) -> None:
@@ -343,7 +341,7 @@ class Life(_LifeWorldMixin):
         commons = self.commons_space
         return {"identity": self.identity.id, "name": self.identity.name, "alive": self.alive, "paused": self.paused, "state": self.state(),
                 "problem": self.problem, "busy": self.busy, "stopping": [chat for chat in self.busy if self.world_chat.stopping(chat)],
-                "places": [place.describe() for place in self.places.values()], "workspace": workspace, "presence": self.identity.presence(),
+                "places": [place.describe() for place in self.places.values()], "workspace": workspace,
                 "entering": len(self.entering()), "budget_available": budget_ok,
                 "spent_today": self.identity.account().day()["cost_usd"] if budget_ok else None, "quota": self.world_model.change(),
                 "showcase_count": self.showcase.count(), "feeds_count": len(self.feeds.list()) + (len(commons.feeds.list()) if commons is not None else 0),
@@ -554,11 +552,9 @@ class Life(_LifeWorldMixin):
             self.commons_space.unregister_member(self.identity.id)
         self.commons_space = commons_space
         commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
-        presence = self.identity.presence() or {}
-        commons_space.register_member(self.identity.id, self.identity.name, presence=str(presence.get("text") or ""), online=True)
+        commons_space.register_member(self.identity.id, self.identity.name, online=True)
         if connect_place and commons_space.address and COMMONS not in self.places:
-            self._open_place({"id": COMMONS, "kind": "space", "title": "Commons", "address": commons_space.address,
-                              "proactive": "off" if self.commons_policy() == "off" else "do"})
+            self._open_place({"id": COMMONS, "kind": "space", "title": "Commons", "address": commons_space.address})
 
     def _on_shared_feed_items(self, items: list[dict[str, Any]]) -> None:
         if items and not self.closing.is_set():
@@ -567,35 +563,6 @@ class Life(_LifeWorldMixin):
     def _look_at_shared_feeds(self) -> None:
         if self.commons_space is not None:
             self.feeds.shared_are({feed["url"] for feed in self.commons_space.feeds.list()})
-
-    def commons_policy(self) -> str:
-        """The setting of this identity for the Commons: `do`, `ask` or `off`."""
-        entry = (self.identity.settings_section("spaces") or {}).get(COMMONS)
-        entry = entry if isinstance(entry, dict) else {}
-        policy = str(entry.get("policy") or "").strip().lower()
-        return policy if policy in COMMONS_POLICIES else _POLICY_OF.get(str(entry.get("proactive") or "").strip().lower(), "do")
-
-    def set_commons_policy(self, policy: str) -> str:
-        clean = str(policy or "").strip().lower()
-        if clean not in COMMONS_POLICIES:
-            raise ValueError(f"commons policy must be one of {', '.join(COMMONS_POLICIES)}")
-        self._set_commons({"policy": clean, "proactive": "off" if clean == "off" else "do"})
-        return clean
-
-    def sync_commons_proactive(self, value: str | None) -> str:
-        """`spaces.commons.proactive` was written; None: it was removed."""
-        if value is not None and value not in places_module.PROACTIVE:
-            raise ValueError(f"proactive policy must be one of {', '.join(places_module.PROACTIVE)}")
-        self._set_commons({} if value is None else {"proactive": value, "policy": _POLICY_OF[value]})
-        return self.commons_policy()
-
-    def _set_commons(self, given: dict[str, str]) -> None:
-        spaces = dict(self.identity.settings_section("spaces") or {})
-        kept = {name: value for name, value in (spaces.get(COMMONS) or {}).items() if name not in ("policy", "proactive")}
-        spaces[COMMONS] = kept | given
-        self.identity.set_section("spaces", {name: row for name, row in spaces.items() if row})
-        if isinstance(row := getattr(self.places.get(COMMONS), "row", None), dict):
-            row["proactive"] = given.get("proactive", "do")
 
 
 class Service:
@@ -673,15 +640,9 @@ class Service:
         return life
 
     def start(self) -> None:
-        from harness_agent.memory import sources as sources_mod
         from harness_agent.runtime.recover import heal_identity
 
         first()  # a new user has the identity `default` from the first start on
-        try:
-            app_dir = getattr(getattr(self.server, "app", None), "directory", None)
-            sources_mod.migrate_legacy_identity_sources(Path(app_dir) if app_dir else None)
-        except Exception as error:
-            print(json.dumps({"warn": f"skill source migration skipped: {error}"}), flush=True)
         for name in identities():
             try:
                 identity = Identity(name, create=False)
@@ -691,7 +652,7 @@ class Service:
             except IdentityError as error:
                 self.errors[name] = str(error)
                 print(json.dumps({"agent": name, "not_started": str(error)}), flush=True)
-            except Exception as error:
+            except Exception as error:  # noqa: F841
                 # Isolate a single broken identity so it never brings down the whole agent
                 # background service, and attempt one safe deterministic self-heal first.
                 folder = agents_root() / name
@@ -723,21 +684,10 @@ class Service:
                             life.close()
                         except Exception:
                             pass
-                    else:
-                        try:
-                            life.chats.close()
-                        except Exception:
-                            pass
                     raise
                 with self._lock:
                     self.lives[name] = life
                     self.errors.pop(name, None)
-                try:
-                    from harness_app.update import reconcile_self_update_guard
-
-                    reconcile_self_update_guard(self.server)
-                except Exception:
-                    pass
             return life
 
     def close_life(self, name) -> None:

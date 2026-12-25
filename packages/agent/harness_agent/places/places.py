@@ -1,4 +1,4 @@
-"""The places an identity is connected to: its environments, each a chat of its own.
+"""The places an identity is connected to: platforms, project folders and remote machines.
 
 places.json in the identity folder lists them:
 
@@ -17,17 +17,7 @@ pushes reaches the life as events. A chat channel's account is such a space (`ch
 kind, channels.py): `values` are its settings, and `secrets` names the credentials it is
 given in its environment ({variable: the name it is kept under}), never kept here. A folder is watched: a change of its files is an event,
 and the check it declares (its CI, run on a change) ends with an outcome like any action,
-done or failed. Work in a folder, a browser or on the desktop goes through the task engine
-(Host.task) with that environment. The desktop has one body: one chat uses it at a time.
-
-Every place has `proactive` (spaces.<id>.proactive): off, learn or do; by default do for
-folders and browsers, learn for the desktop, off for chat spaces.
-
-A chat the owner starts can be given one of these places to work in (Life.work_in), as a
-session of Claude Code or Codex is opened on a project: its work is then done there. For a
-project folder that is a git repository it can be an isolated copy instead (copy): a git
-worktree on a branch of the chat's own, so that nothing changes in the project itself until
-that branch is merged."""
+done or failed."""
 import contextlib
 import ctypes
 import fnmatch
@@ -48,8 +38,8 @@ from harness_agent.memory.state import identifier, read, save
 KINDS = ("space", "folder", "ssh", "browser", "desktop")
 # Environments with one body: one chat at a time.
 SINGLE_BODY = ("desktop",)
-PROACTIVE = ("off", "learn", "do")
-DEFAULT_PROACTIVE = {"folder": "do", "ssh": "do", "browser": "off", "desktop": "off", "space": "off"}
+
+
 # A folder's files are looked at this often on fallback polling; a change is told once nothing changed for QUIET.
 LOOK_SECONDS, QUIET_SECONDS = 3.0, 2.0
 # A space's action outcome is waited for ACT; a space not there is tried again after RETRY, doubling up to RETRY_MAX.
@@ -372,14 +362,7 @@ def add(identity, kind, *, id=None, title=None, **fields) -> dict:
         else f"{ssh_leaf} @ {fields['target']}" if kind == "ssh"
         else place
     )
-    initial_proactive = fields.pop("proactive", None)
-    if initial_proactive is not None and initial_proactive not in PROACTIVE:
-        raise ValueError(f"proactive policy is one of {', '.join(PROACTIVE)}")
     row = {"id": place, "kind": kind, "title": title or default_title, **fields}
-    if initial_proactive is not None and hasattr(identity, "settings_section") and hasattr(identity, "set_section"):
-        spaces = identity.settings_section("spaces")
-        spaces.setdefault(place, {})["proactive"] = initial_proactive
-        identity.set_section("spaces", spaces)
     rows.append(row)
     store(identity, rows)
     return row
@@ -435,260 +418,6 @@ def repository(folder) -> Path | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return Path(found.stdout.strip()) if found.returncode == 0 and found.stdout.strip() else None
-
-
-def git_workspace_info(folder) -> dict:
-    """Inspect a local git repository: current branch, local branches, and registered worktrees."""
-    root = repository(folder)
-    if root is None:
-        return {"git": False, "root": "", "current_branch": "", "branches": [], "worktrees": []}
-    cur = _git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    if cur == "HEAD":
-        cur = ""
-    raw_branches = _git(root, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads").stdout.splitlines()
-    branches = [b.strip() for b in raw_branches if b.strip()][:60]
-    if cur and cur not in branches:
-        branches.insert(0, cur)
-    worktrees: list[dict] = []
-    wt_out = _git(root, "worktree", "list", "--porcelain")
-    if wt_out.returncode == 0:
-        entry: dict = {}
-        for line in [*wt_out.stdout.splitlines(), ""]:
-            if not line.strip():
-                if entry.get("path") and not entry.get("bare"):
-                    p = Path(entry["path"])
-                    try:
-                        rp = str(p.resolve())
-                    except OSError:
-                        rp = str(p)
-                    worktrees.append({
-                        "path": rp,
-                        "name": p.name or rp,
-                        "branch": entry.get("branch", ""),
-                        "head": entry.get("head", "")[:12],
-                        "main": len(worktrees) == 0,
-                    })
-                entry = {}
-                continue
-            key, _, val = line.partition(" ")
-            val = val.strip()
-            if key == "worktree":
-                entry["path"] = val
-            elif key == "HEAD":
-                entry["head"] = val
-            elif key == "branch":
-                entry["branch"] = val.removeprefix("refs/heads/")
-            elif key == "bare":
-                entry["bare"] = True
-    return {"git": True, "root": str(root.resolve()), "current_branch": cur, "branches": branches, "worktrees": worktrees}
-
-
-def copy(identity, chat, folder, *, base_branch: str | None = None, existing_path: str | None = None) -> dict:
-    """Bind a chat to an isolated git worktree of `folder`:
-    - When `existing_path` is provided, verifies it is a registered worktree of the same git
-      repository and binds it with `managed=False` (never deleted when the chat is removed).
-    - Otherwise creates a managed worktree at `worktrees/<chat>` on branch `harness/<chat>`,
-      optionally branched from `base_branch`."""
-    root = repository(folder)
-    if root is None:
-        raise ValueError("an isolated copy needs a git repository, and this folder is in none")
-    resolved_folder = Path(folder).resolve()
-    inside = resolved_folder.relative_to(root.resolve())
-
-    if existing_path:
-        wanted = Path(existing_path).expanduser().resolve()
-        if not wanted.is_dir():
-            raise ValueError("the chosen worktree directory does not exist")
-        info = git_workspace_info(root)
-        matched = next((wt for wt in info["worktrees"] if Path(wt["path"]).resolve() == wanted), None)
-        if matched is None:
-            raise ValueError("the chosen path is not a registered git worktree of this repository")
-        branch = matched.get("branch") or _git(wanted, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        target_folder = (wanted / inside) if (wanted / inside).is_dir() else wanted
-        return {
-            "folder": str(target_folder),
-            "root": str(wanted),
-            "origin": str(resolved_folder),
-            "branch": branch,
-            "managed": False,
-        }
-
-    base = str(base_branch or "").strip()
-    if base:
-        if base.startswith("-") or ".." in base or any(ch.isspace() for ch in base):
-            raise ValueError(f"invalid base branch {base!r}")
-        verified = _git(root, "rev-parse", "--verify", "--quiet", base)
-        if verified.returncode != 0:
-            raise ValueError(f"base branch {base!r} does not exist in this repository")
-
-    target = Path(identity.directory) / "worktrees" / identifier(chat)
-    branch = f"harness/{identifier(chat)}"
-    if not target.is_dir():
-        target.parent.mkdir(parents=True, exist_ok=True)
-        cmd = ["worktree", "add", "-b", branch, str(target), *([base] if base else [])]
-        made = _git(root, *cmd)
-        if made.returncode != 0 and not base:  # the branch is there already (the copy was removed): on it again
-            made = _git(root, "worktree", "add", str(target), branch)
-        if made.returncode != 0:
-            raise ValueError("git could not make the copy: " + " ".join((made.stderr or made.stdout).split())[:300])
-    return {
-        "folder": str(target / inside),
-        "root": str(target),
-        "origin": str(resolved_folder),
-        "branch": branch,
-        **({"base_branch": base} if base else {}),
-        "managed": True,
-    }
-
-
-def drop_copy(meta: dict) -> bool:
-    """Remove a chat's managed isolated copy when nothing in it is uncommitted (git refuses to
-    remove one with changes; unmanaged pre-existing user worktrees are never removed)."""
-    copied = meta.get("copy") or {}
-    if copied.get("managed") is False:
-        return False
-    if not copied.get("root") or not copied.get("origin"):
-        return False
-    try:
-        removed = _git(copied["origin"], "worktree", "remove", copied["root"]).returncode == 0
-        if removed and str(copied.get("branch") or "").startswith("harness/"):
-            _git(copied["origin"], "branch", "-d", copied["branch"])
-        return removed
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def worktree_status(meta: dict) -> dict:
-    """Status of a chat's isolated git worktree: branch, base branch, ahead count, dirty files."""
-    copied = meta.get("copy") or {}
-    root, origin, branch = copied.get("root"), copied.get("origin"), copied.get("branch")
-    if not root or not origin or not branch or not Path(root).is_dir():
-        return {"is_worktree": False}
-    base = copied.get("base_branch") or _git(origin, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
-    status = _git(root, "status", "--porcelain").stdout.splitlines()
-    ahead_out = _git(origin, "rev-list", "--count", f"{base}..{branch}").stdout.strip()
-    ahead = int(ahead_out) if ahead_out.isdigit() else 0
-    return {"is_worktree": True, "branch": branch, "base_branch": base, "root": root,
-            "origin": origin, "ahead": ahead, "dirty": len(status), "managed": copied.get("managed", True)}
-
-
-def merge_copy(meta: dict) -> dict:
-    """Merge a chat's isolated worktree branch back into its project's current branch."""
-    info = worktree_status(meta)
-    if not info.get("is_worktree"):
-        raise ValueError("this chat does not work in a git worktree")
-    if info["dirty"]:
-        raise ValueError(f"commit or revert {info['dirty']} uncommitted change(s) in the worktree before merging")
-    origin, branch, base = info["origin"], info["branch"], info["base_branch"]
-    origin_dirty = _git(origin, "status", "--porcelain").stdout.splitlines()
-    if origin_dirty:
-        raise ValueError(f"project working tree ({base}) has uncommitted changes; commit or stash them first")
-    merged = _git(origin, "merge", "--no-edit", branch)
-    if merged.returncode != 0:
-        _git(origin, "merge", "--abort")
-        detail = " ".join((merged.stderr or merged.stdout).split())[:300]
-        raise ValueError(f"merge conflict merging {branch} into {base}: {detail}")
-    return {"merged": True, "branch": branch, "base_branch": base, "ahead": info["ahead"]}
-
-
-def discard_copy(meta: dict) -> dict:
-    """Force-remove a chat's managed isolated worktree and delete its harness/* branch."""
-    info = worktree_status(meta)
-    if not info.get("is_worktree"):
-        raise ValueError("this chat does not work in a git worktree")
-    if info.get("managed") is False:
-        raise ValueError("this worktree belongs to your repository and was not created by The Harness")
-    origin, root, branch = info["origin"], info["root"], info["branch"]
-    removed = _git(origin, "worktree", "remove", "--force", root)
-    if removed.returncode != 0:
-        detail = " ".join((removed.stderr or removed.stdout).split())[:300]
-        raise ValueError(f"could not remove worktree: {detail}")
-    if branch.startswith("harness/"):
-        _git(origin, "branch", "-D", branch)
-    return {"discarded": True, "branch": branch}
-
-
-def snapshot_folder(folder: Path | str | None) -> dict | None:
-    """Create a lightweight, non-intrusive git snapshot of a working tree before a user turn.
-    Uses `git stash create` (never touches HEAD, index, or `git stash list`) plus the list of
-    pre-existing untracked files so rewinding can restore files accurately."""
-    if not folder:
-        return None
-    root = repository(folder)
-    if root is None:
-        return None
-    head = _git(root, "rev-parse", "--verify", "HEAD")
-    if head.returncode != 0:
-        return None
-    head_sha = head.stdout.strip()
-    stash = _git(root, "stash", "create")
-    sha = stash.stdout.strip() if stash.returncode == 0 and stash.stdout.strip() else head_sha
-    st = _git(root, "status", "--porcelain", "-uall")
-    untracked = []
-    if st.returncode == 0:
-        for line in st.stdout.splitlines():
-            if line.startswith("?? "):
-                rel = line[3:].strip().strip('"').replace("\\", "/")
-                if rel:
-                    untracked.append(rel)
-    return {"sha": sha, "head": head_sha, "root": str(root), "untracked": untracked[:500]}
-
-
-def restore_folder(folder: Path | str | None, checkpoint: dict | None) -> bool:
-    """Restore a git working tree to a previously captured snapshot_folder() checkpoint."""
-    if not folder or not checkpoint or not checkpoint.get("sha"):
-        return False
-    root = repository(folder)
-    if root is None:
-        return False
-    sha = str(checkpoint["sha"])
-    if _git(root, "cat-file", "-e", sha).returncode != 0:
-        raise ValueError(f"checkpoint {sha[:8]} is no longer present in git objects")
-    # Restore tracked working tree files to the exact tree of `sha`, keeping HEAD and index clean
-    res = _git(root, "read-tree", "--reset", "-u", sha)
-    if res.returncode != 0:
-        raise ValueError((res.stderr or res.stdout or "git read-tree failed").strip()[:300])
-    _git(root, "reset", "--mixed", "HEAD")
-    # Remove untracked files created after the checkpoint while preserving pre-existing untracked files
-    keep_untracked = set(checkpoint.get("untracked") or ())
-    st = _git(root, "status", "--porcelain", "-uall")
-    if st.returncode == 0:
-        base = root.resolve()
-        for line in st.stdout.splitlines():
-            if not line.startswith("?? "):
-                continue
-            rel = line[3:].strip().strip('"').replace("\\", "/")
-            if not rel or rel in keep_untracked:
-                continue
-            target = (base / rel).resolve()
-            if base in target.parents and target.exists():
-                if target.is_dir():
-                    from harness_agent.memory.state import rmtree_force
-                    rmtree_force(target, ignore_errors=True)
-                else:
-                    try:
-                        target.unlink()
-                    except OSError:
-                        pass
-    return True
-
-
-def proactive(identity, place: dict) -> str:
-    """spaces.<id>.proactive for this identity: off, learn or do."""
-    own = (identity.settings_section("spaces").get(place["id"]) or {}) if hasattr(identity, "settings_section") else {}
-    value = own.get("proactive") or place.get("proactive")
-    if value in PROACTIVE:
-        return value
-    if place.get("kind") == "space" and place.get("goal"):
-        return "do"  # a group the owner gave it a goal in
-    return DEFAULT_PROACTIVE.get(place.get("kind"), "off")
-
-
-def is_explicit_off(identity, place: dict) -> bool:
-    """True when `spaces.<id>.proactive` or `place['proactive']` was explicitly set to 'off'."""
-    own = (identity.settings_section("spaces").get(place["id"]) or {}) if hasattr(identity, "settings_section") else {}
-    value = own.get("proactive") if "proactive" in own else place.get("proactive")
-    return value == "off"
 
 
 def raw_bytes_sha256(path: Path) -> tuple[bytes, str]:
