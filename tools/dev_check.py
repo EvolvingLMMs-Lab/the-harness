@@ -189,13 +189,6 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_remaining_processtree_callsites",
     "test_computer_processtree",
     "test_global_skill_catalog",
-    "test_world_kernel",
-    "test_open_objects",
-    "test_v2_m1_integration",
-    "test_v2_seed_objects",
-    "test_v2_tree_first_world_loop",
-    "test_v2_runtime_world_wiring",
-    "test_v2_m4_integration",
     "test_moments_rooms_and_message_meta",
     "test_browser_shield_local_pages",
     "test_world_objects",
@@ -212,6 +205,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_agent_app_calendar",
     "test_agent_app_showcase",
     "test_agent_app_tasks",
+    "test_world_sandbox",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
