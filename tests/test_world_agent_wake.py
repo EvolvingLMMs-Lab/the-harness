@@ -329,6 +329,111 @@ class TogetherTests(WakeCase):
         self.assertEqual((self.contexts(), self.w.unfinished()), ({}, []))
 
 
+class MeanwhileTests(WakeCase):
+    """A model that makes its calls while it executes."""
+
+    def answers(self, answer):
+        """`answer(call)` is what the model does. Gives what the context had just before it was dropped, once the wake has ended."""
+        self.stand_in.answer = lambda given, stopped: answer(self.stand_in.call) or Reply(text="done")
+        contexts, drop = [], context.drop
+        with mock.patch.object(context, "drop", lambda content, number: (contexts.append(content["contexts"].get(str(number))), drop(content, number))[1]):
+            self.message()
+            self.settled()
+        self.assertEqual(self.contexts(), {})
+        return calls_in(contexts[-1])
+
+    def test_each_call_is_written_as_it_is_given_back(self):
+        calls, given = [call("/App/probe", "ok", n=1), call("/App/probe", "fail", n=2), call("/App/chat", "read", participant=ADA)], []
+        entries = self.answers(lambda make: given.extend(make(one) for one in calls))
+        [wake] = self.ended
+        self.assertEqual((given, wake.calls, wake.ended), (entries, entries, "done"))
+        self.assertEqual([{name: entry[name] for name in ("path", "program", "arguments")} for entry in entries], calls)
+        self.assertEqual(["failed" in entry for entry in entries], [False, True, False])
+        [made] = self.w.executions(object=self.w.resolve("/App/probe"), program="ok")
+        self.assertEqual((self.log(), made.cause.object, made.cause.number), ([1], self.agent, wake.execution.number))
+        self.assertEqual((wake.changed, len(self.stand_in.asked)), (["/App/probe"], 1))
+
+    def test_two_threads_call_at_once(self):
+        given = []
+
+        def answer(make):
+            together = [threading.Thread(target=lambda n=n: given.append(make(call("/App/probe", "ok", n=n)))) for n in range(8)]
+            for one in together:
+                one.start()
+            for one in together:
+                one.join()
+
+        entries = self.answers(answer)
+        self.assertEqual((sorted(self.log()), len(entries)), (list(range(8)), 8))
+        self.assertTrue(all(entry in entries for entry in given))
+
+    def test_nothing_is_called_once_it_is_to_stop_or_is_over(self):
+        def answer(make):
+            for stop in (self.go.stop, lambda wake: None):
+                stop(self.go.wakes[0])
+                refused.append(make(call("/App/probe", "ok", n=1)))
+            kept.append(make)
+
+        refused, kept = [], []
+        self.assertEqual(self.answers(answer), [])
+        self.assertEqual((self.ended[-1].ended, self.ended[-1].calls), ("stopped", []))
+        self.answers(lambda make: kept.append(make))
+        before = self.last()
+        refused.append(kept[-1](call("/App/probe", "ok", n=2)))
+        self.assertEqual([entry["failed"] for entry in refused], ["nothing was called, the wake is to stop: stopped"] * 2 + ["nothing was called, the wake is over"])
+        self.assertEqual((self.log(), self.last()), ([], before))
+
+    def test_a_stop_while_a_call_is_made(self):
+        """Between two executions of the model."""
+        by_the_world = lambda wake: self.model.stop(wake.model_execution)
+        for stop in (self.go.stop, by_the_world):
+            self.stand_in.asked.clear()
+            before, asked = len(self.log()), []
+            make = self.go._call_for_model
+
+            def making(wake, one):
+                self.assertTrue(wake.model_execution.finished)
+                asked.append(one)
+                stop(wake)
+                return make(wake, one)
+
+            self.stand_in.answer = lambda given, stopped: Reply([call("/App/probe", "ok", n=1), call("/App/probe", "ok", n=2)])
+            with mock.patch.object(self.go, "_call_for_model", making):
+                self.message()
+                self.settled()
+            wake = self.ended[-1]
+            self.assertEqual((wake.ended, len(self.stand_in.asked), len(asked), self.log()[before:], len(wake.calls)), ("stopped", 1, 1, [1], 1))
+            self.assertEqual((self.contexts(), self.w.unfinished()), ({}, []))
+
+    def test_a_stop_just_before_the_model_begins(self):
+        ask = self.go._ask
+
+        def stopping(given, **functions):
+            self.go.stop(self.go.wakes[0])
+            return ask(given, **functions)
+
+        self.go._ask, seen = stopping, []
+        self.stand_in.answer = lambda given, stopped: seen.append(stopped.is_set()) or Reply([call("/App/probe", "ok", n=1)])
+        self.message()
+        self.settled()
+        self.assertEqual((seen, self.ended[-1].ended, self.log()), ([True], "stopped", []))
+
+    def test_what_is_too_long_is_cut_before_it_is_written(self):
+        with self.w._changing():
+            self.w._change(self.w.resolve("/a"), {"programs": {"same": "def run(me, a):\n    return a['value']"}})
+        given = []
+        entries = self.answers(lambda make: given.extend(
+            make(call("/a", "same", value=value)) for value in ("x" * 119_000, 'a"\n' * 60_000, ["long " * 5] * 9_000)))
+        self.assertEqual(given, entries)
+        whole, escaped, many = (entry["result"] for entry in entries)
+        self.assertEqual(whole, "x" * 119_000)
+        self.assertTrue(escaped.endswith("... [180000 characters]") and escaped.startswith('a"\na"\n'))
+        self.assertTrue(many.startswith('["long long') and many.endswith(" characters]"))
+        for entry in entries:
+            self.assertLessEqual(len(context.came_of(entry)), context.LONGEST)
+        self.assertGreater(len(context.came_of(entries[1])), context.LONGEST * 0.9)
+
+
 class BeginTests(WakeCase):
     def test_the_model_does_not_execute_when_the_quota_is_used_up(self):
         self.model.change(limit=6)
