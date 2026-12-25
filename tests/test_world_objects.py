@@ -158,14 +158,14 @@ class WorldCase(unittest.TestCase):
 
 class ContainmentTests(WorldCase):
     def test_a_path_names_the_same_object_from_the_top_level_and_from_any_object(self):
-        world = self.world(attached={"work": WorkDirectory(self.work())})
-        with world.initial_state() as create:
-            a = create(None, "a")
-            b = create(a, "b")
-            create(b, "c d.é中")
-            create(None, "x")
+        world = self.world(top_level={"work": WorkDirectory(self.work())})
+        with world.initial_state() as state:
+            a = state.create(None, "a")
+            b = state.create(a, "b")
+            state.create(b, "c d.é中")
+            state.create(None, "x")
         found = self.check_tree(world)
-        self.assertGreater(len(found), 8)
+        self.assertGreater(len(found), 7)
         for start, target in itertools.product([None, *found.values()], [None, *found.values()]):
             self.assertEqual(world.resolve(world.path(target, start), start), target)
         self.assertEqual(world.resolve("../x", a), world.resolve("/x"))
@@ -175,8 +175,8 @@ class ContainmentTests(WorldCase):
 
     def test_the_top_level_is_its_own_parent_directory(self):
         world = self.world()
-        with world.initial_state() as create:
-            a = create(None, "a")
+        with world.initial_state() as state:
+            a = state.create(None, "a")
         for path in ("/", "/..", "/../..", "/a/..", "/a/../../.."):
             self.assertIsNone(world.resolve(path), path)
         self.assertIsNone(world.resolve("../..", a))
@@ -185,33 +185,33 @@ class ContainmentTests(WorldCase):
         self.assertEqual(world.path(None), "/")
 
     def test_refused_changes_leave_the_world_as_it_was(self):
-        world = self.world(attached={"work": WorkDirectory(self.work())})
-        with world.initial_state() as create:
-            create(None, "hand", KIT)
-            a = create(None, "a", KIT)
-            gone = create(a, "gone", KIT)
+        world = self.world(top_level={"work": WorkDirectory(self.work())})
+        with world.initial_state() as state:
+            state.create(None, "hand", KIT)
+            a = state.create(None, "a", KIT)
+            gone = state.create(a, "gone", KIT)
         execute(world, gone, "remove")
-        work = world.resolve("/work")
+        src = world.resolve("/src")
         before = {path: (obj, world.content(obj)) for path, obj in self.check_tree(world).items()}
         attempts = [
             lambda: self.made(world, None, "a"),  # a taken name
-            lambda: self.made(world, None, "work"),
-            lambda: execute(world, work, "create", {"name": "notes.txt", "data": b"other"}),
+            lambda: self.made(world, None, "src"),
+            lambda: self.made(world, None, "notes.txt", {"text": "other"}),
+            lambda: execute(world, src, "create", {"name": "main.py", "data": b"other"}),
             lambda: self.made(world, gone, "child"),  # a container that is gone, or never was
             lambda: self.made(world, WorldObject(a.world, "", "999"), "child"),
             lambda: self.made(world, WorldObject(a.world, "", "0"), "child"),
             lambda: self.made(world, WorldObject(a.world, "nowhere", "1"), "child"),
-            lambda: self.made(world, world.resolve("/work/notes.txt"), "child"),  # a file contains nothing
+            lambda: self.made(world, world.resolve("/notes.txt"), "child"),  # a file contains nothing
             lambda: execute(world, gone, "remove"),
             lambda: self.made(world, a, "n", {"number": float("nan")}),
             lambda: self.made(world, a, "n", {1: "x"}),
             lambda: self.made(world, a, "n", {"data": b"x"}),
-            lambda: execute(world, work, "create", {"name": "n", "data": "x"}),
+            lambda: execute(world, src, "create", {"name": "n", "data": "x"}),
             lambda: self.made(world, a, "\ud800"),
-            lambda: self.made(world, work, "a\0b"),
-            lambda: self.made(world, work, WorkDirectory.HELD),
+            lambda: self.made(world, src, "a\0b"),
             *(lambda name=name, at=at: self.made(world, at, name)
-              for name in ("", ".", "..", "a/b", "/", None, 7) for at in (None, a, work)),
+              for name in ("", ".", "..", "a/b", "/", None, 7) for at in (None, a, src)),
         ]
         for number, attempt in enumerate(attempts):
             with self.subTest(number), self.assertRaises(WorldError):
@@ -220,23 +220,25 @@ class ContainmentTests(WorldCase):
         self.assertEqual(after, before)
 
     def test_what_the_initial_state_refuses_is_not_in_it(self):
-        world = self.world(attached={"work": WorkDirectory(self.work())})
-        work = world.resolve("/work")
+        world = self.world(top_level={"work": WorkDirectory(self.work())})
+        src = world.resolve("/src")
         before = self.check_tree(world)
-        with world.initial_state() as create:
-            for wrong in (lambda: create(None, "work"), lambda: create(world.resolve("/work/notes.txt"), "child"),
-                          lambda: create(work, "notes.txt", {"data": b"x"}), lambda: create(work, "n", {"text": "x"}),
-                          lambda: create(None, "n", {1: "x"}), lambda: create(None, "n", ["x"]),
-                          lambda: create(WorldObject(work.world, "", "999"), "n")):
+        with world.initial_state() as state:
+            for wrong in (lambda: state.create(None, "src"), lambda: state.create(world.resolve("/notes.txt"), "child"),
+                          lambda: state.create(src, "main.py", {"data": b"x"}), lambda: state.create(src, "n", {"text": "x"}),
+                          lambda: state.create(None, "n", {"data": b"x", "text": "x"}),
+                          lambda: state.create(None, WorkDirectory.HELD, {"data": b"x"}),
+                          lambda: state.create(None, "n", {1: "x"}), lambda: state.create(None, "n", ["x"]),
+                          lambda: state.create(WorldObject(src.world, "", "999"), "n")):
                 with self.assertRaises(WorldError):
                     wrong()
         self.assertEqual(self.check_tree(world), before)
 
     def test_no_sequence_of_changes_breaks_the_tree(self):
-        world, dice = self.world(attached={"work": WorkDirectory(self.work())}), random.Random(7)
-        with world.initial_state() as create:
-            create(None, "hand", KIT)
-        known = [None, world.resolve("/work")]
+        world, dice = self.world(top_level={"work": WorkDirectory(self.work())}), random.Random(7)
+        with world.initial_state() as state:
+            state.create(None, "hand", KIT)
+        known = [None, world.resolve("/src")]
         for step in range(300):
             at = dice.choice(known)
             try:
@@ -257,11 +259,11 @@ class ContainmentTests(WorldCase):
 
     def test_removing_the_middle_of_three_levels_removes_what_it_contains(self):
         world = self.world()
-        with world.initial_state() as create:
-            chats = create(None, "chats", KIT)
-            ada, bob = create(chats, "ada"), create(chats, "bob")
-            messages = [create(ada, str(n), {"text": f"message {n}"}) for n in range(20)]
-            kept = create(bob, "0")
+        with world.initial_state() as state:
+            chats = state.create(None, "chats", KIT)
+            ada, bob = state.create(chats, "ada"), state.create(chats, "bob")
+            messages = [state.create(ada, str(n), {"text": f"message {n}"}) for n in range(20)]
+            kept = state.create(bob, "0")
         self.assertEqual([name for name, _ in world.components(chats)], ["ada", "bob"])
         self.assertEqual([obj for _, obj in world.components(ada)], messages)
         self.assertEqual(world.content(world.resolve("/chats/ada/7")), {"text": "message 7"})
@@ -275,10 +277,10 @@ class ContainmentTests(WorldCase):
 
     def test_a_very_deep_object_is_reached_and_removed(self):
         world = self.world()
-        with world.initial_state() as create:
-            first = here = create(None, "d", KIT)
+        with world.initial_state() as state:
+            first = here = state.create(None, "d", KIT)
             for _ in range(1500):
-                here = create(here, "d")
+                here = state.create(here, "d")
         self.assertEqual(world.path(here), "/d" * 1501)
         self.assertEqual(world.resolve("/d" * 1501), here)
         execute(world, first, "remove")
@@ -288,12 +290,12 @@ class ContainmentTests(WorldCase):
 class SeparateWorldsTests(WorldCase):
     def test_no_path_and_no_object_reaches_another_world(self):
         one, two = self.world("one"), self.world("two")
-        with two.initial_state() as create:
-            hidden = create(create(None, "secret"), "inner", {"text": "two"} | KIT)
-        with one.initial_state() as create:
-            mine = create(create(None, "mine"), "inner", {"text": "one"})
+        with two.initial_state() as state:
+            hidden = state.create(state.create(None, "secret"), "inner", {"text": "two"} | KIT)
+        with one.initial_state() as state:
+            mine = state.create(state.create(None, "mine"), "inner", {"text": "one"})
             with self.assertRaises(Refused):
-                create(hidden, "x")
+                state.create(hidden, "x")
         for path in ("/secret", "/../secret", "/../two/secret/inner", "../../two/secret", "secret",
                      str(self.base / "two"), (self.base / "two").as_posix(), "/../../two/world.db", "/world.db"):
             for start in (None, mine):
@@ -308,20 +310,20 @@ class SeparateWorldsTests(WorldCase):
 
     def test_a_world_reads_back_the_same_after_it_is_opened_again(self):
         work = self.work()
-        with World(self.base / "w", attached={"work": WorkDirectory(work)}) as world:
-            with world.initial_state() as create:
-                a = create(None, "a", {"text": "line\n\ud800", "later": {"program": ["x", 1, None, True]}})
-                create(create(a, "b"), "c")
-                create(world.resolve("/work/src"), "new", {"data": b"\x00\xff"})
+        with World(self.base / "w", top_level={"work": WorkDirectory(work)}) as world:
+            with world.initial_state() as state:
+                a = state.create(None, "a", {"text": "line\n\ud800", "later": {"program": ["x", 1, None, True]}})
+                state.create(state.create(a, "b"), "c")
+                state.create(world.resolve("/src"), "new", {"data": b"\x00\xff"})
             before = {path: (obj, world.content(obj)) for path, obj in self.check_tree(world).items()}
-        again = self.world("w", attached={"work": WorkDirectory(work)})
+        again = self.world("w", top_level={"work": WorkDirectory(work)})
         self.assertEqual({path: (obj, again.content(obj)) for path, obj in self.check_tree(again).items()}, before)
 
     def test_two_openings_of_one_world_see_the_same_objects(self):
         one, two = self.world(), self.world()
-        with one.initial_state() as create:
-            create(None, "hand", KIT)
-            a = create(None, "a", KIT)
+        with one.initial_state() as state:
+            state.create(None, "hand", KIT)
+            a = state.create(None, "a", KIT)
         self.assertEqual(two.resolve("/a"), a)
         with self.assertRaises(Refused):
             self.made(two, None, "a")
@@ -329,11 +331,21 @@ class SeparateWorldsTests(WorldCase):
         with self.assertRaises(NoSuchObject):
             self.made(one, a, "b")
 
-    def test_an_attached_name_never_hides_an_object(self):
-        with World(self.base / "w") as world, world.initial_state() as create:
-            create(None, "work")
-        with self.assertRaises(Refused):
-            World(self.base / "w", attached={"work": WorkDirectory(self.work())})
+    def test_of_two_objects_with_one_name_at_the_top_level_the_worlds_own_counts(self):
+        world = self.world(top_level={"work": WorkDirectory(self.work())})
+        with world.initial_state() as state:
+            box = state.create(None, "box", KIT)
+        main = world.resolve("/src/main.py")
+        (self.base / "work" / "box").mkdir()  # by another program: the world itself refuses a taken name
+        (self.base / "work" / "box" / "in").write_bytes(b"x")
+        self.assertEqual(world.resolve("/box"), box)
+        self.assertEqual(set(self.check_tree(world)), {"/box", "/notes.txt", "/src", "/src/main.py", "/src/deep", "/src/deep/empty"})
+        for key in ("box", "box/in"):
+            with self.assertRaises(NoSuchObject):
+                world.path(WorldObject(box.world, "work", key))
+        execute(world, box, "remove")
+        self.assertEqual(world.path(WorldObject(box.world, "work", "box/in")), "/box/in")
+        self.assertEqual(world.path(main), "/src/main.py")
 
 
 class WorkDirectoryTests(WorldCase):
@@ -342,62 +354,64 @@ class WorkDirectoryTests(WorldCase):
         self.dir = self.work()
         (self.base / "outside").mkdir()
         (self.base / "outside" / "secret.txt").write_bytes(b"secret")
-        self.w = self.world(attached={"work": WorkDirectory(self.dir)})
+        self.w = self.world(top_level={"work": WorkDirectory(self.dir)})
 
     def test_files_and_directories_are_objects(self):
         self.assertEqual(set(self.check_tree(self.w)), {
-            "/work", "/work/notes.txt", "/work/src", "/work/src/main.py", "/work/src/deep", "/work/src/deep/empty"})
+            "/notes.txt", "/src", "/src/main.py", "/src/deep", "/src/deep/empty"})
         read = lambda path: self.w.content(self.w.resolve(path))
-        self.assertEqual(read("/work/src/main.py"), {"data": b"print(1)\r\n"})
-        self.assertEqual(read("/work/src/deep/empty"), {"data": b""})
-        self.assertEqual(read("/work/src"), {})
+        self.assertEqual(read("/src/main.py"), {"data": b"print(1)\r\n"})
+        self.assertEqual(read("/src/deep/empty"), {"data": b""})
+        self.assertEqual(read("/src"), {})
         (self.dir / "later").mkdir()  # made by the agent's own programs, not through the world
-        self.assertEqual(self.w.path(self.w.resolve("/work/later")), "/work/later")
+        self.assertEqual(self.w.path(self.w.resolve("/later")), "/later")
 
     def test_a_removal_takes_only_the_name_of_a_component(self):
-        with self.w.initial_state() as create:
-            box = create(None, "box", KIT)
-            create(create(box, "in"), "deep")
+        with self.w.initial_state() as state:
+            box = state.create(None, "box", KIT)
+            state.create(state.create(box, "in"), "deep")
         before = self.check_tree(self.w)
-        for path, names in {"/work": ("src/main.py", "src/deep", "src/", "/src", "./src", "src/../notes.txt"),
-                            "/work/src": ("deep/empty", "../notes.txt"), "/box": ("in/deep", "in/")}.items():
+        for path, names in {"/src": ("deep/empty", "deep/", "/deep", "./deep", "deep/../main.py", "../notes.txt"), "/box": ("in/deep", "in/")}.items():
             for name in (*names, "", ".", "..", "/"):
                 with self.subTest(path=path, name=name), self.assertRaisesRegex(WorldError, "cannot name an object"):
                     execute(self.w, self.w.resolve(path), "remove", {"name": name})
         self.assertEqual(self.check_tree(self.w), before)
 
     def test_changes_reach_the_disk(self):
-        work = self.w.resolve("/work")
-        out = self.made(self.w, work, "out")
+        out = self.made(self.w, self.w.resolve("/src"), "out")
         execute(self.w, out, "create", {"name": "a b.bin", "data": b"\r\n\x00"})
-        self.assertEqual((self.dir / "out" / "a b.bin").read_bytes(), b"\r\n\x00")
-        os.chmod(self.dir / "out" / "a b.bin", stat.S_IREAD)
+        self.assertEqual((self.dir / "src" / "out" / "a b.bin").read_bytes(), b"\r\n\x00")
+        os.chmod(self.dir / "src" / "out" / "a b.bin", stat.S_IREAD)
         execute(self.w, out, "remove", {"name": "a b.bin"})
-        self.assertEqual(list((self.dir / "out").iterdir()), [])
-        execute(self.w, work, "remove", {"name": "src"})
-        self.assertEqual({p.name for p in self.dir.iterdir()}, {"notes.txt", "out"})
+        self.assertEqual(list((self.dir / "src" / "out").iterdir()), [])
+        execute(self.w, self.w.resolve("/src"), "remove", {"name": "deep"})
+        self.assertEqual({p.name for p in (self.dir / "src").iterdir()}, {"main.py", "out"})
+        execute(self.w, self.w.resolve("/notes.txt"), "remove")
+        execute(self.w, self.w.resolve("/src"), "remove")
+        self.assertEqual(list(self.dir.iterdir()), [])
         self.check_tree(self.w)
 
     def test_no_path_leads_out_of_the_directory(self):
         secret = self.base / "outside" / "secret.txt"
-        for path in ("/work/../outside/secret.txt", "/work/src/../../../outside/secret.txt", "/work/" + str(secret),
-                     "/work/..\\outside\\secret.txt", "/work/src\\main.py", "/work/notes.txt:stream", "/work/\0",
-                     "/work/" + "n" * 400, "/work/notes.txt/.x", "/work/C:", "/work/*"):
+        for path in ("/../outside/secret.txt", "/src/../../outside/secret.txt", "/" + str(secret),
+                     "/..\\outside\\secret.txt", "/src\\main.py", "/notes.txt:stream", "/\0",
+                     "/" + "n" * 400, "/notes.txt/.x", "/C:", "/*"):
             with self.subTest(path=path), self.assertRaises(NoSuchObject):
                 self.w.resolve(path)
-        self.assertIsNone(self.w.resolve("/work/.."))  # above the directory is the world, not the disk
+        self.assertIsNone(self.w.resolve("/src/../.."))  # above the directory is the world, not the disk
 
     def test_links_are_refused_wherever_they_point(self):
-        inside, deep = self.w.resolve("/work/src/deep/empty"), self.w.resolve("/work/src/deep")
+        inside, deep = self.w.resolve("/src/deep/empty"), self.w.resolve("/src/deep")
         link(self.dir / "escape", self.base / "outside")
         link(self.dir / "again", self.dir / "src")
         link(self.dir / "src" / "loop", self.dir)
-        for path in ("/work/escape", "/work/escape/secret.txt", "/work/again", "/work/again/main.py",
-                     "/work/src/loop", "/work/src/loop/notes.txt"):
+        with self.w.initial_state() as state:
+            state.create(None, "hand", KIT)
+        for path in ("/escape", "/escape/secret.txt", "/again", "/again/main.py", "/src/loop", "/src/loop/notes.txt"):
             with self.subTest(path=path), self.assertRaises(Refused):
                 self.w.resolve(path)
         with self.assertRaises(Refused):
-            self.made(self.w, self.w.resolve("/work"), "escape")
+            self.made(self.w, None, "escape")
         self.assertEqual(len(self.check_tree(self.w)), 6)  # and none of them is listed, so listing ends
         # A directory replaced by a link after an object in it was named.
         os.rename(self.dir / "src", self.base / "moved")
@@ -410,49 +424,53 @@ class WorkDirectoryTests(WorldCase):
 
     def test_removing_a_directory_leaves_what_its_links_point_to(self):
         link(self.dir / "src" / "out", self.base / "outside")
-        execute(self.w, self.w.resolve("/work"), "remove", {"name": "src"})
+        execute(self.w, self.w.resolve("/src"), "remove")
         self.assertEqual((self.base / "outside" / "secret.txt").read_bytes(), b"secret")
 
     def test_one_file_has_one_name(self):
         # On a file system that ignores case, another spelling would be a second path to the same object.
         for name in ("NOTES.TXT", "Src", "notes.txt.", "notes.txt "):
             with self.subTest(name=name), self.assertRaises(NoSuchObject):
-                self.w.resolve(f"/work/{name}")
+                self.w.resolve(f"/{name}")
 
     @unittest.skipUnless(os.name == "nt", "names that only Windows treats specially")
     def test_windows_names_that_other_programs_cannot_open_are_refused(self):
-        work = self.w.resolve("/work")
-        for name in ("NUL", "end.", "end ", "a:b", "a\\b", "a<b", "NOTES.txt"):
+        with self.w.initial_state() as state:
+            state.create(None, "hand", KIT)
+        src = self.w.resolve("/src")
+        for name in ("NUL", "end.", "end ", "a:b", "a\\b", "a<b", "MAIN.py", "NOTES.txt"):
             with self.subTest(name=name), self.assertRaises(Refused):
-                execute(self.w, work, "create", {"name": name, "data": b"x"})
+                execute(self.w, src, "create", {"name": name if name != "NOTES.txt" else "main.py", "data": b"x"})
+            with self.subTest(name=name, at="/"), self.assertRaises(Refused):
+                self.made(self.w, None, name if name != "MAIN.py" else "SRC", {"data": b"x"})
         self.check_tree(self.w)
 
     @unittest.skipUnless(os.name == "nt", "only Windows keeps an open file from being moved")
     def test_a_file_in_use_refuses_the_whole_removal(self):
         before = self.check_tree(self.w)
         with open(self.dir / "src" / "main.py", "rb"), self.assertRaises(Refused):
-            execute(self.w, self.w.resolve("/work"), "remove", {"name": "src"})
+            execute(self.w, self.w.resolve("/src"), "remove")
         self.assertEqual(self.check_tree(self.w), before)
 
 
 class OutsideThingsTests(WorldCase):
     def test_an_open_world_has_no_operation_that_brings_in_what_others_change(self):
         operations = {name for name, _ in inspect.getmembers(World, callable) if not name.startswith("_")}
-        self.assertEqual(operations, {"adjacent_objects", "begin", "close", "components", "container", "content",
+        self.assertEqual(operations, {"adjacent_objects", "begin", "begun", "close", "components", "container", "content",
                                       "distance", "earliest_awaited_time", "event_occurred", "executions",
-                                      "initial_state", "location", "path", "programs", "resolve"})
+                                      "initial_state", "location", "path", "programs", "resolve", "time"})
         outside = self.work()
         world = self.world()
-        with world.initial_state() as create:
-            create(None, "hand", KIT)
+        with world.initial_state() as state:
+            state.create(None, "hand", KIT)
             for number, reference in enumerate((str(outside), outside.as_uri(), "https://example.org")):
-                made = create(None, f"n{number}", {"text": reference})
+                made = state.create(None, f"n{number}", {"text": reference})
                 self.assertEqual(list(world.components(made)), [])  # text that names a folder does not contain its files
             for wrong in (WorkDirectory(outside), outside, str(outside)):
                 with self.assertRaises((TypeError, WorldError)):
-                    create(None, "folder", wrong)
+                    state.create(None, "folder", wrong)
                 with self.assertRaises(TypeError):
-                    create(wrong, "folder")
+                    state.create(wrong, "folder")
         for wrong in (WorkDirectory(outside), outside, str(outside)):
             with self.assertRaises((TypeError, WorldError)):
                 self.made(world, None, "folder", wrong)
@@ -463,34 +481,34 @@ class OutsideThingsTests(WorldCase):
         ada, bob = (Identity(name, root=self.base / "agents") for name in ("ada", "bob"))
         (ada.workspace_dir() / "plan.md").write_bytes(b"# plan")
         with open_world(ada) as one, open_world(bob) as two:
-            self.assertEqual(one.content(one.resolve("/workspace/plan.md")), {"data": b"# plan"})
-            self.assertEqual(list(everything(two)), ["/workspace"])
-            with one.initial_state() as create:
-                create(None, "note")
-            self.assertEqual(list(everything(two)), ["/workspace"])
+            self.assertEqual(one.content(one.resolve("/plan.md")), {"data": b"# plan"})
+            self.assertEqual(list(everything(two)), [])
+            with one.initial_state() as state:
+                state.create(None, "note")
+            self.assertEqual(list(everything(two)), [])
         self.assertTrue((ada.directory / "world" / "world.db").is_file())
 
 
 class ManyComponentsTests(WorldCase):
     def test_one_object_of_thousands_is_found_without_listing_them(self):
-        world = self.world(attached={"chats": Records({"ada": MESSAGES}, listable=False)})
-        found = world.resolve("/chats/ada/4321")
+        world = self.world(top_level={"chats": Records({"ada": MESSAGES}, listable=False)})
+        found = world.resolve("/ada/4321")
         self.assertEqual(world.content(found), {"text": "ada#4321"})
-        self.assertEqual(world.path(found), "/chats/ada/4321")
-        self.assertEqual(world.path(found, world.resolve("/chats/ada/1")), "../4321")
+        self.assertEqual(world.path(found), "/ada/4321")
+        self.assertEqual(world.path(found, world.resolve("/ada/1")), "../4321")
 
     def test_listing_reads_only_as_far_as_asked(self):
         records = Records({"ada": MESSAGES, "bob": 2})
-        world = self.world(attached={"chats": records})
-        first = list(itertools.islice(world.components(world.resolve("/chats/ada")), 10))
+        world = self.world(top_level={"chats": records})
+        first = list(itertools.islice(world.components(world.resolve("/ada")), 10))
         self.assertEqual([name for name, _ in first], [str(n) for n in range(1, 11)])
         self.assertEqual(records.read, 10)
 
     def test_the_worlds_own_storage_finds_and_lists_thousands_on_demand(self):
         world = self.world()
-        with world.initial_state() as create:
-            box = create(None, "box")
-            made = [create(box, f"m{n}") for n in range(MESSAGES)]
+        with world.initial_state() as state:
+            box = state.create(None, "box")
+            made = [state.create(box, f"m{n}") for n in range(MESSAGES)]
         with mock.patch.object(WorldStore, "components", side_effect=AssertionError("read every object of a container")):
             self.assertEqual(world.resolve("/box/m4321"), made[4321])
             self.assertEqual(world.path(made[4321]), "/box/m4321")

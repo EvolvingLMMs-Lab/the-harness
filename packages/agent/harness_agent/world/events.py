@@ -16,7 +16,7 @@ from harness_agent.world.backends import Refused
 if TYPE_CHECKING:
     from harness_agent.world.objects import WorldObject
 
-EXTERNAL_EVENT = "external event"  # comes into the world through the app
+EXTERNAL_EVENT = "external event"  # enters the world at one object, `InitialState.external_events_enter_at`
 CLOCK_EVENT = "clock event"  # the clock of the world reaches a time
 SIGNAL = "signal"  # arrives at a location
 EVENTS = (EXTERNAL_EVENT, CLOCK_EVENT, SIGNAL)
@@ -28,8 +28,12 @@ def check_event(event: Any) -> None:
 
 
 def check_time(time: Any) -> None:
-    if type(time) is not int and not (type(time) is float and math.isfinite(time)):
-        raise Refused(f"a time is a finite number, not {time!r}")
+    try:
+        if type(time) in (int, float) and math.isfinite(time):
+            return
+    except OverflowError:  # an int beyond every float
+        pass
+    raise Refused(f"a time is a finite number, not {time!r}")
 
 
 def waiting_for(event: Any, program: Any, time: Any = None) -> dict[str, Any]:

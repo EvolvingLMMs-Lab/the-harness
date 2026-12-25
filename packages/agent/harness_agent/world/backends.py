@@ -2,7 +2,8 @@
 
 A backend holds a tree of objects, each known by a key that only the backend interprets. A world
 always has its own `WorldStore`; storage that already exists is attached as further backends, so
-that its content is read where it is and never copied.
+that its content is read where it is and never copied. What a backend contains outermost are objects
+of the top level or the components of one object, as the world says.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 _LOG = logging.getLogger(__name__)
+NOT_GIVEN: Any = object()  # where `None` has a meaning of its own
 
 
 class WorldError(ValueError):
@@ -53,7 +55,8 @@ Native = Callable[[Any, dict[str, Any]], Any]
 class Backend(Protocol):
     """Storage of a tree of objects.
 
-    `top` is the key of the outermost container. A container may contain very many objects, so
+    `top` is the key of the outermost container, which is itself no object of this storage: the top level or
+    an object stored elsewhere is in its place. A container may contain very many objects, so
     `component` finds one by name without reading the others, and `components` yields them as they are asked
     for.
 
@@ -124,7 +127,9 @@ class Backend(Protocol):
 
 
 class WorldStore:
-    """The world's own storage: one SQLite file with the objects and the record of executions.
+    """The world's own storage: one SQLite file with the objects, the record of executions, the time of the
+    world, where external events enter it, which backend gives the components of which object, and the values
+    still to be sent out of the world. Ids and names in columns of their own are JSON, which can hold any text.
 
     Content is JSON. The field `programs` holds the object's programs by name, each the text of its source;
     the field `permissions` says who may call them. The field `location` holds the object's current location, only
@@ -140,7 +145,7 @@ class WorldStore:
     """
 
     top = "0"
-    FORMAT = 5
+    FORMAT = 6
     PAGE = 256
 
     def __init__(self, file: Path | str) -> None:
@@ -168,11 +173,32 @@ class WorldStore:
                     self._db.execute("CREATE INDEX links ON objects (id) WHERE link = 1")
                     self._db.execute("CREATE INDEX waiting ON objects (id) WHERE waits = 1")
                     self._db.execute("INSERT INTO objects (id, container, name, content) VALUES (0, NULL, '', '{}')")
-                    self._db.execute("CREATE TABLE world (changes INTEGER NOT NULL, begun INTEGER NOT NULL)")
-                    self._db.execute("INSERT INTO world VALUES (0, 0)")
+                    self._db.execute(
+                        """CREATE TABLE world (
+                            changes  INTEGER NOT NULL,
+                            begun    INTEGER NOT NULL,
+                            time     TEXT, -- JSON; NULL until a clock event has occurred
+                            entrance TEXT  -- the object external events enter at
+                        )"""
+                    )
+                    self._db.execute("INSERT INTO world VALUES (0, 0, NULL, NULL)")
+                    self._db.execute("CREATE TABLE attached (object TEXT PRIMARY KEY, backend TEXT NOT NULL UNIQUE)")
                     # The startups still to be executed: the id of the object and, as JSON, the program.
                     self._db.execute("CREATE TABLE startups (object TEXT PRIMARY KEY, program TEXT NOT NULL)")
-                    self._db.execute("CREATE TABLE executions (number INTEGER PRIMARY KEY, record TEXT NOT NULL)")
+                    self._db.execute(
+                        """CREATE TABLE executions (
+                            number  INTEGER PRIMARY KEY,
+                            object  TEXT NOT NULL,
+                            program TEXT NOT NULL,
+                            caller  TEXT, -- NULL when no object called
+                            time    REAL,
+                            record  TEXT NOT NULL
+                        )"""
+                    )
+                    self._db.execute("CREATE INDEX executions_of ON executions (object, number)")
+                    self._db.execute("CREATE INDEX executions_for ON executions (caller, number)")
+                    # A number is never given twice, so it tells one value from every other.
+                    self._db.execute("CREATE TABLE outgoing (number INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)")
                     self._db.execute(f"PRAGMA user_version={self.FORMAT}")
                     self._db.execute("COMMIT")
                 elif found != self.FORMAT:
@@ -242,17 +268,64 @@ class WorldStore:
         """Whether this startup was still left; it no longer is."""
         return self._db.execute("DELETE FROM startups WHERE object = ?", (id,)).rowcount == 1
 
-    def executions(self, after: int, limit: int) -> list[tuple[int, str]]:
-        """The number and record of the executions after a number, in order."""
+    def time(self) -> float | None:
+        found = self._row("SELECT time FROM world")[0]
+        return None if found is None else json.loads(found)
+
+    def set_time(self, time: float) -> None:
+        self._db.execute("UPDATE world SET time = ?", (json.dumps(time),))
+
+    def entrance(self) -> str | None:
+        found = self._row("SELECT entrance FROM world")[0]
+        return None if found is None else json.loads(found)
+
+    def set_entrance(self, id: str) -> None:
+        self._db.execute("UPDATE world SET entrance = ?", (json.dumps(id),))
+
+    def attached(self) -> list[tuple[str, str]]:
+        """The id of each object whose components a backend gives, and the name of the backend."""
         with self._lock:
-            return self._db.execute("SELECT number, record FROM executions WHERE number > ? ORDER BY number LIMIT ?",
-                                    (after, limit)).fetchall()
+            rows = self._db.execute("SELECT object, backend FROM attached ORDER BY rowid").fetchall()
+        return [(json.loads(id), json.loads(name)) for id, name in rows]
+
+    def attach(self, id: str, backend: str) -> None:
+        self._db.execute("INSERT INTO attached VALUES (?, ?)", (json.dumps(id), json.dumps(backend)))
+
+    def executions(self, after: int, limit: int, *, object: str = NOT_GIVEN, program: str = NOT_GIVEN,
+                   caller: str | None = NOT_GIVEN, since: float = NOT_GIVEN) -> list[tuple[int, str]]:
+        """The number and record of the executions after a number, in order: those of an object, of a program
+        with a name, called by an object or, with None, by none, and at a time or later."""
+        query, values = "SELECT number, record FROM executions WHERE number > ?", [after]
+        for column, asked in (("object", object), ("program", program), ("caller", caller)):
+            if asked is not NOT_GIVEN:
+                query += f" AND {column} IS ?"
+                values.append(None if asked is None else json.dumps(asked))
+        if since is not NOT_GIVEN:
+            query += " AND time >= ?"
+            values.append(float(since))
+        with self._lock:
+            return self._db.execute(query + " ORDER BY number LIMIT ?", (*values, limit)).fetchall()
 
     def last_execution(self) -> int:
         return self._row("SELECT COALESCE(MAX(number), 0) FROM executions")[0]
 
-    def record(self, rows: list[tuple[int, str]]) -> None:
-        self._db.executemany("INSERT INTO executions (number, record) VALUES (?, ?)", rows)
+    def record(self, number: int, object: str, program: str, caller: str | None, time: float | None, text: str) -> None:
+        self._db.execute("INSERT INTO executions VALUES (?, ?, ?, ?, ?, ?)", (
+            number, json.dumps(object), json.dumps(program), None if caller is None else json.dumps(caller),
+            None if time is None else float(time), text))
+
+    def keep_outgoing(self, values: list[str]) -> None:
+        self._db.executemany("INSERT INTO outgoing (value) VALUES (?)", [(value,) for value in values])
+
+    def next_outgoing(self) -> tuple[int, str] | None:
+        """The number and the text of the value that was registered first of those still to be sent."""
+        return self._row("SELECT number, value FROM outgoing ORDER BY number LIMIT 1")
+
+    def forget_outgoing(self, number: int) -> None:
+        """It was handed over. This is a transaction of its own and no change of the world."""
+        with self.transaction():
+            self._db.execute("DELETE FROM outgoing WHERE number = ?", (number,))
+            self._db.execute("COMMIT")
 
     def _row(self, query: str, *values: Any) -> tuple | None:
         with self._lock:
@@ -263,7 +336,7 @@ class WorldStore:
         return (str(row[0]), row[1]) if row else None
 
     def component(self, key: str, name: str) -> str | None:
-        if not _is_text(name):
+        if not is_text(name):
             return None
         row = self._row("SELECT id FROM objects WHERE container = ? AND name = ?", int(key), name)
         return str(row[0]) if row else None
@@ -344,7 +417,7 @@ class WorldStore:
         return content.get("link") is not None, content.get("waits") is not None
 
     def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
-        if not _is_text(name):
+        if not is_text(name):
             raise Refused(f"the name {name!r} is not valid text")
         text = self._text(content)
         try:
@@ -373,7 +446,7 @@ class WorldStore:
             self._db.close()
 
 
-def _is_text(name: str) -> bool:
+def is_text(name: str) -> bool:
     try:
         name.encode("utf-8")
     except UnicodeEncodeError:
@@ -401,8 +474,15 @@ def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
     me.create(arguments["name"], {"data": arguments["data"]} if "data" in arguments else {})
 
 
-def _remove_from_directory(me: Any, arguments: dict[str, Any]) -> None:
-    me.remove(arguments["name"])
+def _remove_file(me: Any, _arguments: dict[str, Any]) -> None:
+    me.remove()
+
+
+def _remove_directory(me: Any, arguments: dict[str, Any]) -> None:
+    if "name" in arguments:
+        me.remove(arguments["name"])
+    else:
+        me.remove()
 
 
 class _UndoLog:
@@ -453,14 +533,15 @@ class _UndoLog:
 
 
 class WorkDirectory:
-    """A directory on disk: each file and directory in it is an object, looked up when asked for.
+    """A directory on disk: each file and directory in it is an object, looked up when asked for. The directory
+    itself is none.
 
     The content of a file is `{"data": bytes}`, that of a directory is `{}`. A key is the path below
     the directory. A link is not an object, wherever it points: followed, it would lead out of the
     directory, or give one object two containers.
 
-    A file has the programs `read()` and `write(data)`, a directory `create(name, data)`, which makes a
-    directory when there is no data, and `remove(name)`. Files have no place for a word on who may call them,
+    A file has the programs `read()`, `write(data)` and `remove()`, a directory `create(name, data)`, which
+    makes a directory when there is no data, and `remove(name)`, without a name of the directory itself. Files have no place for a word on who may call them,
     for a current location other than their container, for what a link of the world points to, for a startup, or
     for events to wait for.
 
@@ -469,8 +550,8 @@ class WorkDirectory:
 
     top = ""
     HELD = ".harness-removed"
-    FILE_PROGRAMS: Mapping[str, Native] = {"read": _read_file, "write": _write_file}
-    DIRECTORY_PROGRAMS: Mapping[str, Native] = {"create": _create_in_directory, "remove": _remove_from_directory}
+    FILE_PROGRAMS: Mapping[str, Native] = {"read": _read_file, "write": _write_file, "remove": _remove_file}
+    DIRECTORY_PROGRAMS: Mapping[str, Native] = {"create": _create_in_directory, "remove": _remove_directory}
 
     def __init__(self, directory: Path | str) -> None:
         base = os.path.realpath(directory)

@@ -40,7 +40,10 @@ def noting(*waits, **sources):
 
 class EventCase(ProgramCase):
     def begun(self, **objects):
+        """The world has begun with these objects; external events enter at the first."""
         made = self.begin(**objects)
+        with self.w.initial_state() as state:
+            state.external_events_enter_at(made[0])
         self.w.begin()
         return made
 
@@ -52,15 +55,15 @@ class EventCase(ProgramCase):
 
     def reopen(self):
         self.w.close()
-        self.w = self.world(attached={"work": WorkDirectory(self.dir)})
+        self.w = self.world(top_level={"work": WorkDirectory(self.dir)})
 
 
 class StartupTests(EventCase):
     def test_each_initial_object_is_started_once(self):
         count = source("me.change(me.content() | {'n': me.content().get('n', 0) + 1})")
         a, plain = self.begin(a=having(fields={"startup": "count"}, count=count), plain=having(count=count))
-        with self.w.initial_state() as create:
-            inner = create(plain, "inner", having(fields={"startup": "count"}, count=count))
+        with self.w.initial_state() as state:
+            inner = state.create(plain, "inner", having(fields={"startup": "count"}, count=count))
         self.assertEqual(self.records(), [])
         self.w.begin()
         started = [("/a", "count", Startup()), ("/plain/inner", "count", Startup())]
@@ -110,7 +113,7 @@ class StartupTests(EventCase):
 
     def test_two_openings_of_one_world_begin_it_once(self):
         self.begin(a=starting("me.change(me.content() | {'x': 1})"))
-        other, read = self.world(attached={"work": WorkDirectory(self.dir)}), self.w._own.begun
+        other, read = self.world(top_level={"work": WorkDirectory(self.dir)}), self.w._own.begun
 
         def late():
             """What this opening read before the other one began the world."""
@@ -133,12 +136,12 @@ class StartupTests(EventCase):
         self.assertEqual((self.disk(), self.records()), (still, []))
 
     def test_what_an_initial_object_can_say(self):
-        with self.w.initial_state() as create:
+        with self.w.initial_state() as state:
             for wrong in (3, ["go"], True):
                 with self.assertRaises(Refused):
-                    create(None, "n", {"startup": wrong})
+                    state.create(None, "n", {"startup": wrong})
             with self.assertRaises(Refused):
-                create(None, "n", {"waits": [{"event": EXTERNAL_EVENT, "program": "go"}]})
+                state.create(None, "n", {"waits": [{"event": EXTERNAL_EVENT, "program": "go"}]})
 
 
 class WaitTests(EventCase):
@@ -228,10 +231,10 @@ class WaitTests(EventCase):
         class Waiting(WorkDirectory):
             FILE_PROGRAMS = WorkDirectory.FILE_PROGRAMS | {"wait": lambda me, a: me.wait(EXTERNAL_EVENT, "read")}
 
-        world = self.world("files", attached={"work": Waiting(self.dir)})
+        world = self.world("files", top_level={"work": Waiting(self.dir)})
         with self.assertRaises(WorldError):
-            execute(world, world.resolve("/work/notes.txt"), "wait")
-        world.event_occurred(EXTERNAL_EVENT)
+            execute(world, world.resolve("/notes.txt"), "wait")
+        world.event_occurred(SIGNAL, location=None)
         self.assertEqual(list(world.executions()), [])
 
     def test_waits_are_there_when_the_world_is_opened_again(self):
@@ -362,7 +365,7 @@ class NothingElseTests(EventCase):
         self.begun(log=having(note=NOTE), quiet=having(note=NOTE),
                    a=starting("me.wait('external event', 'relay')\nme.call('.', 'relay', {})", relay=relay),
                    b=noting((SIGNAL, "note"), (CLOCK_EVENT, "note", 15)),
-                   walker=starting("me.wait('signal', 'walk')", walk=source("me.move('log')\nme.call('/work', 'create', {'name': 'f'})")))
+                   walker=starting("me.wait('signal', 'walk')", walk=source("me.move('log')\nme.call('/src', 'create', {'name': 'f'})")))
         log = self.w.resolve("/log")
         for event, value, where in ((EXTERNAL_EVENT, 1, {}), (CLOCK_EVENT, 12, {}), (SIGNAL, 2, {"location": None}),
                                     (SIGNAL, 3, {"location": log}), (CLOCK_EVENT, 40, {}), (EXTERNAL_EVENT, 4, {})):
@@ -394,21 +397,21 @@ class NothingElseTests(EventCase):
         still, count = self.disk(), len(self.records())
         for _ in range(3):
             self.w.earliest_awaited_time(), self.w.content(a), self.w.begin()
-            self.w.event_occurred(CLOCK_EVENT, -1)  # reaches no one
             self.reopen()
+        self.w.event_occurred(SIGNAL, location=a)  # reaches no one
         self.assertEqual((self.disk(), len(self.records())), (still, count))
 
-    def test_the_module_has_no_thread_timer_or_sleep(self):
-        waiting = {"asyncio", "concurrent", "multiprocessing", "sched", "select", "selectors", "signal", "subprocess", "time",
+    def test_the_module_has_no_thread_timer_or_sleep_and_reads_no_time_of_the_system(self):
+        outside = {"asyncio", "concurrent", "multiprocessing", "sched", "select", "selectors", "signal", "subprocess", "time",
                    "datetime"}
         for file in sorted(WORLD.glob("*.py")):
             for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
                 if isinstance(node, (ast.Import, ast.ImportFrom)):
                     names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
-                    self.assertFalse({name.partition(".")[0] for name in names} & waiting, file.name)
+                    self.assertFalse({name.partition(".")[0] for name in names} & outside, file.name)
                     self.assertFalse(isinstance(node, ast.ImportFrom) and node.module == "threading", file.name)
                 elif isinstance(node, ast.Attribute):
-                    self.assertNotIn(node.attr, ("sleep", "Timer", "Thread"), file.name)
+                    self.assertNotIn(node.attr, ("sleep", "Timer", "Thread", "getmtime", "st_mtime", "st_mtime_ns"), file.name)
                     if isinstance(node.value, ast.Name) and node.value.id == "threading":
                         self.assertEqual(node.attr, "RLock", file.name)  # held while the storage is read or changed
 
@@ -423,11 +426,12 @@ class NothingElseTests(EventCase):
         self.assertFalse(hasattr(World, "execute"))
 
     def test_many_objects_are_not_read_to_find_those_that_wait(self):
-        with self.w.initial_state() as create:
-            box = create(None, "box")
+        with self.w.initial_state() as state:
+            box = state.create(None, "box")
             for number in range(1000):
-                create(box, f"n{number}", {"text": "x"})
-            create(box, "last", noting((SIGNAL, "note")))
+                state.create(box, f"n{number}", {"text": "x"})
+            state.create(box, "last", noting((SIGNAL, "note")))
+            state.external_events_enter_at(box)
         self.w.begin()
         asked = []
         self.w._own._db.set_trace_callback(asked.append)

@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import base64
 import functools
+import itertools
 import json
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.world.backends import Failed, NoSuchObject, Refused, WorldError
+from harness_agent.world.backends import NOT_GIVEN, Failed, NoSuchObject, Refused, WorldError
 from harness_agent.world.events import Call, Cause, Event, Startup, waiting_for
 from harness_agent.world.sandbox import SandboxAbort, load_source
 
@@ -25,6 +26,7 @@ PARAMETERS = ("me", "arguments")  # of `run` in a program that is source
 CALL_DEPTH = 32  # executions inside one another, the first included
 STEPS = 200_000  # of source, in one execution for an event or a startup and all it calls
 VALUE_SIZE = 200_000  # in one value handed from one program to another
+RECORDS = 256  # of executions, given to a program at once
 ANYONE = "*"
 
 
@@ -99,6 +101,18 @@ def _read(value: Any) -> Any:
     return value
 
 
+def outgoing_text(value: Any) -> str:
+    """A value to be sent out of the world, as it is kept until then."""
+    try:
+        return json.dumps(_written(copied(value)), allow_nan=False)
+    except ValueError as err:
+        raise err if isinstance(err, WorldError) else Refused(f"the value cannot be kept: {err}") from None
+
+
+def outgoing_value(text: str) -> Any:
+    return _read(json.loads(text))
+
+
 def _cause_written(cause: Cause) -> list[Any]:
     if isinstance(cause, Call):
         return ["call", cause.number, cause.object.id, cause.path, cause.program]
@@ -134,6 +148,12 @@ class Execution:
     arguments: dict[str, Any]
     result: Any = None
     changed: list[Changed] = field(default_factory=list)
+    time: float | None = None  # of the world; None if no clock event had occurred
+
+    @property
+    def caller(self) -> WorldObject | None:
+        """The object whose program called this one; None for a startup or an event."""
+        return self.cause.object if isinstance(self.cause, Call) else None
 
     def text(self) -> str:
         try:
@@ -145,6 +165,7 @@ class Execution:
                 "arguments": _written(self.arguments),
                 "result": _written(self.result),
                 "changed": [[change.how, change.object.id, change.path] for change in self.changed],
+                "time": self.time,
             }, allow_nan=False)
         except (ValueError, RecursionError) as err:
             raise Refused(f"the execution cannot be recorded: {err}") from None
@@ -156,8 +177,19 @@ class Execution:
         return cls(
             number, _cause_read(row["cause"], named),
             named(row["object"]), row["path"], row["program"], _read(row["arguments"]), _read(row["result"]),
-            [Changed(how, named(obj), path) for how, obj, path in row["changed"]],
+            [Changed(how, named(obj), path) for how, obj, path in row["changed"]], row["time"],
         )
+
+    def told(self) -> dict[str, Any]:
+        """What a program that asks for it is told of this execution."""
+        cause = self.cause
+        if isinstance(cause, Call):
+            why = {"kind": "call", "number": cause.number, "object": cause.object.id, "path": cause.path,
+                   "program": cause.program}
+        else:
+            why = {"kind": cause.kind if isinstance(cause, Event) else "startup"}
+        return {"number": self.number, "cause": why, "object": self.object.id, "path": self.path,
+                "program": self.program, "arguments": self.arguments, "result": self.result, "time": self.time}
 
 
 class Stopped(BaseException):
@@ -174,6 +206,7 @@ class ExecutionTree:
         self._depth = 0
         self._steps = 0
         self.executions: list[Execution] = []
+        self.outgoing: list[str] = []  # registered to be sent out of the world, in order
         self.failure: WorldError | None = None
 
     def stop(self, error: BaseException) -> Stopped:
@@ -201,13 +234,17 @@ class ExecutionTree:
         program = world._program(obj, name)
         execution = Execution(
             self._first + len(self.executions), cause, obj, path, name, copied(dict(arguments)),
+            time=world.time(),
         )
+        given = Own
         self.executions.append(execution)
         self._depth += 1
         try:
             if isinstance(program, str):
                 program = load_source(program, PARAMETERS, self._tick)
-            execution.result = copied(program(Own(self, execution), copied(execution.arguments)))
+            elif world._sends(obj):
+                given = SendingOwn
+            execution.result = copied(program(given(self, execution), copied(execution.arguments)))
         except (Exception, SandboxAbort) as err:
             reason = str(err) if isinstance(err, (WorldError, SandboxAbort)) else f"{type(err).__name__}: {err}"
             raise self.stop(Failed(f"{name!r} of {path!r}: {reason}")) from err
@@ -279,7 +316,7 @@ class Own:
 
     @_operation
     def create_at_top_level(self, name: str, content: dict[str, Any] | None = None) -> str:
-        """Create an object at the top level and return its id."""
+        """Create an object at the top level and return its id. With the content `{"data": bytes}` it is a file."""
         return self._create(None, name, content)
 
     @_operation
@@ -314,6 +351,34 @@ class Own:
         """This object no longer waits for what it asked for with the same words."""
         self._world._cancel_wait(self._execution.object, waiting_for(event, program, time))
         self._did("changed", self._execution.object, self._execution.path)
+
+    @_operation
+    def caller(self) -> dict[str, str] | None:
+        """The object whose program called this one, as `{"id": id, "path": path}`; None if no object called and
+        the program is executed for a startup or an event."""
+        cause = self._execution.cause
+        return {"id": cause.object.id, "path": cause.path} if isinstance(cause, Call) else None
+
+    @_operation
+    def time(self) -> float | None:
+        """The time the clock of the world shows; None if it has shown none yet."""
+        return self._world.time()
+
+    @_operation
+    def executions(self, path: str | None = None, program: str | None = None, since: float | None = None,
+                   caller: str | None = NOT_GIVEN, after: int = 0) -> list[dict[str, Any]]:
+        """The records of finished executions in the order they began: those of the object at a path, of programs
+        with a name, at a time or later, called by the object at the path `caller` or, with None, by no object.
+        What is left out leaves nothing out. There are at most 256; for those that follow, ask again with
+        `after`, the number of the last. Each has the fields `number`, `cause`, `object`, `path`, `program`,
+        `arguments`, `result` and `time`. What this execution belongs to is not finished."""
+        asked: dict[str, Any] = {}
+        if path is not None:
+            asked["object"] = self._at(path)
+        if caller is not NOT_GIVEN:
+            asked["caller"] = None if caller is None else self._at(caller)
+        found = self._world.executions(after, program=program, since=since, **asked)
+        return [execution.told() for execution in itertools.islice(found, RECORDS)]
 
     @_operation
     def path(self, path: str = ".") -> str | None:
@@ -359,3 +424,16 @@ class Own:
     def programs(self, path: str = ".") -> list[str]:
         """The names of the programs of the object at a path."""
         return self._world.programs(self._at(path))
+
+
+class SendingOwn(Own):
+    """What a program is given that comes with its storage and belongs to the object external events enter at, or
+    to one contained there: it can also send out of the world."""
+
+    __slots__ = ()
+
+    @_operation
+    def send(self, value: Any) -> None:
+        """Have a value sent out of the world after all that the event or startup caused has taken effect, and
+        not at all if it takes none. What becomes of it comes back as an external event."""
+        self._tree.outgoing.append(outgoing_text(value))
