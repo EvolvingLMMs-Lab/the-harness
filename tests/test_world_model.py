@@ -381,8 +381,7 @@ class EarlierLimitTests(unittest.TestCase):
     def test_a_limit_a_day_becomes_the_24_hour_limit_and_0_stays_none(self):
         own = self.identity("own", '[agent]\ndaily_budget = 3.0\nreserve = 0.5\ndaily_calls = 40\nproactive = "off"\n')
         self.assertEqual(self.limit(own), 3.0)
-        self.assertEqual(own.own(), {"agent.proactive": "off"})       # the rest of its settings stays as it was
-        self.assertEqual((own.directory / "settings.toml").read_text(encoding="utf-8").count("="), 1)
+        self.assertEqual((own.directory / "settings.toml").read_text(encoding="utf-8").strip(), '[agent]\nproactive = "off"')  # the rest stays, also what nothing reads
         self.assertEqual(self.limit(self.identity("zero", "[agent]\ndaily_budget = 0.0\nreserve = 2.0\n")), None)
         self.assertEqual(self.limit(self.identity("calls", "[agent]\ndaily_calls = 9\n")), None)
         self.assertEqual(self.limit(self.identity("new")), None)
@@ -413,12 +412,11 @@ class SourceTests(unittest.TestCase):
     # Whoever may ask a model directly, and why.
     COMPLETE = {
         "packages/agent/harness_agent/world/model.py": 1,          # here
-        "packages/agent/harness_agent/runtime/session.py": 1,      # a chat that passes the call on (_ExplainingChat)
         "src/harness/runtime/decision/thoughts.py": 2,             # outside an agent's world: a run of the harness alone
         "packages/local-models/harness_local_models/serve_vlm.py": 1,  # the server of a model, at the other end
         "src/harness/onboarding.py": 1,                            # a model being set up is tried before anybody has it
     }
-    PROMPT = {"packages/external-agents/harness_external_agents/conversation.py": 4,
+    PROMPT = {"packages/external-agents/harness_external_agents/conversation.py": 1,
               "packages/external-agents/harness_external_agents/acp.py": 1}
     DELEGATE = {"src/harness/runtime/task/delegation.py": 1}
 

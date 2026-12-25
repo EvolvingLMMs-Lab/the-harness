@@ -249,7 +249,7 @@ class TestAgentPackageLayout(unittest.TestCase):
             name, tree = path.relative_to(_AGENT_CODE_DIR).as_posix(), ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "complete" \
-                        or isinstance(node, ast.Constant) and node.value in ("complete_with_tool", "blank_complete", "conversation_runner"):
+                        or isinstance(node, ast.Constant) and node.value in ("complete_with_tool", "conversation_runner"):
                     asking.add(name)
                 if isinstance(node, ast.Name) and node.id == "ask_of" and isinstance(node.ctx, ast.Load):
                     using.add(name)

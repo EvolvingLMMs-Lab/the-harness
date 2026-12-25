@@ -106,6 +106,7 @@ class AppTests(AppCase):
         calls = [
             ("/App/chat", "send", {"participant": ADA, "content": text}),
             ("/App/chat", "read", {"participant": ADA}, {"participant": ADA, "before": 9} | back),
+            ("/App/chat", "accounts", {}),
             ("/App/chat/mail:ada", "read", {}, {"before": 9} | back),
             ("/App/chat/mail:ada/1", "read", {}),
             ("/App/browser", "open", {"url": "https://example.org"}),
@@ -205,8 +206,8 @@ class ToolTests(LifeWorldCase):
         life = self.life()
         server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life)})
         view = host.world(server, {"identity": ["ada"], "path": ["/App/chat"]})
-        self.assertEqual(view["programs"], ["send", "read", "receive"])
-        self.assertEqual(set(view["parameters"]), {"send", "read"})
+        self.assertEqual(view["programs"], ["send", "read", "accounts", "receive"])
+        self.assertEqual(set(view["parameters"]), {"send", "read", "accounts"})
         self.assertEqual(view["parameters"]["send"]["participant"], {"required": True, "about": '{"platform": text, "account": text}'})
         self.assertEqual(host.world(server, {"identity": ["ada"]})["parameters"], {})
 

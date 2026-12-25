@@ -28,7 +28,6 @@ from harness_agent.world import Model, open_model
 from harness_external_agents.acp import AcpSession
 from harness_external_agents.acp_runtime import SharedPeerPool
 from harness_external_agents.agents import ExternalAgent
-from harness_external_agents.conversation import blank_complete_acp
 from quota_helper import use_up
 
 HTTP = {"backend": "openai_chat", "base_url": "https://api.example.com/v1", "model": "m"}
@@ -213,11 +212,6 @@ class AcpTests(Entries):
 
     def prompts(self) -> list:
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
-
-    def test_a_prompt_without_a_conversation(self):
-        self.none_then_some(self.model, lambda: self.assertRefused(
-            blank_complete_acp, "acp:one", self.argv, prompt="grow", peer_pool=self.pool, world_model=self.model),
-            lambda: len(self.prompts()))
 
     def test_a_task_of_the_host_with_an_agent(self):
         with mock.patch("harness_external_agents.acp.home", return_value=self.root):
