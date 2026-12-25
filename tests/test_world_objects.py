@@ -88,6 +88,11 @@ class Records:
     def access(self, key):
         return None
 
+    position = link = access
+
+    def links(self):
+        return iter(())
+
     def create(self, key, name, content):
         raise Refused("read only")
 
@@ -410,8 +415,9 @@ class WorkDirectoryTests(WorldCase):
 class OutsideThingsTests(WorldCase):
     def test_an_open_world_has_no_operation_that_brings_in_what_others_change(self):
         operations = {name for name, _ in inspect.getmembers(World, callable) if not name.startswith("_")}
-        self.assertEqual(operations, {"close", "execute", "initial_state", "container", "content",
-                                      "executions", "parts", "path", "programs", "resolve"})
+        self.assertEqual(operations, {"adjacent", "close", "container", "content", "distance", "execute",
+                                      "executions", "initial_state", "parts", "path", "position", "programs",
+                                      "resolve"})
         outside = self.work()
         world = self.world()
         with world.initial_state() as create:

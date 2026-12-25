@@ -1,4 +1,4 @@
-"""One agent's world: its objects, what contains what, paths, and the programs that change it."""
+"""One agent's world: its objects, what contains what, paths, positions, links, and the programs that change it."""
 
 from __future__ import annotations
 

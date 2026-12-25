@@ -1,9 +1,16 @@
-"""Objects, containment, paths, and the execution of programs.
+"""Objects, containment, paths, current positions, links, and the execution of programs.
 
 An object is a stretch of storage. An object can contain objects; each object is contained in exactly
 one object or stands at the top level, so a world is a tree. A path names an object by going from the
 top level (`/chats/ada`) or from a given object (`../notes`) through one containment after another,
 spelled as in a file system.
+
+Every object has a current position: an object or the top level, at first the one that contains it. It is
+to the object what a working directory is to a process: the object records it in its own content and is not
+contained there. Its adjacent objects are those its current position contains. A link is an object whose
+content points to another object. One step of a move leads to an adjacent object, or from a link among them
+to what it points to, or to the container of the current position. The distance between two positions is the
+least number of steps from the one to the other.
 
 A world belongs to one agent and one folder on disk. Two worlds share nothing: there is no list of
 worlds, and an object of one is refused by the other.
@@ -19,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import defaultdict, deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -57,6 +65,8 @@ class World:
 
     What begins with an underscore changes the world or serves an execution. It is for `programs.Own`.
     """
+
+    TOP = "/"  # the top level as a current position written in a content; an object is written as its id
 
     def __init__(self, root: Path | str, *, attached: Mapping[str, Backend] | None = None) -> None:
         folder = Path(os.path.realpath(root))
@@ -164,6 +174,8 @@ class World:
         _check_name(name)
         if not isinstance(content, Mapping):
             raise Refused("the content of an object is named fields")
+        if content.get("position") is not None:
+            raise Refused("the current position of a new object is its container")
         backend, key = self._place(container)
         if container is None and name in self._attached:
             raise Refused(f"the name {name!r} is taken")
@@ -173,7 +185,31 @@ class World:
         if not isinstance(content, Mapping):
             raise Refused("the content of an object is named fields")
         self._entry(obj)
+        backend = self._backend(obj.backend)
+        if content.get("position") != backend.position(obj.key):
+            raise Refused("the current position changes only by a move; keep the field 'position' as it is")
+        backend.change(obj.key, content)
+
+    def _move(self, obj: WorldObject, step: str) -> bool:
+        """Move an object by one step: `..` or the name of an adjacent object. False if it is at the top level
+        and stays there."""
+        here = self.position(obj)
+        if step == "..":
+            if here is None:
+                return False
+            there = self.container(here)
+        else:
+            _check_name(step)
+            found = self._part(here, step)
+            if found is None:
+                raise NoSuchObject(f"{self.path(here)!r} contains no {step!r}")
+            there = self._followed(found)
+        content = self.content(obj)
+        content.pop("position", None)
+        if there != self.container(obj):
+            content["position"] = self.TOP if there is None else there.id
         self._backend(obj.backend).change(obj.key, content)
+        return True
 
     def _remove(self, obj: WorldObject) -> None:
         self._entry(obj)
@@ -200,6 +236,69 @@ class World:
                     yield name, WorldObject(self._id, name, attached.top)
 
         return listing()
+
+    def position(self, obj: WorldObject) -> WorldObject | None:
+        """The current position of an object. One that is gone counts as not written: it is the container."""
+        container = self.container(obj)
+        written = self._backend(obj.backend).position(obj.key)
+        if written is None:
+            return container
+        if written == self.TOP:
+            return None
+        try:
+            return self._pointed(written)
+        except NoSuchObject:
+            return container
+
+    def adjacent(self, obj: WorldObject) -> Iterator[tuple[str, WorldObject]]:
+        """The objects that the current position of an object contains, as `parts` gives them."""
+        return self.parts(self.position(obj))
+
+    def distance(self, start: WorldObject | None, goal: WorldObject | None) -> int | None:
+        """The least number of steps from one position to another; None if no steps lead there.
+
+        A shortest way goes along the tree between the start, the goal and the two ends of links, so it is
+        searched among these and what contains them. No other object is read.
+        """
+        with self._own.reading():
+            return self._distance(start, goal)
+
+    def _distance(self, start: WorldObject | None, goal: WorldObject | None) -> int | None:
+        links = {WorldObject(self._id, name, key)
+                 for name, backend in (("", self._own), *self._attached.items()) for key in backend.links()}
+        ways: defaultdict[WorldObject | None, list[WorldObject | None]] = defaultdict(list)
+        known: set[WorldObject | None] = {None}
+
+        def include(place: WorldObject | None) -> None:
+            while place not in known:
+                container = self.container(place)
+                known.add(place)
+                ways[place].append(container)
+                if place not in links:  # a step to a link leads to what it points to
+                    ways[container].append(place)
+                place = container
+
+        include(start)
+        include(goal)
+        for link in links:
+            try:
+                container, target = self.container(link), self._followed(link)
+            except WorldError:
+                continue  # no step leads through it
+            include(container)
+            include(target)
+            ways[container].append(target)
+
+        steps, ahead = {start: 0}, deque([start])
+        while ahead:
+            here = ahead.popleft()
+            if here == goal:
+                return steps[here]
+            for there in ways[here]:
+                if there not in steps:
+                    steps[there] = steps[here] + 1
+                    ahead.append(there)
+        return None
 
     def content(self, obj: WorldObject) -> dict[str, Any]:
         """The content of an object: named fields, those that its storage keeps."""
@@ -267,6 +366,28 @@ class World:
     def _named(self, id: str) -> WorldObject:
         backend, attached, key = id.partition("/")
         return WorldObject(self._id, backend, key) if attached else WorldObject(self._id, "", id)
+
+    def _pointed(self, id: Any) -> WorldObject:
+        """The object with an id that a content holds, where anything can be written."""
+        try:
+            if isinstance(id, str):
+                obj = self._named(id)
+                # A storage may read a key in more than one spelling; an object has one.
+                if obj.id == id and self.resolve(self.path(obj)) == obj:
+                    return obj
+        except (ValueError, OverflowError):  # not a key of the storage, or `WorldError`: not there
+            pass
+        raise NoSuchObject(f"there is no object with the id {id!r}")
+
+    def _followed(self, obj: WorldObject) -> WorldObject:
+        """What a link points to in the end; an object that is not a link is itself."""
+        passed = set()
+        while (pointed := self._backend(obj.backend).link(obj.key)) is not None:
+            if obj in passed:
+                raise Refused(f"the link {self.path(obj)!r} leads back to itself")
+            passed.add(obj)
+            obj = self._pointed(pointed)
+        return obj
 
     # One tree over the world's own storage and the attached backends.
 

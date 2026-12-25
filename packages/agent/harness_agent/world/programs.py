@@ -316,6 +316,25 @@ class Own:
         return [name for name, _ in self._world.parts(self._world.resolve(path, self._execution.object))]
 
     @_operation
+    def position(self) -> str:
+        """The path from the top level of the current position of this object."""
+        return self._world.path(self._world.position(self._execution.object))
+
+    @_operation
+    def adjacent(self) -> list[str]:
+        """The names of the objects that the current position of this object contains."""
+        return [name for name, _ in self._world.adjacent(self._execution.object)]
+
+    @_operation
+    def move(self, step: str) -> str:
+        """Move this object by one step and return its current position. The step is the name of an adjacent
+        object, where a link leads to what it points to, or `..` for the container of the current position;
+        at the top level `..` stays there."""
+        if self._world._move(self._execution.object, step):
+            self._did("changed", self._execution.object, self._execution.path)
+        return self._world.path(self._world.position(self._execution.object))
+
+    @_operation
     def programs(self, path: str = ".") -> list[str]:
         """The names of the programs of the object at a path."""
         return self._world.programs(self._at(path))

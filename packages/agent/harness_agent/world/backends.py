@@ -93,6 +93,15 @@ class Backend(Protocol):
     def access(self, key: str) -> Any:
         """What the content says about who may call its programs (`programs.allows`); None if nothing."""
 
+    def position(self, key: str) -> str | None:
+        """What the content says about the object's current position: `World.TOP` or an id; None if nothing."""
+
+    def link(self, key: str) -> Any:
+        """What the content of a link points to, an id; None if the object is not a link."""
+
+    def links(self) -> Iterator[str]:
+        """The key of every link in this storage, found without reading the other objects."""
+
     def begin(self, folder: Path, number: int) -> None:
         """A change of the world begins, the `number`th. What it takes to undo it after a crash may be kept
         in `folder`. A number found there from before belongs to a change that was cut short: a lower one
@@ -109,7 +118,8 @@ class WorldStore:
     """The world's own storage: one SQLite file with the objects and the record of executions.
 
     Content is JSON. The field `programs` holds the object's programs by name, each the text of its source;
-    the field `access` says who may call them.
+    the field `access` says who may call them. The field `position` holds the object's current position, only
+    while that is not its container; an object with a field `link` is a link to the object with that id.
 
     A change is one SQLite transaction. Reading writes nothing to the disk, and neither does a transaction
     that is rolled back: hence a rollback journal, not a write-ahead log.
@@ -119,7 +129,7 @@ class WorldStore:
     """
 
     top = "0"
-    FORMAT = 2
+    FORMAT = 3
     PAGE = 256
 
     def __init__(self, file: Path | str) -> None:
@@ -137,11 +147,13 @@ class WorldStore:
                             container INTEGER REFERENCES objects(id),
                             name      TEXT NOT NULL,
                             content   TEXT NOT NULL,
+                            link      INTEGER NOT NULL DEFAULT 0, -- whether the content has the field `link`
                             UNIQUE (container, name),
                             CHECK ((id = 0) = (container IS NULL))
                         )"""
                     )
                     self._db.execute("CREATE INDEX objects_in_order ON objects (container, id)")
+                    self._db.execute("CREATE INDEX links ON objects (id) WHERE link = 1")
                     self._db.execute("INSERT INTO objects (id, container, name, content) VALUES (0, NULL, '', '{}')")
                     self._db.execute("CREATE TABLE changes (count INTEGER NOT NULL)")
                     self._db.execute("INSERT INTO changes VALUES (0)")
@@ -170,6 +182,19 @@ class WorldStore:
             finally:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """Every read inside sees one state of the world, which no change comes between."""
+        with self._lock:
+            if self._db.in_transaction:
+                yield
+                return
+            self._db.execute("BEGIN")
+            try:
+                yield
+            finally:
+                self._db.execute("ROLLBACK")
 
     def changes(self) -> int:
         """How many changes were committed."""
@@ -238,6 +263,23 @@ class WorldStore:
     def access(self, key: str) -> Any:
         return self.content(key).get("access")
 
+    def position(self, key: str) -> str | None:
+        return self.content(key).get("position")
+
+    def link(self, key: str) -> Any:
+        return self.content(key).get("link")
+
+    def links(self) -> Iterator[str]:
+        last = 0
+        while True:
+            with self._lock:
+                page = self._db.execute("SELECT id FROM objects WHERE link = 1 AND id > ? ORDER BY id LIMIT ?",
+                                        (last, self.PAGE)).fetchall()
+            for (last,) in page:
+                yield str(last)
+            if len(page) < self.PAGE:
+                return
+
     @staticmethod
     def _text(content: Mapping[str, Any]) -> str:
         try:
@@ -253,8 +295,8 @@ class WorldStore:
             raise Refused(f"the name {name!r} is not valid text")
         text = self._text(content)
         try:
-            made = self._db.execute("INSERT INTO objects (container, name, content) VALUES (?, ?, ?)",
-                                    (int(key), name, text)).lastrowid
+            made = self._db.execute("INSERT INTO objects (container, name, content, link) VALUES (?, ?, ?, ?)",
+                                    (int(key), name, text, content.get("link") is not None)).lastrowid
         except sqlite3.IntegrityError as err:
             if err.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
                 raise Refused(f"the name {name!r} is taken") from None
@@ -262,7 +304,8 @@ class WorldStore:
         return str(made)
 
     def change(self, key: str, content: Mapping[str, Any]) -> None:
-        self._db.execute("UPDATE objects SET content = ? WHERE id = ?", (self._text(content), int(key)))
+        self._db.execute("UPDATE objects SET content = ?, link = ? WHERE id = ?",
+                         (self._text(content), content.get("link") is not None, int(key)))
 
     def remove(self, key: str) -> None:
         self._db.execute(
@@ -364,7 +407,8 @@ class WorkDirectory:
     directory, or give one object two containers.
 
     A file has the programs `read()` and `write(data)`, a directory `create(name, data)`, which makes a
-    directory when there is no data, and `remove(name)`. Files have no place for a word on who may call them.
+    directory when there is no data, and `remove(name)`. Files have no place for a word on who may call them,
+    for a current position other than their container, or for what a link of the world points to.
 
     What a change removes waits in the directory `HELD` until the change is committed. `HELD` is no object.
     """
@@ -459,6 +503,15 @@ class WorkDirectory:
 
     def access(self, key: str) -> Any:
         return None
+
+    def position(self, key: str) -> str | None:
+        return None
+
+    def link(self, key: str) -> Any:
+        return None
+
+    def links(self) -> Iterator[str]:
+        return iter(())
 
     @staticmethod
     def _data(content: Mapping[str, Any]) -> bytes | None:
