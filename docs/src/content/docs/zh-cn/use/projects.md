@@ -26,7 +26,7 @@ check = run_command([".venv/bin/python", "-m", "pytest", "tests/test_parser.py"]
 print(check["exit_code"], check["output"])
 ```
 
-读取返回 UTF-8 字节窗口，默认 12,000、最多 64,000 字节，包含 `next_offset`、`bytes`、`truncated` 和整个文件的 hash。替换大文件前须读全。`write_file` 仅在创建文件时接受 `expected=None`；hash 不符时返回 `error="conflict"`，不替换文件。原子替换与乐观 hash 检查不构成对外部编辑器的事务。文件 API 将路径限制在项目内，命令则拥有当前 OS 用户的权限。
+读取返回 UTF-8 字节窗口，默认 48,000、最多 256,000 字节，包含 `next_offset`、`bytes`、`truncated` 和整个文件的 hash。替换大文件前须读全。`write_file` 仅在创建文件时接受 `expected=None`；hash 不符时返回 `error="conflict"`，不替换文件。原子替换与乐观 hash 检查不构成对外部编辑器的事务。文件 API 将路径限制在项目内，命令则拥有当前 OS 用户的权限。
 
 参数列表直接启动程序；字符串在 POSIX 上用 `/bin/sh -c`，Windows 上用 PowerShell。每次调用都有自己的 `cwd`（相对于根目录）与新环境。文件会保留，shell 的 `cd` 和 `export` 不跨命令保留。应使用项目实际的解释器与依赖；控制程序的 `sys.executable` 和 import 属于 Harness，不一定属于目标项目。
 

@@ -46,7 +46,7 @@ class WorkspaceReadWindowTests(unittest.TestCase):
     def test_default_48kb_window_and_limit_bounds(self):
         self.assertEqual(DEFAULT_READ_LIMIT, 48000)
         self.assertEqual(DEFAULT_OUTPUT_LIMIT, 32000)
-        self.assertEqual(MAX_READ_LIMIT, 64000)
+        self.assertEqual(MAX_READ_LIMIT, 256000)
         self.assertEqual(inspect.signature(WorkspaceSkills.read_file).parameters["limit"].default, 48000)
         self.assertEqual(inspect.signature(WorkspaceSkills.read_output).parameters["limit"].default, 32000)
 
@@ -189,6 +189,8 @@ class WorkspaceReadWindowTests(unittest.TestCase):
 
     def test_local_and_ssh_remote_window_parity(self):
         remote_window = _load_remote_window()
+        # The same call is not to be refused in one kind of workspace only.
+        self.assertEqual(remote_window.__globals__["_MAX_READ_LIMIT"], MAX_READ_LIMIT)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sample = root / "parity.txt"
