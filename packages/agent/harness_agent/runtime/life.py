@@ -40,6 +40,7 @@ from harness_agent.runtime.life_feeds import LifeFeeds
 from harness_agent.runtime.life_group_chat import COMMONS, LifeGroupChat
 from harness_agent.runtime.life_showcase import LifeShowcase
 from harness_agent.runtime.life_tasks import LifeTasks
+from harness_agent.runtime.life_terminal import LifeTerminal
 from harness_agent.runtime.life_world import NO_MODEL, UNFIT_MODEL, _LifeWorldMixin
 from harness_agent.runtime.world_exchange import Exchange
 from harness_agent.world.model import open_model
@@ -182,10 +183,12 @@ class Life(_LifeWorldMixin):
         self.feeds = LifeFeeds(self, feed_fetcher)
         self.showcase = LifeShowcase(self)
         self.world_tasks = LifeTasks(self)
+        self.world_terminal = LifeTerminal(self)
         self._init_world()
         self.when_world_goes_on(self.group_chat.catch_up)
         self.when_world_goes_on(self._bring_over)
         self.when_world_goes_on(self._look_at_shared_feeds)
+        self.when_world_goes_on(self.world_terminal.world_goes_on)
         if commons_space is not None:
             commons_space.register_feed_listener(identity.id, self._on_shared_feed_items)
 

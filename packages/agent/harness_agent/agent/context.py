@@ -37,6 +37,7 @@ Text that is no call reaches no object. The wake ends with a reply that has no c
 CALLED = "Participants call {name} by the name {called}."
 RECORDED = "The record {path} says:\n{text}"
 CAUSED = "What caused this wake: {what}{about}, with the value {value:g}."
+INSTRUCTED = "The instructions of {path}, to which {object} contains a link:\n{text}"
 
 
 def written_by_node(text: str) -> dict[str, Any]:
@@ -137,9 +138,23 @@ def _write_record(me: Any, arguments: dict[str, Any]) -> str:
 
 @takes()
 def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
+    """Write what caused the tick, and the instructions that come with the object this is about (`_instructions`)."""
     cause = situation.cause(me.call("blackboard", "read"))
     about = "" if cause["object"] is None else f", about {cause['object']}"
-    return _write_text(me, CAUSED.format(what=cause["what"], about=about, value=cause["value"]))
+    caused = CAUSED.format(what=cause["what"], about=about, value=cause["value"])
+    return _write_text(me, "\n".join([caused, *_instructions(me, cause["object"])]))
+
+
+def _instructions(me: Any, object: str | None) -> list[str]:
+    """What the objects say to which an object contains links: of each the field `instructions` that its program `read` gives, if it gives one.
+
+    CHOICE, REPLACEABLE: that this is written with the cause, and only for what a link of that object leads to. It is the same for every
+    object, and nothing else relies on it. An object that is gone, does not let the Agent read it, or has no such field adds nothing."""
+    if object is None or me.path(object) is None:
+        return []
+    read = {path: me.reads(path, "read") for path in dict.fromkeys(me.links(object).values())}
+    return [INSTRUCTED.format(path=path, object=object, text=found["instructions"]) for path, found in read.items()
+            if isinstance(found, dict) and isinstance(found.get("instructions"), str) and found["instructions"]]
 
 
 PROGRAMS = {"write": _write, "write_facts": _write_facts, "write_record": _write_record, "write_cause": _write_cause}

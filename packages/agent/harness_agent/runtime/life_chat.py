@@ -12,6 +12,9 @@ else did, `seq` which one it is in the order they were said (`app.chat.place_of`
 became of it. What is kept outside the world is only up to where the person has read each conversation, and by what a frontend called what it
 sent.
 
+A message can be about an object, such as a workspace: it contains a link to it (`app.chat`). Where a function here takes `about`, the path of
+an object, it is only for the messages that contain a link to that, with the numbers they have in the conversation.
+
 On a connected platform a participant is known as `{"platform": the id of the place, "account": what follows "private:"}` and a group as
 `{"platform": the id of the place, "group": what the platform calls the chat}`. What came from there is kept whole: the message is the text
 and, as `entry`, the rest of what the platform handed over.
@@ -26,7 +29,7 @@ import contextlib
 import hashlib
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,7 +38,7 @@ from harness_agent.agent.context import TICK
 from harness_agent.agent.situation import cause
 from harness_agent.agent.wake import FAILED, STOPPED, Wake
 from harness_agent.app import AGENT, APP, NOT_SENT, SENT, ObjectStore, exchanged, natives, participant_name
-from harness_agent.app.chat import KEPT, MESSAGE, NAME as CHAT, NAMED, SENDING, number_at, place_of
+from harness_agent.app.chat import ABOUT as OBJECT, KEPT, MESSAGE, NAME as CHAT, NAMED, SENDING, number_at, place_of
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.memory.state import read, save
 from harness_agent.places.chats import MAIN
@@ -57,7 +60,7 @@ CALLED = 512  # messages of the frontends of which it is known what they called 
 SEARCHED = 2000  # messages of a conversation at most that are looked through for words
 WITH_THE_PERSON = f"/{APP}/{CHAT}/{participant_name(PERSON)}"
 # Fields of the content of a message that a frontend draws.
-DRAWN = ("source_moment_id", "burst_id", "burst_index", "uris", "source_ref", "reply_to", "place", "files")
+DRAWN = ("source_moment_id", "burst_id", "burst_index", "uris", "source_ref", "reply_to", "place", "files", OBJECT)
 
 
 def _with(platform: str, thing: str) -> tuple[str, dict[str, Any]]:
@@ -89,7 +92,7 @@ def _parts(conversations: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]
         head = max(signal, size_of(one | {"messages": []}))
         messages = None
         for message in one["messages"] or [None]:
-            more = 0 if message is None else max(signal, size_of(message))
+            more = 0 if message is None else max(signal * (1 + (OBJECT in message["content"])), size_of(message))  # a link is one more object
             if part and size + more + (head if messages is None else 0) > most:
                 yield part
                 part, size, messages = [], 0, None
@@ -109,12 +112,16 @@ class LifeChat:
         self._file: Path | None = None
         self._named: dict[str, str] | None = None  # the account and its name as this world was told last, or had them
         self._read: dict[str, int] = {}  # by the path of a conversation: the number of the last message the person has seen
+        # By the path of a conversation: up to which message it is known what they contain links to, how many of these were said before the world
+        # had it, and the numbers of those that contain one, by the path it leads to.
+        self._linked: dict[str, tuple[int, int, dict[str, list[int]]]] = {}
 
     def open(self, folder: Path) -> None:
         """The world was opened, in this folder. Its paths are those that `_read` names. What is there when this is kept for the first time
         has been read."""
         self._file = folder / "chat-read.json"
         self._called.clear()
+        self._linked.clear()
         self._named = None
         if self._file.is_file():
             self._read = read(self._file, {}, recover=True)
@@ -122,6 +129,56 @@ class LifeChat:
             self._read = {path: number_at(own, own["messages"]) for path in self._all().values()
                           if (own := self._content(path) or {}).get("messages")}
             save(self._file, self._read)
+
+    # What the messages are about.
+
+    def object(self, about: Any) -> str | None:
+        """The whole path of an object that messages can be about, None if none is given. A Problem if it is not there."""
+        if about in (None, ""):
+            return None
+        life = self._life
+        with life._world_lock:
+            if life.world is None:
+                return str(about)
+            try:
+                found = life.world.resolve(about) if isinstance(about, str) and about.startswith("/") else None
+                if found is not None:
+                    return life.world.path(found)
+            except WorldError:
+                pass
+        raise Problem(f"there is no object {about!r}", "give the path of one, such as a workspace", code="no_object")
+
+    def checked(self, content: Any) -> Any:
+        """The content of a message that somebody sends, before it enters. What it is about has to be there, and if that is a workspace its
+        instructions are read again, so that a wake which the message causes has them as they are."""
+        if not isinstance(content, dict) or OBJECT not in content:
+            return content
+        path = self.object(content[OBJECT])
+        if path is None:
+            return {name: value for name, value in content.items() if name != OBJECT}
+        self._life.world_terminal.look(path)
+        return content | {OBJECT: path}
+
+    def _about(self, path: str, about: str) -> list[int]:
+        """The numbers of the messages of a conversation that contain a link to an object, in the order they were created. The links are looked up
+        once for each opening of the world, and then only those of the messages that are new; but all again when many came that were said
+        before. With the lock of the world."""
+        world, own = self._life.world, self._content(path) or {}
+        last, earlier = own.get("messages", 0), own.get("earlier", 0)
+        known, had, found = self._linked.get(path, (0, 0, None))
+        if found is None or had != earlier:
+            found, linked = {}, world.linked(world.resolve(path)) if last else ()
+        else:
+            linked = ((str(number), leads_to) for number in range(known + 1, last + 1)
+                      for _, leads_to in world.links(world.resolve(f"{path}/{number}")))
+        paths: dict[Any, str] = {}
+        for name, leads_to in linked:
+            path_there = paths.get(leads_to) or paths.setdefault(leads_to, world.path(leads_to))
+            numbers = found.setdefault(path_there, [])
+            if int(name) not in numbers[-1:]:
+                numbers.append(int(name))
+        self._linked[path] = last, earlier, found
+        return found.get(about, [])
 
     # In.
 
@@ -268,14 +325,21 @@ class LifeChat:
         except NoSuchObject:
             return None
 
-    def _messages(self, path: str, first: int, last: int) -> Iterator[tuple[int, str, dict[str, Any]]]:
-        """The messages of a conversation from the one that is `first` in the order they were said to the one that is `last`, or the other way
-        round if that is before: which one each is, its path and its content."""
+    def _places(self, path: str, first: int, last: int, about: str | None = None) -> Sequence[int]:
+        """Which messages of a conversation there are from the one that is `first` in the order they were said to the one that is `last`, in that
+        order; with `about`, of those that contain a link to that object."""
+        if about is None or first > last:
+            return range(first, last + 1)
+        own = self._content(path)
+        return [place for place in sorted(place_of(own, number) for number in self._about(path, about)) if first <= place <= last]
+
+    def _messages(self, path: str, places: Iterable[int]) -> Iterator[tuple[int, str, dict[str, Any]]]:
+        """The messages of a conversation at some places of the order they were said in: which one each is, its path and its content."""
         world = self._life.world
         if (own := self._content(path)) is None:
             return
         conversation = world.resolve(path)
-        for place in range(first, last + 1) if first <= last else range(first, last - 1, -1):
+        for place in places:
             name = str(number_at(own, place))
             yield place, f"{path}/{name}", world.content(world.resolve(name, conversation))
 
@@ -291,16 +355,17 @@ class LifeChat:
                 **({"reason": own["reason"]} if own.get("reason") else {}), **by, **called,
                 **{name: content[name] for name in DRAWN if name in content}}
 
-    def page(self, chat: str, *, after: int = 0, before: int | None = None, limit: int | None = None) -> dict[str, Any]:
+    def page(self, chat: str, *, after: int = 0, before: int | None = None, limit: int | None = None, about: str | None = None) -> dict[str, Any]:
         """The last messages of a conversation, the earliest first: only those after the one that is `after` and before the one that is `before` in the
         order they were said, and at most `limit`. `newest_seq` is up to where these are all there is."""
         with self._reading():
             path = self.path(chat)
             last = (self._content(path) or {}).get("messages", 0)
             highest = last if before is None else min(before - 1, last)
-            lowest = max(1, after + 1, 1 if limit is None else highest - limit + 1)
-            records = [self._record(*message) for message in self._messages(path, lowest, highest)] if lowest <= highest else []
-        return {"records": records, "has_more": lowest > max(1, after + 1),
+            places = self._places(path, max(0, after) + 1, highest, about)
+            shown = places if limit is None else places[max(0, len(places) - limit):]
+            records = [self._record(*message) for message in self._messages(path, shown)]
+        return {"records": records, "has_more": len(shown) < len(places),
                 "oldest_seq": records[0]["seq"] if records else None, "newest_seq": highest if highest > after else None}
 
     def last(self, chat: str) -> int:
@@ -308,12 +373,12 @@ class LifeChat:
         with self._reading():
             return (self._content(self.path(chat)) or {}).get("messages", 0)
 
-    def meta(self, chat: str) -> dict[str, Any]:
-        """What the frontends know of a conversation besides its messages. `earlier` is how many of these were said before the world
+    def meta(self, chat: str, about: str | None = None) -> dict[str, Any]:
+        """What the frontends know of a conversation besides its messages. `earlier` is how many of all of these were said before the world
         had the conversation: when it is another number than before, each `seq` is another too."""
         with self._reading():
             path = self.path(chat)
-            unread = self._unread(path)
+            unread = self._unread(path, about)
             if chat == MAIN:  # with the model that is chosen there
                 about = {"kind": "main", "title": "Main conversation"} | self._life.chats.meta()
             else:
@@ -328,19 +393,19 @@ class LifeChat:
             platform, thing, name = group["platform"], group["group"], "group_name"
         else:
             platform, thing, name = own["participant"]["platform"], f"private:{own['participant']['account']}", "name"
-        last = next((said for _, _, message in self._messages(path, own["messages"], max(1, own["messages"] - 49))
-                     if (entry := message["content"].get("entry")) and (said := (entry.get("data") or {}).get(name))), None) if own["messages"] else None
+        last = next((said for _, _, message in self._messages(path, range(own["messages"], 0, -1)[:50])
+                     if (entry := message["content"].get("entry")) and (said := (entry.get("data") or {}).get(name))), None)
         title = str(last or thing.removeprefix("private:"))
         place = self._life.places.get(platform)
         return {"place": platform, "thing": thing, "title": f"{place.row.get('title') or platform} · {title}" if place is not None else title}
 
-    def _unread(self, path: str) -> list[int]:
+    def _unread(self, path: str, about: str | None = None) -> list[int]:
         """What the Agent sent, or anybody in a conversation that is not with the person, since the person last read there: which messages of it
         these are, as `seq`."""
         whole = self._content(path) or {"messages": 0}
         last = whole["messages"]
         first = max(place_of(whole, self._read.get(path, 0)), last - 100) + 1
-        return [place for place, _, own in self._messages(path, first, last) if own["sender"] != PERSON] if first <= last else []
+        return [place for place, _, own in self._messages(path, self._places(path, first, last, about)) if own["sender"] != PERSON]
 
     def opened(self, chat: str, through: int | None = None) -> None:
         """The person has seen the messages up to the one that is `through`, or all there are."""
@@ -356,27 +421,29 @@ class LifeChat:
             save(self._file, self._read)
         self._life.chats.notify()
 
-    def listing(self, q: str | None = None) -> list[dict[str, Any]]:
+    def listing(self, q: str | None = None, about: str | None = None) -> list[dict[str, Any]]:
         """The conversations: the main one first, then by the last message, the latest first. `q`: only those whose title or messages hold
-        that text, each with the place it was found (`match`)."""
-        wanted, busy, rows = _on_one_line(q).casefold(), self.replying(), []
+        that text, each with the place it was found (`match`). `about`: only those that have a message about it."""
+        wanted, rows = _on_one_line(q).casefold(), []
         with self._reading():
             for chat, path in self._all().items():
-                meta, page = self.meta(chat), self.page(chat, limit=1)
+                if not (page := self.page(chat, limit=1, about=about))["records"] and about is not None:
+                    continue
+                meta = self.meta(chat, about)
                 title = meta.get("title") or chat
                 match = None
                 if wanted:
-                    match = title if wanted in title.casefold() else next((hit["text"] for hit in self._find(path, wanted, 1)), None)
+                    match = title if wanted in title.casefold() else next((hit["text"] for hit in self._find(path, wanted, 1, about)), None)
                     if match is None:
                         continue
                 last = page["records"][-1] if page["records"] else None
                 rows.append({name: meta.get(name) for name in ("kind", "place", "thing", "unread", "model", "effort", "model_options")}
-                            | {"chat": chat, "title": title, "busy": chat in busy, "updated": (last or {}).get("time") or meta.get("created") or 0,
+                            | {"chat": chat, "title": title, "busy": bool(self._wakes(chat, about)), "updated": (last or {}).get("time") or meta.get("created") or 0,
                                "preview": _on_one_line((last or {}).get("text"))[:120], **({} if match is None else {"match": match})})
         rows.sort(key=lambda row: (row["chat"] != MAIN, -row["updated"]))
         return rows
 
-    def find(self, wanted: str, limit: int) -> list[dict[str, Any]]:
+    def find(self, wanted: str, limit: int, about: str | None = None) -> list[dict[str, Any]]:
         """The latest messages that hold a text: `{chat, title, seq, time, mine, text}`, the text around the place it was found."""
         needle, hits = _on_one_line(wanted).casefold(), []
         if not needle:
@@ -384,12 +451,12 @@ class LifeChat:
         with self._reading():
             for chat, path in self._all().items():
                 title = self.meta(chat).get("title") or chat
-                hits += [{"chat": chat, "title": title} | hit for hit in self._find(path, needle, limit)]
+                hits += [{"chat": chat, "title": title} | hit for hit in self._find(path, needle, limit, about)]
         return sorted(hits, key=lambda hit: -hit["time"])[:limit]
 
-    def _find(self, path: str, needle: str, limit: int) -> list[dict[str, Any]]:
+    def _find(self, path: str, needle: str, limit: int, about: str | None = None) -> list[dict[str, Any]]:
         last, hits = (self._content(path) or {}).get("messages", 0), []
-        for place, _, own in self._messages(path, last, max(1, last - SEARCHED + 1)) if last else ():
+        for place, _, own in self._messages(path, self._places(path, 1, last, about)[:-SEARCHED - 1:-1]):
             if len(hits) == limit:
                 break
             text = _on_one_line(own["content"]["text"])
@@ -415,30 +482,50 @@ class LifeChat:
                 found.setdefault(self.chat_of("/".join(path.split("/")[:4])), []).append(wake)
         return found
 
-    def stopping(self, chat: str) -> bool:
+    def _wakes(self, chat: str, about: str | None = None) -> list[Wake]:
+        """The wakes that go on for a conversation; with `about`, those that one of its messages about that object caused, or the object itself, as a
+        workspace does when a command is over."""
+        if about is None:
+            return self.replying().get(chat, [])
+        executions, path, found = self._life._executions, self.path(chat), []
+        for wake in [] if executions is None else executions.wakes:
+            of = (wake.tick.situation and cause(wake.tick.situation)["object"]) or ""
+            if f"{of}/".startswith(f"{about}/"):
+                found.append(wake)
+            elif of.startswith(f"{path}/"):
+                with self._life._world_lock:
+                    if int(of[len(path) + 1:].split("/")[0]) in self._about(path, about):
+                        found.append(wake)
+        return found
+
+    def stopping(self, chat: str, about: str | None = None) -> bool:
         """Whether all wakes that go on for a conversation are to stop."""
-        wakes = self.replying().get(chat)
+        wakes = self._wakes(chat, about)
         return bool(wakes) and all(wake.to_stop() for wake in wakes)
 
-    def live(self, chat: str) -> dict[str, Any] | None:
+    def busy(self, chat: str, about: str | None = None) -> bool:
+        return bool(self._wakes(chat, about))
+
+    def live(self, chat: str, about: str | None = None) -> dict[str, Any] | None:
         """The wake that goes on for a conversation as a frontend draws it, with the last call it made; None if there is none."""
-        wake = next((one for one in self.replying().get(chat, []) if one.execution is not None), None)
+        wake = next((one for one in self._wakes(chat, about) if one.execution is not None), None)
         if wake is None:
             return None
         call = wake.made[-1] if wake.made else None
         return {"job": f"wake {wake.execution.number}", "text": "", "reasoning": "", "since": wake.execution.record.time,
                 **({"step": {"skill": call["program"], "label": f"{call['path']} {call['program']}"}} if call else {})}
 
-    def waiting(self, chat: str) -> list[dict[str, Any]]:
+    def waiting(self, chat: str, about: str | None = None) -> list[dict[str, Any]]:
         """The messages of a conversation that enter when the world goes on."""
         path = self.path(chat)
-        return [{"id": value.get("id"), "text": value["content"]["text"], "queued": one["time"], "files": value["content"].get("files") or []}
+        return [{"id": value.get("id"), "text": value["content"]["text"], "queued": one["time"], "files": value["content"].get("files") or [],
+                 **({OBJECT: value["content"][OBJECT]} if OBJECT in value["content"] else {})}
                 for one in self._life.entering() if (value := one["value"])["component"] == CHAT and value["kind"] == MESSAGE
-                and f"/{APP}/{CHAT}/{participant_name(value['participant'])}" == path]
+                and f"/{APP}/{CHAT}/{participant_name(value['participant'])}" == path and about in (None, value["content"].get(OBJECT))]
 
-    def stop(self, chat: str) -> bool:
+    def stop(self, chat: str, about: str | None = None) -> bool:
         """Stop the wakes that go on for a conversation. Whether there was one."""
-        wakes = self.replying().get(chat, [])
+        wakes = self._wakes(chat, about)
         for wake in wakes:
             self._life._executions.stop(wake)
         if wakes:
@@ -518,7 +605,7 @@ class LifeChat:
         path = f"/{APP}/{CHAT}/{participant_name(participant)}"
         with self._reading():
             count = (self._content(path) or {}).get("messages", 0)
-            return [own | {"path": message} for _, message, own in self._messages(path, 1, count)] if count else []
+            return [own | {"path": message} for _, message, own in self._messages(path, range(1, count + 1))]
 
     def _not_here(self, participant: dict[str, str], messages: list[dict[str, Any]], *, also: Iterable[dict[str, str]] = (),
                   ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -534,7 +621,7 @@ class LifeChat:
             return
         numbers = [int(name) for container, _, name in (message.rpartition("/") for message in messages) if container == path]
         with self._reading():
-            last = next((place for place, _, one in self._messages(path, own["messages"], 1) if one["time"] <= until), None)
+            last = next((place for place, _, one in self._messages(path, range(own["messages"], 0, -1)) if one["time"] <= until), None)
         if last is not None:
             numbers.append(number_at(own, last))
         self._read[path] = max([self._read.get(path, 0), *numbers], key=lambda number: place_of(own, number))

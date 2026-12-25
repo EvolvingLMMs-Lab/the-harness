@@ -89,7 +89,7 @@ def _the_conversation(chat) -> str:
 
 
 def dialogue(server, body):
-    """POST {text, timeout?}: a message to the identity, and what it sent in the conversation until all was over that the message led to:
+    """POST {text, about?, timeout?}: a message to the identity, and what it sent in the conversation until all was over that the message led to:
     {identity, session, answer, messages}."""
     from harness_agent.runtime.world_outside import Held
 
@@ -98,7 +98,8 @@ def dialogue(server, body):
     text = body.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("say something to the agent")
-    occurred, _ = found.world_chat.said(_event(server, found), text)
+    about = found.world_chat.object(_one(body.get("about")))
+    occurred, _ = found.world_chat.said(_event(server, found), text, **({} if about is None else {"about": about}))
     if isinstance(occurred, Held):
         raise Problem(occurred.reason, "the-harness agent about says why it is stopped", code="stopped")
     return {"identity": found.identity.id, "session": chat, **found.world_chat.answer_to(occurred, float(body.get("timeout") or 900))}
@@ -145,7 +146,7 @@ def _is_untouched_default(server, ident_id: str) -> bool:
     if (folder / "world" / "app.db").is_file():
         service = (getattr(server, "background", None) or {}).get("agent")
         live = service.running(ident_id) if service is not None else None
-        return live is not None and not live.world_chat.has_any() and not live.entering()
+        return live is not None and not live.world_chat.has_any() and not live.entering() and not live.world_terminal.rows()
     return True
 
 
@@ -439,23 +440,31 @@ def chats(server, body):
         if action != "model":
             raise Problem(f"no chat action {action!r}", "the action is model", code="no_action")
         found.choose_model(body.get("model"), body.get("effort"), body.get("model_options"))
-    return {"identity": found.identity.id, "chats": found.world_chat.listing(_one(body.get("q")))}
+    return {"identity": found.identity.id, "chats": found.world_chat.listing(_one(body.get("q")), _about(found, body))}
 
 
-def _going_on(found, chat: str) -> dict:
+def _about(found, body) -> str | None:
+    """The path of the object that only the messages about are asked for, in `about`. A Problem if it is not there."""
+    return found.world_chat.object(_one(body.get("about")))
+
+
+def _going_on(found, chat: str, about: str | None = None) -> dict:
     """What goes on for a conversation, in the answers of `chat` and `stream`. `state` and `problem` are those of `life`; `waiting` are the
-    messages that enter when the world goes on, {id, text, queued: the time, files}, in the order they were sent."""
-    return {"live": found.world_chat.live(chat), "busy": chat in found.busy, "stopping": found.world_chat.stopping(chat),
-            "state": found.state(), "problem": found.problem, "waiting": found.world_chat.waiting(chat)}
+    messages that enter when the world goes on, {id, text, queued: the time, files, about?}, in the order they were sent."""
+    chats = found.world_chat
+    return {"live": chats.live(chat, about), "busy": chats.busy(chat, about), "stopping": chats.stopping(chat, about),
+            "state": found.state(), "problem": found.problem, "waiting": chats.waiting(chat, about)}
 
 
 def chat(server, body):
-    """GET {chat, after?, before?, all?, limit?}: the messages of a conversation as it is in the agent's world, and what goes on for it.
+    """GET {chat, about?, after?, before?, all?, limit?}: the messages of a conversation as it is in the agent's world, and what goes on for it.
     A record is {seq, event: "user" | "reply", time, text, id, message_id, state, reason?, files?, ...}: `seq` is the number of the message, `id`
     its path, and `state` what became of it (received, sending, sent, not sent).
     - `before=<seq>`: up to `limit` messages before that one (scroll-up history).
     - `after=<seq>`: those after it, the last `limit` of them.
     - `all=1` (or `limit=0`): all.
+    - `about=<path>`: only those about an object, such as a workspace, which contain a link to it; what goes on is then what these or the object
+      itself caused. The paging counts only them, and each keeps its number. Such a record has the path as `about`.
     `has_more`, `oldest_seq` and `newest_seq` are for paging; `complete` is true when no older ones remain."""
     found = _life(server, body)
     name = _one(body.get("chat")) or MAIN
@@ -467,19 +476,21 @@ def chat(server, body):
         raise ValueError("limit must be non-negative")
     if limit == 0 or body.get("all") is True or _flag(body.get("all")):
         limit = None
-    page = found.world_chat.page(name, after=after, before=before, limit=limit)
-    return {"chat": name, "meta": found.world_chat.meta(name), "records": _decorate_chat_records_shared_flag(page["records"]),
+    about = _about(found, body)
+    page = found.world_chat.page(name, after=after, before=before, limit=limit, about=about)
+    return {"chat": name, **({} if about is None else {"about": about}), "meta": found.world_chat.meta(name, about), "records": _decorate_chat_records_shared_flag(page["records"]),
             "has_more": page["has_more"], **{key: page[key] for key in ("oldest_seq", "newest_seq") if page[key] is not None},
-            **({"complete": True} if after <= 0 and before is None and not page["has_more"] else {}), **_going_on(found, name)}
+            **({"complete": True} if after <= 0 and before is None and not page["has_more"] else {}), **_going_on(found, name, about)}
 
 
 def stream(server, body):
-    """GET {identity, chat, after}: Server-Sent Events, each what `chat` gives: with the messages that are new, or with another state than
+    """GET {identity, chat, about?, after}: Server-Sent Events, each what `chat` gives: with the messages that are new, or with another state than
     before, whenever anything in it is another. A comment keeps the connection open while nothing is."""
     found = _life(server, body)
     name = _one(body.get("chat")) or MAIN
     cursor = int(_one(body.get("after")) or 0)
     found.world_chat.path(name)  # there is one
+    about = _about(found, body)
 
     def _serve(handler):
         nonlocal cursor
@@ -503,12 +514,13 @@ def stream(server, body):
                         handler.wfile.flush()
                         continue
                 earliest = min([cursor, *(number - 1 for number in unsettled)])
-                page = found.world_chat.page(name, after=earliest, limit=500 if earliest <= 0 else None)
+                page = found.world_chat.page(name, after=earliest, limit=500 if earliest <= 0 else None, about=about)
                 records = [row for row in page["records"] if row["seq"] > cursor or unsettled.get(row["seq"], row["state"]) != row["state"]]
                 cursor = max(cursor, page["newest_seq"] or 0)
                 unsettled |= {row["seq"]: row["state"] for row in records}
                 unsettled = {number: known for number, known in unsettled.items() if known == "sending"}
-                now = {"chat": name, "meta": found.world_chat.meta(name), **_going_on(found, name)}
+                now = {"chat": name, **({} if about is None else {"about": about}), "meta": found.world_chat.meta(name, about),
+                       **_going_on(found, name, about)}
                 if not records and now == sent:
                     continue
                 sent = now
@@ -522,9 +534,10 @@ def stream(server, body):
 
 
 def stop(server, body):
-    """POST {chat}: stop the wakes that go on for the conversation: {stopped, stopping}."""
+    """POST {chat, about?}: stop the wakes that go on for the conversation, or for its messages about an object: {stopped, stopping}."""
     found, name = _life(server, body), _one(body.get("chat")) or MAIN
-    return {"chat": name, "stopped": found.world_chat.stop(name), "stopping": found.world_chat.stopping(name)}
+    about = _about(found, body)
+    return {"chat": name, "stopped": found.world_chat.stop(name, about), "stopping": found.world_chat.stopping(name, about)}
 
 
 def _decorate_chat_records_shared_flag(records: list[dict]) -> list[dict]:
@@ -603,8 +616,9 @@ def _said_besides(body: dict) -> dict:
 
 
 def say(server, body):
-    """POST {chat: "main", text, files, client_id?, source_moment_id?, burst_id?, burst_index?, uris?}: a message of the person at the frontend
+    """POST {chat: "main", text, files, client_id?, source_moment_id?, burst_id?, burst_index?, uris?, about?}: a message of the person at the frontend
     in the chat of the agent. `files`: ids of attachments (attach). What has the same `client_id` as before is the same message.
+    `about`: the path of the object it is about, such as a workspace, to which the message then contains a link.
     Gives its `message_id`, or `queued`, the id by which it waits, if the world of the agent is stopped."""
     from harness_agent.runtime.world_outside import Held
 
@@ -612,7 +626,7 @@ def say(server, body):
     found, text, files = _life(server, body), body.get("text"), body.get("files") or ()
     if not isinstance(text, str) or (not text.strip() and not files):
         raise ValueError("say something to the agent")
-    besides = _said_besides(body)
+    besides = _said_besides(body) | ({} if (about := _about(found, body)) is None else {"about": about})
     occurred, id = found.world_chat.said(_event(server, found), text, files=files, id=str(body.get("client_id") or "").strip() or None, **besides)
     shared = _collect_shared_uris(body)[2]
     if isinstance(occurred, Held):
@@ -1282,6 +1296,36 @@ def memory(server, body):
     return {"identity": identity, **read}
 
 
+def workspaces(server, body):
+    """GET {identity}: {identity, workspaces}: the workspaces of the Terminal in the order they were connected first, each {workspace: its path, place:
+    {folder} | {ssh: {target, port?, folder}}, title, creator, time, state: "connected" | "disconnected", since, system, shell, running: how many
+    commands are being executed, last_command: the time of the last one}.
+    GET {identity, workspace, before?, limit?}: {identity, workspace: what its program `read` gives}: the same without the last two, with its
+    `instructions` if there are any and its last `commands` without their output. With `number`: {identity, command}: one of them with its output.
+    POST {identity, action: "connect", place: {folder} | {ssh: {host, user?, port?, folder?}}, title?}: connect a folder or a machine. One that was
+    connected before is the same workspace again. POST {identity, action: "disconnect", workspace}: it stays, and is disconnected. Both give
+    {identity, workspace: the row, workspaces}; `workspace` is None if the world is stopped, and it is done when that goes on."""
+    found, action = _life(server, body), str(_one(body.get("action")) or "")
+    mine, path = found.world_terminal, _one(body.get("workspace"))
+    if action:
+        does = _event(server, found, "terminal")
+        if action == "connect":
+            row = mine.connect(does, body.get("place"), body.get("title"))
+        elif action == "disconnect":
+            row = mine.disconnect(does, path)
+        else:
+            raise Problem(f"no workspace action {action!r}", "the actions are connect and disconnect", code="no_action")
+        return {"identity": found.identity.id, "workspace": row, "workspaces": mine.rows()}
+    if not path:
+        return {"identity": found.identity.id, "workspaces": mine.rows()}
+    try:
+        asked = {name: int(value) for name in ("number", "before", "limit") if (value := _one(body.get(name))) not in (None, "")}
+    except ValueError:
+        raise Problem("number, before and limit are numbers", "refresh the page", code="not_read") from None
+    identity, read = _read_there(server, body, mine.row(path)["workspace"], "read", **asked)
+    return {"identity": identity, "command": read} if "number" in asked else {"identity": identity, "workspace": {"workspace": path} | read}
+
+
 def worktrees(server, body):
     """GET {identity}: {identity, worktrees: [{name, path}]}: the working copies that conversations of earlier versions had. They stay as they are."""
     found = _identity(body, allow_retired=True)
@@ -1588,7 +1632,7 @@ def artifact_preview(server, body):
 api = {"dialogue": dialogue, "take": take, "calendar": calendar, "notifications": notifications, "settings": settings, "life": life, "chats": chats, "chat": chat,
        "stream": stream, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "find": find,
        "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks,
-       "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "blackboard": blackboard, "memory": memory, "worktrees": worktrees,
+       "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
        "exchange": exchange, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,
        "presets": presets, "avatar": avatar, "usage": usage, "recover": recover}
 

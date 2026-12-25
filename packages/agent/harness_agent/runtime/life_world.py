@@ -181,6 +181,7 @@ class _LifeWorldMixin:
         self.feeds.open(folder)
         self.showcase.open(folder)
         self.world_tasks.open(folder)
+        self.world_terminal.open(folder)
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
@@ -208,6 +209,7 @@ class _LifeWorldMixin:
         self.world, self._executions, self._world_outside, self._world_storages, self._world_due = None, None, None, [], None
         self.calendar.world_changed()
         self.feeds.world_changed()
+        self.world_terminal.world_changed()
         for storage in ([] if world is None else [world]) + storages:
             storage.close()
 
@@ -311,6 +313,7 @@ class _LifeWorldMixin:
                 ("entries of the calendar", lambda: moved.update(self.calendar.bring_from(aside))),
                 ("subscriptions of the browser", lambda: self.feeds.bring_from(aside)),
                 ("works of the agent", lambda: moved.update(self.showcase.bring_from(aside))),
+                ("workspaces of the Terminal", lambda: self.world_terminal.bring_from(aside)),  # before the messages that are about them
                 ("messages", lambda: self.world_chat.bring_from(aside, lambda group: group_platforms.platform_of(group).has_messages)),
                 ("messages of groups", self.group_chat.catch_up),  # of the groups whose platform has their messages still
                 # The last: what they are about is here, and what was done for that completes none of them.
@@ -432,6 +435,7 @@ class _LifeWorldMixin:
         """Something was done in the world. The loop sleeps until the earliest time an object waits for."""
         self.calendar.world_changed()
         self.feeds.world_changed()
+        self.world_terminal.world_changed()
         try:
             self.world_tasks.world_changed()
         except (WorldError, sqlite3.Error, OSError):  # it is looked at again with the next change

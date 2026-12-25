@@ -330,6 +330,7 @@ _NAMES = {
     "hydrate_user_env": "harness.core.user_env:hydrate_user_env",
     "refresh_user_path": "harness.core.user_env:refresh_user_path",
     "ssh": "harness.core.ssh",
+    "instructions": "harness.instructions",
     "serve_worker": "harness.core.worker:main",
     "first": "harness.extensions:first",
     "hosts": "harness.extensions:hosts",

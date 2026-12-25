@@ -3,6 +3,7 @@ location, only its own program moves it and only by one step, and distances foll
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import random
 import sys
@@ -16,7 +17,8 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.world import Refused, WorkDirectory, World, WorldError, WorldObject, WorldStore
+from harness_agent.world import Refused, WorkDirectory, World, WorldError, WorldObject, WorldStore, objects
+from harness_agent.world.distances import Distances
 from test_world_objects import MESSAGES, Records, everything, execute
 from test_world_programs import CALL, PUT, ProgramCase, having, source
 
@@ -352,6 +354,54 @@ class DistanceTests(LocationCase):
                 far = distances_by_definition(world)
                 for start, goal in itertools.product(made, repeat=2):
                     self.assertEqual(world.distance(start, goal), far.get((start, goal)), (start, goal))
+
+    def test_what_a_new_link_adds_is_what_all_of_them_give(self):
+        """The world keeps what the links add. In each change that creates some, how it is now and how it was before are compared with what is
+        found from all links, and so is what is kept afterwards."""
+        compared = [0, 0]
+
+        def ways(world, pointed):
+            distances = Distances(world, pointed)
+            return {goal: distances.near(goal) for goal in [None, *everything(world).values()]}
+
+        def judged(world, changes):
+            for pointed in (None, {link: before for link, (_, before) in changes.linked.items()}):
+                found = ways(world, pointed)
+                with mock.patch.object(world, "_ways", None):
+                    self.assertEqual(found, ways(world, pointed))
+                compared[bool(pointed)] += world._ways is not None
+            return judge(world, changes)
+
+        judge = objects.arrivals
+        make = having(call=CALL, leave=source("me.remove()"), put=PUT, make=source("""
+            for name, content in a["made"]:
+                me.create(name, content)
+            if a.get("fails"):
+                raise ValueError("as asked")
+        """))
+        for seed in range(2):
+            dice = random.Random(seed)
+            with self.subTest(seed), World(self.base / f"kept{seed}", clock=self.world_clock) as world, \
+                    mock.patch.object(objects, "arrivals", judged):
+                with world.initial_state() as state:
+                    for number in range(3):
+                        state.create(None, f"n{number}", make)
+                world.begin()
+                for number in range(30):
+                    there = list(everything(world).values())
+                    given = [[f"m{number}-{one}", make | ({"link": str(dice.randint(1, 60))} if dice.random() < 0.5 else {})] for one in range(2)]
+                    who, what = dice.choice(there), dice.random()
+                    with contextlib.suppress(WorldError):
+                        if what < 0.05 and len(there) > 5:
+                            execute(world, who, "leave")
+                        elif what < 0.15:
+                            execute(world, who, "put", {"field": "link", "value": str(dice.randint(1, 60))})
+                        else:
+                            execute(world, who, "make", {"made": given, "fails": what > 0.9})
+                far, distances, places = distances_by_definition(world), Distances(world), [None, *everything(world).values()]
+                for start, goal in itertools.product(places, repeat=2):
+                    self.assertEqual(distances.distance(start, goal), far.get((start, goal)), (start, goal))
+        self.assertGreater(min(compared), 20)
 
 
 class ManyComponentsTests(LocationCase):

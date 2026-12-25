@@ -26,6 +26,9 @@ ADA, BOB = {"platform": "mail", "account": "ada"}, {"platform": "mail", "account
 APP = REPO / "packages" / "agent" / "harness_agent" / "app"
 
 
+ABOUT = "/App/terminal"
+
+
 def gave(case, component, happen):
     """What the program of a component that takes external events gave when this happened."""
     before = case.last()
@@ -299,6 +302,45 @@ class PermissionTests(ChatCase):
         self.assertEqual((self.names("/App/chat"), self.names("/App/chat/mail:ada"), self.sent), (["mail:ada"], ["1"], []))
 
 
+class AboutTests(ChatCase):
+    def links(self):
+        return {name: dict(self.w.links(self.w.resolve(f"/App/chat/mail:ada/{name}"))) for name in self.names("/App/chat/mail:ada")}
+
+    def test_a_message_about_an_object_has_a_link_to_it(self):
+        self.begin()
+        about = self.w.resolve(ABOUT)
+        self.external("chat", MESSAGE, participant=ADA, content={"text": "in", "about": ABOUT})
+        self.assertEqual(self.ask("send", participant=ADA, content={"text": "out", "about": "/App/./terminal", "more": 1}), "/App/chat/mail:ada/2")
+        self.comes(ADA, "of nothing")
+        self.assertEqual(self.links(), {"1": {"about": about}, "2": {"about": about}, "3": {}})
+        self.assertEqual([one["content"] for one in self.ask("read", participant=ADA)["messages"]],
+                         [{"text": "in", "about": ABOUT}, {"text": "out", "about": ABOUT, "more": 1}, {"text": "of nothing"}])
+        self.assertEqual(self.sent[-1]["content"], {"text": "out", "more": 1})
+        self.assertEqual([one.path.rpartition("/")[2] for one in self.w.executions() if one.program == "point" and "/chat/" in one.path], ["1", "2"])
+        self.assertEqual(sorted(name for name, _ in self.w.linked(self.w.resolve("/App/chat/mail:ada"))), ["1", "2"])
+        self.open()
+        self.assertEqual(self.links(), {"1": {"about": about}, "2": {"about": about}, "3": {}})
+
+    def test_what_is_not_there_is_refused(self):
+        self.begin()
+        self.comes(ADA, "hi")
+        for about in ("/App/none", "terminal", "/", "", 1, None):
+            with self.subTest(about):
+                self.refused(exchanged("chat", MESSAGE, participant=ADA, content={"text": "x", "about": about}))
+                with self.assertRaises(WorldError):
+                    self.ask("send", participant=ADA, content={"text": "x", "about": about})
+        with self.assertRaisesRegex(WorldError, "does not let"):
+            self.external("chat", MESSAGE, participant=ADA, content={"text": "x", "about": ABOUT})
+            self.ask("point", "/App/chat/mail:ada/2", id="1")
+
+    def test_messages_of_an_earlier_world(self):
+        self.begin()
+        messages = [{"sender": ADA, "content": {"text": str(about), "about": about}, "time": 1, "state": "received"} for about in (ABOUT, "/gone")]
+        self.external("chat", KEPT, content={"conversations": [{"participant": ADA, "messages": messages}]})
+        self.assertEqual(self.links(), {"1": {"about": self.w.resolve(ABOUT)}, "2": {}})
+        self.assertEqual(self.content("/App/chat/mail:ada/2/about")["link"], "/gone")
+
+
 class ReadingTests(ChatCase):
     def test_messages_are_read_by_participant_time_and_part(self):
         self.begin()
@@ -333,7 +375,7 @@ class ReadingTests(ChatCase):
             self.store.change(conversation.key, self.w.content(conversation) | {"messages": 5000})
             for number in range(2, 5001):
                 self.store.create(conversation.key, str(number), _message(
-                    {"sender": ADA, "content": {"text": str(number)}, "time": 100 + number, "state": "received"}, chat))
+                    {"sender": ADA, "content": {"text": str(number)}, "time": 100 + number, "state": "received"}, chat, conversation.id))
         read, content, before = [], self.store.content, self.last()
         with mock.patch.object(self.store, "content", lambda key: read.append(key) or content(key)), \
                 mock.patch.object(self.store, "components", side_effect=AssertionError("read every message")):

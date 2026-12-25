@@ -48,6 +48,8 @@ objects, whose programs are called, in `world/world.db`. At the top level are th
   `/App/tasks`, `/App/browser`, `/App/terminal`. What happens outside, a message, a post, a change of the calendar, enters as an event by
   the App, and what the agent does there goes out the same way (`runtime/world_exchange.py` and the modules beside it). The name of the
   agent on each platform is content of `/App/chat`.
+  A folder or a machine that is connected is a workspace that `/App/terminal` contains (`runtime/life_terminal.py`): commands are executed
+  there, and what is in the folder stays outside the world. A message can be about one, and has a link to it.
 - **Agent**: a behavior tree, a blackboard, a memory and a context. A change that comes to it causes one tick: the blackboard is measured
   and the tree walked; a node calls a program or wakes the model. In a wake the model is given what the node wrote (who it is and where,
   the first record of its memory, what came) and what its own calls return, and it acts by calling programs. A wake becomes a record, and

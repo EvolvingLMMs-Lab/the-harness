@@ -332,6 +332,73 @@ class OnceTests(EarlierFilesCase):
         self.assertEqual([text for text, _ in self.remembered(life)][-1], "Dry humour.")
 
 
+class AboutTests(EarlierFilesCase):
+    """Messages about a workspace, in a conversation that has what was said before."""
+
+    def workspace(self, name="papers"):
+        folder = self.root / name
+        folder.mkdir()
+        return self.ask("workspaces", identity="cy", action="connect", place={"folder": str(folder)})["workspace"]["workspace"]
+
+    def about(self, path, **body):
+        page = self.ask("chat", identity="cy", about=path, **body)
+        return [(row["seq"], row["text"]) for row in page["records"]], page["has_more"], page.get("newest_seq")
+
+    def test_what_is_about_a_workspace_and_what_was_said_before(self):
+        self.all_of_it()
+        life = self.opened()
+        self.assertEqual(self.main(), self.TEXTS)
+        path = self.workspace()
+        for text, about in (("one", {"about": path}), ("two", {}), ("three", {"about": path})):
+            self.ask("say", identity="cy", text=text, **about)
+        whole = [*(row[:3] for row in self.TEXTS), (5, "user", "one"), (6, "user", "two"), (7, "user", "three")]
+
+        def as_it_is():
+            self.assertEqual([row[:3] for row in self.main()], whole)
+            self.assertEqual(self.about(path), ([(5, "one"), (7, "three")], False, 7))
+            self.assertEqual(self.about(path, limit="1"), ([(7, "three")], True, 7))
+            self.assertEqual(self.about(path, limit="1", before="7"), ([(5, "one")], False, 6))
+            self.assertEqual(self.about(path, after="5"), ([(7, "three")], False, 7))
+            self.assertEqual([hit["seq"] for hit in self.service.life("cy").world_chat._find(MAIN_PATH, "e", 9, path)], [7, 5])
+            self.assertEqual([row["chat"] for row in self.ask("chats", identity="cy", about=path)["chats"]], ["main"])
+
+        as_it_is()
+        self.settled(life)
+        self.service.close_life("cy")
+        life = self.opened()
+        as_it_is()
+
+        # More comes in that was said before all this or between it, when it is known already what the messages are about.
+        said = [{"sender": on_host(USER), "content": {"text": text} | about, "time": when, "state": "received"} for text, when, about in (
+            ("first of all", 1.0, {"about": path}), ("and then", 2.0, {}),
+            ("in between", (self.content(life, f"{MAIN_PATH}/5")["time"] + self.content(life, f"{MAIN_PATH}/6")["time"]) / 2, {"about": path}))]
+        life.in_turn(lambda: life.world_chat._keep([{"participant": on_host(USER), "messages": said}]))
+        self.assertTrue(until(lambda: life.world_chat.last("main") == 10))
+        self.settled(life)
+        self.assertEqual([row[2] for row in self.main()], ["first of all", "and then", *(row[2] for row in self.TEXTS), "one", "in between", "two", "three"])
+        found = [(1, "first of all"), (7, "one"), (8, "in between"), (10, "three")]
+        self.assertEqual(self.about(path), (found, False, 10))
+        self.assertEqual(self.about(path, limit="2", before="10"), (found[1:3], True, 9))
+        self.assertEqual(self.ask("chat", identity="cy", about=path)["meta"]["earlier"], 7)
+        self.ask("say", identity="cy", text="four", about=path)
+        found.append((11, "four"))
+        self.assertEqual(self.about(path), (found, False, 11))
+
+        self.settled(life)
+        self.service.close_life("cy")
+        (self.folder / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        self.told()
+        real = life_chat.LifeChat._keep
+        with mock.patch.object(life_chat.LifeChat, "_keep", side_effect=OSError("cut")):
+            self.opened()  # what is not brought now is with the next opening: the folder that was put aside is still named
+        self.service.close_life("cy")
+        save(self.folder / "world" / "to-bring.json", next(self.folder.glob("world-unreadable-*")).name)
+        self.assertIs(life_chat.LifeChat._keep, real)
+        life = self.opened()
+        self.assertEqual((len(self.names(life, "/App/terminal")), self.about(path)), (1, (found, False, 11)))
+        self.assertEqual([row[2] for row in self.main()][:3], ["first of all", "and then", "look"])
+
+
 del AgentCase
 
 

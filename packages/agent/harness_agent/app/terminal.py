@@ -1,49 +1,104 @@
-"""The Terminal: it has commands executed in the agent's work directory, and contains nothing.
+"""The Terminal: it has commands executed in the agent's work directory, and it contains the workspaces.
 
-A command is executed outside the world, and several can be at the same time. What the Terminal knows of each is a value
+A workspace stands for a folder of this computer or of another machine that a participant connected. It is `/App/terminal/<place>`
+(`workspace_name`), so there is one for each place, and its name says where it is. What is in the folder also changes otherwise, so it is
+outside the world and no object; the workspace holds what is known of it: its `place`, `{"folder": path}` or `{"ssh": {"target": text,
+"folder": path}}` with a `port` if one is given; its `title`; who connected it, `creator`, and the `time`; its `state`, `CONNECTED` or
+`DISCONNECTED`, and `since` when; the `system` and the `shell` that commands are executed by there; and the `instructions` that the place has for
+those who work in it, None if it has none, with the time they were read, `instructions_time`. One that is disconnected stays, and is the same one
+when its place is connected again.
+
+A command is executed outside the world, and several can be at the same time. What the Terminal, or a workspace, knows of each is a value
 in its own content, `commands`: the `number` of the command, counted from 1, the `command`, the `seconds` it is given, the
 `time` it was started, its `state`, and once that is `ENDED` or `FAILED` the `exit_code`, the `output`, as `left_out` how many
 characters were left out of the middle of the output, and the `reason` why it was not executed to its end. Only the last
-`KEPT` are there.
+`KEPT_COMMANDS` are there.
 
 The files of the work directory are themselves objects of the top level. A command that reads or writes one does at that
 moment what the programs of that object do, by way of the file system, and a file it makes is an object as soon as it is
-there.
+there. What is in the folder of a workspace is not in the world.
 
-The programs `execute` and `read` are for every object. The Terminal sends out `EXECUTE`, with the content
-`{"number": number, "command": text, "seconds": number}`. External events for it: `ENDED`, the command was executed to its
-end, with the content `{"number": number, "exit_code": number, "output": text}`; and `FAILED`, it was not executed or it was
-stopped, as when its seconds were over, with `{"number": number, "reason": text}` and the `output` if there is some. In all of
-them `object` is the Terminal. What `receive` gives also has the number, as `command`.
+The programs `execute` and `read` of the Terminal and of a workspace are for every object. Both send out `EXECUTE`, with the content
+`{"number": number, "command": text, "seconds": number}`, a workspace also with its `place`; `object` is whichever of them sends it.
+External events for it: `ENDED`, the command was executed to its end, with the content `{"number": number, "exit_code": number, "output": text}`;
+and `FAILED`, it was not executed or it was stopped, as when its seconds were over, with `{"number": number, "reason": text}` and the `output` if
+there is some. What `receive` gives also has the number, as `command`.
+
+Events about a workspace: `CONNECT`, a participant connected a place, with the content `{"place", "title", "system", "shell", "instructions"}`; and
+`DISCONNECT`, a participant disconnected the workspace that is the `object`. No program does either for an object of the world.
+`INSTRUCTIONS`, with `{"text": text or None}`: the instructions were read again. `KEPT` has a workspace of an earlier world, with its fields as they
+were. These two and what became of a command no participant can bring about. What changes nothing, and `INSTRUCTIONS`, is told to nobody.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
-from harness_agent.app.exchange import exchanged
+from harness_agent.app.exchange import exchanged, participant_name
 
 NAME = "terminal"
 EXECUTE = "execute"
 ENDED = "ended"
 FAILED = "failed"
+CONNECT = "connect"
+DISCONNECT = "disconnect"
+INSTRUCTIONS = "instructions"
+KEPT = "kept"
 
 # The state of a command, besides `ENDED` and `FAILED`.
 STARTED = "started"
+# The states of a workspace.
+CONNECTED = "connected"
+DISCONNECTED = "disconnected"
 
 SECONDS = 120  # for a command, if the caller does not say
 SECONDS_AT_MOST = 600
-KEPT = 50  # commands
+KEPT_COMMANDS = 50
 OUTPUT = 30_000  # characters of an output that are kept
 COMMAND = 30_000  # characters of a command at most: it is kept whole
 READ = 20  # commands at once, if the reader does not say
+
+KNOWN = ("place", "title", "creator", "time", "state", "since", "system", "shell")  # of a workspace, besides what is in it
+HELD = (*KNOWN, "instructions", "instructions_time", "last", "commands")
+
+
+def workspace_name(place: Any) -> str:
+    """The name of the workspace for a place: `C:/papers`, `/home/ada` or `ssh://ada@host:22/home/ada`, with `%` and `/` written as `%25`
+    and `%2F`. Two places never have the same one."""
+    machine = place.get("ssh") if isinstance(place, dict) else None
+    where = place if machine is None else machine
+    allowed = {"folder"} if machine is None else {"target", "port", "folder"}
+    if not isinstance(where, dict) or len(place) != 1 or not {"folder"} <= set(where) <= allowed or machine is not None and "target" not in where \
+            or not all(type(value) is (int if name == "port" else str) and value for name, value in where.items()):
+        raise ValueError(f"a place is a folder, or a machine and a folder there, not {place!r}")
+    name = where["folder"]
+    if re.match(r"[A-Za-z]:[\\/]|\\\\", name):
+        name = name.replace("\\", "/")
+    elif not name.startswith("/"):
+        raise ValueError(f"the folder of a workspace is named from the root, not {name!r}")
+    if machine is not None:
+        if "/" in machine["target"]:
+            raise ValueError(f"{machine['target']!r} is no machine")
+        port = f":{machine['port']}" if "port" in machine else ""
+        name = f"ssh://{machine['target']}{port}{'' if name.startswith('/') else '/'}{name}"
+    return name.replace("%", "%25").replace("/", "%2F")
 
 
 def _terminal(app: str) -> dict[str, Any]:
     return {"last": 0, "commands": []} | having(
         execute=(native("terminal.execute"), ANYONE), read=(native("terminal.read"), ANYONE),
         receive=(native("terminal.receive"), only(app)))
+
+
+def _workspace(fields: dict[str, Any], terminal: str) -> dict[str, Any]:
+    return fields | having(
+        execute=(native("terminal.workspace.execute"), ANYONE), read=(native("terminal.workspace.read"), ANYONE),
+        describe=(native("terminal.workspace.describe"), ANYONE), receive=(native("terminal.workspace.receive"), only(terminal)))
+
+
+# Programs that the Terminal and a workspace have.
 
 
 @takes({"command": "text"}, {"seconds": f"how long it may take, up to {SECONDS_AT_MOST}; {SECONDS} if not given"})
@@ -56,32 +111,37 @@ def _execute(me: Any, arguments: dict[str, Any]) -> int:
     if type(seconds) not in (int, float) or not 0 < seconds <= SECONDS_AT_MOST:
         raise ValueError(f"the seconds are a number up to {SECONDS_AT_MOST}")
     own = me.content()
+    if own.get("state") == DISCONNECTED:
+        raise ValueError(f"the workspace {me.path()!r} is disconnected")
     number, commands = own["last"] + 1, own["commands"]
-    if len(commands) >= KEPT:  # one that is not over is kept for what will become of it, unless there are no others
+    if len(commands) >= KEPT_COMMANDS:  # one that is not over is kept for what will become of it, unless there are no others
         oldest = next((one for one in commands if one["state"] != STARTED), commands[0])
         commands = [one for one in commands if one is not oldest]
     started = {"number": number, "command": command, "seconds": seconds, "time": me.time(), "state": STARTED}
     me.change(own | {"last": number, "commands": [*commands, started]})
-    me.send(exchanged(NAME, EXECUTE, content={"number": number, "command": command, "seconds": seconds}, object=me.path()))
+    where = {"place": own["place"]} if "place" in own else {}
+    me.send(exchanged(NAME, EXECUTE, content={"number": number, "command": command, "seconds": seconds} | where, object=me.path()))
     return number
 
 
-@takes(optional={
+COMMANDS = {
     "number": "of one command, to read all of it with its output; without it the last commands are listed",
     "before": "of the list: only commands with a lower number than this",
-    "limit": f"of the list: how many at most, up to {KEPT}; {READ} if not given"})
-def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    "limit": f"of the list: how many at most, up to {KEPT_COMMANDS}; {READ} if not given"}
+
+
+def _commands(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Everything that is known of the command with a `number`. Without one the last `commands`, the earliest of them first
     and without their output: at most `limit`, and only those with a lower number than `before`. `before` in the result is
     what to give for those that precede, None if there are no more."""
     commands = me.content()["commands"]
     if "number" in arguments:
         _check(arguments, "number")
-        return commands[_place(commands, arguments["number"])]
+        return commands[_place_of(me, commands, arguments["number"])]
     _check(arguments, "before", "limit")
     before, limit = arguments.get("before"), arguments.get("limit", READ)
-    if type(limit) is not int or not 1 <= limit <= KEPT:
-        raise ValueError(f"the limit is a number from 1 to {KEPT}")
+    if type(limit) is not int or not 1 <= limit <= KEPT_COMMANDS:
+        raise ValueError(f"the limit is a number from 1 to {KEPT_COMMANDS}")
     if before is not None and type(before) is not int:
         raise ValueError("before is the number of a command")
     asked = [one for one in commands if before is None or one["number"] < before]
@@ -89,16 +149,11 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"commands": found, "before": found[0]["number"] if len(asked) > limit else None}
 
 
-def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
-    """Take what an external event brought: write down what became of a command."""
-    kind, content = value["kind"], value["content"]
-    if kind not in (ENDED, FAILED):
-        raise ValueError(f"nothing of the kind {kind!r} happens to the Terminal")
-    if me.path(value["object"]) != me.path():
-        raise ValueError(f"{value['object']!r} is not the Terminal")
+def _became(me: Any, kind: str, content: dict[str, Any]) -> dict[str, Any]:
+    """Write down what became of a command."""
     own = me.content()
     commands = own["commands"]
-    place = _place(commands, content["number"])
+    place = _place_of(me, commands, content["number"])
     if commands[place]["state"] != STARTED:
         raise ValueError(f"the command is not being executed: it is {commands[place]['state']}")
     code, output, reason = None, content.get("output", ""), None
@@ -107,10 +162,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
         if type(code) is not int:
             raise ValueError("the exit code is a number")
     else:
-        reason = content["reason"]
-        if not isinstance(reason, str) or not reason:
-            raise ValueError("the reason is text and not empty")
-        reason, _ = _shortened(reason)
+        reason, _ = _shortened(_text(content, "reason"))
     if not isinstance(output, str):
         raise ValueError("the output is text")
     output, left_out = _shortened(output)
@@ -119,11 +171,117 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     return {"kind": kind, "object": me.path(), "command": content["number"]}
 
 
-def _place(commands: list[dict[str, Any]], number: Any) -> int:
+# Programs of the Terminal.
+
+
+@takes(optional=COMMANDS)
+def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """As `_commands`, of the commands in the work directory. A list also has the `workspaces`, each as its program `describe` gives it, with its
+    path as `workspace`."""
+    found = _commands(me, arguments)
+    if "number" in arguments:
+        return found
+    return found | {"workspaces": [{"workspace": me.path(name)} | me.call(name, "describe") for name in me.components()]}
+
+
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+    """Take what an external event brought. Gives its kind and the Terminal or the workspace; None if nothing changed that others are told."""
+    kind, content = value["kind"], value["content"]
+    if kind == CONNECT:
+        return _connect(me, value["participant"], content)
+    if kind not in (ENDED, FAILED, DISCONNECT, INSTRUCTIONS, KEPT):
+        raise ValueError(f"nothing of the kind {kind!r} happens to the Terminal")
+    if kind == DISCONNECT:
+        participant_name(value["participant"])  # it is one
+    elif value["participant"] is not None:
+        raise ValueError(f"no participant brings about what is {kind!r}")
+    if kind == KEPT:
+        name = workspace_name(content["place"])
+        me.create(name, _workspace({field: content[field] for field in HELD}, me.id()))
+        return {"kind": kind, "object": me.path(name)}
+    path = me.path(value["object"])
+    if path == me.path() and kind in (ENDED, FAILED):
+        return _became(me, kind, content)
+    if path is None or not path.startswith(me.path() + "/"):
+        raise ValueError(f"the Terminal contains no {value['object']!r}")
+    return me.call(path, "receive", {"kind": kind, "content": content})
+
+
+def _connect(me: Any, participant: Any, content: dict[str, Any]) -> dict[str, Any] | None:
+    participant_name(participant)  # it is one
+    name = workspace_name(content["place"])
+    if me.path(name) is not None:
+        return me.call(name, "receive", {"kind": CONNECT, "content": content})
+    now = me.time()
+    me.create(name, _workspace({"place": content["place"], "creator": participant, "time": now, "since": now, "last": 0, "commands": []}
+                               | _of_place(content, now), me.id()))
+    return {"kind": CONNECT, "object": me.path(name)}
+
+
+def _of_place(content: dict[str, Any], now: float) -> dict[str, Any]:
+    """What is known of a place that is connected now."""
+    return {name: _text(content, name) for name in ("title", "system", "shell")} | {"state": CONNECTED} | _instructions(content["instructions"], now)
+
+
+def _instructions(text: Any, now: float) -> dict[str, Any]:
+    if text is not None and (not isinstance(text, str) or not text):
+        raise ValueError("the instructions are text and not empty, or None")
+    return {"instructions": text, "instructions_time": now}
+
+
+# Programs of a workspace.
+
+
+@takes()
+def _describe(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
+    """Which place it is, its title, who connected it and when, its state and since when, the system and the shell there."""
+    own = me.content()
+    return {name: own[name] for name in KNOWN}
+
+
+@takes(optional=COMMANDS)
+def _read_workspace(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """As `_commands`, of the commands that were executed in this workspace. A list also has what `_describe` gives and, if the place has any, its
+    `instructions` and the time they were read."""
+    found = _commands(me, arguments)
+    if "number" in arguments:
+        return found
+    own = me.content()
+    told = {} if own["instructions"] is None else {name: own[name] for name in ("instructions", "instructions_time")}
+    return _describe(me, {}) | told | found
+
+
+def _receive_from_terminal(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """Write down what the Terminal hands on. Gives what others are told, None if that is nothing."""
+    kind, content, own, now = arguments["kind"], arguments["content"], me.content(), me.time()
+    if kind in (ENDED, FAILED):
+        return _became(me, kind, content)
+    if kind == INSTRUCTIONS:
+        me.change(own | _instructions(content["text"], now))
+        return None
+    if kind == CONNECT:
+        new = own | _of_place(content, now)
+    else:
+        new = own | {"state": DISCONNECTED}
+    changed = new["state"] != own["state"]
+    me.change(new | ({"since": now} if changed else {}))
+    return {"kind": kind, "object": me.path()} if changed else None
+
+
+# What was given.
+
+
+def _place_of(me: Any, commands: list[dict[str, Any]], number: Any) -> int:
     for place, one in enumerate(commands):
         if type(number) is int and one["number"] == number:
             return place
-    raise ValueError(f"the Terminal has no command {number!r}, or no longer")
+    raise ValueError(f"{me.path()!r} has no command {number!r}, or no longer")
+
+
+def _text(given: dict[str, Any], name: str) -> str:
+    if not isinstance(given[name], str) or not given[name]:
+        raise ValueError(f"the {name} is text and not empty")
+    return given[name]
 
 
 def _check(given: dict[str, Any], *known: str) -> None:
@@ -144,4 +302,8 @@ TERMINAL = Component(NAME, _terminal, "receive", {
     "terminal.execute": _execute,
     "terminal.read": _read,
     "terminal.receive": _receive,
+    "terminal.workspace.execute": _execute,
+    "terminal.workspace.read": _read_workspace,
+    "terminal.workspace.describe": _describe,
+    "terminal.workspace.receive": _receive_from_terminal,
 })

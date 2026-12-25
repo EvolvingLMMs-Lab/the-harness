@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib
 import logging
 import threading
+import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Container
@@ -23,6 +24,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from harness.sdk import ssh
 from harness_agent.app import NOT_SENT, exchanged
 from harness_agent.app.browser import NAME as BROWSER, NOT_OPENED, OPENED
 from harness_agent.app.chat import NAME as CHAT
@@ -262,40 +264,69 @@ def search_web(identity: Any) -> Performer:
 
 
 def execute_command(identity: Any) -> Performer:
-    """Execute a command in the work directory with the environment that commands of a coding session have there
-    (`harness_workspace`): the same process tree, time limit, limit of the output and variables."""
+    """Execute a command at the `place` that the value names, a folder here or on another machine, or else in the work directory, with the environment
+    that commands of a coding session have there (`harness_workspace`): the same process tree, time limit, limit of the output and variables."""
 
     def perform(request: Request) -> tuple[str, dict[str, Any]]:
         try:
             worker = importlib.import_module("harness_workspace.worker")
         except ImportError:
             raise NotDone("the package workspace, which executes commands, is not installed") from None
-        folder, content = identity.workspace_dir(), request.content
-        command, seconds = content["command"], content["seconds"]
+        content = request.content
+        place = content.get("place") or {"folder": str(identity.workspace_dir())}
         if request.closing.is_set():
             raise NotDone(INTERRUPTED)
-        with TemporaryDirectory(prefix="harness-world-", ignore_cleanup_errors=True) as artifacts:
-            environment = worker.create_environment(folder=folder, artifacts=artifacts)
-            try:
-                episode = environment.reset("free", 0).episode_id
-                request.begin()
-                started = environment.call("tick", {"episode_id": episode, "step": 0, "command": {
-                    "type": "run", "command": command, "timeout": seconds}})["result"]
-                if "process_id" not in started:
-                    raise NotDone(started.get("message") or "the command was not started")
-                process = environment.processes[started["process_id"]]
-                while not process.done.wait(0.2) and not request.closing.is_set():
-                    pass
-                if not process.done.is_set():
-                    raise NotDone(INTERRUPTED)
-                result = process.result()
-                output = Path(result["output_file"]).read_text(encoding="utf-8", errors="replace")
-            finally:
-                environment.close()
+        try:
+            where = {"ssh": place["ssh"], "ssh_client": ssh.POOL.get(place["ssh"])} if "ssh" in place else {"folder": place["folder"]}
+            with TemporaryDirectory(prefix="harness-world-", ignore_cleanup_errors=True) as artifacts:
+                try:
+                    environment = worker.create_environment(artifacts=artifacts, project=False, **where)
+                except (OSError, ValueError) as error:  # the folder is gone
+                    raise NotDone(str(error)) from None
+                try:
+                    result, output = _executed(environment, request)
+                finally:
+                    environment.close()
+        except ssh.SshError as error:
+            raise NotDone(". ".join(part for part in (str(error), error.fix) if part)) from None
         if result["status"] == "exited":
             return ENDED, {"number": content["number"], "exit_code": result["exit_code"], "output": output}
-        reasons = {"timeout": f"stopped: it was not over after {seconds} seconds", "output_limit": "stopped: its output was too long"}
+        reasons = {"timeout": f"stopped: it was not over after {content['seconds']} seconds", "output_limit": "stopped: its output was too long"}
         raise NotDone(reasons.get(result["status"], f"it is {result['status']}"), output=output)
 
     return perform
 
+
+WINDOW = 64_000  # bytes of an output at once: what a machine gives at most
+UNANSWERED = 60.0  # seconds that a machine may not answer after the command must be over
+
+
+def _executed(environment: Any, request: Request) -> tuple[dict[str, Any], str]:
+    """What became of a command in an environment of `harness_workspace`, and its whole output. It is asked from time to time."""
+    seconds, episode = request.content["seconds"], environment.reset("free", 0).episode_id
+
+    def do(step: int, **command: Any) -> dict[str, Any]:
+        return environment.call("tick", {"episode_id": episode, "step": step, "command": command})["result"]
+
+    request.begin()
+    started = do(0, type="run", command=request.content["command"], timeout=seconds)
+    if "process_id" not in started:
+        raise NotDone(started.get("message") or "the command was not started")
+    process, until, pause, result = started["process_id"], time.monotonic() + seconds + UNANSWERED, 0.02, {}
+    while not result.get("ready"):
+        if request.closing.wait(pause):
+            raise NotDone(INTERRUPTED)
+        pause = min(pause * 1.5, 0.5)
+        try:
+            result = environment.call("process", {"episode_id": episode, "process_id": process})
+        except ssh.SshError as error:
+            if error.code != "timeout" or time.monotonic() > until:
+                raise NotDone(f"the connection was lost before the command was over, and it is not known what became of it: {error}") from None
+    parts: list[str] = []
+    window: dict[str, Any] = {"next_offset": 0, "truncated": True}
+    while window["truncated"]:
+        window = do(len(parts) + 1, type="output", process_id=process, offset=window["next_offset"], limit=WINDOW)
+        if "text" not in window:
+            raise NotDone(f"its output was not read: {window.get('message')}")
+        parts.append(window["text"])
+    return result, "".join(parts).replace("\r\n", "\n")

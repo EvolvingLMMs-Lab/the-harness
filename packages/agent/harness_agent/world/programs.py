@@ -291,6 +291,19 @@ class ExecutionTree:
             raise Refused(f"{self._world.path(obj)!r} does not let {caller.path!r} call {name!r}")
         return self.execute(Call(caller.number, caller.object, caller.path, caller.program), obj, name, arguments)
 
+    def read(self, caller: Execution, called: Callable[[], WorldObject], name: str, arguments: Mapping[str, Any]) -> Any:
+        """The same for a program that may not change anything. None if it does not come to an end; it is not recorded then."""
+        executed, reading = len(self.executions), self._reading
+        self._reading = True
+        try:
+            return self.call(caller, called(), name, arguments)
+        except (Stopped, WorldError):
+            del self.executions[executed:]
+            self.failure = None
+            return None
+        finally:
+            self._reading = reading
+
     def execute(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any]) -> Any:
         world = self._world
         path = world.path(obj)
@@ -406,6 +419,12 @@ class Own:
     def call(self, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
         """Execute a program of the object at a path and return its result."""
         return self._tree.call(self._execution, self._at(path), program, {} if arguments is None else arguments)
+
+    @_operation
+    def reads(self, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
+        """Like `call`, for a program that only reads: one that would change anything is refused. So if it fails, or is not allowed, or is not there,
+        nothing was changed, and this execution goes on: then this gives None."""
+        return self._tree.read(self._execution, lambda: self._at(path), program, {} if arguments is None else arguments)
 
     @_operation
     @takes({"event": '"external event", "clock event" or "signal"', "program": "the name of the program of this object to execute"},
@@ -549,6 +568,11 @@ class Own:
     def components(self, path: str = ".") -> list[str]:
         """The names of the objects in the object at a path, or at the top level."""
         return [name for name, _ in self._world.components(self._world.resolve(path, self._execution.object))]
+
+    @_operation
+    def links(self, path: str = ".") -> dict[str, str]:
+        """The links that the object at a path contains, by their names: the path of what each leads to. One that leads nowhere is left out."""
+        return {name: self._world.path(leads_to) for name, leads_to in self._world.links(self._at(path))}
 
     @_operation
     def location(self) -> str:
