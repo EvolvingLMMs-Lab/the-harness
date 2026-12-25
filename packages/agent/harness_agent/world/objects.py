@@ -22,8 +22,11 @@ backend gives. The rules are the same for all of them.
 A world is given its initial objects, `World.initial_state`, and then begins, `World.begin`: each of them
 whose content names a program under `startup` has it executed. From then on a program is executed for two
 reasons only. A program that is being executed calls it, or an event its object waits for occurs. Every event
-comes in through `World.event_occurred`; the world looks for none by itself. The time its clock shows is the one
-that came with the last clock event.
+comes in through `World.event_occurred`; the world looks for none by itself.
+
+The world has a clock, which is no object of it. It shows a time at every moment, whether or not an event occurs:
+the code that opens the world gives the function that reads it. That an object waited for a time and it is reached is
+found when that code has a clock event occur, which is to have the world look at its clock.
 
 What is outside the world has to do with one object of it, which the initial state names. An external event is
 first an event for that object. And only programs that come with the storage of that object, or of one contained
@@ -86,6 +89,8 @@ class World:
     not in the world as long as that lasts. What a backend of `attached` contains outermost are the components of
     one object, which the initial state names (`InitialState.attach`), and which is remembered.
 
+    `clock()` reads the clock of the world: the seconds since the epoch, as `time.time()` gives them.
+
     `send(number, value)` is given what programs send out of the world, one value after another in the order they
     were registered. Its return says that the value was taken. One it raises for is kept and handed over
     again, before any later one, with the next execution or `begin`; so is one that a crash kept from being
@@ -98,7 +103,7 @@ class World:
 
     TOP_LEVEL = "/"  # the top level as a current location written in a content; an object is written as its id
 
-    def __init__(self, root: Path | str, *, top_level: Mapping[str, Backend] | None = None,
+    def __init__(self, root: Path | str, *, clock: Callable[[], float], top_level: Mapping[str, Backend] | None = None,
                  attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None) -> None:
         folder = Path(os.path.realpath(root))
         self._id = os.path.normcase(folder)
@@ -109,6 +114,7 @@ class World:
         if len({id(backend) for backend in self._outside.values()}) != len(self._top_level) + len(inside):
             raise Refused("one backend, and one name of a backend, stands for one place")
         self._places: dict[WorldObject, str] | None = None  # which backend gives the components, once that is settled
+        self._clock = clock
         self._send, self._sending, self._sending_lock = send, False, threading.RLock()
         folder.mkdir(parents=True, exist_ok=True)
         self._undo = folder / "undo"
@@ -157,17 +163,19 @@ class World:
         """Whether the world has begun."""
         return self._own.begun()
 
-    def time(self) -> float | None:
-        """The time the clock of the world shows: the one the last clock event came with, None before the first."""
-        return self._own.time()
+    def time(self) -> float:
+        """The time the clock of the world shows now, in seconds since the epoch."""
+        time = self._clock()
+        check_time(time)
+        return time
 
     def event_occurred(self, event: str, value: Any = None, *, location: WorldObject | None = NOT_GIVEN) -> None:
         """An event occurred: every program that waits for it is executed with `{"event": event, "value": value}`.
         This is the only way from outside to have a program executed.
 
-        `event` is one of `EVENTS`, `value` what comes with it. The value of a clock event is the time the clock
-        shows from now on, and it reaches every wait for that time or an earlier one. A signal, and nothing else,
-        has the `location` it arrived at, and reaches the objects whose current location that is.
+        `event` is one of `EVENTS`, `value` what comes with it. A clock event is given none: the world looks at its
+        clock, the time it shows is the value, and every wait for that time or an earlier one is reached. A signal,
+        and nothing else, has the `location` it arrived at, and reaches the objects whose current location that is.
 
         An external event enters the world at one object, and without one it is refused. The programs of that object
         are executed before those of others, which so find what it did. If one of them fails, the event has not
@@ -180,12 +188,14 @@ class World:
         the next event. A wait for a clock event is over with the execution, whether or not that failed.
         """
         check_event(event)
-        if event == CLOCK_EVENT:
-            check_time(value)
+        if event == CLOCK_EVENT and value is not None:
+            raise Refused("the time of a clock event is what the clock of the world shows; none is given")
         if (location is NOT_GIVEN) == (event == SIGNAL):
             raise Refused("a signal, and no other event, has a location it arrived at")
         if not self._own.begun():
             raise Refused("this world has not begun")
+        if event == CLOCK_EVENT:
+            value = self.time()
         arguments = {"event": event, "value": copied(value)}
         entrance = None
         if event == EXTERNAL_EVENT:
@@ -193,9 +203,6 @@ class World:
             if entrance is None:
                 raise Refused(f"no object of this world is the one that an {EXTERNAL_EVENT} enters at")
             self._entry(entrance)  # it exists
-        if event == CLOCK_EVENT and value != self.time():
-            with self._changing():
-                self._own.set_time(value)
         with self._own.reading():
             if event == SIGNAL and location is not None:
                 self._entry(location)  # it exists
@@ -784,9 +791,10 @@ class InitialState:
         world._own.set_entrance(obj.id)
 
 
-def open_world(identity, *, top_level: Mapping[str, Backend] | None = None,
+def open_world(identity, *, clock: Callable[[], float], top_level: Mapping[str, Backend] | None = None,
                attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None) -> World:
     """The world of one agent, kept in its identity's folder. What is in the agent's own work directory are objects
     of its top level, after those of `top_level`; the rest is as for `World`."""
     files = {"workspace": WorkDirectory(identity.workspace_dir())}
-    return World(identity.directory / "world", top_level=dict(top_level or {}) | files, attached=attached, send=send)
+    return World(identity.directory / "world", clock=clock, top_level=dict(top_level or {}) | files, attached=attached,
+                 send=send)

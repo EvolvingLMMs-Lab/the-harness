@@ -182,12 +182,13 @@ class WaitTests(EventCase):
             self.refused(NoSuchProgram, a, "call", {"path": ".", "program": program})
             self.refused(WorldError, a, "wait", {"event": SIGNAL, "program": program}, "no program")
         self.refused(WorldError, a, "cancel", {"event": SIGNAL}, "does not wait")
-        for wrong in (lambda: self.w.event_occurred(CLOCK_EVENT), lambda: self.w.event_occurred(CLOCK_EVENT, float("nan")),
+        for wrong in (lambda: World.event_occurred(self.w, CLOCK_EVENT, 1), lambda: self.w.event_occurred(CLOCK_EVENT, float("nan")),
                       lambda: self.w.event_occurred(SIGNAL), lambda: self.w.event_occurred(EXTERNAL_EVENT, location=a),
                       lambda: self.w.event_occurred(CLOCK_EVENT, 1, location=None),
                       lambda: self.w.event_occurred(EXTERNAL_EVENT, object())):
             with self.assertRaises(Refused):
                 wrong()
+            self.world_clock.now = 0
         self.assertEqual(self.records(), [])
 
     def test_waiting_twice_for_the_same_is_waiting_once(self):
@@ -274,6 +275,16 @@ class ClockTests(EventCase):
         for now in (1, 2, 3):  # what it waits for anew is long past, and still only the next event reaches it
             self.w.event_occurred(CLOCK_EVENT, now)
             self.assertEqual((self.w.content(a)["n"], self.w.earliest_awaited_time()), (now, now))
+
+    def test_the_world_looks_at_its_clock_when_it_is_told_to(self):
+        a, b = self.begun(a=noting((CLOCK_EVENT, "note", 5), (CLOCK_EVENT, "note", 10)), b=noting((CLOCK_EVENT, "note", 10.5)))
+        self.world_clock.now, still = 10, self.disk()
+        self.assertEqual((self.w.time(), self.seen(a), self.disk()), (10, [], still))  # nothing is executed by itself
+        self.w.event_occurred(CLOCK_EVENT)
+        self.assertEqual((self.seen(a), self.seen(b), self.w.earliest_awaited_time()), ([10, 10], [], 10.5))
+        still = self.disk()
+        self.w.event_occurred(CLOCK_EVENT)
+        self.assertEqual(self.disk(), still)
 
     def test_a_time_is_past_even_if_the_program_fails(self):
         [a] = self.begun(a=starting("me.wait('clock event', 'bad', 1)", bad=source("me.change(me.content() | {'x': 1})\n1 / 0")))

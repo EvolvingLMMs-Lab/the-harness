@@ -99,7 +99,7 @@ class FilesAtTheTopLevelTests(EventCase):
         super().setUp()
         self.identity = Identity("ada", root=self.base / "agents")
         self.files = self.identity.workspace_dir()
-        self.w = open_world(self.identity)
+        self.w = open_world(self.identity, clock=self.world_clock)
         self.addCleanup(self.w.close)
 
     def names(self):
@@ -292,20 +292,21 @@ class CallerTests(EventCase):
 
 
 class TimeTests(EventCase):
-    def test_the_time_is_that_of_the_last_clock_event_and_is_in_every_record(self):
-        [a] = self.begun(a=having(time=source("return me.time()"), call=CALL))
-        self.assertIsNone(self.w.time())
-        self.assertIsNone(execute(self.w, a, "time"))
-        for time in (5, 7.25, 2 ** 60 + 1, 3):
-            self.w.event_occurred(CLOCK_EVENT, time)
+    def test_the_clock_is_read_at_every_moment_and_its_time_is_in_every_record(self):
+        self.world_clock.now = 4
+        [a] = self.begun(a=starting("me.change(me.content() | {'at': me.time()})", time=source("return me.time()"), call=CALL))
+        self.assertEqual((self.w.time(), self.w.content(a)["at"], self.records()[0].time), (4, 4, 4))
+        for time in (5, 7.25, 2 ** 60 + 1):  # and no clock event occurs
+            self.world_clock.now = time
             self.assertEqual((self.w.time(), execute(self.w, a, "call", {"path": ".", "program": "time"})), (time, time))
             self.assertEqual([record.time for record in self.records()[-2:]], [time, time])
             self.reopen()
             self.assertEqual((self.w.time(), self.records()[-1].time), (time, time))
-        self.w.event_occurred(SIGNAL, location=None)
-        with self.assertRaises(Refused):
-            self.w.event_occurred(CLOCK_EVENT, 10 ** 400)
-        self.assertEqual(self.w.time(), 3)
+        for wrong in (10 ** 400, float("nan"), None, "5"):
+            self.world_clock.now = wrong
+            with self.subTest(wrong), self.assertRaisesRegex(Refused, "finite number"):
+                self.w.time()
+            self.refused(Refused, a, "time", None, "finite number")
 
     def test_what_waits_for_a_time_finds_it_shown(self):
         [a] = self.begun(a=starting("me.wait('clock event', 'note', 10)",
@@ -460,7 +461,7 @@ class SendingTests(EventCase):
 
     def test_it_is_sent_after_the_change_is_on_the_disk_and_without_holding_the_world(self):
         def send(number, value):
-            with World(self.base / "sending", top_level={"top": self.top}, attached={"inner": self.inner}) as again:
+            with World(self.base / "sending", clock=self.world_clock, top_level={"top": self.top}, attached={"inner": self.inner}) as again:
                 state = again.content(self.chat)["state"], len(list(again.executions()))
             self.take(number, value)
             other = threading.Thread(target=self.w.event_occurred, args=(CLOCK_EVENT, number))

@@ -148,7 +148,7 @@ class Execution:
     arguments: dict[str, Any]
     result: Any = None
     changed: list[Changed] = field(default_factory=list)
-    time: float | None = None  # of the world; None if no clock event had occurred
+    time: float = 0  # the clock of the world showed when it began
 
     @property
     def caller(self) -> WorldObject | None:
@@ -360,8 +360,8 @@ class Own:
         return {"id": cause.object.id, "path": cause.path} if isinstance(cause, Call) else None
 
     @_operation
-    def time(self) -> float | None:
-        """The time the clock of the world shows; None if it has shown none yet."""
+    def time(self) -> float:
+        """The time the clock of the world shows now, in seconds since the epoch."""
         return self._world.time()
 
     @_operation

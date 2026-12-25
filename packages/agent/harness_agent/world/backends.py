@@ -127,8 +127,8 @@ class Backend(Protocol):
 
 
 class WorldStore:
-    """The world's own storage: one SQLite file with the objects, the record of executions, the time of the
-    world, where external events enter it, which backend gives the components of which object, and the values
+    """The world's own storage: one SQLite file with the objects, the record of executions, where external
+    events enter the world, which backend gives the components of which object, and the values
     still to be sent out of the world. Ids and names in columns of their own are JSON, which can hold any text.
 
     Content is JSON. The field `programs` holds the object's programs by name, each the text of its source;
@@ -145,7 +145,7 @@ class WorldStore:
     """
 
     top = "0"
-    FORMAT = 6
+    FORMAT = 7
     PAGE = 256
 
     def __init__(self, file: Path | str) -> None:
@@ -177,11 +177,10 @@ class WorldStore:
                         """CREATE TABLE world (
                             changes  INTEGER NOT NULL,
                             begun    INTEGER NOT NULL,
-                            time     TEXT, -- JSON; NULL until a clock event has occurred
                             entrance TEXT  -- the object external events enter at
                         )"""
                     )
-                    self._db.execute("INSERT INTO world VALUES (0, 0, NULL, NULL)")
+                    self._db.execute("INSERT INTO world VALUES (0, 0, NULL)")
                     self._db.execute("CREATE TABLE attached (object TEXT PRIMARY KEY, backend TEXT NOT NULL UNIQUE)")
                     # The startups still to be executed: the id of the object and, as JSON, the program.
                     self._db.execute("CREATE TABLE startups (object TEXT PRIMARY KEY, program TEXT NOT NULL)")
@@ -191,7 +190,7 @@ class WorldStore:
                             object  TEXT NOT NULL,
                             program TEXT NOT NULL,
                             caller  TEXT, -- NULL when no object called
-                            time    REAL,
+                            time    REAL NOT NULL,
                             record  TEXT NOT NULL
                         )"""
                     )
@@ -268,13 +267,6 @@ class WorldStore:
         """Whether this startup was still left; it no longer is."""
         return self._db.execute("DELETE FROM startups WHERE object = ?", (id,)).rowcount == 1
 
-    def time(self) -> float | None:
-        found = self._row("SELECT time FROM world")[0]
-        return None if found is None else json.loads(found)
-
-    def set_time(self, time: float) -> None:
-        self._db.execute("UPDATE world SET time = ?", (json.dumps(time),))
-
     def entrance(self) -> str | None:
         found = self._row("SELECT entrance FROM world")[0]
         return None if found is None else json.loads(found)
@@ -309,10 +301,10 @@ class WorldStore:
     def last_execution(self) -> int:
         return self._row("SELECT COALESCE(MAX(number), 0) FROM executions")[0]
 
-    def record(self, number: int, object: str, program: str, caller: str | None, time: float | None, text: str) -> None:
+    def record(self, number: int, object: str, program: str, caller: str | None, time: float, text: str) -> None:
         self._db.execute("INSERT INTO executions VALUES (?, ?, ?, ?, ?, ?)", (
             number, json.dumps(object), json.dumps(program), None if caller is None else json.dumps(caller),
-            None if time is None else float(time), text))
+            float(time), text))
 
     def keep_outgoing(self, values: list[str]) -> None:
         self._db.executemany("INSERT INTO outgoing (value) VALUES (?)", [(value,) for value in values])

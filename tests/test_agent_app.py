@@ -111,7 +111,7 @@ class InitialStateTests(AppCase):
         (identity.workspace_dir() / "App").write_bytes(b"a file")
         store = ObjectStore(identity.directory / "world" / "app.db", natives())
         self.addCleanup(store.close)
-        with open_world(identity, attached={STORAGE: store}) as world:
+        with open_world(identity, clock=self.world_clock, attached={STORAGE: store}) as world:
             with self.assertRaisesRegex(Refused, "taken"):
                 create_initial_objects(world)
             (identity.workspace_dir() / "App").unlink()
@@ -180,7 +180,7 @@ from harness_agent.world import EXTERNAL_EVENT, World
 from test_agent_app import BOARD
 folder, point = Path(sys.argv[2]), sys.argv[3]
 store = ObjectStore(folder / "app.db", natives([BOARD]))
-world = World(folder, attached={STORAGE: store})
+world = World(folder, clock=lambda: 0, attached={STORAGE: store})
 if point == "before":
     world._own.commit = lambda: os._exit(7)
 else:
