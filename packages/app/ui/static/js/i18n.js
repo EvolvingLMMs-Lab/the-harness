@@ -64,7 +64,6 @@ export const language = () => lang
 // The English string is the key of a community catalog; what it lacks is read in English.
 export const tt = (zh, en) => (lang === 'zh' ? zh : lang === 'en' ? en : (catalog[en] ?? en))
 
-export const pauseOwnLabel = () => tt('暂停自主运行', 'Pause autonomous work')
 
 export const GLOBAL_SECTIONS = [
     ['general', '通用', 'General'],

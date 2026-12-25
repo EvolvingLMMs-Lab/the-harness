@@ -18,6 +18,7 @@ import { groupReactions, toggleReaction, highlightMentionsHtml, matchMentionTrig
 import { modelLabel } from './models.js'
 import { roomAccess, roomPeople, roomWorkspaces, newRoomDialog, addMembersDialog, updateRoom, canAdd, removable } from './room_access.js'
 import { historyDialog } from './talk_history.js'
+import { lifeState } from './chat-state.js'
 import { plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey } from './talk_logic.js'
 
 const btn = (command, glyph, title) => `<button type="button" class="tk-icon" data-tk="${command}" title="${esc(title)}" aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
@@ -204,7 +205,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         find('.tk-head strong').textContent = find('.tk-head strong').title = t.name
         find('.tk-head small').textContent = t.error ? tt('加载失败 · 点击重试','Unable to load · Retry') :
             t.group ? t.members.length ? tt(`${t.members.length} 人`,`${t.members.length} members`) : '' : t.live ? tt('正在输入…','Typing…') :
-                t.busy ? tt('专注中','Busy') : spent.has(t.id) ? tt('额度已用完','Out of quota') : t.status || ''
+                t.busy ? tt('专注中','Busy') : spent.has(t.id) ? tt('额度已用完','Out of quota') : lifeState(t.state, t.problem) || t.status || ''
+        find('.tk-head small').title = (!t.group && [t.problem?.error, t.problem?.fix].filter(Boolean).join('\n')) || ''
         const follow = nearEnd(feed)
         const anchor = !reset && !follow && [...rows.children].find(e => e.getBoundingClientRect().bottom > feed.getBoundingClientRect().top)
         const offset = anchor && anchor.getBoundingClientRect().top
@@ -272,7 +274,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     const stream = directStream((id,chat,after) => agent.chatStream(id,chat,after,{ dialogue:1 }),(t,data) => {
         if (t !== current || !visible()) return stream.pause()
-        if (!data.records.length && !!data.live === t.live && !!data.busy === t.busy) return
+        if (!data.records.length && !!data.live === t.live && !!data.busy === t.busy && data.state === t.state
+            && data.problem?.error === t.problem?.error && !data.queue?.queued.length === !t.waits) return
         const page = directPage(t,data)
         t.cursor = page.cursor
         showMessages(t,data,page.messages,false)
@@ -310,6 +313,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     function showMessages(t,data,messages,older) {
         t.live = !!data.live
         t.busy = !!data.busy
+        t.state = data.state
+        t.problem = data.problem
+        // What was sent while the agent takes nothing: it is received later, and shown as on its way until then.
+        t.waits = data.queue?.queued.length || 0
+        for (const { id, text, queued, files } of data.queue?.queued || []) {
+            if (!t.pending.some(m => m.client === id)) t.pending.push({ id:'pending:' + id, mine:true, sender:'owner', pending:true, client:id, text, files, time:queued })
+        }
         t.lastUnread = data.meta?.last_unread_seq
         t.messages = messages
         if (t.recalled && last(messages)?.time > t.recalled.time) t.recalled = null

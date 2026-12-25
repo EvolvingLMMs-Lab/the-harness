@@ -145,6 +145,9 @@ def busy(server) -> list:
                 for row in list(queued.values()):
                     if isinstance(row, dict) and row.get("started") and row.get("chat"):
                         chats.add(str(row["chat"]))
+        executing = getattr(life, "executing", None)
+        if not chats and callable(executing) and executing():  # the agent does something for no conversation
+            chats.add("main")
         rows += [{"identity": name, "chat": chat} for chat in sorted(chats)]
     running = getattr(server, "running", None)
     if callable(running) and running():

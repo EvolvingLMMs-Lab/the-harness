@@ -311,10 +311,10 @@ function drawBar() {
     const stopping = app.isStopping(app.chat)
     const wait = app.approvals.some((a) => a.chat === app.chat)
     const presence = (app.life && app.life.presence && typeof app.life.presence.text === 'string') ? app.life.presence.text.trim() : ''
-    const { text, kind } = chatBarState({ paused: app.life.paused, wait, stopping, busy, presence })
+    const { text, kind } = chatBarState({ paused: app.life.paused, state: app.life.state, problem: app.life.problem, wait, stopping, busy, presence })
     s.className = kind ? `state ${kind}` : 'state'
     s.textContent = text
-    s.title = kind === 'presence' ? presence : ''
+    s.title = kind === 'presence' ? presence : [app.life.problem?.error, app.life.problem?.fix].filter(Boolean).join('\n')
 }
 function drawChat(opts = {}) {
     cancelStreamDraw()

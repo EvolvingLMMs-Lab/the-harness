@@ -1,6 +1,6 @@
 // Settings › Budget & Autonomy (Identity): the 24-hour limit of the model and what is left of it,
 // autonomous mode, pause toggle, and connected workspaces with per-workspace autonomy.
-import { esc, tt, pauseOwnLabel, language } from '../i18n.js'
+import { esc, tt, language } from '../i18n.js'
 import { get, post } from '../api.js'
 import { on, dialog, closeDialog, press, confirm, said, toast, toggle, flash, row, mark, act, empty, lock } from '../ui.js'
 import { quotaText, quotaLimit } from '../settings_logic.js'
@@ -72,7 +72,6 @@ export async function draw(ctx) {
     return ``
         + quotaSection(usage && usage.quota)
         + `<div class="lg">${tt('运行控制', 'Activity controls')}</div>`
-        + control('data-own-mode', pauseOwnLabel(), life?.paused_own)
         + control('data-life', tt('暂停此身份', 'Pause this identity'), life?.paused)
         + ctx.setting('agent.proactive')
         + ctx.setting('agent.stale_hours')
@@ -103,19 +102,17 @@ function connect(what) {
 
 export function wire(ctx, pane) {
     wireQuota(ctx, pane)
-    for (const t of pane.querySelectorAll('[data-own-mode] .tog, [data-life] .tog')) {
-        const autonomous = !!t.closest('[data-own-mode]')
+    for (const t of pane.querySelectorAll('[data-life] .tog')) {
         t.onclick = () => {
             if (t.getAttribute('aria-busy') === 'true') return
             const pause = t.getAttribute('aria-checked') !== 'true'
             return lock(t, (async () => {
-                if (!autonomous && pause && !await confirm({ title: tt('暂停此身份？', 'Pause this identity?'),
+                if (pause && !await confirm({ title: tt('暂停此身份？', 'Pause this identity?'),
                     text: tt('此身份的计划任务也将暂停。', 'Scheduled tasks for this identity will also pause.'),
                     yes: tt('暂停', 'Pause') })) return
-                const r = autonomous ? await post('/api/agent/own', { identity: ctx.id, on: !pause })
-                    : await post(pause ? '/api/agent/pause' : '/api/agent/resume', { identity: ctx.id })
+                const r = await post(pause ? '/api/agent/pause' : '/api/agent/resume', { identity: ctx.id })
                 if (!r.ok) return flash(t.parentElement, r.error || tt('修改失败', 'Failed to update'), { error: true, fix: r.fix || '' })
-                const checked = autonomous ? r.data.paused_own : r.data.paused
+                const checked = r.data.paused
                 t.classList.toggle('on', checked)
                 t.setAttribute('aria-checked', String(checked))
                 flash(t.parentElement, tt('已保存', 'Saved'))
