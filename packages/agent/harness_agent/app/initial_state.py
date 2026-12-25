@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from harness_agent.app.chat import CHAT
 from harness_agent.app.component import NOBODY, Component, having
 from harness_agent.world.backends import Native, NoSuchObject
 from harness_agent.world.objects import World
@@ -14,7 +15,9 @@ AGENT = "Agent"
 STORAGE = "app"  # what the storage of the components is attached to a world as
 
 # The components of the App, in the order they are created. One is added by its file and a line here.
-COMPONENTS: tuple[Component, ...] = ()
+COMPONENTS: tuple[Component, ...] = (
+    CHAT,
+)
 
 _START = """
 def run(me, arguments):
