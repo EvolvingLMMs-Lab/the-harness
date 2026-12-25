@@ -91,6 +91,11 @@ def prompt(ident, sid, blocks):
         send({"id": 900, "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"toolCallId": "t", "title": "Bash"},
               "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]}})
         answers[900].wait(20)
+    if then == "ask":
+        answers[901] = threading.Event()
+        send({"id": 901, "method": "elicitation/create", "params": {"sessionId": sid, "mode": "form", "message": "Tea or coffee?",
+              "requestedSchema": {"type": "object", "properties": {}}}})
+        answers[901].wait(20)
     if then in ("wait", "deaf"):
         cancelled[sid].wait(60)
         if then == "deaf":
@@ -111,7 +116,7 @@ time.sleep(plan.get("start", 0))
 for line in sys.stdin:
     message = json.loads(line)
     method, params, ident = message.get("method"), message.get("params") or {}, message.get("id")
-    log("received", method=method, params=params, result=message.get("result"),
+    log("received", method=method, params=params, result=message.get("result"), error=message.get("error"),
         there=os.listdir(params["cwd"]) if method == "session/new" else None)
     if method == "initialize":
         send({"id": ident, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}}}}})
@@ -130,6 +135,17 @@ for line in sys.stdin:
     elif method is not None and ident is not None:
         send({"id": ident, "result": {}})
 '''
+# What `codex debug models` says, and that it does not say it.
+MODELS = """
+import json, os, sys
+assert sys.argv[1:] == ["debug", "models"]
+with open(os.path.join(os.environ["CODEX_HOME"], "config.toml"), encoding="utf-8") as config:
+    assert "model_catalog_json" not in config.read()
+if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-models")):
+    sys.exit("not today")
+print(json.dumps({"models": [{"slug": "gpt", "context_window": 272000, "tool_mode": "code_mode_only", "shell_type": "unified_exec",
+    "apply_patch_tool_type": "freeform", "experimental_supported_tools": ["clock", "request_user_input_async"], "supports_search_tool": True}]}))
+"""
 CLAUDE, CODEX = "acp:claude-acp", "acp:codex-acp"
 
 
@@ -141,6 +157,10 @@ class ExternalCase(WakeCase):
         (self.folder / "agent.py").write_text(AGENT, encoding="utf-8")
         self.user = self.base / "user"
         (self.user / ".codex").mkdir(parents=True)
+        (self.folder / "codex.py").write_text(MODELS, encoding="utf-8")
+        found = mock.patch.object(restricted, "codex_command", lambda _argv, _env: [sys.executable, str(self.folder / "codex.py")])
+        found.start()
+        self.addCleanup(found.stop)
         env = mock.patch.dict(os.environ, {"HARNESS_HOME": str(self.base / "home"), "HOME": str(self.user), "USERPROFILE": str(self.user)})
         env.start()
         self.addCleanup(env.stop)
@@ -245,13 +265,20 @@ class SessionTests(ExternalCase):
         [start], [opened] = self.came("start"), self.came("received", "session/new")
         home = Path(start["env"]["CODEX_HOME"])
         self.assertNotEqual(home, own)
-        self.assertEqual((sorted(start["home"]), start["home"]["auth.json"], home.exists()), (["auth.json", "config.toml"], '{"token": 1}', False))
+        self.assertEqual((sorted(start["home"]), start["home"]["auth.json"], home.exists()),
+                         (["auth.json", "config.toml", "models.json"], '{"token": 1}', False))
         config = tomllib.loads(start["home"]["config.toml"])
         for name in ("apps", "plugins", "computer_use", "browser_use", "shell_tool", "unified_exec", "multi_agent", "multi_agent_v2",
                      "skill_mcp_dependency_install", "skill_search", "standalone_web_search", *restricted.CODEX_ALSO_DISABLED):
             self.assertIs(config["features"][name], False, name)
         self.assertEqual((config["mcp_servers"], config["web_search"], config["sandbox_mode"], config["project_doc_max_bytes"], config["agents"]),
                          ({}, "disabled", "read-only", 0, {"enabled": False}))
+        self.assertEqual(config["tools"], {"experimental_request_user_input": {"enabled": False}, "update_plan": {"enabled": False}})
+        self.assertEqual({config[name] for name in restricted.CODEX_NOT_TOLD}, {False})
+        self.assertEqual(Path(config["model_catalog_json"]), home / "models.json")
+        [model] = json.loads(start["home"]["models.json"])["models"]
+        self.assertEqual(model, {"slug": "gpt", "context_window": 272000} | restricted.CODEX_MODEL_TOOLS)
+        self.assertEqual((model["tool_mode"], model["experimental_supported_tools"], model["apply_patch_tool_type"]), ("direct", [], None))
         self.assertEqual((config["model"], list(config["model_providers"]), "developer_instructions" in config), ("gpt", ["mine"], False))
         self.assertEqual((sorted(opened["params"]), opened["params"]["_meta"]), (["_meta", "cwd", "mcpServers"], {"disableBuiltInTools": True}))
         self.assertEqual((own / "auth.json").read_text(encoding="utf-8"), '{"token": 1}')
@@ -262,6 +289,15 @@ class SessionTests(ExternalCase):
         wake = self.wake()
         self.assertEqual((wake.ended, self.came("start")), ("failed", []))
         self.assertIn("keyring", wake.reason)
+        self.assertNothingLeft()
+
+    def test_codex_that_does_not_say_its_models(self):
+        (self.user / ".codex" / "auth.json").write_text("{}", encoding="utf-8")
+        (self.folder / "no-models").touch()
+        self.plays(agent=CODEX, ada={})
+        wake = self.wake()
+        self.assertEqual((wake.ended, self.came("start")), ("failed", []))
+        self.assertIn("own tools cannot be turned off: not today", wake.reason)
         self.assertNothingLeft()
 
     def test_an_agent_whose_own_tools_stay(self):
@@ -332,6 +368,14 @@ class CallTests(ExternalCase):
         self.assertEqual(self.wake().ended, "done")
         [answer] = [row for row in self.came("received") if row["method"] is None]
         self.assertEqual(answer["result"], {"outcome": {"outcome": "selected", "optionId": "no"}})
+
+
+    def test_it_may_ask_nobody(self):
+        self.plays(ada={"then": "ask"})
+        self.assertEqual(self.wake().ended, "done")
+        self.assertNotIn("elicitation", self.came("received", "initialize")[0]["params"]["clientCapabilities"])
+        [answer] = [row for row in self.came("received") if row["method"] is None]
+        self.assertEqual((answer["result"], answer["error"]["message"]), (None, "Not supported: this question has reached no participant"))
 
 
 class EndTests(ExternalCase):
@@ -409,6 +453,13 @@ class EndTests(ExternalCase):
 
     def test_what_a_call_returns_is_not_cut_again(self):
         self.assertLessEqual(context.LONGEST, tool_bridge.MAX_RESULT_CHARS)
+        most = tool_bridge.MAX_RESULT_CHARS
+        server = tool_bridge.HostToolServer({"call": lambda size: "x" * size})
+        self.addCleanup(server.close)
+        [name] = [one["name"] for one in server.list_descriptors()]
+        self.assertEqual(server.invoke(name, {"size": most})["text"], "x" * most)
+        cut = server.invoke(name, {"size": most + 1})["text"]
+        self.assertEqual((len(cut), cut.endswith(f"x\n[... output truncated: {most + 1} characters ...]")), (most, True))
 
 
 del WakeCase, ExternalCase

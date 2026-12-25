@@ -26,10 +26,17 @@ from typing import Any, Callable
 DEFAULT_MAX_SCHEMA_BYTES = 24_000
 DEFAULT_MAX_TOOL_SCHEMA_BYTES = 1_450
 MAX_REQUEST_BYTES = 1024 * 1024
+# Codex and Claude Code are set to hand on that much whole (`restricted.RESULT_TOKENS`). CONFIRMED for Codex: codex-acp 2.18.0, codex 0.180.0.
 MAX_RESULT_CHARS = 120_000
 MAX_IMAGE_B64_CHARS = 8_000_000
 _ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def _cut(text: str) -> str:
+    """The beginning of a text that is too long, with how long it was."""
+    rest = f"\n[... output truncated: {len(text)} characters ...]"
+    return text[: MAX_RESULT_CHARS - len(rest)] + rest
 
 
 def _normalize_mcp_content(raw_blocks: Any) -> list[dict[str, Any]]:
@@ -44,7 +51,7 @@ def _normalize_mcp_content(raw_blocks: Any) -> list[dict[str, Any]]:
         if kind == "text":
             text = str(item.get("text") or "")
             if len(text) > MAX_RESULT_CHARS:
-                text = text[: MAX_RESULT_CHARS - 32] + "\n[... output truncated ...]"
+                text = _cut(text)
             out.append({"type": "text", "text": text})
         elif kind == "image":
             mime = str(item.get("mimeType") or item.get("mime_type") or "").strip().lower()
@@ -507,7 +514,7 @@ class HostToolServer:
                 return {"ok": True, "text": text, "content": blocks}
             text = trace_output if isinstance(trace_output, str) else json.dumps(trace_output, ensure_ascii=False, default=str)
             if len(text) > MAX_RESULT_CHARS:
-                text = text[: MAX_RESULT_CHARS - 32] + "\n[... output truncated ...]"
+                text = _cut(text)
             return {"ok": True, "text": text}
         except Exception as exc:
             err = str(exc) or type(exc).__name__

@@ -29,10 +29,10 @@ MAX_FRAME = 16 * 1024 * 1024
 AUTH_REQUIRED = -32000
 
 
-def client_capabilities() -> dict:
-    """Standard ACP v1 clientCapabilities advertised by Harness sessions."""
+def client_capabilities(*, questions: bool = True) -> dict:
+    """Standard ACP v1 clientCapabilities advertised by Harness sessions. `questions`: whether somebody is there to answer the agent."""
     return {
-        "elicitation": {"form": {}},
+        **({"elicitation": {"form": {}}} if questions else {}),
         "session": {"notices": {}},
         "_meta": {"parameterizedModelPicker": True},
     }
