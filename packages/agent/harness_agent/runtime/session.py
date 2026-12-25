@@ -266,7 +266,7 @@ Its verbs: {verbs}
 # Single source of truth for MCP tool descriptions and JSON Schemas exposed by `_life_tools()`.
 _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
     "state": (
-        "Read the live resident Life runtime state snapshot (proactive_mode, learning_mode, places, reaction tree, intentions, skills, budget).",
+        "Read the live resident Life runtime state snapshot (proactive_mode, learning_mode, places, reaction tree, intentions, skills, quota).",
         {
             "type": "object",
             "properties": {},
@@ -1960,7 +1960,7 @@ class Session:
         if not in_shared and self._has_skill("agents"):
             lines.append("- Delegate to sub-agents (delegate(...)) only for genuinely parallel or isolated long-running work.")
         python_tool_specs: list[tuple[str, str]] = [
-            ("state", "- life.state() -> live runtime state SSOT (proactive_mode, learning_mode, places, tree, intentions, skills, budget, presence)"),
+            ("state", "- life.state() -> live runtime state SSOT (proactive_mode, learning_mode, places, tree, intentions, skills, quota, presence)"),
             ("send", '- life.send(text="...", reply_to=None, handoff_id=None) -> explicitly send a message to this conversation during an autonomous wake'),
             ("react", '- life.react(reaction="👌", target_seq=None) -> attach a lightweight reaction onto a message here'),
             ("set_presence", '- life.set_presence(text="...") -> update or clear your peripheral ambient status (never posts to chat)'),

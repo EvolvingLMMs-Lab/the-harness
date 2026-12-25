@@ -159,6 +159,7 @@ class _LifeWorldMixin:
                 self._world_warning(f"the world cannot be read and is now {aside.name}: {type(error).__name__}: {error}")
                 try:
                     os.replace(folder, aside)
+                    self._keep_model(aside, folder)
                     self._build_world()
                 except Exception as again:
                     self._drop_world()
@@ -167,6 +168,14 @@ class _LifeWorldMixin:
             self._world_workspace = workspace
             self._world_changed()
         state.add_settings_listener(self._world_settings_changed)
+
+    @staticmethod
+    def _keep_model(aside: Path, folder: Path) -> None:
+        """The quota of the world's model is no object and is not lost with a world that cannot be read: its file stays."""
+        kept = aside / "model.json"
+        if kept.is_file():
+            folder.mkdir(parents=True, exist_ok=True)
+            os.replace(kept, folder / "model.json")
 
     def _world_warning(self, text: str) -> None:
         print(json.dumps({"agent": self.identity.id, "warn": text}, ensure_ascii=False), flush=True)
@@ -184,7 +193,8 @@ class _LifeWorldMixin:
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside, self._world_asked_by)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
-        world = self.world = open_world(self.identity, clock=self.clock, **storages, send=outside.send, go_on=self._world_goes_on)
+        world = self.world = open_world(self.identity, clock=self.clock, **storages, send=outside.send, go_on=self._world_goes_on,
+                                        model=getattr(self, "world_model", None))
         for component in COMPONENTS:
             world.resolve(f"/{APP}/{component.name}")
         world.begin()
