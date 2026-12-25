@@ -406,6 +406,21 @@ class ArrivalTests(SignalCase):
                              [(self.w.path(obj), strength) for obj, strength in self.w.signals(self.w.resolve(at))])
             self.assertLessEqual({"/a", "/b", "/notes.txt"}, set(self.seen("/a")))  # its own, too
 
+    def test_the_signals_of_an_object_and_of_what_it_contains_can_be_left_out(self):
+        waits = source("me.wait('signal', 'note', without=a['without'])\nreturn me.content()['waits']")
+        self.begun(a=ANY | {"programs": ANY["programs"] | {"without": waits, "with": source("me.cancel_wait('signal', 'note', without='.')")}}, b=ANY)
+        self.assertEqual(self.do("/a", "without", without="."), [{"event": SIGNAL, "program": "note", "without": self.w.resolve("/a").id}])
+        self.do("/a", "make", name="n", content=ANY)
+        self.do("/a/n", "make", name="n")
+        self.assertEqual(self.seen("/a"), [])
+        self.do("/b", "make", name="n")
+        self.assertEqual(self.seen("/a"), ["/b/n"])
+        self.forget("/a")
+        self.do("/a", "move", step="b")
+        self.assertEqual(set(self.seen("/a")), {self.w.path(obj) for obj, _ in self.w.signals(self.w.resolve("/b"))} - {"/a", "/a/n", "/a/n/n"})
+        self.do("/a", "with")
+        self.assertNotIn("waits", self.w.content(self.w.resolve("/a")))
+
     def test_an_object_that_moves_near(self):
         self.begun(a=ANY, b=ANY, deep=ANY)
         place = "/deep"

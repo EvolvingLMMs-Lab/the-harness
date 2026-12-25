@@ -3,8 +3,9 @@
 After the startup of a world's initial objects a program is executed for one of two reasons: a program that
 is being executed calls it, or an event it waits for occurs. What an object waits for is a part of its
 content, the field `waits`: a list of `{"event": kind, "program": name}`, for a clock event with `"time"`. For a signal
-it can have `"object"`, the id of the only object whose signal is waited for, and `"strength"`, the least that it has to be
-received with; that number belongs to the wait and not to the signal.
+it can have `"object"`, the id of the only object whose signal is waited for, `"without"`, the id of an object whose signal and
+those of all it contains are not waited for, and `"strength"`, the least that it has to be received with; that number belongs
+to the wait and not to the signal.
 """
 
 from __future__ import annotations
@@ -38,19 +39,22 @@ def check_time(time: Any, what: str = "time") -> None:
     raise Refused(f"a {what} is a finite number, not {time!r}")
 
 
-def waiting_for(event: Any, program: Any, time: Any = None, object: str | None = None, strength: Any = None) -> dict[str, Any]:
-    """One wait as it is written in a content. `object` is an id."""
+def waiting_for(event: Any, program: Any, time: Any = None, object: str | None = None, strength: Any = None,
+                without: str | None = None) -> dict[str, Any]:
+    """One wait as it is written in a content. `object` and `without` are ids."""
     check_event(event)
     if event == SIGNAL and time is None:
         wait = {"event": event, "program": program}
         if object is not None:
             wait["object"] = object
+        if without is not None:
+            wait["without"] = without
         if strength is not None:
             check_time(strength, "strength")
             wait["strength"] = strength
         return wait
-    if object is not None or strength is not None:
-        raise Refused(f"only a {SIGNAL} is waited for with an object or a strength")
+    if object is not None or strength is not None or without is not None:
+        raise Refused(f"only a {SIGNAL} is waited for with an object, without one, or with a strength")
     if event == CLOCK_EVENT:
         check_time(time)
         return {"event": event, "program": program, "time": time}

@@ -112,12 +112,17 @@ def _arrived(world: World, changes: Changes, around: Surroundings, before: Surro
              wait: dict[str, Any]) -> dict[tuple[WorldObject, Location], float]:
     """The objects whose signals have arrived for one wait, each with the location it arrived at."""
     found: dict[tuple[WorldObject, Location], float] = {}
-    least, only = wait.get("strength"), wait.get("object")
+    least, only, without = wait.get("strength"), wait.get("object"), wait.get("without")
     here = world.location(obj)
 
     def arrives(emitted_by: WorldObject, location: Location, strength: float) -> None:
-        if enough(strength) and world._exists(emitted_by):
+        if enough(strength) and world._exists(emitted_by) and not (without and left_out(emitted_by)):
             found.setdefault((emitted_by, location), strength)
+
+    def left_out(emitted_by: Location) -> bool:
+        while emitted_by is not None and emitted_by.id != without:
+            emitted_by = world.container(emitted_by)
+        return emitted_by is not None
 
     def enough(strength: float) -> bool:
         return strength > 0 and (least is None or strength >= least)

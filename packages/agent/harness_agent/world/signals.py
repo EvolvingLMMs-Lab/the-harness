@@ -2,11 +2,13 @@
 
 CHOICE, REPLACEABLE: that every object emits a signal, that its strength is determined when it is created and stays, and
 that the signal gets weaker with the distance are rules of the world. How the numbers are computed is not one of
-them. All of that is in this file and in no other: another way to compute them is another file with the same three operations.
+them. All of that is in this file and in no other: another way to compute them is another file with the same three
+operations and the same number.
 
     strengths(creations, seed, noted)  the strengths of objects that are being created together in one place
     received(strength, distance)       what is left of a strength so many steps away
     listed(places)                     the signals that are received at a location, the strongest first
+    MOST                               no strength is more than this number
 
 What the rest of the world can rely on: a strength is a number; more is stronger; 0 or less received is not received; a
 stronger signal is not received weaker than another from the same distance, and none is received stronger from farther away.

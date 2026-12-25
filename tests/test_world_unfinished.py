@@ -132,6 +132,22 @@ class StepTests(UnfinishedCase):
         with self.assertRaisesRegex(WorldError, "waits"):
             execution.change(execution.content() | {"waits": []})
 
+    def test_a_content_is_revised_in_one_step(self):
+        execution = self.ring()
+        self.assertIs(execution.world, self.w)
+        execution.move("log")
+        others = [threading.Thread(target=lambda: [execution.revise(lambda content: content | {"n": content.get("n", 0) + 1}) for _ in range(5)])
+                  for _ in range(3)]
+        for thread in others:
+            thread.start()
+        for thread in others:
+            thread.join(20)
+        self.assertEqual((self.w.content(self.worker)["n"], execution.location()), (15, "/log"))
+        still = self.disk()
+        with self.assertRaises(ZeroDivisionError):
+            execution.revise(lambda content: 1 / 0)
+        self.assertEqual(self.disk(), still)
+
     def test_events_occur_meanwhile(self):
         execution = self.ring()
         execution.call("/log", "add")
