@@ -20,7 +20,7 @@ from harness_agent.agent.thresholds import EASIEST, HARDEST, NOT_ABOVE, NOT_BELO
 from harness_agent.app import exchanged
 from harness_agent.world import EXTERNAL_EVENT, Call, signals
 from test_world_agent_growth import LAST, GrowthCase
-from test_world_agent_tick import happens, judged, leaf
+from test_world_agent_tick import ADA, happens, judged, leaf
 from test_world_agent_wake import call, one_after_another
 
 DAY = 86400.0
@@ -199,7 +199,7 @@ class TriggerTests(ThresholdCase):
         self.assertGreater(self.threshold(LAST), begun)
 
     def test_a_node_that_wakes_the_model_for_nothing_is_not_triggered_any_more(self):
-        self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
+        self.stand_in.answer = one_after_another(call("/App/chat", "read", participant=ADA))  # and never changed an object there
         self.happened("a")
         node, counts = self.ended[-1].grown, []
         for due_at in (None, 10):
@@ -224,6 +224,8 @@ class TriggerTests(ThresholdCase):
                 self.happened("b")  # the same once more, with one wake among them that is due
                 node = self.ended[-1].grown
                 self.happened = lambda _kind, happened=self.happened: happened("b")
+        # The model changed an object in one of the wakes there, so what grows when it asks for nothing does not rest.
+        self.assertEqual((triggered, self.content(self.ended[-1].grown)["action"]["kind"]), (LAST, "wake"))
         self.assertGreater(counts[1], counts[0])
         self.assertTrue(40 < counts[0] < 70, counts)
 

@@ -39,8 +39,9 @@ class Component:
     the App calls with the value of an external event for this component (`exchange`); only the App should be
     allowed to call it. It returns what happened, `{"kind": what happened, "object": the path of the object it happened to}`
     with further fields where the kind has them, or None if nothing did that concerns another object. `object` is None if
-    there is none; that is still something that happened. The App adds the name of the component as `component`, and
-    the programs of other objects that wait for an external event are executed with this as the value. What came from
+    there is none; that is still something that happened. If it happened to a part of the content of that object which is no object
+    itself, there is also `read`, the arguments with which the program `read` of the object gives that part. The App adds the name of the
+    component as `component`, and the programs of other objects that wait for an external event are executed with this as the value. What came from
     outside reaches the component alone; who wants more calls a program of the object.
     `natives` are the functions behind the native programs of the object and of all that is ever
     created in it, by names that begin with the name of the component.

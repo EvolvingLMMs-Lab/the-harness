@@ -223,7 +223,7 @@ class SubscriptionTests(BrowserCase):
         before = self.last()
         self.comes(path, "https://example.com/1", "one")
         self.assertEqual(self.steps(before), [("/App", "receive"), ("/App/browser", "receive"), (path, "receive")])
-        self.assertEqual(self.result(before), {"kind": NEW_ITEM, "object": path, "item": 1})
+        self.assertEqual(self.result(before), {"kind": NEW_ITEM, "object": path, "item": 1, "read": {"before": 2, "limit": 1}})
         first = {"title": "one", "url": "https://example.com/1", "time": 100}
         self.assertEqual(self.content(path)["items"], [first])
         self.w.event_occurred(CLOCK_EVENT, 200)

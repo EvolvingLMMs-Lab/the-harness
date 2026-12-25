@@ -15,9 +15,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from harness_agent.agent import behavior_tree, blackboard, context, memory, situation
+from harness_agent.agent import adjacent, behavior_tree, blackboard, context, memory, situation
 from harness_agent.agent.callers import only_in
-from harness_agent.agent.context import ANSWERED, CONTEXTS, TICK
+from harness_agent.agent.adjacent import LISTED
+from harness_agent.agent.context import ANSWERED, CONTEXTS, TICK, TICKS
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TRIGGER, WAKE
 from harness_agent.app.component import NOBODY, InitialAgent, having, native, only, takes
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError
@@ -31,9 +32,6 @@ EARLIER_RECORDS = "earlier_records"
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. Not measured.
 CLOCK_INTERVAL = 3600.0
-
-LISTED = 50  # objects at once, if the caller does not say
-LISTED_AT_MOST = 200
 
 
 def _start(me: Any, _arguments: dict[str, Any]) -> None:
@@ -84,14 +82,17 @@ def _tick(me: Any, arguments: dict[str, Any]) -> None:
     for one in arguments["events"]:
         if one["event"] == CLOCK_EVENT:
             me.wait(CLOCK_EVENT, TICK, time=one["value"] + CLOCK_INTERVAL, together=True)
+    event = next((one["value"] for one in arguments["events"] if one["event"] == EXTERNAL_EVENT), None)
+    me.change(context.of_tick(me.content(), me.execution()["number"], event=event))
     me.go_on([situation.of_event(one["event"], one["value"]) for one in arguments["events"]])
 
 
 def _measure(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Measure, and write all of it to the blackboard: all that
     `came` and led to the tick, the clock, the remaining quota, the strongest signal at the current location, and the `signals` that are asked
-    for by the paths of their objects, those of them that are received there. Gives what is on the blackboard."""
-    only_in(me, me.id(), TICK)
+    for by the paths of their objects, those of them that are received there. Gives what is on the blackboard. The calls that each of the `wakes`
+    in progress has made so far are kept beside it, for what is written to a context."""
+    me.change(context.of_tick(me.content(), only_in(me, me.id(), TICK), wakes=arguments.get("wakes", {})))
     items = [*arguments["came"], situation.item(situation.CLOCK, me.time())]
     if (left := me.remaining()) is not None:
         items.append(situation.item(situation.QUOTA, left))
@@ -189,48 +190,13 @@ def _move(me: Any, arguments: dict[str, Any]) -> str:
     return me.move(arguments["step"])
 
 
-@takes(optional={"path": "of another location, to list what is there",
-                 "offset": "how many objects to leave out, counted from the first",
-                 "limit": f"how many at most, up to {LISTED_AT_MOST}; {LISTED} if not given"})
-def _adjacent_objects(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """The objects at the current location by their names, with their programs, each as `name(argument, argument?)`, `?` after one that can
-    be left out, and a line on each argument. What was said of a program before in the same list is not said again. `next` is the offset
-    for those that follow, None if none do."""
-    if unknown := set(arguments) - set(_adjacent_objects.parameters):
-        raise ValueError(f"adjacent objects are not listed by {', '.join(sorted(unknown))}")
-    offset, limit = arguments.get("offset", 0), arguments.get("limit", LISTED)
-    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= LISTED_AT_MOST:
-        raise ValueError(f"the offset is 0 or more, and the limit a number from 1 to {LISTED_AT_MOST}")
-    location = me.location()
-    listed = me.path(arguments.get("path", location))
-    if listed is None:
-        raise ValueError(f"there is no object {arguments['path']!r}")
-    names = me.components(listed)
-    objects, said = [], set()
-    for name in names[offset:offset + limit]:
-        path = f"{listed.rstrip('/')}/{name}"
-        if me.path(path) is None:
-            continue  # a file that another program removed just now
-        programs = {}
-        for program, given in me.programs(path, parameters=True).items():
-            if given is None:
-                programs[program] = None
-                continue
-            call = f"{program}({', '.join(one if about['required'] else f'{one}?' for one, about in given.items())})"
-            whole = "\n".join([call, *(f"{one}: {about['about']}" for one, about in given.items())])
-            programs[program] = call if whole in said else whole
-            said.add(whole)
-        objects.append({"name": name, "programs": programs})
-    return {"location": location, "path": listed, "objects": objects, "next": offset + limit if offset + limit < len(names) else None}
-
-
 _PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, WAKE: _wake, CONCLUDE: _conclude, DETERMINE: _determine, SPLIT: _split,
-             "move": _move, "adjacent_objects": _adjacent_objects} | context.PROGRAMS
+             "move": _move, "adjacent_objects": adjacent.adjacent_objects} | context.PROGRAMS
 
 
 def _content(_app: str) -> dict[str, Any]:
     # The Agent has no id yet by which the permissions could name it: `start` adds it.
-    return {"startup": START, CONTEXTS: {}, ANSWERED: []} | having(**{name: (native(f"Agent.{name}"), NOBODY) for name in _PROGRAMS})
+    return {"startup": START, CONTEXTS: {}, ANSWERED: [], TICKS: {}} | having(**{name: (native(f"Agent.{name}"), NOBODY) for name in _PROGRAMS})
 
 
 INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, program in (_PROGRAMS | {RENEW: _renew}).items()}

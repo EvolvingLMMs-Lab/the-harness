@@ -14,8 +14,8 @@ tick. If the item is not on the blackboard, the judgment does not hold, whatever
 
 An action is one of three: `{"kind": "call", "path", "program", "arguments"}` calls a program; `{"kind": "wake", "before": [{"path",
 "program", "arguments"}, ...]}` calls programs one after another and then wakes the model; `{"kind": "nothing"}`. The calls before a wake
-are where a node writes to the context (`context`): CHOICE, REPLACEABLE, a Sequence of several nodes could do the same. What is
-written in an action that then does not wake the model is dropped with the end of that action.
+are where a node writes to the context (`context`): CHOICE, REPLACEABLE, a Sequence of several nodes does the same, as what is written stays until
+the end of the tick and is there for a node that wakes the model later in it. If none does, it is dropped then.
 
 A path in an action that does not begin with `/` goes from the current location of the Agent."""
 

@@ -78,7 +78,8 @@ class CommandTests(TerminalCase):
         self.became(ENDED, 2, exit_code=3, output="no such file\n")
         self.assertEqual(self.steps(before), [("/App", "receive"), (T, "receive")])
         app, terminal = self.w.executions(before)
-        self.assertEqual(terminal.result, {"kind": ENDED, "object": T, "command": 2})
+        self.assertEqual(terminal.result, {"kind": ENDED, "object": T, "command": 2, "read": {"number": 2}})
+        self.assertEqual(self.ask("read", **terminal.result["read"])["output"], "no such file\n")
         self.assertEqual([(change.how, change.path) for change in terminal.changed], [("changed", T)])
         self.assertEqual([one["state"] for one in self.content(T)["commands"]], ["started", "ended"])
         self.became(ENDED, 1, exit_code=0, output="done\n")
@@ -94,7 +95,7 @@ class CommandTests(TerminalCase):
             self.ask("execute", command="sleep 9", seconds=2)
             before = self.last()
             self.became(FAILED, number, **content)
-            self.assertEqual(list(self.w.executions(before))[-1].result, {"kind": FAILED, "object": T, "command": number})
+            self.assertEqual(list(self.w.executions(before))[-1].result, {"kind": FAILED, "object": T, "command": number, "read": {"number": number}})
             found = self.ask("read", number=number)
             self.assertEqual([found[name] for name in ("state", "exit_code", "output", "reason")],
                              ["failed", None, content.get("output", ""), content["reason"]])
@@ -281,7 +282,7 @@ class WorkspaceTests(TerminalCase):
             (P, given | {"number": 1, "command": f"in {P}", "place": PAPERS}), (F, given | {"number": 1, "command": f"in {F}", "place": FAR}),
             (T, given | {"number": 1, "command": f"in {T}"}), (P, given | {"number": 2, "command": f"in {P}", "place": PAPERS})])
         self.assertEqual(self.told(lambda: self.became(ENDED, 1, F, exit_code=3, output="far")),
-                         [{"kind": ENDED, "object": F, "command": 1, "component": "terminal"}])
+                         [{"kind": ENDED, "object": F, "command": 1, "read": {"number": 1}, "component": "terminal"}])
         self.became(FAILED, 1, P, reason="no")
         self.assertEqual({path: [one["state"] for one in self.ask("read", path)["commands"]] for path in (P, F, T)},
                          {P: ["failed", "started"], F: ["ended"], T: ["started"]})

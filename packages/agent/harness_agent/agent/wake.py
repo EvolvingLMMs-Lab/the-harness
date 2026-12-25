@@ -19,7 +19,7 @@ from harness_agent.world import ModelExecution, Refused, UnfinishedExecution
 class Reply:
     """What the model answers to a context: `calls`, each `{"path", "program", "arguments"}`, to be made in this order; or none. Bytes in the
     arguments are `{"$bytes": base64}`. One the model wrote so that it cannot be made has in `failed` why. The `text` it answers besides
-    has no effect."""
+    has no effect in the world; that there was some is recorded."""
 
     calls: Sequence[Mapping[str, Any]] = ()
     text: str = ""
@@ -64,6 +64,7 @@ class Wake:
     model_execution: ModelExecution | None = None  # the present or the last one
     begun: bool = False  # the world let the model execute
     answered: bool = False
+    said: bool = False  # the model gave text that is no call
     stopping: str = ""  # why it is to stop (`AgentExecutions.stop`)
     over: bool = False  # nothing is called any more
     calling: threading.Lock = field(default_factory=threading.Lock, repr=False)  # held for one call

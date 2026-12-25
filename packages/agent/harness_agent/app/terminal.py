@@ -22,7 +22,7 @@ The programs `execute` and `read` of the Terminal and of a workspace are for eve
 `{"number": number, "command": text, "seconds": number}`, a workspace also with its `place`; `object` is whichever of them sends it.
 External events for it: `ENDED`, the command was executed to its end, with the content `{"number": number, "exit_code": number, "output": text}`;
 and `FAILED`, it was not executed or it was stopped, as when its seconds were over, with `{"number": number, "reason": text}` and the `output` if
-there is some. What `receive` gives also has the number, as `command`.
+there is some. What `receive` gives also has the number, as `command`, and what `read` takes to give this command.
 
 Events about a workspace: `CONNECT`, a participant connected a place, with the content `{"place", "title", "system", "shell", "instructions"}`; and
 `DISCONNECT`, a participant disconnected the workspace that is the `object`. No program does either for an object of the world.
@@ -168,7 +168,7 @@ def _became(me: Any, kind: str, content: dict[str, Any]) -> dict[str, Any]:
     output, left_out = _shortened(output)
     commands[place] |= {"state": kind, "exit_code": code, "output": output, "left_out": left_out, "reason": reason}
     me.change(own | {"commands": commands})
-    return {"kind": kind, "object": me.path(), "command": content["number"]}
+    return {"kind": kind, "object": me.path(), "command": content["number"], "read": {"number": content["number"]}}
 
 
 # Programs of the Terminal.

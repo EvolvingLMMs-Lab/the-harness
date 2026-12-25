@@ -163,7 +163,7 @@ def _unsubscribe(me: Any, arguments: dict[str, Any]) -> None:
 
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     """Take what an external event brought. Gives its kind and the page or the subscription, for a new item with its number as
-    `item`. For an item that came before it gives None."""
+    `item` and what `read` of the subscription takes to give it. For an item that came before it gives None."""
     kind = value["kind"]
     if kind == KEPT and value["participant"] is None:
         kept = dict(value["content"])
@@ -179,7 +179,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     number = me.call(path, "receive", {"kind": kind, "content": value["content"]})
     if kind == SOURCE:
         return {"kind": kind, "object": path}
-    return None if number is None else {"kind": kind, "object": path, "item": number}
+    return None if number is None else {"kind": kind, "object": path, "item": number, "read": {"before": number + 1, "limit": 1}}
 
 
 def _participant_did(me: Any, value: dict[str, Any]) -> str | None:

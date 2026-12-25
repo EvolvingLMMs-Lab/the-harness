@@ -222,12 +222,13 @@ class CommandsCase:
         self.assertGreater(self.call(self.ada, path, "read")["instructions_time"], shown["instructions_time"])
 
         [without] = self.contexts(lambda: self.say("of nothing"))
-        self.assertTrue(without.endswith(f"What caused this wake: external event chat/message, about /App/{PERSON}/3, with the value 100."))
+        self.assertIn(f"What caused this wake: external event chat/message, about /App/{PERSON}/3, with the value 100.", without)
+        self.assertNotIn("The instructions of", without)
         for file in (folder / "CLAUDE.md", root / "AGENTS.md"):
             file.unlink()
         [nothing] = self.contexts(lambda: self.say("again", about=path))
-        nothing, without = ([line for line in text.splitlines() if "clock of the world" not in line] for text in (nothing, without))
-        self.assertEqual(nothing, [line.replace(f"{PERSON}/3", f"{PERSON}/4") for line in without])
+        self.assertIn(f"about /App/{PERSON}/4,", nothing)
+        self.assertNotIn("The instructions of", nothing)
 
 
     def test_a_wake_by_a_command_that_is_over_has_the_instructions(self):
@@ -411,7 +412,7 @@ class MessageTests(WorkspaceCase):
             links = staticmethod(lambda _path: {"self": "/a", "other": "/b", "again": "/b"})
             reads = staticmethod(lambda path, _program: {"instructions": f"Of {path}."})
 
-        self.assertEqual(context_module._instructions(Me, "/a"), ["The instructions of /a itself:\nOf /a.",
+        self.assertEqual(context_module._instructions(Me, "/a", set()), ["The instructions of /a itself:\nOf /a.",
                                                                   "The instructions of /b, to which /a contains a link:\nOf /b."])
 
 
