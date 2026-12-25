@@ -231,7 +231,7 @@ class NobodyChangesItTests(SignalCase):
         said = {name: {given: one["required"] for given, one in getattr(Own, name).parameters.items()} for name in ("strength", "received", "signals")}
         self.assertEqual(said, {"strength": {"path": False}, "received": {"path": True, "location": False},
                                 "signals": {"location": False, "limit": False, "offset": False}})
-        self.assertEqual(set(Own.wait.parameters), {"event", "program", "time", "object", "strength", "without"})
+        self.assertEqual(set(Own.wait.parameters), {"event", "program", "time", "object", "strength", "without", "together"})
 
 
 class OnlyInOneFileTests(unittest.TestCase):
@@ -420,6 +420,56 @@ class ArrivalTests(SignalCase):
         self.assertEqual(set(self.seen("/a")), {self.w.path(obj) for obj, _ in self.w.signals(self.w.resolve("/b"))} - {"/a", "/a/n", "/a/n/n"})
         self.do("/a", "with")
         self.assertNotIn("waits", self.w.content(self.w.resolve("/a")))
+
+    def test_what_arrives_by_one_change_can_have_the_program_executed_once(self):
+        together = having(note=NOTE, wait=source("me.wait('signal', 'note', together=True)"), move=source("return me.move(a['step'])"))
+        two = source("for name in ('x', 'y'):\n    me.create(name)")
+        self.begun(a=together, b=ANY | {"programs": ANY["programs"] | {"two": two}}, c=ANY)
+        self.do("/a", "wait"), self.do("/c", "wait")
+        given = lambda: [[one["value"]["object"]["path"] for one in given["events"]] for given in self.w.content(self.w.resolve("/a")).get("seen", [])]
+        self.do("/b", "two")
+        self.assertEqual((given(), self.seen("/c")), ([["/b/x", "/b/y"]], ["/b/x", "/b/y"]))  # the other has it executed for each
+        self.do("/b", "make", name="z")
+        self.assertEqual(given()[1:], [["/b/z"]])
+        self.do("/a", "move", step="b")
+        there = {self.w.path(obj): strength for obj, strength in self.w.signals(self.w.resolve("/b"))}
+        moved = self.w.content(self.w.resolve("/a"))["seen"][-1]["events"]
+        self.assertEqual({one["value"]["object"]["path"]: one["value"]["strength"] for one in moved}, there)
+        own = [path for path in given()[-1] if path != "/notes.txt" and not path.startswith("/src")]
+        self.assertEqual(own, ["/a", "/b", "/c", "/b/x", "/b/y", "/b/z"])  # in the order they were created
+        self.assertEqual(len(given()), 3)
+        with mock.patch("harness_agent.world.objects.TOGETHER", 4):  # more than one value holds: nothing is lost
+            self.do("/a", "move", step="..")
+        parts = given()[3:]
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(sorted(sum(parts, [])), sorted(self.w.path(obj) for obj, _ in self.w.signals(None)))
+
+    def test_what_arrives_with_an_external_event(self):
+        both = starting("me.wait('external event', 'note', together=True)\nme.wait('signal', 'note', together=True)", note=NOTE)
+        enter = starting("me.wait('external event', 'enter')", enter=source(
+            "for name in a['value']['new']:\n    me.create(name)\nreturn a['value']['told']"),
+                         again=source("me.wait('external event', 'enter', together=True)"))
+        self.begun(app=enter, both=both, signal=ANY)
+        self.do("/signal", "wait")
+        given = lambda: [[one["value"]["object"]["path"] if one["event"] == SIGNAL else one["value"] for one in given["events"]]
+                         for given in self.w.content(self.w.resolve("/both")).get("seen", [])]
+        self.w.event_occurred(EXTERNAL_EVENT, {"new": ["x", "y"], "told": "one"})
+        self.w.event_occurred(EXTERNAL_EVENT, {"new": [], "told": "two"})
+        self.w.event_occurred(EXTERNAL_EVENT, {"new": ["z"], "told": None})  # which says that nothing happened that concerns others
+        self.assertEqual(given(), [["one", "/app/x", "/app/y"], ["two"], ["/app/z"]])
+        self.assertEqual(self.seen("/signal"), ["/app/x", "/app/y", "/app/z"])
+        self.assertEqual((self.w._held, self.w._own.next_arrival()), (set(), None))
+        with self.assertRaisesRegex(WorldError, "at which it enters"):
+            execute(self.w, self.w.resolve("/app"), "again")
+
+    def test_what_is_held_for_an_execution_that_fails_arrives_by_itself(self):
+        note = "if a['events'][0]['event'] != 'signal':\n    raise ValueError('no')\nme.change(me.content() | {'seen': [a]})"
+        self.begun(app=starting("me.wait('external event', 'enter')", enter=source("me.create('n')\nreturn 1")),
+                   both=starting("me.wait('external event', 'note', together=True)\nme.wait('signal', 'note', together=True)", note=source(note)))
+        with self.assertLogs("harness_agent.world", "WARNING"):
+            self.w.event_occurred(EXTERNAL_EVENT)
+        [given] = self.w.content(self.w.resolve("/both"))["seen"]
+        self.assertEqual([one["value"]["object"]["path"] for one in given["events"]], ["/app/n"])
 
     def test_an_object_that_moves_near(self):
         self.begun(a=ANY, b=ANY, deep=ANY)

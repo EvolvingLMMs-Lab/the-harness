@@ -160,4 +160,4 @@ def _arrived(world: World, changes: Changes, around: Surroundings, before: Surro
     return found
 
 
-__all__ = ["Arrival", "Changes", "Creation", "arrivals"]
+__all__ = ["Arrival", "Changes", "Creation", "arrivals", "written"]

@@ -18,7 +18,7 @@ import stat
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
@@ -398,12 +398,28 @@ class WorldStore:
         for table, column in (("signals", "object"), ("seen", "object"), ("noted", "container")):
             self._db.executemany(f"DELETE FROM {table} WHERE {column} = ?", [(json.dumps(id),) for id in objects])
 
-    def keep_arrivals(self, arrived: list[tuple[str, dict[str, Any], dict[str, Any]]]) -> None:
-        self._db.executemany("INSERT INTO arrivals (object, wait, value) VALUES (?, ?, ?)",
-                             [(json.dumps(id), json.dumps(wait), json.dumps(value)) for id, wait, value in arrived])
+    def creation_numbers(self, objects: list[str]) -> dict[str, int]:
+        """Which creation that of each object was, of those of which it is known."""
+        found = {}
+        for start in range(0, len(objects), self.PAGE):
+            asked = [json.dumps(id) for id in objects[start:start + self.PAGE]]
+            with self._lock:
+                rows = self._db.execute(f"SELECT object, number FROM signals WHERE object IN ({', '.join('?' * len(asked))})", asked)
+                found |= {json.loads(id): number for id, number in rows}
+        return found
 
-    def next_arrival(self) -> tuple[int, str, dict[str, Any], dict[str, Any]] | None:
-        row = self._row("SELECT number, object, wait, value FROM arrivals ORDER BY number LIMIT 1")
+    def keep_arrival(self, object: str, wait: dict[str, Any], value: Any) -> int:
+        """What a wait has a program executed for once: the value of a signal, or of a wait `together` a list of them. Gives its number."""
+        return self._db.execute("INSERT INTO arrivals (object, wait, value) VALUES (?, ?, ?)",
+                                (json.dumps(object), json.dumps(wait), json.dumps(value))).lastrowid
+
+    def next_arrival(self, held: Collection[int] = ()) -> tuple[int, str, dict[str, Any], Any] | None:
+        """The first that is left, but for those with the numbers that are `held`: looked at only when no change is under way, as one
+        that is can add to both."""
+        with self._lock:
+            held = tuple(held)
+            row = self._row(f"SELECT number, object, wait, value FROM arrivals WHERE number NOT IN ({', '.join('?' * len(held))}) "
+                            "ORDER BY number LIMIT 1", *held)
         return None if row is None else (row[0], *map(json.loads, row[1:]))
 
     def take_arrival(self, number: int) -> bool:
