@@ -442,6 +442,27 @@ class _LifeWorldMixin:
                 return execution.number
         return self._last_execution()
 
+    # Showing it.
+
+    def world_view(self, path: str = "/", *, offset: int = 0, limit: int = LISTED) -> dict[str, Any] | None:
+        """An object as it is, for a frontend; the top level has neither programs nor content. None if no world is open. Executes
+        nothing."""
+        with self._world_lock:
+            world = self.world
+            if world is None:
+                return None
+            obj = world.resolve(path)
+            names, after = _part([name for name, _ in world.components(obj)], offset, limit)
+            view = {"path": world.path(obj), "objects": names, "next": after, "programs": [], "content": {}}
+            if obj is None:
+                return view
+            view["programs"] = world.programs(obj)
+            if obj.backend == "workspace":
+                size = os.path.getsize(self._world_workspace / obj.key)
+                if size > SHOWN_FILE:
+                    return view | {"content": {"data": f"... [{size} bytes]"}}
+            return view | {"content": _shown(shortened(world.content(obj)))}
+
 
 def _part(names: list[str], offset: Any, limit: Any) -> tuple[list[str], int | None]:
     """So many names from the one with this number on, and the number of what follows, None if nothing does."""

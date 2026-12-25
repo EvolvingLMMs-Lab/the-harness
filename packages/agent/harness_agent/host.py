@@ -2495,6 +2495,23 @@ def showcase(server, body):
     raise Problem(f"unknown showcase action {action!r}", "use publish or remove", code="no_action")
 
 
+def world(server, body):
+    """GET {identity, path?, offset?, limit?}: an object of the agent's world (default: the top level) as it is: its path, the names
+    of the objects in it from the `offset`th on (`next`: the offset of what follows), its programs and its content, long
+    values cut short. Executes nothing."""
+    from harness_agent.world import WorldError
+
+    found = _life(server, body)
+    try:
+        asked = {name: int(_one(body[name])) for name in ("offset", "limit") if _one(body.get(name)) is not None}
+        view = found.world_view(str(_one(body.get("path")) or "/"), **asked)
+    except (WorldError, ValueError) as err:
+        raise Problem(str(err), "give the path of an object, such as /App", code="no_object") from None
+    if view is None:
+        raise Problem("the world of this agent is not open", "the-harness host restart opens it", code="no_world")
+    return {"identity": found.identity.id, **view}
+
+
 def feeds(server, body):
     """GET {scope?, identity?, id?, limit?}: list subscribed world feeds and recent items.
     Defaults to `scope='shared'` (Commons-wide shared subscriptions; `identity` optional).
@@ -3037,7 +3054,7 @@ def artifact_preview(server, body):
 
 
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "access": access, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "pulse": pulse, "find": find, "react": react, "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "feeds": feeds, "opened": opened,
+       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "pulse": pulse, "find": find, "react": react, "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "feeds": feeds, "world": world, "opened": opened,
        "queue": queue, "stop": stop, "background/stop": background_stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}
