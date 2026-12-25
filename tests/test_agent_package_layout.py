@@ -65,7 +65,7 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     }),
     "safety": frozenset({"approvals", "keys", "contribute", "novelty"}),
     "world": frozenset({"objects", "backends", "programs", "events", "sandbox"}),
-    "app": frozenset({"storage", "component", "exchange", "initial_state", "chat"}),
+    "app": frozenset({"storage", "component", "exchange", "initial_state", "chat", "calendar"}),
     "identity": frozenset({"presets", "cards", "take", "commands", "titles", "optimize"}),
 }
 
@@ -81,7 +81,7 @@ MOVED_TO_SUBPKG: dict[str, str] = {
     mod: subpkg
     for subpkg, mods in EXPECTED_SUBPACKAGES.items()
     for mod in mods
-    if mod not in SUBPKG_ONLY_MODULES
+    if mod not in SUBPKG_ONLY_MODULES and subpkg != "app"  # which is new, and has names that `places` has too
 }
 
 
