@@ -727,7 +727,14 @@ class OpenAIResponsesRuntimeIntegrationTests(unittest.TestCase):
                 "usage": {"input_tokens": 12, "output_tokens": 4},
             }
 
-        title = complete_title_from_config(cfg, "Help me configure OpenAI Responses API", transport=fake_transport)
+        import tempfile
+        import time
+
+        from harness_agent.world import Model
+
+        with tempfile.TemporaryDirectory() as folder:  # a title is an execution of the world's model like any other
+            title = complete_title_from_config(cfg, "Help me configure OpenAI Responses API", transport=fake_transport,
+                                               world_model=Model(folder, clock=time.time))
         self.assertEqual(title, "Responses API Setup")
         self.assertEqual(len(seen), 1)
         self.assertNotIn("stream", seen[0])
