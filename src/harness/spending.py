@@ -280,18 +280,12 @@ def line(spent: dict) -> str:
 
 def quota_rows(quota: dict, zh: bool = False) -> list[tuple[str, str]]:
     """The quota of an agent's model (the agent package's world.Model.change) as every frontend shows it: the
-    name and value of its 24 hour limit, what is left, and the provider when it refuses."""
-    def at(when):
-        return "" if when is None else time.strftime(" · %H:%M", time.localtime(when))
-
-    limit = quota.get("limit")
-    rows = [("24 小时上限" if zh else "24-hour limit",
+    name and value of its 24 hour limit, and what is left with the time when the model can execute again."""
+    limit, when = quota.get("limit"), quota.get("next")
+    at = "" if when is None else time.strftime(" · %H:%M", time.localtime(when))
+    return [("24 小时上限" if zh else "24-hour limit",
              ("不限" if zh else "No limit") if limit is None else f"${limit:g}"),
-            ("剩余" if zh else "Left", f"{quota.get('left', 0)}%{at(quota.get('next'))}")]
-    if quota.get("refused"):
-        rows.append(("服务商" if zh else "Provider",
-                     ("已达上限" if zh else "Limit reached") + at(quota.get("refused_until"))))
-    return rows
+            ("剩余" if zh else "Left", f"{quota.get('left', 0)}%{at}")]
 
 
 def span_lines(span: dict, titles: dict | None = None) -> list[str]:

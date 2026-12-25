@@ -69,16 +69,16 @@ test('an unavailable life state offers retry instead of an actionable switch', a
 test('the quota has one field, a button that fills it up, and what is left', async () => {
     const { setLanguage } = await import('./i18n.js')
     setLanguage('en')
-    const quota = { limit: 10, left: 62, next: null, refused: false, refused_until: null }
+    const quota = { limit: 10, left: 62, next: null }
     globalThis.fetch = async (url) => Response.json(String(url).includes('usage') ? { quota } : { paused: false, paused_own: false })
     let html = await draw(ctx)
     assert.match(html, /data-quota-limit value="10"/)
     assert.match(html, /Left<\/b>[\s\S]*?>62%</)
     assert.doesNotMatch(html, /Provider|Daily|Reserve/)
-    Object.assign(quota, { limit: null, left: 0, refused: true })
+    Object.assign(quota, { limit: null, left: 100 })
     html = await draw(ctx)
     assert.match(html, /data-quota-limit value="" placeholder="No limit"/)
-    assert.match(html, /Provider<\/b>[\s\S]*?>Limit reached</)
+    assert.doesNotMatch(html, /data-quota-fill/)      // there is nothing to fill up
     setLanguage('system')
 })
 test('a limit that is none is not sent, and a change shows what is left after it', async () => {
@@ -89,7 +89,7 @@ test('a limit that is none is not sent, and a change shows what is left after it
     const pane = { querySelectorAll: () => [], querySelector: (s) => ({ '[data-quota-limit]': input, '[data-quota-left]': left })[s] }
     globalThis.fetch = async (_url, init) => {
         const body = JSON.parse(init.body); sent.push(body)
-        return Response.json({ quota: { limit: body.limit ?? null, left: 100, next: null, refused: false, refused_until: null } })
+        return Response.json({ quota: { limit: body.limit ?? null, left: 100, next: null } })
     }
     wire({ id: 'default', app: { refresh() {} } }, pane)
     input.value = '0'

@@ -804,7 +804,7 @@ async function quota() {
     const { quota: now } = (await get('/api/agent/usage', { identity: app.identity.id })) || {}
     const box = $('.pc-budget')
     if (!box) return
-    box.hidden = !now || (now.limit == null && !now.refused)
+    box.hidden = !now || now.limit == null
     if (box.hidden) return
     const text = quotaText(now, language() === 'zh')
     box.querySelector('i').style.width = `${now.left}%`

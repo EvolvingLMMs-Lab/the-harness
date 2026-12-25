@@ -26,7 +26,6 @@ from harness_agent.world import model as module
 
 HOUR, DAY = 3600.0, 86400.0
 CHAT = SimpleNamespace(model="m", provider="test", base_url=None, prices={})
-AGENT = SimpleNamespace(agent="acp:one", model="default", prices={})
 
 
 class Clocked(unittest.TestCase):
@@ -55,8 +54,7 @@ class QuotaTests(Clocked):
         for _ in range(30):
             self.use(1000.0)
         self.assertEqual(self.model.remaining(), Remaining(100, 999, 999.0))
-        self.assertEqual(self.model.change(), {"limit": None, "left": 100, "next": None, "refused": False,
-                                               "refused_until": None})
+        self.assertEqual(self.model.change(), {"limit": None, "left": 100, "next": None})
 
     def test_what_is_kept_comes_back_and_lets_begin(self):
         self.model.change(limit=6)     # $2 are kept at most, $4 come back in 24 hours
@@ -210,45 +208,6 @@ class QuotaTests(Clocked):
         self.use(2.0)
         self.assertEqual((other.remaining().left, going.stopped), (0, "quota"))
 
-    def test_a_provider_at_its_limit_is_not_asked_until_it_is_over(self):
-        def fail(error, chat=AGENT):
-            execution = self.model.begin(chat)
-            self.assertIsNotNone(execution)
-            self.model.report(execution, {"cost_usd": 0.0}, finished=True, error=error)
-
-        fail("You've hit your limit")
-        self.assertEqual(self.model.remaining(), Remaining(0, 0, 0.0))      # the only one there is
-        self.assertEqual(self.model.change(), {"limit": None, "left": 0, "next": None, "refused": True, "refused_until": None})
-        self.assertIsNone(self.model.begin(AGENT))
-        for minutes in (15, 30, 60, 60):          # it does not say when: longer each time
-            self.now += minutes * 60 - 1
-            self.assertIsNone(self.model.begin(AGENT))
-            self.now += 1
-            fail("usage limit reached")
-        self.now += HOUR
-        execution = self.model.begin(AGENT)
-        self.model.report(execution, {"cost_usd": 0.1}, finished=True)      # it answers: from the start again
-        fail(RuntimeError("Provider HTTP 429: weekly limit, try again in 2 hours"))
-        self.assertEqual(self.model.change()["refused_until"], self.now + 2 * HOUR)
-        # Another provider goes on, and the one refused does not make the quota read 0.
-        self.use(0.1)
-        self.assertEqual(self.left(), 100)
-        self.model.change(fill=True)
-        self.assertIsNotNone(self.model.begin(AGENT))
-
-    def test_a_crowd_is_no_limit_until_it_lasts(self):
-        crowd = "Provider HTTP 429: rate limit reached for requests, please try again in 20s"
-        for error in (crowd, "Provider HTTP 529: overloaded"):
-            self.model.report(self.model.begin(CHAT), {"cost_usd": 0.0}, finished=True, error=error)
-        self.assertEqual(self.left(), 100)
-        self.model.report(self.model.begin(CHAT), {"cost_usd": 0.0}, finished=True, error=crowd)
-        self.assertEqual(self.left(), 0)
-        self.model.change(fill=True)
-        for error in ("invalid api key", "context length exceeded: maximum context limit is 200000", "connection reset"):
-            for _ in range(4):
-                self.model.report(self.model.begin(CHAT), {"cost_usd": 0.0}, finished=True, error=error)
-        self.assertEqual(self.left(), 100)
-
     def test_whoever_runs_the_world_stops_one_execution_or_all(self):
         stopped = []
         one, two = (self.model.begin(CHAT, on_stop=lambda name=name: stopped.append(name)) for name in ("one", "two"))
@@ -347,14 +306,18 @@ class CompleteTests(Clocked):
         self.assertIsInstance(failed[1], Preempted)
         self.assertAlmostEqual(self.model._now()[0]["there"], 2 - 0.05, places=2)
 
-    def test_what_refuses_is_heard_from_the_error_of_the_call(self):
-        def transport(*_a, **_k):
-            raise RuntimeError("Provider HTTP 402: insufficient credits")
-
-        with self.assertRaisesRegex(RuntimeError, "402"):
-            self.model.complete(self.chat(transport), "", [])
-        with self.assertRaises(SpendingLimit):
-            self.model.complete(self.chat(transport), "", [])
+    def test_a_provider_that_refuses_ends_the_execution_and_no_more(self):
+        """When to ask it again is for whoever asks: here nothing is held back, however often it refuses."""
+        self.model.change(limit=6)
+        for error in ("Provider HTTP 402: insufficient credits", "You've hit your usage limit, try again in 2 hours",
+                      "Provider HTTP 429: rate limit reached") * 3:
+            refusing = SimpleNamespace(prices={}, complete=mock.Mock(side_effect=RuntimeError(error)))
+            with self.assertRaisesRegex(RuntimeError, error[:20]):
+                self.model.complete(refusing, "", [])
+            self.assertEqual(refusing.complete.call_count, 1)
+            self.assertEqual((self.left(), self.model._shared.running), (100, []))
+        self.model.change(limit=None)
+        self.assertEqual(self.model.change(), {"limit": None, "left": 100, "next": None})
 
 
 class WorldTests(Clocked):
@@ -490,7 +453,7 @@ class SourceTests(unittest.TestCase):
             self.assertFalse(word in text, word)
         import inspect
         self.assertEqual(list(inspect.signature(Model.begin).parameters), ["self", "chat", "on_stop"])
-        self.assertEqual(list(inspect.signature(Model.report).parameters), ["self", "execution", "usage", "finished", "error"])
+        self.assertEqual(list(inspect.signature(Model.report).parameters), ["self", "execution", "usage", "finished"])
 
     def test_it_has_no_timer_no_thread_and_reads_no_time_of_the_system(self):
         for node in ast.walk(ast.parse(self.FILE.read_text(encoding="utf-8"))):

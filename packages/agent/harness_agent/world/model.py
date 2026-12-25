@@ -28,7 +28,6 @@ from __future__ import annotations
 import inspect
 import json
 import math
-import re
 import threading
 import weakref
 from collections.abc import Callable, Mapping
@@ -53,9 +52,6 @@ MINUTE_PRICE = 0.05               # of an execution that tells no tokens
 UNKNOWN_PRICES = (4.0, 5.0, 0.40, 20.0)  # per million tokens: new input, written to the cache, read from it, output
 LOCAL_PRICES = (0.10, 0.10, 0.01, 0.50)  # of a model on this computer or this network
 CACHE_SHARES = (1.25, 0.10)       # of the input price: writing the cache, reading it, where no price of it is known
-REFUSED_MINUTES = (15, 30, 60)    # how long a provider at its limit is not asked, when it does not say
-CROWDED_TIMES = 3                 # the failures in a row after which a provider is taken to be at its limit
-LONG_WAIT = 600                   # seconds a provider asks to wait from which on it is a limit, not a crowd
 
 DAY = 86400.0
 MOST = 999
@@ -73,10 +69,10 @@ class ModelExecution:
     """One execution that `Model.begin` let begin. `stopped` is why it has to end, "" as long as it may go on:
     "quota", "paused" or "stopped"."""
 
-    __slots__ = ("chat", "route", "started", "held", "used", "on_stop", "stopped", "finished")
+    __slots__ = ("chat", "started", "held", "used", "on_stop", "stopped", "finished")
 
-    def __init__(self, chat: Any, route: str, started: float, held: float, on_stop: Callable[[], Any] | None) -> None:
-        self.chat, self.route, self.started, self.held, self.on_stop = chat, route, started, held, on_stop
+    def __init__(self, chat: Any, started: float, held: float, on_stop: Callable[[], Any] | None) -> None:
+        self.chat, self.started, self.held, self.on_stop = chat, started, held, on_stop
         self.used, self.stopped, self.finished = 0.0, "", False
 
 
@@ -111,43 +107,32 @@ class Model:
     # The four operations.
 
     def begin(self, chat: Any, *, on_stop: Callable[[], Any] | None = None) -> ModelExecution | None:
-        """Let one execution of `chat` begin, or None when it must not. `chat` tells where it goes and what it costs
-        (a ChatModel, or anything with `model`, `agent`, `base_url`, `prices`). `on_stop()` is called, in the thread
+        """Let one execution of `chat` begin, or None when it must not. `chat` tells what it costs (a ChatModel, or
+        anything with `base_url` and `prices`). `on_stop()` is called, in the thread
         of whoever stops it, once the execution has to end before it is finished."""
-        route = _route(chat)
         with self._changing() as (state, now):
-            if state["paused"] or _refused(state, route, now):
+            if state["paused"]:
                 return None
             held = 0.0
             if state["limit"] is not None:
                 held = _start(state)
                 if self._free(state) < held:
                     return None
-            row = state["routes"].setdefault(route, {"used": now})
-            if now - row["used"] > DAY / 24:
-                row["used"] = now
-            execution = ModelExecution(chat, route, now, held, on_stop)
+            execution = ModelExecution(chat, now, held, on_stop)
             self._shared.running.append(execution)
             return execution
 
-    def report(self, execution: ModelExecution, usage: Mapping[str, Any] | None = None, *, finished: bool = False,
-               error: Any = None) -> bool:
+    def report(self, execution: ModelExecution, usage: Mapping[str, Any] | None = None, *, finished: bool = False) -> bool:
         """Take what an execution has used up to now, and answer whether it may go on. `usage` has what is known of
         `cost_usd` (what it cost, or would at list prices), `input_tokens` (all of them) with `cached_tokens` and
         `cache_write_tokens` among them, `output_tokens` and `seconds`; the whole execution's each time, not what is
-        new. `finished` settles it, however it ended. `error` is what ended it, if a failure did: a provider that is
-        at its limit is not asked again before it is said to be over."""
-        going = self._take(execution, usage, finished)
-        if finished and (error is not None or not execution.stopped):
-            self._heard(execution.route, error)
-        return going
+        new. `finished` settles it, however it ended: when to ask again after a failure is for whoever asks."""
+        return self._take(execution, usage, finished)
 
     def remaining(self) -> Remaining:
         """What is left now."""
         with self._shared.lock:
-            state, now = self._now()
-            if _all_refused(state, now):
-                return Remaining(0, 0, 0.0)
+            state, _now = self._now()
             if state["limit"] is None:
                 return Remaining(100, MOST, float(MOST))
             free, usual = self._free(state), _usual(state)
@@ -159,8 +144,7 @@ class Model:
     def change(self, *, limit: float | None = NOT_GIVEN, fill: bool = False) -> dict[str, Any]:
         """What whoever runs the world does to the quota: set the 24 hour `limit` (None: no limit), or `fill` it up.
         With neither nothing is changed. Gives what a settings page shows: {limit, left (0 to 100), next (when the
-        model can execute again, None if it can now), refused (whether the provider refuses), refused_until (None
-        when it did not say)}."""
+        model can execute again, None if it can now)}."""
         if limit is not NOT_GIVEN:
             if limit is not None:
                 if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not LIMITS[0] <= limit <= LIMITS[1]:
@@ -172,18 +156,11 @@ class Model:
         if fill:
             with self._changing() as (state, _now):
                 state["there"] = _most(state)
-                for route in state["routes"].values():
-                    _clear(route)
         with self._shared.lock:
             state, now = self._now()
-            left, free = self.remaining().left, self._free(state)
-            refused = _all_refused(state, now)
-            until = [route["until"] for route in state["routes"].values() if refused and route.get("until", 0) > now
-                     and route.get("told")]
-            lacking = _start(state) - free
-            return {"limit": state["limit"], "left": left,
-                    "next": now + lacking / _per_second(state) if state["limit"] is not None and lacking > 0 else None,
-                    "refused": refused, "refused_until": min(until) if until else None}
+            lacking = _start(state) - self._free(state)
+            return {"limit": state["limit"], "left": self.remaining().left,
+                    "next": now + lacking / _per_second(state) if state["limit"] is not None and lacking > 0 else None}
 
     # Whoever runs the world stops executions.
 
@@ -241,19 +218,14 @@ class Model:
         except BaseException as error:
             if not execution.finished:
                 self._take(execution, _of_failure(error), True)
-            if isinstance(error, SpendingLimit):
-                raise
             if isinstance(error, Preempted) and execution.stopped in ("quota", "paused"):
                 raise SpendingLimit() from None
-            if isinstance(error, Exception):
-                self._heard(execution.route, error)
             raise
         if not execution.finished:
             usage = dict(getattr(reply, "usage", None) or {})
             if getattr(reply, "seconds", None):
                 usage.setdefault("seconds", reply.seconds)
             self._take(execution, usage, True)
-        self._heard(execution.route, None)
         return reply
 
     # How it is computed.
@@ -278,24 +250,6 @@ class Model:
                 if used > 0:
                     state["recent"] = [*state["recent"], [round(used, 8), round(seconds, 2)]][-RECENT:]
         return not finished and not execution.stopped
-
-    def _heard(self, route: str, error: Any) -> None:
-        """Learn from how a route answered whether its provider is at its limit."""
-        limit, wait = (False, None) if error is None else _refusal(error)
-        crowded = limit is None
-        with self._changing() as (state, now):
-            row = state["routes"].setdefault(route, {"used": now})
-            if error is None:
-                _clear(row)
-                return
-            if crowded:
-                row["crowded"] = int(row.get("crowded") or 0) + 1
-                limit = row["crowded"] >= CROWDED_TIMES
-            if not limit:
-                return
-            times = int(row.get("refused") or 0)
-            row.update(refused=times + 1, told=wait is not None, crowded=0,
-                       until=now + (wait or 60 * REFUSED_MINUTES[min(times, len(REFUSED_MINUTES) - 1)]))
 
     @staticmethod
     def _limit(state: dict[str, Any], limit: float | None) -> None:
@@ -346,8 +300,6 @@ class Model:
         now = float(self._clock())
         kept = self._read() if kept is None else kept
         state = {"limit": None, "there": 0.0, "at": now, "recent": [], "paused": False, **kept}
-        state["routes"] = {route: dict(row) for route, row in (kept.get("routes") or {}).items()
-                           if now - row.get("used", now) < DAY or row.get("until", 0) > now}
         if state["limit"] is not None:
             passed = max(0.0, now - state["at"])
             state["there"] = min(_most(state), state["there"] + passed * _per_second(state))
@@ -405,53 +357,6 @@ def _worth(chat: Any, usage: Mapping[str, Any]) -> float | None:
         prices = LOCAL_PRICES if spending.local(getattr(chat, "base_url", None) or getattr(chat, "url", None)) \
             else UNKNOWN_PRICES
     return sum(tokens * price for tokens, price in zip((new, written, read, output), prices)) / 1e6
-
-
-def _route(chat: Any) -> str:
-    """Whom an execution goes to: the agent, or the provider at its address."""
-    agent = getattr(chat, "agent", None)
-    if agent:
-        return str(agent)
-    name = getattr(chat, "provider_id", None) or getattr(chat, "provider", None) or ""
-    return f"{name} {getattr(chat, 'base_url', None) or ''}".strip() or "model"
-
-
-def _refused(state: Mapping[str, Any], route: str, now: float) -> bool:
-    return (state["routes"].get(route) or {}).get("until", 0) > now
-
-
-def _all_refused(state: Mapping[str, Any], now: float) -> bool:
-    return bool(state["routes"]) and all(_refused(state, route, now) for route in state["routes"])
-
-
-def _clear(route: dict[str, Any]) -> None:
-    for key in ("until", "told", "refused", "crowded"):
-        route.pop(key, None)
-
-
-_LIMIT = re.compile(
-    r"\b(usage|session|weekly|monthly|daily|hourly|5[- ]hour|plan('s)?|spend(ing)?)\s+(\w+\s+)?limit\b|hit your (\w+\s+)*limit"
-    r"|out of (usage|credits?)|insufficient[_ ](quota|credits?|funds|balance)|exceeded your (current )?quota"
-    r"|\bHTTP 402\b|payment required|credit balance is too low", re.IGNORECASE)
-_CROWD = re.compile(r"\bHTTP (429|529|503)\b|\b429\b|rate[-_ ]?limit|too many requests|overloaded|at capacity", re.IGNORECASE)
-_WAIT = (re.compile(r"(?:try again|retry|wait|resets?)\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)", re.IGNORECASE),
-         re.compile(r"retry[-_ ]?after\s*[:=]?\s*(\d+(?:\.\d+)?)()", re.IGNORECASE))
-_SECONDS = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": DAY}
-
-
-def _refusal(error: Any) -> tuple[bool | None, float | None]:
-    """Whether an error says that a provider is at its limit (None: that it is crowded for a moment), and in how many
-    seconds it is over, if it says so."""
-    text, wait = str(error), getattr(error, "retry_after", None)
-    wait = float(wait) if isinstance(wait, (int, float)) and wait > 0 else None
-    for pattern in _WAIT:
-        if wait is None and (found := pattern.search(text)):
-            wait = float(found[1]) * _SECONDS[(found[2] or "s").lower()] or None
-    if _LIMIT.search(text):
-        return True, wait
-    if _CROWD.search(text):
-        return (True, wait) if wait is not None and wait >= LONG_WAIT else (None, wait)
-    return False, wait
 
 
 def _of_failure(error: BaseException) -> dict[str, Any]:

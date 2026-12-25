@@ -77,9 +77,8 @@ class Ghost:
 
     def quota(self, **change) -> dict:
         """The quota of its model, one for all it does: {limit: the dollars at list prices it may use in 24
-        hours (None: no limit), left: 0 to 100, next: when the model can execute again (None: now), refused:
-        whether the provider is at its limit, refused_until}. `limit=DOLLARS` or None sets the limit,
-        `fill=True` fills it up (harness usage --limit, --fill)."""
+        hours (None: no limit), left: 0 to 100, next: when the model can execute again (None: now)}.
+        `limit=DOLLARS` or None sets the limit, `fill=True` fills it up (harness usage --limit, --fill)."""
         return self._client().quota(**change)
 
     def settings(self) -> dict:

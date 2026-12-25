@@ -330,8 +330,8 @@ export function reconcileOptimizeSessionItems(sessionItems, freshItems) {
     return out
 }
 
-// The quota of an agent's model as every page shows it ({limit, left, next, refused, refused_until} of
-// /api/agent/usage; times in seconds): what is left, and the provider when it refuses ('' when it does not).
+// The quota of an agent's model as every page shows it ({limit, left, next} of /api/agent/usage,
+// `next` in seconds): the limit, and what is left with the time when the model can execute again.
 export function quotaText(quota, zh = false) {
     const at = (seconds) => {
         if (seconds == null) return ''
@@ -341,7 +341,6 @@ export function quotaText(quota, zh = false) {
     return {
         limit: quota.limit == null ? (zh ? '不限' : 'No limit') : `$${quota.limit}`,
         left: `${quota.left}%${at(quota.next)}`,
-        provider: quota.refused ? (zh ? '已达上限' : 'Limit reached') + at(quota.refused_until) : '',
     }
 }
 

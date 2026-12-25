@@ -493,7 +493,7 @@ class AcpSession(Session):
             self.next_prompt = (text, prompt)
             self._cancel()
 
-    def _report(self, used=None, *, finished=False, error=None):
+    def _report(self, used=None, *, finished=False):
         """Say what the turn used so far; when the quota runs out the world calls cancel()."""
         execution = self.execution
         if execution is None:
@@ -506,7 +506,7 @@ class AcpSession(Session):
             "input_tokens": int(used.get("inputTokens") or 0) + read + written, "cached_tokens": read,
             "cache_write_tokens": written, "output_tokens": int(used.get("outputTokens") or 0),
             **({"cost_usd": self.cost - self.cost_began} if self.cost > self.cost_began else {}),
-            "seconds": time.monotonic() - self.began}, finished=finished, error=error)
+            "seconds": time.monotonic() - self.began}, finished=finished)
 
     def cancel(self):
         with self.lock:
@@ -558,11 +558,11 @@ class AcpSession(Session):
                 if next_prompt is not None:
                     self._start_turn(*next_prompt)
         except Exception as error:
-            self._report(finished=True, error=error)
+            self._report(finished=True)
             self.fail(error)
 
     def disconnected(self, reason):
-        self._report(finished=True, error=reason)
+        self._report(finished=True)
         with self.lock:
             if not self.ended:
                 self.trace.emit("external_connection", connected=False, reason=reason)

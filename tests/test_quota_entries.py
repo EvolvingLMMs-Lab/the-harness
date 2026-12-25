@@ -74,6 +74,8 @@ def prompt(ident, sid, text):
     with open(log, "a", encoding="utf-8") as out:
         out.write(json.dumps(text) + "\n")
     cost = 0.0
+    if "LIMIT" in text:
+        return send({"id": ident, "error": {"code": -32000, "message": "You've hit your usage limit, try again in 2 hours"}})
     if "SLOW" in text:
         while sid not in cancelled:
             cost += 0.05
@@ -558,6 +560,13 @@ class AcpTests(Entries):
         self.none_then_some(self.model, lambda: self.turn(run, "hello"), lambda: len(self.prompts()))
         self.assertEqual([reason for reason, _ in run.ends], ["spending", "reply"])
         self.assertIsInstance(run.ends[0][1], SpendingLimit)
+
+    def test_an_agent_whose_provider_refuses_is_asked_again_with_the_next_message(self):
+        for asked in (1, 2, 3, 4):      # a run that failed is over: the next message has one of its own
+            self.assertEqual(self.turn(self.conversation(f"run-{asked}"), "LIMIT")[0], "error")
+            self.assertEqual(len(self.prompts()), asked)
+        self.assertEqual((self.model.change()["left"], self.model._shared.running), (100, []))
+        self.assertEqual(self.turn(self.conversation(), "hello"), ("reply", "said"))
 
     def test_a_message_put_in_while_a_turn_goes_on(self):
         run = self.conversation()

@@ -12,12 +12,12 @@ const kind = (k) => (KIND[k] ? tt(KIND[k][0], KIND[k][1]) : k)
 
 const LIMIT = () => tt('24 小时上限', '24-hour limit')
 
-// What of the quota changes by itself or by a change: the rows below the limit.
+// What of the quota changes by itself or by a change: the row below the limit.
 function quotaRows(quota) {
     const text = quotaText(quota, language() === 'zh')
     const line = (name, value, more = '') => `<div class="sr"><div><b>${name}</b></div><div class="ctl"><span class="ro">${esc(value)}</span>${more}</div></div>`
-    const fill = quota.limit == null && !quota.refused ? '' : `<button type="button" class="b" data-quota-fill>${tt('补满', 'Fill up')}</button>`
-    return line(tt('剩余', 'Left'), text.left, fill) + (text.provider ? line(tt('服务商', 'Provider'), text.provider) : '')
+    const fill = quota.limit == null ? '' : `<button type="button" class="b" data-quota-fill>${tt('补满', 'Fill up')}</button>`
+    return line(tt('剩余', 'Left'), text.left, fill)
 }
 
 function quotaSection(quota) {

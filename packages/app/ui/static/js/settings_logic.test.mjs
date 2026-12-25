@@ -308,14 +308,12 @@ test('shortenHomePath and reconcileOptimizeSessionItems support rename, move, an
     assert.equal(updatedSession[1].toLabel, '~/.harness/workspaces/Nova')
 })
 
-test('the quota is shown with the time only while nothing is left, and the provider only when it refuses', async () => {
+test('the quota is shown with the time only while nothing is left', async () => {
     const { quotaText, quotaLimit } = await import('./settings_logic.js')
     const at = new Date(2026, 0, 2, 14, 5).getTime() / 1000
-    const none = { limit: null, left: 100, next: null, refused: false, refused_until: null }
-    assert.deepEqual(quotaText(none), { limit: 'No limit', left: '100%', provider: '' })
-    assert.deepEqual(quotaText({ ...none, limit: 10, left: 0, next: at }, true), { limit: '$10', left: '0% · 14:05', provider: '' })
-    assert.equal(quotaText({ ...none, refused: true }).provider, 'Limit reached')
-    assert.equal(quotaText({ ...none, refused: true, refused_until: at }, true).provider, '已达上限 · 14:05')
+    const none = { limit: null, left: 100, next: null }
+    assert.deepEqual(quotaText(none), { limit: 'No limit', left: '100%' })
+    assert.deepEqual(quotaText({ ...none, limit: 10, left: 0, next: at }, true), { limit: '$10', left: '0% · 14:05' })
     assert.deepEqual(['', '  ', '1', '12.5', '1000'].map(quotaLimit), [null, null, 1, 12.5, 1000])
     assert.deepEqual(['0', '0.5', '1001', '-3', 'x'].map(quotaLimit), Array(5).fill(undefined))
 })

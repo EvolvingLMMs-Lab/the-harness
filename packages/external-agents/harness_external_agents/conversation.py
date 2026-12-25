@@ -2522,7 +2522,7 @@ class AcpConversationRun:
         self._prompt_began = self._prompt_reported = time.monotonic()
         self._prompt_cost = self._cost_total
 
-    def _report_prompt(self, answer: dict | None = None, *, finished: bool = False, error: Any = None) -> bool:
+    def _report_prompt(self, answer: dict | None = None, *, finished: bool = False) -> bool:
         """Say what the prompt used up to now, and hear whether it may go on. While it goes on this is said when the
         agent reported a cost, else every few seconds."""
         execution = self._execution
@@ -2541,7 +2541,7 @@ class AcpConversationRun:
             self._execution = None
         return self.world_model.report(
             execution, {**_prompt_tokens(answer), **({"cost_usd": cost} if cost > 0 else {}), "seconds": now - self._prompt_began},
-            finished=finished, error=error)
+            finished=finished)
 
     def _interrupted_as(self, execution: Any) -> tuple[str, Exception | None]:
         """How a turn that was cut short ended: for want of quota, or interrupted."""
@@ -2942,7 +2942,7 @@ class AcpConversationRun:
                 return
 
             except Exception as exc:
-                self._report_prompt(answer, finished=True, error=exc)
+                self._report_prompt(answer, finished=True)
                 self._flush_active_tools("failed")
                 if _is_poisoned_session_error(exc):
                     # Detach and purge the poisoned remote session ID so neither this retry nor
@@ -3243,9 +3243,6 @@ class AcpConversationRun:
         execution, answer = self._execution, None
         try:
             answer, text = self._plain_reply(shared.ensure_peer(), prompt_text)
-        except Exception as exc:
-            self._report_prompt(finished=True, error=exc)
-            raise
         finally:
             self._report_prompt(answer, finished=True)
         if execution is not None and execution.stopped in ("quota", "paused"):
@@ -3441,7 +3438,7 @@ def blank_complete_acp(
     deadline = time.monotonic() + max(1.0, float(timeout or 45.0))
     collector = _BlankAcpCollector(shared)
     sid: str | None = None
-    execution, used, failed = None, {}, None
+    execution, used = None, {}
     with tempfile.TemporaryDirectory(prefix="harness-blank-", ignore_cleanup_errors=True) as empty_cwd:
         peer = shared.ensure_peer()
         try:
@@ -3516,12 +3513,9 @@ def blank_complete_acp(
                 raise OSError(f"{agent} ended during blank completion: {lost_error}")
             used.update(_prompt_tokens(future.result(max(0.5, deadline - time.monotonic()))))
             return "".join(chunks).strip()
-        except Exception as exc:
-            failed = exc
-            raise
         finally:
             if execution is not None:
-                world_model.report(execution, {**used, "seconds": time.monotonic() - began}, finished=True, error=failed)
+                world_model.report(execution, {**used, "seconds": time.monotonic() - began}, finished=True)
             if sid is not None:
                 try:
                     shared.unregister(sid, close_remote=True)

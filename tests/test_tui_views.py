@@ -147,7 +147,7 @@ class CalendarViewTests(unittest.IsolatedAsyncioTestCase):
 
 class UsageTests(unittest.TestCase):
     TODAY = {"date": "2026-11-26", "cost_usd": 0.5, "own_usd": 0.1, "unpriced_calls": 3}
-    QUOTA = {"limit": 2.0, "left": 0, "next": 1798174800.0, "refused": False, "refused_until": None}
+    QUOTA = {"limit": 2.0, "left": 0, "next": 1798174800.0}
 
     def test_a_stretch_without_a_call_says_so(self):
         text = "\n".join(usage.rows({"today": self.TODAY, "quota": self.QUOTA, "days": [], "start": "2026-11-20", "end": "2026-11-26"}, "Last 7 days"))

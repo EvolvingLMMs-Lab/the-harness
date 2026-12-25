@@ -107,11 +107,11 @@ class TuiUsageParityTests(unittest.TestCase):
             "by_model": [{"model": "gemini-4", "basis": "plan", "cost_usd": 0.0, "plan_usd": 1.2, "calls": 50}],
             "by_task": [],
             "today": {"cost_usd": 0.0, "own_usd": 0.0},
-            "quota": {"limit": 10.0, "left": 62, "next": None, "refused": True, "refused_until": None},
+            "quota": {"limit": 10.0, "left": 62, "next": None},
         }
         lines = tui_usage.rows(answer, "近 7 天", lang="zh", tab="by_chat", hide_deleted=True, limit=10)
         text = "\n".join(lines)
-        self.assertEqual([line.split() for line in lines[:3]], [["24", "小时上限", "$10"], ["剩余", "62%"], ["服务商", "已达上限"]])
+        self.assertEqual([line.split() for line in lines[:2]], [["24", "小时上限", "$10"], ["剩余", "62%"]])
         self.assertIn("按对话 (12)", text)
         self.assertIn("还有 2 项", text)
         self.assertNotIn("Chat 1（已删）", text)
@@ -381,7 +381,7 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
             "by_model": [],
             "by_task": [],
             "today": {"date": "2026-11-30", "cost_usd": 0.0, "budget_available": False},
-            "quota": {"limit": None, "left": 100, "next": None, "refused": False, "refused_until": None},
+            "quota": {"limit": None, "left": 100, "next": None},
         }
         zh_lines = "\n".join(tui_usage.rows(acp_usage, "今天", lang="zh"))
         en_lines = "\n".join(tui_usage.rows(acp_usage, "Today", lang="en"))

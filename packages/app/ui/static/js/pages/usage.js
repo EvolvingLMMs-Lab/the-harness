@@ -51,11 +51,11 @@ function bars(days) {
 function quotaCard(quota) {
     if (!quota) return ''
     const text = quotaText(quota, language() === 'zh')
-    const name = quota.limit == null && !quota.refused ? '' : `${tt('剩余', 'Left')} · `
+    const name = quota.limit == null ? '' : `${tt('剩余', 'Left')} · `
     return `<div class="kpi kpi-budget"><div class="kpi-top"><b>${esc(name ? text.left : text.limit)}</b>`
         + `<button type="button" class="lb" data-act="settings" data-arg="budget">${quota.limit == null ? tt('设上限', 'Set limit') : tt('调整', 'Edit')}</button></div>`
         + (name ? `<div class="meter compact"><i style="width:${quota.left}%"></i></div>` : '')
-        + `<span>${name}${tt('24 小时上限', '24-hour limit')}${name ? ` ${esc(text.limit)}` : ''}${text.provider ? ` · ${tt('服务商', 'Provider')} ${esc(text.provider)}` : ''}</span></div>`
+        + `<span>${name}${tt('24 小时上限', '24-hour limit')}${name ? ` ${esc(text.limit)}` : ''}</span></div>`
 }
 
 function rowLabel(u, r) {

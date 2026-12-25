@@ -131,7 +131,7 @@ class ExternalAgent:
             if self._execution is None:
                 raise SpendingLimit()
 
-    def _report(self, *, finished: bool = False, error=None) -> None:
+    def _report(self, *, finished: bool = False) -> None:
         """Say what the turn used so far; when the quota runs out the world calls close()."""
         execution = self._execution
         if execution is None:
@@ -142,7 +142,7 @@ class ExternalAgent:
         for part in list(self._used.values()):
             for key, value in part.items():
                 usage[key] = usage.get(key, 0) + value
-        self.world_model.report(execution, usage, finished=finished, error=error)
+        self.world_model.report(execution, usage, finished=finished)
 
     def turn_done(self):
         self._report(finished=True)
@@ -411,7 +411,7 @@ class ExternalAgent:
 
     def _end(self, status: str, error: str | None = None) -> None:
         self._ended = True
-        self._report(finished=True, error=error)
+        self._report(finished=True)
         with self._asking:
             self._asking.notify_all()
         self.finished()

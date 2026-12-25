@@ -51,7 +51,7 @@ class UsageTests(Base):
                          [("main", "Main conversation", 2, 0.4)])
         self.assertEqual([(row["kind"], row["title"], row["cost_usd"]) for row in week["by_task"]],
                          [("task", "sort the photos", 0.01), ("learning", "Main conversation", 0.0)])
-        self.assertEqual(week["quota"], {"limit": None, "left": 100, "next": None, "refused": False, "refused_until": None})
+        self.assertEqual(week["quota"], {"limit": None, "left": 100, "next": None})
         # The month reaches the older day; a chat that is gone is said to be.
         month = Agent().usage("month")
         self.assertEqual((month["calls"]["total"], round(month["cost_usd"], 2), len(month["days"])), (5, 0.53, 30))

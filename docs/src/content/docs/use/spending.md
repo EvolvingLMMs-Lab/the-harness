@@ -15,8 +15,6 @@ your own, is checked against that one limit before it is sent, whoever it is for
 - When nothing is left, the model is not asked, and what is being answered at that moment is
   stopped. It can start again once a little has come back; **Left** then shows the time,
   as `0% · 14:20`.
-- A provider that refuses because a limit of its own is reached is not asked again for a while
-  either: **Provider** shows `Limit reached`, with the time when the provider gave one.
 
 What the model uses is measured in list prices:
 
