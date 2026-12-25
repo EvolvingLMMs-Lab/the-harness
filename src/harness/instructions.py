@@ -29,7 +29,7 @@ that message (runtime/task/run.py). Settings: instructions.load (all, user, off)
 from dataclasses import dataclass, field
 import fnmatch
 import os
-from pathlib import Path
+from pathlib import Path, PurePath
 import re
 
 from .paths import data
@@ -167,7 +167,7 @@ def _imported(path: Path, text: str, allowed, loaded: Loaded, root: Path | None,
     if depth > IMPORT_DEPTH:
         return entries
     for name in _imports(text):
-        target = Path(os.path.expanduser(name))
+        target = Path(os.path.expanduser(name)) if isinstance(path, Path) else type(path)(name).expanduser()
         target = (target if target.is_absolute() else path.parent / target).resolve()
         if target in seen or not target.is_file():
             continue
@@ -246,9 +246,10 @@ def _budget(entries: list[File], limit: int, loaded: Loaded, what: str) -> list[
 
 def load(folder, settings=None, *, user: bool = True) -> Loaded:
     """The instruction files a conversation working in `folder` (None: no folder) reads at its
-    start; `user` false: the project's only (another folder joining the conversation)."""
+    start; `user` false: the project's only (another folder joining the conversation). A folder on
+    another machine is given as a path that reads there (core.ssh.remote_path)."""
     settings = options(settings)
-    folder = Path(folder).expanduser().resolve() if folder else None
+    folder = (folder if isinstance(folder, PurePath) else Path(folder)).expanduser().resolve() if folder else None
     loaded = Loaded(folder=folder)
     if settings["load"] == "off":
         return loaded
@@ -280,7 +281,7 @@ def _walk(root: Path, folder: Path) -> list[Path]:
     if root == folder:
         return [folder]
     relative = folder.relative_to(root)
-    return [root, *(root / Path(*relative.parts[:index]) for index in range(1, len(relative.parts) + 1))]
+    return [root, *(root.joinpath(*relative.parts[:index]) for index in range(1, len(relative.parts) + 1))]
 
 
 def nested(folder, touched, settings, told: set) -> list[File]:

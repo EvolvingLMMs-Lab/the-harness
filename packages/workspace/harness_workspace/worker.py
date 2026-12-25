@@ -438,7 +438,10 @@ class WorkspaceEnvironment(BenchWorker):
     program_control_calls = frozenset({"tick", "cancel"})
     VIEWS = ()
 
-    def __init__(self, folder=None, artifacts=None, environment=None, ssh=None, ssh_client=None):
+    def __init__(self, folder=None, artifacts=None, environment=None, ssh=None, ssh_client=None, project=True):
+        """`project` false: the folder is only where commands are executed. Then no state of a repository is told, and the
+        records may be in it, as they are when it is the home folder or a whole disk."""
+        self.project = project
         self.ssh_spec = dict(ssh) if isinstance(ssh, dict) else None
         self.ssh_client = None
         self._owns_ssh_client = ssh_client is None
@@ -473,7 +476,7 @@ class WorkspaceEnvironment(BenchWorker):
             if not self.root.is_dir():
                 raise ValueError("folder must be an existing directory")
             self.artifacts = Path(artifacts or tempfile.mkdtemp(prefix="harness-artifacts-")).resolve()
-            if self.artifacts.is_relative_to(self.root):
+            if project and self.artifacts.is_relative_to(self.root):
                 raise ValueError("run evidence must be outside the target project")
             self.artifacts.mkdir(parents=True, exist_ok=True)
             self.evidence = Evidence(self.artifacts / "evidence")
@@ -493,7 +496,7 @@ class WorkspaceEnvironment(BenchWorker):
         self._cursor = EpisodeCursor()
         self._cursor.start(uuid.uuid4().hex)
         self.new_outcome()
-        self._git_info = None if self.ssh_spec else _git_snapshot(self.root, self.environment)
+        self._git_info = None if self.ssh_spec or not self.project else _git_snapshot(self.root, self.environment)
         msg = (f"Work in the remote SSH target {self.ssh_spec['target']}:{self.remote_root}."
                if self.ssh_spec else "Work in the bound target.")
         return Observation(self._cursor.episode_id, 0, msg, self._state(), {})

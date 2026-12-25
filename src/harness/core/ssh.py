@@ -17,13 +17,14 @@ import base64
 import glob
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 import queue
 import re
 import shutil
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
 from . import user_env
@@ -830,6 +831,21 @@ def _handle(req):
             out["path_exists"] = exists
             out["path_is_dir"] = is_dir
         return out
+    if m == "look":
+        found = []
+        for raw in p["paths"]:
+            row = {"exists": False, "file": False, "size": 0, "real": raw}
+            try:
+                cand = Path(raw)
+                row.update(real=str(cand.resolve()), exists=cand.exists(), file=cand.is_file())
+                if row["file"]:
+                    row["size"] = cand.stat().st_size
+                    if row["size"] <= p["limit"]:
+                        row["text"] = cand.read_bytes().decode("utf-8", errors="replace")
+            except OSError as err:
+                row["error"] = str(err)
+            found.append(row)
+        return {"found": found}
     if m == "browse":
         raw = p.get("path") or "~"
         target = _expand_path(raw)
@@ -1378,6 +1394,46 @@ class SshPool:
             self._clients.clear()
         for c in clients:
             c.close()
+
+
+def remote_path(client: SshClient, path: str, system: str, *, limit: int = 4 * 1024 * 1024) -> PurePath:
+    """A path on a remote machine that can be asked what is there, as far as `harness.instructions` asks a `Path`. What was
+    seen once is not looked at again. `look(paths)` sees many in one request; a file of more than `limit` bytes is not read."""
+    seen: dict[str, dict] = {}
+
+    class RemotePath(PureWindowsPath if system == "Windows" else PurePosixPath):
+        @staticmethod
+        def look(paths) -> None:
+            if new := [name for name in dict.fromkeys(map(str, paths)) if name not in seen]:
+                seen.update(zip(new, client.call("look", {"paths": new, "limit": limit})["found"]))
+
+        def _seen(self) -> dict:
+            self.look([self])
+            return seen[str(self)]
+
+        def exists(self) -> bool:
+            return self._seen()["exists"]
+
+        def is_file(self) -> bool:
+            return self._seen()["file"]
+
+        def stat(self):
+            return SimpleNamespace(st_size=self._seen()["size"])
+
+        def resolve(self):
+            return type(self)(self._seen()["real"])
+
+        def expanduser(self):
+            if not self.parts or self.parts[0] != "~":
+                return self
+            return type(self)(client.ensure_connected()["home"], *self.parts[1:])
+
+        def read_text(self, encoding: str = "utf-8", errors: str = "replace") -> str:
+            if "text" not in (found := self._seen()):
+                raise OSError(found.get("error") or f"{self} was not read")
+            return found["text"].replace("\r\n", "\n")
+
+    return RemotePath(path)
 
 
 POOL = SshPool()
