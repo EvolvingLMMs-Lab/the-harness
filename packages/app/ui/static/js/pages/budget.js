@@ -1,18 +1,66 @@
-// Settings › Budget & Autonomy (Identity): daily budget, reserve, unpriced call cap,
+// Settings › Budget & Autonomy (Identity): the 24-hour limit of the model and what is left of it,
 // autonomous mode, pause toggle, and connected workspaces with per-workspace autonomy.
-import { esc, tt, pauseOwnLabel } from '../i18n.js'
+import { esc, tt, pauseOwnLabel, language } from '../i18n.js'
 import { get, post } from '../api.js'
 import { on, dialog, closeDialog, press, confirm, said, toast, toggle, flash, row, mark, act, empty, lock } from '../ui.js'
+import { quotaText, quotaLimit } from '../settings_logic.js'
 
 export const identity = true
 let c = null
 const KIND = { folder: ['项目文件夹', 'Project folder'], browser: ['浏览器', 'Browser'], desktop: ['桌面', 'Desktop'] }
 const kind = (k) => (KIND[k] ? tt(KIND[k][0], KIND[k][1]) : k)
 
+const LIMIT = () => tt('24 小时上限', '24-hour limit')
+
+// What of the quota changes by itself or by a change: the row below the limit.
+function quotaRows(quota) {
+    const text = quotaText(quota, language() === 'zh')
+    const line = (name, value, more = '') => `<div class="sr"><div><b>${name}</b></div><div class="ctl"><span class="ro">${esc(value)}</span>${more}</div></div>`
+    const fill = quota.limit == null ? '' : `<button type="button" class="b" data-quota-fill>${tt('补满', 'Fill up')}</button>`
+    return line(tt('剩余', 'Left'), text.left, fill)
+}
+
+function quotaSection(quota) {
+    const head = `<div class="lg">${tt('模型额度', 'Model quota')}</div>`
+    if (!quota) return head + `<div class="sr"><div><b>${LIMIT()}</b></div><div class="ctl">${mark(tt('状态未知', 'Unknown'), 'none')}${act(tt('重试', 'Retry'), 'settings', 'budget')}</div></div>`
+    return head
+        + `<div class="sr" data-quota><div><b>${LIMIT()} (US$)</b></div><div class="ctl">`
+        + `<input type="number" min="1" max="1000" step="1" data-quota-limit value="${quota.limit ?? ''}" placeholder="${tt('不限', 'No limit')}" aria-label="${LIMIT()} (US$)"></div></div>`
+        + `<div data-quota-left>${quotaRows(quota)}</div>`
+}
+
+function wireQuota(ctx, pane) {
+    const input = pane.querySelector('[data-quota-limit]')
+    if (!input) return
+    const left = pane.querySelector('[data-quota-left]')
+    let kept = input.value
+    const change = async (body, holder) => {
+        const r = await post('/api/agent/usage', { identity: ctx.id, ...body })
+        if (!r.ok) return flash(holder, r.error || tt('修改失败', 'Failed to update'), { error: true, fix: r.fix || '' })
+        const quota = r.data.quota
+        input.value = kept = String(quota.limit ?? '')
+        left.innerHTML = quotaRows(quota)
+        wireFill()
+        flash(body.fill ? left.querySelector('.ctl') : holder, tt('已保存', 'Saved'))
+        ctx.app.refresh()
+    }
+    const wireFill = () => press(left.querySelector('[data-quota-fill]'), (e) => change({ fill: true }, e.target.parentElement))
+    input.onchange = () => {
+        const holder = input.parentElement
+        const limit = input.validity?.badInput ? undefined : quotaLimit(input.value)
+        if (limit === undefined) return flash(holder, tt('请输入 1–1000，留空为不限', 'Enter 1–1000, or leave empty for no limit'), { error: true })
+        if (String(limit ?? '') === kept) return
+        return lock(input, change({ limit }, holder))
+    }
+    input.onkeydown = (e) => { if (e.key === 'Enter') input.blur() }
+    wireFill()
+}
+
 export async function draw(ctx) {
     c = ctx
-    const [life, got] = await Promise.all([
+    const [life, usage, got] = await Promise.all([
         get('/api/agent/life', { identity: ctx.id }),
+        get('/api/agent/usage', { identity: ctx.id }),
         ctx.get('/api/agent/places', { identity: ctx.id }),
     ])
     const control = (attr, label, checked) => {
@@ -21,19 +69,8 @@ export async function draw(ctx) {
         return `<div class="sr" ${attr}><div><b>${label}</b></div><div class="ctl">${value}</div></div>`
     }
     const places = ((got && got.places) || []).filter((p) => KIND[p.kind])
-    const whoRow = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
-    const budgetAvailable = life && typeof life.budget_available === 'boolean'
-        ? life.budget_available
-        : (whoRow ? whoRow.budget_available !== false : true)
-    if (!budgetAvailable && ctx.claim) {
-        ctx.claim('agent.daily_budget'); ctx.claim('agent.reserve'); ctx.claim('agent.daily_calls')
-    }
-    const limitsSection = budgetAvailable
-        ? ctx.group(tt('每日额度', 'Daily limits'), ['agent.daily_budget', 'agent.reserve', 'agent.daily_calls'])
-        : `<div class="lg">${tt('每日额度', 'Daily limits')}</div>`
-            + `<div class="sr" data-budget-unavailable><div><b>${tt('每日额度', 'Daily limits')}</b></div><div class="ctl">${mark(tt('不可用', 'Unavailable'), 'none')}</div></div>`
     return ``
-        + limitsSection
+        + quotaSection(usage && usage.quota)
         + `<div class="lg">${tt('运行控制', 'Activity controls')}</div>`
         + control('data-own-mode', pauseOwnLabel(), life?.paused_own)
         + control('data-life', tt('暂停此身份', 'Pause this identity'), life?.paused)
@@ -65,6 +102,7 @@ function connect(what) {
 }
 
 export function wire(ctx, pane) {
+    wireQuota(ctx, pane)
     for (const t of pane.querySelectorAll('[data-own-mode] .tog, [data-life] .tog')) {
         const autonomous = !!t.closest('[data-own-mode]')
         t.onclick = () => {

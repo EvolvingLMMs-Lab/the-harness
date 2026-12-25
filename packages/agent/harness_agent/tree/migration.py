@@ -64,8 +64,10 @@ from harness_agent.tree.tree_git import (
     EXT_NEXTGEN_NODES,
     EXT_PLAN_MODE_NODES,
     NATURAL_VOICE_NODE,
+    PRACTICE_DUE_NODE,
     RULE_AUTONOMOUS_NODES,
     SEED_NODE_NAMES,
+    T_MIN_HARD_NODES,
     T_MIN_NODES,
     TreeGitRepo,
     _canonical_node_payload,
@@ -124,7 +126,7 @@ _CANONICAL_ALL_BY_NAME: dict[str, dict[str, Any]] = {
         RULE_AUTONOMOUS_NODES,
         EXT_NEXTGEN_NODES,
         EXT_BEFORE_STOP_NODES,
-        (NATURAL_VOICE_NODE, CONVERSATIONAL_PRESENCE_NODE, ACTION_BEFORE_REPLY_NODE, COMMONS_ETIQUETTE_NODE),
+        (NATURAL_VOICE_NODE, CONVERSATIONAL_PRESENCE_NODE, ACTION_BEFORE_REPLY_NODE, COMMONS_ETIQUETTE_NODE, PRACTICE_DUE_NODE),
     )
     for n in group
 }
@@ -149,6 +151,12 @@ _FOUR_PLANE_REQUIRED_NODES: tuple[str, ...] = (
     *_NEXTGEN_REQUIRED_NODES,
     *_BEFORE_STOP_REQUIRED_NODES,
 )
+
+# Hard nodes of earlier seeds, the platform's own, that told of a budget used up and back: an upgrade takes them out.
+_RETIRED_HARD_NODES: tuple[str, ...] = ("sleep_entered", "deferred_wakeup")
+
+# Nodes the seed changed that a tree may do without: brought up to the seed where they stand, never added.
+_FOLLOWING_NODES: tuple[str, ...] = ("paced_own", "agent_calendar_due", "practice_due", "quiet_review")
 
 _EXPERIENCE_PROVIDERS = frozenset({"action_ledger", "experience", "curated_experience_shared"})
 
@@ -1000,7 +1008,18 @@ def _scan_builtin_contract(
     the platform's last write under `_base` for `_plan_contract` to verify against."""
     replacements: dict[str, dict[str, Any]] = {}
     findings: list[dict[str, Any]] = []
-    for name in _FOUR_PLANE_REQUIRED_NODES:
+    for name, target in T_MIN_HARD_NODES.items():
+        # A hard node is the platform's and nobody edits it: it is what the seed says.
+        current = _canonical_node_payload(nodes[name]) if name in nodes else {}
+        if current.get("invariant") == "hard" and current.get("kind") == target["kind"] and any(
+            current.get(f) != target.get(f) for f in ("when", "do", "about")
+        ):
+            replacements[name] = {**current, **{f: deepcopy(target.get(f)) for f in ("when", "do", "about")}}
+            findings.append({
+                "node": name, "source": "builtin", "action": "replace", "reason": "seed_contract",
+                "fields": _field_diff(current, replacements[name]),
+            })
+    for name in (*_FOUR_PLANE_REQUIRED_NODES, *_FOLLOWING_NODES):
         if name not in nodes or name not in _CANONICAL_ALL_BY_NAME:
             continue
         current = _canonical_node_payload(nodes[name])
@@ -1215,7 +1234,8 @@ def _edit_preserved(
 
 
 _PROBE_BASE_FACTS: dict[str, Any] = {
-    "asleep": False,
+    "quota_left": 100,
+    "asleep": False,  # (this and `pace_ok` were facts of earlier versions: their nodes are probed too)
     "paused": False,
     "busy": False,
     "chat_busy": False,
@@ -1228,6 +1248,15 @@ _PROBE_BASE_FACTS: dict[str, Any] = {
     "owner_active": False,
     "desktop_input_active": False,
 }
+
+
+def _of_both_versions(view: dict[str, Any]) -> dict[str, Any]:
+    """The view as trees of earlier versions and of this one read it. That nothing can execute was `asleep` and is
+    `quota_left` 0, and `pace_ok`, the share of a day's budget, is gone: probing them apart would compare nothing."""
+    facts = dict(view.get("facts") or {})
+    left = facts.get("quota_left")
+    used_up = facts.get("asleep") is True or (isinstance(left, (int, float)) and left <= 0)
+    return {**view, "facts": {**facts, "asleep": used_up, "pace_ok": True, "quota_left": 0 if used_up else left or 100}}
 
 
 def _plan_contract(
@@ -1253,9 +1282,9 @@ def _plan_contract(
             trace = _trace_views(_read_trace_rows_readonly(identity_dir)) if identity_dir is not None else []
         current = _canonical_node_payload(nodes[name])
         merged = replacements[name]
-        views = _boundary_views(
+        views = [_of_both_versions(view) for view in _boundary_views(
             [current.get("when"), base.get("when"), merged.get("when")], _PROBE_BASE_FACTS, time.time(),
-        ) + trace
+        ) + trace]
         issues = _edit_preserved(name, current, base, merged, views)
         if issues:
             replacements.pop(name, None)
@@ -1498,7 +1527,7 @@ def _check_selector_equivalence(
         idle_kind = _IDLE_PROBE_EVENT["kind"]
         lost: dict[tuple[str, str, str, tuple[str, ...]], int] = {}
         unexplained = 0
-        for view in views:
+        for view in map(_of_both_versions, views):
             view_key = json.dumps(view, sort_keys=True, ensure_ascii=False, default=str)
             if view_key in seen_views:
                 continue
@@ -1715,7 +1744,7 @@ def doctor(identity) -> dict[str, Any]:
     planes = {p: (p in nodes) for p in REQUIRED_PLANES}
     missing_planes = [p for p in REQUIRED_PLANES if p not in nodes]
     missing_nodes = [n for n in _FOUR_PLANE_REQUIRED_NODES if n not in nodes]
-    outdated_nodes = [n for n in _FOUR_PLANE_REQUIRED_NODES if n in contract_replacements]
+    outdated_nodes = [*contract_replacements, *_retired(nodes)]
     contract_findings = [*contract_findings, *_static_gate_findings(nodes)]
     misplaced_context = sorted(
         name for name in _BUILTIN_CONTEXT_LEAVES
@@ -1815,6 +1844,10 @@ def doctor(identity) -> dict[str, Any]:
     }
 
 
+def _retired(nodes: dict[str, dict[str, Any]]) -> list[str]:
+    return [name for name in _RETIRED_HARD_NODES if (nodes.get(name) or {}).get("invariant") == "hard"]
+
+
 def _plan_upgrade_nodes(
     before_nodes: dict[str, dict[str, Any]],
     replacements: dict[str, dict[str, Any]] | None = None,
@@ -1822,7 +1855,7 @@ def _plan_upgrade_nodes(
     """Compute upgraded node map purely in memory, preserving 100% of custom nodes and
     existing Selector sibling membership and declared order (`paced_own` switches once to
     modulated competition via `modulated_dispatch_layout`)."""
-    after = {k: deepcopy(v) for k, v in before_nodes.items()}
+    after = {k: deepcopy(v) for k, v in before_nodes.items() if k not in _retired(before_nodes)}
     added: list[str] = []
     moved: list[str] = []
     updated: list[str] = []
@@ -1831,9 +1864,9 @@ def _plan_upgrade_nodes(
         if req_name not in after and req_name in _CANONICAL_ALL_BY_NAME:
             after[req_name] = deepcopy(_CANONICAL_ALL_BY_NAME[req_name])
             added.append(req_name)
-        elif req_name in after and replacements and req_name in replacements:
-            after[req_name] = deepcopy(replacements[req_name])
-            updated.append(req_name)
+    for name, node in (replacements or {}).items():
+        after[name] = deepcopy(node)
+        updated.append(name)
 
     # A node the contract placed under a parent this tree does not have yet: the parent comes
     # from the seed too, before anything is moved under it.
@@ -2350,6 +2383,9 @@ def upgrade(
         custom_names, ambiguous_selectors = _analyze_selector_customs(before_nodes, identity.directory)
         after_nodes, added, moved, updated = _plan_upgrade_nodes(before_nodes, replacements)
         contract_updated = set(updated)
+        retired = _retired(before_nodes)
+        # The behaviour of all others is compared with that of the tree without the retired ones.
+        before_nodes = {name: node for name, node in before_nodes.items() if name not in retired}
 
         # Adapter hook: minimal rewrites of custom / owner nodes, each recorded with its source.
         adapted: dict[str, dict[str, Any]] = {}
@@ -2439,7 +2475,7 @@ def upgrade(
         if not render_ok:
             raise ValueError("upgrade aborted — context_assembly render parity violated: " + "; ".join(render_issues))
 
-        needs_change = bool(added or moved or updated)
+        needs_change = bool(added or moved or updated or retired)
         report: dict[str, Any] = {
             "ok": True,
             "identity": identity.id,
@@ -2449,6 +2485,7 @@ def upgrade(
             "added_nodes": added,
             "moved_nodes": moved,
             "updated_nodes": updated,
+            "removed_nodes": retired,
             "preserved_custom_nodes": custom_names,
             "pending_review_nodes": ambiguous_selectors,
             "plane_conflicts": plane_conflicts,
@@ -2601,6 +2638,9 @@ def upgrade(
                 src_dir = base_dir if name in reapplied else staging_dir
                 shutil.copy2(src_dir / "nodes" / fname, tree_dir / "nodes" / fname)
                 changed_paths.append(f"nodes/{fname}")
+            for name in retired:
+                (tree_dir / "nodes" / _node_filename(name)).unlink()
+                changed_paths.append(f"nodes/{_node_filename(name)}")
             if git_repo.is_repo():
                 git_repo.commit_all(
                     f"{_UPGRADE_COMMIT_PREFIX} lossless 4-plane migration (backup {backup_id})",

@@ -147,7 +147,7 @@ class TestKleeneThreeValuedLogic(unittest.TestCase):
         self.assertTrue(facts["is_weekend"])
         self.assertEqual(facts["chat_place"], "repo")
         # Must NOT fabricate defaults for unrecorded facts
-        for unrecorded in ("busy", "asleep", "paused", "owner_active", "has_pending_work", "chat_busy"):
+        for unrecorded in ("busy", "quota_left", "paused", "owner_active", "has_pending_work", "chat_busy"):
             self.assertNotIn(unrecorded, facts)
 
     def test_replay_check_no_silent_state_folding_and_not_missing_fact_guard(self):
@@ -243,7 +243,7 @@ class TestReplayTruthfulnessEndToEnd(unittest.TestCase):
         self.assertEqual(row.get("data"), {"channel": "desktop"})
         # Real compact facts snapshot recorded
         self.assertIsInstance(row.get("facts"), dict)
-        for key in ("hour", "weekday", "is_weekend", "busy", "asleep", "proactive_mode", "owner_active"):
+        for key in ("hour", "weekday", "is_weekend", "busy", "quota_left", "proactive_mode", "owner_active"):
             self.assertIn(key, row["facts"])
 
         # Privacy invariant: neither owner message body nor assistant reply ever enters decision-trace.jsonl
@@ -353,9 +353,9 @@ class TestReplayTruthfulnessEndToEnd(unittest.TestCase):
         # Now test on modern traces WITH recorded facts (2 busy=False, 1 busy=True)
         self.life.compiler.trace.path.unlink(missing_ok=True)
         base_facts = {
-            "asleep": False,
+            "quota_left": 100,
             "paused": False,
-            "pace_ok": True,
+            
             "proactive_mode": "on",
             "learning_mode": "on",
             "chat_busy": False,
@@ -450,8 +450,8 @@ class TestReplayTruthfulnessEndToEnd(unittest.TestCase):
         self.assertNotIn("error_kind", traces[0])
         self.assertIsInstance(traces[0].get("facts"), dict)
         for required_fact in ("hour", "weekday", "is_weekend", "busy", "has_pending_work", "idle_settled",
-                              "fault_backoff_active", "chat_others", "room_addressed_other", "asleep",
-                              "paused", "pace_ok", "proactive_mode", "learning_mode", "owner_active", "working_in"):
+                              "fault_backoff_active", "chat_others", "room_addressed_other", "quota_left",
+                              "paused", "proactive_mode", "learning_mode", "owner_active", "working_in"):
             self.assertIn(required_fact, traces[0]["facts"])
         self.assertEqual(traces[1]["decision"], "error")
         self.assertEqual(traces[1]["error_kind"], "context_overflow")

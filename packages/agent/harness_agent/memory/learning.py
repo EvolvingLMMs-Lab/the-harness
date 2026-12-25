@@ -1516,8 +1516,6 @@ class Learning:
             return
         sit_view = self.life._view(now=now)
         for taken in self.life.tree.judge_situations(sit_view, self.life.held):
-            if (taken.get("answer") or {}).get("notify") == "limit":
-                self.life._sleep_notified = True
             self.life._answer(MAIN, taken, view=sit_view)
 
     def _quietly(self, function, *args):
@@ -1546,17 +1544,13 @@ class Learning:
         self._check_bg_cancelled()
         if self._uses_acp_backend():
             return {"propose": "nothing"}
-        account = self.identity.account()
         model = self._model()
-        refused = account.refusal(model, whose="own")
-        if refused:
-            raise SpendingLimit(refused)
         started = time.monotonic()
-        reply = model.complete(system, [{"role": "user", "content": content}])
+        reply = self.life.world_model.complete(model, system, [{"role": "user", "content": content}])
         elapsed = round(max(0.0, time.monotonic() - started), 2)
         raw_seconds = getattr(reply, "seconds", None)
         usage = {**(reply.usage or {}), "seconds": float(raw_seconds) if raw_seconds and float(raw_seconds) > 0 else elapsed}
-        account.charge(model, usage, {"kind": "learning", "id": chat, "whose": "own"})
+        self.identity.account().charge(model, usage, {"kind": "learning", "id": chat, "whose": "own"})
         self._check_bg_cancelled()
         return _extract_json_object(reply.text)
 

@@ -45,7 +45,6 @@ _EXEMPT_SELF_KINDS: frozenset[str] = frozenset(
         "turn.settled",
         "calendar.due",
         "intention.due",
-        "sleep.deferred_ready",
         "learning.consolidate_ready",
         "chat.quiet",
         "approval.waiting",

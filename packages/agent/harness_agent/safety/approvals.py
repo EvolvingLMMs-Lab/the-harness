@@ -19,7 +19,7 @@ from harness_agent.places.chats import MAIN, outcome_fields
 from harness_agent.memory.experience import scrub_secrets
 from harness_agent.memory.state import read, save
 
-NOTIFY = ("approval", "limit", "failed", "login")
+NOTIFY = ("approval", "failed", "login")
 KEEP = 200
 CODE = re.compile(r"^\s*([A-Za-z]\d{1,3})\s+(approve|approved|yes|ok|reject|rejected|no|同意|批准|拒绝|不同意)\b",
                   re.I)

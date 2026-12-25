@@ -24,6 +24,8 @@ whose content names a program under `startup` has it executed. From then on a pr
 reasons only. A program that is being executed calls it, or an event its object waits for occurs. Every event
 comes in through `World.event_occurred`; the world looks for none by itself.
 
+The world has a model, which is no object of it: no path leads to it (`World.model`).
+
 The world has a clock, which is no object of it. It shows a time at every moment, whether or not an event occurs:
 the code that opens the world gives the function that reads it. That an object waited for a time and it is reached is
 found when that code has a clock event occur, which is to have the world look at its clock.
@@ -59,6 +61,7 @@ from typing import Any
 from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSuchProgram, Refused, WorkDirectory,
                                           WorldError, WorldStore, is_text, said_to_take)
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time
+from harness_agent.world.model import Model
 from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
                                           native_own, outgoing_value, shortened)
 from harness_agent.world.sandbox import source_error
@@ -102,6 +105,8 @@ class World:
 
     `clock()` reads the clock of the world: the seconds since the epoch, as `time.time()` gives them.
 
+    `model` is its model, with the quota that limits it, for the code outside; the world itself does not use it.
+
     `send(number, value)` is given what programs send out of the world, one value after another in the order they
     were registered. Its return says that the value was taken. One it raises for is kept and handed over
     again, before any later one, with the next execution or `begin`; so is one that a crash kept from being
@@ -125,7 +130,7 @@ class World:
 
     def __init__(self, root: Path | str, *, clock: Callable[[], float], top_level: Mapping[str, Backend] | None = None,
                  attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None,
-                 go_on: Callable[[UnfinishedExecution], Any] | None = None) -> None:
+                 go_on: Callable[[UnfinishedExecution], Any] | None = None, model: Model | None = None) -> None:
         folder = Path(os.path.realpath(root))
         self._id = os.path.normcase(folder)
         self._top_level, inside = dict(top_level or {}), dict(attached or {})
@@ -136,6 +141,7 @@ class World:
             raise Refused("one backend, and one name of a backend, stands for one place")
         self._places: dict[WorldObject, str] | None = None  # which backend gives the components, once that is settled
         self._clock = clock
+        self.model = model
         self._send, self._sending, self._sending_lock = send, False, threading.RLock()
         self._go_on, self._handing_over, self._handing_over_lock = go_on, set(), threading.RLock()
         folder.mkdir(parents=True, exist_ok=True)
@@ -942,9 +948,9 @@ class InitialState:
 
 def open_world(identity, *, clock: Callable[[], float], top_level: Mapping[str, Backend] | None = None,
                attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None,
-               go_on: Callable[[UnfinishedExecution], Any] | None = None) -> World:
+               go_on: Callable[[UnfinishedExecution], Any] | None = None, model: Model | None = None) -> World:
     """The world of one agent, kept in its identity's folder. What is in the agent's own work directory are objects
     of its top level, after those of `top_level`; the rest is as for `World`."""
     files = {"workspace": WorkDirectory(identity.workspace_dir())}
     return World(identity.directory / "world", clock=clock, top_level=dict(top_level or {}) | files, attached=attached,
-                 send=send, go_on=go_on)
+                 send=send, go_on=go_on, model=model)

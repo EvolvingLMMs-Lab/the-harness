@@ -37,7 +37,7 @@ timestamp `t` with zero polling timers:
      the wake rate `lambda(t)` is an exponentially weighted count of wakes (each wake adds
      `1/tau_lambda`, then it decays), and the resource shadow price `mu(t) = gamma(t) - gamma_0 >= 0`
      integrates capacity pressure against the live physical ceiling `lambda_cap(t)` (derived from
-     real accounting budget/calls, online AIMD subscription rate-limit feedback, and serial turn
+     what the model's quota lets execute, online AIMD subscription rate-limit feedback, and serial turn
      duration — zero hardcoded wake-rate quota):
          lambda(t) = lambda0 * exp(-dt / tau_lambda)
          d mu / dt = Pi_{[0, mu_max]}(kappa * (lambda - lambda_cap))
@@ -377,15 +377,12 @@ class EquilibriumState:
 
 @dataclass
 class CapacityState:
-    """Physical sustainable wake-rate ceiling `lambda_cap(t)` (wakes/s) from real accounting,
+    """Physical sustainable wake-rate ceiling `lambda_cap(t)` (wakes/s) from the model's quota,
     online AIMD subscription congestion feedback, and measured serial turn duration."""
 
     mean_turn_seconds: float = DEFAULT_TURN_SECONDS
     turn_samples: int = 0
-    mean_cost_usd: float = 0.0
-    cost_samples: int = 0
-    budget_rate: float | None = None
-    calls_rate: float | None = None
+    quota_rate: float | None = None
     aimd_rate: float | None = None
     aimd_updated_at: float = 0.0
     aimd_congestion_at: float = 0.0
@@ -623,10 +620,7 @@ class CognitiveDynamics:
             clone._cap = CapacityState(
                 mean_turn_seconds=self._cap.mean_turn_seconds,
                 turn_samples=self._cap.turn_samples,
-                mean_cost_usd=self._cap.mean_cost_usd,
-                cost_samples=self._cap.cost_samples,
-                budget_rate=self._cap.budget_rate,
-                calls_rate=self._cap.calls_rate,
+                quota_rate=self._cap.quota_rate,
                 aimd_rate=self._cap.aimd_rate,
                 aimd_updated_at=self._cap.aimd_updated_at,
                 aimd_congestion_at=self._cap.aimd_congestion_at,
@@ -714,10 +708,6 @@ class CognitiveDynamics:
                     self._cap = CapacityState(
                         mean_turn_seconds=max(1.0, float(cap_raw.get("mean_turn_seconds", init_turn))),
                         turn_samples=max(0, int(cap_raw.get("turn_samples", 0))),
-                        mean_cost_usd=max(0.0, float(cap_raw.get("mean_cost_usd", 0.0))),
-                        cost_samples=max(0, int(cap_raw.get("cost_samples", 0))),
-                        budget_rate=_opt_rate(cap_raw.get("budget_rate")),
-                        calls_rate=_opt_rate(cap_raw.get("calls_rate")),
                         aimd_rate=_opt_rate(cap_raw.get("aimd_rate")),
                         aimd_updated_at=max(0.0, float(cap_raw.get("aimd_updated_at", 0.0))),
                         aimd_congestion_at=max(0.0, float(cap_raw.get("aimd_congestion_at", 0.0))),
@@ -791,23 +781,14 @@ class CognitiveDynamics:
                 }
             if (
                 self._cap.turn_samples > 0
-                or self._cap.cost_samples > 0
-                or self._cap.budget_rate is not None
-                or self._cap.calls_rate is not None
                 or self._cap.aimd_rate is not None
                 or self._cap.fixed_rate is not None
             ):
                 cap_payload: dict[str, Any] = {
                     "mean_turn_seconds": round(self._cap.mean_turn_seconds, 4),
                     "turn_samples": self._cap.turn_samples,
-                    "mean_cost_usd": round(self._cap.mean_cost_usd, 8),
-                    "cost_samples": self._cap.cost_samples,
                     "congestion_count": self._cap.congestion_count,
                 }
-                if self._cap.budget_rate is not None:
-                    cap_payload["budget_rate"] = self._cap.budget_rate
-                if self._cap.calls_rate is not None:
-                    cap_payload["calls_rate"] = self._cap.calls_rate
                 if self._cap.aimd_rate is not None:
                     cap_payload["aimd_rate"] = self._cap.aimd_rate
                     cap_payload["aimd_updated_at"] = self._cap.aimd_updated_at
@@ -1029,8 +1010,7 @@ class CognitiveDynamics:
         serial = 1.0 / max(1.0, float(cap.mean_turn_seconds))
         best_rate, best_source = serial, "serial"
         for src, rate in (
-            ("budget", cap.budget_rate),
-            ("calls", cap.calls_rate),
+            ("quota", cap.quota_rate),
             ("aimd", cap.aimd_rate),
         ):
             if rate is not None:
@@ -1072,67 +1052,39 @@ class CognitiveDynamics:
         self,
         now: float,
         *,
-        daily_budget: float = 0.0,
-        reserve: float = 0.0,
-        spent_usd: float = 0.0,
-        daily_calls: int = 0,
-        unpriced_calls: int = 0,
-        seconds_left_today: float = 86400.0,
-        recent_costs_usd: Iterable[float] = (),
+        executions: int | None = None,
+        per_hour: float = 0.0,
         recent_turn_seconds: Iterable[float] = (),
-        persist: bool = False,
     ) -> dict[str, Any]:
-        """Update physical capacity bounds from live accounting telemetry without introducing
-        any hardcoded wake-rate quota. Materializes `(lambda, gamma)` at `now` first so the
-        piecewise trajectory remains exact and continuous."""
+        """Take over what the model's quota lets execute: about `executions` now (None: no limit), and
+        `per_hour` that come back. The ceiling is what that makes within the hour. `recent_turn_seconds`
+        stands in for the duration of a turn until one has been measured. Materializes `(lambda, gamma)`
+        at `now` first so the piecewise trajectory remains exact and continuous."""
         with self._lock:
             t = float(now)
-            _lam, gam = self._materialize_eq_unlocked(t)
+            self._materialize_eq_unlocked(t)
             cap = self._cap
             if cap.fixed_rate is None:
-                if cap.cost_samples == 0:
-                    pos_costs = [float(c) for c in recent_costs_usd if c is not None and float(c) > 0.0]
-                    if pos_costs:
-                        cap.mean_cost_usd = sum(pos_costs) / len(pos_costs)
-                        cap.cost_samples = len(pos_costs)
                 if cap.turn_samples == 0:
                     pos_turns = [float(s) for s in recent_turn_seconds if s is not None and float(s) > 0.0]
                     if pos_turns:
                         cap.mean_turn_seconds = max(1.0, sum(pos_turns) / len(pos_turns))
                         cap.turn_samples = len(pos_turns)
-
-                span_s = max(3600.0, float(seconds_left_today))
-                if float(daily_budget) > 0.0:
-                    left_usd = float(daily_budget) - float(reserve) - float(spent_usd)
-                    if left_usd <= 0.0:
-                        cap.budget_rate = MIN_CAPACITY_RATE
-                    elif cap.mean_cost_usd > 0.0:
-                        cap.budget_rate = max(MIN_CAPACITY_RATE, left_usd / (cap.mean_cost_usd * span_s))
-                    else:
-                        cap.budget_rate = None
-                else:
-                    cap.budget_rate = None
-
-                if int(daily_calls) > 0:
-                    calls_left = max(0, int(daily_calls) - int(unpriced_calls))
-                    cap.calls_rate = max(MIN_CAPACITY_RATE, calls_left / span_s)
-                else:
-                    cap.calls_rate = None
-
-            if persist:
-                self.persist(now=t)
+                cap.quota_rate = None if executions is None else (max(0, executions) + max(0.0, float(per_hour))) / 3600.0
             return self.equilibrium_state(t)
+
+    def no_turn_measured(self) -> bool:
+        return self._cap.turn_samples == 0 and self._cap.fixed_rate is None
 
     def record_turn_metrics(
         self,
         now: float,
         *,
         duration_seconds: float | None = None,
-        cost_usd: float | None = None,
         persist: bool = True,
     ) -> dict[str, Any]:
         """Record a completed non-throttled model turn: update measured physical turn duration
-        and per-turn cost EMAs, and perform ACK-clocked AIMD additive probing when pushing
+        EMA, and perform ACK-clocked AIMD additive probing when pushing
         against a subscription rate ceiling."""
         with self._lock:
             t = float(now)
@@ -1147,13 +1099,6 @@ class CognitiveDynamics:
                 else:
                     cap.mean_turn_seconds = (1.0 - DEFAULT_EMA_ALPHA) * cap.mean_turn_seconds + DEFAULT_EMA_ALPHA * dur
                 cap.turn_samples += 1
-            if cost_usd is not None and float(cost_usd) > 0.0:
-                c = float(cost_usd)
-                if cap.cost_samples <= 0 or cap.mean_cost_usd <= 0.0:
-                    cap.mean_cost_usd = c
-                else:
-                    cap.mean_cost_usd = (1.0 - DEFAULT_EMA_ALPHA) * cap.mean_cost_usd + DEFAULT_EMA_ALPHA * c
-                cap.cost_samples += 1
             if persist:
                 self.persist(now=t)
             return self.equilibrium_state(t)

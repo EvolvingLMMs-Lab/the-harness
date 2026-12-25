@@ -15,8 +15,8 @@ something there calls for thinking. Chats run their turns in parallel; within a 
 turn at a time, the next waiting in the chat's queue. A place with one body (the desktop)
 serves one chat at a time; the others wait for it, shown as waiting.
 
-Pausing an identity: the model is not woken and no actions run; places stay connected and
-events are recorded, handled after resuming. Quitting: actions in progress end as cancelled
+Pausing an identity: the executions of the model end, none begins, and no actions run; places
+stay connected, and events and messages are kept, handled after resuming. Quitting: actions in progress end as cancelled
 where they can be cancelled and unknown where their outcome cannot be confirmed.
 
 What answers an event is not fixed: the identity's tree of reactions (reactions.py) is judged
@@ -27,11 +27,10 @@ time, or once an event happens), something on the calendar, practice review note
 piling up in a place. Awake, it decides whether to do something and what; done thinking, it
 leaves intentions and the conditions to wake for, and only the tree runs again.
 
-The budget bounds this. agent.reserve of the daily budget is kept for the owner's matters;
-its own work spends the rest, spread over the money and hours left today: with less left it
-is woken less often. When the rest is gone it is asleep: only the tree runs, events are
-recorded, the owner can still wake it on the reserve, and everything else waits for the
-reset at 0:00, itself an event that wakes it for what piled up.
+The quota of its world bounds this (world/model.py), one for all it does: what is left of it
+is on the blackboard, and with less of it the tree wakes the model less often. When it is used
+up no model executes, whatever for: only the tree runs, and the events are kept for the next
+time the model is woken. That it comes back wakes nobody.
 
 After a restart the life carries on from the record: what was queued and not done is queued
 again (life-state.json), and events that waited are handled. Events older than
@@ -121,6 +120,7 @@ from harness_agent.tree.policy_compiler import (
     snapshot_trace_facts,
 )
 from harness_agent.tree.reactions import Tree
+from harness_agent.world.model import open_model
 
 # Clock slack (seconds) within which a timed-out sleep counts as having reached its planned wake.
 LOOP_WAKE_SLACK = 0.05
@@ -304,11 +304,15 @@ class Life(
         self.app_update_handler = app_update_handler  # optional L4-guarded desktop updater bridge
         self.preview_handler = preview_handler  # optional host-owned persistent preview bridge
         self.clock = clock
+        # What lets a model execute, and its quota: nothing here has a model execute but through it. Once a
+        # Life opens its world, this same one is given to it (`open_world(..., model=self.world_model)`).
+        self.world_model = open_model(identity, clock=clock)
         self.orient_on_start = bool(orient_on_start)
         self.chats = Chats(identity)
         self.state_path = identity.directory / "life-state.json"
         saved = read(self.state_path, {})
         self.paused = bool(saved.get("paused"))
+        (self.world_model.pause if self.paused else self.world_model.resume)()
         self.inbox = queue.Queue()
         self.places = {}
         self._recent_precursors: list[tuple[str, str, float, str]] = []
@@ -409,7 +413,6 @@ class Life(
         self.paused_own = bool(saved.get("paused_own"))
         self.paused_since = saved.get("paused_since") or (self.clock() if self.paused else None)
         self.paused_own_since = saved.get("paused_own_since") or (self.clock() if self.paused_own else None)
-        self.asleep_since = saved.get("asleep_since")
         self._oriented = bool(saved.get("oriented"))
         self._pending_orient_routed = False
         self._started_at = self.clock()
@@ -428,15 +431,12 @@ class Life(
         self._place_own_writes = {}            # place -> (wrote_mtimes, deleted_paths, mono_ts) for model-turn self-edits
         self._place_skill_writes = {}          # place -> (wrote_mtimes, deleted_paths, mono_ts) for BT-skill anti-loop guard
         self._turn_folder_snaps = {}           # chat -> (place_id, place_obj, last_snap) for realtime mid-turn echo sync
-        self._budget_avail_cache = None        # (entry_id, mono_ts, bool) fast cache for provider lookup
         self.hooks = {}                        # what later parts add: skill, calendar...
         self.levels = {}                       # chat -> the authority of the turn running there
         self.approvals = Approvals(self)
         self.hooks["notify"] = lambda kind, title, body, **k: self.approvals.notify(kind, title, body, **k)
         self.calendar = Calendar(self)
         self.hooks["tick:calendar"] = self._calendar_due
-        self.hooks["asleep"] = lambda since, until: self.calendar.log(kind="asleep", title="asleep", start=since,
-                                                                      end=until, who="tree")
         self.hooks["action:calendar"] = self._calendar_action
         self.review_model = None               # a ChatModel factory for review and dreaming (tests)
         self.title_model_fn = None             # optional (seed_text) -> str override for auto-titling
@@ -1097,15 +1097,24 @@ class Life(
                 pass
 
     def pause(self) -> None:
+        """Stop what the model is doing, and let it do nothing until `resume`."""
         if not self.paused:
             self.paused_since = self.clock()
         self.paused = True
+        with self._ready:
+            running = list(self.current.items())
+        for chat, job in running:
+            self._stop(chat, job, "paused")
+        self.world_model.pause()
         self._persist()
         self.chats.record(MAIN, "life", state="paused")
 
     def resume(self) -> None:
         since = self.paused_since
-        self.paused = False
+        self.world_model.resume()
+        with self._ready:
+            self.paused = False
+            self._ready.notify_all()
         self.paused_since = None
         if since is not None:
             now = self.clock()
@@ -1125,7 +1134,6 @@ class Life(
                                    "day": self.day, "paused_own": self.paused_own,
                                    "paused_since": self.paused_since,
                                    "paused_own_since": self.paused_own_since,
-                                   "asleep_since": self.asleep_since,
                                    "oriented": self._oriented,
                                    "last_activity_at": self._last_activity_at,
                                    "idle_settled": self._idle_settled,
@@ -1280,13 +1288,12 @@ class Life(
 
     def status(self) -> dict:
         budget_ok = self.identity.budget_available()
-        spent = self.identity.account().day() if budget_ok else None
         try:
             workspace = self.identity.workspace_snapshot()
         except (OSError, ValueError):
             workspace = None
         return {"identity": self.identity.id, "name": self.identity.name, "alive": self.alive, "paused": self.paused,
-                "paused_own": self.paused_own, "asleep": bool(self.asleep_since),
+                "paused_own": self.paused_own,
                 "busy": sorted(c for c in self.busy if c != MAINTENANCE),
                 "stopping": sorted(c for c in list(self.current) if c != MAINTENANCE and self.stopping(c)),
                 "background": self._background_status(),
@@ -1295,8 +1302,8 @@ class Life(
                 "presence": self.identity.presence(),
                 "queued": len(self._queued), "held": sorted(self.holding),
                 "budget_available": budget_ok,
-                "spent_today": spent["cost_usd"] if spent is not None else None,
-                "budget": spent["daily_budget"] if spent is not None else None,
+                "spent_today": self.identity.account().day()["cost_usd"] if budget_ok else None,
+                "quota": self.world_model.change(),
                 "intentions": len(self.intentions),
                 "showcase_count": len(self.showcase_store.list()),
                 "feeds_count": len(self.feeds.list()) + (
@@ -1991,7 +1998,6 @@ class Life(
                     if isinstance(item, dict)
                     and item.get("scope") == "reactive"
                     and not item.get("addressed")
-                    and not item.get("deferred")
                 ]
                 drop_count = len(reactive_idxs) - REACTIVE_WAITING_CAP
                 if drop_count > 0:
@@ -2012,7 +2018,6 @@ class Life(
         "intention.due",
         "chat.quiet",
         "learning.consolidate_ready",
-        "sleep.deferred_ready",
         "world.idle",
         "turn.settled",
         "commons.reaction",
@@ -2264,7 +2269,7 @@ class Life(
 
     def _has_pending_waiting(self) -> bool:
         """True iff any chat has an actionable pending event waiting for a wake
-        (`scope == 'world'`, `addressed`, or `deferred`), ignoring non-waking
+        (`scope == 'world'` or `addressed`), ignoring non-waking
         `internal` / `muted` bookkeeping events such as initial `place.online`."""
         for rows in self.waiting.values():
             for ev in rows or ():
@@ -2272,7 +2277,7 @@ class Life(
                     continue
                 if ev.get("own") and ev.get("kind") != "room.handoff":
                     continue
-                if ev.get("scope") == "world" or ev.get("addressed") or ev.get("deferred"):
+                if ev.get("scope") == "world" or ev.get("addressed"):
                     return True
         return False
 
@@ -2319,11 +2324,6 @@ class Life(
         idle_seconds = round(max(0.0, t - last_act), 2)
         lt = time.localtime(t)
         hours_left_today = round(max(0.0, 24.0 - lt.tm_hour - lt.tm_min / 60.0), 2)
-        budget_snap = self._budget_snapshot(t, settings=own_settings, read_only=read_only)
-        pace_ok = budget_snap["pace_ok"]
-        daily_budget = budget_snap["daily_budget"]
-        own_left_usd = budget_snap["own_left_usd"]
-        own_budget_ratio = budget_snap["own_budget_ratio"]
         try:
             # A wake-clock probe reads the cached usage: it asks what time alone changes.
             ws_snap = self.identity.workspace_snapshot(settings=own_settings, cache=(not read_only) or probe)
@@ -2347,24 +2347,15 @@ class Life(
             "owner_idle_seconds": owner_idle_seconds,
             "desktop_input_active": desktop_input_active,
             "desktop_input_idle_seconds": desktop_input_idle_seconds,
-            "asleep": bool(self.asleep_since),
-            "sleep_notified": bool(getattr(self, "_sleep_notified", False)),
+            **self._quota_facts(t, read_only=read_only),
             "paused": self.paused,
             "busy": bool(self.busy),
-            "pace_ok": pace_ok,
             "proactive_mode": proactive_mode,
             "learning_mode": self.learning.mode(),
             "hour": lt.tm_hour,
             "weekday": lt.tm_wday,
             "is_weekend": lt.tm_wday >= 5,
             "hours_left_today": hours_left_today,
-            "daily_budget": daily_budget,
-            "own_left_usd": own_left_usd,
-            "own_budget_ratio": own_budget_ratio,
-            "own_spent_1h_usd": budget_snap["own_spent_1h_usd"],
-            "own_hourly_allowance_usd": budget_snap["own_hourly_allowance_usd"],
-            "own_calls_1h": budget_snap["own_calls_1h"],
-            "own_hourly_calls_allowance": budget_snap["own_hourly_calls_allowance"],
             "workspace_used_mb": ws_snap["used_mb"],
             "workspace_quota_mb": ws_snap["quota_mb"],
             "workspace_usage_ratio": ws_snap["usage_ratio"],
@@ -2585,8 +2576,6 @@ class Life(
             return f"intention due: {data['what']}"
         if kind == "space.piled" and data.get("count"):
             return f"{data['count']} new events piled up here"
-        if kind == "sleep.deferred_ready":
-            return "what piled up while I was asleep"
         if kind == "world.ready":
             return "initial world observation"
         if kind == "world.idle":
@@ -2664,9 +2653,6 @@ class Life(
             place = data.get("place") or (event.get("place") if isinstance(event, dict) else "")
             title = "A channel login expired"
             body = f"{place}: log in to it again" if place else str(answer.get("remind") or "")
-        elif nkind == "limit":
-            title = "The own budget limit is reached"
-            body = f"{self.identity.name} is asleep until budget replenishes; it still answers you."
         else:
             title = str(answer.get("remind") or nkind)
             body = str(data.get("what") or answer.get("remind") or "")
@@ -3247,7 +3233,7 @@ class Life(
 
     def _tick(self) -> None:
         """Pure Blackboard-driven tick (zero hidden cognitive timers or folder-patrol crons).
-        Accounting invariants (day rollover, budget sleep check) run at the base; all cognitive
+        The day rollover runs at the base; all cognitive
         rhythms (`dreaming`, `quiet_review`, `active_idle`, guardrails) are evaluated directly
         from their explicit Behavior Tree nodes."""
         now = self.clock()
@@ -3256,7 +3242,6 @@ class Life(
             self._reset(today)
         if self.paused or getattr(self, "_settling", None) or getattr(self, "_pending_turn_settled", None):
             return
-        self._sleep_check()
         # Scheduled calendar blocks, due intentions, and tick hooks (learning review / dreaming)
         # always take priority over open-slot (`active_idle`) wakes.
         for name, hook in list(self.hooks.items()):
@@ -3277,8 +3262,6 @@ class Life(
             self.maintenance.run_same_tick_maintenance(MAIN, arb.selected, now=now)
         else:
             for taken in arb.selected:
-                if (taken.get("answer") or {}).get("notify") == "limit":
-                    self._sleep_notified = True
                 self._answer(MAIN, taken, view=sit_view)
         self._tick_drive_flip(sit_view, now=now)
 
@@ -3302,111 +3285,15 @@ class Life(
         for chat in due_chats:
             self._route_waiting(chat)
 
-    def _release_deferred(self) -> None:
-        """Release sleep-deferred chats through T_0's deferred_wakeup node once awake."""
-        for chat, events in list(self.waiting.items()):
-            deferred = [e for e in events if e.get("deferred")]
-            if deferred:
-                ev = {"kind": "sleep.deferred_ready", "scope": "internal", "data": {"count": len(deferred)}}
-                taken = self.tree.judge(self._view(ev))
-                if taken is not None:
-                    self._answer(chat, taken, ev)
-
-    def _wake_from_sleep(self, reason: str) -> None:
-        if not self.asleep_since:
-            return
-        since = self.asleep_since
-        self.asleep_since = None
-        self._sleep_notified = False
-        for n in list(self.held):
-            node_obj = self.tree.node(n)
-            if node_obj is None or (node_obj.get("do") or {}).get("notify") == "limit":
-                self.held.discard(n)
-        self.chats.record(MAIN, "awake", since=since, reason=reason)
-        hook = self.hooks.get("asleep")
-        if hook:
-            hook(since, self.clock())
-        self._persist()
-        self._release_deferred()
-
     def _reset(self, today) -> None:
-        """Accounting-layer day rollover: clear asleep if set, record reset, release deferred
-        backlog through T_0, and prune expired raw logs (never a disableable BT cron node)."""
+        """Day rollover: record it and prune expired raw logs (never a disableable BT cron node)."""
         self.day = today
-        was_asleep = bool(self.asleep_since)
-        if was_asleep:
-            self._wake_from_sleep("the budget window rolled over")
-        else:
-            self._persist()
-            self._release_deferred()
+        self._persist()
         self.chats.record(MAIN, "event", kind="agent.reset", place=None, data={"date": today}, addressed=False)
         hook = self.hooks.get("reset")
         if hook:
             hook(today)
         self._prune()
-
-    def _sleep_check(self) -> None:
-        """Symmetric accounting-layer sleep state: enters asleep when own dollar budget OR
-        daily unpriced call cap is exhausted (firing sleep_notice on rising edge in T_0) and
-        exits asleep immediately whenever budget/calls replenish (day rollover, raising limit,
-        or removing the limit)."""
-        budget_ok = self.identity.budget_available()
-        try:
-            spent = self.identity.account().day()
-        except (ValueError, OSError):
-            return
-        budget_gone = bool(
-            budget_ok
-            and spent["daily_budget"] > 0
-            and spent["cost_usd"] >= spent["daily_budget"] - spent.get("reserve", 0)
-        )
-        calls_gone = bool(
-            spent.get("daily_calls", 0) > 0
-            and int(spent.get("unpriced_calls") or 0) >= int(spent["daily_calls"])
-        )
-        gone = budget_gone or calls_gone
-        if gone and not self.asleep_since:
-            self.asleep_since = self.clock()
-            if budget_gone:
-                reason = (f"${spent['cost_usd']:.2f} of ${spent['daily_budget']:.2f} spent; "
-                          "only the tree runs until budget replenishes, and you can still wake it")
-            else:
-                reason = (f"{spent['unpriced_calls']} of {spent['daily_calls']} daily unpriced calls used; "
-                          "only the tree runs until the call limit resets, and you can still wake it")
-            self.chats.record(MAIN, "asleep", reason=reason)
-            self._persist()
-        elif not gone and self.asleep_since:
-            self._wake_from_sleep("own budget replenished")
-
-    def _budget_available(self) -> bool:
-        """Fast cached check for whether dollar budget metering applies to this identity."""
-        now_m = time.monotonic()
-        cached = self._budget_avail_cache
-        if cached is not None and (now_m - cached[0]) < 2.0:
-            return cached[1]
-        avail = bool(self.identity.budget_available())
-        self._budget_avail_cache = (now_m, avail)
-        return avail
-
-    def _pace_ok(self) -> bool:
-        """Whether hourly own-budget / call pacing allows another own wake right now."""
-        return bool(self._budget_snapshot()["pace_ok"])
-
-    def may_wake(self, whose, *, paced: bool = False) -> str | None:
-        """L4 hard budget guardrail ONLY: owner wakes run on reserve; own wakes are blocked
-        only when daily budget / daily calls are exhausted (`asleep`). Hourly pacing lives
-        solely on the Behavior Tree (never second-guessed behind the tree's back)."""
-        if whose == "owner":
-            return None
-        spent = self.identity.account().day()
-        budget_ok = self.identity.budget_available()
-        if budget_ok and spent["daily_budget"] > 0:
-            left = spent["daily_budget"] - spent.get("reserve", 0) - spent["cost_usd"]
-            if left <= 0:
-                return "asleep"
-        if int(spent.get("daily_calls") or 0) > 0 and int(spent.get("unpriced_calls") or 0) >= int(spent["daily_calls"]):
-            return "asleep"
-        return None
 
     def proactive_allows(self, purpose="act") -> bool:
         """Whether it may act on its own now (agent.proactive, pause on its own)."""
@@ -3615,6 +3502,7 @@ class Life(
                 "mode": self._chat_mode(chat),
                 "experience": self.experience,
                 "task_board": self.task_board,
+                "world_model": self.world_model,
             }
             if meta.get("worker") is True and isinstance(meta.get("worker_limits"), dict):
                 try:
@@ -3760,6 +3648,11 @@ class Life(
             row["reasoning"] = ""
             self.chats.notify(chat)
 
+    @staticmethod
+    def _waits_when_paused(job) -> bool:
+        """What stays in the queue while paused. A wake for its own matters does not: its events wait instead."""
+        return job.kind != "wake" and not (job.kind == "delegated" and job.data.get("whose", "own") != "owner")
+
     def _next(self, chat):
         """The next job of `chat` that may start (waited for), or None when the life closes
         or the chat is gone. A held queue keeps the owner's messages; a wake still starts."""
@@ -3769,7 +3662,8 @@ class Life(
                 if waiting is None:
                     return None
                 held = chat in self.holding
-                job = next((found for found in waiting if not (held and found.kind == "owner")), None)
+                job = next((found for found in waiting if not (held and found.kind == "owner")
+                            and not (self.paused and self._waits_when_paused(found))), None)
                 if job is not None:
                     # Taken and running are one step: a job is never in neither list while it lives.
                     waiting.remove(job)
@@ -3806,23 +3700,6 @@ class Life(
                 # compacted or cleared by owner intervention.
                 self.chats.record(chat, "deferred", job=job.id, reason="context_overflow_halted",
                                   why=job.data.get("why"))
-                self._settling.add(chat)
-                try:
-                    self._over(chat, job, notify=False)
-                    self._settle_departures_for(chat)
-                finally:
-                    with self._ready:
-                        self._settling.discard(chat)
-                        self._ready.notify_all()
-                continue
-            why = self.may_wake(job.data.get("whose", "own")) if (job.kind == "wake" or is_own_delegated) else None
-            if why:
-                # Its own matter while asleep or past its pace: it waits, its events kept.
-                for event in self.waiting.get(chat) or ():
-                    event["deferred"] = True
-                self.waiting.setdefault(chat, [])
-                self._persist()
-                self.chats.record(chat, "deferred", job=job.id, reason=why, why=job.data.get("why"))
                 self._settling.add(chat)
                 try:
                     self._over(chat, job, notify=False)
@@ -3955,12 +3832,12 @@ class Life(
                             if job.kind == "compact":
                                 if res_dict.get("compacted"):
                                     self._clear_fault_backoff(chat)
-                            elif not res_dict.get("error") and not res_dict.get("interrupted") and not res_dict.get("asleep"):
+                            elif not res_dict.get("error") and not res_dict.get("interrupted") and not res_dict.get("out_of_quota"):
                                 self._clear_fault_backoff(chat, force=(job.kind == "owner"))
-                                self._record_capacity_turn_metrics(started, res_dict)
+                                self._record_capacity_turn_metrics(started)
                             elif res_dict.get("error") and classify_error(res_dict.get("error"))[0] == "rate_limit":
                                 self._record_capacity_congestion(res_dict.get("error"))
-                            if not res_dict.get("asleep") and job.kind != "compact":
+                            if not res_dict.get("out_of_quota") and job.kind != "compact":
                                 if not res_dict.get("review_only"):
                                     self._logged(chat, job, started, job.result)
                                 if (
@@ -4042,7 +3919,8 @@ class Life(
                     else None
                 )
                 had_error = had_exception or bool(isinstance(job.result, dict) and job.result.get("error"))
-                was_interrupted = bool(isinstance(job.result, dict) and job.result.get("interrupted"))
+                was_interrupted = bool(isinstance(job.result, dict)
+                                       and (job.result.get("interrupted") or job.result.get("out_of_quota")))
                 with self._ready:
                     self._settling.add(chat)
                 try:
@@ -4087,7 +3965,8 @@ class Life(
                         pass
                 # If fresh world events arrived while this chat was busy (coalesced),
                 # re-route them now instead of stranding them in self.waiting[chat].
-                # Never chain follow-up wakes/reviews right after an interrupted turn.
+                # Never chain follow-up wakes/reviews right after an interrupted turn, nor after one
+                # the quota ended: what waits is taken up with the next event.
                 if not self.closing.is_set() and not self.paused and not had_error and not was_interrupted:
                     if not self._is_departed(chat):
                         pending = list(self.waiting.get(chat) or ())
@@ -4124,6 +4003,8 @@ class Life(
             return "owner_stopped"
         if reason_str == "the host quit":
             return "host_quit"
+        if reason_str == "paused":
+            return "paused"
         if reason_str == "interrupted by unexpected shutdown":
             return "unexpected_shutdown"
         if reason_str.startswith("the reaction "):
@@ -4217,14 +4098,13 @@ class Life(
         outcomes = [r for r in rows if r["event"] == "outcome"]
         learned = [r for r in rows if r["event"] == "learned"]
         replied = any(r["event"] in ("reply", "commentary") for r in rows)
-        asleep_note = (result or {}).get("asleep")
         if job.kind == "owner":
             who, title = "owner", job.data.get("text")
             if not outcomes and not replied and not learned and not any(r["event"] == "done" for r in rows):
                 return
         else:
             who, title = "own", "; ".join(job.data.get("why") or [])
-            if not outcomes and not replied and not learned and not asleep_note:
+            if not outcomes and not replied and not learned:
                 return
         is_learning = bool(learned or (job.data.get("review_only") and (outcomes or replied)))
         self.calendar.log(kind="turn", who=who, title=str(title)[:160], start=started, end=self.clock(), chat=chat,
@@ -4233,8 +4113,7 @@ class Life(
                                                                            else None),
                           refused=any(r.get("end") == "refused" for r in outcomes),
                           **({"learning": True} if is_learning else {}),
-                          note=next((r.get("note") for r in reversed(rows) if r["event"] == "done"), None)
-                          or asleep_note)
+                          note=next((r.get("note") for r in reversed(rows) if r["event"] == "done"), None))
 
     def _forget(self, job) -> None:
         with self._lock:
@@ -4510,6 +4389,9 @@ class Life(
                 }
             except Interrupted as stopped:
                 return {"interrupted": str(stopped), "compacted": False, "chat": chat}
+            except SpendingLimit as error:
+                self.chats.record(chat, "spending_limit", reason=str(error), job=job.id)
+                return {"out_of_quota": str(error), "compacted": False, "chat": chat}
         turn_row = self.chats.record(chat, "turn_started", job=job.id, whose=session.whose)
         start_seq = int(turn_row.get("seq") or 0) if isinstance(turn_row, dict) else 0
         bound_place_id = self.chats.meta(chat).get("place")
@@ -5143,13 +5025,16 @@ class Life(
             # what it had written of a reply and any resumable task handle.
             return self._record_interrupted(chat, job, stopped, written=getattr(stopped, "text", ""))
         except SpendingLimit as error:
-            self.chats.record(chat, "asleep", reason=str(error), job=job.id, code="spending_limit",
-                              fix="the-harness usage --raise-today DOLLARS raises today's limit (Settings > Usage); "
-                                  "it is new at 0:00")
-            if job.kind == "wake" and not is_review_only:
-                # What woke it waits for the model, after the reset.
-                self.waiting.setdefault(chat, [])
-            return {"asleep": str(error), "chat": chat, **({"review_only": True} if is_review_only else {})}
+            self.chats.record(chat, "spending_limit", reason=str(error), job=job.id)
+            if job.kind == "wake" and not is_review_only and events and not any(
+                r.get("event") in ("action", "task_step", "commentary", "reply")
+                for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq
+            ):
+                # The model saw nothing of what woke it: that waits for the next wake here.
+                with self._lock:
+                    self.waiting[chat] = [*events, *(self.waiting.get(chat) or ())]
+                self._persist()
+            return {"out_of_quota": str(error), "chat": chat, **({"review_only": True} if is_review_only else {})}
         except Exception as exc:
             if not self.closing.is_set():
                 if job.kind == "owner":

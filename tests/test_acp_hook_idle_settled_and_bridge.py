@@ -85,7 +85,6 @@ class EphemeralAcpHookSsotAndSnapshotTests(unittest.TestCase):
     def _make_life(self, name: str = "neon-acp-idle") -> tuple[Life, Identity, _Clock]:
         clock = _Clock()
         ident = Identity(name)
-        ident.set_setting("daily_budget", 0.0)
         ident.set_setting("proactive", "on")
         life = self._track(
             Life(

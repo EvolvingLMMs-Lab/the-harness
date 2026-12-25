@@ -34,7 +34,7 @@ import tomllib
 from types import SimpleNamespace
 from typing import Any
 
-from harness.sdk import Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done, strip_clock_header
+from harness.sdk import SpendingLimit, Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done, strip_clock_header
 
 from .acp import AUTH_REQUIRED, AcpError, explicit_acp_mcp_server, format_acp_notice, is_acp_host_bridge_tool
 from .acp_runtime import (
@@ -96,6 +96,9 @@ _POISONED_SESSION_400_DETAIL_TOKENS = (
     "signature",
     "corrupt",
 )
+
+# While a prompt goes on without the agent telling its cost, what it used is estimated this often.
+REPORT_SECONDS = 5.0
 
 
 def _is_poisoned_session_error(exc: BaseException | None) -> bool:
@@ -473,6 +476,10 @@ class AcpConversationRun:
 
         # Public attributes assigned by TaskHost.build_conversation and Session._ensure_run.
         self.account = None
+        # What lets a model execute in the agent's world (harness_agent.world.Model): every prompt is one
+        # execution, `_execution` the one that goes on.
+        self.world_model = None
+        self._execution: Any = None
         self.workspace_kind = "none"
         self.workspace_options: dict[str, Any] = {}
         self.session_metadata: dict[str, Any] = {}
@@ -517,7 +524,9 @@ class AcpConversationRun:
         self._compaction_baseline_session_id: str | None = None
         self._explicit_compacting: bool = False
         self._usage_update_seq: int = 0
+        # What the session cost so far, as the agent reports it, and what all of them did in this process.
         self._cost: float = float((self._backend_session or {}).get("cost") or 0.0)
+        self._cost_total = 0.0
         self._in_turn = False
         self._cancelling = False
         self._cancel_started: float | None = None
@@ -750,6 +759,7 @@ class AcpConversationRun:
                 and isinstance(amount.get("amount"), (int, float))
                 and not isinstance(amount.get("amount"), bool)
             ):
+                self._cost_total += max(0.0, float(amount["amount"]) - self._cost)
                 self._cost = float(amount["amount"])
             ctx_used, ctx_win = self._context_used, self._window
         if emit and changed and (ctx_used is not None or ctx_win is not None):
@@ -2005,6 +2015,7 @@ class AcpConversationRun:
         if not resumed:
             with self._lock:
                 self._context_used = None
+                self._cost = 0.0
                 self._compaction_baseline_used = None
                 self._compaction_baseline_session_id = None
             new_payload = {
@@ -2505,16 +2516,63 @@ class AcpConversationRun:
         except Exception:
             pass
 
+    def _begin_prompt(self) -> None:
+        """Before each prompt the agent's world is asked whether a model may execute: SpendingLimit when not."""
+        self._execution = _begin_execution(self.world_model, self.chat, self.agent, self.model)
+        self._prompt_began = self._prompt_reported = time.monotonic()
+        self._prompt_cost = self._cost_total
+
+    def _report_prompt(self, answer: dict | None = None, *, finished: bool = False) -> bool:
+        """Say what the prompt used up to now, and hear whether it may go on. While it goes on this is said when the
+        agent reported a cost, else every few seconds."""
+        execution = self._execution
+        if execution is None:
+            return True
+        now = time.monotonic()
+        if not finished:
+            if execution.stopped:
+                return False
+            if now - self._prompt_reported < REPORT_SECONDS:
+                return True
+        self._prompt_reported = now
+        with self._lock:
+            cost = self._cost_total - self._prompt_cost
+        if finished:
+            self._execution = None
+        return self.world_model.report(
+            execution, {**_prompt_tokens(answer), **({"cost_usd": cost} if cost > 0 else {}), "seconds": now - self._prompt_began},
+            finished=finished)
+
+    def _interrupted_as(self, execution: Any) -> tuple[str, Exception | None]:
+        """How a turn that was cut short ended: for want of quota, or interrupted."""
+        if execution is not None and execution.stopped in ("quota", "paused"):
+            return self._out_of_quota()
+        return "interrupted", None
+
+    def _out_of_quota(self) -> tuple[str, Exception]:
+        error = SpendingLimit()
+        self.trace.emit("spending_limit", reason=str(error))
+        return "spending", error
+
     def _run_turn(self, text: str, files: tuple[str, ...]) -> None:
         recorded_user_text = text
         refusal_continued = False
         poisoned_session_recovered = False
         accumulated_input_tokens = 0
         accumulated_output_tokens = 0
-        cost_start = float(self._cost or 0.0)
+        cost_start = self._cost_total
         turn_started_mono = time.monotonic()
         with self._lock:
             self._turn_refusals.clear()
+
+        def charge_cut_short() -> None:
+            """Charge what a turn used that ends without a reply, or whose message another one replaced."""
+            self._charge_turn_usage({
+                "input_tokens": accumulated_input_tokens,
+                "output_tokens": accumulated_output_tokens,
+                "multi_step": True,
+                **({"cost_usd": self._cost_total - cost_start} if self._cost_total > cost_start else {}),
+            }, seconds=max(0.0, time.monotonic() - turn_started_mono))
 
         while True:
             self._turns += 1
@@ -2563,6 +2621,17 @@ class AcpConversationRun:
                     self.on_turn_done("error", None)
                 return
 
+            try:
+                self._begin_prompt()
+            except SpendingLimit:
+                self._in_turn = False
+                self.status = "IDLE"
+                ended = self._out_of_quota()
+                if callable(self.on_turn_done):
+                    self.on_turn_done(*ended)
+                return
+            execution = self._execution
+            answer: dict | None = None
             peer = shared.ensure_peer()
             had_prior_session_state = bool(self._resumed_remote or self._turns > 1 or self.messages)
             prompt_blocks = (
@@ -2664,6 +2733,10 @@ class AcpConversationRun:
                     ):
                         forced_abort = True
                         break
+                    if not cancelling_now and not self._report_prompt():
+                        with self._lock:
+                            self._cancelling, self._cancel_started = True, time.monotonic()
+                            self._send_cancel_locked()
                     try:
                         update = self._updates.get(timeout=0.05)
                     except Empty:
@@ -2747,22 +2820,30 @@ class AcpConversationRun:
                             _clear_silent_state()
                     elif ukind == "usage_update":
                         self._apply_usage_update(update, emit=True)
+                        self._prompt_reported = 0.0
                     elif ukind == "notice":
                         self._emit_notice(update)
 
                 if forced_abort:
+                    self._report_prompt(finished=True)
+                    charge_cut_short()
                     self._flush_active_tools("interrupted")
                     self._abort_wedged_session()
                     self._in_turn = False
                     self.status = "IDLE" if not self._closing else "FINISHED"
+                    ended = self._interrupted_as(execution)
                     if callable(self.on_turn_done):
-                        self.on_turn_done("interrupted", None)
+                        self.on_turn_done(*ended)
                     return
 
                 if lost_error is not None:
                     raise OSError(f"{self.agent} ended: {lost_error}")
 
                 answer = turn_future.result() or {}
+                self._report_prompt(answer, finished=True)
+                tokens = _prompt_tokens(answer)
+                accumulated_input_tokens += tokens["input_tokens"]
+                accumulated_output_tokens += tokens["output_tokens"]
                 cancelled_end = bool(self._cancelling or self._closing or answer.get("stopReason") == "cancelled")
                 self._flush_active_tools("interrupted" if cancelled_end else "completed")
 
@@ -2771,22 +2852,26 @@ class AcpConversationRun:
                     steered = self._next_prompt
                     self._next_prompt = None
                 if steered is not None and not self._closing:
+                    charge_cut_short()
+                    turn_started_mono = time.monotonic()
                     text, files = steered
                     recorded_user_text = text
                     refusal_continued = False
                     poisoned_session_recovered = False
                     accumulated_input_tokens = 0
                     accumulated_output_tokens = 0
-                    cost_start = float(self._cost or 0.0)
+                    cost_start = self._cost_total
                     with self._lock:
                         self._turn_refusals.clear()
                     continue
 
                 if self._cancelling or self._closing or answer.get("stopReason") == "cancelled":
+                    charge_cut_short()
                     self._in_turn = False
                     self.status = "IDLE" if not self._closing else "FINISHED"
+                    ended = self._interrupted_as(execution)
                     if callable(self.on_turn_done):
-                        self.on_turn_done("interrupted", None)
+                        self.on_turn_done(*ended)
                     return
 
                 if saw_tools and current_thought:
@@ -2795,11 +2880,6 @@ class AcpConversationRun:
                 reply_text = "".join(reply_chunks)
                 raw_reply_text = "".join(raw_reply_chunks)
                 reasoning_text = "".join(all_thoughts)
-                raw_usage = answer.get("usage") or {}
-                accumulated_input_tokens += sum(
-                    int(raw_usage.get(k) or 0) for k in ("inputTokens", "cachedReadTokens", "cachedWriteTokens")
-                )
-                accumulated_output_tokens += int(raw_usage.get("outputTokens") or 0)
 
                 with self._lock:
                     active_silent_note = self._silent_note
@@ -2822,8 +2902,7 @@ class AcpConversationRun:
                 with self._lock:
                     ctx_used = self._context_used
                     ctx_win = self._window
-                    cost_now = float(self._cost or 0.0)
-                spent = max(0.0, cost_now - cost_start)
+                    spent = self._cost_total - cost_start
                 usage = {
                     "input_tokens": accumulated_input_tokens,
                     "output_tokens": accumulated_output_tokens,
@@ -2863,6 +2942,7 @@ class AcpConversationRun:
                 return
 
             except Exception as exc:
+                self._report_prompt(answer, finished=True)
                 self._flush_active_tools("failed")
                 if _is_poisoned_session_error(exc):
                     # Detach and purge the poisoned remote session ID so neither this retry nor
@@ -2895,6 +2975,7 @@ class AcpConversationRun:
                     self.on_turn_done("error", exc)
                 return
             finally:
+                self._report_prompt(answer, finished=True)
                 self._turn_future = None
 
     def _reset_session_for_compaction(self, summary: str) -> None:
@@ -2906,6 +2987,7 @@ class AcpConversationRun:
             self._session_id = None
         with self._lock:
             self._context_used = None
+            self._cost = 0.0
             self._compaction_baseline_used = None
             self._compaction_baseline_session_id = None
         peer = shared.ensure_peer()
@@ -3131,6 +3213,9 @@ class AcpConversationRun:
             pass
 
     def cancel(self, *, force: bool = False) -> None:
+        execution = self._execution
+        if execution is not None:
+            self.world_model.stop(execution)
         with self._lock:
             self._cancelling = True
             if self._cancel_started is None:
@@ -3144,7 +3229,8 @@ class AcpConversationRun:
 
     def _prompt_plain(self, prompt_text: str) -> str:
         """Run one quiet internal prompt on the active ACP session (e.g. native `/compact`)
-        and return its plain-text reply without spawning any secondary model transport."""
+        and return its plain-text reply without spawning any secondary model transport.
+        SpendingLimit when the quota lets it not begin, or runs out meanwhile."""
         shared = self._shared_peer
         if shared is None or not self._session_id:
             raise RuntimeError("ACP session is not connected")
@@ -3153,14 +3239,32 @@ class AcpConversationRun:
                 self._updates.get_nowait()
             except Empty:
                 break
-        peer = shared.ensure_peer()
+        self._begin_prompt()
+        execution, answer = self._execution, None
+        try:
+            answer, text = self._plain_reply(shared.ensure_peer(), prompt_text)
+        finally:
+            self._report_prompt(answer, finished=True)
+        if execution is not None and execution.stopped in ("quota", "paused"):
+            raise SpendingLimit()
+        return text
+
+    def _plain_reply(self, peer: Any, prompt_text: str) -> tuple[dict, str]:
         future = peer.request(
             "session/prompt",
             {"sessionId": self._session_id, "prompt": [{"type": "text", "text": prompt_text}]},
         )
         chunks: list[str] = []
         lost_error: str | None = None
+        cancelled_at: float | None = None
         while not future.done() or not self._updates.empty():
+            if cancelled_at is None and not self._report_prompt():
+                cancelled_at = time.monotonic()
+                with self._lock:
+                    self._send_cancel_locked()
+            if cancelled_at is not None and 0 < self.cancel_timeout <= time.monotonic() - cancelled_at:
+                self._abort_wedged_session()
+                raise TimeoutError(f"{self.agent} did not end a cancelled prompt")
             try:
                 update = self._updates.get(timeout=0.05)
             except Empty:
@@ -3174,8 +3278,7 @@ class AcpConversationRun:
                     chunks.append(str(part["text"]))
         if lost_error is not None:
             raise OSError(f"{self.agent} ended: {lost_error}")
-        future.result()
-        return "".join(chunks).strip()
+        return future.result() or {}, "".join(chunks).strip()
 
     def _handle_compact(self, instructions: str = "") -> dict[str, Any]:
         """Compact conversation context using the ACP agent's native `/compact` command when
@@ -3257,6 +3360,24 @@ class AcpConversationRun:
         self._inbox.put(None)
 
 
+def _begin_execution(world_model: Any, chat: Any, agent: str, model: str | None) -> Any:
+    """Have the agent's world let one prompt to `agent` begin (None outside such a world). SpendingLimit when not."""
+    if world_model is None:
+        return None
+    execution = world_model.begin(SimpleNamespace(agent=agent, model=model, prices=getattr(chat, "prices", None)))
+    if execution is None:
+        raise SpendingLimit()
+    return execution
+
+
+def _prompt_tokens(answer: dict | None) -> dict[str, int]:
+    """The tokens an agent says a prompt used, as a model's usage has them."""
+    usage = (answer or {}).get("usage") or {}
+    new, read, written = (int(usage.get(key) or 0) for key in ("inputTokens", "cachedReadTokens", "cachedWriteTokens"))
+    return {"input_tokens": new + read + written, "cached_tokens": read, "cache_write_tokens": written,
+            "output_tokens": int(usage.get("outputTokens") or 0)}
+
+
 class _BlankAcpCollector:
     """Minimal fail-closed ACP handler for zero-context, zero-tool single-turn blank completion."""
 
@@ -3296,12 +3417,15 @@ def blank_complete_acp(
     auth_method: str | None = None,
     timeout: float = 45.0,
     peer_pool: SharedPeerPool | None = None,
+    world_model: Any = None,
 ) -> str:
     """Run one strictly isolated zero-context, zero-tool completion on an ACP agent.
 
     Opens an ephemeral `session/new` in an empty temporary directory with `mcpServers: []`
     and fail-closed permission denial, sends one `session/prompt`, collects the assistant's
-    plain-text reply, and closes the remote session cleanly in `finally`.
+    plain-text reply, and closes the remote session cleanly in `finally`. In an agent's world
+    (`world_model`) it is one execution of a model: SpendingLimit when that may not begin, or
+    the quota runs out meanwhile.
     """
     pool = peer_pool if peer_pool is not None else PEERS
     shared = pool.get(
@@ -3314,6 +3438,7 @@ def blank_complete_acp(
     deadline = time.monotonic() + max(1.0, float(timeout or 45.0))
     collector = _BlankAcpCollector(shared)
     sid: str | None = None
+    execution, used = None, {}
     with tempfile.TemporaryDirectory(prefix="harness-blank-", ignore_cleanup_errors=True) as empty_cwd:
         peer = shared.ensure_peer()
         try:
@@ -3344,6 +3469,8 @@ def blank_complete_acp(
                 if system_prompt.strip()
                 else str(prompt or "").strip()
             )
+            execution = _begin_execution(world_model, None, agent, model)
+            began = reported = time.monotonic()
             future = peer.request(
                 "session/prompt",
                 {
@@ -3354,6 +3481,13 @@ def blank_complete_acp(
             chunks: list[str] = []
             lost_error: str | None = None
             while not future.done() or not collector._updates.empty():
+                now = time.monotonic()
+                if execution is not None and now - reported >= REPORT_SECONDS:
+                    reported = now
+                    world_model.report(execution, {**used, "seconds": now - began})
+                if execution is not None and execution.stopped:
+                    peer.notify("session/cancel", {"sessionId": sid})
+                    raise SpendingLimit()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 and not future.done():
                     try:
@@ -3372,11 +3506,16 @@ def blank_complete_acp(
                     part = update.get("content") or {}
                     if part.get("type") == "text" and part.get("text"):
                         chunks.append(str(part["text"]))
+                amount = update.get("cost") or {}
+                if update.get("sessionUpdate") == "usage_update" and amount.get("currency") == "USD" and amount.get("amount"):
+                    used["cost_usd"], reported = float(amount["amount"]), 0.0
             if lost_error is not None:
                 raise OSError(f"{agent} ended during blank completion: {lost_error}")
-            future.result(max(0.5, deadline - time.monotonic()))
+            used.update(_prompt_tokens(future.result(max(0.5, deadline - time.monotonic()))))
             return "".join(chunks).strip()
         finally:
+            if execution is not None:
+                world_model.report(execution, {**used, "seconds": time.monotonic() - began}, finished=True)
             if sid is not None:
                 try:
                     shared.unregister(sid, close_remote=True)

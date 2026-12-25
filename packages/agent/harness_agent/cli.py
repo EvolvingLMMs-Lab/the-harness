@@ -31,6 +31,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 from harness.sdk import providers, model_list
 from harness.sdk import data
 from harness.sdk import chat_model
@@ -39,6 +40,7 @@ from harness.sdk import SpendingLimit, spending
 from harness_agent.memory import state
 from harness_agent.memory.state import Identity, IdentityError
 from harness_agent.runtime.session import Session
+from harness_agent.world.model import open_model
 
 COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "memory", "chats", "queue", "stop", "compact", "doctor", "upgrade", "status")
 # Taking it with you (take.py).
@@ -239,7 +241,7 @@ def main(arguments=None, *, prog: str = "the-harness ghost"):
         print(f"{prog}: {error}", file=sys.stderr)
         return 2
     except SpendingLimit as error:
-        print(f"{prog}: {error} ({_raise_hint(error)})", file=sys.stderr)
+        print(f"{prog}: {error}", file=sys.stderr)
         return 3
 
 
@@ -262,11 +264,6 @@ def _first_positional(words):
         if not word.startswith("-"):
             return index
     return None
-
-
-def _raise_hint(error) -> str:
-    return ("the-harness usage --raise-today DOLLARS" if "budget" in str(error)
-            else "the-harness usage --calls N")
 
 
 def _print(args, value, text):
@@ -844,7 +841,7 @@ def _dialogue(args, identity):
                 try:
                     print(session.turn(text))
                 except SpendingLimit as error:
-                    print(f"({error}; {_raise_hint(error)})")
+                    print(f"({error})")
     except EOFError:
         return 0
     except KeyboardInterrupt:
@@ -1021,36 +1018,31 @@ def _take_run(args, take):
     return 0
 
 
+def _dollars(text: str) -> float | None:
+    return None if text.lower() in ("none", "off") else float(text)
+
+
 def usage(arguments=None):
-    """harness usage: what an identity's model calls cost today and this week, and its limits."""
+    """harness usage: what an identity's model calls cost today and this week, and its quota."""
     parser = argparse.ArgumentParser(prog="the-harness usage", description="What an agent identity spent on model calls "
-                                     "today (reset at 0:00), by conversation and task, and its daily limits")
+                                     "today, by conversation and task, and the quota of its model")
     parser.add_argument("--identity", help="the identity (default: the current one, the-harness agent use)")
     parser.add_argument("--range", choices=["today", "week", "month"], help="the stretch: today (default), week "
                         "(the last 7 days) or month (the last 30)")
     parser.add_argument("--from", dest="start", metavar="DAY", help="from this day (YYYY-MM-DD) instead of a range")
     parser.add_argument("--to", dest="end", metavar="DAY", help="to this day (default: today)")
     parser.add_argument("--week", action="store_true", help="the same as --range week")
-    parser.add_argument("--raise-today", type=float, metavar="DOLLARS", help="today's budget becomes DOLLARS; "
-                        "tomorrow it is the setting again")
-    parser.add_argument("--budget", type=float, metavar="DOLLARS", help="this identity's daily budget from now on "
-                        "(agent.daily_budget for this identity)")
-    parser.add_argument("--calls", type=int, metavar="N", help="this identity's daily calls without a price "
-                        "(agent.daily_calls for this identity)")
+    parser.add_argument("--limit", type=_dollars, default=argparse.SUPPRESS, metavar="DOLLARS",
+                        help="what its model may use in 24 hours, in dollars at list prices, or none")
+    parser.add_argument("--fill", action="store_true", help="fill its quota up")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(arguments)
     try:
         identity = open_identity(args.identity)
         budget_ok = identity.budget_available()
-        if args.budget is not None:
-            identity.set_setting("daily_budget", args.budget)
-        if args.calls is not None:
-            identity.set_setting("daily_calls", args.calls)
         account = identity.account()
-        if args.raise_today is not None:
-            if not budget_ok:
-                raise ValueError("daily dollar budget is unavailable for ACP agents")
-            account.raise_today(args.raise_today)
+        quota = open_model(identity, clock=time.time).change(
+            fill=args.fill, **({"limit": args.limit} if hasattr(args, "limit") else {}))
     except IdentityError as error:
         print(f"the-harness usage: {error}", file=sys.stderr)
         return 2
@@ -1065,14 +1057,16 @@ def usage(arguments=None):
         return 2
     today_data = {**account.day(), "budget_available": budget_ok}
     if args.json:
-        print(json.dumps({"identity": identity.id, "budget_available": budget_ok, **span, "today": today_data,
+        print(json.dumps({"identity": identity.id, "budget_available": budget_ok, **span, "today": today_data, "quota": quota,
                           **({"week": account.week()} if args.week else {})}, ensure_ascii=False, indent=2))
         return 0
     print(f"{identity.id} ({identity.name})")
     if not budget_ok:
-        print(f"Today ({today_data['date']}): daily limit unavailable (ACP); {today_data['calls']} calls")
+        print(f"Today ({today_data['date']}): {today_data['calls']} calls")
     else:
         print("\n".join(spending.report(account)))
+    for name, value in spending.quota_rows(quota):
+        print(f"{name}: {value}")
     if span["range"] != "today":
         from harness_agent.places.chats import Chats
 

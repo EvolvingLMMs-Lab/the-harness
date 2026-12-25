@@ -142,10 +142,10 @@ test('statusbar hides spend pill when budget_available is false (ACP)', () => {
         })
         return meta.innerHTML
     }
-    const metered = drawWithUsage({ budget_available: true, today: { cost_usd: 0.42, daily_budget: 5 } })
+    const metered = drawWithUsage({ budget_available: true, today: { cost_usd: 0.42 } })
     assert.ok(metered.includes('$0.42'), `expected spend pill for metered usage, got: ${metered}`)
 
-    const acp = drawWithUsage({ budget_available: false, today: { cost_usd: 0.42, daily_budget: 5, budget_available: false } })
+    const acp = drawWithUsage({ budget_available: false, today: { cost_usd: 0.42, budget_available: false } })
     assert.ok(!acp.includes('$0.42'), `expected spend pill hidden for ACP, got: ${acp}`)
 })
 

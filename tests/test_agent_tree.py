@@ -14,6 +14,7 @@ from unittest import TestCase, mock
 import helpers  # noqa: F401  (source paths)
 
 from test_agent_life import NoTasks, Recorder, wait_for
+from quota_helper import use_up
 
 
 class Clock:
@@ -81,7 +82,7 @@ class TreeTests(TestCase):
             self.assertIsNotNone(tree.node(plane_soft), plane_soft)
             self.assertEqual(tree.node(plane_soft)["kind"], "parallel")
             self.assertEqual(tree.node(plane_soft)["invariant"], "soft")
-        for core_node in ("safety", "dispatch", "owner_message", "named", "action_failed", "awake_own", "deferred_wakeup"):
+        for core_node in ("safety", "dispatch", "owner_message", "named", "action_failed", "awake_own"):
             self.assertIsNotNone(tree.node(core_node), core_node)
             self.assertEqual(tree.node(core_node)["invariant"], "hard")
         for soft_node in ("base_context", "wake_context", "dreaming", "quiet_review", "unhandled_world", "active_idle"):
@@ -179,25 +180,26 @@ class TreeTests(TestCase):
         self.assertTrue(life.learning.consolidate_ready(clock.now + 2.0))
         life.close()
 
-    def test_midday_budget_raise_wakes_asleep_agent_and_releases_deferred_without_midnight(self):
-        self.identity.set_setting("daily_budget", 2.0)
-        self.identity.set_setting("reserve", 0.5)
+    def test_what_woke_it_with_no_quota_left_is_kept_for_the_next_wake(self):
         self.identity.set_setting("proactive", "on")
         clock = Clock(time.time())
-        chat = Recorder(["<done>caught up mid-day</done>"])
+        chat = Recorder(["<done>caught up</done>"])
         life = self.life(chat, clock)
-        account = self.identity.account()
-        account.charge(type("M", (), {"prices": {"input": 0.8e6, "output": 0}, "model": "m"})(),
-                       {"input_tokens": 2, "output_tokens": 0}, {"kind": "chat", "id": "x", "whose": "own"})
-        wait_for(lambda: life.status()["asleep"])
-        life.tell("qq", {"type": "folder.changed", "data": {"addressed": True, "text": "ping"}, "source": "outside"})
+        use_up(life.world_model)
+        life.tell("qq", {"type": "folder.changed", "data": {"addressed": True, "text": "please look"}, "source": "outside"})
         chat_id = wait_for(lambda: [r for r in life.chats.listing() if r["kind"] == "place"])[0]["chat"]
-        wait_for(lambda: [r for r in life.chats.read(chat_id) if r["event"] == "deferred"])
-        # Owner raises budget mid-day (no clock rollover!) -> wakes immediately and processes deferred chat
-        self.identity.set_setting("daily_budget", 5.0)
+        wait_for(lambda: [r for r in life.chats.read(chat_id) if r["event"] == "spending_limit"])
+        wait_for(lambda: life.waiting.get(chat_id) and not life.busy)
+        self.assertEqual(chat.seen, [])
+        # That the quota is back tells nobody: nothing happens until something else does.
+        life.world_model.change(fill=True)
+        time.sleep(0.5)
+        self.assertEqual(chat.seen, [])
+        life.tell("qq", {"type": "folder.changed", "data": {"addressed": True, "text": "still there?"}, "source": "outside"})
         wait_for(lambda: [r for r in life.chats.read(chat_id) if r["event"] == "done"])
-        self.assertFalse(life.status()["asleep"])
-        self.assertTrue([r for r in life.chats.read("main") if r["event"] == "awake"])
+        self.assertIn("please look", str(chat.seen))
+        self.assertIn("still there?", str(chat.seen))
+        self.assertFalse(life.waiting.get(chat_id))
         life.close()
 
     def test_format1_reactions_migrate_cleanly_to_format2_t0(self):
@@ -234,7 +236,7 @@ class TreeTests(TestCase):
         from harness_agent.tree.reactions import Tree
 
         tree = Tree(self.identity)
-        facts = {"asleep": False, "pace_ok": True, "proactive_mode": "learn_only", "learning_mode": "on"}
+        facts = {"quota_left": 100, "proactive_mode": "learn_only", "learning_mode": "on"}
         ev = {"kind": "intention.due", "data": {"id": "i1", "kind": "practice", "what": "drill"}}
         taken = tree.judge({"event": ev, "facts": facts})
         self.assertIsNotNone(taken)
@@ -249,7 +251,7 @@ class TreeTests(TestCase):
         tree.add("desktop", {"fact": "working_in", "has": "desktop"}, None, about="working on the desktop")
         tree.add("refused input", {"outcome": ["refused"], "verb": "desktop.input"}, {"wake": True}, under="desktop")
         with self.assertRaises(ValueError):  # nodes hang under a situation, not under an event
-            tree.add("x", {"fact": "asleep", "is": True}, {"nothing": True}, under="named")
+            tree.add("x", {"fact": "busy", "is": True}, {"nothing": True}, under="named")
         with self.assertRaises(ValueError):  # a goal is no objective condition
             tree.add("finish the report", {"goal": "report"}, {"wake": True})
         refused = {"kind": "asp.outcome", "end": "refused", "verb": "desktop.input"}
@@ -293,7 +295,7 @@ class TreeTests(TestCase):
         for kwargs in (
             {"op": "remove", "name": "owner_message"},
             {"op": "disable", "name": "desktop_yield"},
-            {"op": "edit", "name": "awake_own", "when": {"fact": "asleep", "is": True}},
+            {"op": "edit", "name": "awake_own", "when": {"fact": "quota_left", "below": 1}},
             {"op": "add", "name": "before_owner", "parent": "dispatch", "before": "owner_message",
              "when": {"event": "chat.message", "place": "group"}, "do": {"nothing": True}},
             {"op": "add", "name": "inside_safety", "parent": "safety",
@@ -483,48 +485,34 @@ class TreeTests(TestCase):
         self.assertIn("intention due: look at the PR again", woken[-1]["why"])
         life.close()
 
-    def test_intention_survives_sleep_and_cancel_op_removes_it(self):
-        from harness import spending
-
-        self.identity.set_setting("daily_budget", 2.0)
-        self.identity.set_setting("reserve", 0.5)
+    def test_intention_survives_a_quota_used_up_and_cancel_op_removes_it(self):
         self.identity.set_setting("proactive", "on")
         clock = Clock(time.time())
-        chat = Recorder(["<done>followed up after reset</done>"])
+        chat = Recorder(["<done>followed up</done>"])
         life = self.life(chat, clock)
         # Cancel op works
         added = life.intend("main", {"what": "temp", "in_minutes": 5})["intended"]
         self.assertEqual(life.intend("main", {"op": "cancel", "id": added["id"]}), {"cancelled": added["id"]})
-        # Exhaust own budget -> asleep
-        account = self.identity.account()
-        account.charge(type("M", (), {"prices": {"input": 0.8e6, "output": 0}, "model": "m"})(),
-                       {"input_tokens": 2, "output_tokens": 0}, {"kind": "chat", "id": "x", "whose": "own"})
-        wait_for(lambda: life.status()["asleep"])
-        # Intention comes due while asleep -> preserved, NOT lost!
+        # Use the quota up
+        use_up(life.world_model)
+        # Intention comes due meanwhile -> preserved, NOT lost!
         life.intend("main", {"what": "tuesday idea", "in_minutes": 1})
         clock.now += 120
         time.sleep(1.5)
         self.assertEqual(len(life.intentions), 1)
         self.assertEqual(chat.seen, [])
-        # Next day 00:00 -> reset wakes and consumes the preserved intention!
+        # The quota has come back: the next look at time consumes the preserved intention.
         clock.now += 86400
-        with mock.patch.object(spending, "today", lambda: time.strftime("%Y-%m-%d", time.localtime(clock.now))):
-            life.inbox.put(("tick",))   # a jumped test clock tells the sleeping loop
-            wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "done"])
+        life.inbox.put(("tick",))   # a jumped test clock tells the sleeping loop
+        wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "done"])
         self.assertEqual(life.intentions, [])
         life.close()
 
-    def test_owner_calendar_fires_when_asleep_and_proactive_off(self):
-        self.identity.set_setting("daily_budget", 2.0)
-        self.identity.set_setting("reserve", 0.5)
+    def test_owner_calendar_fires_when_proactive_off(self):
         self.identity.set_setting("proactive", "off")
         clock = Clock(time.time())
         chat = Recorder(['<python>\nlife.send("owner reminder delivered")\n</python>', "<done>sent</done>"])
         life = self.life(chat, clock)
-        account = self.identity.account()
-        account.charge(type("M", (), {"prices": {"input": 0.8e6, "output": 0}, "model": "m"})(),
-                       {"input_tokens": 2, "output_tokens": 0}, {"kind": "chat", "id": "x", "whose": "own"})
-        wait_for(lambda: life.status()["asleep"])
         life.calendar.add("pay rent", datetime.fromtimestamp(clock.now + 60), kind="reminder", by="owner")
         clock.now += 120
         life.inbox.put(("tick",))   # a jumped test clock tells the sleeping loop
@@ -545,33 +533,6 @@ class TreeTests(TestCase):
         res = life.learning.dream()
         self.assertTrue(res.get("frozen"))
         self.assertTrue((life.identity.library / "skills" / "keep_me.py").exists())
-        life.close()
-
-    def test_asleep_its_own_matters_wait_the_owner_is_answered_and_0_00_wakes_it(self):
-        from harness import spending
-
-        self.identity.set_setting("daily_budget", 2.0)
-        self.identity.set_setting("reserve", 0.5)
-        self.identity.set_setting("proactive", "on")
-        clock = Clock(time.time())
-        chat = Recorder(["still here for you", "<done>caught up</done>"])
-        life = self.life(chat, clock)
-        account = self.identity.account()
-        # Its own part of the budget is spent: $1.60 of $2 with $0.50 kept for the owner.
-        account.charge(type("M", (), {"prices": {"input": 0.8e6, "output": 0}, "model": "m"})(),
-                       {"input_tokens": 2, "output_tokens": 0}, {"kind": "chat", "id": "x", "whose": "own"})
-        time.sleep(1.5)
-        self.assertTrue(life.status()["asleep"])
-        life.tell("qq", {"type": "folder.changed", "data": {"addressed": True, "text": "please look"}, "source": "outside"})
-        chat_id = wait_for(lambda: [r for r in life.chats.listing() if r["kind"] == "place"])[0]["chat"]
-        wait_for(lambda: [r for r in life.chats.read(chat_id) if r["event"] == "deferred"])
-        self.assertEqual(chat.seen, [])
-        self.assertEqual(life.say("main", "are you there?", wait=True)["answer"], "still here for you")
-        # 0:00
-        clock.now += 86400
-        with mock.patch.object(spending, "today", lambda: time.strftime("%Y-%m-%d", time.localtime(clock.now))):
-            wait_for(lambda: [r for r in life.chats.read(chat_id) if r["event"] == "done"])
-        self.assertTrue([r for r in life.chats.read("main") if r["event"] == "awake"])
         life.close()
 
     def test_format3_migrates_backlog_piled_to_unhandled_world_and_prevents_scope_spoofing(self):
@@ -595,7 +556,7 @@ class TreeTests(TestCase):
         self.assertEqual(uw["uses"], 6)
         tree.enable("unhandled_world", True)
 
-        facts = {"asleep": False, "pace_ok": True, "proactive_mode": "on", "learning_mode": "on"}
+        facts = {"quota_left": 100, "proactive_mode": "on", "learning_mode": "on"}
         # Untrusted payload attempting to spoof scope="world" MUST NOT match unhandled_world
         spoofed = {"kind": "external.chatter", "scope": "muted", "data": {"scope": "world"}}
         self.assertIsNone(tree.judge({"event": spoofed, "facts": facts}))
@@ -614,7 +575,6 @@ class TreeTests(TestCase):
                         when={"event": "*", "place": "proj"}, do={"nothing": True})
 
     def test_world_fallback_cooldown_prevents_wake_storm_while_zero_llm_reflexes_fire(self):
-        self.identity.set_setting("daily_budget", 0.0)
         self.identity.set_setting("proactive", "on")
         clock = Clock(1_700_000_000.0)
         chat = Recorder(["<done>noted</done>", "<done>noted again</done>"])

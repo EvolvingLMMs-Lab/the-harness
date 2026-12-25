@@ -198,13 +198,10 @@ agent 何时可以使用你真实的鼠标和键盘。发送给后台窗口的�
 
 ## agent
 
-`agent` 包的设置。它们按 agent 身份生效：`config.toml` 里的值是所有身份的，身份自己的值保存在身份文件夹里，优先于它：`the-harness config set agent.daily_budget 3 --identity work` 设置一个，`the-harness config unset ... --identity work` 回到全局的值，`the-harness config show --identity work` 列出对它生效的值。`learning.mode`、`learning.admission` 和 `learning.review_model` 也可以同样由身份自己设。
+`agent` 包的设置。它们按 agent 身份生效：`config.toml` 里的值是所有身份的，身份自己的值保存在身份文件夹里，优先于它：`the-harness config set agent.stale_hours 6 --identity work` 设置一个，`the-harness config unset ... --identity work` 回到全局的值，`the-harness config show --identity work` 列出对它生效的值。`learning.mode`、`learning.admission` 和 `learning.review_model` 也可以同样由身份自己设。
 
 | 键 | 取值（默认值） | 作用 |
 |---|---|---|
-| `agent.daily_budget` | 美元，0 到 10000（默认 `0.0`：不设上限） | 一个身份每天的模型调用最多花多少钱，本地时间 0:00 重置（0：不设上限）；每次调用前检查；已经发出的调用会做完。`the-harness usage --raise-today DOLLARS` 只提高今天的额度（[限制身份的花费](/docs/zh-cn/use/spending/)） |
-| `agent.daily_calls` | 0 到 1000000（默认 `0`：不设上限） | 一个身份每天没有价格的模型调用次数（0：不设上限）：本机或本地网络上的模型，或者不报费用、模型列表里也没有 `prices` 的 provider |
-| `agent.reserve` | 美元（默认 `0.0`：不预留） | 每日额度里留给你交代的事的部分；它自己的事不能用 |
 | `agent.proactive` | `on`、`learn_only`、`off`（默认 `on`） | 环境变化、意图或日历到期、或需要练习时是否自主行动：自主行动（`on`）、只为学习行动（`learn_only`）、仅在被调用时响应（`off`） |
 | `agent.stale_hours` | 0 到 720（默认 `0`：保留原始时间戳） | 醒来时，比这更早的事件合成一份摘要交给模型（`0`：全部保留原始时间戳） |
 | `agent.keep_days` | 0 到 3650（默认 `0`：一直保留） | 对话原始记录保留的天数（0：一直保留）；它学到的东西和摘要不受影响，来源记录没了的条目显示为已过期 |

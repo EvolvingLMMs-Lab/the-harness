@@ -24,6 +24,7 @@ from harness.runtime.decision.model import AgentChoice
 from harness_agent.memory import state
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Life, MAIN
+from harness_agent.world.model import Remaining
 
 
 class _ManualClock:
@@ -99,11 +100,11 @@ class TestEvolutionClosureInvariants(unittest.TestCase):
     def test_02_absorption_moves_class_off_model_and_total_rate_holds(self) -> None:
         life = self._life(state.create("closure-five"))
         tree, dyn = life.tree, life.tree.dynamics
-        # Resource-bound phase: configure a real physical daily call limit (72 calls/day = 3.0/h).
-        life.identity.set_setting("daily_calls", 72)
+        # Resource-bound phase: the quota lets three executions come back an hour, and none is there.
+        life.world_model.remaining = lambda: Remaining(1, 0, 3.0)
         free = dict(life._view(chat=MAIN, now=self.clock())["facts"])
-        free.update({"asleep": False, "paused": False, "busy": False, "chat_busy": False,
-                     "proactive_mode": "on", "pace_ok": True, "idle_settled": False})
+        free.update({"quota_left": 100, "paused": False, "busy": False, "chat_busy": False,
+                     "proactive_mode": "on", "idle_settled": False})
         t0 = self.clock()
         wakes: list[tuple[float, str, str]] = []
         last_act = [t0 - 3600.0]

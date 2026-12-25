@@ -205,7 +205,7 @@ class CalendarTests(TestCase):
         self.assertEqual(turns[0]["title"], "check CI")
         life.close()
 
-    def test_live_and_completed_paused_and_asleep_bands_appear_in_week(self):
+    def test_live_and_completed_paused_bands_appear_in_week(self):
         now = [datetime(2026, 12, 1, 10, 0).timestamp()]
         life = self.life(Recorder([]), lambda: now[0])
         life.pause_own(True)
@@ -222,11 +222,6 @@ class CalendarTests(TestCase):
         self.assertEqual(len(completed), 1)
         self.assertEqual(completed[0]["end"] - completed[0]["start"], 1800)
 
-        # Active budget asleep state also renders live before waking.
-        life.asleep_since = now[0] - 900
-        week_asleep = life.calendar.week(now[0] - 3600, now[0] + 3600)
-        live_asleep = [e for e in week_asleep["entries"] if e["kind"] == "asleep" and e.get("live")]
-        self.assertEqual(len(live_asleep), 1)
         life.close()
 
     def test_week_projects_live_running_turn_until_it_finishes(self):

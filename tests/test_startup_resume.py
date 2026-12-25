@@ -198,7 +198,7 @@ class StartupResumeTests(TestCase):
             with mock.patch.dict(os.environ, {"HARNESS_DATA": data_tmp}):
                 settings.Settings(Path(data_tmp)).update({"agent": {"auto_resume": False}})
                 state_save(identity.directory / "life-state.json", {
-                    "paused": False, "paused_own": False, "day": "2026-12-01", "asleep_since": None, "held": [],
+                    "paused": False, "paused_own": False, "day": "2026-12-01", "held": [],
                     "queue": [{"id": "j1", "kind": "owner", "chat": "main", "text": "build report", "started": True}],
                     "waiting": {},
                 })
@@ -219,7 +219,7 @@ class StartupResumeTests(TestCase):
         with tempfile.TemporaryDirectory() as data_tmp:
             with mock.patch.dict(os.environ, {"HARNESS_DATA": data_tmp}):
                 state_save(identity.directory / "life-state.json", {
-                    "paused": False, "paused_own": False, "day": "2026-12-01", "asleep_since": None, "held": [],
+                    "paused": False, "paused_own": False, "day": "2026-12-01", "held": [],
                     "queue": [{
                         "id": "j-loop", "kind": "wake", "chat": "main", "whose": "owner",
                         "why": ["resumed_after_restart"], "auto_resume_attempt": MAX_AUTO_RESUME_ATTEMPTS,

@@ -78,7 +78,7 @@ ANSWERS = ("skill", "inject", "wake", "stop", "block_stop", "remind", "body", "n
 DEFAULT_BEFORE_STOP_MAX_BLOCKS = 2
 MAX_BEFORE_STOP_BLOCKS = 5
 BODY_FRAME_FIELDS = frozenset({"mood", "activity", "gesture", "note"})
-NOTIFY_KINDS = ("approval", "limit", "failed", "login")
+NOTIFY_KINDS = ("approval", "limit", "failed", "login")  # ("limit" is only in trees of earlier versions)
 EVIDENCE = ("builtin", "owner", "proposed", "own_test", "replayed", "effective")
 EVIDENCE_RANK = {"proposed": 0, "own_test": 1, "replayed": 2, "effective": 3}
 HABIT_STAGES = ("proposed", "shadow", "active")
@@ -128,22 +128,15 @@ FACTS = (
     "desktop_input_active",
     "desktop_input_idle_seconds",
     "working_in",
-    "asleep",
-    "sleep_notified",
+    "quota_left",
+    "quota_executions",
+    "quota_per_hour",
     "paused",
     "busy",
     "hour",
     "weekday",
     "is_weekend",
     "hours_left_today",
-    "daily_budget",
-    "own_left_usd",
-    "own_budget_ratio",
-    "own_spent_1h_usd",
-    "own_hourly_allowance_usd",
-    "own_calls_1h",
-    "own_hourly_calls_allowance",
-    "pace_ok",
     "proactive_mode",
     "learning_mode",
     "chat_mode",
@@ -207,7 +200,6 @@ PROTECTED_EVENTS = frozenset({
     "owner.message",
     "approval.waiting",
     "channel.login_expired",
-    "sleep.deferred_ready",
 })
 PROMOTE_USES, PROMOTE_RATE = 1, 0.8
 # A learned node is disabled once at least DEMOTE_USES of its last RECENT_OUTCOMES outcomes are
@@ -244,14 +236,11 @@ _LEGACY_BUILTIN_MAP = {
     "unhandled_world": "unhandled_world",
     "idle_recheck": "active_idle",
     "active_idle": "active_idle",
-    "sleep_notice": "sleep_entered",
-    "sleep_entered": "sleep_entered",
     "desktop_yield": "desktop_yield",
     "channel_login_expired": "channel_login_expired",
     "owner_message": "owner_message",
     "owner_calendar_due": "owner_calendar_due",
     "agent_calendar_due": "agent_calendar_due",
-    "deferred_wakeup": "deferred_wakeup",
     "learning_evolution": "learning_evolution",
     "dreaming": "dreaming",
     "quiet_review": "quiet_review",
@@ -264,6 +253,9 @@ _LEGACY_BUILTIN_MAP = {
 }
 
 _LEGACY_DROPPED_SLOTS = frozenset({
+    "sleep_notice",
+    "sleep_entered",
+    "deferred_wakeup",
     "midnight_reset",
     "morning_brief",
     "ctx_private",
@@ -2946,8 +2938,8 @@ def _is_due_commitment_wake(node: dict[str, Any]) -> bool:
     return bool(req_ev and req_ev <= frozenset({"intention.due", "calendar.due"}))
 
 
-def _is_own_budget_wake(wake_cfg: Any, event: dict[str, Any] | None = None) -> bool:
-    """True when a `wake` answer spends autonomous `own` budget rather than `owner` reserve."""
+def _is_own_wake(wake_cfg: Any, event: dict[str, Any] | None = None) -> bool:
+    """True when a `wake` answer is for its own matters, not the owner's."""
     data = (event.get("data") or {}) if isinstance(event, dict) else {}
     if isinstance(wake_cfg, dict):
         spec = wake_cfg.get("whose", "from_event")
@@ -3114,7 +3106,7 @@ class ModulatedTreeDispatcher:
         persist_non_wake: bool = False,
     ) -> dict[str, float] | None:
         """Settle one Behavior Tree control dispatch against `dynamics.record_wake`:
-        - `woke=True` (`lambda -> lambda + 1/tau_lambda`) when a selected control leaf wakes on `own` budget;
+        - `woke=True` (`lambda -> lambda + 1/tau_lambda`) when a selected control leaf wakes for its own matters;
         - `woke=False` (continuous state advance only) for `owner`-funded turns, 0-LLM hits, or `gamma(t)` suppression."""
         if not self.has_record_wake():
             return None
@@ -3128,12 +3120,12 @@ class ModulatedTreeDispatcher:
         if wake_item is not None:
             node_name = str(wake_item.get("node") or "").strip() or None
             wake_cfg = (wake_item.get("answer") or {}).get("wake")
-            spends_own = _is_own_budget_wake(wake_cfg, event)
+            for_own = _is_own_wake(wake_cfg, event)
             return self._call_record_wake(
                 now,
-                woke=spends_own,
+                woke=for_own,
                 node_name=node_name,
-                persist=persist_wake if spends_own else persist_non_wake,
+                persist=persist_wake if for_own else persist_non_wake,
             )
         chosen: str | None = None
         for item in taken:
@@ -3585,7 +3577,7 @@ class ModulatedTreeDispatcher:
         default_chat: str = "main",
     ) -> dict[str, Any] | None:
         """Zero-polling flip-clock tick shared with `_LifeTreeMixin._tick_drive_flip`."""
-        if getattr(life, "busy", None) or getattr(life, "asleep_since", None) or getattr(life, "paused", False):
+        if getattr(life, "busy", None) or getattr(life, "paused", False):
             return None
         loops = tuple(sit_view.get("loops") or ())
         index = getattr(self.tree, "_signal_index", None)

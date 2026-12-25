@@ -389,7 +389,7 @@ class TestUnifiedSelfWrapupAndMultiprocess(unittest.TestCase):
     def test_03_handoff_host_stamped_time_and_result_summary(self) -> None:
         ident, life = self._make_life("handoff")
         try:
-            life.pause()  # Keep handoff queued so we can inspect envelope deterministically
+            life.paused = True  # Keep handoff queued so we can inspect envelope deterministically
             life.commons_space.ensure_room("lounge")
             life.task_board.upsert(
                 task_id="tsk-pub",

@@ -13,7 +13,7 @@ changes after creation; the first one is `default`:
     identity.json   machine data only: format, public key, model choice
     settings.toml   its own values of the settings that apply per identity (agent.*), over
                     the global ones in config.toml
-    usage/          its spending account (harness.sdk.spending): limits and one ledger a day
+    usage/          its spending account (harness.sdk.spending): one ledger a day
     avatar.png      optional
 
 Its private key sits next to the folders, in agents/.keys/<id>.json (readable by the user
@@ -548,7 +548,7 @@ def classify_memory_provenance(
 
 
 # Called with an identity's directory after one of its settings is written in this process, so a
-# life that sleeps until its next due instant re-reads its budget and modes at once.
+# life that sleeps until its next due instant re-reads its modes at once.
 _SETTINGS_LISTENERS: list = []
 
 
@@ -5188,14 +5188,28 @@ class Identity:
         return checked
 
     def account(self):
-        """Its spending account, with today's limits from its settings."""
+        """Its spending account: what its model calls really cost."""
         from harness.sdk import spending
 
-        values = self.settings()
-        account = spending.Account(self.directory / "usage")
-        account.set_limits(values.get("daily_budget", spending.DAILY_BUDGET),
-                           values.get("daily_calls", spending.DAILY_CALLS), values.get("reserve", 0.0))
-        return account
+        return spending.Account(self.directory / "usage")
+
+    def take_earlier_daily_limit(self) -> float:
+        """The dollars a day that earlier versions let its model calls cost (0: no limit), for the quota of its
+        world to begin with (world/model.py). That limit and those kept beside it leave its settings."""
+        from harness.sdk import Settings, toml_dumps
+
+        own = self._own_settings()
+        section = own.get("agent") or {}
+        value = section.get("daily_budget")
+        if value is None and (self.directory / "usage" / "limits.json").is_file():
+            # It ran under the limit this computer sets for every identity.
+            value = Settings(data()).remembered("agent", "daily_budget")
+        earlier = [section.pop(key) for key in ("daily_budget", "daily_calls", "reserve") if key in section]
+        if earlier:
+            if not section:
+                own.pop("agent", None)
+            atomic_write(self.directory / "settings.toml", toml_dumps(own))
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0.0
 
     # Its life: one host at a time.
 
@@ -5260,8 +5274,8 @@ class Identity:
             return ""
 
     def budget_available(self, entry_id: str | None = None) -> bool:
-        """Whether dollar cost/budget metering applies to this identity's active model.
-        ACP external agents run under the user's external plan and have no dollar quota."""
+        """Whether this identity's active model is paid for in dollars (an external agent runs under
+        its user's own plan)."""
         from harness.sdk import providers
 
         return not providers.is_agent(self.model_provider(entry_id))
@@ -5276,15 +5290,11 @@ class Identity:
             row["model"] = self.model_entry() or ""
             row["effort"] = self.model_effort() or ""
             row["model_options"] = self.model_options() or None
-            row["daily_budget"] = float(own.get("daily_budget") or 0.0)
-            row["daily_calls"] = int(own.get("daily_calls") or 0)
             row["proactive"] = str(own.get("proactive") or "off")
         except Exception:
             row.setdefault("model", self.config.get("model") or "")
             row.setdefault("effort", "")
             row.setdefault("model_options", None)
-            row.setdefault("daily_budget", 0.0)
-            row.setdefault("daily_calls", 0)
             row.setdefault("proactive", "off")
         model_id = row.get("model") or ""
         provider = self.model_provider(model_id)

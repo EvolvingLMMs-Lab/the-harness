@@ -66,7 +66,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const byId = id => activeAgents().find(i => i.id === id)
     const nameOf = m => m.sender === 'owner' || m.mine ? owner() : m.name || byId(m.sender)?.name || m.sender
     const visible = () => host.getClientRects().length && !document.hidden
-    let picked = null, sleeping = new Set()
+    let picked = null, spent = new Set()
     let current, refreshing, poll = 0, previousUnread, mention, ctrlSend = prefs.get('talk.ctrl', false)
     const ensure = (id, group, name, chat = 'main') => {
         const key = threadKey(id, group, chat)
@@ -204,7 +204,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         find('.tk-head strong').textContent = find('.tk-head strong').title = t.name
         find('.tk-head small').textContent = t.error ? tt('加载失败 · 点击重试','Unable to load · Retry') :
             t.group ? t.members.length ? tt(`${t.members.length} 人`,`${t.members.length} members`) : '' : t.live ? tt('正在输入…','Typing…') :
-                t.busy ? tt('专注中','Busy') : sleeping.has(t.id) ? tt('睡眠中','Asleep') : t.status || ''
+                t.busy ? tt('专注中','Busy') : spent.has(t.id) ? tt('额度已用完','Out of quota') : t.status || ''
         const follow = nearEnd(feed)
         const anchor = !reset && !follow && [...rows.children].find(e => e.getBoundingClientRect().bottom > feed.getBoundingClientRect().top)
         const offset = anchor && anchor.getBoundingClientRect().top
@@ -1013,8 +1013,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     })
     return {
         refresh, openDirect, screenshot, pause:stream.pause,
-        asleep(ids) {
-            sleeping = new Set(ids)
+        outOfQuota(ids) {
+            spent = new Set(ids)
             if (current && !current.group) drawFlow()
         },
         // `hit`: a message the host found ({identity, chat, seq} or {room, id}).

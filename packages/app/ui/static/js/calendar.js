@@ -9,13 +9,14 @@
 //
 // What it shows is the plan's own: who put each thing there and who did it (the owner, it on
 // its own, the tree of reactions, learning), how each ended and what the safety layer
-// refused, and when it was asleep, told apart at a glance; and today's budget. An entry put
+// refused, and when it was asleep, told apart at a glance; and the model's quota. An entry put
 // at a time already past was never due: it is "missed", drawn and worded as that. A calendar
 // with nothing on it is an ordinary empty calendar.
 import { mountPicker } from './agent_picker.js'
 import { calendarScope } from './shell_logic.js'
+import { quotaText } from './settings_logic.js'
 import { sashHtml } from './sash.js'
-import { esc, tt, outcome, usd } from './i18n.js'
+import { esc, tt, outcome, usd, language } from './i18n.js'
 import { get, post, failed } from './api.js'
 import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
@@ -154,7 +155,7 @@ export async function open(given) {
     host.innerHTML = frameHtml()
     wireFrame(host)
     await load()
-    budget()
+    quota()
 }
 
 export function frameHtml() {
@@ -165,7 +166,7 @@ export function frameHtml() {
     <fieldset class="pc-cals"><legend>${tt('筛选', 'Filters')}</legend>
       ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['learn', tt('学习', 'Learning')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
         .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
-    <div class="pc-budget"><b>${tt('今日自主预算', "Today's budget")}</b><div class="ubar"><i></i></div><small></small></div>
+    <div class="pc-budget" hidden><b>${tt('模型额度', 'Model quota')}</b><div class="ubar"><i></i></div><small></small></div>
     <div class="pc-agent-slot"></div>
   </div>
   ${sashHtml('side')}
@@ -799,26 +800,15 @@ function wirePointer(body) {
     body.addEventListener('focusin', (ev) => { const node = ev.target.closest && ev.target.closest('.pc-ev:not(.ghost)'); if (node) chosen = entry(node) || null })
 }
 
-async function budget() {
-    const u = (await get('/api/agent/usage', { identity: app.identity.id })) || {}
+async function quota() {
+    const { quota: now } = (await get('/api/agent/usage', { identity: app.identity.id })) || {}
     const box = $('.pc-budget')
     if (!box) return
-    const d = u.today || {}
-    if (u.budget_available === false || d.budget_available === false) {
-        box.hidden = true
-        return
-    }
-    box.hidden = false
-    const total = d.daily_budget || 0, reserve = d.reserve ?? 0, own = d.own_usd ?? 0
-    const bar = $('.pc-budget i'); if (!bar) return
-    if (total > 0) {
-        const free = Math.max(0.01, total - reserve)
-        bar.style.width = Math.min(100, (own / free) * 100) + '%'
-        $('.pc-budget small').innerHTML = `${esc(tt(`自主 ${usd(own)} / ${usd(free)}`, `Autonomous ${usd(own)} / ${usd(free)}`))} · <span style="white-space:nowrap">${esc(tt(`保留 ${usd(reserve)}`, `${usd(reserve)} reserved`))}</span>`
-    } else {
-        bar.style.width = '0%'
-        $('.pc-budget small').innerHTML = esc(tt(`自主 ${usd(own)} · 未设每日上限`, `Autonomous ${usd(own)} · no daily limit`))
-    }
+    box.hidden = !now || now.limit == null
+    if (box.hidden) return
+    const text = quotaText(now, language() === 'zh')
+    box.querySelector('i').style.width = `${now.left}%`
+    box.querySelector('small').textContent = `${tt('剩余', 'Left')} ${text.left}`
 }
 
 // ── moving around, and the keys ──

@@ -266,11 +266,13 @@ class Agents:
                 windows = self._held(parent)
                 instruction += "\n\nResources lent to you while you work: " + ", ".join(item["label"] for item in windows)
             if external is not None:
+                world_model = getattr(parent, "_spending", dict)().get("world_model")
                 conversation = external(task, Path(parent.directory) / "agents" / agent, budget=budget,
                                         model=None if model is None else str(model), charge=parent._charge,
                                         interactive=bool(getattr(parent, "interactive", False)),
                                         confirmation=getattr(parent, "confirmation", "never"),
-                                        **({"multi_turn": True} if multi_turn else {}))
+                                        **({"multi_turn": True} if multi_turn else {}),
+                                        **({"world_model": world_model} if world_model is not None else {}))
             else:
                 config = self.place.config(parent, kind, model)
                 if config is None:

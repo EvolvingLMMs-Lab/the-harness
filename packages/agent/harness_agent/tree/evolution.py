@@ -467,7 +467,7 @@ def normalize_do_for_tree(do: dict[str, Any]) -> dict[str, Any]:
 
 def modulated_selector_priority(name: str) -> int:
     """Priority order among `selection == 'modulated'` selectors under `dispatch`:
-    `paced_own` (budget-gated autonomous competition) > custom modulated selectors > `cognitive_branches` (0-cost probes)."""
+    `paced_own` (autonomous competition) > custom modulated selectors > `cognitive_branches` (0-cost probes)."""
     clean = str(name or "").strip()
     if clean == "paced_own":
         return 0
@@ -645,10 +645,9 @@ def when_accepts_world_idle(when: dict[str, Any], *, now: float = 0.0) -> bool:
             "data": {"idle_seconds": 600.0},
         },
         "facts": {
-            "asleep": False,
+            "quota_left": 100,
             "drive": 2.0,
             "proactive_mode": "on",
-            "pace_ok": True,
             "busy": False,
             "has_pending_work": False,
             "idle_backoff_ok": True,
@@ -738,7 +737,7 @@ def normalize_event_view(
     ev.setdefault("own", False)
     place = str(ev.get("place") or "")
     facts = dict(default_facts or {})
-    facts.setdefault("asleep", False)
+    facts.setdefault("quota_left", 100)
     if place:
         facts.setdefault("chat_place", place)
     facts.setdefault("chat_others", place == "commons" or place.startswith("#"))
@@ -1087,7 +1086,7 @@ def build_negative_sentinel_views(
                 sentinels.append({
                     "event": cal_ev,
                     "facts": {
-                        "asleep": False,
+                        "quota_left": 100,
                         "chat_others": False,
                         "chat_place": cal_pl or "main",
                     },
@@ -1121,7 +1120,7 @@ def build_negative_sentinel_views(
                         },
                     },
                     "facts": {
-                        "asleep": False,
+                        "quota_left": 100,
                         "chat_others": True,
                         "chat_place": pl,
                         "room_from_owner": False,
@@ -1140,7 +1139,7 @@ def build_negative_sentinel_views(
                     "data": {"text": "Direct message from owner", "from_owner": True, "owner": True},
                 },
                 "facts": {
-                    "asleep": False,
+                    "quota_left": 100,
                     "chat_others": False,
                     "chat_place": pl,
                     "room_from_owner": True,
@@ -1167,7 +1166,7 @@ def build_negative_sentinel_views(
                         },
                     },
                     "facts": {
-                        "asleep": False,
+                        "quota_left": 100,
                         "chat_others": True,
                         "chat_place": pl,
                         "room_from_owner": True,
@@ -1196,7 +1195,7 @@ def build_negative_sentinel_views(
                         },
                     },
                     "facts": {
-                        "asleep": False,
+                        "quota_left": 100,
                         "chat_others": True,
                         "chat_place": pl,
                         "room_from_owner": False,
@@ -1246,7 +1245,7 @@ def build_negative_sentinel_views(
                         },
                     },
                     "facts": {
-                        "asleep": False,
+                        "quota_left": 100,
                         "chat_others": True,
                         "chat_place": pl,
                         "room_from_owner": False,
@@ -1276,7 +1275,7 @@ def build_negative_sentinel_views(
                         },
                     },
                     "facts": {
-                        "asleep": False,
+                        "quota_left": 100,
                         "chat_others": True,
                         "chat_place": pl,
                         "room_from_owner": False,
@@ -1296,7 +1295,7 @@ def build_negative_sentinel_views(
                 "provenance": "evolution",
                 "data": {"text": "Evolution maintenance pass", "tags": ["evolution"]},
             },
-            "facts": {"asleep": False, "chat_others": False, "chat_place": "self"},
+            "facts": {"quota_left": 100, "chat_others": False, "chat_place": "self"},
             "now": float(now),
         })
 
@@ -1313,7 +1312,7 @@ def build_negative_sentinel_views(
                 "provenance": "system",
                 "data": {"text": f"Protected event {prot_kind}"},
             },
-            "facts": {"asleep": False, "chat_others": False, "chat_place": "main"},
+            "facts": {"quota_left": 100, "chat_others": False, "chat_place": "main"},
             "now": float(now),
         })
 

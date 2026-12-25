@@ -127,7 +127,7 @@ class GrowingBehaviorTreeProtocolTests(unittest.TestCase):
 
             # Verify live Standard BT dispatch: narrower rule fires first, old leaf stays fallback
             base_facts = {
-                "asleep": False, "paused": False, "pace_ok": True,
+                "quota_left": 100, "paused": False, 
                 "proactive_mode": "on", "learning_mode": "on",
                 "chat_busy": False, "place_thread_busy": False,
             }

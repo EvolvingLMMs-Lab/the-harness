@@ -100,7 +100,6 @@ class AgentAutomatonProvidersAndCapsTests(TestCase):
     def _make_life(self, name: str = "aa-p2", chat: _StubChat | None = None, *, start: bool = False):
         ident = Identity(name)
         ident.set_setting("proactive", "on")
-        ident.set_setting("daily_budget", 0.0)
         stub = chat or _StubChat()
         commons = CommonsSpace(self.root / f"commons-{name}")
         commons.start()

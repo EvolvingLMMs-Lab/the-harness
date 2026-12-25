@@ -106,11 +106,11 @@ test('searchSettings searches bilingual titles, keys, and options while skipping
         },
     }
     const own = {
-        'agent.daily_budget': { title: { en: 'Daily limit (US$)', zh: '每日额度（美元）' }, page: 'budget', scope: 'identity', shown: true },
+        'agent.workspace_quota_mb': { title: { en: 'Space limit', zh: '空间上限' }, page: 'budget', scope: 'identity', shown: true },
     }
-    const zhHits = searchSettings(schema, own, '额度', 'zh')
+    const zhHits = searchSettings(schema, own, '上限', 'zh')
     assert.equal(zhHits.length, 1)
-    assert.equal(zhHits[0].name, 'agent.daily_budget')
+    assert.equal(zhHits[0].name, 'agent.workspace_quota_mb')
     assert.equal(zhHits[0].page, 'budget')
     assert.equal(searchSettings(schema, own, 'deprecated', 'en').length, 0)
 })
@@ -306,4 +306,14 @@ test('shortenHomePath and reconcileOptimizeSessionItems support rename, move, an
     )
     assert.deepEqual(updatedSession.map((x) => x.key), ['identity.name', 'agent.workspace_path', 'places.folder'])
     assert.equal(updatedSession[1].toLabel, '~/.harness/workspaces/Nova')
+})
+
+test('the quota is shown with the time only while nothing is left', async () => {
+    const { quotaText, quotaLimit } = await import('./settings_logic.js')
+    const at = new Date(2026, 0, 2, 14, 5).getTime() / 1000
+    const none = { limit: null, left: 100, next: null }
+    assert.deepEqual(quotaText(none), { limit: 'No limit', left: '100%' })
+    assert.deepEqual(quotaText({ ...none, limit: 10, left: 0, next: at }, true), { limit: '$10', left: '0% · 14:05' })
+    assert.deepEqual(['', '  ', '1', '12.5', '1000'].map(quotaLimit), [null, null, 1, 12.5, 1000])
+    assert.deepEqual(['0', '0.5', '1001', '-3', 'x'].map(quotaLimit), Array(5).fill(undefined))
 })

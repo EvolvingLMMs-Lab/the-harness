@@ -154,7 +154,6 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
 
     def _make_life(self, name: str = "cdl-decl-agent", *, clock=None) -> tuple[Life, Identity]:
         ident = Identity(name)
-        ident.set_setting("daily_budget", 0.0)
         life = Life(
             ident,
             model=lambda *_a, **_k: _StubChat(["ok"] * 16),
@@ -760,7 +759,6 @@ class TestCdlDeclarativeSelfAwareness(TestCase):
     def test_07_fresh_agent_wake_surfaces_matched_branch_and_isolates_shared_rooms(self):
         clk = _FakeClock(1_700_070_000.0)
         ident = Identity("fresh-wake-branch")
-        ident.set_setting("daily_budget", 0.0)
         model = _RecordingChat(["ack-model-step", "ack-program-step", "ack-room-1", "ack-room-2"])
         life = Life(
             ident,

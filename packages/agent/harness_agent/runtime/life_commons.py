@@ -168,18 +168,15 @@ class _LifeCommonsMixin:
                 wake_reason = "bt_suppressed"
             else:
                 facts = view.get("facts") or {}
-                if facts.get("asleep"):
-                    wake_reason = "asleep"
+                if not facts.get("quota_left"):
+                    wake_reason = "quota_used_up"
                 elif facts.get("proactive_mode") != "on":
                     wake_reason = "proactive_off"
-                elif not facts.get("pace_ok", True):
-                    wake_reason = "pace_limited"
                 else:
                     wake_reason = "bt_suppressed"
             reason_labels = {
-                "asleep": "asleep",
+                "quota_used_up": "the model's quota is used up",
                 "proactive_off": "proactive mode off",
-                "pace_limited": "hourly pace limit reached",
                 "bt_suppressed": "suppressed by behavior tree",
             }
             label = reason_labels.get(wake_reason, wake_reason)
@@ -188,15 +185,6 @@ class _LifeCommonsMixin:
                 "wake_reason": wake_reason,
                 "message": (
                     f"Noted for your personal workspace — no automatic wake triggered ({label}); "
-                    "queued for independent review on your next private turn."
-                ),
-            }
-        if self.may_wake("own") == "asleep":
-            return {
-                "wake_status": "passive_next_turn",
-                "wake_reason": "asleep",
-                "message": (
-                    "Noted for your personal workspace — no automatic wake triggered (asleep); "
                     "queued for independent review on your next private turn."
                 ),
             }

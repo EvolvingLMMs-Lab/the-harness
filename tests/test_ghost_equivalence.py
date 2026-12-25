@@ -126,18 +126,18 @@ class GhostEquivalenceTests(unittest.TestCase):
         self.assertEqual(harness_settings.page_of("ghost", "proactive"), harness_settings.page_of("agent", "proactive"))
 
         store = harness_settings.Settings(self.home)
-        updated = store.update({"ghost": {"daily_budget": 12.5}})
-        self.assertEqual(updated["agent"]["daily_budget"], 12.5)
-        self.assertEqual(store.get()["agent"]["daily_budget"], 12.5)
-        store.reset("ghost", "daily_budget")
-        self.assertEqual(store.get()["agent"]["daily_budget"], harness_settings.SCHEMA["agent"]["daily_budget"].default)
+        updated = store.update({"ghost": {"stale_hours": 12.5}})
+        self.assertEqual(updated["agent"]["stale_hours"], 12.5)
+        self.assertEqual(store.get()["agent"]["stale_hours"], 12.5)
+        store.reset("ghost", "stale_hours")
+        self.assertEqual(store.get()["agent"]["stale_hours"], harness_settings.SCHEMA["agent"]["stale_hours"].default)
 
         # Identity-scoped settings accept both ghost.* and agent.*
         ident = agent_state.Identity("default")
         ident.set_setting("proactive", "learn_only", "ghost")
         self.assertEqual(ident.effective()["agent.proactive"], "learn_only")
         self.assertEqual(agent_host.setting_name({"key": "ghost.proactive"}), ("agent", "proactive"))
-        self.assertEqual(agent_host.setting_name({"section": "ghost", "key": "daily_budget"}), ("agent", "daily_budget"))
+        self.assertEqual(agent_host.setting_name({"section": "ghost", "key": "stale_hours"}), ("agent", "stale_hours"))
 
     def test_thought_queue_handles_infinite_timeout_without_json_inf_or_wait_overflow(self):
         import math

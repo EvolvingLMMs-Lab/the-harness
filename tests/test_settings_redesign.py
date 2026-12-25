@@ -36,7 +36,6 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
     def test_setting_hints_are_optional_bilingual_and_separate_from_the_reference(self):
         desc = core_settings.described()
         self.assertFalse(desc["general"]["language"].get("hint"))
-        self.assertIn("the-harness usage", desc["agent"]["daily_budget"]["about"]["en"])
         self.assertIn("TAVILY_API_KEY", desc["search"]["provider"]["about"]["en"])
         for section, keys in desc.items():
             for key, spec in keys.items():
@@ -54,7 +53,7 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
                             self.assertNotRegex(line, r"[\r\n]|the-harness\b|--[a-z]|[A-Z]+_[A-Z_]+|[a-z_]\.[a-z_]")
         for lang in ("en", "zh"):
             rows = {row["name"]: row for row in tui_settings.settings_rows(desc, {}, lang=lang)}
-            for section, key in (("approvals", "programs"), ("agent", "daily_budget")):
+            for section, key in (("approvals", "programs"),):
                 self.assertEqual(rows[f"{section}.{key}"]["hint"], desc[section][key]["hint"][lang])
             for section, key in (("instructions", "root_markers"), ("computer", "browser_area"),
                                  ("agent", "workspace_quota_mb"), ("limits", "max_steps")):
@@ -107,11 +106,12 @@ class TuiUsageParityTests(unittest.TestCase):
             "by_chat": by_chat,
             "by_model": [{"model": "gemini-4", "basis": "plan", "cost_usd": 0.0, "plan_usd": 1.2, "calls": 50}],
             "by_task": [],
-            "today": {"cost_usd": 0.0, "daily_budget": 10.0, "left_usd": 10.0, "own_usd": 0.0, "reserve": 2.0},
+            "today": {"cost_usd": 0.0, "own_usd": 0.0},
+            "quota": {"limit": 10.0, "left": 62, "next": None},
         }
         lines = tui_usage.rows(answer, "近 7 天", lang="zh", tab="by_chat", hide_deleted=True, limit=10)
         text = "\n".join(lines)
-        self.assertIn("今日额度", text)
+        self.assertEqual([line.split() for line in lines[:2]], [["24", "小时上限", "$10"], ["剩余", "62%"]])
         self.assertIn("按对话 (12)", text)
         self.assertIn("还有 2 项", text)
         self.assertNotIn("Chat 1（已删）", text)
@@ -158,20 +158,18 @@ class AtomicIdentityCreationTests(unittest.TestCase):
                     source="base",
                     root=root,
                     clone={"persona": True, "skills": True, "memory": True},
-                    settings={"agent.model": "openai/gpt-5", "agent.daily_budget": 12.5,
-                              "agent.daily_calls": 200, "agent.proactive": "learn_only"},
+                    settings={"agent.model": "openai/gpt-5", "agent.stale_hours": 12.5,
+                              "agent.proactive": "learn_only"},
                 )
                 self.assertEqual(created.name, "Code Helper")
                 self.assertIn("Base persona", (created.directory / "SOUL.md").read_text(encoding="utf-8"))
                 self.assertIn("fav_lang", created.memory()["entries"])
                 eff = created.own()
                 self.assertEqual(eff["agent.model"], "openai/gpt-5")
-                self.assertEqual(eff["agent.daily_budget"], 12.5)
-                self.assertEqual(eff["agent.daily_calls"], 200)
+                self.assertEqual(eff["agent.stale_hours"], 12.5)
                 self.assertEqual(eff["agent.proactive"], "learn_only")
                 info = created.to_dict()
                 self.assertEqual(info["model"], "openai/gpt-5")
-                self.assertEqual(info["daily_budget"], 12.5)
                 self.assertGreater(info["last_active"], 0)
 
                 # Clone with persona=False, memory=False + starter soul
@@ -189,7 +187,7 @@ class AtomicIdentityCreationTests(unittest.TestCase):
 
                 # Invalid initial setting fails upfront and leaves no partial directory
                 with self.assertRaises(state.IdentityError):
-                    state.create("broken", root=root, settings={"agent.daily_budget": -5})
+                    state.create("broken", root=root, settings={"agent.stale_hours": -5})
                 self.assertFalse((root / "broken").exists())
                 self.assertFalse((root / ".keys" / "broken.json").exists())
             finally:
@@ -326,7 +324,7 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
                 self.assertTrue(idle_row["budget_available"])
                 self.assertEqual(idle_row["today_cost_usd"], 0.0)
                 self.assertEqual(idle_row["model_name"], "")
-                self.assertFalse((idle.directory / "usage" / "limits.json").exists())
+                self.assertFalse((idle.directory / "world").exists())
 
                 # When global default switches to ACP, inheriting identities also become budget_available=False
                 (data_dir / "config.toml").write_text(
@@ -363,9 +361,11 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
                     resp = agent_host.usage(None, {"identity": "gemini", "range": "today"})
                     self.assertFalse(resp["budget_available"])
                     self.assertFalse(resp["today"]["budget_available"])
+                    # The quota is one for every model, an agent's under a plan as well.
+                    self.assertEqual(agent_host.usage(None, {"identity": "gemini", "limit": 10})["quota"]["limit"], 10.0)
                     with self.assertRaises(Problem) as raised:
-                        agent_host.usage(None, {"identity": "gemini", "raise_today": 10})
-                    self.assertEqual(raised.exception.code, "budget_unavailable")
+                        agent_host.usage(None, {"identity": "gemini", "limit": 0})
+                    self.assertEqual(raised.exception.code, "quota_limit")
 
         # TUI /usage rows show "不可用" / "Unavailable" and never "$0.00"
         acp_usage = {
@@ -380,24 +380,24 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
             "by_chat": [],
             "by_model": [],
             "by_task": [],
-            "today": {"date": "2026-11-30", "cost_usd": 0.0, "daily_budget": 0.0, "budget_available": False},
+            "today": {"date": "2026-11-30", "cost_usd": 0.0, "budget_available": False},
+            "quota": {"limit": None, "left": 100, "next": None},
         }
         zh_lines = "\n".join(tui_usage.rows(acp_usage, "今天", lang="zh"))
         en_lines = "\n".join(tui_usage.rows(acp_usage, "Today", lang="en"))
-        self.assertIn("今日额度   不可用", zh_lines)
+        self.assertIn("不限", zh_lines)
         self.assertIn("费用不可用", zh_lines)
         self.assertNotIn("$0.00", zh_lines)
-        self.assertIn("Today's limit   Unavailable", en_lines)
+        self.assertIn("No limit", en_lines)
         self.assertIn("Cost unavailable", en_lines)
         self.assertNotIn("$0.00", en_lines)
 
         # TUI chat status spend() omits spend for ACP
-        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": None, "budget": None}), "")
-        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": 0.0, "budget": 0.0}), "")
+        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": None}), "")
+        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": 0.0}), "")
 
         # CLI calendar_lines omits budget header for ACP
         cal_text = "\n".join(frontends.calendar_lines({"entries": [], "paused_own": False}, usage=acp_usage, name="gemini"))
-        self.assertNotIn("no daily limit", cal_text)
         self.assertNotIn("$0.00", cal_text)
 
     def test_tui_identity_summary_and_model_label_never_leak_hash(self):

@@ -24,6 +24,7 @@ from harness_agent.runtime.session import (
 )
 from harness_agent.runtime.worker import WORKER_ALLOWED_LIFE_TOOLS
 from harness_agent.tree.reactions import PRIVATE_CONTEXT_PROVIDERS, extract_matched_condition
+from harness_agent.world.model import MOST
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Job
@@ -551,21 +552,15 @@ class _LifeContextMixin:
                 f"(~{hours_left:.1f} hours remaining today)."
             )
         if provider == "budget":
-            if not self._budget_available():
-                return "Daily dollar budget tracking is unavailable (ACP)."
-            spent = self.identity.account().day()
-            lt = time.localtime(now)
-            hours = max(0.0, 24.0 - lt.tm_hour - lt.tm_min / 60.0)
-            if spent["daily_budget"] > 0:
-                left = spent.get("own_left_usd")
-                if left is None:
-                    left = spent.get("left_usd") or 0.0
-                return (
-                    f"Own-budget envelope today: ${left:.2f} left of ${spent['daily_budget']:.2f} daily cap "
-                    f"over ~{hours:.1f} hours remaining (${spent.get('reserve', 0):.2f} reserved for owner; "
-                    f"${spent.get('cost_usd', 0):.2f} spent today)."
-                )
-            return f"No daily budget limit is set (${spent['cost_usd']:.2f} spent today)."
+            left = self.world_model.remaining()
+            if left.executions >= MOST:     # no limit: there is nothing to go by but what was spent
+                if not self.identity.budget_available():
+                    return "Daily dollar budget tracking is unavailable (ACP)."
+                return f"No daily budget limit is set (${self.identity.account().day()['cost_usd']:.2f} spent today)."
+            return (
+                f"Quota of the model: {left.left}% left, about {left.executions} executions; "
+                f"about {left.per_hour:g} come back an hour."
+            )
         if provider == "calendar":
             if "calendar" not in reg_tools:
                 return ""
@@ -2888,7 +2883,6 @@ class _LifeContextMixin:
                     "chat.quiet",
                     "chat.child_done",
                     "learning.consolidate_ready",
-                    "sleep.deferred_ready",
                 )
                 or (kind == "asp.outcome" and str(event.get("origin_whose") or "").strip().lower() == "own")
             )

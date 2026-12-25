@@ -71,13 +71,15 @@ class Ghost:
         last 30), or the days `start` to `end` (YYYY-MM-DD). {identity, range, start, end,
         cost_usd, plan_usd, seconds, calls: {total, priced, plan, unpriced}, days: [{date,
         cost_usd, calls, ...}], by_chat: [{chat, title, cost_usd, calls}], by_task: [{kind, id,
-        title, cost_usd, calls}], by_model, today: {cost_usd, daily_budget, reserve, left_usd,
-        ...}} (harness usage, /usage). The lists are empty when nothing was spent."""
+        title, cost_usd, calls}], by_model, today: {cost_usd, calls, ...}, quota: as
+        quota()} (harness usage, /usage). The lists are empty when nothing was spent."""
         return self._client().usage(week, range, start, end)
 
-    def raise_today(self, dollars) -> dict:
-        """Today's budget becomes `dollars`; tomorrow it is the setting again."""
-        return self._identity.account().raise_today(dollars)
+    def quota(self, **change) -> dict:
+        """The quota of its model, one for all it does: {limit: the dollars at list prices it may use in 24
+        hours (None: no limit), left: 0 to 100, next: when the model can execute again (None: now)}.
+        `limit=DOLLARS` or None sets the limit, `fill=True` fills it up (harness usage --limit, --fill)."""
+        return self._client().quota(**change)
 
     def settings(self) -> dict:
         """What holds for it of every setting an identity may have its own value of:
@@ -88,19 +90,11 @@ class Ghost:
         return {key: found[key] for key in ("values", "own", "schema", "spaces")}
 
     def set(self, key, value) -> dict:
-        """Its own value of the setting `key` ("agent.daily_budget", "learning.mode",
+        """Its own value of the setting `key` ("agent.proactive", "learning.mode",
         "agent.model", "spaces.<place>.proactive"); None: the global one again. What holds
         after it, as settings() (harness config set KEY VALUE --identity ID)."""
         found = self._client().set_setting(key, value)
         return {name: found[name] for name in ("values", "own", "schema", "spaces")}
-
-    def set_budget(self, dollars=None, *, calls=None) -> dict:
-        """Its own daily budget and calls without a price (None: the global setting again)."""
-        if dollars is not None or calls is None:
-            self._identity.set_setting("daily_budget", dollars)
-        if calls is not None:
-            self._identity.set_setting("daily_calls", calls)
-        return self._identity.settings()
 
     def memory(self) -> dict:
         """Its memory: {revision, entries: {key: {text, scope, source, chat, ...}}} (harness

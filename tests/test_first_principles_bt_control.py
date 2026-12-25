@@ -22,6 +22,7 @@ from harness_agent.runtime import life as life_mod
 from harness_agent.memory import state as state_mod
 from harness_agent.runtime.life import MAIN, Life
 from harness_agent.memory.state import Identity
+from quota_helper import CHAT, use
 
 
 class _Clock:
@@ -79,30 +80,18 @@ class FirstPrinciplesBTControlTests(unittest.TestCase):
         self.assertFalse(f3["owner_active"])
         self.assertGreaterEqual(f3["desktop_input_idle_seconds"], 3.0)
 
-    def test_pacing_lives_solely_on_behavior_tree_no_python_double_gate(self):
-        # Use wall-clock `time.time()` here because spending.Account records with wall time.
-        clk = _Clock(time.time())
-        life, ident, clk = self._make_life(clock=clk)
-        ident.set_setting("daily_budget", 2.0)
-        ident.set_setting("reserve", 0.0)
-        life.identity.budget_available = lambda: True
-
-        # Charge $1.50 in the last hour -> exceeds hourly pace when >1h left, or charge $1.90 if late in day.
-        acc = ident.account()
-        acc.set_limits(2.0, 0, 0.0)
-        acc.charge(MAIN, {"cost_usd": 1.20, "input_tokens": 100, "output_tokens": 50}, source={"whose": "own"})
+    def test_the_blackboard_has_what_is_left_of_the_quota_and_the_tree_alone_paces(self):
+        life, _ident, clk = self._make_life(clock=_Clock(time.time()))
+        self.assertEqual({k: v for k, v in life._view(now=clk.now)["facts"].items() if k.startswith("quota_")},
+                         {"quota_left": 100, "quota_executions": 999, "quota_per_hour": 999.0})
+        life.world_model.change(limit=3)
+        use(life.world_model, 0.9)
         facts = life._view(now=clk.now)["facts"]
-        self.assertIn("own_spent_1h_usd", facts)
-        self.assertIn("own_hourly_allowance_usd", facts)
-        self.assertGreaterEqual(facts["own_spent_1h_usd"], 1.20)
-        self.assertFalse(facts["pace_ok"])
-
-        # L4 may_wake MUST NOT silently kill own wakes for hourly pace when daily budget remains.
-        self.assertIsNone(life.may_wake("own"))
-
-        # Once daily budget is actually exhausted, L4 hard guardrail blocks with "asleep".
-        acc.charge(MAIN, {"cost_usd": 0.90, "input_tokens": 100, "output_tokens": 50}, source={"whose": "own"})
-        self.assertEqual(life.may_wake("own"), "asleep")
+        self.assertEqual((facts["quota_left"], facts["quota_executions"]), (10, 1))
+        # Little is left: the tree wakes less often, and nothing else says no.
+        self.assertEqual(life.tree.dynamics.equilibrium_state(clk.now)["binding_source"], "quota")
+        self.assertIsNotNone(life.world_model.begin(CHAT))
+        self.assertFalse(hasattr(life, "may_wake"))
 
     def test_skill_escalation_routes_through_behavior_tree_no_hidden_cooldown(self):
         life, _ident, _clk = self._make_life()
@@ -381,9 +370,9 @@ class FirstPrinciplesBTControlTests(unittest.TestCase):
         )
 
         base_facts = {
-            "asleep": False,
+            "quota_left": 100,
             "paused": False,
-            "pace_ok": True,
+            
             "proactive_mode": "on",
             "learning_mode": "on",
             "chat_busy": False,
@@ -486,9 +475,9 @@ class FirstPrinciplesBTControlTests(unittest.TestCase):
         )
 
         base_facts = {
-            "asleep": False,
+            "quota_left": 100,
             "paused": False,
-            "pace_ok": True,
+            
             "proactive_mode": "on",
             "learning_mode": "on",
             "chat_busy": False,
@@ -553,9 +542,9 @@ class FirstPrinciplesBTControlTests(unittest.TestCase):
         )
 
         base_facts = {
-            "asleep": False,
+            "quota_left": 100,
             "paused": False,
-            "pace_ok": True,
+            
             "proactive_mode": "on",
             "learning_mode": "on",
             "chat_busy": False,
@@ -602,9 +591,9 @@ class FirstPrinciplesBTControlTests(unittest.TestCase):
         life, _ident, _clk = self._make_life(clock=_Clock(t_now))
 
         base_facts = {
-            "asleep": False,
+            "quota_left": 100,
             "paused": False,
-            "pace_ok": True,
+            
             "proactive_mode": "on",
             "learning_mode": "on",
             "chat_busy": False,

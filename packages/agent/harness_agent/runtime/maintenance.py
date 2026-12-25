@@ -24,7 +24,7 @@ import threading
 import time
 from typing import Any
 
-from harness.sdk import atomic_read_text, atomic_write, file_lock, sha256
+from harness.sdk import SpendingLimit, atomic_read_text, atomic_write, file_lock, sha256
 from harness_agent.places.chats import MAIN, MAINTENANCE
 from harness_agent.memory.experience import classify_action_signal
 from harness_agent.memory.state import read as read_json_file, save as save_json_file
@@ -281,7 +281,7 @@ def classify_tick_plane(item: dict[str, Any]) -> str:
     ans = item.get("answer") if isinstance(item.get("answer"), dict) else {}
     if "skill" in ans and str(ans["skill"]) in _MAINTENANCE_ORDER:
         return "self_maintenance"
-    if "stop" in ans or ans.get("notify") in ("approval", "limit", "login"):
+    if "stop" in ans or ans.get("notify") in ("approval", "login"):
         return "safety"
     return "dispatch"
 
@@ -3300,7 +3300,7 @@ class MaintenanceEngine:
 
     def _discover_modulated_selectors(self) -> list[dict[str, Any]]:
         """Discover enabled soft `selection == 'modulated'` selectors under `dispatch`,
-        prioritizing `paced_own` (budget-gated autonomous competition) ahead of custom
+        prioritizing `paced_own` (autonomous competition) ahead of custom
         modulated selectors and `cognitive_branches` (0-cost posture/probes)."""
         found: list[tuple[int, int, float, str, dict[str, Any]]] = []
         for node in (self.life.tree.data.get("nodes") or ()):
@@ -3340,7 +3340,7 @@ class MaintenanceEngine:
           `selection == 'modulated'` inside the `dispatch` subtree.
         - When `paced_own` has been upgraded to `selection == 'modulated'` (Slice B), `paced_own`
           is preferred over `cognitive_branches` so grown autonomous wake branches inherit the
-          `proactive_mode == 'on' & pace_ok` budget gate and learned silence filters.
+          `proactive_mode == 'on'` gate and learned silence filters.
         - Returns `""` when zero enabled `modulated` selectors exist in `dispatch` so callers
           reject pure `world.idle` branches cleanly instead of dropping dead nodes into `awake_own`."""
         mod_sels = self._discover_modulated_selectors()
@@ -3886,7 +3886,8 @@ class MaintenanceEngine:
         blank_runner=None,
         llm_fn=None,
     ) -> str:
-        """Invoke the unified model with Behavior Tree-assembled maintenance context."""
+        """Invoke the unified model with Behavior Tree-assembled maintenance context: its reply, "" when
+        there is none. SpendingLimit when the quota lets no model execute."""
         sys_prompt = str(request.get("system_prompt") or "")
         user_prompt = str(request.get("prompt") or "")
         runner = (
@@ -4012,9 +4013,12 @@ class MaintenanceEngine:
                             system_prompt=sys_prompt,
                             prompt=user_prompt,
                             timeout=timeout,
+                            world_model=self.life.world_model,
                         )
                         if isinstance(reply, str) and reply.strip():
                             return reply.strip()
+            except SpendingLimit:
+                raise
             except Exception as exc:
                 _LOG.debug("ACP completion for evolution failed: %s", exc)
             finally:
@@ -4025,35 +4029,10 @@ class MaintenanceEngine:
                         pass
             return ""
         try:
-            messages = [
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_prompt},
-            ]
-            if hasattr(chat_model, "ask") and callable(chat_model.ask):
-                reply = chat_model.ask(messages)
-            elif hasattr(chat_model, "chat") and callable(chat_model.chat):
-                reply = chat_model.chat(messages)
-            elif hasattr(chat_model, "complete") and callable(chat_model.complete):
-                try:
-                    sig_params = list(inspect.signature(chat_model.complete).parameters.values())
-                    pos_params = [
-                        p for p in sig_params
-                        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-                    ]
-                    if len(pos_params) >= 2 and pos_params[0].name == "system":
-                        res = chat_model.complete(sys_prompt, [{"role": "user", "content": user_prompt}])
-                    else:
-                        res = chat_model.complete(messages)
-                except (TypeError, ValueError):
-                    res = chat_model.complete(messages)
-                reply = getattr(res, "text", res)
-            elif callable(chat_model):
-                reply = chat_model(messages)
-            else:
-                reply = ""
-            if isinstance(reply, dict):
-                reply = reply.get("text") or reply.get("content") or ""
-            return str(reply or "")
+            reply = self.life.world_model.complete(chat_model, sys_prompt, [{"role": "user", "content": user_prompt}])
+            return str(getattr(reply, "text", reply) or "")
+        except SpendingLimit:
+            raise
         except Exception:
             return ""
         finally:
@@ -4172,7 +4151,10 @@ class MaintenanceEngine:
                 "system_prompt": BLANK_MODEL_SYSTEM_PROMPT,
                 "prompt": rendered_prompt,
             }
-            reply = self._invoke_blank_model(req, blank_runner=blank_runner, llm_fn=llm_fn)
+            try:
+                reply = self._invoke_blank_model(req, blank_runner=blank_runner, llm_fn=llm_fn)
+            except SpendingLimit:
+                reply = ""
             parsed = extract_json_object(reply)
             cand_d = parsed.get("discriminating_when") if isinstance(parsed, dict) else None
             if isinstance(cand_d, dict) and validate_generalizable_predicate(cand_d):
@@ -5355,11 +5337,13 @@ class MaintenanceEngine:
         eff_llm = llm_fn if llm_fn is not None else blank_llm_fn
         try:
             reply_text = self._invoke_blank_model(evo_request, blank_runner=blank_runner, llm_fn=eff_llm)
+        except SpendingLimit:
+            # The episodes stay for the next pass.
+            return {"solidified": False, "action": "none", "reason": "quota_used_up", "has_cognitive_context": has_cog}
         except Exception:
             reply_text = ""
-        finally:
-            if advance_cursor:
-                self._advance_blank_cursor({ep["episode_id"] for ep in settled if ep["episode_id"]})
+        if advance_cursor:
+            self._advance_blank_cursor({ep["episode_id"] for ep in settled if ep["episode_id"]})
 
         if not (reply_text or "").strip():
             now = float(self.life.clock())
@@ -5812,10 +5796,9 @@ class MaintenanceEngine:
         # Gate 3: Positive Grounding Replay Gate — predicate MUST match >= 1 real settled episode
         # (or a `world.idle` continuous-drive tick for modulated exploration branches).
         grounding_default_facts = {
-            "asleep": False,
+            "quota_left": 100,
             "drive": 2.0,
             "proactive_mode": "on",
-            "pace_ok": True,
             "busy": False,
             "has_pending_work": False,
             "idle_backoff_ok": True,

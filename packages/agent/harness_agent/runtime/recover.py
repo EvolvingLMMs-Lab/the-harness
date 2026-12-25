@@ -22,6 +22,7 @@ import time
 
 from harness.sdk import atomic_read_text, data
 from harness_agent.memory import state
+from harness_agent.world.model import Model, open_model
 
 # Recoverable runtime state files whose corruption can safely be quarantined and rebuilt.
 # Persistent user content (SOUL.md, USER.md, memory/, sessions/, identity.json) is never touched here.
@@ -159,12 +160,13 @@ def _agent_diagnose(server, *, identity_id: str | None, problems: dict, identity
     from harness_agent.cli import model_config
 
     agents_dir = state.agents_root()
-    model_entry = None
-    if identity_id:
-        try:
-            model_entry = state.Identity(identity_id, create=False).model_entry()
-        except Exception:
-            model_entry = None
+    if not identity_id:
+        return "There is no identity whose model could diagnose this: the-harness agent new ID makes one."
+    try:
+        identity = state.Identity(identity_id, create=False)
+        world_model, model_entry = open_model(identity, clock=time.time), identity.model_entry()
+    except Exception:  # the identity is what is broken: its world still has the quota
+        world_model, model_entry = Model(agents_dir / identity_id / "world", clock=time.time), None
     try:
         cfg = model_config(model_entry)
     except Exception as error:
@@ -186,6 +188,7 @@ def _agent_diagnose(server, *, identity_id: str | None, problems: dict, identity
             authority="owner",
             mode="auto",
         )
+        conversation.world_model = world_model
         try:
             if prepare_env is not None:
                 prepare_env()
@@ -205,8 +208,8 @@ def _agent_diagnose(server, *, identity_id: str | None, problems: dict, identity
 
     chat_model = ChatModel(cfg)
     try:
-        reply = chat_model.ask([{"role": "user", "content": prompt}])
-        return str(reply or "").strip()
+        reply = world_model.complete(chat_model, "", [{"role": "user", "content": prompt}])
+        return str(reply.text or "").strip()
     finally:
         if hasattr(chat_model, "close"):
             chat_model.close()

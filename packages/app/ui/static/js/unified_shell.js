@@ -133,7 +133,7 @@ export function mountUnifiedShell(app, first = 'messages') {
         // Two answers of the host's pulse. No `before`: the first one, or (`all`) the first after a gap.
         changed(now, before, all = false) {
             rail.take(now.approvals)
-            talk.asleep(now.asleep || [])
+            talk.outOfQuota(now.out_of_quota || [])
             const chats = before ? Object.keys(now.chats).filter(id => now.chats[id] !== before.chats[id]) : []
             const rooms = !!before && now.commons !== before.commons
             if (all) talk.refresh()

@@ -6,6 +6,7 @@ import { esc, tt, language } from './i18n.js'
 import { get, post } from './api.js'
 import { $$, dialog, closeDialog, setDialogOnClose, refocus, press, steps, toast, selectTriggerHtml, wireSelect } from './ui.js'
 import * as models from './models.js'
+import { quotaLimit } from './settings_logic.js'
 import { fetchStarStatus } from './star_prompt.js'
 
 const FALLBACK_CATALOG = {
@@ -179,12 +180,10 @@ export async function openBotWizard(app, {
         id: initial.id ?? '',
         idTouched: !!initial.idTouched,
         modelId: initial.modelId ?? '',
-        budget: initial.budget ?? '',
-        calls: initial.calls ?? '',
-        reserve: initial.reserve ?? '',
+        limit: initial.limit ?? '',
         workspacePath: initial.workspacePath ?? '',
         workspaceQuotaMb: initial.workspaceQuotaMb ?? '',
-        advancedOpen: !!(initial.advancedOpen || initial.calls || initial.reserve || initial.workspaceQuotaMb),
+        advancedOpen: !!(initial.advancedOpen || initial.workspaceQuotaMb),
         improvementProgram: initial.improvementProgram ?? false,
         autostart: initial.autostart ?? (isOnboarding ? true : !!(found && found.background === true)),
         cloneSource: initial.cloneSource || (existingIdentities[0] ? existingIdentities[0].id : ''),
@@ -243,11 +242,6 @@ export async function openBotWizard(app, {
     )
     const stepBar = (pageIdx) => steps(stepNames(), isOnboarding ? pageIdx + 1 : pageIdx)
 
-    const effectiveModel = () => {
-        if (!draft.modelId) return models.resolveDefaultEntry(allModels, { llm })
-        return allModels.find((m) => m.id === draft.modelId) || { provider: draft.modelId }
-    }
-    const isAcpSelection = () => models.isAgent(effectiveModel()) || (!draft.modelId && String((found && found.chosenProvider) || '').startsWith('acp:'))
     const modelTriggerLabel = (id) => {
         if (!id) return tt(`跟随全局默认（${defaultModelLabel}）`, `Follow global default (${defaultModelLabel})`)
         const hit = allModels.find((m) => m.id === id)
@@ -289,7 +283,6 @@ export async function openBotWizard(app, {
         const KIND = { hermes: 'Hermes', openclaw: 'OpenClaw' }
         const cloneOpts = existingIdentities.map((i) => ({ value: String(i.id), label: `${i.name || i.id} (${i.id})` }))
         const curCloneOpt = cloneOpts.find((o) => o.value === String(draft.cloneSource)) || cloneOpts[0]
-        const hideBudget = isAcpSelection()
 
         d.innerHTML = `${stepBar(0)}<h5 id="dlg-title">${title}</h5>`
             + `<div class="bw-seg" role="tablist" aria-label="${tt('起步方式', 'Start from')}">`
@@ -324,13 +317,11 @@ export async function openBotWizard(app, {
                       : '')
                   + `<div class="bw-primary-row">`
                   + `<label class="bw-ws-main"><span>${tt('个人空间目录', 'Personal space folder')}</span><div class="bw-path-row"><input class="field" data-ws-path value="${esc(draft.workspacePath)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></label>`
-                  + `<label class="bw-budget-main" data-budget-row${hideBudget ? ' hidden' : ''}><span>${tt('每日额度 (US$)', 'Daily limit (US$)')}</span><input class="field" data-budget type="number" min="0" max="10000" step="0.5" value="${esc(draft.budget)}" placeholder="${tt('不限', 'Unlimited')}"></label>`
+                  + `<label class="bw-budget-main" data-limit-row><span>${tt('24 小时上限 (US$)', '24-hour limit (US$)')}</span><input class="field" data-limit type="number" min="1" max="1000" step="1" value="${esc(draft.limit)}" placeholder="${tt('不限', 'No limit')}"></label>`
                   + `</div>`
                   + `<details class="bw-adv" data-bw-advanced${draft.advancedOpen ? ' open' : ''}>`
-                  + `<summary>${tt('高级限额', 'Advanced limits')}</summary>`
+                  + `<summary>${tt('高级', 'Advanced')}</summary>`
                   + `<div class="bw-adv-grid">`
-                  + `<label data-adv-calls${hideBudget ? ' hidden' : ''}><span>${tt('无计费调用上限', 'Unpriced calls')}</span><input class="field" data-calls type="number" min="0" max="1000000" step="10" value="${esc(draft.calls)}" placeholder="${tt('不限', 'Unlimited')}"></label>`
-                  + `<label data-adv-reserve${hideBudget ? ' hidden' : ''}><span>${tt('用户预留 (US$)', 'Reserved (US$)')}</span><input class="field" data-reserve type="number" min="0" max="10000" step="0.5" value="${esc(draft.reserve)}" placeholder="${tt('不预留', 'None')}"></label>`
                   + `<label><span>${tt('空间上限 (MB)', 'Space limit (MB)')}</span><input class="field" data-ws-quota type="number" min="0" max="1048576" step="128" value="${esc(draft.workspaceQuotaMb)}" placeholder="1024"></label>`
                   + `</div>`
                   + `</details>`
@@ -350,12 +341,8 @@ export async function openBotWizard(app, {
             const idEl = d.querySelector('[data-id]')
             if (nameEl) draft.name = nameEl.value
             if (idEl) draft.id = idEl.value
-            const bEl = d.querySelector('[data-budget]')
-            const cEl = d.querySelector('[data-calls]')
-            const rEl = d.querySelector('[data-reserve]')
-            if (bEl) draft.budget = bEl.value
-            if (cEl) draft.calls = cEl.value
-            if (rEl) draft.reserve = rEl.value
+            const limitEl = d.querySelector('[data-limit]')
+            if (limitEl) draft.limit = limitEl.validity?.badInput ? 'x' : limitEl.value
             const wsPathEl = d.querySelector('[data-ws-path]')
             const wsQuotaEl = d.querySelector('[data-ws-quota]')
             if (wsPathEl) draft.workspacePath = wsPathEl.value
@@ -472,11 +459,6 @@ export async function openBotWizard(app, {
                             modelBtn.dataset.value = draft.modelId
                             const l = modelBtn.querySelector('.mp-label')
                             if (l) l.textContent = modelTriggerLabel(draft.modelId)
-                            const nextHide = isAcpSelection()
-                            for (const sel of ['[data-budget-row]', '[data-adv-calls]', '[data-adv-reserve]']) {
-                                const row = d.querySelector(sel)
-                                if (row) row.hidden = nextHide
-                            }
                         },
                     })
                 }
@@ -525,16 +507,16 @@ export async function openBotWizard(app, {
                 draft.id = finalId
             }
 
-            const budget = parseNum(draft.budget, parseFloat)
-            const calls = parseNum(draft.calls, (s) => parseInt(s, 10))
-            const reserve = parseNum(draft.reserve, parseFloat)
             const wsQuota = parseNum(draft.workspaceQuotaMb, (s) => parseInt(s, 10))
-            if ([budget, calls, reserve, wsQuota].some((v) => Number.isNaN(v))) {
-                if ([calls, reserve, wsQuota].some((v) => Number.isNaN(v))) {
-                    const advEl = d.querySelector('[data-bw-advanced]')
-                    if (advEl) { advEl.open = true; draft.advancedOpen = true }
-                }
-                res.innerHTML = `<span class="c-failed">✕ ${tt('额度与上限请输入 0 或正数', 'Enter 0 or a positive number for limits')}</span>`
+            if (quotaLimit(draft.limit) === undefined) {
+                res.innerHTML = `<span class="c-failed">✕ ${tt('24 小时上限请输入 1–1000，留空为不限', 'Enter 1–1000 for the 24-hour limit, or leave it empty for none')}</span>`
+                d.querySelector('[data-limit]').focus()
+                return
+            }
+            if (Number.isNaN(wsQuota)) {
+                const advEl = d.querySelector('[data-bw-advanced]')
+                if (advEl) { advEl.open = true; draft.advancedOpen = true }
+                res.innerHTML = `<span class="c-failed">✕ ${tt('空间上限请输入 0 或正数', 'Enter 0 or a positive number for the space limit')}</span>`
                 return
             }
 
@@ -617,10 +599,7 @@ export async function openBotWizard(app, {
     }
 
     async function submitWizard(res) {
-        const hideBudget = isAcpSelection()
-        const budget = hideBudget ? null : parseNum(draft.budget, parseFloat)
-        const calls = hideBudget ? null : parseNum(draft.calls, (s) => parseInt(s, 10))
-        const reserve = hideBudget ? null : parseNum(draft.reserve, parseFloat)
+        const limit = quotaLimit(draft.limit)
         const wsPath = String(draft.workspacePath || '').trim()
         const wsQuota = parseNum(draft.workspaceQuotaMb, (s) => parseInt(s, 10))
         const proactiveVal = proactiveSetting(catalog, draft.proactiveMode)
@@ -628,9 +607,7 @@ export async function openBotWizard(app, {
 
         const basePayload = {
             ...(draft.modelId ? { model: draft.modelId } : {}),
-            ...(budget !== null ? { daily_budget: budget } : {}),
-            ...(calls !== null ? { daily_calls: calls } : {}),
-            ...(reserve !== null ? { reserve } : {}),
+            ...(limit != null ? { limit } : {}),
             ...(wsPath ? { workspace_path: wsPath } : {}),
             ...(wsQuota !== null && !Number.isNaN(wsQuota) ? { workspace_quota_mb: wsQuota } : {}),
             improvement_program: !!draft.improvementProgram,

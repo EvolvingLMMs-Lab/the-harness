@@ -690,44 +690,20 @@ class KKTPhysicalCapacityAndAIMDTests(TestCase):
         self.assertEqual(eq["mu"], 0.0)
         self.assertEqual(eq["regime"], "opportunity_bound")
 
-    def test_budget_and_calls_derive_live_physical_capacity(self):
+    def test_the_quota_bounds_the_live_physical_capacity(self):
         dyn = CognitiveDynamics(path=None)
         t = 10_000.0
-        # 1. Priced API: $5 budget, $1 reserve, $0 spent, $0.10/wake, 10h remaining -> 4.0 wakes/h
-        eq = dyn.sync_capacity(
-            t,
-            daily_budget=5.0,
-            reserve=1.0,
-            spent_usd=0.0,
-            seconds_left_today=10.0 * 3600.0,
-            recent_costs_usd=[0.10, 0.10],
-        )
-        self.assertEqual(eq["binding_source"], "budget")
+        # Two executions are there and two come back an hour: four within the hour.
+        eq = dyn.sync_capacity(t, executions=2, per_hour=2.0)
+        self.assertEqual(eq["binding_source"], "quota")
         self.assertAlmostEqual(eq["lambda_cap"] * 3600.0, 4.0, places=6)
-        # Raising daily budget to $21 immediately raises lambda_cap to 20.0 wakes/h
-        eq_high = dyn.sync_capacity(
-            t + 60.0,
-            daily_budget=21.0,
-            reserve=1.0,
-            spent_usd=0.0,
-            seconds_left_today=10.0 * 3600.0,
-        )
-        self.assertEqual(eq_high["binding_source"], "budget")
+        eq_high = dyn.sync_capacity(t + 60.0, executions=18, per_hour=2.0)
         self.assertAlmostEqual(eq_high["lambda_cap"] * 3600.0, 20.0, places=6)
-        # 2. Unpriced daily call cap tighter than budget binds automatically
-        eq_calls = dyn.sync_capacity(
-            t + 120.0,
-            daily_budget=21.0,
-            reserve=1.0,
-            spent_usd=0.0,
-            daily_calls=48,
-            unpriced_calls=0,
-            seconds_left_today=24.0 * 3600.0,
-        )
-        self.assertEqual(eq_calls["binding_source"], "calls")
-        self.assertAlmostEqual(eq_calls["lambda_cap"] * 3600.0, 2.0, places=6)
-        # 3. Switching to an unlimited subscription (both 0) drops artificial bounds back to serial
-        eq_unlim = dyn.sync_capacity(t + 180.0, daily_budget=0.0, daily_calls=0)
+        # None is there: only what comes back.
+        eq_out = dyn.sync_capacity(t + 120.0, executions=0, per_hour=0.5)
+        self.assertAlmostEqual(eq_out["lambda_cap"] * 3600.0, 0.5, places=6)
+        # No limit: what bounds it is that turns run one after another.
+        eq_unlim = dyn.sync_capacity(t + 180.0, executions=None)
         self.assertEqual(eq_unlim["binding_source"], "serial")
         self.assertAlmostEqual(eq_unlim["lambda_cap"], 1.0 / DEFAULT_TURN_SECONDS, places=12)
 
@@ -771,7 +747,7 @@ class KKTPhysicalCapacityAndAIMDTests(TestCase):
         self.assertLessEqual(max_tier["aimd_per_hour"], 1.1 * 18.0)
         self.assertGreater(max_tier["accepted_per_hour"], 2.0 * pro["accepted_per_hour"])
 
-    def test_real_life_runtime_wires_budget_turn_metrics_and_429_aimd(self):
+    def test_a_life_wires_the_quota_the_turn_duration_and_429_aimd(self):
         import os
         from unittest.mock import patch
         from harness_agent.memory import state as agent_state
@@ -783,25 +759,22 @@ class KKTPhysicalCapacityAndAIMDTests(TestCase):
                 ident = agent_state.create("kkt-live-wire")
                 life = Life(ident, clock=lambda: now_box[0], orient_on_start=False)
                 try:
-                    # 1. Pure read_only snapshot does not mutate dynamics
-                    life._budget_snapshot(now_box[0], settings={"daily_calls": 48}, read_only=True)
+                    life.world_model.change(limit=3)
+                    # A read-only view leaves the dynamics as they are, a live one takes the quota over.
+                    life._view(now=now_box[0], read_only=True)
+                    self.assertEqual(life.tree.dynamics.equilibrium_state(now_box[0])["binding_source"], "serial")
+                    life._view(now=now_box[0])
+                    self.assertEqual(life.tree.dynamics.equilibrium_state(now_box[0])["binding_source"], "quota")
+                    life.world_model.change(limit=None)
+                    life._view(now=now_box[0])
                     self.assertEqual(life.tree.dynamics.equilibrium_state(now_box[0])["binding_source"], "serial")
 
-                    # 2. Live snapshot syncs daily_calls into physical capacity
-                    life._budget_snapshot(now_box[0], settings={"daily_calls": 48}, read_only=False)
-                    eq_calls = life.tree.dynamics.equilibrium_state(now_box[0])
-                    self.assertEqual(eq_calls["binding_source"], "calls")
-                    self.assertGreater(eq_calls["lambda_cap"], 0.0)
-
-                    # 3. Completed turn updates real physical turn duration & cost EMA
                     started = now_box[0]
                     now_box[0] += 45.0
-                    life._record_capacity_turn_metrics(started, {"usage": {"cost_usd": 0.12}})
+                    life._record_capacity_turn_metrics(started)
                     self.assertAlmostEqual(life.tree.dynamics._cap.mean_turn_seconds, 45.0, places=6)
-                    self.assertAlmostEqual(life.tree.dynamics._cap.mean_cost_usd, 0.12, places=6)
 
-                    # 4. Real 429 error with retry-after triggers AIMD congestion backoff & persists
-                    life.tree.dynamics.sync_capacity(now_box[0], daily_budget=0.0, daily_calls=0)
+                    # A real 429 error with retry-after triggers AIMD congestion backoff & persists
                     life.tree.dynamics.record_wake(now_box[0], woke=True, persist=True)
                     life._record_capacity_congestion(
                         RuntimeError("Provider HTTP 429: rate limit exceeded; retry-after: 120"),

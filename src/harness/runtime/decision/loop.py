@@ -315,7 +315,7 @@ TURN_ENDS = {"answer": "finished", "done": "finished", "budget": "budget_exhaust
              "episode_ended": "episode_ended", "spending": "spending_exhausted"}
 # The ends after which only a new message starts a turn: what reached the model before
 # them is kept in its history and starts none.
-# (spending: the day's budget or call cap of the account the conversation is charged to.)
+# (spending: the quota of the agent's world is used up.)
 TURN_STOPS = ("cost", "error", "interrupted", "spending")
 
 

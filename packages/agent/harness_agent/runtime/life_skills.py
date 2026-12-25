@@ -566,10 +566,8 @@ class _LifeSkillsMixin:
         unach_taken = self.tree.judge(unach_view)
         if unach_taken is not None:
             self._answer(chat, unach_taken, unach_ev, view=unach_view)
-        elif self.asleep_since or chat in self.busy:
-            self.waiting.setdefault(chat, []).append(
-                {**unach_ev, **({"deferred": True} if self.asleep_since else {})}
-            )
+        elif not unach_view["facts"]["quota_left"] or chat in self.busy:
+            self.waiting.setdefault(chat, []).append(unach_ev)
             self._persist()
 
     def _emit_skill_achieve_hole_event(self, chat: str, place_id: str | None, hole: dict) -> None:
@@ -598,10 +596,8 @@ class _LifeSkillsMixin:
         hole_taken = self.tree.judge(hole_view)
         if hole_taken is not None:
             self._answer(chat, hole_taken, hole_ev, view=hole_view)
-        elif self.asleep_since or chat in self.busy:
-            self.waiting.setdefault(chat, []).append(
-                {**hole_ev, **({"deferred": True} if self.asleep_since else {})}
-            )
+        elif not hole_view["facts"]["quota_left"] or chat in self.busy:
+            self.waiting.setdefault(chat, []).append(hole_ev)
             self._persist()
 
     def reconcile_pending_checks(self, *, event: dict | None = None, now: float | None = None) -> dict:
@@ -2562,10 +2558,8 @@ class _LifeSkillsMixin:
             esc_taken = self.tree.judge(esc_view)
             if esc_taken is not None:
                 self._answer(chat, esc_taken, esc_ev, view=esc_view)
-            elif self.asleep_since or chat in self.busy:
-                self.waiting.setdefault(chat, []).append(
-                    {**esc_ev, **({"deferred": True} if self.asleep_since else {})}
-                )
+            elif not esc_view["facts"]["quota_left"] or chat in self.busy:
+                self.waiting.setdefault(chat, []).append(esc_ev)
                 self._persist()
         elif executed and outcome.get("end") == "unachieved":
             node_name = str((taken or {}).get("node") or "") or None

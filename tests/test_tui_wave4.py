@@ -310,16 +310,13 @@ class ConnectorsAndStatusAndFirstTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
-            answers = iter(["10", "2", "100", "14"])
+            answers = iter(["14"])
             with mock.patch.object(first, "prompt", side_effect=lambda *_a, **_k: next(answers)),                     mock.patch.object(first, "select", return_value=2),                     mock.patch.object(first, "say"):
                 first.preferences_step(directory, identity=FakeIdentity())
-            self.assertEqual(saved_identity["agent.daily_budget"], 10.0)
-            self.assertEqual(saved_identity["agent.reserve"], 2.0)
-            self.assertEqual(saved_identity["agent.daily_calls"], 100)
             self.assertEqual(saved_identity["agent.proactive"], "on")
             self.assertEqual(saved_identity["agent.keep_days"], 14)
             # Global config.toml should NOT be silently overwritten for identity-scoped keys when identity is given.
-            self.assertEqual(settings.Settings(directory).get()["agent"]["daily_budget"], 0.0)
+            self.assertEqual(settings.Settings(directory).get()["agent"]["keep_days"], 0)
 
 
 if __name__ == "__main__":

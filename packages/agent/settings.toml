@@ -19,28 +19,6 @@ about_zh = "旧版本里默认 agent 的指令，导入一次；之后每个身�
 [agent]
 applies = "now"
 
-[agent.daily_budget]
-default = 0.0
-kind = "float"
-bounds = [0.0, 10000.0]
-scope = "identity"
-about = "per identity: US dollars of model calls a day, reset at 0:00 (0: no limit); checked before every call it makes (an identity's own value: the-harness usage --budget; today only: the-harness usage --raise-today)"
-title = { en = "Daily limit (US$)", zh = "每日额度（美元）" }
-hint = { en = "Resets at midnight", zh = "午夜重置" }
-placeholder = { en = "0 means no limit", zh = "0 表示不限" }
-about_zh = "这个身份每天花在模型上的钱（美元），0:00 重置（0：不设上限）；每次叫醒模型前检查。"
-
-[agent.daily_calls]
-default = 0
-kind = "int"
-bounds = [0, 1000000]
-scope = "identity"
-about = "per identity: model calls a day that have no price (a model on this computer, an agent under your own plan, or a provider that reports no cost and has no prices set), reset at 0:00 (0: no limit)"
-title = { en = "Daily unpriced calls", zh = "无计费调用每日上限" }
-hint = { en = "Resets at midnight", zh = "午夜重置" }
-placeholder = { en = "0 means no limit", zh = "0 表示不限" }
-about_zh = "没有价格的模型调用（本机模型、用你自己订阅的 agent）每天最多几次，0:00 重置（0：不设上限）。"
-
 [agent.stale_hours]
 advanced = true
 default = 0.0
@@ -51,16 +29,6 @@ about = "per identity: on waking, events older than this many hours reach the mo
 title = { en = "Hours after which events are summarized", zh = "多少小时前的事件合成摘要" }
 placeholder = { en = "0 keeps events separate", zh = "0 表示保留每条事件" }
 about_zh = "醒来时，比这更早的事件合成一份摘要交给模型（0：全部保留原始时间戳）。"
-
-[agent.reserve]
-default = 0.0
-kind = "float"
-bounds = [0.0, 10000.0]
-scope = "identity"
-about = "per identity: US dollars of the daily budget kept for the owner's matters (what the owner says, work after an approval); its own work cannot use them (0: none)"
-title = { en = "Reserved for you (US$)", zh = "用户预留额度（美元）" }
-hint = { en = "Daily funds reserved for tasks you request or approve", zh = "从每日额度中预留给你提出或批准的任务" }
-about_zh = "每日额度里留给你的部分：你的事、点名和批准后的工作用；它自己的事不能用（0：不预留）。"
 
 [agent.proactive]
 default = "on"

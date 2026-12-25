@@ -52,6 +52,9 @@ by name and imports no package itself. A host module may define:
                                       picks one when several are left to choose (None: an error);
                                       the runtime keys go with each conversation it starts; release()
                                       when the chat closes (the agent package's)
+    world_model(id) -> object         what lets a model execute in the world of the agent identity `id`:
+                                      asked before every model call of its conversations
+                                      (world.Model of the agent package)
     Agent                             harness.sdk.Agent: an identity in Python (the agent package's)
     elsewhere() -> list               agents of other products on this computer ([{kind, folder}])
     bring_over(kind) -> dict          a new identity from one of them (the first run offers it)

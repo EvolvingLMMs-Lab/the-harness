@@ -1559,7 +1559,7 @@ def _plan_nodes(
         payload = copy.deepcopy(raw)
         payload["parent"] = resolved_parent
         # Clear stale order when remounting or when attaching under any selector/parent that has
-        # invariant='hard' children with order >= payload.order (prevents starving named/deferred_wakeup).
+        # invariant='hard' children with order >= payload.order (prevents starving named).
         hard_floor = hard_floor_by_parent.get(resolved_parent or "", 0.0)
         if remounted or (
             hard_floor > 0.0

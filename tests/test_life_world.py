@@ -125,6 +125,7 @@ class OpeningTests(LifeWorldCase):
         self.assertEqual(self.names(life), [APP, AGENT])
         self.assertEqual(self.names(life, "/App"), [component.name for component in COMPONENTS])
         self.assertEqual(len(COMPONENTS), 8)
+        self.assertIs(life.world.model, life.world_model)  # the world's model: of the world, and no object of it
         started, = self.records(life, object=me)
         self.assertEqual((started.program, started.cause, started.ended), (START, Startup(), None))
         self.assertEqual([one.number for one in life.world.unfinished()], [started.number])
@@ -145,7 +146,8 @@ class OpeningTests(LifeWorldCase):
     def test_a_life_that_was_not_started_has_no_world(self):
         life = self.life(start=False)
         self.assertIsNone(life.world)
-        self.assertFalse((life.identity.directory / "world").exists())
+        # The folder may be there for the quota of the world's model, which is no object; the world itself is not.
+        self.assertEqual([file.name for file in (life.identity.directory / "world").glob("*.db")], [])
         self.assertIn("no open world", self.refused(life, "list"))
         self.assertIsNone(life.world_view())
         life.chats.close()

@@ -119,7 +119,7 @@ work.stop(hold=True); work.queue_resume()         # stop the turn; the queue wai
 work.compact(instructions="keep the decisions"); work.context()
 work.chats(q="ferry"); work.rename_chat(chat, "Trip"); work.pin_chat(chat); work.archive_chat(chat)
 work.chat_model(chat, "openrouter/some-model", effort="high")
-work.usage("week"); work.settings(); work.set("agent.daily_budget", 3)
+work.usage("week"); work.settings(); work.quota(limit=3)
 work.calendar_add("Call Lin", "2026-12-01T15:00"); work.calendar_update(entry, until="2026-12-01T16:00")
 work.calendar_remove(entry); work.calendar_restore()
 Agent.channel_kinds(); work.channel_add("chat", dm="pairing"); work.channels()

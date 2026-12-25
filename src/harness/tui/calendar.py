@@ -198,13 +198,7 @@ async def calendar_view(client, note) -> None:
         if not budget_ok:
             top = "its own work is paused (o resumes it)" if found.get("paused_own") else ""
         else:
-            budget = float(today.get("daily_budget") or 0)
-            if budget > 0:
-                own = budget - float(today.get("reserve") or 0)
-                top = (f"on its own ${float(today.get('own_usd') or 0):.2f} of ${max(own, 0):.2f} · "
-                       f"${float(today.get('reserve') or 0):.2f} kept for you")
-            else:
-                top = f"on its own ${float(today.get('own_usd') or 0):.2f} · no daily limit"
+            top = f"on its own ${float(today.get('own_usd') or 0):.2f}"
             if found.get("paused_own"):
                 top += " · its own work is paused (o resumes it)"
         title = {"day": day_name(start), "week": f"{day_name(start)[:9]} – {day_name(end - DAY)[:9]}",

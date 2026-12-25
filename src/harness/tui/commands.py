@@ -24,7 +24,7 @@ from ..host.client import HostGone
 from ..host.sessions import ENDED, LIVE, table_rows, word
 from ..paths import data
 from ..problems import Problem
-from .. import spending
+from .. import extensions, spending
 from harness.runtime.learning.active import progress_line
 from ..terminal import COMMANDS, all_commands
 from . import agent as life
@@ -1923,13 +1923,14 @@ class Commands:
 
     def do_usage(self, words):
         """/usage [week | month] (/cost, /stats): what the identity spent (tui/usage.py);
-        /usage raise DOLLARS raises today's limit."""
+        /usage limit DOLLARS (or none) sets the 24-hour limit of its model's quota, /usage fill
+        fills it up."""
         identity = getattr(self, "identity", None)
         first, _, rest = words.strip().partition(" ")
-        if first not in ("", "today", "week", "month", "raise"):
-            self.note("Use /usage, /usage week, /usage month or /usage raise DOLLARS", "red")
+        if first not in ("", "today", "week", "month", "limit", "fill"):
+            self.note("Use /usage, /usage week, /usage month, /usage limit DOLLARS or /usage fill", "red")
             return
-        if isinstance(self.conversation, life.AgentChat) and first != "raise":
+        if isinstance(self.conversation, life.AgentChat) and first not in ("limit", "fill"):
             async def show():
                 client = await self._request(self._client)
                 await self._view(usage.usage_view(client, self.note, first or "today"))
@@ -1939,16 +1940,15 @@ class Commands:
         if not identity or not identity.get("account"):
             self.note("Spending is kept per agent identity: the-harness --identity ID", "yellow")
             return
-        account = spending.Account(identity["account"])
-        if first == "raise":
-            try:
-                account.raise_today(float(rest))
-            except ValueError as error:
-                self.note(f"/usage raise DOLLARS: {error}", "red")
-                return
-            self._spent_kept = None
-        self._print(*[Text(line, style="bold" if index == 0 else "") for index, line in
-                      enumerate(spending.report(account, week=first == "week"))])
+        try:
+            limit = {} if first != "limit" else {"limit": None if rest.strip().lower() == "none" else float(rest)}
+            quota = extensions.first("world_model")(identity["id"]).change(fill=first == "fill", **limit)
+        except ValueError as error:
+            self.note(f"/usage {first} {rest}: {error}", "red")
+            return
+        lines = [*spending.report(spending.Account(identity["account"]), week=first == "week"),
+                 *(f"{name}: {value}" for name, value in spending.quota_rows(quota))]
+        self._print(*[Text(line, style="bold" if index == 0 else "") for index, line in enumerate(lines)])
 
     def do_compact(self, words):
         """/compact [instructions]: make the earlier part of the conversation a summary now, to

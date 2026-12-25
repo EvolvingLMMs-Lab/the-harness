@@ -689,7 +689,7 @@ export function deriveFeedModel(records, ctx = {}) {
             inBackgroundWake = false
             if (lastLimit === out.length - 1 && lastLimit >= 0) continue
             lastLimit = out.length
-            push({ kind: 'html', html: limitCard(r.fix) })
+            push({ kind: 'html', html: limitCard() })
         } else if (ev === 'done') {
             if (r.note) push({ kind: 'html', html: line('quiet', tt('完成', 'done'), esc(formatBgText(r.note)), 'quiet'), quietBg: { kind: 'done', label: 'done', seq: r.seq } })
             else { settleSynthetic(); group = null; flushLearned() }
@@ -1896,9 +1896,9 @@ function failedCard(r, hadActions = false, canRetry = true) {
         + `<div class="na">${primary}${act('turn-model', 'model', '换模型', 'Switch model')}${act('turn-logs', 'log', '打开日志', 'Open logs')}${act('turn-copy', 'copy', '复制错误', 'Copy error')}</div></div>`
 }
 
-function limitCard(fix) {
-    return `<div class="pe card"><div class="ah"><b>${tt('今日额度已用完', 'Daily limit reached')}</b></div><p>${tt('将于 0:00 重置。', 'Resets at 0:00.')}</p>${fix ? `<p>${esc(fix)}</p>` : ''}`
-        + `<div class="na"><button type="button" class="pri" data-act="settings" data-arg="usage">${tt('调整今日额度', 'Adjust daily limit')}</button><button type="button" data-act="card-dismiss">${tt('知道了', 'OK')}</button></div></div>`
+function limitCard() {
+    return `<div class="pe card"><div class="ah"><b>${tt('模型额度已用完', 'Model quota used up')}</b></div>`
+        + `<div class="na"><button type="button" class="pri" data-act="settings" data-arg="budget">${tt('调整上限', 'Change limit')}</button><button type="button" data-act="card-dismiss">${tt('知道了', 'OK')}</button></div></div>`
 }
 
 // The summary on return: what it did, learned and spent, and what waits for approval.

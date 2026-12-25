@@ -54,7 +54,7 @@ runs, anyone asks, or budget remains.
 
 | Part | What it is |
 |---|---|
-| Condition | When `when` holds on the Blackboard `B`: a place event and its fields, an action outcome, an active cognitive or skill `action`, or any Blackboard fact (`battery`, `owner_active`, `working_in`, `asleep`, `chat_place`, `chat_others`, `context_fill_ratio`, ...), combined with `all`, `any`, and `not`. |
+| Condition | When `when` holds on the Blackboard `B`: a place event and its fields, an action outcome, an active cognitive or skill `action`, or any Blackboard fact (`battery`, `owner_active`, `working_in`, `quota_left`, `chat_place`, `chat_others`, `context_fill_ratio`, ...), combined with `all`, `any`, and `not`. |
 | Answer | One of **six** (`U_tree = {skill, inject, wake, stop, remind, nothing}`): `skill` (run a verified executable skill), `inject` (assemble situated text, context providers, or `scoped` memories onto the Blackboard), `wake` (wake the language model), `stop` (halt running work in a place), `remind` (send a system notification or reminder), or `nothing` (absorb the event at zero model cost). |
 | Topology | Standard Behavior Tree composites (`Parallel` with `collect` / `all` / `any`, `Selector`, `Sequence`) and `leaf` nodes ordered by fractional `(parent, order)`, optional standard decorators (`inverter`, `cooldown`, `retry`, `force_success`, `subtree`), and `invariant` (`hard` vs `soft`). Any `soft` node can be edited, moved, disabled, removed, or wrapped in place (`op="wrap"`) into deeper semantic subtrees; deleting a `soft` seed node records a Git deletion tombstone so future upgrades never re-insert it. |
 
@@ -62,14 +62,14 @@ There are no separate `learned_reactive` or `learned_proactive` container ghetto
 `root` (`Parallel[collect]`), every tick evaluates four planes in order:
 
 1. **`safety`** (`Selector`, `hard`): L4 hard guardrails and critical system notifications
-   (`desktop_yield`, `approval_waiting`, `channel_login_expired`, `sleep_entered`).
+   (`desktop_yield`, `approval_waiting`, `channel_login_expired`).
 2. **`context_assembly`** (`Parallel[collect]`, `soft`): `inject` leaves and subtrees
    assembling bounded hot memory (`hot_memory_context`), situated `scoped` rules, place and
    plan contracts, shadow habit hints, and exposure-gated cross-place experience
    (`experience_context` → `shared_room_exp` / `private_exp`).
 3. **`dispatch`** (`Selector`, `hard`): left-to-right priority preemption from direct owner
    and addressed events or action failures (`owner_message`, `owner_calendar_due`, `named`,
-   `action_failed`) down to the own-budget subtree (`awake_own` → `deferred_wakeup`, skill
+   `action_failed`) down to the subtree of its own matters (`awake_own` → skill
    escalation and CDL goal-check recovery `skill_escalated` / `skill_unachieved_model_step` /
    `skill_unachieved` / `skill_achieve_hole`, `learning_evolution`, `agent_calendar_due`,
    `paced_own` → `intention_due` / `commons_sidebar_quiet` / `thought_momentum` /
@@ -112,7 +112,7 @@ run, so an identity with nothing to think about costs nothing.
 Each identity has an ordinary calendar. You and it both put things there: goals, tasks,
 reminders, what it arranged for itself, once, daily or weekly. It also shows what happened:
 every turn and who began it (you, or it on its own), each action of the Growing Behavior Tree,
-how they ended, what the safety layer refused and when it was asleep. A planned entry coming
+how they ended, what the safety layer refused and when it was paused. A planned entry coming
 due wakes it. An entry you put at a time that has already passed never came due: it stays on
 the calendar as missed, and nothing is woken for it. `the-harness calendar -q TEXT` finds
 entries by their words. When you move or remove something it planned, or say "don't do this
@@ -215,12 +215,10 @@ once and can be undone), `review_first` (waits for you), `frozen` (use without l
 
 ## Spending
 
-Each identity can set an optional daily budget, `agent.daily_budget` (`0` / unset by default:
-no limit), reset at 0:00 local time, and `agent.reserve` (`0` by default) keeps part of a
-configured daily budget for your matters: your messages, mentions and work after your
-approvals. Its own work spends the rest, paced over the budget and hours left today. When its
-own budget is exhausted it enters `asleep`: the Growing Behavior Tree still runs, events are
-recorded, you can still wake it, and autonomous wakes wait until budget replenishes. See
+Each identity's model can have a 24-hour limit in dollars (none by default). It is one quota for
+everything the model does, whoever it is for. When it is used up the model is not asked; the
+Growing Behavior Tree still runs and events are recorded, and what is left (`quota_left`,
+`quota_executions`, `quota_per_hour`) are facts that its conditions can read. See
 [Limit what an identity spends](/docs/use/spending/).
 
 ## Four frontends

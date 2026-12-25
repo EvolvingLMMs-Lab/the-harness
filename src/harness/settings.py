@@ -1032,7 +1032,7 @@ def describe(section: str, key: str, spec: Setting) -> dict:
         options      for a choice, [{value, en, zh}]: the two together
         scope        global, or identity (an agent identity may have its own value)
         page         canonical settings page id (shared by GUI and TUI)
-        widget       control hint (toggle, select, model, number, currency, text, rules)
+        widget       control hint (toggle, select, model, number, text, rules)
         shown        false for a key no frontend shows a person (it does nothing any more, or
                      only carries what an earlier version kept)
         advanced     true for tuning few people need: a frontend may fold it away
@@ -1136,9 +1136,6 @@ _KEY_PAGE = {
     "agent.workspace_path": "profile",
     "agent.workspace_quota_mb": "profile",
     "agent.improvement_program": "profile",
-    "agent.daily_budget": "budget",
-    "agent.reserve": "budget",
-    "agent.daily_calls": "budget",
     "agent.proactive": "budget",
     "agent.stale_hours": "budget",
     "agent.keep_days": "learned",
@@ -1147,7 +1144,6 @@ _KEY_PAGE = {
 _MODEL_KEYS = frozenset({"agent.model", "learning.review_model", "model.checker", "model.vision"})
 _EFFORT_KEYS = frozenset({"model.reasoning_effort", "agent.reasoning_effort"})
 _MODEL_OPTIONS_KEYS = frozenset({"model.model_options", "agent.model_options"})
-_CURRENCY_KEYS = frozenset({"agent.daily_budget", "agent.reserve"})
 
 
 def page_of(section: str, key: str, spec: Setting | None = None) -> str:
@@ -1176,8 +1172,6 @@ def widget_of(section: str, key: str, spec: Setting) -> str:
         return "effort"
     if name in _MODEL_OPTIONS_KEYS:
         return "model_options"
-    if name in _CURRENCY_KEYS:
-        return "currency"
     return {"bool": "toggle", "choice": "select", "int": "number", "float": "number",
             "rules": "rules", "map": "map"}.get(spec.kind, "text")
 

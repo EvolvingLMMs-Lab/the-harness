@@ -76,21 +76,9 @@ class _StubModel:
         self.model = "stub-phase3"
         self.provider = "stub"
 
-    def ask(self, messages, **kwargs):
-        self.calls.append((messages, kwargs))
-        return self.reply
-
-    def chat(self, messages, **kwargs):
-        self.calls.append((messages, kwargs))
-        return self.reply
-
     def complete(self, *args, **kwargs):
         self.calls.append((args, kwargs))
         return ChatReply(text=self.reply, usage=dict(USAGE))
-
-    def __call__(self, *args, **kwargs):
-        self.calls.append((args, kwargs))
-        return self.reply
 
     def close(self) -> None:
         return None
@@ -138,7 +126,6 @@ class TestOneShotSolidifyAndBlankMaintenance(unittest.TestCase):
     def _make_life(self, name: str = "neon-p3", *, model_reply: str = '{"action":"none","reason":"noop"}'):
         clock = _FakeClock()
         ident = Identity(name)
-        ident.set_setting("daily_budget", 0.0)
         stub = _StubModel(reply=model_reply)
         life = Life(
             ident,
@@ -177,7 +164,7 @@ class TestOneShotSolidifyAndBlankMaintenance(unittest.TestCase):
         # Immediately takes over at 0-LLM on next tick (before `unhandled_world`)!
         tick_res = life.tree.tick({
             "event": {"kind": "world.board_updated", "place": "studio", "scope": "world", "own": False, "data": {}},
-            "facts": {"asleep": False, "chat_busy": False, "place_thread_busy": False},
+            "facts": {"quota_left": 100, "chat_busy": False, "place_thread_busy": False},
             "now": clock(),
         })
         self.assertEqual(tick_res.status, SUCCESS)
@@ -342,11 +329,11 @@ class TestOneShotSolidifyAndBlankMaintenance(unittest.TestCase):
         self.assertLess(float(exc_node["order"]), float(orig_node["order"]))
 
         # Verify live tick routing: positive -> original (0-LLM nothing), counterexample -> exception (wake)
-        tick_pos = life.tree.tick({"event": pos_ev, "facts": {"asleep": False}, "now": clock()})
+        tick_pos = life.tree.tick({"event": pos_ev, "facts": {"quota_left": 100}, "now": clock()})
         self.assertEqual(tick_pos.primary["node"], "ignore_routine_alerts")
         self.assertEqual(tick_pos.primary["answer"], {"nothing": True})
 
-        tick_ce = life.tree.tick({"event": ce_ev, "facts": {"asleep": False}, "now": clock()})
+        tick_ce = life.tree.tick({"event": ce_ev, "facts": {"quota_left": 100}, "now": clock()})
         self.assertEqual(tick_ce.primary["node"], r_split.exception_node_name)
         self.assertIn("wake", tick_ce.primary["answer"])
 
@@ -442,9 +429,9 @@ class TestOneShotSolidifyAndBlankMaintenance(unittest.TestCase):
         tick_k = life.tree.tick({
             "event": {"kind": "world.knock", "place": "hall", "scope": "world", "own": False, "data": {}},
             "facts": {
-                "asleep": False,
+                "quota_left": 100,
                 "proactive_mode": "on",
-                "pace_ok": True,
+                
                 "chat_busy": False,
                 "place_thread_busy": False,
             },
@@ -536,7 +523,7 @@ class TestOneShotSolidifyAndBlankMaintenance(unittest.TestCase):
         for ev_kind in ("world.dup_a", "world.dup_b"):
             tr = life.tree.tick({
                 "event": {"kind": ev_kind, "place": "studio", "scope": "world", "own": False, "data": {}},
-                "facts": {"asleep": False},
+                "facts": {"quota_left": 100},
                 "now": clock(),
             })
             self.assertEqual(tr.primary["node"], grp["keeper"])
@@ -733,7 +720,7 @@ class TestOneShotSolidifyAndBlankMaintenance(unittest.TestCase):
 
         tr = life.tree.tick({
             "event": {"kind": "world.board_updated", "place": "studio", "scope": "world", "own": False, "data": {}},
-            "facts": {"asleep": False, "chat_busy": False, "place_thread_busy": False},
+            "facts": {"quota_left": 100, "chat_busy": False, "place_thread_busy": False},
             "now": clock() + 5.0,
         })
         self.assertEqual(tr.primary["node"], "blank_watch_board")
@@ -828,8 +815,8 @@ class TestOneShotSolidifyAndBlankMaintenance(unittest.TestCase):
         self.assertEqual(len(blank_reqs), 1)
         self.assertTrue(self._git_is_clean(life))
 
-        t_pos = life.tree.tick({"event": pos, "facts": {"asleep": False}, "now": clock()})
-        t_ce = life.tree.tick({"event": ce, "facts": {"asleep": False}, "now": clock()})
+        t_pos = life.tree.tick({"event": pos, "facts": {"quota_left": 100}, "now": clock()})
+        t_ce = life.tree.tick({"event": ce, "facts": {"quota_left": 100}, "now": clock()})
         self.assertEqual(t_pos.primary["node"], "quiet_ci_notice")
         self.assertEqual(t_ce.primary["node"], r_bs.exception_node_name)
 

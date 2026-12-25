@@ -215,7 +215,8 @@ class TestAgentWorldClosedLoop(unittest.TestCase):
         clock.advance(305.0)
         life.held.clear()
 
-        def _fake_blank_hook(cfg, *, system_prompt="", prompt="", timeout=45.0):
+        def _fake_blank_hook(cfg, *, system_prompt="", prompt="", timeout=45.0, world_model=None):
+            self.assertIs(world_model, life.world_model)
             self.assertEqual(cfg["backend"], "acp")
             self.assertEqual(cfg["agent"], "acp:antigravity")
             return verdict_json

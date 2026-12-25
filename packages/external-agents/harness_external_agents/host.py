@@ -329,6 +329,7 @@ def blank_complete(
     prompt: str = "",
     timeout: float = 45.0,
     peer_pool=None,
+    world_model=None,
 ) -> str | None:
     """Zero-context, zero-tool single-turn completion on an ACP agent for blank-model maintenance."""
     main = getattr(config, "main", None) if not isinstance(config, dict) else config
@@ -355,6 +356,7 @@ def blank_complete(
         auth_method=settings.get("auth_method"),
         timeout=timeout,
         peer_pool=peer_pool,
+        world_model=world_model,
     )
 
 

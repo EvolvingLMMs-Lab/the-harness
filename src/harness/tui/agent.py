@@ -1125,9 +1125,7 @@ def lines(record, *, thinking: str = "collapsed", background_activity: str = "co
         return [(f"  {state}" + (f" · {record['reason']}" if record.get("reason") and
                                   record.get("reason") != state else ""), "dim")]
     if kind in ("asleep", "spending_limit"):
-        return [("— today's limit is reached: you still get answers; everything else waits until budget replenishes; "
-                 "reactions keep running.", "#ff8700"),
-                (f"  {record.get('fix') or '/usage raise DOLLARS raises today' + chr(39) + 's limit'}", "dim")]
+        return [(f"— {record.get('reason') or 'quota used up'}", "#ff8700")]
     if kind == "awake":
         return [(f"— awake: {record.get('reason') or ''}", "dim")]
     if kind == "summary":
@@ -1549,4 +1547,4 @@ def details(records, *, live: dict | None = None) -> list:
 def spend(life) -> str:
     if not life or life.get("budget_available") is False or life.get("spent_today") is None:
         return ""
-    return f"${float(life['spent_today']):.2f} today / ${float(life.get('budget') or 0):.2f}"
+    return f"${float(life['spent_today']):.2f} today"

@@ -14,7 +14,7 @@ Verifies:
    `wake_status="woken"` again.
 4. External non-Commons shared rooms NEVER auto-wake (`wake_status="passive_next_turn"`,
    `wake_reason="external_shared_room"`).
-5. `paused`, `asleep`, `proactive_mode="off"`, `pace_ok=False`, and custom BT rules
+5. `paused`, a quota used up, `proactive_mode="off"`, and custom BT rules
    suppressing `{"event": "intention.due", "match": {"handoff": true}}` all return
    `wake_status="passive_next_turn"` with the exact objective `wake_reason`, trigger
    zero wakes, and do not consume the cooldown window.
@@ -40,6 +40,7 @@ from harness_agent.runtime.life import Life, ROOM_TO_PERSONAL_WAKE_COOLDOWN_SECO
 from harness_agent.places.places import FolderPlace
 from harness_agent.runtime.session import _SHARED_ROOM_INTEND_METADATA
 from harness_agent.memory.state import Identity
+from quota_helper import use_up
 from harness_external_agents.tool_bridge import DEFAULT_MAX_TOOL_SCHEMA_BYTES
 
 
@@ -274,16 +275,16 @@ class Round11CommonsHandoffGentleWakeTests(unittest.TestCase):
         self.assertEqual(ra["wake_reason"], "paused")
         self.assertIsNone(life_a._last_room_to_personal_wake_at)
 
-        # (b) asleep
+        # (b) the quota used up
         now_b = [1_796_400_000.0]
-        life_b, _, _ = self._make_life("asleep", clock=lambda: now_b[0])
-        life_b.asleep_since = now_b[0] - 60.0
+        life_b, _, _ = self._make_life("no-quota", clock=lambda: now_b[0])
+        use_up(life_b.world_model)
         sub_b: list = []
         with mock.patch.object(life_b, "_submit", lambda job, persist=True: sub_b.append(job)):
-            rb = life_b.intend(room, {"op": "add", "what": "handoff while asleep"})
+            rb = life_b.intend(room, {"op": "add", "what": "handoff with no quota left"})
         self.assertEqual(sub_b, [])
         self.assertEqual(rb["wake_status"], "passive_next_turn")
-        self.assertEqual(rb["wake_reason"], "asleep")
+        self.assertEqual(rb["wake_reason"], "quota_used_up")
         self.assertIsNone(life_b._last_room_to_personal_wake_at)
 
         # (c) proactive_mode == "off"
@@ -298,31 +299,7 @@ class Round11CommonsHandoffGentleWakeTests(unittest.TestCase):
         self.assertEqual(rc["wake_reason"], "proactive_off")
         self.assertIsNone(life_c._last_room_to_personal_wake_at)
 
-        # (d) pace_ok == False (real hourly unpriced call cap reached)
-        today_10am = datetime.combine(Date.today(), datetime.min.time()).replace(hour=10).timestamp()
-        now_d = [today_10am]
-        life_d, _, _ = self._make_life("pace-limited", clock=lambda: now_d[0])
-        life_d.identity.set_setting("daily_budget", 0.0)
-        life_d.identity.set_setting("daily_calls", 14)
-        acct = life_d.identity.account()
-        acp_chat = SimpleNamespace(model="acp:claude", plan=True)
-        with mock.patch("harness.spending.time.time", return_value=today_10am - 30.0):
-            for _ in range(3):
-                acct.charge(
-                    acp_chat,
-                    {"input_tokens": 100, "output_tokens": 20, "seconds": 0.5},
-                    {"kind": "chat", "id": MAIN, "whose": "own"},
-                )
-        self.assertFalse(life_d._view(now=now_d[0])["facts"]["pace_ok"])
-        sub_d: list = []
-        with mock.patch.object(life_d, "_submit", lambda job, persist=True: sub_d.append(job)):
-            rd = life_d.intend(room, {"op": "add", "what": "handoff while pace limited"})
-        self.assertEqual(sub_d, [])
-        self.assertEqual(rd["wake_status"], "passive_next_turn")
-        self.assertEqual(rd["wake_reason"], "pace_limited")
-        self.assertIsNone(life_d._last_room_to_personal_wake_at)
-
-        # (e) custom BT rule suppressing handoff: true -> nothing
+        # (d) custom BT rule suppressing handoff: true -> nothing
         now_e = [1_796_400_000.0]
         life_e, _, _ = self._make_life("bt-suppressed", clock=lambda: now_e[0])
         life_e.tree.evolve(

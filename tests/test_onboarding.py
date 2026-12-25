@@ -301,7 +301,6 @@ class TryAndKeepTests(Fresh):
 class PlanTests(unittest.TestCase):
     def test_a_call_under_the_users_plan_counts_as_a_call_not_as_dollars(self):
         agent = SimpleNamespace(plan=True, prices=None, base_url=None, model="default")
-        self.assertFalse(spending.priced(agent))
         self.assertEqual(spending.cost(agent, {"cost_usd": 0.05}),
                          {"cost_usd": 0.0, "priced": False, "basis": "plan", "plan_usd": 0.05})
 
@@ -312,32 +311,26 @@ class FirstRunPreferencesTests(Fresh):
 
         if "agent" not in settings.SCHEMA:
             self.skipTest("agent package not active")
-        answers = iter(["5", "1.5", "200", "30"])
+        answers = iter(["30"])
         with mock.patch.object(first, "prompt", side_effect=lambda *_a, **_k: next(answers)), \
                 mock.patch.object(first, "select", return_value=1), \
                 mock.patch.object(first, "say"):
             first.preferences_step(self.directory)
         got = settings.Settings(self.directory).get()["agent"]
-        self.assertEqual(got["daily_budget"], 5.0)
-        self.assertEqual(got["reserve"], 1.5)
-        self.assertEqual(got["daily_calls"], 200)
         self.assertEqual(got["proactive"], "learn_only")
         self.assertEqual(got["keep_days"], 30)
 
-    def test_preferences_step_leaves_everything_unlimited_when_skipped(self):
+    def test_preferences_step_leaves_everything_when_skipped(self):
         from harness.tui import first
 
         if "agent" not in settings.SCHEMA:
             self.skipTest("agent package not active")
-        answers = iter(["", "", ""])
+        answers = iter([""])
         with mock.patch.object(first, "prompt", side_effect=lambda *_a, **_k: next(answers)), \
                 mock.patch.object(first, "select", return_value=0), \
                 mock.patch.object(first, "say"):
             first.preferences_step(self.directory)
         got = settings.Settings(self.directory).get()["agent"]
-        self.assertEqual(got["daily_budget"], 0.0)
-        self.assertEqual(got["daily_calls"], 0)
-        self.assertEqual(got["reserve"], 0.0)
         self.assertEqual(got["proactive"], "off")
         self.assertEqual(got["keep_days"], 0)
 

@@ -65,7 +65,6 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
 
     def _make_life(self, name: str = "neon-p1", replies: list[str] | None = None, *, clock=None):
         ident = Identity(name)
-        ident.set_setting("daily_budget", 0.0)
         commons = CommonsSpace(self.root / f"commons-{name}")
         commons.start()
         self._closers.append(commons.close)
@@ -591,7 +590,6 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
                 return super().complete(system, messages, **_kw)
 
         ident = Identity("b1-c3")
-        ident.set_setting("daily_budget", 0.0)
         life = Life(
             ident,
             model=lambda *_a, **_k: _CompactOnlySlowChat(["ok"] * 24),

@@ -89,7 +89,6 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
 
     def _make_life(self, name: str = "neon-p2", replies: list[str] | None = None, *, clock=None):
         ident = Identity(name)
-        ident.set_setting("daily_budget", 0.0)
         commons = CommonsSpace(self.root / f"commons-{name}")
         commons.start()
         self._closers.append(commons.close)
