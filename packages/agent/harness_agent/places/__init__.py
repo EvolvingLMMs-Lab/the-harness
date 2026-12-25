@@ -12,7 +12,6 @@ _SUBMODULES = frozenset({
     "feeds",
     "calendar",
     "showcase",
-    "world_engine",
 })
 
 

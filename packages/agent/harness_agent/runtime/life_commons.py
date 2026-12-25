@@ -67,7 +67,6 @@ class _LifeCommonsMixin:
                 )
             except Exception:
                 pass
-        self._sync_world_agent(chat=chat, body=normalized, emit_rules=False)
         return dict(normalized)
 
     def _maybe_gentle_wake_personal_from_room(
@@ -993,7 +992,6 @@ class _LifeCommonsMixin:
                 except Exception:
                     pass
         self.commons_space = commons_space
-        self._bind_shared_world_engine(commons_space)
         commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
         pres = self.identity.presence() or {}
         commons_space.register_member(
@@ -1050,21 +1048,6 @@ class _LifeCommonsMixin:
         if self.closing.is_set() or not deltas:
             return
         for item in deltas:
-            world = getattr(self, "world", None)
-            if world is not None and isinstance(item, dict):
-                try:
-                    world.record_feed_item(
-                        str(item.get("feed_id") or item.get("feed") or "feed"),
-                        str(item.get("item_id") or item.get("id") or ""),
-                        title=str(item.get("title") or ""),
-                        url=str(item.get("url") or item.get("link") or ""),
-                        summary=str(item.get("summary") or item.get("text") or ""),
-                        feed_title=str(item.get("feed_title") or ""),
-                        actor="feed",
-                        place="commons",
-                    )
-                except Exception:
-                    pass
             row = self.chats.record(
                 MAIN,
                 "event",
@@ -1727,7 +1710,6 @@ class _LifeCommonsMixin:
             presence = getattr(place_obj, "presence", None)
             src = f"presence/{presence}" if presence else None
             self.commons_space.set_presence(self.identity.id, self.identity.name, text, source=src)
-        self._sync_world_agent(chat=chat, presence=text, emit_rules=self.commons_space is None)
         return {"ok": True, "presence": pres}
 
     _HANDOFF_EN_STOPWORDS = frozenset({

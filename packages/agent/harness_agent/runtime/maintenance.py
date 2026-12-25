@@ -4871,8 +4871,6 @@ class MaintenanceEngine:
         "owner.message",
         "commons.message",
         "room.handoff",
-        "world.rule.room_active",
-        "world.peer_observed",
     })
 
     def _is_passive_or_container_node(self, node_name: str) -> bool:
@@ -5859,7 +5857,7 @@ class MaintenanceEngine:
                         "scope": "internal",
                         "own": False,
                         "provenance": "internal",
-                        "data": {"idle_seconds": 600.0, "unread_world_changes": 1},
+                        "data": {"idle_seconds": 600.0},
                         "ts": now,
                     },
                     now=now,

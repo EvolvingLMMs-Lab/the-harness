@@ -3633,7 +3633,6 @@ class ModulatedTreeDispatcher:
                 "time": float(now),
                 "data": {
                     "idle_seconds": facts.get("idle_seconds", 0.0),
-                    "unread_world_changes": facts.get("unread_world_changes", 0),
                 },
             }
             idle_view = {**sit_view, "event": idle_ev, "now": float(now)}

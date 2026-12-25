@@ -616,16 +616,10 @@ def life(server, body):
 
 
 def agent_state(server, body):
-    """GET /api/agent/state: SSOT live resident Life snapshot (including unified `world`)."""
+    """GET /api/agent/state: SSOT live resident Life snapshot."""
     found = _life(server, body)
     chat_id = str(_one(body.get("chat")) or MAIN).strip() or MAIN
     return found.state_snapshot(chat=chat_id)
-
-
-def world(server, body):
-    """GET /api/agent/world: SSOT read-only unified WorldEngine snapshot."""
-    found = _life(server, body)
-    return found.world.snapshot(agent_id=found.identity.id)
 
 
 def _flag(value) -> bool:
@@ -3043,7 +3037,7 @@ def artifact_preview(server, body):
 
 
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "access": access, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "world": world, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "pulse": pulse, "find": find, "react": react, "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "feeds": feeds, "opened": opened,
+       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "pulse": pulse, "find": find, "react": react, "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "feeds": feeds, "opened": opened,
        "queue": queue, "stop": stop, "background/stop": background_stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}

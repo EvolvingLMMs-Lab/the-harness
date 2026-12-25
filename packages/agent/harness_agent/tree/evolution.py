@@ -642,7 +642,7 @@ def when_accepts_world_idle(when: dict[str, Any], *, now: float = 0.0) -> bool:
             "place": "main",
             "scope": "internal",
             "own": False,
-            "data": {"idle_seconds": 600.0, "unread_world_changes": 1},
+            "data": {"idle_seconds": 600.0},
         },
         "facts": {
             "asleep": False,
