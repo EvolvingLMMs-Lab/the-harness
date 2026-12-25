@@ -13,7 +13,9 @@ External events for the showcase: `WORK`, a participant published the work that 
 names if there is one; `COMMENT`, a participant commented on the work that `object` names, with the text as the content; `REMOVE`, a
 participant removed the work that `object` names; and `SENT` or `NOT_SENT` for what was sent out. The showcase sends out the
 same three kinds: a work with the path of the object in place of the body if it is one, and a comment with the path of its own,
-which begins with that of the work. The object of each event is the work or the comment.
+which begins with that of the work. The object of each event is the work or the comment. `KEPT`, which no participant can bring about, has
+a work of an earlier world, or with `object` a comment on that work: the content is the work or the comment, with its `publisher` or
+`commenter`, its `state` and the `reason` if there is one. If it was being sent out then, it is now.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ NAME = "showcase"
 WORK = "work"
 COMMENT = "comment"
 REMOVE = "remove"
+KEPT = "kept"
 LINK = "link"  # the name of the link in a work
 
 # The states of a work: one of somebody else is `PUBLISHED` when it comes in.
@@ -94,18 +97,26 @@ def _publish(me: Any, arguments: dict[str, Any]) -> str:
         arguments = {name: work[name] for name in ("title", "kind", "body", "object", *MORE) if name in work} | arguments
     if ("body" in arguments) == ("object" in arguments):
         raise ValueError("a work has a body or is an object, one of them")
-    content, target, who = dict(arguments), None, {"object": me.caller()["path"]}
+    content, who = dict(arguments), {"object": me.caller()["path"]}
     instead = _own_work(me, content.pop("work"), who) if "work" in content else None
-    if "object" in arguments:
-        path = _text(arguments, "object")
+    return _publish_as(me, content, who, PUBLISHING, instead)
+
+
+def _publish_as(me: Any, content: dict[str, Any], who: dict[str, str], state: str, instead: str | None = None) -> str:
+    """Have a work of this world, created or in place of the one with the name `instead`, and send it out if it is being published. Gives its
+    path."""
+    target = None
+    if "object" in content:
+        path = _text(content, "object")
         target = me.id(path) if path.startswith("/") else None
         if target is None:
             raise ValueError(f"there is no object {path!r}")
-        content["object"] = me.path(path)
-    name = _create_work(me, content, who, PUBLISHING) if instead is None else _replace_work(me, instead, content, PUBLISHING)
+        content = content | {"object": me.path(path)}
+    name = _create_work(me, content, who, state) if instead is None else _replace_work(me, instead, content, state)
     if target is not None:
         me.call(name, "point", {"id": target})
-    me.send(exchanged(NAME, WORK, content=content, object=me.path(name)))
+    if state == PUBLISHING:
+        me.send(exchanged(NAME, WORK, content=content, object=me.path(name)))
     return me.path(name)
 
 
@@ -160,6 +171,8 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     elif kind == REMOVE:
         me.remove(_own_work(me, value["object"], participant))
         path = None
+    elif kind == KEPT and participant is None:
+        path = _keep(me, dict(content), value["object"])
     elif kind in (SENT, NOT_SENT):
         path = _inside(me, value["object"])
         if me.call(path, "settle", {"kind": kind, "reason": (content or {}).get("reason")}) is None:
@@ -168,6 +181,17 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to the showcase")
     return {"kind": kind, "object": path}
+
+
+def _keep(me: Any, kept: dict[str, Any], work: str | None) -> str:
+    """Create a work of an earlier world, or a comment on one. Gives its path."""
+    if work is not None:
+        return me.call(_name(me, work), "receive", {"comment": kept, "event": None})
+    publisher, state, reason = kept.pop("publisher"), kept.pop("state"), kept.pop("reason", None)
+    path = _publish_as(me, kept, publisher, state)
+    if reason is not None:
+        me.call(path, "change", {"state": state, "reason": reason})
+    return path
 
 
 def _create_work(me: Any, content: dict[str, Any], publisher: dict[str, str], state: str, event: str | None = None) -> str:
@@ -261,7 +285,7 @@ def _change_work(me: Any, arguments: dict[str, Any]) -> None:
         own = {name: value for name, value in own.items() if name not in _OF_A_WORK} | content | ({} if same else {"changed": me.time()})
         if "object" not in content and me.id(LINK) is not None:
             me.remove(LINK)
-    me.change(own | {"state": arguments["state"]})
+    me.change(own | {name: arguments[name] for name in ("state", "reason") if name in arguments})
 
 
 def _send_comment(me: Any, arguments: dict[str, Any]) -> str:
@@ -274,7 +298,8 @@ def _receive_comment(me: Any, arguments: dict[str, Any]) -> str:
     event = arguments["event"]
     if name := created_for(me.content(), event):
         return me.path(name)
-    return _create_comment(me, arguments["comment"], RECEIVED, event)
+    comment = dict(arguments["comment"])
+    return _create_comment(me, comment, comment.pop("state", RECEIVED), event)
 
 
 def _create_comment(me: Any, fields: dict[str, Any], state: str, event: str | None = None) -> str:

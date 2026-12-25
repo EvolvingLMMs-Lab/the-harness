@@ -13,7 +13,8 @@ or for a search `{"results": [{"title": text, "url": text, "text": text}, ...]}`
 `{"reason": text}`; `SOURCE`, the source of the subscription that `object` names was looked at for the first time, or is of
 another type than before, with the content `{"title": text or None, "type": text or None, "items": [item, ...]}`: the items are those it had
 already, the earliest first, and none of them is new; `NEW_ITEM`, it has another item, which is the content; and `SUBSCRIBE` and
-`UNSUBSCRIBE`, a participant did that, with the content that the program of that name is given.
+`UNSUBSCRIBE`, a participant did that, with the content that the program of that name is given. `KEPT`, which no participant can bring about,
+has a subscription of an earlier world: the content is that of `SUBSCRIBE`, with its `creator`.
 
 An item is `{"title": text, "url": text}`, with `"id"` if the source has a name for it, and `"summary"` and `"published"` if there are
 any. Two items are the same if they have the same `id`, or the same `url` when they have none: a page that is subscribed to
@@ -38,6 +39,7 @@ SOURCE = "source"
 NEW_ITEM = "new item"
 SUBSCRIBE = "subscribe"
 UNSUBSCRIBE = "unsubscribe"
+KEPT = "kept"
 
 # The states of a page, besides `OPENED` and `NOT_OPENED`.
 OPENING = "opening"
@@ -163,6 +165,9 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     """Take what an external event brought. Gives its kind and the page or the subscription, for a new item with its number as
     `item`. For an item that came before it gives None."""
     kind = value["kind"]
+    if kind == KEPT and value["participant"] is None:
+        kept = dict(value["content"])
+        return {"kind": kind, "object": me.call(".", SUBSCRIBE, kept | {"participant": kept.pop("creator")})}
     if kind in (SUBSCRIBE, UNSUBSCRIBE):
         return {"kind": kind, "object": _participant_did(me, value)}
     if kind not in (OPENED, NOT_OPENED, SOURCE, NEW_ITEM):
