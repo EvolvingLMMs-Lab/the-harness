@@ -148,7 +148,10 @@ class BeforeStopBehaviorTreeTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _make_life(self, name: str, chat_stub) -> Life:
-        ident = agent_state.create(name, settings={"agent.workspace_path": str(self.ws)})
+        # Two agents have no work directory in common: the first of a test has `ws`, another one a folder beside it.
+        workspace = self.ws if not self._lives else self.root / f"ws-{name}"
+        workspace.mkdir(parents=True, exist_ok=True)
+        ident = agent_state.create(name, settings={"agent.workspace_path": str(workspace)})
         life = Life(ident, model=lambda *a, **k: chat_stub, orient_on_start=False)
         life.levels["main"] = "owner"
         self._lives.append(life)

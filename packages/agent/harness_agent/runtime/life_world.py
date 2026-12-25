@@ -132,7 +132,7 @@ class _LifeWorldMixin:
                 # PROVISIONAL: nothing is in a world yet that is not elsewhere too, so one that cannot be read is put aside
                 # for a new one. From the step on in which a component keeps here what is nowhere else, this must be a migration.
                 folder = self.identity.directory / FOLDER
-                aside = folder.with_name(f"{FOLDER}-unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1000:03d}")
+                aside = folder.with_name(f"{FOLDER}-unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000_000:09d}")
                 self._world_warning(f"the world cannot be read and is now {aside.name}: {type(error).__name__}: {error}")
                 try:
                     os.replace(folder, aside)
