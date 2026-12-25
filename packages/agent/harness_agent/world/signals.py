@@ -3,12 +3,13 @@
 CHOICE, REPLACEABLE: that every object emits a signal, that its strength is determined when it is created and stays, and
 that the signal gets weaker with the distance are rules of the world. How the numbers are computed is not one of
 them. All of that is in this file and in no other: another way to compute them is another file with the same three
-operations and the same number.
+operations and the same two numbers.
 
     strengths(creations, seed, noted)  the strengths of objects that are being created together in one place
     received(strength, distance)       what is left of a strength so many steps away
     listed(places)                     the signals that are received at a location, the strongest first
-    MOST                               no strength is more than this number
+    MOST                               no strength is more than this number, and so none is received stronger
+    LEAST_RECEIVED                     no signal that is received is weaker than this number
 
 What the rest of the world can rely on: a strength is a number; more is stronger; 0 or less received is not received; a
 stronger signal is not received weaker than another from the same distance, and none is received stronger from farther away.
@@ -49,6 +50,9 @@ DRAW = 3.0
 LEAST = 45.0
 MOST = 100.0
 STEP = 10.0
+DECIMALS = 1  # of every strength, emitted or received
+
+LEAST_RECEIVED = 10.0 ** -DECIMALS
 
 
 def strengths(creations: Sequence[Creation], seed: bytes, noted: Any) -> tuple[list[float], Any]:
@@ -68,7 +72,7 @@ def strengths(creations: Sequence[Creation], seed: bytes, noted: Any) -> tuple[l
 
 def _strength(creation: Creation, seed: bytes, crowd: float) -> float:
     found = START - LAYER * len(creation.containers) - CROWD * math.log2(1 + crowd / CROWD_SCALE) + _drawn(seed, creation.name)
-    return round(min(MOST, max(LEAST, found)), 1)
+    return round(min(MOST, max(LEAST, found)), DECIMALS)
 
 
 def _drawn(seed: bytes, name: str) -> float:
@@ -79,7 +83,7 @@ def _drawn(seed: bytes, name: str) -> float:
 def received(strength: float, distance: int) -> float:
     """The strength that a signal is received with, so many steps from the current location of the object that emits it. 0: it
     is not received."""
-    return max(0.0, round(strength - STEP * distance, 1))
+    return max(0.0, round(strength - STEP * distance, DECIMALS))
 
 
 class Place(Protocol):

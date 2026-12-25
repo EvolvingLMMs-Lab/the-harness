@@ -16,6 +16,7 @@ from typing import Any
 from harness_agent.agent import nodes, thresholds
 from harness_agent.agent.callers import only_in
 from harness_agent.app.component import having, native, only, takes
+from harness_agent.world import signals
 
 NAME = "behavior_tree"
 
@@ -61,6 +62,18 @@ def with_wakes(before: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         return None
     place = programs.index("write_cause")
     return [*before[:place], step, *before[place:]]
+
+
+def begun_anew(condition: list[dict[str, Any]], drawn: Callable[[int], float]) -> list[dict[str, Any]] | None:
+    """A condition with the judgments of whatever came as they would begin now. None if each of them holds for the weakest there can be, which
+    is what a node that the tree began with is there for. `drawn` gives the number of the world for the place of a judgment."""
+    def is_low(judgment: dict[str, Any]) -> bool:
+        return judgment["item"] != nodes.CAUSE or thresholds.holds(judgment["threshold"], *nodes.kind_of(judgment), signals.LEAST_RECEIVED)
+
+    if all(map(is_low, condition)):
+        return None
+    return [judgment if is_low(judgment) else judgment | {"threshold": thresholds.initial(*nodes.kind_of(judgment), drawn(place))}
+            for place, judgment in enumerate(condition)]
 
 
 # Programs of the tree.

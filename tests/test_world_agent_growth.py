@@ -404,11 +404,7 @@ class DeterminationTests(TerminalCase):
         node, woken = self.arrives(60)
         self.assertEqual((node, woken), (LAST, True))
         node = self.ended[-1].grown
-        self.world_clock.now += 28 * 86400  # after which it is harder to trigger, as the last node is until it is triggered again
-        number = 0
-        while self.threshold(LAST) > 38 and number < 60:
-            self.happened(f"new{number}")
-            number += 1
+        self.world_clock.now += 42 * 86400  # after which it is harder to trigger, and the last node still handles all that no other does
         self.assertGreater(self.threshold(node), 40)
         self.assertEqual(self.arrives(40), (LAST, True))
         acting, count = self.ended[-1].grown, len(self.children())
@@ -1054,7 +1050,88 @@ class RecordTests(GrowthCase):
         self.assertEqual(([entry["node"] for entry in found["records"]], self.last() - before), ([node] * 4, 1 + 4))
 
 
-# Another way to compute thresholds: fixed steps on the scale of the value, of the clock less than a second.
+class HarderWorldTests(TerminalCase):
+    """The world began when the node that is there at the beginning did not hold for a weak signal."""
+
+    EARLIER = 44.0  # as if this had been the least strength there is: it began at half of that, 22
+
+    def setUp(self):
+        with mock.patch.object(signals, "LEAST_RECEIVED", self.EARLIER):
+            super().setUp()
+            self.acts[60] = self.ACT
+            self.arrives(60)
+            self.grown = self.ended[-1].grown
+            self.own = self.add({"kind": "leaf", "condition": [{"item": "cause", "direction": "not below", "threshold": 99}, *happens("own")], "action": NOTHING})
+        self.assertGreater(self.threshold(LAST), 15)
+
+    def determined(self, after=0):
+        return [one.path for one in self.w.executions(after, program="determine")]
+
+    def opened(self):
+        self.open()
+        self.w.begin()
+
+    def test_the_first_node_begins_anew_once_and_no_other_does(self):
+        others = [self.content(path)["condition"] for path in (self.grown, self.own)]
+        self.opened()
+        before = self.last()
+        self.assertEqual(self.arrives(9.4), (LAST, True))  # which it did not handle
+        self.assertLess(self.threshold(LAST), signals.LEAST_RECEIVED)
+        [change] = self.w.executions(before, object=self.w.resolve(LAST), program="determine")
+        self.assertEqual((change.cause.path, change.cause.program), ("/Agent", "determine"))
+        self.assertEqual([self.content(path)["condition"] for path in (self.grown, self.own)], others)
+        self.opened()
+        before = self.last()
+        self.happened("b")
+        self.assertEqual(self.determined(before), [])
+
+    def test_two_worlds_begin_anew_with_different_thresholds(self):
+        begun = []
+        for self.SEED in (1, 2):
+            self.tearDownWorld()
+            self.opened()
+            before = self.last()
+            self.happened("b")
+            [change] = self.w.executions(before, object=self.w.resolve(LAST), program="determine")
+            begun.append(change.arguments["condition"][0]["threshold"])
+        self.assertNotEqual(*begun)
+        self.assertTrue(all(0 < one < signals.LEAST_RECEIVED for one in begun), begun)
+
+    def harder(self):
+        """The first node with another threshold, as somebody made it."""
+        return self.content(LAST) | {"condition": [self.content(LAST)["condition"][0] | {"threshold": 30}]}
+
+    def determine_the_last(self):
+        """As a program by which the model changes the tree would: it gives the first node another threshold."""
+        def answer(_given, _stopped):
+            self.go.wakes[0].execution.call(".", "determine", {"node": LAST, "condition": self.harder()["condition"]})
+            return Reply()
+
+        self.stand_in.answer = answer
+        self.happened("c")
+        self.assertGreater(self.threshold(LAST), 20)
+
+    def test_what_was_determined_since_is_left_as_it_is(self):
+        self.determine_the_last()
+        self.left_as_it_is()
+
+    def test_in_a_world_that_began_as_one_does_now_it_is_left_whatever_changed_it(self):
+        self.doCleanups()
+        TerminalCase.setUp(self)
+        with self.w._changing():
+            self.w._change(self.w.resolve(LAST), self.harder())
+        self.left_as_it_is()
+
+    def left_as_it_is(self):
+        self.opened()
+        before = self.last()
+        self.happened("d")
+        self.assertEqual(self.determined(before), [])
+        self.assertGreater(self.threshold(LAST), 20)
+
+
+# Another way to compute thresholds: fixed steps on the scale of the value, of the clock less than a second. A judgment of whatever came is kept
+# below the least that can come, as `thresholds` promises of every way, and shares of what is left take the place of the steps there.
 
 
 def _sign(direction):
@@ -1062,10 +1139,27 @@ def _sign(direction):
 
 
 def _initial(what, direction, draw, number=None, seconds=None):
-    return number if number is not None else (30 if direction == "not below" else 70) + draw
+    if number is not None:
+        return number
+    return 0.04 + draw / 50 if direction == "not below" else 99.96 - draw / 50
+
+
+def _step(threshold, what, direction, step, low):
+    """`low` gives the hardness from the one before, for one of whatever came that is below the least that can come."""
+    hardness = threshold if direction == "not below" else 100 - threshold
+    if what is not None or hardness >= signals.LEAST_RECEIVED:
+        return threshold + step * _sign(direction)
+    hardness = min(low(hardness), 0.999 * signals.LEAST_RECEIVED)
+    return hardness if direction == "not below" else 100 - hardness
+
+
+def _harder(share):
+    return lambda hardness: hardness + (signals.LEAST_RECEIVED - hardness) * share
 
 
 def _inherited(threshold, source, target, draw, values=()):
+    if target[0] is None:
+        return _step(threshold, *target, 0, lambda hardness: hardness * (1 - draw / 2))
     new = (threshold if source[1] == target[1] else 100 - threshold) + draw / 2 + 0.01
     return min([new, *values]) if target[1] == "not below" else max([new, *values])
 
@@ -1073,9 +1167,9 @@ def _inherited(threshold, source, target, draw, values=()):
 FIXED_STEPS = {
     "initial": _initial,
     "holds": lambda threshold, what, direction, value: value >= threshold if direction == "not below" else value <= threshold,
-    "triggered": lambda threshold, what, direction: threshold - 0.5 * _sign(direction),
-    "after_wake": lambda threshold, what, direction, due: threshold + (-0.5 if due else 1) * _sign(direction),
-    "passed": lambda threshold, what, direction, seconds: threshold + seconds / 86400 * _sign(direction),
+    "triggered": lambda threshold, what, direction: _step(threshold, what, direction, -0.5, lambda hardness: hardness / 2),
+    "after_wake": lambda threshold, what, direction, due: _step(threshold, what, direction, -0.5 if due else 2.5, (lambda hardness: hardness / 2) if due else _harder(0.9)),
+    "passed": lambda threshold, what, direction, seconds: _step(threshold, what, direction, seconds / 86400, _harder(1 - 0.5 ** (seconds / 86400))),
     "inherited": _inherited,
 }
 

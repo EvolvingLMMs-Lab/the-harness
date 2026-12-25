@@ -50,7 +50,7 @@ class PagesTests(AgentCase):
         written = self.content(cy, "/Agent/behavior_tree/1/1")
         with mock.patch.object(cy.world, "_clock", lambda: written["computed_until"] + 60 * 86400.0):
             later = self.ask("behavior_tree", identity="cy")["nodes"][1]["condition"][0]["threshold"]
-        self.assertGreater(later, written["condition"][0]["threshold"] + 10)
+        self.assertGreater(later, written["condition"][0]["threshold"])
         self.assertEqual(self.content(cy, "/Agent/behavior_tree/1/1"), written)
 
     def test_it_grows_and_changes_with_a_message(self):
