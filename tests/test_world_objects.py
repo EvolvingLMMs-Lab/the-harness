@@ -35,10 +35,12 @@ KIT = {"programs": {
 
 def execute(world, obj, program, arguments=None):
     """The step inside the rules of the world that executes a program, as for an external event. It gives the
-    result and raises what went wrong; `World.event_occurred` does neither."""
+    result and raises what went wrong; `World.event_occurred` does neither. What arrives by it has its programs executed."""
     world.begin()
     awaited = [(obj, program, lambda: None)]
-    return world._execute_programs(Event(EXTERNAL_EVENT), awaited, {} if arguments is None else arguments)[0].result
+    result = world._execute_programs(Event(EXTERNAL_EVENT), awaited, {} if arguments is None else arguments)[0].result
+    world._arrive()
+    return result
 
 
 class Clock:
@@ -54,10 +56,10 @@ class SetWorld(World):
     """A world whose clock a test sets with the clock event itself: `event_occurred(CLOCK_EVENT, 10)` sets it to 10 and
     has the world look at it."""
 
-    def event_occurred(self, event, value=None, **where):
+    def event_occurred(self, event, value=None):
         if event == CLOCK_EVENT and value is not None:
             self._clock.now, value = value, None
-        return super().event_occurred(event, value, **where)
+        return super().event_occurred(event, value)
 
 
 def everything(world, container=None):
@@ -86,6 +88,7 @@ class Records:
     """A backend over storage that already exists: `counts` maps a container's name to its number of records."""
 
     top = "all"
+    shared = True
 
     def __init__(self, counts, *, listable=True):
         self.counts, self.listable, self.read = counts, listable, 0
@@ -106,6 +109,9 @@ class Records:
         for name in names:
             self.read += 1
             yield name, self.component(key, name)
+
+    def containers(self, key):
+        return iter(self.counts if key == "all" else ())
 
     def content(self, key):
         return {"text": key}
@@ -479,7 +485,8 @@ class OutsideThingsTests(WorldCase):
         operations = {name for name, _ in inspect.getmembers(World, callable) if not name.startswith("_")}
         self.assertEqual(operations, {"adjacent_objects", "begin", "begun", "close", "components", "container", "content",
                                       "distance", "earliest_awaited_time", "event_occurred", "executions",
-                                      "initial_state", "location", "path", "programs", "resolve", "time", "unfinished"})
+                                      "initial_state", "location", "path", "programs", "received", "resolve", "signals", "strength",
+                                      "time", "unfinished"})
         outside = self.work()
         world = self.world()
         with world.initial_state() as state:

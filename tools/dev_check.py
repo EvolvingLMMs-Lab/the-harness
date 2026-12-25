@@ -217,6 +217,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_world_parameters",
     "test_world_file_text",
     "test_world_sandbox",
+    "test_world_signals",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (

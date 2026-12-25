@@ -33,6 +33,7 @@ class Shelf:
     come with this storage, to the object with a name."""
 
     top = "0"
+    shared = False
 
     def __init__(self, objects, natives=None):
         self.rows, self.natives, self.last, self.before = {}, natives or {}, 0, None
@@ -189,22 +190,26 @@ class ThreeLevelsTests(EventCase):
 
         for obj in (chats, eve):
             execute(self.w, obj, "wait", {"event": SIGNAL})
-        self.w.event_occurred(SIGNAL, "s", location=chats)
-        self.assertEqual((self.seen(chats), self.seen(eve)), ([], ["s"]))
+        new = execute(self.w, chats, "make", {"name": "new"})  # it is where `eve` is, and two steps from where `chats` is
+        [[far], [near]] = self.seen(chats), self.seen(eve)
+        self.assertEqual((far["object"], near["object"]), ({"id": new, "path": "/app/chats/new"},) * 2)
+        self.assertEqual(near["strength"], self.w.strength(self.w.resolve("/app/chats/new")))
+        self.assertLess(far["strength"], near["strength"])
         before = everything(self.w), self.w.content(eve), len(list(self.w.executions()))
         with self.assertRaises(Failed):
             execute(self.w, self.agent, "call", {"path": "/app/chats/eve", "program": "fail"})
         self.assertEqual((everything(self.w), self.w.content(eve), len(list(self.w.executions()))), before)
         execute(self.w, chats, "leave", {"name": "ada"})
         self.assertEqual(set(self.check_tree(self.w)),
-                         {"/app", "/app/chats", "/app/tasks", "/app/chats/bob", "/app/chats/eve", "/agent"})
+                         {"/app", "/app/chats", "/app/tasks", "/app/chats/bob", "/app/chats/eve", "/app/chats/new", "/agent"})
 
         there = everything(self.w)
         self.w.close()
         self.w = self.world("three", attached={"one": self.one, "two": self.two})
         self.assertEqual(everything(self.w), there)
-        self.w.event_occurred(SIGNAL, "again", location=chats)
-        self.assertEqual(self.seen(eve), ["s", "again"])
+        execute(self.w, chats, "make", {"name": "again"})
+        self.assertEqual([value["object"]["path"] for value in self.seen(eve)],
+                         ["/app/chats/new", "/agent", "/app/chats/again"])  # the agent was at `ada`, and with that gone is elsewhere
 
     def test_an_object_stays_while_components_in_it_are_stored_elsewhere(self):
         for obj, given in ((self.app, {}), (self.w.resolve("/app"), {"name": "chats"}), (self.w.resolve("/app/chats"), {})):
@@ -270,7 +275,7 @@ class CallerTests(EventCase):
                                     "for event in ['external event', 'signal']:\n    me.wait(event, 'note')\n"
                                     "me.wait('clock event', 'note', 1)", note=note))
         self.w.event_occurred(EXTERNAL_EVENT)
-        self.w.event_occurred(SIGNAL, location=None)
+        (self.dir / "new").write_bytes(b"")  # its signal arrives
         self.w.event_occurred(CLOCK_EVENT, 1)
         content = self.w.content(a)
         self.assertEqual((content["started"], content["who"]), ([None], [{"id": a.id, "path": "/a"}, None, None, None]))
@@ -524,7 +529,7 @@ class EntranceTests(EventCase):
         with self.assertRaisesRegex(Refused, "enters at"):
             self.w.event_occurred(EXTERNAL_EVENT, "hi")
         self.assertEqual((self.disk(), self.seen(other)), (still, []))
-        self.w.event_occurred(SIGNAL, location=None)
+        self.w.event_occurred(CLOCK_EVENT)
         w = self.world("left")
         with w.initial_state() as state:
             app = state.create(None, "app", having(leave=source("me.remove()")))

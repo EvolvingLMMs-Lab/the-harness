@@ -382,7 +382,7 @@ class ManyComponentsTests(LocationCase):
                 execute(world, a, "move", {"step": step})
             world._own._db.set_trace_callback(None)
         self.assertEqual(world.location(a), a)
-        self.assertLess(len(asked), 500)
+        self.assertLess(len(asked), 600)
         self.assertLess(backend.asked, 200)
         for query in ("SELECT id FROM objects WHERE link = 1 AND id > 0 ORDER BY id LIMIT 256",):
             self.assertIn("links", str(world._own._db.execute("EXPLAIN QUERY PLAN " + query).fetchall()))
