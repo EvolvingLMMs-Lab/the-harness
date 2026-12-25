@@ -1,13 +1,6 @@
-// Regression and contract tests for bot_wizard.js Page 1 progressive disclosure,
-// mode-specific fields (onboarding vs. + New Ghost Bot), and themed clone selector.
+// Regression and contract tests for bot_wizard.js: its pages, the fields of each mode, and what is sent.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const wizardSrcPath = path.join(__dirname, 'bot_wizard.js')
 
 const requests = []
 let globalModel = { id: 'anthropic/claude', provider: 'anthropic', model: 'claude-sonnet' }
@@ -229,12 +222,12 @@ globalThis.fetch = async (url, init = {}) => {
     const u = String(url)
     let payload = { ok: true }
     if (u.startsWith('/api/agent/presets')) {
-        payload = presetsMockHandler ? presetsMockHandler(body, init.method || 'GET') : {}
+        payload = presetsMockHandler ? presetsMockHandler(body, init.method || 'GET') : PRESETS
     } else if (u.startsWith('/api/app/models')) payload = { models: [{ id: 'anthropic/claude', provider: 'anthropic', model: 'claude-sonnet', enabled: true }] }
     else if (u.startsWith('/api/app/elsewhere')) payload = { found: [] }
     else if (u.startsWith('/api/app/github_star')) payload = { available: true, starred: false }
     else if (u.startsWith('/api/app')) payload = { llm: globalModel }
-    else if (u.startsWith('/api/agent/identity')) payload = { ok: true, id: (body && body.id) || 'cloned-bot' }
+    else if (u.startsWith('/api/agent/identity')) payload = { ok: true, id: (body && body.id) || 'made' }
     return {
         ok: true,
         status: 200,
@@ -244,7 +237,16 @@ globalThis.fetch = async (url, init = {}) => {
     }
 }
 
-const { openBotWizard, openPersonalityEditor } = await import('./bot_wizard.js')
+const PRESETS = {
+    dispositions: [{ id: 'active', label: { zh: '主动', en: 'Proactive' } }, { id: 'quiet', label: { zh: '安静', en: 'Quiet' } }],
+    base_styles: [{ id: 'default', label: { zh: '默认', en: 'Default' } }],
+    characteristics: [{ id: 'warmth', label: { zh: '热情', en: 'Warmth' }, default: 'default', options: [{ id: 'less', label: { zh: '少', en: 'Less' } }, { id: 'default', label: { zh: '默认', en: 'Default' } }] }],
+    trait_tags: [{ id: 'calm', label: { zh: '冷静', en: 'Calm' } }],
+    max_trait_tags: 5,
+    defaults: { disposition: 'active', base_style: 'default', characteristics: { warmth: 'default' }, traits: [], owner_name: 'Alex' },
+}
+
+const { openBotWizard } = await import('./bot_wizard.js')
 const { setLanguage } = await import('./i18n.js')
 const { findDialogDismiss } = await import('./ui.js')
 
@@ -262,90 +264,66 @@ function makeApp() {
     }
 }
 
-test('bot_wizard.js uses zero raw <select>/<datalist> and preserves Improvement Program copy verbatim', () => {
-    const src = fs.readFileSync(wizardSrcPath, 'utf8')
-    const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
-    assert.doesNotMatch(codeOnly, /<select\b/, 'bot_wizard.js must use themed selectTriggerHtml/wireSelect instead of raw <select>')
-    assert.doesNotMatch(codeOnly, /<datalist\b/, 'bot_wizard.js must not use raw <datalist>')
-    assert.match(src, /selectTriggerHtml\(/, 'bot_wizard.js must use selectTriggerHtml for clone source selection')
-    assert.match(src, /wireSelect\(/, 'bot_wizard.js must wire themed clone source selector with wireSelect')
+setLanguage('en')
+const settle = () => new Promise((ok) => setTimeout(ok, 0))
 
-    // Preserve exact Improvement Program copy without altering wording.
-    assert.ok(src.includes('Agent 体验提升计划'))
-    assert.ok(src.includes('Agent Experience Improvement Program'))
-    assert.ok(src.includes('让它帮你以 GitHub 身份向此项目贡献脱敏 Issue 或 Draft PR'))
-    assert.ok(src.includes('Let it contribute sanitized issues or Draft PRs to this project under your GitHub account'))
-})
-
-test('onboarding mode keeps budget & workspace primary, folds the space limit, hides duplicate model picker, and keeps onboarding options', async () => {
-    requests.length = 0
+test('the first run has no second model picker, and asks whether to keep working after a restart', async () => {
     const dlg = new MiniEl('div')
     doc.body.append(dlg)
-
     await openBotWizard(makeApp(), { mode: 'onboarding', existingDialog: dlg })
-
-    assert.equal(dlg.querySelector('[data-model]'), null, 'onboarding Basics step must omit duplicate Model selector')
-    const wsPath = dlg.querySelector('[data-ws-path]')
-    const limit = dlg.querySelector('[data-limit]')
-    const adv = dlg.querySelector('[data-bw-advanced]')
-    assert.ok(wsPath, 'onboarding must keep personal space folder visible on Page 1')
-    assert.ok(limit, 'onboarding must keep the 24-hour limit visible on Page 1')
-    assert.ok(adv && adv.tagName === 'DETAILS', 'the space limit must live inside collapsible <details data-bw-advanced>')
-    assert.equal(adv.open, false, 'Advanced must be collapsed by default when empty')
-    assert.equal(adv.contains(wsPath), false, 'personal space folder must stay outside Advanced')
-    assert.equal(adv.contains(limit), false, 'the 24-hour limit must stay outside Advanced')
-    assert.ok(adv.querySelector('[data-ws-quota]'), 'Space limit (MB) must live inside Advanced')
-
-    assert.ok(dlg.querySelector('[data-improvement-program]'), 'onboarding must show Improvement Program opt-in')
-    assert.ok(dlg.querySelector('[data-autostart]'), 'onboarding must show Keep working after restart opt-in')
+    assert.equal(dlg.querySelector('[data-model]'), null)
+    assert.ok(dlg.querySelector('[data-ws-path]'))
+    assert.ok(dlg.querySelector('[data-limit]'))
+    assert.ok(dlg.querySelector('[data-autostart]'))
+    assert.equal(dlg.querySelector('details'), null)
     dlg.remove()
 })
 
-test('new bot mode shows model picker, hides onboarding-only checkboxes, auto-opens populated Advanced, and themes clone selector', async () => {
-    requests.length = 0
+test('a new agent: the choices make a draft of who it is, which can be edited, and the draft is sent as text', async () => {
     const dlg = new MiniEl('div')
     doc.body.append(dlg)
+    const asked = []
+    presetsMockHandler = (body) => {
+        if (!body) return PRESETS
+        asked.push(body)
+        return { text: `drafted ${body.spec.disposition}` }
+    }
+    try {
+        await openBotWizard(makeApp(), { mode: 'new', existingDialog: dlg, initial: { name: 'Scout', id: 'scout', limit: '15', workspacePath: '/tmp/ws' } })
+        assert.ok(dlg.querySelector('[data-model]'))
+        assert.equal(dlg.querySelector('[data-autostart]'), null)
+        assert.deepEqual(dlg.querySelectorAll('[data-start]').map((b) => b.dataset.start), ['blank', 'import'])
+        await dlg.querySelector('[data-primary]').click()
+        await dlg.querySelectorAll('[data-disposition]').find((b) => b.dataset.disposition === 'quiet').click()
+        await dlg.querySelector('[data-next]').click()
+        await settle()
+        assert.deepEqual(asked.at(-1), { action: 'synthesize', name: 'Scout', owner_name: 'Alex', lang: 'en',
+            spec: { disposition: 'quiet', base_style: 'default', characteristics: { warmth: 'default' }, traits: [] } })
+        const text = dlg.querySelector('[data-text]')
+        assert.match(dlg.innerHTML, /drafted quiet/)
+        text.value = 'You are Scout.'
+        text.oninput()
+        requests.length = 0
+        await dlg.querySelector('[data-finish]').click()
+        await settle()
+        const sent = requests.find((r) => r.url === '/api/agent/identity')
+        assert.deepEqual(sent.body, { action: 'new', id: 'scout', name: 'Scout', text: 'You are Scout.', owner_name: 'Alex', limit: 15, workspace_path: '/tmp/ws' })
+    } finally {
+        presetsMockHandler = null
+        dlg.remove()
+    }
+})
 
-    await openBotWizard(makeApp(), {
-        mode: 'new',
-        existingDialog: dlg,
-        initial: {
-            startFrom: 'clone',
-            name: 'Clone Bot',
-            id: 'clone-bot',
-            limit: '15',
-            workspacePath: '/tmp/ws',
-            workspaceQuotaMb: '2048',
-        },
-    })
-
-    assert.ok(dlg.querySelector('[data-model]'), '+ New Ghost Bot must keep Model selector')
-    assert.equal(dlg.querySelector('[data-improvement-program]'), null, '+ New Ghost Bot must omit Improvement Program checkbox')
-    assert.equal(dlg.querySelector('[data-autostart]'), null, '+ New Ghost Bot must omit Keep working after restart checkbox')
-
-    const adv = dlg.querySelector('[data-bw-advanced]')
-    assert.ok(adv && adv.open === true, 'Advanced must auto-open when secondary limits are pre-populated')
-
-    const cloneBtn = dlg.querySelector('[data-clone-src]')
-    assert.ok(cloneBtn && cloneBtn.tagName === 'BUTTON', 'clone source must render as themed button trigger')
-    assert.ok(cloneBtn.classList.contains('select-btn'), 'clone source button must carry .select-btn class')
-    assert.equal(dlg.querySelector('select'), null, 'wizard dialog must render zero raw <select> elements')
-
-    // Simulate selecting second identity via wireSelect controller / dataset update and submitting Clone.
-    cloneBtn.dataset.value = 'helper'
-    const primaryBtn = dlg.querySelector('[data-primary]')
-    await primaryBtn.click()
-    await new Promise((ok) => setTimeout(ok, 0))
-
-    const postReq = requests.find((r) => r.url === '/api/agent/identity' && r.method === 'POST')
-    assert.ok(postReq, 'expected POST /api/agent/identity on clone submit')
-    assert.equal(postReq.body.action, 'new')
-    assert.equal(postReq.body.from, 'helper')
-    assert.equal(postReq.body.limit, 15)
-    assert.equal(postReq.body.workspace_path, '/tmp/ws')
-    assert.equal(postReq.body.workspace_quota_mb, 2048)
-    assert.equal(postReq.body.improvement_program, false)
-    assert.equal('autostart' in postReq.body, false)
+test('who a new agent is can stay empty', async () => {
+    const dlg = new MiniEl('div')
+    doc.body.append(dlg)
+    await openBotWizard(makeApp(), { mode: 'new', existingDialog: dlg, initial: { name: 'Scout', id: 'scout' } })
+    await dlg.querySelector('[data-primary]').click()
+    await dlg.querySelector('[data-skip]').click()
+    requests.length = 0
+    await dlg.querySelector('[data-finish]').click()
+    await settle()
+    assert.equal('text' in requests.find((r) => r.url === '/api/agent/identity').body, false)
     dlg.remove()
 })
 
@@ -373,7 +351,7 @@ test('bot_wizard renders [data-cancel] on Pages 1, 2, and 3, resolves via findDi
     assert.ok(p2Back && p2Back.classList.contains('bw-push'), 'Page 2 [data-back] must carry .bw-push to right-align navigation')
     assert.equal(findDialogDismiss(dlg1), p2Cancel, 'findDialogDismiss must resolve to Page 2 [data-cancel]')
 
-    // Advance to Page 3 via Skip to SOUL.md
+    // Advance to Page 3
     await dlg1.querySelector('[data-skip]').click()
     await new Promise((ok) => setTimeout(ok, 0))
     const p3Cancel = dlg1.querySelector('[data-cancel]')
@@ -430,181 +408,4 @@ test('new bot wizard labels an unavailable global fallback Not set', async () =>
         globalModel = before
         dlg.remove()
     }
-})
-
-test('openPersonalityEditor edits detected standard/mixed SOUL.md directly and preserves custom lines', async () => {
-    requests.length = 0
-    presetsMockHandler = (body, method) => {
-        if (method === 'GET') return {}
-        if (body && body.action === 'inspect') {
-            return {
-                identity: 'helper',
-                name: 'Helper',
-                status: 'mixed',
-                detected: true,
-                needs_normalize: false,
-                has_custom_lines: true,
-                lang: 'en',
-                detected_name: 'Helper',
-                spec: {
-                    proactive_mode: 'quiet',
-                    base_style: 'professional',
-                    characteristics: { warmth: 'default', length: 'less', pushback: 'more', emoji: 'default' },
-                    traits: ['rigorous'],
-                },
-                custom_lines: ['Always run unit tests.'],
-                custom_text: 'Always run unit tests.',
-                body_text: 'You are Helper.\n- Reserved...\n\nAlways run unit tests.',
-            }
-        }
-        if (body && body.action === 'synthesize') {
-            return { soul: 'Synthesized' + (body.custom_text ? `\n\n${body.custom_text}` : '') }
-        }
-        if (body && body.action === 'apply') {
-            return { ok: true, identity: body.identity, proactive: 'on' }
-        }
-        return {}
-    }
-
-    let savedCalls = 0
-    const dlg = new MiniEl('div')
-    doc.body.append(dlg)
-    await openPersonalityEditor(makeApp(), {
-        identityId: 'helper',
-        identityName: 'Helper',
-        existingDialog: dlg,
-        onSaved: () => { savedCalls += 1 },
-    })
-
-    // Pre-selected from detected spec + custom line notice + Normalize option
-    assert.equal(dlg.querySelector('[data-pro="quiet"]').classList.contains('on'), true)
-    assert.equal(dlg.querySelector('[data-style="professional"]').classList.contains('on'), true)
-    assert.equal(dlg.querySelector('[data-tag="rigorous"]').classList.contains('on'), true)
-    assert.ok(dlg.querySelector('[data-start-normalize]'), 'mixed SOUL.md must offer Normalize… link')
-    assert.equal(findDialogDismiss(dlg), dlg.querySelector('[data-cancel]'))
-
-    // Change base style and click Save
-    await dlg.querySelector('[data-style="candid"]').click()
-    await dlg.querySelector('[data-save]').click()
-    await new Promise((ok) => setTimeout(ok, 0))
-
-    const applyReq = requests.find((r) => r.url === '/api/agent/presets' && r.body && r.body.action === 'apply')
-    assert.ok(applyReq, 'expected POST /api/agent/presets action=apply')
-    assert.equal(applyReq.body.identity, 'helper')
-    assert.equal(applyReq.body.spec.base_style, 'candid')
-    assert.equal(applyReq.body.spec.proactive_mode, 'quiet')
-    assert.equal(applyReq.body.normalize, false)
-    assert.equal(applyReq.body.keep_custom, true)
-    assert.equal(savedCalls, 1)
-    presetsMockHandler = null
-    dlg.remove()
-})
-
-test('openPersonalityEditor gates custom SOUL.md and requires double-check confirmation before normalizing', async () => {
-    requests.length = 0
-    presetsMockHandler = (body, method) => {
-        if (method === 'GET') return {}
-        if (body && body.action === 'inspect') {
-            return {
-                identity: 'custom-bot',
-                name: 'Pirate',
-                status: 'custom',
-                detected: false,
-                needs_normalize: true,
-                has_custom_lines: true,
-                lang: 'en',
-                detected_name: '',
-                spec: {
-                    proactive_mode: 'off',
-                    base_style: 'default',
-                    characteristics: { warmth: 'default', length: 'default', pushback: 'default', emoji: 'less' },
-                    traits: [],
-                },
-                custom_lines: ['You are a pirate captain.', 'Ahoy!'],
-                custom_text: 'You are a pirate captain.\nAhoy!',
-                body_text: 'You are a pirate captain.\nAhoy!',
-            }
-        }
-        if (body && body.action === 'synthesize') {
-            const core = `You are Pirate.\n- ${body.spec.base_style}`
-            return { soul: body.custom_text ? `${core}\n\n${body.custom_text}` : core }
-        }
-        if (body && body.action === 'apply') {
-            return { ok: true, identity: body.identity }
-        }
-        return {}
-    }
-
-    let rawOpened = 0
-    let savedCalls = 0
-    const dlg = new MiniEl('div')
-    doc.body.append(dlg)
-
-    // 1. Custom gate opens first (no option buttons yet, zero writes)
-    await openPersonalityEditor(makeApp(), {
-        identityId: 'custom-bot',
-        identityName: 'Pirate',
-        existingDialog: dlg,
-        onOpenRaw: () => { rawOpened += 1 },
-        onSaved: () => { savedCalls += 1 },
-    })
-    assert.ok(dlg.querySelector('[data-current-soul]'), 'custom gate must show current SOUL.md preview')
-    assert.equal(dlg.querySelector('[data-style="candid"]'), null, 'custom gate must not show style options until Normalize is chosen')
-    assert.equal(findDialogDismiss(dlg), dlg.querySelector('[data-cancel]'))
-
-    // Clicking Edit SOUL.md triggers onOpenRaw with zero apply calls
-    await dlg.querySelector('[data-open-raw]').click()
-    assert.equal(rawOpened, 1)
-    assert.equal(requests.some((r) => r.body && r.body.action === 'apply'), false)
-
-    // 2. Re-open and walk through Normalize Step 1 (Options) -> Step 2 (Confirm)
-    await openPersonalityEditor(makeApp(), {
-        identityId: 'custom-bot',
-        identityName: 'Pirate',
-        existingDialog: dlg,
-        onSaved: () => { savedCalls += 1 },
-    })
-    await dlg.querySelector('[data-start-normalize]').click()
-    assert.ok(dlg.querySelector('[data-style="candid"]'), 'Normalize Step 1 must render style options')
-    await dlg.querySelector('[data-style="candid"]').click()
-    await dlg.querySelector('[data-review]').click()
-    await new Promise((ok) => setTimeout(ok, 0))
-
-    // Step 2: Before vs After shown; Replace button is DISABLED until confirmation checkbox is checked
-    assert.ok(dlg.querySelector('[data-before-soul]'), 'Confirm step must display current SOUL.md')
-    const normArea = dlg.querySelector('[data-norm-soul]')
-    assert.ok(normArea && normArea.textContent.includes('candid'))
-    const replaceBtn = dlg.querySelector('[data-confirm-replace]')
-    const ackEl = dlg.querySelector('[data-norm-ack]')
-    assert.equal(replaceBtn.disabled, true, 'Replace SOUL.md button must start disabled until confirmed')
-
-    // Clicking disabled replace button must NOT submit
-    await replaceBtn.click()
-    await new Promise((ok) => setTimeout(ok, 0))
-    assert.equal(requests.some((r) => r.body && r.body.action === 'apply'), false, 'unconfirmed click must not submit apply')
-
-    // Toggling Keep custom lines updates the preview textarea
-    const keepEl = dlg.querySelector('[data-norm-keep]')
-    keepEl.checked = true
-    await keepEl.onchange()
-    assert.ok(normArea.value.includes('You are a pirate captain.'), 'checking keep custom must preserve custom lines in preview')
-    keepEl.checked = false
-    await keepEl.onchange()
-    assert.equal(normArea.value.includes('You are a pirate captain.'), false)
-
-    // Check confirmation box -> enables Replace SOUL.md -> submits with confirm_overwrite=true
-    ackEl.checked = true
-    ackEl.onchange()
-    assert.equal(replaceBtn.disabled, false, 'checking confirmation must enable Replace SOUL.md button')
-    await replaceBtn.click()
-    await new Promise((ok) => setTimeout(ok, 0))
-
-    const applyReq = requests.find((r) => r.url === '/api/agent/presets' && r.body && r.body.action === 'apply')
-    assert.ok(applyReq, 'confirmed normalize must POST action=apply')
-    assert.equal(applyReq.body.normalize, true)
-    assert.equal(applyReq.body.confirm_overwrite, true)
-    assert.equal(applyReq.body.keep_custom, false)
-    assert.equal(savedCalls, 1)
-    presetsMockHandler = null
-    dlg.remove()
 })

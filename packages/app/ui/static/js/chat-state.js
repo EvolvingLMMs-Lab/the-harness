@@ -8,10 +8,9 @@ export function lifeState(state, problem) {
         'out of quota': tt('额度已用完', 'Out of quota'), 'not open': tt('未运行', 'Not running'),
     }[state] || (problem ? tt('模型出错', 'Model error') : '')
 }
-export function chatBarState({ paused, state = paused ? 'paused' : '', problem, wait, stopping, busy, presence }) {
+export function chatBarState({ paused, state = paused ? 'paused' : '', problem, stopping, busy, presence }) {
     const off = lifeState(state, problem)
-    const kind = wait ? 'wait' : stopping ? 'stopping' : busy ? 'busy' : !off && presence ? 'presence' : ''
-    const activity = { wait: tt('● 待批准', '● needs approval'), stopping: tt('● 正在停止…', '● stopping…'),
-        busy: tt('● 运行中', '● running'), presence, '': '' }[kind]
+    const kind = stopping ? 'stopping' : busy ? 'busy' : !off && presence ? 'presence' : ''
+    const activity = { stopping: tt('● 正在停止…', '● stopping…'), busy: tt('● 运行中', '● running'), presence, '': '' }[kind]
     return { text: [off && (state === 'paused' ? '‖ ' : '● ') + off, activity].filter(Boolean).join(' · '), kind }
 }

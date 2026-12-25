@@ -16,8 +16,8 @@
 .dlg.ps-card label { margin: 0; gap: 14px; font-size: var(--fs-13) }
 .dlg.ps-card label>span:first-child { min-width: 48px; color: var(--ar-muted) }
 .dlg.ps-card label>button { min-width: 0; flex: 1 }
-.dlg.ps-card .ps-soul { align-items: baseline }
 .ps-card .field { flex: 1; min-width: 0; width: auto }
+.dlg.ps-card .ps-text { align-items: baseline }
 .dlg.ps-card textarea.field { font-family: var(--ar-body) }
 .ps-card textarea { min-height: 74px; max-height: 23vh; resize: vertical; line-height: 1.55 }
 .ps-name, .ps-foot, .ps-pop:not([hidden]), .ps-project { display: flex; align-items: center; gap: 8px }

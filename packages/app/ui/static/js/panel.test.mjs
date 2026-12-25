@@ -206,12 +206,15 @@ globalThis.fetch = (url, opts) => fetchHandler(String(url), opts || {})
 
 const panel = await import('./panel.js')
 
-function makeApp(chat = 'chat-1') {
+// What the panel is of is the place that is picked for the conversation.
+function makeApp(place = 'place-1') {
     return {
         identity: { id: 'gemini' },
-        chat,
-        records: { [chat]: [] },
-        isDraft: () => false,
+        chat: 'main',
+        place,
+        life: { places: [] },
+        pickedPlace() { return this.place },
+        chatScope() { return this.place ? { place: this.place } : { chat: 'main' } },
         updateWorkspaceStats() {},
     }
 }
@@ -238,10 +241,8 @@ test('switching to already-open tabs and opening newtab never flashes loading wh
             { id: 'terminal', label: 'Terminal', available: true },
             { id: 'plugins', label: 'Plugins', available: true },
         ],
-        artifacts: [],
         pull_requests: [],
         background_tasks: [],
-        goals: [],
     }
     let slowOverview = null
     let slowFiles = null
@@ -359,51 +360,9 @@ test('workspace PDF previews are scoped to the local project and can open in the
     assert.doesNotMatch(paneEl.innerHTML, /data-act="reveal-local-path"/)
 })
 
-test('artifact headers reveal local paths and show copy only for text artifacts', async () => {
-    const app = makeApp('chat-artifact-toolbar')
-    const fixtures = {
-        'clip.mov': { mime: 'application/octet-stream', copy: null },
-        'still': { mime: 'IMAGE/PNG', copy: null },
-        'wave': { is_video: true, copy: null },
-        'widget.html': { mime: 'text/html', copy: 'Copy HTML' },
-        'report.md': { mime: 'text/markdown', copy: 'Copy Markdown' },
-        'pathless.mp4': { mime: 'video/mp4', copy: null, pathless: true },
-    }
-    fetchHandler = async (url) => {
-        const name = new URL(url, location.href).searchParams.get('name')
-        const { copy, pathless, ...data } = fixtures[name] || {}
-        return {
-            ok: true,
-            status: 200,
-            json: async () => ({
-                ...data,
-                name,
-                ...(pathless ? {} : { path: '/artifacts/' + name }),
-                text: '<h1>Report</h1>',
-            }),
-        }
-    }
-
-    for (const [name, { copy, pathless }] of Object.entries(fixtures)) {
-        await panel.openArtifact(app, name)
-        if (copy) {
-            assert.ok(headEl.innerHTML.includes('data-act="artifact-copy" aria-label="' + copy + '"'))
-        } else {
-            assert.doesNotMatch(headEl.innerHTML, /data-act="artifact-copy"/)
-        }
-        assert.match(paneEl.innerHTML, /data-artifact-view/)
-        if (pathless) {
-            assert.doesNotMatch(headEl.innerHTML, /data-act="reveal-local-path"/)
-        } else {
-            assert.match(headEl.innerHTML, /data-act="reveal-local-path" aria-label="Reveal in file manager"/)
-            assert.ok(headEl.innerHTML.includes('data-arg="/artifacts/' + name + '"'))
-        }
-    }
-})
-
 test('file context follows the active workspace before its file tree is loaded', async () => {
     const app = makeApp('chat-local-path-context')
-    app.workspaceStats = { [app.chat]: { folder: '/project/worktree', ssh: false } }
+    app.workspaceStats = { folder: '/project/worktree', ssh: false }
     assert.equal(panel.getContextInfo(app).fileRoot, '/project/worktree')
     assert.equal(panel.getContextInfo(app).fileSsh, false)
 
@@ -421,8 +380,8 @@ test('file context follows the active workspace before its file tree is loaded',
     assert.equal(panel.getContextInfo(app).diffRoot, '/project/changes')
     assert.equal(panel.getContextInfo(app).diffSsh, false)
 
-    app.chat = 'chat-ssh-path-context'
-    app.row = () => ({ place: 'ssh-place' })
+    app.place = 'ssh-place'
+    app.workspaceStats = {}
     app.life = { places: [{ kind: 'ssh', id: 'ssh-place' }] }
     assert.equal(panel.getContextInfo(app).fileRoot, '')
     assert.equal(panel.getContextInfo(app).fileSsh, true)
@@ -538,18 +497,13 @@ test('workspace markdown, html, svg default to preview with source toggle and li
     assert.doesNotMatch(paneEl.innerHTML, /data-fv="mode"/)
 })
 
-test('failed file and artifact loads show retryable error instead of permanent loading spinner', async () => {
+test('a failed file load shows retryable error instead of permanent loading spinner', async () => {
     const app = makeApp('chat-fail-test')
     let fileShouldFail = true
-    let artShouldFail = true
     fetchHandler = async (url) => {
         if (url.startsWith('/api/app/place_file')) {
             if (fileShouldFail) return { ok: false, status: 500, statusText: 'Server Error', json: async () => ({ error: 'disk read failed' }) }
             return { ok: true, status: 200, json: async () => ({ path: 'broken.js', lines: 1, size: 10, text: 'const x = 1', language: 'javascript' }) }
-        }
-        if (url.startsWith('/api/app/artifact')) {
-            if (artShouldFail) return { ok: false, status: 404, statusText: 'Not Found', json: async () => ({ error: 'artifact missing' }) }
-            return { ok: true, status: 200, json: async () => ({ name: 'plan.md', text: '# Plan' }) }
         }
         return { ok: true, status: 200, json: async () => ({}) }
     }
@@ -570,14 +524,6 @@ test('failed file and artifact loads show retryable error instead of permanent l
     await panel.render(app, { force: true })
     assert.ok(paneEl.innerHTML.includes('broken.js'))
     assert.equal(paneEl.innerHTML.includes('st-problem'), false)
-
-    // Same contract for artifacts
-    await panel.openArtifact(app, 'plan.md')
-    assert.equal(paneEl.innerHTML.includes('st-load'), false, 'failed artifact tab must not stay stuck on loading')
-    assert.ok(paneEl.innerHTML.includes('st-problem'))
-    artShouldFail = false
-    await panel.render(app, { force: true })
-    assert.ok(paneEl.innerHTML.includes('art-view'))
 })
 
 test('a bare file name with several project matches lists them, and a click opens that file in the same tab', async () => {
@@ -649,7 +595,7 @@ test('terminal drawer keeps at most one active EventSource and resumes from last
     es1.emit({ seq: 3, data: Buffer.from('hello\n').toString('base64') })
 
     // Switching to another chat closes the first chat's EventSource so HTTP/1.1 connection pool cannot exhaust
-    app.chat = 'term-chat-2'
+    app.place = 'term-chat-2'
     await panel.syncTerminal(app)
     await new Promise((r) => setTimeout(r, 15))
     assert.equal(es1.closed, true, 'previous chat terminal EventSource is closed on chat switch')
@@ -661,7 +607,7 @@ test('terminal drawer keeps at most one active EventSource and resumes from last
     assert.equal(eventSources.filter((es) => !es.closed).length, 0, 'all terminal EventSources closed when drawer hides')
 
     // Re-opening chat-1 resumes its terminal stream with after=3
-    app.chat = 'term-chat-1'
+    app.place = 'term-chat-1'
     panel.openTerminal(app)
     await new Promise((r) => setTimeout(r, 15))
     const openStreams = eventSources.filter((es) => !es.closed)
@@ -690,11 +636,9 @@ test('force overview refresh sends refresh=1 and retries pending PRs without ref
                         chat: 'chat-pr-refresh',
                         workspace: { project: 'harness-policy', is_git: true, dirty_count: 1 },
                         tools: [],
-                        artifacts: [],
                         pull_requests: [{ number: 293, title: 'old pr', state: 'OPEN' }],
                         pull_requests_pending: true,
                         background_tasks: [],
-                        goals: [],
                     }),
                 }
             }
@@ -706,13 +650,11 @@ test('force overview refresh sends refresh=1 and retries pending PRs without ref
                     chat: 'chat-pr-refresh',
                     workspace: { project: 'harness-policy', is_git: true, dirty_count: 1 },
                     tools: [],
-                    artifacts: [],
                     pull_requests: prRefreshed
                         ? [{ number: 294, title: 'fresh pr', state: 'OPEN' }, { number: 293, title: 'old pr', state: 'OPEN' }]
                         : [{ number: 293, title: 'old pr', state: 'OPEN' }],
                     pull_requests_pending: false,
                     background_tasks: [],
-                    goals: [],
                 }),
             }
         }
@@ -739,7 +681,7 @@ test('force overview refresh sends refresh=1 and retries pending PRs without ref
     assert.ok(paneEl.innerHTML.includes('#294'), 'overview updates DOM with newly fetched PR')
 })
 
-test('panel opens doc-relative links with base_dir, previews video artifacts, and delegates outside_project paths', async () => {
+test('panel opens doc-relative links with base_dir, and delegates outside_project paths', async () => {
     const app = makeApp('chat-links-media')
     const requestedUrls = []
     const postedPaths = []
@@ -788,34 +730,6 @@ test('panel opens doc-relative links with base_dir, previews video artifacts, an
                 }),
             }
         }
-        if (url.startsWith('/api/app/artifact')) {
-            const parsed = new URL(url, 'http://localhost')
-            const artName = parsed.searchParams.get('name') || ''
-            if (artName === 'research.md') {
-                return {
-                    ok: true,
-                    status: 200,
-                    json: async () => ({
-                        name: 'research.md',
-                        title: 'Research Report',
-                        mime: 'text/markdown',
-                        text: '# Report\n![Mockup](skill-tree.png)\n![Workspace](docs/arch.png)\n![Clip](./demo.mp4)',
-                    }),
-                }
-            }
-            return {
-                ok: true,
-                status: 200,
-                json: async () => ({
-                    name: 'cover.mp4',
-                    title: 'Cover',
-                    mime: 'video/mp4',
-                    is_video: true,
-                    url: '/api/app/artifact?identity=default&chat=chat-links-media&name=cover.mp4&raw=1',
-                    text: '',
-                }),
-            }
-        }
         return { ok: true, status: 200, json: async () => ({}) }
     }
 
@@ -829,43 +743,20 @@ test('panel opens doc-relative links with base_dir, previews video artifacts, an
     await panel.openFile(app, '../AGENTS.md#L1', null, { basePath: 'docs/guide.md' })
     assert.ok(requestedUrls.some((u) => u.includes('path=..%2FAGENTS.md') && u.includes('base_dir=docs')))
 
-    // Video artifact in side panel renders native <video class="art-vid">
-    await panel.openArtifact(app, 'cover.mp4')
-    assert.match(paneEl.innerHTML, /<video class="art-vid" src="\/api\/app\/artifact\?[^"]*name=cover\.mp4[^"]*raw=1/)
-
-    // Markdown artifact resolves sibling artifact images/videos via /api/app/artifact and workspace paths via /api/app/place_file
-    await panel.openArtifact(app, 'research.md')
-    assert.match(paneEl.innerHTML, /<img class="md-img" src="\/api\/app\/artifact\?[^"]*identity=gemini[^"]*chat=chat-links-media[^"]*name=skill-tree\.png[^"]*raw=1[^"]*project_fallback=1/)
-    assert.match(paneEl.innerHTML, /<img class="md-img" src="\/api\/app\/place_file\?[^"]*identity=gemini[^"]*chat=chat-links-media[^"]*path=docs%2Farch\.png[^"]*raw=1/)
-    assert.match(paneEl.innerHTML, /<video class="md-vid" src="\/api\/app\/artifact\?[^"]*name=demo\.mp4[^"]*raw=1[^"]*project_fallback=1/)
-
     // Absolute file outside connected project delegates cleanly to /api/app/open_path
     await panel.openFile(app, 'C:/external/report.txt')
     assert.equal(postedPaths.length, 1)
     assert.equal(postedPaths[0].path, 'C:/external/report.txt')
 })
 
-test('switching identities on main isolates open artifact tabs, files/changes caches, terminals, and async responses', async () => {
+test('switching identities on main isolates open file tabs, files/changes caches, terminals, and async responses', async () => {
     let resolveBotAOverview = null
     let termSeq = 0
     const workspaceUpdates = []
     fetchHandler = async (url) => {
-        if (url.startsWith('/api/app/artifact')) {
-            const qs = new URL(url, 'http://localhost').searchParams
-            const id = qs.get('identity')
-            const name = qs.get('name')
-            return {
-                ok: true,
-                status: 200,
-                json: async () => ({
-                    name,
-                    title: `${id} ${name}`,
-                    mime: 'image/png',
-                    is_image: true,
-                    url: `/api/app/artifact?identity=${id}&chat=main&name=${name}&raw=1&v=1`,
-                    text: '',
-                }),
-            }
+        if (url.startsWith('/api/app/place_file')) {
+            const name = new URL(url, 'http://localhost').searchParams.get('path')
+            return { ok: true, status: 200, json: async () => ({ path: name, name, mime: 'image/png', size: 4, binary: true }) }
         }
         if (url.startsWith('/api/app/place_changes')) {
             const qs = new URL(url, 'http://localhost').searchParams
@@ -893,10 +784,8 @@ test('switching identities on main isolates open artifact tabs, files/changes ca
                             chat: 'main',
                             workspace: { project: 'proj-a', is_git: true, dirty_count: 9 },
                             tools: [],
-                            artifacts: [{ name: 'box.png', title: 'Box A' }],
-                            pull_requests: [],
+                            pull_requests: [{ number: 9, title: 'Box A', state: 'OPEN' }],
                             background_tasks: [],
-                            goals: [],
                         }),
                     })
                 })
@@ -909,10 +798,8 @@ test('switching identities on main isolates open artifact tabs, files/changes ca
                     chat: 'main',
                     workspace: { project: `proj-${id}`, is_git: true, dirty_count: id === 'bot-a' ? 3 : 0 },
                     tools: [],
-                    artifacts: id === 'bot-a' ? [{ name: 'box.png', title: 'Box A' }] : [],
                     pull_requests: [],
                     background_tasks: [],
-                    goals: [],
                 }),
             }
         }
@@ -927,30 +814,30 @@ test('switching identities on main isolates open artifact tabs, files/changes ca
         return { ok: true, status: 200, json: async () => ({}) }
     }
 
-    const app = makeApp('main')
+    const app = makeApp(null)
     app.identity = { id: 'bot-a', name: 'Bot A' }
-    app.updateWorkspaceStats = (chat, ws, identity) => workspaceUpdates.push({ chat, ws, identity })
+    app.updateWorkspaceStats = (ws) => workspaceUpdates.push({ ws })
 
-    // 1. Bot A opens an inline PNG artifact in the side panel on `main`
-    await panel.openArtifact(app, 'box.png')
-    assert.match(paneEl.innerHTML, /identity=bot-a&amp;chat=main&amp;name=box\.png/)
+    // 1. Bot A opens a picture in the side panel on `main`
+    await panel.openFile(app, 'box.png')
+    assert.match(paneEl.innerHTML, /identity=bot-a&amp;chat=main&amp;path=box\.png/)
     assert.equal(panel.getContextInfo(app).tabCount, 1)
-    assert.equal(panel.getContextInfo(app).artifactViewing?.name, 'box.png')
+    assert.equal(panel.getContextInfo(app).fileViewing?.name, 'box.png')
 
     // 2. Switch to Bot B (also on `main`): Bot A's PNG tab and cached image must NOT appear in Bot B
     app.identity = { id: 'bot-b', name: 'Bot B' }
     panel.syncOpen(app)
     await new Promise((r) => setTimeout(r, 20))
     assert.equal(panel.getContextInfo(app).tabCount, 0, 'Bot B main must start with its own clean tab list')
-    assert.equal(panel.getContextInfo(app).artifactViewing, null, 'Bot A artifact viewing must not leak to Bot B')
+    assert.equal(panel.getContextInfo(app).fileViewing, null, 'Bot A file viewing must not leak to Bot B')
     assert.doesNotMatch(paneEl.innerHTML, /box\.png/, 'Bot A PNG image must not render in Bot B side panel')
 
-    // 3. Switch back to Bot A `main`: Bot A's artifact tab is preserved independently
+    // 3. Switch back to Bot A `main`: Bot A's file tab is preserved independently
     app.identity = { id: 'bot-a', name: 'Bot A' }
     panel.syncOpen(app)
     await new Promise((r) => setTimeout(r, 15))
     assert.equal(panel.getContextInfo(app).tabCount, 1)
-    assert.match(paneEl.innerHTML, /identity=bot-a&amp;chat=main&amp;name=box\.png/)
+    assert.match(paneEl.innerHTML, /identity=bot-a&amp;chat=main&amp;path=box\.png/)
 
     // 4. Changes cache on `main` is isolated per identity
     panel.open(app, 'changes')
@@ -1014,10 +901,8 @@ test('overview renders active host-managed preview services and supports open an
                     workspace: { project: 'demo', is_git: false, dirty_count: 0 },
                     tools: [],
                     previews: services,
-                    artifacts: [],
                     pull_requests: [],
                     background_tasks: [],
-                    goals: [],
                 }),
             }
         }
@@ -1065,4 +950,26 @@ test('overview renders active host-managed preview services and supports open an
     assert.equal(posted[0].action, 'stop')
     assert.equal(posted[0].id, 'prev-svc-abc')
     assert.doesNotMatch(paneEl.innerHTML, /Handbook Dev/)
+})
+
+test('the files and the changes are of the picked place, also where the overview does not say they are there', async () => {
+    const asked = []
+    fetchHandler = async (url) => {
+        asked.push(url)
+        return { ok: true, status: 200, json: async () => (url.startsWith('/api/app/overview') ? { workspace: {}, tools: [{ id: 'changes', available: false }, { id: 'files', available: false }] } : { folder: 'repo', root: '/repo', entries: [] }) }
+    }
+    const app = makeApp('repo')
+    app.life.places = [{ id: 'repo', kind: 'folder', folder: '/repo', git: true }]
+    panel.open(app, 'home')
+    await new Promise((r) => setTimeout(r, 15))
+    assert.match(paneEl.innerHTML, /data-act="tool" data-arg="changes"/)
+    assert.match(paneEl.innerHTML, /data-act="tool" data-arg="files"/)
+    panel.open(app, 'files')
+    await new Promise((r) => setTimeout(r, 15))
+    assert.ok(asked.some((url) => url.startsWith('/api/app/place_tree?identity=gemini&place=repo')))
+    app.place = null
+    panel.open(app, 'home')
+    await new Promise((r) => setTimeout(r, 15))
+    assert.doesNotMatch(paneEl.innerHTML, /data-act="tool" data-arg="changes"/)
+    assert.ok(asked.some((url) => url.startsWith('/api/app/overview?identity=gemini') && !url.includes('place=') && !url.includes('chat=')))
 })

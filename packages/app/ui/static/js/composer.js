@@ -1,19 +1,15 @@
 // The composer, after Hermes Desktop's "Chat" and "Choosing a model":
-//   - Enter sends, Shift+Enter is a new line, and an input method that is composing keeps its
-//     Enter; while it works, what is sent joins the queue;
-//   - the queue sits above the composer: each waiting message can be edited, deleted or sent
-//     now. It is the host's (GET/POST /api/agent/queue), so it survives a restart and every
-//     window on the chat shows the same list. Stop (or Esc) with messages waiting holds the
-//     queue and opens it; Resume lets it go on;
+//   - Enter sends, Shift+Enter is a new line, and an input method that is composing keeps its Enter;
 //   - an unsent draft is kept per chat (this window's storage, prefs.js);
 //   - Up and Down in an empty composer recall the messages sent in this chat;
 //   - files dropped anywhere on the chat, pasted images and the + button become attachments
 //     of the next message;
-//   - the model picker beside the input changes the model of this chat only; signed-in agents,
+//   - the model picker beside the input changes the model the agent uses; signed-in agents,
 //     keys and local models are one list. Settings › Model changes the default.
-import { esc, tt, modelName } from './i18n.js'
+// Only the conversation with the agent is written in; those on connected platforms are read.
+import { esc, tt } from './i18n.js'
 import { get, post, failed, agent } from './api.js'
-import { $, ic, toast, said, menu, closeMenu, overlayHost, confirm, dialog, closeDialog } from './ui.js'
+import { $, ic, toast, said, menu, closeMenu, dialog, closeDialog } from './ui.js'
 import { icon } from './icons.js'
 import { renderAttachments, attachmentUrl, openAttachmentPreview, isImageAttachment } from './attachments.js'
 import { perChat } from './prefs.js'
@@ -22,26 +18,24 @@ import { label } from './keys.js'
 import * as models from './models.js'
 import * as onboarding from './onboarding.js'
 import * as plugins from './plugins.js'
+import { projectName } from './sidebar.js'
 
 const drafts = perChat('draft')
-const state = new Map() // "identity/chat" -> {files: [attachment], editing: queued id | null}
+const state = new Map() // "identity/chat" -> {files: [attachment]}
 const key = (app) => `${app.identity.id}/${app.chat}`
-const of = (app) => { if (!state.has(key(app))) state.set(key(app), { files: [], editing: null }); return state.get(key(app)) }
+const of = (app) => { if (!state.has(key(app))) state.set(key(app), { files: [] }); return state.get(key(app)) }
 
 let mountedApp = null
 let shown = null // the chat whose draft the textarea holds
-let queueOpen = true // the list of waiting messages is shown, not only its heading
 let recall = null // browsing sent messages: {at, kept (what was in the composer before)}
 let saving = null
 let sources = { status: null, models: [], found: null, read: false } // what the model picker lists
 
 export function frameHtml() {
-    return `<div class="pg-queue" hidden></div><div class="pg-approval-bar" hidden></div>
-    <form class="pg-compose"><div class="pg-atts" hidden></div><div class="pg-ac" hidden role="listbox"></div><textarea rows="1" placeholder="${tt('输入消息，@ 引用上下文，/ 调起命令…', 'Ask anything, @ to mention, / for actions…')}" aria-label="${tt('消息', 'Message')}"></textarea>
+    return `<form class="pg-compose"><div class="pg-atts" hidden></div><div class="pg-ac" hidden role="listbox"></div><textarea rows="1" placeholder="${tt('输入消息，@ 引用文件，/ 调起命令…', 'Message, @ for files, / for actions…')}" aria-label="${tt('消息', 'Message')}"></textarea>
       <div class="pg-tools">${ic('plus', tt('添加文件', 'Attach files'), { act: 'attach' })}<input type="file" multiple hidden tabindex="-1" aria-hidden="true">`
-        + `<button type="button" class="pick model" data-act="model-pick" data-tip="${tt('模型', 'Model')}"></button><button type="button" class="pick effort" data-act="effort-pick" data-tip="${tt('思考强度', 'Reasoning effort')}" hidden></button>`
+        + `<button type="button" class="pick model" data-act="model-pick" data-tip="${tt('模型', 'Model')}"></button>`
         + `<span class="grow"></span>`
-        + `<button type="button" class="pick mode" data-act="mode-pick" data-tip="${tt('权限模式', 'Permission mode')}"></button>`
         + `<button type="button" class="stop" data-act="turn-stop" aria-label="${tt('停止', 'Stop')}" data-tip="${tt('停止', 'Stop')}" data-keys="Esc" hidden>${icon('stop')}</button>`
         + `<button type="submit" class="send" disabled aria-label="${tt('发送', 'Send')}" data-tip="${tt('发送', 'Send')}" data-keys="${label('enter')}">${icon('send')}</button></div></form>`
 }
@@ -65,18 +59,11 @@ export function insertText(text) {
 }
 function setText(text) { const a = area(); a.value = text; inputChanged(); a.setSelectionRange(text.length, text.length) }
 
-export function loadText(text) { setText(String(text || '')); focus() }
 
-// ── @ context mention picker (Antigravity-style Browse / Plugins & Skills) and / slash commands ──
+// ── @ the files of the folder it works in, and / the commands of this window ──
 let ac = { open: false, kind: null, items: [], index: -1, start: 0, end: 0, timer: null, seq: 0 }
-const selectable = (it) => !!(it && !it.head && !it.hint)
-function firstSelectable(items, preferNonBack = false) {
-    if (preferNonBack) {
-        const idx = items.findIndex((it) => selectable(it) && !it.back)
-        if (idx >= 0) return idx
-    }
-    return items.findIndex((it) => selectable(it))
-}
+const selectable = (it) => !!(it && !it.hint)
+const firstSelectable = (items) => items.findIndex(selectable)
 function moveAc(app, step) {
     const n = ac.items.length
     if (!n) return
@@ -93,255 +80,48 @@ function moveAc(app, step) {
     }
 }
 
-function mentionCategories() {
-    return [
-        { scope: 'rule', icon: 'log', label: tt('规则', 'Rules'), sub: tt('浏览全局、项目与人设规则', 'Browse rules'), drill: '@rule:', keys: 'rule rules 规则 agents claude persona' },
-        { scope: 'chat', icon: 'chat', label: tt('对话', 'Conversation'), sub: tt('搜索并引用历史对话', 'Search conversations'), drill: '@chat:', keys: 'chat conversation 对话 会话' },
-        { scope: 'memory', icon: 'context', label: tt('记忆', 'Memory'), sub: tt('浏览长期记忆与偏好', 'Browse memory'), drill: '@memory:', keys: 'memory mem 记忆 偏好' },
-        { scope: 'artifact', icon: 'plan', label: tt('方案与文档', 'Artifacts'), sub: tt('浏览当前对话的方案文档', 'Browse artifacts'), drill: '@artifact:', keys: 'artifact artifacts plan 文档 方案' },
-        { scope: 'file', icon: 'folder', label: tt('文件', 'Files'), sub: tt('浏览当前工作区项目文件', 'Browse project files'), drill: '@file:', keys: 'file files folder 文件 代码 目录' },
-    ]
-}
-
-function browseMenuItems(app) {
-    const items = [
-        { head: tt('浏览', 'Browse') },
-        ...mentionCategories(),
-    ]
-    const skills = (app.skills || []).filter((s) => !s.archived)
-    const places = (app.life.places || []).filter((p) => p.kind === 'browser' || p.kind === 'desktop')
-    items.push({ head: tt('插件与技能', 'Plugins & Skills') })
-    for (const s of skills.slice(0, 6)) {
-        items.push({
-            icon: 'plugins',
-            label: s.name,
-            sub: s.description || tt('技能', 'Skill'),
-            insert: `@skill:${s.name} `,
-            mono: true,
-        })
-    }
-    if (skills.length > 6) {
-        items.push({
-            icon: 'plugins',
-            label: tt('全部技能', 'All Skills'),
-            sub: tt(`搜索全部 ${skills.length} 个技能`, `Search all ${skills.length} skills`),
-            drill: '@skill:',
-        })
-    }
-    for (const p of places) {
-        items.push({
-            icon: p.kind === 'browser' ? 'browser' : 'terminal',
-            label: p.title || p.id,
-            sub: p.online === false ? tt('未连接环境', 'Offline place') : tt('已连接环境', 'Connected place'),
-            insert: `@${p.id} `,
-        })
-    }
-    items.push({
-        icon: 'settings',
-        label: tt('技能与 MCP', 'Skills & MCP'),
-        sub: tt('设置', 'Settings'),
-        run: () => app.openSettings && app.openSettings('skills'),
-    })
-    return items
-}
-
-const SCOPE_LABELS = {
-    rule: () => tt('规则', 'Rules'),
-    chat: () => tt('对话', 'Conversations'),
-    memory: () => tt('记忆', 'Memory'),
-    artifact: () => tt('方案与文档', 'Artifacts'),
-    file: () => tt('项目文件', 'Project Files'),
-    skill: () => tt('技能', 'Skills'),
-}
-
-const RULE_SCOPE_LABELS = {
-    global: () => tt('全局规则', 'Global rule'),
-    project: () => tt('项目规则', 'Project rule'),
-    persona: () => tt('人设规则', 'Persona'),
-}
-
-function memorySnippet(text) {
-    if (!text) return ''
-    let body = String(text)
-    if (body.startsWith('---\n')) {
-        const end = body.indexOf('\n---\n', 4)
-        if (end !== -1) body = body.slice(end + 5)
-    }
-    const line = body.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || ''
-    return line.slice(0, 72)
-}
-
-let slashCache = { key: null, items: null, loading: false }
-
-export function invalidateSlashCommands() {
-    slashCache = { key: null, items: null, loading: false }
-}
-
-async function loadSlashCommands(app, { force = false } = {}) {
-    if (!app.identity || !app.chat) return
-    const k = `${app.identity.id}/${app.chat}`
-    if (!force && slashCache.key === k && Array.isArray(slashCache.items)) return
-    if (slashCache.loading && slashCache.key === k) return
-    slashCache.key = k
-    slashCache.loading = true
-    const cmdChat = app.isDraft && app.isDraft() ? 'main' : app.chat
-    const got = await agent.commands(app.identity.id, cmdChat)
-    slashCache.loading = false
-    if (slashCache.key !== k) return
-    if (got && Array.isArray(got.commands)) {
-        slashCache.items = got.commands
-        if (ac.open && ac.kind === 'slash') updateAc(app)
-    }
-}
-
-const SLASH_GROUPS = [
-    ['workflow', '工作流', 'Workflows'],
-    ['action', '会话与控制', 'Actions'],
-    ['custom', '技能与自定义命令', 'Skills & Commands'],
-    ['acp', 'ACP 命令', 'ACP Commands'],
-]
-
-function fallbackSlashCatalog(app) {
-    const items = [
-        { name: 'goal', kind: 'workflow', group: 'workflow', icon: 'bolt', description_zh: '设定可验证验收标准，自动排查修复直到目标达成', description_en: 'Execute relentlessly with verifiable checks until the goal is achieved', arg_hint_zh: '<目标>', arg_hint_en: '<goal>', needs_arg: true, keywords: 'goal 目标 闭环' },
-        { name: 'learn', kind: 'workflow', group: 'workflow', icon: 'plugins', description_zh: '将对话中的纠正与流程沉淀为技能、记忆或规则', description_en: 'Turn corrections or workflows into a durable skill, memory, or rule', arg_hint_zh: '[主题]', arg_hint_en: '[topic]', needs_arg: false, keywords: 'learn 学习 沉淀' },
-        { name: 'plan', kind: 'workflow', group: 'workflow', icon: 'plan', description_zh: '切换只读规划模式；带任务参数时直接产出方案', description_en: 'Switch to Plan mode or generate a step-by-step plan for a task', arg_hint_zh: '[任务]', arg_hint_en: '[task]', needs_arg: false, keywords: 'plan 计划 规划' },
-        { name: 'grill-me', kind: 'workflow', group: 'workflow', icon: 'chat', description_zh: '高密度问答澄清模糊需求与架构权衡', description_en: 'Interactive interview to resolve ambiguities and design decisions', arg_hint_zh: '<想法>', arg_hint_en: '<idea>', needs_arg: true, keywords: 'grill 拷问 访谈' },
-        { name: 'schedule', kind: 'workflow', group: 'workflow', icon: 'calendar', description_zh: '在日历中创建一次性或周期定时任务', description_en: 'Schedule a one-shot or recurring task on the calendar', arg_hint_zh: '<时间> <任务>', arg_hint_en: '<when> <task>', needs_arg: true, keywords: 'schedule 定时 调度' },
-        { name: 'review', kind: 'workflow', group: 'workflow', icon: 'log', description_zh: '审查未提交改动、分支差异或 PR', description_en: 'Review uncommitted changes, branch diff, or a PR', arg_hint_zh: '[范围]', arg_hint_en: '[scope]', needs_arg: false, keywords: 'review 审查' },
-        { name: 'init', kind: 'workflow', group: 'workflow', icon: 'file', description_zh: '扫描项目并生成或完善 AGENTS.md', description_en: 'Create or refine the project AGENTS.md guide', arg_hint_zh: '', arg_hint_en: '', needs_arg: false, keywords: 'init agents' },
-        { name: 'boost', kind: 'workflow', group: 'workflow', icon: 'bolt', description_zh: '复杂研发/调研：深度分析、权衡与严格验证', description_en: 'Deep first-principles analysis and strict verification', arg_hint_zh: '<复杂任务>', arg_hint_en: '<task>', needs_arg: true, keywords: 'boost 深度 攻坚' },
-        { name: 'teamwork', kind: 'workflow', group: 'workflow', icon: 'plugins', description_zh: '拆分大型任务并行协作推进并统一验收', description_en: 'Split a large task into parallel workstreams and integrate results', arg_hint_zh: '<大型任务>', arg_hint_en: '<project>', needs_arg: true, keywords: 'teamwork 协作 并行' },
-        { name: 'compact', kind: 'action', group: 'action', icon: 'context', description_zh: '压缩上下文（可选指定保留重点）', description_en: 'Compact context (optional focus instructions)', arg_hint_zh: '[保留重点]', arg_hint_en: '[focus]', needs_arg: false, keywords: 'compact 压缩' },
-        { name: 'new', aliases: ['clear', 'reset'], kind: 'action', group: 'action', icon: 'edit', description_zh: '开始新对话', description_en: 'Start a fresh conversation', keywords: 'new clear 新建 清空' },
-        { name: 'continue', kind: 'action', group: 'action', icon: 'play', description_zh: '继续未完成的任务（断点续跑）', description_en: 'Continue interrupted task', keywords: 'continue 继续' },
-        { name: 'stop', aliases: ['cancel'], kind: 'action', group: 'action', icon: 'stop', description_zh: '停止当前回合', description_en: 'Stop current turn', keywords: 'stop cancel 停止' },
-        { name: 'rename', kind: 'action', group: 'action', icon: 'edit', description_zh: '重命名当前对话', description_en: 'Rename this conversation', arg_hint_zh: '<新标题>', arg_hint_en: '<title>', needs_arg: true, keywords: 'rename 重命名' },
-        { name: 'rewind', aliases: ['undo'], kind: 'action', group: 'action', icon: 'arrowLeft', description_zh: '回退到前第 N 条消息', description_en: 'Rewind to an earlier turn', arg_hint_zh: '[步数]', arg_hint_en: '[N]', needs_arg: false, keywords: 'rewind undo 回退 撤销' },
-        { name: 'model', aliases: ['models'], kind: 'action', group: 'action', icon: 'model', description_zh: '切换模型与参数', description_en: 'Switch model and options', keywords: 'model 模型' },
-        { name: 'effort', kind: 'action', group: 'action', icon: 'sliders', description_zh: '设置思考强度', description_en: 'Set reasoning effort', arg_hint_zh: '[档位]', arg_hint_en: '[level]', needs_arg: false, keywords: 'effort 思考 强度' },
-        { name: 'ask', kind: 'action', group: 'action', icon: 'shield', description_zh: '询问模式（操作前确认）', description_en: 'Ask mode (approve actions)', keywords: 'ask 询问' },
-        { name: 'auto', kind: 'action', group: 'action', icon: 'shield', description_zh: '自动模式（工作区自动执行）', description_en: 'Auto mode (workspace auto)', keywords: 'auto 自动' },
-        { name: 'full', kind: 'action', group: 'action', icon: 'bolt', description_zh: '完整权限（免审批直接执行）', description_en: 'Full Access (no prompts)', keywords: 'full 完整' },
-        { name: 'project', aliases: ['where'], kind: 'action', group: 'action', icon: 'folder', description_zh: '切换或打开项目', description_en: 'Switch or open project', keywords: 'project 项目' },
-        { name: 'diff', kind: 'action', group: 'action', icon: 'changes', description_zh: '查看当前工作区改动', description_en: 'Open Changes / Diff pane', keywords: 'diff 改动' },
-        { name: 'context', kind: 'action', group: 'action', icon: 'context', description_zh: '查看上下文占用拆解', description_en: 'Inspect context breakdown', keywords: 'context 上下文' },
-        { name: 'usage', aliases: ['cost'], kind: 'action', group: 'action', icon: 'sliders', description_zh: '查看用量与费用', description_en: 'Open usage and cost', keywords: 'usage cost 费用' },
-        { name: 'status', kind: 'action', group: 'action', icon: 'overview', description_zh: '查看当前会话状态', description_en: 'Show session status', keywords: 'status 状态' },
-        { name: 'memory', kind: 'action', group: 'action', icon: 'context', description_zh: '查看和编辑长期记忆', description_en: 'View and edit memory', keywords: 'memory 记忆' },
-        { name: 'rules', kind: 'action', group: 'action', icon: 'log', description_zh: '查看和编辑规则', description_en: 'View and edit rules', keywords: 'rules 规则' },
-        { name: 'skills', kind: 'action', group: 'action', icon: 'plugins', description_zh: '浏览与管理技能', description_en: 'Manage skills', keywords: 'skills 技能' },
-        { name: 'mcp', kind: 'action', group: 'action', icon: 'plugins', description_zh: '管理 MCP 服务器', description_en: 'Manage MCP servers', keywords: 'mcp 服务' },
-        { name: 'tree', aliases: ['customizations'], kind: 'action', group: 'action', icon: 'branch', description_zh: '打开行为树', description_en: 'Open Behavior Tree', keywords: 'tree behavior customizations 行为树 自定义' },
-        { name: 'calendar', kind: 'action', group: 'action', icon: 'calendar', description_zh: '打开日程与定时任务', description_en: 'Open calendar', keywords: 'calendar 日历' },
-        { name: 'export', kind: 'action', group: 'action', icon: 'file', description_zh: '导出对话为 Markdown', description_en: 'Export chat as Markdown', keywords: 'export 导出' },
-        { name: 'copy', kind: 'action', group: 'action', icon: 'copy', description_zh: '复制最新回复', description_en: 'Copy last reply', keywords: 'copy 复制' },
-        { name: 'settings', aliases: ['config', 'permissions'], kind: 'action', group: 'action', icon: 'settings', description_zh: '打开设置与权限', description_en: 'Open settings', keywords: 'settings config 设置' },
-        { name: 'help', kind: 'action', group: 'action', icon: 'keyboard', description_zh: '快捷键与命令帮助', description_en: 'Shortcuts and help', keywords: 'help 帮助' },
-    ]
-    for (const s of (app.skills || []).filter((x) => !x.archived)) {
-        items.push({ name: s.name, kind: 'skill', group: 'custom', icon: 'plugins', description_zh: s.description || '技能', description_en: s.description || 'Skill', keywords: `${s.name} ${s.description || ''}` })
-    }
-    return items
-}
+// What a slash command does is done here, in this window.
+const SLASH = [
+    ['stop', 'stop', '停止', 'Stop', 'cancel 停止'],
+    ['model', 'model', '模型', 'Model', 'models 模型'],
+    ['effort', 'sliders', '思考强度', 'Reasoning effort', 'effort 思考 强度', '[level]'],
+    ['project', 'folder', '项目', 'Project', 'where 项目'],
+    ['diff', 'changes', '改动', 'Changes', 'diff 改动'],
+    ['usage', 'sliders', '用量', 'Usage', 'cost stats 费用'],
+    ['status', 'overview', '状态', 'Status', 'status 状态'],
+    ['tree', 'branch', '行为树', 'Behavior tree', 'behavior 行为树'],
+    ['memory', 'archive', '记忆', 'Memory', 'memory 记忆'],
+    ['calendar', 'calendar', '日历', 'Calendar', 'calendar 日历'],
+    ['export', 'file', '导出对话', 'Export conversation', 'export markdown 导出'],
+    ['copy', 'copy', '复制上一条回复', 'Copy last reply', 'copy 复制'],
+    ['rules', 'log', '规则', 'Rules', 'rules 规则'],
+    ['skills', 'plugins', '技能', 'Skills', 'skills 技能'],
+    ['mcp', 'plugins', 'MCP 服务', 'MCP servers', 'mcp 服务'],
+    ['settings', 'settings', '设置', 'Settings', 'config 设置'],
+    ['help', 'keyboard', '快捷键', 'Keyboard shortcuts', 'help 帮助'],
+].map(([name, glyph, zh, en, keywords, arg_hint]) => ({ name, icon: glyph, description_zh: zh, description_en: en, keywords, arg_hint_zh: arg_hint, arg_hint_en: arg_hint }))
 
 async function runSlashAction(app, name, arg = '') {
     const cmd = String(name || '').toLowerCase()
     const rest = String(arg || '').trim()
-    if (cmd === 'compact') {
-        const r = await post('/api/agent/compact', { identity: app.identity.id, chat: app.chat, ...(rest ? { instructions: rest } : {}) })
-        if (!r.ok) return said(r)
-        toast(tt('已压缩上下文', 'Context compacted'))
-        app.kick()
-        return true
-    }
-    if (cmd === 'new' || cmd === 'clear' || cmd === 'reset') { app.newChat && app.newChat(); return true }
-    if (cmd === 'continue') { send(app, tt('继续', 'Continue')); return true }
-    if (cmd === 'stop' || cmd === 'cancel') { stop(app); return true }
-    if (cmd === 'plan') {
-        await setMode(app, 'plan')
-        if (rest) return false // also send `/plan <task>` so backend expands structured planning workflow
-        return true
-    }
-    if (cmd === 'ask' || cmd === 'auto' || cmd === 'full') { await setMode(app, cmd); return true }
-    if (cmd === 'mode') {
-        const target = rest.toLowerCase()
-        if (['plan', 'ask', 'auto', 'full'].includes(target)) { await setMode(app, target); return true }
-        pickMode(app)
-        return true
-    }
-    if (cmd === 'rename') {
-        if (!rest) {
-            const cur = chatRow(app).title || ''
-            const d = dialog(`<h5>${tt('重命名对话', 'Rename conversation')}</h5>`
-                + `<label><span>${tt('标题', 'Title')}</span><input class="field" data-t value="${esc(cur)}" autocomplete="off"></label>`
-                + `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('保存', 'Save')}</button></div>`)
-            const inp = d.querySelector('[data-t]')
-            d.querySelector('[data-no]').onclick = closeDialog
-            const save = async () => {
-                const v = inp.value.trim(); if (!v) return
-                closeDialog()
-                await runSlashAction(app, 'rename', v)
-            }
-            d.querySelector('[data-default]').onclick = save
-            inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save() } }
-            inp.focus(); inp.select()
-            return true
-        }
-        const r = await agent.chatsAct(app.identity.id, 'rename', app.chat, { title: rest })
-        if (!r.ok) return said(r)
-        if (r.data && Array.isArray(r.data.chats)) app.chats = r.data.chats
-        app.refreshList && app.refreshList()
-        toast(tt('已重命名对话', 'Conversation renamed'))
-        return true
-    }
-    if (cmd === 'rewind' || cmd === 'undo') { app.rewindLast && app.rewindLast(rest || 1); return true }
-    if (cmd === 'model' || cmd === 'models') { pickModel(app); return true }
+    const open = {
+        diff: () => app.openPanel('changes'), usage: () => app.openSettings('usage'), status: () => app.showStatus(),
+        tree: () => app.openCustomizations('tree'), memory: () => app.openCustomizations('memory'), calendar: () => app.openCalendar(),
+        export: () => app.exportChat(), copy: () => app.copyLastReply(), rules: () => app.openSettings('rules'), skills: () => app.openSettings('skills'),
+        mcp: () => app.openSettings('mcp'), settings: () => app.openSettings('general'), help: () => app.openHelp(),
+        stop: () => stop(app), model: () => pickModel(app), project: () => pickWhere(app),
+    }[cmd]
+    if (open) { open(); return true }
     if (cmd === 'effort') {
         const m = current(app), row = chatRow(app)
-        if (rest && m && Array.isArray(m.efforts) && m.efforts.length) {
-            const wanted = rest.toLowerCase()
-            const hit = m.efforts.find((lvl) => lvl.toLowerCase() === wanted) || (wanted === 'default' ? 'default' : null)
-            if (hit) {
-                const effToSend = effortChoiceToSend(app, row, m, hit)
-                const r = await agent.chatsAct(app.identity.id, 'model', app.chat, {
-                    model: row.model || m.id,
-                    effort: effToSend,
-                    model_options: row.model_options || null,
-                })
-                if (!r.ok) return said(r)
-                if (r.data && Array.isArray(r.data.chats)) app.chats = r.data.chats
-                draw(app)
-                toast(`${tt('思考强度', 'Effort')}: ${models.effortLabel(hit, m)}`)
-                return true
-            }
-            toast(tt(`不支持的思考强度：${rest}`, `Unsupported effort: ${rest}`), { error: true })
-            return true
-        }
-        pickModel(app)
+        if (!rest || !m || !(m.efforts || []).length) { pickModel(app); return true }
+        const wanted = rest.toLowerCase()
+        const hit = m.efforts.find((lvl) => lvl.toLowerCase() === wanted) || (wanted === 'default' ? 'default' : null)
+        if (!hit) toast(tt(`不支持的思考强度：${rest}`, `Unsupported effort: ${rest}`), { error: true })
+        else if (await choose(app, row.model || null, effortChoiceToSend(app, row, m, hit), row.model_options || null)) toast(`${tt('思考强度', 'Effort')}: ${models.effortLabel(hit, m)}`)
         return true
     }
-    if (cmd === 'project' || cmd === 'where') { pickWhere(app, null, { fromSlash: true }); return true }
-    if (cmd === 'diff') { app.openPanel && app.openPanel('changes'); return true }
-    if (cmd === 'context') { app.openContext && app.openContext(); return true }
-    if (cmd === 'usage' || cmd === 'cost' || cmd === 'stats') { app.openSettings && app.openSettings('usage'); return true }
-    if (cmd === 'status') { app.showStatus && app.showStatus(); return true }
-    if (cmd === 'memory') { app.openSettings && app.openSettings('learned'); return true }
-    if (cmd === 'rules') { app.openSettings && app.openSettings('rules'); return true }
-    if (cmd === 'skills') { app.openSettings && app.openSettings('skills'); return true }
-    if (cmd === 'mcp') { app.openSettings && app.openSettings('mcp'); return true }
-    if (cmd === 'packages') { app.openSettings && app.openSettings('packages'); return true }
-    if (cmd === 'calendar') { app.openCalendar && app.openCalendar(); return true }
-    if (cmd === 'export') { app.exportChat && app.exportChat(); return true }
-    if (cmd === 'copy') { app.copyLastReply && app.copyLastReply(); return true }
-    if (cmd === 'ghost' || cmd === 'agent' || cmd === 'profile') { app.openSettings && app.openSettings('profile'); return true }
-    if (cmd === 'settings' || cmd === 'config') { app.openSettings && app.openSettings('general'); return true }
-    if (cmd === 'permissions') { app.openSettings && app.openSettings('permissions'); return true }
-    if (cmd === 'access') { app.openSettings && app.openSettings('access'); return true }
-    if (cmd === 'tree' || cmd === 'customizations') { app.openCustomizations && app.openCustomizations('tree'); return true }
-    if (cmd === 'help') { app.openHelp && app.openHelp(); return true }
-    if (await plugins.runSlash(cmd, rest)) return true
-    return false
+    return plugins.runSlash(cmd, rest)
 }
 
 async function tryRunTypedSlash(app, rawText) {
@@ -352,41 +132,22 @@ async function tryRunTypedSlash(app, rawText) {
 }
 
 function slashCommands(app) {
-    const k = app.identity && app.chat ? `${app.identity.id}/${app.chat}` : null
-    const base = (slashCache.key === k && Array.isArray(slashCache.items)) ? slashCache.items : fallbackSlashCatalog(app)
-    const raw = [...base]
-    const known = new Set()
-    for (const c of base) {
-        if (c && c.name) known.add(String(c.name).toLowerCase())
-        for (const a of (Array.isArray(c && c.aliases) ? c.aliases : [])) known.add(String(a).toLowerCase())
-    }
-    for (const spec of plugins.slashCatalog(app)) {
-        const key = String((spec && spec.name) || '').toLowerCase()
-        if (!key || known.has(key)) continue
-        const aliases = (Array.isArray(spec.aliases) ? spec.aliases : []).filter((a) => !known.has(String(a).toLowerCase()))
-        raw.push({ ...spec, aliases })
-        known.add(key)
-        for (const a of aliases) known.add(String(a).toLowerCase())
-    }
-    return raw.map((c) => {
+    const known = new Set(SLASH.map((c) => c.name))
+    const own = plugins.slashCatalog(app).filter((c) => c && c.name && !known.has(String(c.name).toLowerCase()))
+    return [...SLASH, ...own].map((c) => {
         const sub = tt(c.description_zh || c.description_en || '', c.description_en || c.description_zh || '')
-        const argHint = tt(c.arg_hint_zh || c.arg_hint_en || '', c.arg_hint_en || c.arg_hint_zh || '')
         const aliases = Array.isArray(c.aliases) ? c.aliases : []
-        const isAction = c.kind === 'action' || c.name === 'plan'
-        const autoRun = isAction && !c.needs_arg
         return {
-            id: `/${c.name}`,
             name: c.name,
             aliases,
-            kind: c.kind || 'action',
-            group: c.group || (c.kind === 'workflow' ? 'workflow' : c.kind === 'action' ? 'action' : c.kind === 'acp' ? 'acp' : 'custom'),
             label: `/${c.name}`,
-            argHint,
+            argHint: tt(c.arg_hint_zh || c.arg_hint_en || '', c.arg_hint_en || c.arg_hint_zh || ''),
             sub,
+            mono: true,
             icon: c.icon || 'command',
-            keys: `${c.name} ${aliases.join(' ')} ${c.title_zh || ''} ${c.title_en || ''} ${c.keywords || ''} ${sub}`.toLowerCase(),
+            keys: `${c.name} ${aliases.join(' ')} ${c.keywords || ''} ${sub}`.toLowerCase(),
             insert: `/${c.name} `,
-            ...(autoRun ? { run: () => runSlashAction(app, c.name, '') } : {}),
+            ...(c.needs_arg ? {} : { run: () => runSlashAction(app, c.name, '') }),
         }
     })
 }
@@ -394,42 +155,9 @@ function slashCommands(app) {
 function buildSlashMenuItems(app, q) {
     const ql = String(q || '').trim().toLowerCase()
     const all = slashCommands(app)
-    const matched = ql
-        ? all.filter((c) => c.label.toLowerCase().includes(ql) || c.aliases.some((al) => al.toLowerCase().includes(ql)) || c.keys.includes(ql))
-            .sort((a, b) => {
-                const as = a.name.toLowerCase().startsWith(ql) ? 0 : a.aliases.some((al) => al.toLowerCase().startsWith(ql)) ? 1 : 2
-                const bs = b.name.toLowerCase().startsWith(ql) ? 0 : b.aliases.some((al) => al.toLowerCase().startsWith(ql)) ? 1 : 2
-                return as - bs
-            })
-        : all
-    if (!matched.length) return []
-    const items = []
-    for (const [gid, zh, en] of SLASH_GROUPS) {
-        const rows = matched.filter((c) => c.group === gid)
-        if (!rows.length) continue
-        items.push({ head: tt(zh, en) })
-        for (const r of rows) items.push({ ...r, mono: true })
-    }
-    return items
-}
-
-async function setMode(app, id) {
-    const names = { plan: tt('计划模式', 'Plan mode'), ask: tt('询问模式', 'Ask mode'), auto: tt('自动模式', 'Auto mode'), full: tt('完整权限模式', 'Full Access mode') }
-    if (app.isDraft && app.isDraft()) {
-        app.updateDraft({ mode: id })
-        draw(app)
-        return toast(names[id] || id)
-    }
-    const row = chatRow(app), prev = row.mode
-    if (row && row.chat === app.chat) { row.mode = id; draw(app) }
-    const r = await agent.chatsAct(app.identity.id, 'mode', app.chat, { mode: id })
-    if (!r.ok) {
-        if (row && row.chat === app.chat) { row.mode = prev; draw(app) }
-        return said(r)
-    }
-    if (r.data && Array.isArray(r.data.chats)) app.chats = r.data.chats
-    draw(app)
-    toast(names[id] || id)
+    if (!ql) return all
+    const starts = (c) => [c.name, ...c.aliases].some((name) => name.toLowerCase().startsWith(ql))
+    return all.filter((c) => c.keys.includes(ql)).sort((a, b) => Number(starts(b)) - Number(starts(a)))
 }
 
 export function closeAc() {
@@ -445,12 +173,10 @@ function drawAc(app) {
     if (!ac.open || !ac.items.length) { box.hidden = true; box.innerHTML = ''; return }
     box.hidden = false
     box.innerHTML = ac.items.map((it, i) => {
-        if (it.head) return `<div class="ac-head" role="presentation">${esc(it.head)}</div>`
         const active = !it.hint && i === ac.index
-        const cls = `ac-item${it.back ? ' ac-back' : ''}${it.mono ? ' mono' : ''}${it.hint ? ' hint' : (active ? ' on' : '')}`
-        const chev = it.drill && !it.back ? `<span class="ac-chev">${icon('right', 12)}</span>` : ''
+        const cls = `ac-item${it.mono ? ' mono' : ''}${it.hint ? ' hint' : (active ? ' on' : '')}`
         return `<button type="button" class="${cls}" role="option" aria-selected="${active}" data-ac-i="${i}"${it.hint ? ' disabled' : ''}>`
-            + `${icon(it.icon || 'file', 14)}<b>${esc(it.label)}</b>${it.argHint ? `<span class="ac-arg">${esc(it.argHint)}</span>` : ''}${it.sub ? `<small>${esc(it.sub)}</small>` : ''}${chev}</button>`
+            + `${icon(it.icon || 'file', 14)}<b>${esc(it.label)}</b>${it.argHint ? `<span class="ac-arg">${esc(it.argHint)}</span>` : ''}${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</button>`
     }).join('')
     box.onmousedown = (e) => {
         const b = e.target.closest('[data-ac-i]')
@@ -464,211 +190,29 @@ function applyAc(app, idx, { insertOnly = false } = {}) {
     const item = ac.items[idx]
     if (!selectable(item)) return
     const a = area()
-    if (item.drill) {
-        const val = a.value
-        const rep = item.drill
-        a.value = val.slice(0, ac.start) + rep + val.slice(ac.end)
-        const pos = ac.start + rep.length
-        inputChanged(); a.focus(); a.setSelectionRange(pos, pos)
-        updateAc(app)
-        return
-    }
-    const start = ac.start, end = ac.end, kind = ac.kind
+    const start = ac.start, end = ac.end
     closeAc()
     if (item.run && !insertOnly) {
-        if (kind === 'slash') {
-            a.value = ''; inputChanged(); drafts.set(app, '')
-        } else {
-            const val = a.value
-            a.value = (val.slice(0, start) + val.slice(end)).replace(/\s{2,}/g, ' ')
-            inputChanged(); drafts.set(app, a.value)
-        }
+        a.value = ''; inputChanged(); drafts.set(app, '')
         item.run()
         return
     }
     const val = a.value
-    const rep = item.insert || `${item.label} `
+    const rep = item.insert
     a.value = val.slice(0, start) + rep + val.slice(end)
     const pos = start + rep.length
     drafts.set(app, a.value)
     inputChanged(); a.focus(); a.setSelectionRange(pos, pos)
 }
 
-async function loadScopedMention(app, scope, q, mySeq) {
-    const ql = q.toLowerCase()
-    const backRow = {
-        back: true,
-        icon: 'arrowLeft',
-        label: tt('返回', 'Back'),
-        sub: SCOPE_LABELS[scope] ? SCOPE_LABELS[scope]() : scope,
-        drill: '@',
-    }
-    let rows = []
-    const scopeParams = app.chatScope ? app.chatScope() : (app.isDraft && app.isDraft() ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : { chat: app.chat })
-    if (scope === 'rule') {
-        const got = await get('/api/app/rules', { identity: app.identity.id, ...scopeParams })
-        if (mySeq !== ac.seq) return
-        const files = ((got && got.files) || [])
-            .filter((f) => f.scope !== 'memory' && f.name !== 'MEMORY.md')
-            .filter((f) => !ql || `${f.scope} ${f.name} ${f.title || ''}`.toLowerCase().includes(ql))
-            .sort((a, b) => Number(!!b.exists) - Number(!!a.exists))
-        rows = files.map((f) => ({
-            icon: 'log',
-            label: f.name,
-            sub: `${RULE_SCOPE_LABELS[f.scope] ? RULE_SCOPE_LABELS[f.scope]() : f.scope}${f.exists ? '' : tt(' · 未创建', ' · not created')}`,
-            insert: `@rule:${f.scope}/${f.name} `,
-            mono: true,
-        }))
-        if (!rows.length) rows = [{ icon: 'log', label: tt('没有匹配的规则文件', 'No matching rule files'), sub: q || tt('可在设置 › 规则中创建', 'Create rules in Settings › Rules'), hint: true }]
-    } else if (scope === 'memory') {
-        const got = await get('/api/app/rules', { identity: app.identity.id, ...scopeParams })
-        if (mySeq !== ac.seq) return
-        const placeId = (got && got.place) || null
-        const visibleMem = (f) => {
-            if (f.scope === 'persona' && f.name === 'MEMORY.md') return true
-            if (f.scope !== 'memory' && f.scope !== 'memory_archive') return false
-            const ms = f.mem_scope || 'private'
-            if (ms === 'private') return true
-            if (ms === 'project') return !!placeId && f.place === placeId
-            return false
-        }
-        const files = ((got && got.files) || [])
-            .filter(visibleMem)
-            .filter((f) => f.exists)
-            .filter((f) => !ql || `${f.title || ''} ${f.name} ${f.text || ''}`.toLowerCase().includes(ql))
-        rows = files.slice(0, 14).map((f) => {
-            const isArch = f.scope === 'memory_archive'
-            const tag = f.name === 'MEMORY.md' ? '' : (isArch ? tt('归档', 'Archive') : (f.mem_scope === 'project' ? tt('项目', 'Project') : (f.mem_scope === 'scoped' ? tt('按需', 'Scoped') : tt('全局', 'Global'))))
-            const snip = memorySnippet(f.text) || f.name
-            return {
-                icon: 'context',
-                label: f.name === 'MEMORY.md' ? tt('记忆总览 (MEMORY.md)', 'Memory Index (MEMORY.md)') : (f.title || f.name),
-                sub: tag ? `${tag} · ${snip}` : snip,
-                insert: `@memory:${isArch ? `archive/${f.name}` : f.name} `,
-            }
-        })
-        if (!rows.length) rows = [{ icon: 'context', label: tt('暂无匹配的记忆条目', 'No matching memory entries'), sub: q || tt('无匹配项', 'Empty'), hint: true }]
-    } else if (scope === 'chat') {
-        let list = Array.isArray(app.chats) ? app.chats.slice() : []
-        if (ql) {
-            const found = await agent.chats(app.identity.id, { q })
-            if (mySeq !== ac.seq) return
-            if (found && Array.isArray(found.chats)) list = found.chats
-        }
-        const filtered = list
-            .filter((c) => !c.archived)
-            .filter((c) => !ql || `${c.title || ''} ${c.chat}`.toLowerCase().includes(ql))
-            .sort((a, b) => Number(a.chat === app.chat) - Number(b.chat === app.chat))
-        rows = filtered.slice(0, 12).map((c) => ({
-            icon: 'chat',
-            label: c.title || c.chat,
-            sub: c.chat === app.chat ? tt('当前对话', 'Current conversation') : (c.kind === 'main' ? tt('主对话', 'Main conversation') : c.chat),
-            insert: `@chat:${c.chat} `,
-        }))
-        if (!rows.length) rows = [{ icon: 'chat', label: tt('没有匹配的对话', 'No matching conversations'), sub: q, hint: true }]
-    } else if (scope === 'artifact') {
-        const arts = app.isDraft && app.isDraft() ? { artifacts: [] } : await get('/api/app/artifacts', { identity: app.identity.id, chat: app.chat })
-        if (mySeq !== ac.seq) return
-        const list = ((arts && arts.artifacts) || [])
-            .filter((x) => !ql || `${x.name} ${x.title || ''}`.toLowerCase().includes(ql))
-        rows = list.slice(0, 12).map((x) => ({
-            icon: 'plan',
-            label: x.title || x.name,
-            sub: x.name,
-            insert: `@artifact:${x.name} `,
-        }))
-        if (!rows.length) rows = [{ icon: 'plan', label: tt('当前对话暂无方案文档', 'No artifacts in this chat'), sub: q || tt('在计划模式或方案输出后会自动生成', 'Generated plans and specs appear here'), hint: true }]
-    } else if (scope === 'file') {
-        const got = await get('/api/app/place_search', { identity: app.identity.id, ...scopeParams, q })
-        if (mySeq !== ac.seq) return
-        rows = ((got && got.matches) || []).slice(0, 14).map((m) => ({
-            icon: m.dir ? 'folder' : 'file',
-            label: m.path,
-            sub: m.dir ? tt('文件夹', 'Folder') : (got.folder || ''),
-            insert: `@file:${m.path} `,
-            mono: true,
-        }))
-        if (!rows.length) {
-            rows = [{
-                icon: 'folder',
-                label: got && got.folder ? tt('没有匹配的项目文件', 'No matching files') : tt('当前对话未绑定项目', 'No project folder bound'),
-                sub: got && got.folder ? q : tt('输入 /project 绑定项目后可浏览文件', 'Run /project to bind a folder'),
-                hint: true,
-            }]
-        }
-    } else if (scope === 'skill') {
-        const skills = (app.skills || [])
-            .filter((s) => !s.archived)
-            .filter((s) => !ql || `${s.name} ${s.description || ''}`.toLowerCase().includes(ql))
-        rows = skills.slice(0, 14).map((s) => ({
-            icon: 'plugins',
-            label: s.name,
-            sub: s.description || tt('技能', 'Skill'),
-            insert: `@skill:${s.name} `,
-            mono: true,
-        }))
-        if (!rows.length) rows = [{ icon: 'plugins', label: tt('没有匹配的技能', 'No matching skills'), sub: q || tt('可在设置 › 技能中管理', 'Manage skills in Settings › Skills'), hint: true }]
-    }
-    ac.items = [backRow, ...rows]
-    ac.index = firstSelectable(ac.items, true)
-    ac.open = true
-    drawAc(app)
-}
-
-async function loadGlobalMentionSearch(app, q, mySeq) {
-    const ql = q.toLowerCase()
-    const scopeParams = app.chatScope ? app.chatScope() : (app.isDraft && app.isDraft() ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : { chat: app.chat })
-    const [rulesRes, artsRes, filesRes] = await Promise.all([
-        get('/api/app/rules', { identity: app.identity.id, ...scopeParams }),
-        app.isDraft && app.isDraft() ? Promise.resolve({ artifacts: [] }) : get('/api/app/artifacts', { identity: app.identity.id, chat: app.chat }),
-        get('/api/app/place_search', { identity: app.identity.id, ...scopeParams, q }),
-    ])
+async function loadFiles(app, q, mySeq) {
+    const got = await get('/api/app/place_search', { identity: app.identity.id, ...app.chatScope(), q })
     if (mySeq !== ac.seq) return
-    const items = []
-    const cats = mentionCategories().filter((c) => `${c.label} ${c.sub} ${c.keys}`.toLowerCase().includes(ql))
-    if (cats.length) items.push({ head: tt('浏览', 'Browse') }, ...cats)
-
-    const chats = (app.chats || [])
-        .filter((c) => !c.archived && `${c.title || ''} ${c.chat}`.toLowerCase().includes(ql))
-        .slice(0, 3)
-        .map((c) => ({ icon: 'chat', label: c.title || c.chat, sub: c.chat, insert: `@chat:${c.chat} ` }))
-    if (chats.length) items.push({ head: tt('对话', 'Conversations') }, ...chats)
-
-    const allRuleFiles = (rulesRes && rulesRes.files) || []
-    const rules = allRuleFiles
-        .filter((f) => f.scope !== 'memory' && f.name !== 'MEMORY.md' && f.exists && `${f.scope} ${f.name}`.toLowerCase().includes(ql))
-        .slice(0, 3)
-        .map((f) => ({ icon: 'log', label: f.name, sub: RULE_SCOPE_LABELS[f.scope] ? RULE_SCOPE_LABELS[f.scope]() : f.scope, insert: `@rule:${f.scope}/${f.name} `, mono: true }))
-    if (rules.length) items.push({ head: tt('规则', 'Rules') }, ...rules)
-
-    const mems = allRuleFiles
-        .filter((f) => (f.scope === 'memory' || (f.scope === 'persona' && f.name === 'MEMORY.md')) && f.exists && `${f.title || ''} ${f.name} ${f.text || ''}`.toLowerCase().includes(ql))
-        .slice(0, 3)
-        .map((f) => ({ icon: 'context', label: f.title || f.name, sub: memorySnippet(f.text) || f.name, insert: `@memory:${f.name} ` }))
-    if (mems.length) items.push({ head: tt('记忆', 'Memory') }, ...mems)
-
-    const arts = ((artsRes && artsRes.artifacts) || [])
-        .filter((x) => `${x.name} ${x.title || ''}`.toLowerCase().includes(ql))
-        .slice(0, 3)
-        .map((x) => ({ icon: 'plan', label: x.title || x.name, sub: x.name, insert: `@artifact:${x.name} ` }))
-    if (arts.length) items.push({ head: tt('方案与文档', 'Artifacts') }, ...arts)
-
-    const skills = (app.skills || [])
-        .filter((s) => !s.archived && `${s.name} ${s.description || ''}`.toLowerCase().includes(ql))
-        .slice(0, 3)
-        .map((s) => ({ icon: 'plugins', label: s.name, sub: s.description || tt('技能', 'Skill'), insert: `@skill:${s.name} `, mono: true }))
-    if (skills.length) items.push({ head: tt('插件与技能', 'Plugins & Skills') }, ...skills)
-
-    const files = ((filesRes && filesRes.matches) || [])
-        .slice(0, 5)
-        .map((m) => ({ icon: m.dir ? 'folder' : 'file', label: m.path, sub: m.dir ? tt('文件夹', 'Folder') : (filesRes.folder || ''), insert: `@file:${m.path} `, mono: true }))
-    if (files.length) items.push({ head: tt('项目文件', 'Project Files') }, ...files)
-
-    if (!items.length) {
-        items.push({ icon: 'search', label: tt('没有匹配的上下文', 'No matching context'), sub: q, hint: true })
-    }
-    ac.items = items
-    ac.index = firstSelectable(items)
+    ac.items = ((got && got.matches) || []).slice(0, 14).map((m) => ({
+        icon: m.dir ? 'folder' : 'file', label: m.path, sub: m.dir ? tt('文件夹', 'Folder') : '', insert: `@file:${m.path} `, mono: true,
+    }))
+    if (!ac.items.length) ac.items = [{ icon: 'folder', label: got && got.folder ? tt('没有匹配的文件', 'No matching files') : tt('未选择项目', 'No project selected'), hint: true }]
+    ac.index = firstSelectable(ac.items)
     ac.open = true
     drawAc(app)
 }
@@ -684,7 +228,6 @@ function updateAc(app) {
         const q = sm[1].toLowerCase()
         ac.seq++
         clearTimeout(ac.timer)
-        loadSlashCommands(app)
         ac.kind = 'slash'; ac.start = 0; ac.end = pos
         ac.items = buildSlashMenuItems(app, q)
         ac.index = firstSelectable(ac.items)
@@ -692,30 +235,13 @@ function updateAc(app) {
         drawAc(app)
         return
     }
-    // @ structured context mention picker (Antigravity-style; supports both space and CJK/punctuation boundaries)
-    const am = before.match(/(?:^|[^A-Za-z0-9._%+-])@([^\s@]*)$/)
+    // @: the files of the folder it works in (after a space, CJK or punctuation, not inside an address)
+    const am = before.match(/(?:^|[^A-Za-z0-9._%+-])@(?:file:)?([^\s@]*)$/)
     if (am) {
-        const raw = am[1]
-        ac.kind = 'mention'; ac.start = pos - raw.length - 1; ac.end = pos
+        ac.kind = 'mention'; ac.start = before.lastIndexOf('@'); ac.end = pos
         clearTimeout(ac.timer)
         const mySeq = ++ac.seq
-        // Level 0: bare `@` opens structured Browse + Plugins/Skills menu immediately (no raw file dump)
-        if (!raw) {
-            ac.items = browseMenuItems(app)
-            ac.index = firstSelectable(ac.items)
-            ac.open = true
-            drawAc(app)
-            return
-        }
-        // Level 1: scoped drill-down `@rule:`, `@chat:`, `@memory:`, `@artifact:`, `@file:`, `@skill:`
-        const scoped = raw.match(/^(rule|chat|memory|artifact|file|skill):(.*)$/i)
-        if (scoped) {
-            const scope = scoped[1].toLowerCase(), q = scoped[2]
-            ac.timer = setTimeout(() => loadScopedMention(app, scope, q, mySeq), 45)
-            return
-        }
-        // Level 1b: unscoped `@<query>` cross-category grouped search
-        ac.timer = setTimeout(() => loadGlobalMentionSearch(app, raw, mySeq), 70)
+        ac.timer = setTimeout(() => loadFiles(app, am[1], mySeq), 60)
         return
     }
     closeAc()
@@ -792,11 +318,6 @@ export function mount(app) {
         window.addEventListener('dragover', preventFileNav)
         window.addEventListener('drop', preventFileNav)
     }
-    // a queued message being edited: Enter saves it
-    $('.pg-queue').addEventListener('keydown', (e) => {
-        if (e.target.tagName !== 'TEXTAREA' || e.isComposing || e.keyCode === 229) return
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); queueSave(app) }
-    })
 }
 
 // The chat that is open changed: its own draft and attachments.
@@ -808,14 +329,12 @@ export function show(app) {
     a.value = drafts.get(app, '')
     inputChanged()
     drawFiles(app)
-    loadSlashCommands(app, { force: true })
 }
 // Before leaving a chat: what is typed is its draft.
 export function leave(app) { closeAc(); clearTimeout(saving); if (shown === key(app)) drafts.set(app, area().value); shown = null }
 
 // ── sending ──
 const sending = new Set()
-let pendingSeq = 0
 function restoreFailedDraft(app, origin, originKey, text) {
     if (!text) return
     if (key(app) === originKey && shown === originKey) {
@@ -830,176 +349,69 @@ function restoreFailedDraft(app, origin, originKey, text) {
     drafts.set(origin, kept ? `${text}\n${kept}` : text)
 }
 
-export async function send(app, given, opts = null) {
+export async function send(app, given) {
     closeAc()
-    const a = area(), identity = app.identity.id, chat = app.chat
-    const origin = { identity: { id: identity }, chat }
-    const originKey = `${identity}/${chat}`
+    const a = area(), identity = app.identity.id
+    const origin = { identity: { id: identity }, chat: 'main' }
+    const originKey = key(origin)
     const mine = of(origin)
-    const text = (typeof given === 'string' ? given : a.value).trim()
-    const explicitFiles = Boolean(opts && Array.isArray(opts.files))
-    const skipSlash = Boolean(opts && opts.skipSlash)
-    const explicitPlace = opts && Object.prototype.hasOwnProperty.call(opts, 'place')
-    const files = explicitFiles ? opts.files.slice() : mine.files.slice()
-    if (sending.has(originKey) || (!text && !files.length)) return
     const typed = typeof given !== 'string'
+    const text = (typed ? a.value : given).trim()
+    const files = typed ? mine.files.slice() : []
+    if (sending.has(originKey) || (!text && !files.length)) return
     if (typed && a.disabled) return
     if (typed && shown === null) shown = originKey
-    if (!skipSlash && !files.length && text.startsWith('/')) {
-        const handled = await tryRunTypedSlash(app, text)
-        if (handled) {
-            if (typed) {
-                if (key(app) === originKey && shown === originKey) {
-                    if (a.value.trim() === text) { clearTimeout(saving); a.value = ''; inputChanged(); drafts.set(origin, '') }
-                } else if (drafts.get(origin, '').trim() === text) {
-                    drafts.set(origin, '')
-                }
-            }
-            return
+    const clear = () => {
+        if (key(app) === originKey && shown === originKey) {
+            clearTimeout(saving)
+            a.value = ''
+            inputChanged()
         }
+        drafts.set(origin, '')
+    }
+    if (typed && !files.length && text.startsWith('/') && await tryRunTypedSlash(app, text)) {
+        if (a.value.trim() === text) clear()
+        return
     }
     // Enter bypasses the submit button. Local actions like /settings still work without a model.
     if (typed && !ready(app)) return
     if (files.some((f) => f.state === 'failed')) return toast(tt('部分附件上传失败，请移除或重试后再发送。', 'An attachment failed to upload. Remove or retry it before sending.'), { error: true })
     if (files.some((f) => f.state === 'uploading')) return toast(tt('附件上传中，请稍候。', 'Attachments are still uploading.'))
     sending.add(originKey)
-    const sentFiles = files.slice()
-    const q = app.queue && app.queue[chat]
-    const isIdle = !(app.busy && app.busy(chat)) && !(q && (q.held || (Array.isArray(q.queued) && q.queued.length > 0)))
-    // the main conversation says where with each message; a chat opened on a place works there by itself
-    const at = whereOf(app)
-    const place = explicitPlace ? (opts.place || null) : (at && at.kind === 'main' && at.place ? at.place : null)
-    const toPendingFiles = (list) => list.map((f) => ({
-        id: f.id || null,
-        name: f.name,
-        mime: f.mime || f.type || '',
-        type: f.type || f.mime || '',
-        size: f.size,
-        url: f.url || '',
-        ...(f.previewUrl ? { previewUrl: f.previewUrl } : {}),
-    }))
-    const clientId = `p-${++pendingSeq}-${Date.now()}`
-    let pendingAdded = false
-    if (typed) {
-        if (key(app) === originKey && shown === originKey) {
-            clearTimeout(saving)
-            a.value = ''
-            inputChanged()
-            drafts.set(origin, '')
-        } else if (drafts.get(origin, '').trim() === text) {
-            drafts.set(origin, '')
-        }
-    }
-    if (!explicitFiles && sentFiles.length) {
-        mine.files = mine.files.filter((f) => !sentFiles.includes(f))
+    const place = pickedPlace(app)
+    const clientId = `p-${crypto.randomUUID()}`
+    if (typed) clear()
+    if (files.length) {
+        mine.files = mine.files.filter((f) => !files.includes(f))
         if (key(app) === originKey) drawFiles(app)
     }
-    if (typeof app.addPending === 'function') {
-        const pendingFiles = toPendingFiles(sentFiles)
-        app.addPending(chat, {
-            event: 'user',
-            optimistic: true,
-            unread: !isIdle,
-            clientId,
-            afterSeq: (app.last && app.last[chat]) || 0,
-            text,
-            serverText: place ? `${text}\n\n(Work in the place ${place}.)` : text,
-            time: Date.now() / 1000,
-            ...(pendingFiles.length ? { files: pendingFiles } : {}),
-        })
-        pendingAdded = true
-    }
-    const isDraftSend = !!(app.isDraft && app.isDraft(chat))
-    const draftSpec = isDraftSend ? { ...(app.draft || {}) } : null
-    let targetChat = chat
+    app.addPending('main', {
+        event: 'user', optimistic: true, clientId, text, time: Date.now() / 1000,
+        files: files.map((f) => ({ id: f.id, name: f.name, mime: f.mime || f.type || '', type: f.type || f.mime || '', size: f.size, url: f.url || '', ...(f.previewUrl ? { previewUrl: f.previewUrl } : {}) })),
+    })
     let r
     try {
-        let fileIds = sentFiles.map((f) => f.id).filter(Boolean)
-        if (isDraftSend) {
-            const created = await agent.newChat(identity, tt('新对话', 'New conversation'), {
-                title_source: 'default',
-                ...(draftSpec.mode ? { mode: draftSpec.mode } : {}),
-                ...(draftSpec.model ? { model: draftSpec.model } : {}),
-                ...(draftSpec.effort ? { effort: draftSpec.effort } : {}),
-                ...(draftSpec.model_options ? { model_options: draftSpec.model_options } : {}),
-                ...(draftSpec.place ? {
-                    place: draftSpec.place,
-                    ...(draftSpec.isolation ? { isolation: draftSpec.isolation } : {}),
-                    ...(draftSpec.base_branch ? { base_branch: draftSpec.base_branch } : {}),
-                    ...(draftSpec.worktree_path ? { worktree_path: draftSpec.worktree_path } : {}),
-                } : {}),
-            })
-            if (!created.ok || !created.data || !created.data.chat) {
-                if (pendingAdded && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
-                if (!explicitFiles && sentFiles.length) {
-                    mine.files = [...sentFiles, ...mine.files]
-                    if (key(app) === originKey) drawFiles(app)
-                }
-                if (typed) restoreFailedDraft(app, origin, originKey, text)
-                return said(created, tt('发送失败', 'Failed to send'))
-            }
-            targetChat = created.data.chat
-            if (sentFiles.length) {
-                const uploadedIds = []
-                const newlyUploaded = []
-                for (const item of sentFiles) {
-                    if (item.id) { uploadedIds.push(item.id); continue }
-                    const up = await uploadFileToChat(identity, targetChat, item)
-                    if (!up.ok) {
-                        await agent.chatsAct(identity, 'delete', targetChat)
-                        for (const u of newlyUploaded) { u.id = null; u.url = null; u.state = 'local' }
-                        if (pendingAdded && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
-                        if (!explicitFiles) {
-                            mine.files = [...sentFiles, ...mine.files]
-                            if (key(app) === originKey) drawFiles(app)
-                        }
-                        if (typed) restoreFailedDraft(app, origin, originKey, text)
-                        return said(up, tt('附件上传失败', 'Attachment upload failed'))
-                    }
-                    newlyUploaded.push(item)
-                    uploadedIds.push(up.id)
-                }
-                fileIds = uploadedIds
-            }
-            if (app.identity.id === identity && typeof app.adoptDraft === 'function') {
-                app.adoptDraft(targetChat, draftSpec, {
-                    clientId: pendingAdded ? clientId : null,
-                    ...(sentFiles.length ? { files: toPendingFiles(sentFiles) } : {}),
-                })
-            }
-        }
-        r = await agent.say(identity, targetChat, text, {
-            ...(place ? { place } : {}),
-            ...(fileIds.length ? { files: fileIds } : {}),
-            ...(pendingAdded ? { client_id: clientId } : {}),
+        r = await agent.say(identity, 'main', text, {
+            client_id: clientId, ...(place ? { place } : {}), ...(files.length ? { files: files.map((f) => f.id) } : {}),
         })
     } finally {
         sending.delete(originKey)
         if (key(app) === originKey) drawSend(app)
     }
     if (!r.ok) {
-        // not sent: remove optimistic bubble and restore words + attachments
-        const failOrigin = { identity: { id: identity }, chat: targetChat }
-        const failKey = `${identity}/${targetChat}`
-        if (pendingAdded && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(targetChat, clientId)
-        if (!explicitFiles && sentFiles.length) {
-            const targetMine = of(failOrigin)
-            targetMine.files = [...sentFiles, ...targetMine.files]
-            if (key(app) === failKey) drawFiles(app)
+        // not sent: the words and the attachments are back in the composer
+        if (app.identity.id === identity) app.dropPending('main', clientId)
+        if (files.length) {
+            mine.files = [...files, ...mine.files]
+            if (key(app) === originKey) drawFiles(app)
         }
-        if (typed) restoreFailedDraft(app, failOrigin, failKey, text)
+        if (typed) restoreFailedDraft(app, origin, originKey, text)
         return said(r, tt('发送失败', 'Failed to send'))
     }
-    // When pending/handoff owns the previewUrl, app.js revokes it once the server image loads.
-    if (!pendingAdded) {
-        for (const f of sentFiles) if (f.previewUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(f.previewUrl)
-    }
-    if (clientId && r.data && r.data.queued && app.identity.id === identity && typeof app.markPendingJob === 'function') {
-        app.markPendingJob(targetChat, clientId, r.data.queued)
-    }
-    if (key(app) === `${identity}/${targetChat}` && shown === `${identity}/${targetChat}`) recall = null
-    if (isDraftSend && app.refreshList) app.refreshList()
-    if (app.kick) app.kick()
+    // app.js revokes a previewUrl once the host's own picture loads.
+    if (app.identity.id === identity) app.confirmPending('main', clientId, { messageId: r.data?.message_id, queuedId: r.data?.queued })
+    if (key(app) === originKey) recall = null
+    app.kick()
     void recordPromptSent()
 }
 
@@ -1057,15 +469,15 @@ async function uploadFileToChat(identity, chat, item) {
     }
 }
 function attach(app, files) {
+    if (area().disabled) return
     const mine = of(app)
-    const isDraft = !!(app.isDraft && app.isDraft())
     for (const file of files) {
         const mime = file.type || 'application/octet-stream'
         const name = file.name || tt('粘贴的图片', 'pasted image')
-        const item = { file, name, size: file.size, type: mime, mime, state: isDraft ? 'local' : 'uploading', id: null, url: null,
+        const item = { file, name, size: file.size, type: mime, mime, state: 'uploading', id: null, url: null,
             previewUrl: isImageAttachment({ name, mime }) && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null }
         mine.files.push(item)
-        if (!isDraft) upload(app, item)
+        upload(app, item)
     }
     drawFiles(app)
 }
@@ -1106,136 +518,29 @@ export function attachPreview(app, index) {
 }
 export function attachPick() { $('.pg-compose input[type=file]').click() }
 
-// ── inline unread messages (backed by the host queue SSOT; no separate drawer above composer) ──
-const queueOf = (app) => app.queue[app.chat] || { held: false, running: null, queued: [] }
-export function editingQueueId(app, chat = app && app.chat) {
-    if (!app || !app.identity || !chat) return null
-    const k = `${app.identity.id}/${chat}`
-    const st = state.get(k)
-    return (st && st.editing) || null
-}
-function drawQueue(app) {
-    const box = $('.pg-queue'), q = queueOf(app), mine = of(app)
-    if (mine.editing && !q.queued.some((m) => m.id === mine.editing)) mine.editing = null // it started, or was removed elsewhere
-    if (box) { box.hidden = true; box.innerHTML = ''; box._html = '' }
-}
-// One change of the queue: the host answers with the queue after it.
-async function queueDo(app, action, more) {
-    const chat = app.chat
-    const r = await agent.queueAct(app.identity.id, chat, action, more)
-    if (!r.ok) { said(r); app.kick(); return false }
-    if (r.data && Array.isArray(r.data.queued)) app.queue[chat] = r.data
-    if (app.chat === chat) {
-        drawQueue(app)
-        if (typeof app.redrawChat === 'function') app.redrawChat()
-    }
-    app.kick()
-    return true
-}
-export function queueToggle(app) { queueOpen = !(queueOpen || queueOf(app).held); drawQueue(app) }
-export function queueEdit(app, id) {
-    of(app).editing = id
-    drawQueue(app)
-    if (typeof app.redrawChat === 'function') app.redrawChat()
-}
-export function queueCancel(app) {
-    const mine = of(app)
-    if (!mine.editing) return false
-    mine.editing = null
-    drawQueue(app)
-    if (typeof app.redrawChat === 'function') app.redrawChat()
-    focus()
-    return true
-}
-export async function queueSave(app) {
-    const mine = of(app)
-    const editor = $('.pg-feed .pe-unread-wrap.editing textarea.unread-edit') || $('.pg-queue textarea')
-    if (!mine.editing || !editor) return
-    const text = editor.value.trim(), id = mine.editing
-    if (!text) return queueRemoveNow(app, id)
-    mine.editing = null
-    drawQueue(app)
-    await queueDo(app, 'edit', { id, text })
-    focus()
-}
-async function queueRemoveNow(app, id) { of(app).editing = null; drawQueue(app); await queueDo(app, 'remove', { id }); focus() }
-export const queueRemove = (app, id) => queueDo(app, 'remove', { id })
-export const queueNow = (app, id) => queueDo(app, 'send_now', { id })
-export const queueResume = (app) => queueDo(app, 'resume')
-export async function queueClear(app) {
-    const n = queueOf(app).queued.length
-    if (!(await confirm({ title: tt(`清空排队的 ${n} 条消息？`, `Clear ${n} queued messages?`), text: tt('这些消息将被移除且不会发送。', 'These messages will be discarded and not sent.'), yes: tt('清空全部', 'Clear all'), danger: true }))) return
-    return queueDo(app, 'clear')
-}
-
-// Stop the turn at work in this chat (the button, or Esc). Immediately enters the local
-// `stopping` state so feedback is instant, prevents duplicate clicks during the grace window,
-// and escalates to a clickable Force Stop after FORCE_STOP_MS if teardown has not finished.
-export const FORCE_STOP_MS = 3000
-let stopEscalateTimer = null
-
-export function stopButtonState(app, now = Date.now()) {
-    const chat = app && app.chat
-    if (!chat || !app.busy || !app.busy(chat)) return { phase: 'hidden' }
-    const stopping = typeof app.isStopping === 'function'
-        ? app.isStopping(chat)
-        : Boolean((app.stopping && app.stopping[chat]) || ((app.life && app.life.stopping) || []).includes(chat))
-    if (!stopping) return { phase: 'ready' }
-    const rec = (app.stopping && app.stopping[chat]) || null
-    const since = rec && typeof rec.since === 'number' ? rec.since : now
-    const forced = Boolean(rec && rec.forced)
-    if (!forced && (now - since) >= FORCE_STOP_MS) return { phase: 'force', since }
-    return { phase: 'stopping', since, forced }
-}
-
-function scheduleStopEscalate(app) {
-    clearTimeout(stopEscalateTimer)
-    stopEscalateTimer = null
-    const st = stopButtonState(app)
-    if (st.phase !== 'stopping' || st.forced) return
-    const wait = Math.max(50, FORCE_STOP_MS - (Date.now() - st.since) + 20)
-    stopEscalateTimer = setTimeout(() => {
-        stopEscalateTimer = null
-        if (app && app.view === 'chat' && app.busy && app.busy(app.chat)) {
-            if (typeof app.drawChat === 'function') app.drawChat(); else draw(app)
-        }
-    }, wait)
-    stopEscalateTimer?.unref?.()
+// Stop what goes on for this conversation (the button, or Esc). The button says so at once.
+export function stopButtonState(app) {
+    if (!app || !app.busy(app.chat)) return 'hidden'
+    return app.isStopping(app.chat) ? 'stopping' : 'ready'
 }
 
 export async function stop(app) {
-    if (!app.busy(app.chat)) return false
     const chat = app.chat
-    const st = stopButtonState(app)
-    if (st.phase === 'stopping') return true
-    const force = st.phase === 'force'
-    const held = queueOf(app).queued.length > 0
-    if (typeof app.setStopping === 'function') app.setStopping(chat, true, { forced: force })
-    else if (app.stopping) app.stopping[chat] = { since: (app.stopping[chat] && app.stopping[chat].since) || Date.now(), forced: force }
-    scheduleStopEscalate(app)
-    if (typeof app.drawChat === 'function') app.drawChat(); else draw(app)
-    const r = await agent.stop(app.identity.id, chat, held, force)
-    if (!r.ok) {
-        if (!force) {
-            if (typeof app.setStopping === 'function') app.setStopping(chat, false)
-            else if (app.stopping) delete app.stopping[chat]
-        }
-        if (typeof app.drawChat === 'function') app.drawChat(); else draw(app)
-        said(r, tt('停止失败', 'Failed to stop'))
-        return true
-    }
-    if (r.data && r.data.held) queueOpen = true
-    if (r.data && r.data.stopped === false) {
-        if (typeof app.setStopping === 'function') app.setStopping(chat, false)
-        else if (app.stopping) delete app.stopping[chat]
-        if (typeof app.drawChat === 'function') app.drawChat(); else draw(app)
-        toast(tt('当前没有运行中的任务。', 'No task is currently running.'))
+    if (stopButtonState(app) !== 'ready') return app.busy(chat)
+    app.setStopping(chat, true)
+    app.drawChat()
+    const r = await agent.stop(app.identity.id, chat)
+    if (!r.ok || !r.data?.stopped) {
+        app.setStopping(chat, false)
+        app.drawChat()
+        if (!r.ok) said(r, tt('停止失败', 'Failed to stop'))
+        else toast(tt('当前没有运行中的任务。', 'No task is currently running.'))
     }
     app.kick()
     return true
 }
 
-// ── the model of this chat ──
+// ── the model the agent uses ──
 // What can be the model: the model in use and the model list, and (found: true) what the host
 // finds on this computer, which takes it a moment (it looks for agents signed in here).
 export function hasSources() { return Boolean(sources.read) }
@@ -1244,7 +549,7 @@ export async function loadSources({ found = false } = {}) {
     sources = { status: status || sources.status, models: list ? list.models || [] : sources.models, found: here || sources.found, read: sources.read || !!list }
     return !!list
 }
-const chatRow = (app) => app.row()
+const chatRow = (app) => app.row('main')
 const entry = (id) => sources.models.find((m) => m.id === id)
 const identityModelId = (app) => (app && app.identity && app.identity.model) || ''
 const defaultEntry = (app) => models.resolveDefaultEntry(sources.models, sources.status, identityModelId(app))
@@ -1346,17 +651,11 @@ export async function pickModel(app, anchor) {
     })
 }
 
+// Whether the agent uses it now.
 async function choose(app, id, effort, modelOptions) {
-    const row = chatRow(app), chat = app.chat
+    const row = chatRow(app)
     const same = (row.model || null) === (id || null)
-    if (same && effort === undefined && modelOptions === undefined) return
-    // in the middle of a chat a switch costs: ask first (Hermes Desktop: "Switch anyway" / "Keep current model")
-    if (!same && (app.records[chat] || []).some((r) => r.event === 'reply')) {
-        const go = await confirm({ title: tt('切换当前对话的模型？', 'Switch model for this conversation?'),
-            text: tt('下一条消息将由新模型重新读取完整上下文，并按全量输入计费。', 'The new model will re-read the full conversation on the next message at standard input pricing.'),
-            yes: tt('仍然切换', 'Switch anyway'), no: tt('保持当前模型', 'Keep current model') })
-        if (!go) return
-    }
+    if (same && effort === undefined && modelOptions === undefined) return false
     // effort and model_options belong to the chosen model: switching models starts from the new model's defaults
     const next = entry(id) || defaultEntry(app) || {}
     const level = effort !== undefined ? effort : same ? row.effort : null
@@ -1370,31 +669,16 @@ async function choose(app, id, effort, modelOptions) {
             if (!declared.size || (opt && (opt.options || []).some((ch) => ch.value === v))) cleanOpts[k] = v
         }
     }
-    const effVal = level === 'default' ? 'default' : (level && (next.efforts || []).includes(level) ? level : null)
-    const optsVal = Object.keys(cleanOpts).length ? cleanOpts : null
-    if (app.isDraft && app.isDraft(chat)) {
-        app.updateDraft({ model: id || null, effort: effVal, model_options: optsVal })
-        draw(app)
-        if (!same) toast(tt(`这个对话现在用 ${shownName(next)}（${models.sourceLabel(next)}）`, `This chat now uses ${shownName(next)} (${models.sourceLabel(next)})`))
-        return
-    }
-    const r = await agent.chatsAct(app.identity.id, 'model', chat, {
+    const r = await agent.setModel(app.identity.id, {
         model: id || null,
-        effort: effVal,
-        model_options: optsVal,
+        effort: level === 'default' ? 'default' : (level && (next.efforts || []).includes(level) ? level : null),
+        model_options: Object.keys(cleanOpts).length ? cleanOpts : null,
     })
-    if (!r.ok) return said(r, tt('切换模型失败', 'Failed to switch model'))
-    if (r.data && Array.isArray(r.data.chats)) app.chats = r.data.chats
+    if (!r.ok) { said(r, tt('切换模型失败', 'Failed to switch model')); return false }
+    if (Array.isArray(r.data?.chats)) app.chats = r.data.chats
     draw(app); app.kick()
-    if (!same) toast(tt(`当前对话已切换至 ${shownName(next)}（${models.sourceLabel(next)}）`, `Switched to ${shownName(next)} (${models.sourceLabel(next)})`))
-}
-// How hard this chat's model thinks: the levels that model has, as its source names them.
-export function pickEffort(app, anchor) {
-    const row = chatRow(app), m = current(app) || {}
-    const curEff = effectiveEffortVal(app, row, m) || 'default'
-    menu(anchor, [{ head: tt(`思考强度 · ${shownName(m)}`, `Reasoning effort · ${shownName(m)}`) },
-        ...['default', ...(m.efforts || [])].map((e) => ({ label: models.effortLabel(e, m), checked: curEff === e, run: () => choose(app, row.model || null, effortChoiceToSend(app, row, m, e), row.model_options || null) }))],
-    { side: 'top', align: 'end' })
+    if (!same) toast(tt(`已切换至 ${shownName(next)}（${models.sourceLabel(next)}）`, `Switched to ${shownName(next)} (${models.sourceLabel(next)})`))
+    return true
 }
 // A model kept before its source was asked what it has (missing efforts/options or legacy Cursor bracket ID):
 // the source is asked once, behind the page, and the entry gets its full ACP configOptions.
@@ -1413,14 +697,8 @@ async function describe(app, m) {
     if (mig && mig.from && mig.to) {
         const row = chatRow(app)
         if (row && row.model === mig.from) {
-            if (app.isDraft && app.isDraft()) {
-                app.updateDraft({ model: mig.to })
-            } else {
-                const up = await agent.chatsAct(app.identity.id, 'model', app.chat, {
-                    model: mig.to, effort: row.effort || null, model_options: row.model_options || null,
-                })
-                if (up.ok && up.data && Array.isArray(up.data.chats)) app.chats = up.data.chats
-            }
+            const up = await agent.setModel(app.identity.id, { model: mig.to, effort: row.effort || null, model_options: row.model_options || null })
+            if (up.ok && Array.isArray(up.data?.chats)) app.chats = up.data.chats
         }
     }
     if (changed || mig) {
@@ -1429,257 +707,34 @@ async function describe(app, m) {
     }
 }
 
-// ── where this chat works ──
-// As a session of Claude Code or Codex is opened on a project: a chat the owner started works in
-// one place (a project folder, the browser, the desktop), kept with the chat by the host, and for
-// a git project either in the folder itself or in an isolated copy of it (a worktree on the
-// chat's own branch). The main conversation is not tied to one place: its choice is said with
-// each message, and remembered by this window.
-const mainWhere = perChat('where')
+// ── where it is to work ──
+// The project folder, the browser or the desktop that is said with each message, remembered by this
+// window. The files, the changes and the terminal beside the conversation are of the same place.
+const kept = perChat('where')
 const placeOf = (app, id) => (app.life.places || []).find((p) => p.id === id) || null
-export function isWorkspaceLocked(app) {
-    const row = chatRow(app)
-    if (!row || row.kind !== 'new') return false
-    if (row.workspace_locked) return true
-    return (app.records[app.chat] || []).some((r) => r.event === 'user' || r.event === 'reply' || r.event === 'turn_started')
+export function pickedPlace(app) {
+    const id = kept.get({ identity: app.identity, chat: 'main' }, '')
+    return placeOf(app, id) ? id : null
 }
-export function whereOf(app) {
-    const row = chatRow(app)
-    if (row.kind === 'new') {
-        return {
-            kind: 'new',
-            place: placeOf(app, row.place) ? row.place : null,
-            isolation: row.isolation || null,
-            branch: row.branch || '',
-            base_branch: row.base_branch || '',
-            folder: row.folder || '',
-            managed: row.worktree_managed !== false,
-            locked: isWorkspaceLocked(app),
-        }
-    }
-    if (row.kind === 'main') { const kept = mainWhere.get(app, ''); return { kind: 'main', place: placeOf(app, kept) ? kept : null, isolation: null, locked: false } }
-    return null
-}
-async function setWhere(app, place, isolation = null, extra = {}) {
-    const row = chatRow(app)
-    if (row.kind === 'main') { mainWhere.set(app, place || ''); return draw(app) }
-    if (isWorkspaceLocked(app)) {
-        if (place && app.newProjectChat) return app.newProjectChat(place, isolation, extra)
-        return toast(tt('该对话已绑定当前工作空间，请新建对话切换项目', 'This conversation is bound to its workspace; start a new conversation to switch projects'))
-    }
-    if (app.isDraft && app.isDraft()) {
-        const nextPlace = place || null
-        const nextIso = nextPlace && isolation === 'worktree' ? 'worktree' : null
-        app.updateDraft({
-            place: nextPlace,
-            isolation: nextIso,
-            base_branch: nextIso ? (extra.base_branch || null) : null,
-            worktree_path: nextIso ? (extra.worktree_path || null) : null,
-        })
-        draw(app)
-        const p = placeOf(app, nextPlace)
-        return toast(!p ? tt('无项目', 'No project')
-            : nextIso === 'worktree' ? `${(p.title || p.id).replace(/^folder\s*·\s*/i, '')} · Worktree`
-                : (p.title || p.id).replace(/^folder\s*·\s*/i, ''))
-    }
-    const r = await agent.chatsAct(app.identity.id, 'place', app.chat, {
-        place: place || null,
-        isolation,
-        ...(extra.base_branch ? { base_branch: extra.base_branch } : {}),
-        ...(extra.worktree_path ? { worktree_path: extra.worktree_path } : {}),
-    })
-    if (!r.ok) return said(r, tt('修改失败', 'Failed to update'))
-    if (r.data && Array.isArray(r.data.chats)) app.chats = r.data.chats
-    draw(app); app.kick()
-    const p = placeOf(app, place)
-    toast(!p ? tt('无项目', 'No project')
-        : isolation === 'worktree' ? `${(p.title || p.id).replace(/^folder\s*·\s*/i, '')} · Worktree`
-            : (p.title || p.id).replace(/^folder\s*·\s*/i, ''))
-}
-const MODES = [
-    ['plan', '计划', 'Plan', 'plan', '只读分析与规划', 'Read-only planning'],
-    ['ask', '询问', 'Ask', 'shield', '操作前逐项确认', 'Approve edits & commands'],
-    ['auto', '自动', 'Auto', 'shield', '工作区自动执行，高风险询问', 'Auto in workspace, ask on high-risk'],
-    ['full', '完整权限', 'Full Access', 'bolt', '免审批直接执行', 'Run all actions without prompts'],
-]
-export function pickMode(app, anchor) {
-    const cur = chatRow(app).mode || ((app.values.approvals || {}).mode) || 'auto'
-    menu(anchor && document.contains(anchor) ? anchor : $('.pick.mode'), [
-        { head: tt('权限模式', 'Permission mode') },
-        ...MODES.map(([id, zh, en, icName, subZh, subEn]) => ({
-            label: tt(zh, en), sub: tt(subZh, subEn), icon: icName, danger: id === 'full', checked: cur === id,
-            run: () => setMode(app, id),
-        })),
-        '-',
-        { label: tt('权限设置…', 'Permissions…'), icon: 'settings', run: () => app.openSettings('permissions') },
-    ], { side: 'top', align: 'start', label: tt('权限模式', 'Permission mode') })
-}
-export function pickWhere(app, anchor, { fromSlash = false } = {}) {
-    const at = whereOf(app)
-    if (!at) return
-    const locked = !!at.locked
-    // Started project conversations are immutably bound to their workspace (Codex / Claude Code / Antigravity).
-    // Clicking the read-only badge does nothing; `/project` opens a new conversation on the chosen project.
-    if (locked && !fromSlash) return
-    const places = app.life.places || [], own = at.kind === 'new'
+export const pickPlace = (app, place) => kept.set({ identity: app.identity, chat: 'main' }, place || '')
+const PLACE_ICON = { folder: 'folder', ssh: 'server', browser: 'browser', desktop: 'terminal' }
+
+export function pickWhere(app, anchor) {
+    const places = app.life.places || [], picked = pickedPlace(app), home = app.life.workspace
     const projects = places.filter((p) => p.kind === 'folder' || p.kind === 'ssh')
     const others = places.filter((p) => ['browser', 'desktop'].includes(p.kind))
-    const clean = (p) => (p.title || p.id).replace(/^folder\s*·\s*/i, '')
-    const pick = (placeId, iso = null) => (locked && app.newProjectChat ? app.newProjectChat(placeId, iso) : setWhere(app, placeId, iso))
-    const homeWs = at.kind === 'main' ? (app.life && app.life.workspace) : null
-    const items = [
-        { head: locked ? tt('在新对话打开项目', 'New conversation in project') : tt('项目', 'Project') },
-        ...(!locked ? [{ label: homeWs ? tt('个人空间', 'Personal space') : tt('无项目', 'No project'), sub: homeWs ? (homeWs.path || '') : '', checked: !at.place, run: () => setWhere(app, null) }] : []),
-        ...projects.flatMap((p) => [
-            {
-                label: clean(p),
-                sub: p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}` : (p.folder || ''),
-                icon: p.kind === 'ssh' ? 'server' : 'folder',
-                checked: !locked && at.place === p.id && at.isolation !== 'worktree',
-                run: () => pick(p.id),
-            },
-            ...(own && p.kind === 'folder' && p.git ? [{ label: `${clean(p)} · Worktree`, sub: '', icon: 'branch', checked: !locked && at.place === p.id && at.isolation === 'worktree', run: () => pick(p.id, 'worktree') }] : []),
-        ]),
+    const item = (p, sub = '') => ({ label: projectName(p), sub, icon: PLACE_ICON[p.kind], checked: picked === p.id, run: () => app.pickProject(p.id) })
+    menu(anchor && document.contains(anchor) ? anchor : $('.pick.where'), [
+        { head: tt('项目', 'Project') },
+        { label: home ? tt('个人空间', 'Personal space') : tt('无项目', 'No project'), sub: home ? (home.path || '') : '', checked: !picked, run: () => app.pickProject(null) },
+        ...projects.map((p) => item(p, p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}` : (p.folder || ''))),
         { label: tt('打开本地文件夹…', 'Open local folder…'), icon: 'folderPlus', run: () => openFolder(app) },
         { label: tt('连接 SSH 远程项目…', 'Connect SSH project…'), icon: 'server', run: () => openSshProject(app) },
-        ...(!locked && others.length ? [{ head: tt('环境', 'Places') }] : []),
-        ...(!locked ? others.map((p) => ({ label: p.title || p.id, icon: p.kind === 'browser' ? 'browser' : 'terminal', checked: at.place === p.id, run: () => setWhere(app, p.id) })) : []),
-    ]
-    menu(anchor && document.contains(anchor) ? anchor : $('.pick.where'), items, { side: 'top', align: 'start', label: tt('项目', 'Project'), filter: projects.length > 8 ? tt('搜索项目', 'Find project') : '' })
+        ...(others.length ? [{ head: tt('环境', 'Places') }, ...others.map((p) => item(p))] : []),
+    ], { side: 'top', align: 'start', label: tt('项目', 'Project'), filter: projects.length > 8 ? tt('搜索项目', 'Find project') : '' })
 }
 
-export async function pickWorktree(app, anchor) {
-    const at = whereOf(app)
-    if (!at || !at.place || at.kind !== 'new') return
-    const p = placeOf(app, at.place)
-    if (!p || p.kind !== 'folder' || !p.git) return
-    const trigger = anchor && document.contains(anchor) ? anchor : ($('.pick.wt:not([hidden])') || $('.sb-branch') || $('.pick.where'))
-    const wtChat = app.isDraft && app.isDraft() ? 'main' : app.chat
-    const info = (await agent.worktree(app.identity.id, wtChat, { action: 'list', place: at.place })) || {}
-    const locked = !!(info.workspace_locked || at.locked)
-    const branches = Array.isArray(info.branches) ? info.branches : []
-    const worktrees = Array.isArray(info.worktrees) ? info.worktrees : []
-    const secondaryWts = worktrees.filter((w) => !w.main)
-    const curPath = (info.root || at.folder || '').toLowerCase()
-    const items = []
-
-    if (!locked) {
-        const isManagedWt = at.isolation === 'worktree' && at.managed !== false
-        items.push({ head: tt('工作空间', 'Workspace') })
-        items.push({
-            label: tt('本地目录', 'Local'),
-            sub: info.current_branch ? `${info.current_branch}` : (p.folder || ''),
-            icon: 'folder',
-            checked: at.isolation !== 'worktree',
-            run: () => setWhere(app, at.place, null),
-        })
-        items.push({
-            label: tt('新建隔离 Worktree', 'New worktree'),
-            sub: info.current_branch ? `${tt('基于', 'from')} ${info.current_branch}` : '',
-            icon: 'branch',
-            checked: isManagedWt && !at.base_branch,
-            run: () => setWhere(app, at.place, 'worktree'),
-        })
-        const otherBranches = branches.filter((b) => b && b !== info.current_branch && !b.startsWith('harness/'))
-        if (otherBranches.length) {
-            items.push({ head: tt('基于其他分支新建 Worktree', 'New worktree from branch') })
-            for (const b of otherBranches) {
-                items.push({
-                    label: b,
-                    icon: 'branch',
-                    checked: isManagedWt && at.base_branch === b,
-                    run: () => setWhere(app, at.place, 'worktree', { base_branch: b }),
-                })
-            }
-        }
-        if (secondaryWts.length) {
-            items.push({ head: tt('已有 Worktree', 'Existing worktrees') })
-            for (const wt of secondaryWts) {
-                const isThis = at.isolation === 'worktree' && curPath && String(wt.path || '').toLowerCase() === curPath
-                items.push({
-                    label: wt.name || wt.branch || wt.path,
-                    sub: wt.branch || wt.path,
-                    icon: 'branch',
-                    checked: isThis,
-                    run: () => setWhere(app, at.place, 'worktree', { worktree_path: wt.path }),
-                })
-            }
-        }
-    } else if (at.isolation === 'worktree') {
-        const metaLine = [info.ahead ? `+${info.ahead}` : '', info.dirty ? tt(`${info.dirty} 项未提交`, `${info.dirty} uncommitted`) : ''].filter(Boolean).join(' · ')
-        items.push({ head: `Worktree · ${info.branch || at.branch || ''}${metaLine ? ` (${metaLine})` : ''}` })
-        if (info.base_branch) {
-            items.push({
-                label: tt(`合并到 ${info.base_branch}`, `Merge into ${info.base_branch}`),
-                icon: 'branch',
-                run: async () => {
-                    const r = await agent.worktreeAct(app.identity.id, app.chat, 'merge')
-                    if (!r.ok) return said(r, tt('合并失败', 'Merge failed'))
-                    toast(tt(`已合并到 ${info.base_branch}`, `Merged into ${info.base_branch}`))
-                    app.kick()
-                },
-            })
-        }
-        if (info.root || at.folder) {
-            items.push({
-                label: tt('打开 Worktree 目录', 'Open worktree folder'),
-                icon: 'folder',
-                run: async () => {
-                    const r = await post('/api/app/open_path', { path: info.root || at.folder })
-                    if (!r.ok) said(r)
-                },
-            })
-        }
-        if (info.managed !== false && at.managed !== false) {
-            items.push({
-                label: tt('丢弃 Worktree', 'Discard worktree'),
-                icon: 'trash',
-                danger: true,
-                run: async () => {
-                    if (!(await confirm({
-                        title: tt('丢弃该 Worktree？', 'Discard this worktree?'),
-                        text: tt('隔离工作目录与分支将被删除，无法恢复。', 'The isolated directory and its branch will be permanently deleted.'),
-                        yes: tt('丢弃', 'Discard'),
-                        danger: true,
-                    }))) return
-                    const r = await agent.worktreeAct(app.identity.id, app.chat, 'discard')
-                    if (!r.ok) return said(r, tt('丢弃失败', 'Discard failed'))
-                    await app.refreshList()
-                    draw(app)
-                    toast(tt('已丢弃 Worktree', 'Worktree discarded'))
-                },
-            })
-        }
-        items.push('-')
-        items.push({
-            label: tt('新建 Worktree 对话', 'New worktree conversation'),
-            icon: 'plus',
-            run: () => app.newProjectChat && app.newProjectChat(at.place, 'worktree'),
-        })
-    } else {
-        items.push({ head: `${info.current_branch || tt('本地目录', 'Local')}` })
-        items.push({
-            label: tt('新建 Worktree 对话', 'New worktree conversation'),
-            icon: 'branch',
-            run: () => app.newProjectChat && app.newProjectChat(at.place, 'worktree'),
-        })
-        if (secondaryWts.length) {
-            items.push({ head: tt('在已有 Worktree 新建对话', 'New conversation in worktree') })
-            for (const wt of secondaryWts) {
-                items.push({
-                    label: wt.name || wt.branch || wt.path,
-                    sub: wt.branch || wt.path,
-                    icon: 'branch',
-                    run: () => app.newProjectChat && app.newProjectChat(at.place, 'worktree', { worktree_path: wt.path }),
-                })
-            }
-        }
-    }
-
-    menu(trigger, items, { side: 'top', align: 'start', label: tt('工作空间与 Worktree', 'Workspace & Worktree'), filter: items.length > 10 ? tt('搜索分支或 Worktree…', 'Filter branches or worktrees…') : '' })
-}
-
-export async function openSshProject(app, { then, initialHost = '', initialPort = null, initialPath = '', skipHostStep = false } = {}) {
+export async function openSshProject(app, { initialHost = '', initialPort = null, initialPath = '', skipHostStep = false } = {}) {
     const got = (await get('/api/app/ssh_hosts')) || {}
     const hosts = Array.isArray(got.hosts) ? got.hosts : []
     const targetOf = (h) => {
@@ -1719,10 +774,7 @@ export async function openSshProject(app, { then, initialHost = '', initialPort 
         }
         closeDialog()
         await app.refresh()
-        if (then) return then(r.data.place)
-        const cur = chatRow(app)
-        if (cur && cur.kind === 'new' && !(app.records[app.chat] || []).length) return setWhere(app, r.data.place)
-        return app.newProjectChat ? app.newProjectChat(r.data.place) : setWhere(app, r.data.place)
+        app.pickProject(r.data.place)
     }
 
     // Step 2 (Cursor Remote-SSH "Open Folder"): browse arbitrary remote paths (/pfs/..., ~, /, symlinks)
@@ -1971,15 +1023,10 @@ ${hosts.length ? `<div class="ssh-list-head"><span>SSH Config</span><small data-
 }
 // "Open folder": tries the native OS folder dialog first when available; falls back to the
 // built-in folder browser (for remote browsers, headless sessions, or Linux without zenity).
-export async function openFolder(app, { then } = {}) {
-    const now = placeOf(app, (whereOf(app) || {}).place)
+export async function openFolder(app) {
+    const now = placeOf(app, pickedPlace(app))
     const initial = now && now.folder ? now.folder.replace(/[\\/][^\\/]+[\\/]?$/, '') : ''
-    const onOpened = (place) => {
-        if (then) return then(place)
-        const cur = chatRow(app)
-        if (cur && cur.kind === 'new' && !(app.records[app.chat] || []).length) return setWhere(app, place)
-        return app.newProjectChat ? app.newProjectChat(place) : setWhere(app, place)
-    }
+    const onOpened = (place) => app.pickProject(place)
     if (!window.__HARNESS_NO_NATIVE_DIALOG && !navigator.webdriver) {
         const picked = await post('/api/app/pick_folder', initial ? { initial } : {})
         if (picked.ok && picked.data && picked.data.supported) {
@@ -2044,75 +1091,28 @@ function drawSend(app, usable = ready(app)) {
 export function draw(app) {
     const row = chatRow(app), a = area()
     if (!a) return
-    const busy = app.busy(app.chat)
-    const modeBtn = $('.pick.mode')
-    if (modeBtn) {
-        const curMode = row.mode || ((app.values.approvals || {}).mode) || 'auto'
-        const mInfo = MODES.find((x) => x[0] === curMode) || MODES[2]
-        const mHtml = `${icon(mInfo[3], 13)}<span>${esc(tt(mInfo[1], mInfo[2]))}</span>`
-        if (modeBtn._html !== mHtml) { modeBtn.innerHTML = mHtml; modeBtn._html = mHtml }
-        modeBtn.classList.toggle('mode-plan', curMode === 'plan')
-        modeBtn.classList.toggle('mode-ask', curMode === 'ask')
-        modeBtn.classList.toggle('mode-full', curMode === 'full')
-        modeBtn.classList.toggle('own', curMode !== 'auto')
+    const own = app.chat === 'main'
+    $('.pg-compose').classList.toggle('is-read-only', !own)
+    const where = $('.pick.where'), place = placeOf(app, pickedPlace(app)), home = app.life.workspace
+    where.hidden = !own
+    const html = `${icon(place ? PLACE_ICON[place.kind] || 'folder' : 'folder', 13)}<span>${esc(place ? projectName(place) : home ? tt('个人空间', 'Personal space') : tt('无项目', 'No project'))}</span>`
+    if (where._html !== html) { where.innerHTML = html; where._html = html }
+    where.classList.toggle('own', !!place)
+    where.dataset.tip = place ? (place.kind === 'ssh' ? `SSH · ${place.target || place.host}:${place.folder || '~'}` : place.folder || projectName(place))
+        : home ? home.path : tt('项目', 'Project')
+    a.disabled = !own
+    a.placeholder = own ? tt('输入消息，@ 引用文件，/ 调起命令…', 'Message, @ for files, / for actions…') : tt('只读', 'Read-only')
+    const stopBtn = $('.pg-compose .stop'), phase = stopButtonState(app)
+    stopBtn.hidden = phase === 'hidden'
+    stopBtn.classList.toggle('is-stopping', phase === 'stopping')
+    stopBtn.disabled = phase === 'stopping'
+    if (stopBtn._phase !== phase) {
+        stopBtn._phase = phase
+        stopBtn.innerHTML = phase === 'stopping' ? '<span class="spin" aria-hidden="true"></span>' : icon('stop')
+        stopBtn.dataset.tip = phase === 'stopping' ? tt('正在停止…', 'Stopping…') : tt('停止', 'Stop')
+        stopBtn.setAttribute('aria-label', stopBtn.dataset.tip)
+        stopBtn.dataset.keys = phase === 'stopping' ? '' : 'Esc'
     }
-    const where = $('.pick.where'), wtBtn = $('.pick.wt'), at = whereOf(app)
-    where.hidden = !at
-    if (wtBtn) wtBtn.hidden = true
-    if (at) {
-        const p = placeOf(app, at.place)
-        const homeWs = (at.kind === 'main' && !p) ? (app.life && app.life.workspace) : null
-        const locked = !!at.locked
-        const name = p ? (p.title || p.id).replace(/^folder\s*·\s*/i, '') : ''
-        const showWtPicker = !!(at.kind === 'new' && !locked && p && p.kind === 'folder' && p.git)
-        const label = !p ? (homeWs ? tt('个人空间', 'Personal space') : tt('无项目', 'No project'))
-            : (!showWtPicker && at.isolation === 'worktree') ? `${name} · Worktree` : name
-        const html = `${icon(p ? (!showWtPicker && at.isolation === 'worktree' ? 'branch' : ({ folder: 'folder', ssh: 'server', browser: 'browser', desktop: 'terminal' })[p.kind] || 'folder') : 'folder', 13)}<span>${esc(label)}</span>`
-        if (where._html !== html) { where.innerHTML = html; where._html = html }
-        where.classList.toggle('own', !!p)
-        where.classList.toggle('is-locked', locked)
-        where.disabled = locked
-        where.dataset.tip = !p
-            ? (homeWs ? `${homeWs.path} (${homeWs.used_mb} / ${homeWs.quota_mb > 0 ? `${homeWs.quota_mb} MB` : '∞'})` : tt('项目', 'Project'))
-            : p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}`
-                : at.isolation === 'worktree' ? `Worktree · ${at.folder || at.branch || ''}`
-                    : p.folder || name
-        if (wtBtn && showWtPicker) {
-            wtBtn.hidden = false
-            const wtLabel = at.isolation === 'worktree' ? 'Worktree' : tt('本地', 'Local')
-            const wtHtml = `${icon(at.isolation === 'worktree' ? 'branch' : 'terminal', 12)}<span>${esc(wtLabel)}</span>`
-            if (wtBtn._html !== wtHtml) { wtBtn.innerHTML = wtHtml; wtBtn._html = wtHtml }
-            wtBtn.classList.toggle('own', at.isolation === 'worktree')
-            wtBtn.dataset.tip = at.isolation === 'worktree' ? (at.folder || at.branch || 'Worktree') : tt('本地目录 / Worktree', 'Local / Worktree')
-        }
-    }
-    a.disabled = row.kind === 'earlier'
-    a.placeholder = row.kind === 'earlier' ? tt('只读对话', 'Read-only') : busy ? tt('继续补充…', 'Add a follow-up…') : tt('输入消息，@ 引用上下文，/ 调起命令…', 'Ask anything, @ to mention, / for actions…')
-    const stopBtn = $('.pg-compose .stop')
-    const stopSt = stopButtonState(app)
-    stopBtn.hidden = stopSt.phase === 'hidden'
-    stopBtn.classList.toggle('is-stopping', stopSt.phase === 'stopping')
-    stopBtn.classList.toggle('is-force', stopSt.phase === 'force')
-    stopBtn.disabled = stopSt.phase === 'stopping'
-    if (stopBtn._phase !== stopSt.phase) {
-        stopBtn._phase = stopSt.phase
-        stopBtn.innerHTML = stopSt.phase === 'stopping'
-            ? '<span class="spin" aria-hidden="true"></span>'
-            : icon('stop')
-    }
-    const stopTip = stopSt.phase === 'stopping'
-        ? tt('正在停止…', 'Stopping…')
-        : stopSt.phase === 'force'
-            ? tt('强制停止', 'Force stop')
-            : tt('停止', 'Stop')
-    stopBtn.dataset.tip = stopTip
-    stopBtn.setAttribute('aria-label', stopTip)
-    stopBtn.dataset.keys = stopSt.phase === 'stopping' ? '' : 'Esc'
-    if (stopSt.phase === 'stopping' && !stopSt.forced) scheduleStopEscalate(app)
-    else if (stopSt.phase === 'hidden' || stopSt.phase === 'ready') { clearTimeout(stopEscalateTimer); stopEscalateTimer = null }
-    const sendButton = $('.pg-compose .send')
-    sendButton.dataset.tip = busy ? tt('排队发送', 'Queue message') : tt('发送', 'Send')
-    sendButton.setAttribute('aria-label', sendButton.dataset.tip)
     // until the models were read once, nothing is said about them (a host that does not answer is not "no model")
     const model = $('.pick.model'), m = current(app), usable = ready(app, m)
     drawSend(app, usable)
@@ -2147,35 +1147,5 @@ export function draw(app) {
     if (usable && m) describe(app, m)
     model.classList.toggle('warn', !usable)
     model.classList.toggle('own', !!(row.model || row.effort || (row.model_options && Object.keys(row.model_options).length)))
-    const effort = $('.pick.effort')
-    // Unified Cursor-style model menu hosts Effort / Context / Fast inside `.pick.model`
-    effort.hidden = true
-    const abar = $('.pg-approval-bar')
-    if (abar) {
-        const pendingHere = (app.approvals || []).filter((x) => (x.chat || 'main') === app.chat)
-        abar.hidden = !pendingHere.length
-        if (pendingHere.length) {
-            const first = pendingHere[0]
-            const countText = pendingHere.length > 1
-                ? tt(`${pendingHere.length} 项待批准`, `${pendingHere.length} approvals waiting`)
-                : tt('待批准', 'Approval waiting')
-            const firstTitle = first.title && typeof first.title === 'object'
-                ? tt(first.title.zh || first.title.en || '', first.title.en || first.title.zh || '')
-                : String(first.title || '').trim()
-            const firstTarget = String(first.target || '').trim()
-            const summary = (firstTitle && firstTarget && firstTarget.toLowerCase() !== firstTitle.toLowerCase())
-                ? `${firstTitle} · ${firstTarget}`
-                : (firstTitle || firstTarget || String(first.what || first.verb || '').trim())
-            const jumpId = first.id || first.code || ''
-            const aHtml = `<span class="ab-dot" aria-hidden="true"></span>`
-                + `<span class="ab-lbl">${esc(countText)}</span>`
-                + (summary ? `<span class="ab-what">${esc(summary)}</span>` : '')
-                + `<button type="button" class="b" data-act="approval-jump" data-arg="${esc(jumpId)}">${esc(tt('查看', 'Review'))}</button>`
-            if (abar._html !== aHtml) { abar.innerHTML = aHtml; abar._html = aHtml }
-        } else if (abar._html) {
-            abar.innerHTML = ''; abar._html = ''
-        }
-    }
-    drawQueue(app)
 }
 export const modelOf = (app) => { const m = current(app); return m ? { name: shownName(m), id: m.model || '', source: models.sourceLabel(m), usable: ready(app) } : { name: sources.read ? tt('选择模型', 'Select model') : '', id: '', usable: !sources.read } }

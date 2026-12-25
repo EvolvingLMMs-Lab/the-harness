@@ -210,9 +210,8 @@ globalThis.document = {
 
 const { renderMarkdown, clearMarkdownCache } = await import('./markdown.js')
 const { renderFeed } = await import('./chat.js')
-const { reconcileFeed } = await import('./thread.js')
 
-test('renderMarkdown LRU cache avoids re-running KaTeX for historical replies and never evicts on streaming prefixes', () => {
+test('renderMarkdown LRU cache avoids re-running KaTeX for historical replies and never evicts them while the feed is drawn again', () => {
     clearMarkdownCache()
     let katexCalls = 0
     const prevKatex = globalThis.katex
@@ -228,27 +227,11 @@ test('renderMarkdown LRU cache avoids re-running KaTeX for historical replies an
             { seq: 2, event: 'reply', text: 'Theorem: $\\alpha + \\beta = \\gamma$ and $$\\sum_{i=1}^n x_i$$' },
             { seq: 3, event: 'reply', text: 'Corollary: $\\lambda^* \\in [0, 1]$' },
         ]
-        // First render primes the cache for the 3 historical formulas.
-        renderFeed(settledRecords, { name: 'Neon', identity: 'neon', chat: 'c1', busy: true, live: { text: 'Streaming $t_0$', reasoning: '' } })
-        assert.equal(katexCalls, 4, 'initial render compiles 3 historical formulas + 1 live formula')
-
-        // Simulate 300 streaming frames (exceeding MD_CACHE_MAX_ENTRIES=256):
-        // historical replies MUST stay cached and NEVER be re-compiled or evicted by live prefixes.
-        const beforeStreamCalls = katexCalls
-        for (let i = 1; i <= 300; i++) {
-            renderFeed(settledRecords, {
-                name: 'Neon',
-                identity: 'neon',
-                chat: 'c1',
-                busy: true,
-                live: { text: `Streaming chunk ${i}: $t_${i}$`, reasoning: '' },
-            })
-        }
-        assert.equal(
-            katexCalls - beforeStreamCalls,
-            300,
-            '300 streaming frames must compile only the 1 live formula per frame (0 historical re-renders)',
-        )
+        const ctx = { name: 'Neon', identity: 'neon', chat: 'c1', busy: true, live: { step: { label: '/App/Chat read' }, since: 1 } }
+        renderFeed(settledRecords, ctx)
+        assert.equal(katexCalls, 3)
+        for (let i = 1; i <= 300; i++) renderFeed(settledRecords, { ...ctx, live: { step: { label: `step ${i}` }, since: 1 } })
+        assert.equal(katexCalls, 3)
 
         // Language switch invalidates cache key cleanly so code-block labels stay localized.
         document.documentElement.lang = 'en'
@@ -262,56 +245,6 @@ test('renderMarkdown LRU cache avoids re-running KaTeX for historical replies an
         globalThis.katex = prevKatex
         clearMarkdownCache()
     }
-})
-
-test('reconcileFeed patches .pe.say.live in-place during reasoning and text streaming without replacing DOM node', () => {
-    const feed = new MockEl('div')
-    let replaceCount = 0
-    const origReplace = feed.replaceChild.bind(feed)
-    feed.replaceChild = (...args) => {
-        replaceCount += 1
-        return origReplace(...args)
-    }
-
-    const baseCtx = { name: 'Neon', identity: 'neon', chat: 'c1', busy: true, thinking: 'expanded' }
-    const recs = [{ seq: 1, event: 'user', text: 'hello' }]
-
-    // 1. Initial reasoning frame mounts .pe.say.live with open <details class="thinking">.
-    reconcileFeed(feed, renderFeed(recs, { ...baseCtx, live: { text: '', reasoning: 'Step 1' } }))
-    const liveEl = feed.children[1]
-    assert.ok(liveEl && liveEl.classList.contains('live'))
-    const thinkEl = liveEl.querySelector(':scope > details.thinking')
-    assert.ok(thinkEl && thinkEl.open, 'expanded thinking starts open')
-
-    // 2. Subsequent reasoning chunks patch .tx in place (0 replaceChild on feed, same DOM nodes).
-    reconcileFeed(feed, renderFeed(recs, { ...baseCtx, live: { text: '', reasoning: 'Step 1\nStep 2' } }))
-    assert.equal(feed.children[1], liveEl, 'live row element must stay mounted during reasoning deltas')
-    assert.equal(liveEl.querySelector(':scope > details.thinking'), thinkEl, 'thinking details must stay mounted')
-    assert.equal(replaceCount, 0, 'in-place live patch must not replace feed row')
-    assert.match(thinkEl.querySelector(':scope > .tx').textContent, /Step 2/)
-
-    // 3. First answer text transitions thinking data-dk from live:thinking -> live:thinking:done (auto-collapses) and mounts .md.
-    reconcileFeed(feed, renderFeed(recs, { ...baseCtx, live: { text: 'Answer part 1', reasoning: 'Step 1\nStep 2', thinking_seconds: 1.2 } }))
-    assert.equal(feed.children[1], liveEl, 'live row element stays mounted on reasoning -> text transition')
-    assert.equal(replaceCount, 0)
-    const collapsedThink = liveEl.querySelector(':scope > details.thinking')
-    assert.equal(collapsedThink.getAttribute('data-dk'), 'live:thinking:done')
-    assert.equal(collapsedThink.open, false, 'thinking auto-collapses when answer starts')
-    const mdEl = liveEl.querySelector(':scope > .md')
-    assert.ok(mdEl)
-    assert.match(mdEl.innerHTML, /Answer part 1/)
-
-    // 4. Subsequent text chunks update .md in place without replacing liveEl, collapsedThink, or finished earlier blocks.
-    reconcileFeed(feed, renderFeed(recs, { ...baseCtx, live: { text: 'Answer part 1\n\nSecond paragraph', reasoning: 'Step 1\nStep 2', thinking_seconds: 1.2 } }))
-    const firstPara = mdEl.children[0]
-    assert.ok(firstPara, 'first paragraph mounted')
-    reconcileFeed(feed, renderFeed(recs, { ...baseCtx, live: { text: 'Answer part 1\n\nSecond paragraph growing...', reasoning: 'Step 1\nStep 2', thinking_seconds: 1.2 } }))
-    assert.equal(feed.children[1], liveEl)
-    assert.equal(liveEl.querySelector(':scope > details.thinking'), collapsedThink)
-    assert.equal(liveEl.querySelector(':scope > .md'), mdEl)
-    assert.equal(mdEl.children[0], firstPara, 'completed leading markdown block stays mounted during tail streaming')
-    assert.equal(replaceCount, 0)
-    assert.match(mdEl.textContent, /growing/)
 })
 
 test('app.js coalesces pure-live SSE stream draws and flushes record or busy changes immediately', () => {

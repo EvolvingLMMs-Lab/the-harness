@@ -27,7 +27,7 @@ const tile = (row, size) => `<span class="tk-face" style="width:${size}px;height
 const label = row => row.name || row.id
 const last = a => a[a.length - 1]
 const nearEnd = feed => feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 48
-const snippet = m => isWave(m) ? WAVE : m.task ? tt('[工作区]', '[Workspace]')
+const snippet = m => isWave(m) ? WAVE
     : isSticker(m.files?.[0]) ? tt('[表情]', '[Sticker]')
     : m.files?.length ? (isImageAttachment(m.files[0]) ? tt('[图片]', '[Image]') : tt('[文件]', '[File]')) + ' ' + m.files[0].name
         : (plain(m.text) || (previewQuery('message', m) ? sourceLabel(m.source_ref) || tt('[共享文件]', '[Shared file]') : '')).slice(0, 120)
@@ -155,7 +155,6 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
 
     const named = text => text.replace(/@([\w-]+)/g, (all,id) => id === 'owner' ? '@' + owner() : byId(id)?.name ? '@' + byId(id).name : all)
-    // Tools, thinking and other records never come here: only what was said (talk_logic.js).
     function body(m) {
         if (!m.text) return ''
         const text = current.group ? named(m.text) : m.text
@@ -179,7 +178,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const reply = m.reply_preview || (m.reply_to && t.messages.find(r => r.id === m.reply_to))
         const quote = reply ? `<button data-tk="quote" data-ref="${esc(m.reply_to)}" class="tk-quote">${esc(nameOf(reply))} · ${esc((reply.text || reply.excerpt || '').slice(0,96))}</button>` : ''
         const senderName = id => id === 'owner' ? owner() : byId(id)?.name || id
-        const reactions = groupReactions(m.reactions).map(g => `<button class="tk-reaction${g.mine ? ' mine' : ''}" aria-pressed="${g.mine}" title="${esc(g.senders.map(senderName).join('、'))}" data-reaction="${esc(g.reaction)}">${esc(g.reaction)}${g.count > 1 ? ` ${g.count}` : ''}</button>`).join('')
+        const reactions = !t.group ? '' : groupReactions(m.reactions).map(g => `<button class="tk-reaction${g.mine ? ' mine' : ''}" aria-pressed="${g.mine}" title="${esc(g.senders.map(senderName).join('、'))}" data-reaction="${esc(g.reaction)}">${esc(g.reaction)}${g.count > 1 ? ` ${g.count}` : ''}</button>`).join('')
         const stamp = m.time ? new Date(m.time * 1000).toLocaleString() : ''
         const moment = m.source_moment_id ? `<small class="tk-quote" data-source-moment="${esc(m.source_moment_id)}">${tt('来自朋友圈','From Moments')}${m.moment_excerpt ? ` · ${esc(m.moment_excerpt)}` : ''}</small>` : ''
         return `<div class="tk-entry${joined ? ' tk-joined' : ''}${picking ? ' tk-pickable' : ''}" ${at}${picking ? ` role="checkbox" tabindex="0" aria-checked="${checked}"` : ''}>
@@ -191,7 +190,6 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 ${moment}${quote}${body(m)}
                 ${imagesHtml}${filesHtml}
                 ${sharedCard('message', m)}
-                ${m.task ? `<button class="tk-task" data-tk="task">${icon('folder',15)}${esc(m.task.title || tt('工作区','Workspace'))}${icon('right',12)}</button>` : ''}
                 ${reactions ? `<div class="tk-reactions">${reactions}</div>` : ''}
               </div>
               ${m.failed ? btn('retry','retry',tt('重试','Retry')) : m.client && m.pending ? icon('clock',13) : ''}
@@ -272,10 +270,10 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         save(t)
     }
 
-    const stream = directStream((id,chat,after) => agent.chatStream(id,chat,after,{ dialogue:1 }),(t,data) => {
+    const stream = directStream((id,chat,after) => agent.chatStream(id,chat,after),(t,data) => {
         if (t !== current || !visible()) return stream.pause()
         if (!data.records.length && !!data.live === t.live && !!data.busy === t.busy && data.state === t.state
-            && data.problem?.error === t.problem?.error && !data.queue?.queued.length === !t.waits) return
+            && data.problem?.error === t.problem?.error && (data.waiting || []).length === t.waits) return
         const page = directPage(t,data)
         t.cursor = page.cursor
         showMessages(t,data,page.messages,false)
@@ -286,7 +284,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const requestedAt = t.cursor || 0
         const data = supplied || await (t.group
             ? agent.commons(t.id, { limit:t.limit })
-            : agent.chat(t.id, t.chat, 0, { limit:t.limit, dialogue:1 }))
+            : agent.chat(t.id, t.chat, 0, { limit:t.limit }))
         if (t.generation !== token || threads.get(t.key) !== t) return
         const page = !t.group && data?.chat === t.chat && Array.isArray(data.records) && directPage(t,data,requestedAt)
         const messages = t.group ? groupMessages(data,t.id) : page?.messages
@@ -316,8 +314,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         t.state = data.state
         t.problem = data.problem
         // What was sent while the agent takes nothing: it is received later, and shown as on its way until then.
-        t.waits = data.queue?.queued.length || 0
-        for (const { id, text, queued, files } of data.queue?.queued || []) {
+        t.waits = (data.waiting || []).length
+        for (const { id, text, queued, files } of data.waiting || []) {
             if (!t.pending.some(m => m.client === id)) t.pending.push({ id:'pending:' + id, mine:true, sender:'owner', pending:true, client:id, text, files, time:queued })
         }
         t.lastUnread = data.meta?.last_unread_seq
@@ -434,8 +432,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const route = directRoute(id,receipt)
         if (!route) return toast(tt('私聊入口无效','Invalid conversation'))
         search.value = ''
-        const suffix = route.chat === 'main' ? '' : tt(' · 朋友圈',' · Moments')
-        const loaded = select(ensure(id,false,label(agentRow) + suffix,route.chat), route.reference)
+        const loaded = select(ensure(id,false,label(agentRow),route.chat), route.reference)
         showCurrent()
         input.focus()
         return loaded
@@ -467,16 +464,11 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 toggle(t,'hidden')
                 if (t === current) select(visibleThreads([...threads.values()])[0])
             } },
-            !t.group && { label:tt('清空对话','Clear chat'), danger:true, disabled:!t.messages.length, run:() => clear(t) },
             deletable(t) && { label:tt('删除群聊','Delete room'), danger:true, run:() => removeRoom(t) },
         ].filter(Boolean)
     }
     // The first room is the host's own and stays.
     const deletable = t => t.group && t.access?.can_manage && t.id !== 'lounge'
-    async function clear(t) {
-        if (!await confirm({ title:tt(`清空与${t.name}的聊天记录？`,`Clear the history with ${t.name}?`), text:tt('双方的记录都会删除，不能恢复。','It is removed for both of you and cannot be restored.'), yes:tt('清空','Clear'), danger:true })) return
-        if (await rewind(t)) { t.recalled = null; load(t) }
-    }
     async function removeRoom(t) {
         if (!await confirm({ title:tt(`删除 ${t.name}？`,`Delete ${t.name}?`), text:tt('消息和文件会一起删除，不能恢复。','Its messages are deleted and cannot be restored.'), yes:tt('删除','Delete'), danger:true })) return
         const res = await agent.commonsAct('delete_room', { room:t.id })
@@ -485,24 +477,9 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (t === current) select(visibleThreads([...threads.values()])[0])
         refresh()
     }
-    // Takes the conversation back to before record `seq` (none: to its beginning), for the partner too.
-    async function rewind(t, seq) {
-        const res = await agent.chatsAct(t.id, seq == null ? 'clear' : 'rewind', t.chat, { seq })
-        if (!res.ok) { report(res); return false }
-        // Taking back stops the turn at work and holds the queue: what is said next is answered again.
-        await agent.queueAct(t.id, t.chat, 'resume')
-        t.cursor = 0
-        return true
-    }
     async function recall(t, m) {
-        if (t.group) {
-            const res = await agent.commonsAct('delete_message', { room:t.id, message_id:m.id })
-            if (!res.ok) return report(res)
-        } else {
-            const after = t.messages.filter(x => x.seq > m.seq).length
-            if (after && !await confirm({ title:tt('撤回这条消息？','Recall this message?'), text:tt(`之后的 ${after} 条消息会一起撤回，不能恢复。`,`The ${after} after it go too and cannot be restored.`), yes:tt('撤回','Recall'), danger:true })) return
-            if (!await rewind(t, m.seq)) return
-        }
+        const res = await agent.commonsAct('delete_message', { room:t.id, message_id:m.id })
+        if (!res.ok) return report(res)
         t.recalled = { text:m.text, time:Date.now() / 1000 }
         await load(t)
     }
@@ -749,8 +726,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             kinds + (t.group ? t.access?.can_manage ? go('bind','folder',tt('工作区','Workspace'),app.life?.places?.find(p => p.id === workspace)?.title || workspace || tt('未绑定','Not linked')) : ''
                 : go('profile','user',tt('档案','Profile')) + go('invite','userPlus',tt('新建群聊','New group'))),
             t.group ? `<header><span>${tt('成员','Members')}</span>${canAdd(t.access) ? btn('invite','plus',tt('添加成员','Add members')) : ''}</header><ul>${inside.map(member).join('')}</ul>` : '',
-            !t.group ? go('clear','trash',tt('清空对话','Clear chat'),'',t.messages.length ? '' : 'disabled')
-                : deletable(t) ? go('delete-room','trash',tt('删除群聊','Delete room')) : '',
+            deletable(t) ? go('delete-room','trash',tt('删除群聊','Delete room')) : '',
         ]
         const content = parts.filter(Boolean).map(p => `<section>${p}</section>`).join('')
         if (drawer._tkMarkup === content) return
@@ -787,7 +763,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             group:t.group, kind,
             load:async () => {
                 const data = await (t.group ? agent.commons(t.id, { limit:100000 })
-                    : agent.chat(t.id, t.chat, 0, { limit:0, dialogue:1 }))
+                    : agent.chat(t.id, t.chat, 0, { limit:0 }))
                 const rows = t.group ? groupMessages(data,t.id) : Array.isArray(data?.records) ? directMessages(data.records,t.id) : null
                 return rows && rows.filter(m => !isWave(m))
             },
@@ -842,11 +818,6 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
     async function react(t,m,token) {
         if (!m || m.pending) return
-        if (!t.group) {
-            const mine = groupReactions(m.reactions).some(g => g.reaction === token && g.mine)
-            const res = await post('/api/agent/react', { identity:t.id, chat:t.chat, seq:m.seq, reaction:token, active:!mine })
-            return res.ok ? load(t) : report(res)
-        }
         const error = await toggleReaction(t.id,m,token,agent.commonsAct,() => load(t))
         if (error) toast(error,{ error:true })
     }
@@ -866,12 +837,12 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const text = selected || m.text
         const quoted = () => { t.quote = { id:m.id, text:text || snippet(m), partial:!!selected }; composeUI(); input.focus() }
         return [
-            ...(m.pending ? [] : REACTIONS.map(token => ({ label:token,run:() => react(t,m,token) }))),
+            ...(m.pending || !t.group ? [] : REACTIONS.map(token => ({ label:token,run:() => react(t,m,token) }))),
             text && { label:selected ? tt('复制选中','Copy selection') : tt('复制','Copy'), icon:'copy',run:() => copy(text) },
             { label:selected ? tt('引用选中片段','Quote selection') : tt('引用回复','Reply'), icon:'reply',run:quoted },
             !m.pending && { label:tt('转发','Forward'), icon:'forward', run:() => forward(t,[m]) },
             !m.pending && { label:tt('多选','Select'), icon:'select', run:() => pick(new Set([m.id])) },
-            m.mine && !m.pending && { label:tt('撤回','Recall'), icon:'rewind', run:() => recall(t,m) },
+            t.group && m.mine && !m.pending && { label:tt('撤回','Recall'), icon:'rewind', run:() => recall(t,m) },
             previewQuery('message', m) && { label:tt('预览共享文件','Preview shared file'), icon:'file',
                 run:() => { if (t === current) showSharedPreview('message', t.messages.find(row => row.id === m.id)) } },
             !t.group && { label:tt('在工作区打开','Open in workspace'),run:() => openWork(t.id,t.chat) },
@@ -890,7 +861,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (!items?.length) return
         e.preventDefault()
         e.stopPropagation()
-        menu(row || node,items,{ point:{ x:e.clientX,y:e.clientY }, cls: m && !sender && !m.pending ? 'tk-reactions-menu' : '' })
+        menu(row || node,items,{ point:{ x:e.clientX,y:e.clientY }, cls: m && !sender && !m.pending && current.group ? 'tk-reactions-menu' : '' })
     })
 
     host.addEventListener('dblclick', e => {
@@ -935,11 +906,6 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             case 'older': t.limit += 100; return load(t,null,true)
             case 'rename': return roomName(t)
             case 'workspace': return openWork(t.id,t.chat)
-            case 'task': {
-                const m = t.messages.find(m => m.id === id)
-                if (m && !t.group) return openWork(t.id,m.task.chat || m.task.chat_id || t.chat)
-                return
-            }
             case 'pin': return toggle(t,'pinned')
             case 'mute': return toggle(t,'muted')
             case 'send': return send()
@@ -953,7 +919,6 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             case 'first': jump(t.divider); first.hidden = true; return
             case 'quote': return locate(t, m => m.id === b.dataset.ref)
             case 'capture': return screenshot()
-            case 'clear': return clear(t)
             case 'reedit':
                 input.value = t.recalled.text
                 t.recalled = null

@@ -28,12 +28,11 @@ export const plain = text => String(text || '')
     .replace(/^\s*(?:#{1,6}|>|[-*+])\s+/gm, '')
     .replace(/\s+/g, ' ').trim()
 
-// The public conversation contains only exchanges visible to the owner.
-// Tool traces, background records and reasoning belong to the workspace.
+// The conversation of the person at the frontend and an agent.
 export function directMessages(rows, id, previous = []) {
     const messages = new Map(previous.map(m => [m.id,m]))
     for (const r of rows || []) {
-        const mine = r.event === 'user' && !r.delegated && r.from_owner !== false
+        const mine = r.event === 'user' && r.from_owner !== false
         if (!mine && r.event !== 'reply') continue
         const meta = envelope(r,messages)
         if (!meta.id) continue
@@ -44,7 +43,6 @@ export function directMessages(rows, id, previous = []) {
             ...meta, mine, sender: mine ? 'owner' : id,
             seq:meta.seq ?? old?.seq, time:meta.time ?? old?.time,
             text:r.text ?? old?.text ?? '', client:r.client_id ?? old?.client,
-            task:r.task_ref ?? old?.task, reactions:r.reactions ?? old?.reactions,
             source_ref:r.source_ref ?? old?.source_ref, target_ids:r.target_ids ?? old?.target_ids,
             media:r.media ?? old?.media, moment_excerpt:r.moment_excerpt ?? old?.moment_excerpt,
             burst_id:r.burst_id ?? old?.burst_id, burst_index:r.burst_index ?? old?.burst_index,
@@ -52,13 +50,13 @@ export function directMessages(rows, id, previous = []) {
             // The shared viewer builds authenticated URLs only from local attachment ids.
             files: (r.files ?? old?.files ?? []).filter(f => f?.id).map(({ id, name, type, mime, size }) => ({ id, name, type, mime, size })),
         }
-        if (value.text || value.files.length || value.task || previewQuery('message',value)) messages.set(meta.id,value)
+        if (value.text || value.files.length || previewQuery('message',value)) messages.set(meta.id,value)
         else messages.delete(meta.id)
     }
     return ordered(messages)
 }
 
-// A history snapshot replaces the loaded page (including rewinds and reactions).
+// A history snapshot replaces the loaded page.
 // Preserve only the stream tail that arrived while that request was in flight.
 export function directPage(thread, data, requestedAt) {
     const rows = data.records || []
@@ -114,7 +112,7 @@ export function groupMessages(data, room) {
         const meta = envelope(m,messages)
         if (meta.id) messages.set(meta.id, {
             ...m, ...meta, mine: !!m.from_owner, sender: m.from_owner ? 'owner' : m.sender,
-            text: m.text || '', files: [], task: undefined,
+            text: m.text || '', files: [],
         })
     }
     return ordered(messages)

@@ -123,12 +123,10 @@ export function buildViewCommands({
     commonsTabs = [],
     openCalendar,
     openCommons,
-    openTree,
     openCustomizations,
     openSettings,
     settingsKeys = '',
 }) {
-    const runTree = () => (openTree ? openTree() : openCustomizations ? openCustomizations('tree') : null)
     return [
         { title: t('日历', 'Calendar'), group: go, icon: 'calendar', also: 'calendar schedule 日历 日程', run: () => openCalendar() },
         { title: t('公共空间', 'Commons'), group: go, icon: 'chat', also: 'commons rooms spaces 公共空间 空间 房间', run: () => openCommons('commons') },
@@ -141,7 +139,9 @@ export function buildViewCommands({
                 also: `commons ${id} ${zh} ${en} 公共空间`,
                 run: () => openCommons(id),
             })),
-        { title: t('行为树', 'Behavior Tree'), group: go, icon: 'branch', also: 'behavior tree skill tree customizations 行为树 技能树 自定义', run: runTree },
+        { title: t('行为树', 'Behavior tree'), group: go, icon: 'branch', also: 'behavior tree customize 行为树 自定义', run: () => openCustomizations('tree') },
+        { title: t('黑板', 'Blackboard'), group: go, icon: 'branch', also: 'blackboard 黑板', run: () => openCustomizations('tree', { view: 'blackboard' }) },
+        { title: t('记忆', 'Memory'), group: go, icon: 'archive', also: 'memory records 记忆', run: () => openCustomizations('memory') },
         { title: t('设置', 'Settings'), group: go, icon: 'settings', keys: settingsKeys, run: () => openSettings() },
     ]
 }

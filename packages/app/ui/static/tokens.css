@@ -56,21 +56,11 @@
 	--ar-sym-unknown: "?";
 
 	/* records of a chat: what was said, what happened there, what answered it, what it did */
-	--ar-record-said: var(--ar-fg);
 	--ar-record-event: var(--ar-event-message);
-	--ar-record-reaction: var(--ar-muted);
-	--ar-record-action: var(--ar-fg);
 	--ar-record-learned: var(--ar-event-learned);
-	--ar-record-review: var(--ar-event-learned);
-	--ar-record-quiet: var(--ar-dim);
-	--ar-sym-event: "◆";
-	--ar-sym-reaction: "↳";
-	--ar-sym-action: "▸";
-	--ar-sym-learned: "＋";
 
 	/* events by kind */
 	--ar-event-message: var(--ar-accent);
-	--ar-event-edit: var(--ar-pink);
 	--ar-event-learned: #7fb8ff;
 
 	/* charts: the series of a chart, in this order (spent and priced calls, calls without a
@@ -83,8 +73,6 @@
 	/* the calendar: who did it */
 	--ar-who-owner: var(--ar-accent);
 	--ar-who-own: var(--ar-accent);
-	--ar-who-tree: var(--ar-muted);
-	--ar-who-learn: var(--ar-event-learned);
 	--ar-asleep: color-mix(in srgb, var(--ar-muted) 22%, transparent);
 	--ar-now: var(--ar-outcome-failed);
 

@@ -6,7 +6,7 @@ const { setLanguage } = await import('./i18n.js')
 const { chatBarState } = await import('./chat-state.js')
 test('a paused identity keeps the current chat activity and suppresses idle presence', () => {
     setLanguage('en')
-    for (const [flag, cls, label] of [['wait', 'wait', 'needs approval'], ['stopping', 'stopping', 'stopping'], ['busy', 'busy', 'running']]) {
+    for (const [flag, cls, label] of [['stopping', 'stopping', 'stopping'], ['busy', 'busy', 'running']]) {
         const state = chatBarState({ paused: true, [flag]: true, presence: 'at work' })
         assert.match(state.text, /Identity paused/i)
         assert.ok(state.text.includes(label))

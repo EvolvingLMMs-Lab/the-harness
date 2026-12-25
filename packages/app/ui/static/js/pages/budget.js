@@ -1,5 +1,5 @@
-// Settings › Budget & Autonomy (Identity): the 24-hour limit of the model and what is left of it,
-// autonomous mode, pause toggle, and connected workspaces with per-workspace autonomy.
+// Settings › Budget (Identity): the 24-hour limit of the model and what is left of it, the pause of its
+// world, and the connected folders.
 import { esc, tt, language } from '../i18n.js'
 import { get, post } from '../api.js'
 import { on, dialog, closeDialog, press, confirm, said, toast, toggle, flash, row, mark, act, empty, lock } from '../ui.js'
@@ -73,27 +73,24 @@ export async function draw(ctx) {
         + quotaSection(usage && usage.quota)
         + `<div class="lg">${tt('运行控制', 'Activity controls')}</div>`
         + control('data-life', tt('暂停此身份', 'Pause this identity'), life?.paused)
-        + ctx.setting('agent.proactive')
-        + ctx.setting('agent.stale_hours')
         + `<div class="lg">${tt('已连接的工作区', 'Connected workspaces')}</div>`
         + (places.length ? places.map((p) => row({
             title: esc(p.title || p.id),
             sub: esc([kind(p.kind), p.folder, p.single_body ? tt('单对话独占', 'one chat at a time') : ''].filter(Boolean).join(' · ')),
             marks: mark(p.online === false ? tt('离线', 'offline') : tt('已连接', 'connected'), p.online === false ? 'prop' : 'eff'),
             actions: act(tt('断开', 'Disconnect'), 'computer-disconnect', p.id, { danger: true }),
-        }) + ctx.setting(`spaces.${p.id}.proactive`, { title: tt(`在“${p.title || p.id}”中自主运行`, `Autonomous mode in "${p.title || p.id}"`) })).join('')
+        })).join('')
             : empty(tt('暂无已连接的工作区', 'No connected workspaces'), ''))
-        + `<div class="btns">${Object.keys(KIND).map((k) => `<button type="button" class="b" data-act="computer-connect" data-arg="${k}">＋ ${esc(kind(k))}</button>`).join('')}</div>`
+        + `<div class="btns"><button type="button" class="b" data-act="computer-connect">＋ ${esc(kind('folder'))}</button></div>`
 }
 
-function connect(what) {
-    const d = dialog(`<h5>${tt('连接', 'Connect')} · ${esc(kind(what))}</h5>${what === 'folder' ? `<label><span>${tt('文件夹', 'Folder')}</span><input class="field" data-folder placeholder="~/code/project"></label>` : ''}
-<label><span>${tt('名称', 'Name')}</span><input class="field" data-title value="${esc(kind(what))}"></label>
+function connect() {
+    const d = dialog(`<h5>${tt('连接', 'Connect')} · ${esc(kind('folder'))}</h5><label><span>${tt('文件夹', 'Folder')}</span><input class="field" data-folder placeholder="~/code/project"></label>
+<label><span>${tt('名称', 'Name')}</span><input class="field" data-title value="${esc(kind('folder'))}"></label>
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('连接', 'Connect')}</button></div>`)
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
-        const folder = d.querySelector('[data-folder]')
-        const r = await post('/api/agent/places', { identity: c.id, action: 'connect', kind: what, id: `${what}-${Date.now().toString(36)}`, title: d.querySelector('[data-title]').value, ...(folder ? { folder: folder.value } : {}) })
+        const r = await post('/api/agent/places', { identity: c.id, action: 'connect', kind: 'folder', id: `folder-${Date.now().toString(36)}`, title: d.querySelector('[data-title]').value, folder: d.querySelector('[data-folder]').value })
         if (!r.ok) { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
         closeDialog(); toast(tt('已连接', 'Connected'))
         await c.app.refresh(); c.reload()
@@ -108,7 +105,7 @@ export function wire(ctx, pane) {
             const pause = t.getAttribute('aria-checked') !== 'true'
             return lock(t, (async () => {
                 if (pause && !await confirm({ title: tt('暂停此身份？', 'Pause this identity?'),
-                    text: tt('此身份的计划任务也将暂停。', 'Scheduled tasks for this identity will also pause.'),
+                    text: tt('发给它的消息会等到继续时才送达。', 'Messages to it wait until it goes on.'),
                     yes: tt('暂停', 'Pause') })) return
                 const r = await post(pause ? '/api/agent/pause' : '/api/agent/resume', { identity: ctx.id })
                 if (!r.ok) return flash(t.parentElement, r.error || tt('修改失败', 'Failed to update'), { error: true, fix: r.fix || '' })
@@ -123,9 +120,9 @@ export function wire(ctx, pane) {
 }
 
 export function actions() {
-    on('computer-connect', (n) => connect(n.dataset.arg))
+    on('computer-connect', connect)
     on('computer-disconnect', async (n) => {
-        if (!(await confirm({ title: tt('断开此工作区？', 'Disconnect this workspace?'), text: tt('将不再在此工作区执行任务；已有对话与记录会保留。', 'Tasks will no longer run here; existing chats and history are kept.'), yes: tt('断开', 'Disconnect'), danger: true }))) return
+        if (!(await confirm({ title: tt('断开此工作区？', 'Disconnect this workspace?'), yes: tt('断开', 'Disconnect'), danger: true }))) return
         const r = await post('/api/agent/places', { identity: c.id, action: 'disconnect', place: n.dataset.arg })
         if (!r.ok) return said(r)
         await c.app.refresh(); c.reload()

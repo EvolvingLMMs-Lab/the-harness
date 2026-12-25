@@ -7,8 +7,8 @@
 // shortcuts in Google Calendar": d w m y (and 1 2 3) for the views, t today, j or n next,
 // k or p previous, c create, e edit, Delete, z undo, / search, r refresh, g go to a date.
 //
-// What it shows is the plan's own: who put each thing there and who did it (the owner, it on
-// its own, the tree of reactions, learning), how each ended and what the safety layer
+// What it shows is the plan's own: who put each thing there and who did it (the owner, or it on
+// its own), how each ended and what the safety layer
 // refused, and when it was asleep, told apart at a glance; and the model's quota. An entry put
 // at a time already past was never due: it is "missed", drawn and worded as that. A calendar
 // with nothing on it is an ordinary empty calendar.
@@ -31,14 +31,13 @@ const HOUR = 44, SNAP = 15, SLOP = 4
 const DAY = 86400
 // days are added on the calendar, not as 24 hours, so a change of summer time keeps midnights
 const plus = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x }
-const SHOW = { owner: true, own: true, learn: true, sleep: true }
+const SHOW = { owner: true, own: true, sleep: true }
 const VIEWS = [['day', '日', 'Day', 'd'], ['week', '周', 'Week', 'w'], ['month', '月', 'Month', 'm'], ['year', '年', 'Year', 'y'], ['schedule', '日程', 'Schedule', 'a']]
 const KINDS = [['task', '任务', 'Task'], ['reminder', '提醒', 'Reminder'], ['goal', '目标', 'Goal']]
 
 let app = null
 let anchor = startOfDay(new Date()), view = prefs.get('calendar.view', 'week')
 let entries = [], loaded = false, broken = null, loadVersion = 0
-// identities whose change of autonomous mode is on its way; kept when the calendar opens again
 let pop = null // the small box that is open: quick create, or an entry's card
 let chosen = null // the entry the keyboard acts on
 let undo = null // how to take the last change back
@@ -65,7 +64,6 @@ function cls(e) {
     if (e.kind === 'reaction' || e.who === 'tree') return 'hidden'
     if (e.kind === 'plan' || (e.planned && e.by === 'agent' && date(e.start) > new Date())) return 'plan'
     if (e.who === 'owner' || e.by === 'owner') return 'owner'
-    if (e.learning || e.kind === 'learn' || e.kind === 'practice' || e.kind === 'review' || e.kind === 'learning') return 'learn'
     return 'own'
 }
 const missed = (e) => !!e.missed || e.outcome === 'missed' // put at a time already past: never due, nothing done
@@ -76,7 +74,6 @@ const categoryOf = (e) => { const c = cls(e); return c === 'plan' ? 'own' : c }
 const categoryName = (cat) => ({
     owner: tt('计划任务', 'Scheduled'),
     own: tt('自主运行', 'Autonomous'),
-    learn: tt('学习', 'Learning'),
 }[cat] || tt('日程', 'Events'))
 const scheduled = (e) => !!e.planned && !String(e.id).startsWith('log-')
 const mine = (e) => scheduled(e) && !e.source && !readOnly()
@@ -84,7 +81,7 @@ const movable = (e) => mine(e) && !e.repeat
 const whole = (e) => e.end - e.start >= DAY // a whole day or longer: the row on top
 const visible = () => entries.filter((e) => shownKind(cls(e)))
 const who = (e) => e.planned && !['owner', 'agent'].includes(e.by) ? e.by : ({ own: tt('自主运行', 'Autonomous'), owner: tt('计划任务', 'Scheduled') }[e.who]
-    || (cls(e) === 'learn' ? tt('学习', 'Learning') : e.by === 'owner' ? tt('计划任务', 'Scheduled') : tt('自主运行', 'Autonomous')))
+    || (e.by === 'owner' ? tt('计划任务', 'Scheduled') : tt('自主运行', 'Autonomous')))
 function span(e) {
     const a = date(e.start), b = date(e.end)
     if (live(e)) return `${dayName(a)} · ${hm(a)} – ${tt('现在', 'now')}`
@@ -164,7 +161,7 @@ export function frameHtml() {
   <div class="pc-left"><button type="button" class="pc-create" data-act="cal-create" data-tip="${tt('新建', 'Create')}" data-keys="C">${icon('plus', 14)}<span>${tt('创建', 'Create')}</span></button>
     <div class="pc-mini"></div>
     <fieldset class="pc-cals"><legend>${tt('筛选', 'Filters')}</legend>
-      ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['learn', tt('学习', 'Learning')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
+      ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
         .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
     <div class="pc-budget" hidden><b>${tt('模型额度', 'Model quota')}</b><div class="ubar"><i></i></div><small></small></div>
     <div class="pc-agent-slot"></div>
@@ -371,7 +368,6 @@ function grid(body) {
         const px = (time) => (time - start) / 3600 * HOUR
         const sleepLabel = (e) => {
             if (e.kind === 'paused') {
-                if (e.title === 'autonomous paused') return tt('自主已暂停', 'Autonomous paused')
                 return e.live ? tt('暂停中', 'Paused') : tt('已暂停', 'Paused')
             }
             return e.live ? tt('休眠中', 'Asleep') : tt('已休眠', 'Asleep')
@@ -549,7 +545,7 @@ function card(e, target, container = null) {
     const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome
     const c = cls(e)
     const what = e.planned ? (e.by === 'owner' ? tt('由你创建', 'Created by you') : e.by === 'agent' ? tt('由助手创建', 'Created by assistant') : tt(`由 ${e.by} 创建`, `Created by ${e.by}`))
-        : e.who === 'owner' ? tt('受托执行', 'Requested task') : c === 'learn' ? tt('学习任务', 'Learning session') : tt('自主执行', 'Autonomous run')
+        : e.who === 'owner' ? tt('受托执行', 'Requested task') : tt('自主执行', 'Autonomous run')
     const kind = e.planned ? (KINDS.find((k) => k[0] === e.kind) || [e.kind, e.kind === 'plan' ? '它的打算' : e.kind, e.kind === 'plan' ? 'its own plan' : e.kind]) : null
     const box = container || el('div', 'pc-pop card')
     box.classList.add('card')

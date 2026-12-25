@@ -1,6 +1,5 @@
 // Settings › Data, after Hermes Desktop's profile export and import and ChatGPT's data
-// controls: each thing that can be done with an identity's data is a line saying what it does,
-// with its button. Sharing shows everything that becomes public before it is sent; a backup
+// controls: each thing that can be done with an identity's data is a line with its button. Sharing shows everything that becomes public before it is sent; a backup
 // is encrypted with a passphrase and restored from a file picked here; retiring and deleting
 // say what goes and ask first.
 import { esc, tt, usd } from '../i18n.js'
@@ -8,7 +7,6 @@ import { post, get } from '../api.js'
 import { $$, on, dialog, closeDialog, press, toast, row, mark, lock } from '../ui.js'
 import { importDialog } from '../onboarding.js'
 
-export const identity = true
 let c = null
 
 const line = (title, sub, label, action, danger = false) => row({ title: esc(title), sub: esc(sub), actions: `<button type="button" class="lb${danger ? ' danger' : ''}" data-act="${action}">${esc(label)}</button>` })
@@ -30,31 +28,34 @@ export function drawRetiredNotice(ctx) {
     })
 }
 
+// The working copies that conversations of earlier versions had.
+export function worktreesHtml(worktrees) {
+    if (!worktrees.length) return ''
+    return `<div class="lg">${tt('工作副本', 'Worktrees')}<small>${worktrees.length}</small></div>`
+        + worktrees.map((one) => row({ title: esc(one.name), sub: esc(one.path), actions: `<button type="button" class="lb" data-act="open-local-path" data-arg="${esc(one.path)}">${tt('打开', 'Open')}</button>` })).join('')
+}
+
 export async function drawIdentityActions(ctx) {
     c = ctx
     const retired = isIdentityRetired(ctx)
-    const historyInfo = (await get('/api/sessions/import').catch(() => null)) || {}
+    const [history, copies] = await Promise.all([get('/api/sessions/import').catch(() => null), get('/api/agent/worktrees', { identity: ctx.id })])
+    const historyInfo = history || {}, worktrees = (copies && copies.worktrees) || []
     const historyProviders = Array.isArray(historyInfo.providers) ? historyInfo.providers : []
     const historySub = historyProviders.map((p) => tt(p.name_zh || p.name || p.id, p.name || p.id)).join(tt('、', ', '))
     return ``
         + `<div class="lg">${tt('导出与备份', 'Export & Backup')}</div>`
-        + line(tt('分享', 'Share'), tt('人设、技能和反应', 'Persona, skills and reactions'), tt('分享…', 'Share…'), 'data-share')
-        + line(tt('角色卡', 'Character card'), tt('名字、人设和头像', 'Name, persona and avatar'), tt('导出…', 'Export…'), 'data-card')
+        + line(tt('分享', 'Share'), '', tt('分享…', 'Share…'), 'data-share')
+        + line(tt('角色卡', 'Character card'), '', tt('导出…', 'Export…'), 'data-card')
         + line(tt('备份', 'Back up'), tt('口令加密', 'Encrypted with passphrase'), tt('备份…', 'Back up…'), 'data-backup')
         + line(tt('恢复', 'Restore'), '', tt('恢复…', 'Restore…'), 'data-restore')
         + line(tt('导入', 'Import'), tt('OpenClaw、Hermes 或分享包', 'OpenClaw, Hermes, or shared package'), tt('导入…', 'Import…'), 'data-import')
         + line(tt('聊天记录', 'Chat history'), historySub, tt('导入…', 'Import…'), 'data-import-history')
+        + worktreesHtml(worktrees)
         + `<div class="lg">${tt('停用与删除', 'Retire & Delete')}</div>`
         + (retired
             ? drawRetiredNotice(ctx)
             : line(tt('在此设备停用', 'Retire on this device'), tt('保留本地数据', 'Keep local data'), tt('停用…', 'Retire…'), 'data-retire', true))
         + line(tt('删除此身份', 'Delete identity'), tt('不可恢复', 'Cannot be undone'), tt('删除…', 'Delete…'), 'data-delete', true)
-}
-
-export async function draw(ctx) {
-    c = ctx
-    return (await drawIdentityActions(ctx))
-        + `<div class="lg">${tt('数据保留', 'Retention')}</div>` + ctx.setting('agent.keep_days') + ctx.setting('data.keep_days')
 }
 
 async function saveTo(name) {
@@ -63,33 +64,26 @@ async function saveTo(name) {
 }
 
 function share() {
-    const fixed = [tt('人设', 'Persona'), tt('头像', 'Avatar'), tt('技能', 'Skills'), tt('反应', 'Reactions')]
-    const d = dialog(`<h5>${tt('分享', 'Share')} ${esc(c.name)}</h5><div class="checks">${fixed.map((n) => `<span class="ck on fixed">${n}</span>`).join('')}<label class="check"><input type="checkbox" data-memory><span>${tt('也带上记忆', 'Memory too')}</span></label></div>
-<div class="pv"><b>${tt('将公开的内容', 'What becomes public')}</b><div data-preview><span class="spin"></span></div></div>
+    const d = dialog(`<h5>${tt('分享', 'Share')} ${esc(c.name)}</h5><div class="pv"><b>${tt('将公开的内容', 'What becomes public')}</b><div data-preview><span class="spin"></span></div></div>
 
 <label><span>${tt('发到', 'Send to')}</span><input class="field" data-to spellcheck="false" placeholder="github:you/${esc(c.id)}-agent"></label>` + buttons(tt('分享', 'Share')))
     d.classList.add('wide')
-    const memory = d.querySelector('[data-memory]')
     const preview = async () => {
         const box = d.querySelector('[data-preview]')
         box.innerHTML = '<span class="spin"></span>'
-        const r = await post('/api/agent/take', { identity: c.id, action: 'share', preview: true, with_memory: memory.checked })
+        const r = await post('/api/agent/take', { identity: c.id, action: 'share', preview: true })
         if (!d.isConnected) return
         if (!r.ok) { box.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>`; return }
         const p = r.data || {}
-        const names = (list) => (list || []).map((x) => (typeof x === 'string' ? x : x.name || x.file || '')).filter(Boolean)
-        box.innerHTML = [[tt('文字', 'Texts'), (p.texts || []).map((t) => String(t.file || '').split('/').slice(2).join('/') || t.file)], [tt('技能', 'Skills'), names(p.skills)], [tt('反应', 'Reactions'), names(p.reactions)],
-            [tt('其他文件', 'Other files'), (p.other_files || []).map((f) => String(f).split('/').slice(2).join('/'))], [tt('仅保留本地（不导出）', 'Kept locally (excluded)'), p.left_out || []]]
+        box.innerHTML = [[tt('文字', 'Texts'), (p.texts || []).map((t) => String(t.file || '').split('/').slice(2).join('/') || t.file)], [tt('其他文件', 'Other files'), (p.other_files || []).map((f) => String(f).split('/').slice(2).join('/'))], [tt('仅保留本地（不导出）', 'Kept locally (excluded)'), p.left_out || []]]
             .filter(([, list]) => list.length).map(([name, list]) => `<div><i>${esc(name)}</i> ${list.map(esc).join(' · ')}</div>`).join('')
-            + (Object.keys(p.replaced || {}).length ? `<div>${tt('群和人的名字换成了占位符。', 'Names of groups and people are replaced with placeholders.')}</div>` : '')
     }
-    memory.onchange = preview
     preview()
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
         const to = d.querySelector('[data-to]').value.trim()
         if (!to) { failedIn(d, { error: tt('先填发到哪里。', 'Say where to send it first.'), fix: tt('一个 GitHub 仓库（github:你/名字）或者一个文件夹。', 'A GitHub repository (github:you/name) or a folder.') }); return }
-        const r = await post('/api/agent/take', { identity: c.id, action: 'share', to, with_memory: memory.checked })
+        const r = await post('/api/agent/take', { identity: c.id, action: 'share', to })
         if (!r.ok) return failedIn(d, r)
         d.querySelector('.res').innerHTML = `<span class="c-done">✓ ${esc(r.data.sent || r.data.link || tt('已发出', 'sent'))}</span>`
     })
@@ -185,7 +179,7 @@ function unretire(btn) {
 // Deleting says what goes with it first: its chats, its channels and what it spent.
 async function remove() {
     const d = dialog(`<h5>${tt('删除身份', 'Delete the identity')} ${esc(c.name)}</h5><div data-goes><span class="spin"></span>${tt('正在统计数据…', 'Calculating data…')}</div>
-<p class="note warn">${tt('关联的记忆、技能和私钥将一并永久删除，无法恢复。', 'Associated memory, skills, and private keys will be permanently deleted.')}</p>
+<p class="note warn">${tt('它的记忆和私钥会一起永久删除，不能恢复。', 'Its memory and private keys are permanently deleted and cannot be restored.')}</p>
 <label><span>${tt('输入它的 id 确认', 'Type its id to confirm')}</span><input class="field" data-confirm spellcheck="false" placeholder="${esc(c.id)}"></label>` + buttons(tt('删除', 'Delete'), true))
     d.querySelector('[data-no]').onclick = closeDialog
     d.querySelector('[data-no]').focus()

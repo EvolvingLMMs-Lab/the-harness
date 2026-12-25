@@ -29,7 +29,7 @@ def fill(server):
     from harness_agent.app import exchanged
 
     for name, title in PEOPLE:
-        agent.identity_change(server, {"action": "new", "id": name, "name": title, "owner_name": "Alex", "soul": title})
+        agent.identity_change(server, {"action": "new", "id": name, "name": title, "owner_name": "Alex", "text": title})
     lives = server.background["agent"]
     person, now = {"platform": "harness", "account": "@user"}, time.time()
     for name, count in (("long", 600), ("solid", 14), ("markup", 14), ("j", 1)):

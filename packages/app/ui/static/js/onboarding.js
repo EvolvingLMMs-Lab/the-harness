@@ -489,7 +489,6 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
     return d
 }
 
-export const STARTERS = () => [tt('你能在这台电脑上做什么？', 'What can you do on this computer?'), tt('看看这个文件夹里有什么', 'Look at this folder and tell me what is in it'), tt('每天早上给我一个当天的摘要', 'Give me a summary of the day every morning')]
 
 export function identityStep(app, d, f) {
     return openBotWizard(app, {
@@ -506,7 +505,7 @@ export function identityStep(app, d, f) {
 }
 
 // Bringing an OpenClaw or Hermes agent over, or adopting a shared one (a link, a file or a
-// character card): persona, memory and skills come; channel tokens and keys never do.
+// character card): its name and who it is come, nothing else.
 export async function importDialog(app) {
     const here = ((await get('/api/app/elsewhere')) || {}).found || []
     const d = dialog(`<h5>${tt('从 OpenClaw 或 Hermes 导入', 'Import from OpenClaw or Hermes')}</h5>

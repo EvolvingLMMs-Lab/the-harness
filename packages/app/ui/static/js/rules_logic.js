@@ -7,11 +7,10 @@ export function ruleKey(file) {
         : `${file.scope}:${file.name}`
 }
 
-export function collectRuleGroups(got, { includePersona = false, labels = {} } = {}) {
+export function collectRuleGroups(got, { labels = {} } = {}) {
     const rawFiles = Array.isArray(got && got.files) ? got.files : []
     const globalLabel = labels.global || 'Global'
     const projectPrefix = labels.project || 'Project'
-    const personaLabel = labels.persona || 'Persona'
 
     const groups = []
     const globalItems = rawFiles.filter((f) => f && f.scope === 'global')
@@ -39,13 +38,6 @@ export function collectRuleGroups(got, { includePersona = false, labels = {} } =
                 label: got && got.project ? `${projectPrefix} · ${got.project}` : projectPrefix,
                 items: legacyProj,
             })
-        }
-    }
-
-    if (includePersona) {
-        const personaItems = rawFiles.filter((f) => f && f.scope === 'persona' && f.name !== 'MEMORY.md')
-        if (personaItems.length) {
-            groups.push({ id: 'persona', label: personaLabel, items: personaItems })
         }
     }
 
