@@ -37,7 +37,8 @@ timestamp `t` with zero polling timers:
      the wake rate `lambda(t)` is an exponentially weighted count of wakes (each wake adds
      `1/tau_lambda`, then it decays), and the resource shadow price `mu(t) = gamma(t) - gamma_0 >= 0`
      integrates capacity pressure against the live physical ceiling `lambda_cap(t)` (derived from
-     what the model's quota lets execute within the hour and the serial turn duration):
+     what the model's quota lets execute, online AIMD subscription rate-limit feedback, and serial turn
+     duration — zero hardcoded wake-rate quota):
          lambda(t) = lambda0 * exp(-dt / tau_lambda)
          d mu / dt = Pi_{[0, mu_max]}(kappa * (lambda - lambda_cap))
          gamma(t)  = gamma_0 + mu(t)
@@ -105,6 +106,8 @@ DEFAULT_TAU_WAKE_RATE = 3600.0
 DEFAULT_TURN_SECONDS = 60.0
 DEFAULT_SERIAL_CAPACITY_RATE = 1.0 / DEFAULT_TURN_SECONDS
 MIN_CAPACITY_RATE = 1.0 / 86400.0
+DEFAULT_AIMD_BETA = 0.75
+DEFAULT_AIMD_PROBE_SCALE = 0.25
 DEFAULT_SHADOW_PRICE_SCALE = 1.0
 DEFAULT_EMA_ALPHA = 0.2
 # kappa: scales the shadow-price integral `d mu / dt = kappa * (lambda - lambda_cap)`.
@@ -374,12 +377,16 @@ class EquilibriumState:
 
 @dataclass
 class CapacityState:
-    """Physical sustainable wake-rate ceiling `lambda_cap(t)` (wakes/s) from the model's quota
-    and measured serial turn duration."""
+    """Physical sustainable wake-rate ceiling `lambda_cap(t)` (wakes/s) from the model's quota,
+    online AIMD subscription congestion feedback, and measured serial turn duration."""
 
     mean_turn_seconds: float = DEFAULT_TURN_SECONDS
     turn_samples: int = 0
     quota_rate: float | None = None
+    aimd_rate: float | None = None
+    aimd_updated_at: float = 0.0
+    aimd_congestion_at: float = 0.0
+    congestion_count: int = 0
     fixed_rate: float | None = None
 
 
@@ -528,12 +535,16 @@ class CognitiveDynamics:
         threshold_initial: float = DEFAULT_THRESHOLD_INITIAL,
         cost_min: float = DEFAULT_COST_MIN,
         cost_max: float = DEFAULT_COST_MAX,
+        aimd_beta: float = DEFAULT_AIMD_BETA,
+        aimd_probe_scale: float = DEFAULT_AIMD_PROBE_SCALE,
         shadow_price_scale: float = DEFAULT_SHADOW_PRICE_SCALE,
         initial_turn_seconds: float = DEFAULT_TURN_SECONDS,
     ) -> None:
         self.path: Path | None = Path(path) if path is not None else None
         self.tau_wake_rate = max(1.0, float(tau_wake_rate))
         pinned = capacity_rate if capacity_rate is not None else target_wake_rate
+        self.aimd_beta = _clamp(aimd_beta, 0.25, 0.95)
+        self.aimd_probe_scale = max(0.0, float(aimd_probe_scale))
         self.shadow_price_scale = max(1e-6, float(shadow_price_scale))
         self._cap = CapacityState(
             mean_turn_seconds=max(1.0, float(initial_turn_seconds)),
@@ -601,6 +612,8 @@ class CognitiveDynamics:
                 threshold_initial=self.threshold_initial,
                 cost_min=self.cost_min,
                 cost_max=self.cost_max,
+                aimd_beta=self.aimd_beta,
+                aimd_probe_scale=self.aimd_probe_scale,
                 shadow_price_scale=self.shadow_price_scale,
                 initial_turn_seconds=self._cap.mean_turn_seconds,
             )
@@ -608,6 +621,10 @@ class CognitiveDynamics:
                 mean_turn_seconds=self._cap.mean_turn_seconds,
                 turn_samples=self._cap.turn_samples,
                 quota_rate=self._cap.quota_rate,
+                aimd_rate=self._cap.aimd_rate,
+                aimd_updated_at=self._cap.aimd_updated_at,
+                aimd_congestion_at=self._cap.aimd_congestion_at,
+                congestion_count=self._cap.congestion_count,
                 fixed_rate=self._cap.fixed_rate,
             )
             clone._eq = EquilibriumState(
@@ -691,6 +708,10 @@ class CognitiveDynamics:
                     self._cap = CapacityState(
                         mean_turn_seconds=max(1.0, float(cap_raw.get("mean_turn_seconds", init_turn))),
                         turn_samples=max(0, int(cap_raw.get("turn_samples", 0))),
+                        aimd_rate=_opt_rate(cap_raw.get("aimd_rate")),
+                        aimd_updated_at=max(0.0, float(cap_raw.get("aimd_updated_at", 0.0))),
+                        aimd_congestion_at=max(0.0, float(cap_raw.get("aimd_congestion_at", 0.0))),
+                        congestion_count=max(0, int(cap_raw.get("congestion_count", 0))),
                         fixed_rate=pinned_fixed if pinned_fixed is not None else _opt_rate(cap_raw.get("fixed_rate")),
                     )
                 except (TypeError, ValueError):
@@ -758,11 +779,20 @@ class CognitiveDynamics:
                     "updated_at": self._eq.updated_at,
                     "wake_count": self._eq.wake_count,
                 }
-            if self._cap.turn_samples > 0 or self._cap.fixed_rate is not None:
+            if (
+                self._cap.turn_samples > 0
+                or self._cap.aimd_rate is not None
+                or self._cap.fixed_rate is not None
+            ):
                 cap_payload: dict[str, Any] = {
                     "mean_turn_seconds": round(self._cap.mean_turn_seconds, 4),
                     "turn_samples": self._cap.turn_samples,
+                    "congestion_count": self._cap.congestion_count,
                 }
+                if self._cap.aimd_rate is not None:
+                    cap_payload["aimd_rate"] = self._cap.aimd_rate
+                    cap_payload["aimd_updated_at"] = self._cap.aimd_updated_at
+                    cap_payload["aimd_congestion_at"] = self._cap.aimd_congestion_at
                 if self._cap.fixed_rate is not None:
                     cap_payload["fixed_rate"] = self._cap.fixed_rate
                 payload["capacity"] = cap_payload
@@ -978,9 +1008,16 @@ class CognitiveDynamics:
         if cap.fixed_rate is not None:
             return max(0.0, float(cap.fixed_rate)), "fixed"
         serial = 1.0 / max(1.0, float(cap.mean_turn_seconds))
-        if cap.quota_rate is not None and cap.quota_rate < serial:
-            return max(MIN_CAPACITY_RATE, cap.quota_rate), "quota"
-        return max(MIN_CAPACITY_RATE, serial), "serial"
+        best_rate, best_source = serial, "serial"
+        for src, rate in (
+            ("quota", cap.quota_rate),
+            ("aimd", cap.aimd_rate),
+        ):
+            if rate is not None:
+                cand = max(MIN_CAPACITY_RATE, float(rate))
+                if cand < best_rate:
+                    best_rate, best_source = cand, src
+        return max(MIN_CAPACITY_RATE, best_rate), best_source
 
     def _materialize_eq_unlocked(self, now: float) -> tuple[float, float]:
         """Advance `(lambda, gamma)` exactly to `now` in place before any capacity or event jump."""
@@ -991,29 +1028,129 @@ class CognitiveDynamics:
             self._eq.updated_at = max(self._eq.updated_at, float(now))
         return lam, gam
 
-    def sync_capacity(self, now: float, *, executions: int, per_hour: float) -> dict[str, Any]:
-        """Take over what the model's quota lets execute: about `executions` now, and `per_hour` that
-        come back. The ceiling is what that makes within the hour. Materializes `(lambda, gamma)`
+    def _advance_aimd_unlocked(self, now: float, *, mu: float) -> None:
+        """Additive increase on the inferred subscription ceiling only while congestion-free
+        and pushing against the AIMD cap (`mu > 0`)."""
+        cap = self._cap
+        if cap.fixed_rate is not None or cap.aimd_rate is None or self.aimd_probe_scale <= 0.0:
+            return
+        t = float(now)
+        if cap.aimd_updated_at <= 0.0:
+            cap.aimd_updated_at = t
+            return
+        dt = t - cap.aimd_updated_at
+        if dt <= 0.0:
+            return
+        _eff, src = self._effective_capacity_unlocked()
+        if mu > 1e-9 and src == "aimd":
+            serial = 1.0 / max(1.0, float(cap.mean_turn_seconds))
+            alpha_probe = self.aimd_probe_scale / (self.tau_wake_rate * self.tau_wake_rate)
+            cap.aimd_rate = min(serial, max(MIN_CAPACITY_RATE, float(cap.aimd_rate) + alpha_probe * dt))
+        cap.aimd_updated_at = t
+
+    def sync_capacity(
+        self,
+        now: float,
+        *,
+        executions: int | None = None,
+        per_hour: float = 0.0,
+        recent_turn_seconds: Iterable[float] = (),
+    ) -> dict[str, Any]:
+        """Take over what the model's quota lets execute: about `executions` now (None: no limit), and
+        `per_hour` that come back. The ceiling is what that makes within the hour. `recent_turn_seconds`
+        stands in for the duration of a turn until one has been measured. Materializes `(lambda, gamma)`
         at `now` first so the piecewise trajectory remains exact and continuous."""
         with self._lock:
             t = float(now)
-            rate = (max(0, executions) + max(0.0, float(per_hour))) / 3600.0
-            if rate != self._cap.quota_rate:
-                self._materialize_eq_unlocked(t)
-                self._cap.quota_rate = rate
+            self._materialize_eq_unlocked(t)
+            cap = self._cap
+            if cap.fixed_rate is None:
+                if cap.turn_samples == 0:
+                    pos_turns = [float(s) for s in recent_turn_seconds if s is not None and float(s) > 0.0]
+                    if pos_turns:
+                        cap.mean_turn_seconds = max(1.0, sum(pos_turns) / len(pos_turns))
+                        cap.turn_samples = len(pos_turns)
+                cap.quota_rate = None if executions is None else (max(0, executions) + max(0.0, float(per_hour))) / 3600.0
             return self.equilibrium_state(t)
 
-    def record_turn_metrics(self, now: float, *, duration_seconds: float, persist: bool = True) -> dict[str, Any]:
-        """Record a completed model turn: update the measured physical turn duration."""
+    def no_turn_measured(self) -> bool:
+        return self._cap.turn_samples == 0 and self._cap.fixed_rate is None
+
+    def record_turn_metrics(
+        self,
+        now: float,
+        *,
+        duration_seconds: float | None = None,
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        """Record a completed non-throttled model turn: update measured physical turn duration
+        EMA, and perform ACK-clocked AIMD additive probing when pushing
+        against a subscription rate ceiling."""
         with self._lock:
             t = float(now)
-            self._materialize_eq_unlocked(t)
-            cap, dur = self._cap, max(1.0, float(duration_seconds))
-            if cap.turn_samples <= 0:
-                cap.mean_turn_seconds = dur
-            else:
-                cap.mean_turn_seconds = (1.0 - DEFAULT_EMA_ALPHA) * cap.mean_turn_seconds + DEFAULT_EMA_ALPHA * dur
-            cap.turn_samples += 1
+            _lam, gam = self._materialize_eq_unlocked(t)
+            mu = max(0.0, gam - self.threshold_min)
+            self._advance_aimd_unlocked(t, mu=mu)
+            cap = self._cap
+            if duration_seconds is not None and float(duration_seconds) > 0.0:
+                dur = max(1.0, float(duration_seconds))
+                if cap.turn_samples <= 0:
+                    cap.mean_turn_seconds = dur
+                else:
+                    cap.mean_turn_seconds = (1.0 - DEFAULT_EMA_ALPHA) * cap.mean_turn_seconds + DEFAULT_EMA_ALPHA * dur
+                cap.turn_samples += 1
+            if persist:
+                self.persist(now=t)
+            return self.equilibrium_state(t)
+
+    def record_congestion(
+        self,
+        now: float,
+        *,
+        retry_after: float | None = None,
+        beta: float | None = None,
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        """Record a real provider rate-limit / quota throttle event (`429` / `rate_limit`).
+
+        Follows RFC 5681 AIMD single-decrease-per-congestion-epoch discipline: apply multiplicative
+        decrease on the first congestion, when `retry_after` reveals a tighter ceiling, when a
+        throttle still occurs after `lambda` has cooled to `<= aimd_rate`, or after a full
+        `tau_wake_rate` epoch; never cascade `beta^n -> 0` across back-to-back 429s in one burst.
+        Each congestion event also nudges shadow price `mu` upward immediately to damp bursts."""
+        with self._lock:
+            t = float(now)
+            lam, gam = self._materialize_eq_unlocked(t)
+            cap = self._cap
+            cur_cap, _src = self._effective_capacity_unlocked()
+            b = self.aimd_beta if beta is None else _clamp(beta, 0.25, 0.95)
+            retry_rate = (
+                1.0 / (max(1.0, float(cap.mean_turn_seconds)) + float(retry_after))
+                if retry_after is not None and float(retry_after) > 0.0
+                else None
+            )
+            candidates = [cur_cap]
+            if lam > 0.0:
+                candidates.append(lam)
+            if retry_rate is not None:
+                candidates.append(retry_rate)
+            should_decrease = (
+                cap.aimd_rate is None
+                or (retry_rate is not None and b * retry_rate < cap.aimd_rate)
+                or (lam > 0.0 and lam <= cap.aimd_rate)
+                or (t - cap.aimd_congestion_at >= self.tau_wake_rate)
+            )
+            if should_decrease:
+                cap.aimd_rate = max(MIN_CAPACITY_RATE, b * min(candidates))
+                cap.aimd_congestion_at = t
+            cap.aimd_updated_at = t
+            cap.congestion_count += 1
+            congestion_step = min(0.25, max(0.05, 2.0 * self.threshold_gain))
+            self._eq.threshold = _clamp(
+                max(gam, self.threshold_min) + congestion_step,
+                self.threshold_min,
+                self.threshold_max,
+            )
             if persist:
                 self.persist(now=t)
             return self.equilibrium_state(t)

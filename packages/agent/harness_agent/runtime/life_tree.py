@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import fnmatch
 import json
 from pathlib import Path
+import re
 import threading
 import traceback
 
@@ -19,6 +20,7 @@ from harness_agent.tree.reactions import (
     TickResult,
     is_executable_skill_row,
 )
+from harness_agent.world.model import MOST
 
 
 def _dispatcher_of(obj_or_tree) -> ModulatedTreeDispatcher | None:
@@ -204,33 +206,42 @@ class _LifeTreeMixin:
         self._tick()
 
     def _watch_external_writes(self) -> None:
-        """Hear this identity's settings writes made elsewhere in the process (a settings page):
-        each one queues a single look."""
-        if getattr(self, "_external_watcher", None):
+        """Hear this identity's settings writes and spending charges made elsewhere in the
+        process (a settings page, a turn's model call): each one queues a single look."""
+        if getattr(self, "_external_watchers", None):
             return
         import weakref
 
+        from harness.sdk import spending
         from harness_agent.memory import state as state_module
 
         me = weakref.ref(self)
         home = Path(self.identity.directory).resolve()
+        targets = {home, (home / "usage").resolve()}
 
-        def on_settings(directory):
+        def heard(directory, unsubscribe):
             life = me()
             if life is None or life.closing.is_set():
-                state_module.remove_settings_listener(on_settings)
+                unsubscribe()
                 return
             try:
-                if Path(directory).resolve() == home:
+                if Path(directory).resolve() in targets:
                     life._external_look()
             except Exception:
                 pass
 
+        def on_settings(directory):
+            heard(directory, lambda: state_module.remove_settings_listener(on_settings))
+
+        def on_charge(directory):
+            heard(directory, lambda: spending.remove_charge_listener(on_charge))
+
         state_module.add_settings_listener(on_settings)
-        self._external_watcher = on_settings
+        spending.add_charge_listener(on_charge)
+        self._external_watchers = (on_settings, on_charge)
 
     def _external_look(self) -> None:
-        """One coalesced look after state changed outside the loop (modes, pauses, a review that is over)."""
+        """One coalesced look after state changed outside the loop (modes, pauses, spending)."""
         if self.closing.is_set() or self._loop_external_pending.is_set():
             return
         self._loop_external_pending.set()
@@ -269,17 +280,66 @@ class _LifeTreeMixin:
         due = [t for t in self._loop_wake_clocks(now).values() if t is not None and t > now]
         return min(due) if due else None
 
+    @staticmethod
+    def _extract_retry_after_seconds(error: BaseException | str | None) -> float | None:
+        """Extract an explicit provider retry/reset interval (seconds) when present."""
+        if isinstance(error, BaseException):
+            raw_attr = getattr(error, "retry_after", None)
+            if isinstance(raw_attr, (int, float)) and float(raw_attr) > 0.0:
+                return float(raw_attr)
+        text = str(error or "")
+        if not text:
+            return None
+        m = re.search(r"retry[-_ ]?after\s*[:=]\s*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
+        if m:
+            val = float(m.group(1))
+            return val if val > 0.0 else None
+        m = re.search(
+            r"(?:try again|retry|wait|reset)\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds|m|min|mins|minutes|h|hr|hrs|hours)\b",
+            text,
+            re.IGNORECASE,
+        )
+        if m:
+            val = float(m.group(1))
+            unit = m.group(2).lower()
+            mult = 3600.0 if unit.startswith("h") else (60.0 if unit.startswith("m") else 1.0)
+            return val * mult if val > 0.0 else None
+        return None
+
     def _quota_facts(self, now: float, *, read_only: bool = False) -> dict:
         """What is left of the model's quota, for the blackboard: the three numbers the world's model gives
         (`harness_agent.world.Remaining`). They also bound how often it wakes of its own accord."""
         left = self.world_model.remaining()
         if not read_only:
-            self.tree.dynamics.sync_capacity(now, executions=left.executions, per_hour=left.per_hour)
+            dynamics = self.tree.dynamics
+            dynamics.sync_capacity(
+                now,
+                executions=None if left.executions >= MOST else left.executions,
+                per_hour=left.per_hour,
+                recent_turn_seconds=self._recent_call_seconds() if dynamics.no_turn_measured() else (),
+            )
         return {"quota_left": left.left, "quota_executions": left.executions, "quota_per_hour": left.per_hour}
+
+    def _recent_call_seconds(self) -> list[float]:
+        try:
+            return [float(row.get("seconds") or 0.0) for row in self.identity.account().calls()]
+        except (OSError, ValueError):
+            return []
 
     def _record_capacity_turn_metrics(self, started: float) -> None:
         now = float(self.clock())
         self.tree.dynamics.record_turn_metrics(now, duration_seconds=max(1.0, now - float(started)))
+
+    def _record_capacity_congestion(self, error: BaseException | str | None, *, now: float | None = None) -> None:
+        dynamics = getattr(getattr(self, "tree", None), "dynamics", None)
+        fn = getattr(dynamics, "record_congestion", None)
+        if not callable(fn):
+            return
+        ts = float(self.clock()) if now is None else float(now)
+        try:
+            fn(ts, retry_after=self._extract_retry_after_seconds(error), persist=True)
+        except Exception:
+            pass
 
     def _loop_wake_clocks(self, now: float) -> dict[str, float | None]:
         """Every time-driven clock of the life loop at `now` (strictly-future instants only)."""

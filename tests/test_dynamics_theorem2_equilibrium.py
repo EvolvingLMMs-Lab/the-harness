@@ -42,6 +42,7 @@ for _p in (
         sys.path.insert(0, _p)
 
 from harness_agent.tree.dynamics import (  # noqa: E402
+    DEFAULT_AIMD_BETA,
     DEFAULT_SERIAL_CAPACITY_RATE,
     DEFAULT_TAU_WAKE_RATE,
     DEFAULT_THRESHOLD_GAIN,
@@ -677,7 +678,7 @@ class PersistenceAndCompatibilityTests(TestCase):
         self.assertGreater(dyn.next_threshold_crossing("x", now=now, threshold=None), busy)
 
 
-class KKTPhysicalCapacityTests(TestCase):
+class KKTPhysicalCapacityAndAIMDTests(TestCase):
     def test_no_hardcoded_three_per_hour_constant_in_dynamics_module(self):
         import harness_agent.tree.dynamics as dyn_mod
 
@@ -702,11 +703,51 @@ class KKTPhysicalCapacityTests(TestCase):
         eq_out = dyn.sync_capacity(t + 120.0, executions=0, per_hour=0.5)
         self.assertAlmostEqual(eq_out["lambda_cap"] * 3600.0, 0.5, places=6)
         # No limit: what bounds it is that turns run one after another.
-        eq_unlim = dyn.sync_capacity(t + 180.0, executions=999, per_hour=999.0)
+        eq_unlim = dyn.sync_capacity(t + 180.0, executions=None)
         self.assertEqual(eq_unlim["binding_source"], "serial")
         self.assertAlmostEqual(eq_unlim["lambda_cap"], 1.0 / DEFAULT_TURN_SECONDS, places=12)
 
-    def test_a_life_wires_the_quota_and_the_turn_duration(self):
+    def test_subscription_aimd_discovers_unknown_hidden_rate_limits_across_tiers(self):
+        def simulate_hidden_tier(hidden_per_hour: float) -> dict[str, float]:
+            hidden_rate = hidden_per_hour / 3600.0
+            dyn = CognitiveDynamics(path=None, initial_turn_seconds=20.0)
+            t = 100_000.0
+            accepted = 0
+            throttled = 0
+            # 120h simulated subscription run where demand wants up to 40/h (every 90s)
+            for step in range(4_800):
+                t += 90.0
+                eq = dyn.equilibrium_state(t)
+                # Demand branch with drive 1.15 competes against live threshold gamma(t)
+                if 1.15 < eq["gamma"]:
+                    continue
+                after = dyn.record_wake(t, woke=True, persist=False)
+                if after["lambda"] > hidden_rate:
+                    dyn.record_congestion(t, persist=False)
+                    throttled += 1
+                else:
+                    dyn.record_turn_metrics(t, duration_seconds=20.0, persist=False)
+                    accepted += 1
+            final = dyn.equilibrium_state(t)
+            return {
+                "aimd_per_hour": final["lambda_cap"] * 3600.0,
+                "binding": final["binding_source"],
+                "accepted_per_hour": accepted / 120.0,
+                "throttled": throttled,
+            }
+
+        pro = simulate_hidden_tier(5.0)
+        max_tier = simulate_hidden_tier(18.0)
+        self.assertEqual(pro["binding"], "aimd")
+        self.assertEqual(max_tier["binding"], "aimd")
+        # Both tiers self-discover their hidden capacity without any hardcoded rate constant
+        self.assertGreater(pro["aimd_per_hour"], 0.4 * 5.0)
+        self.assertLessEqual(pro["aimd_per_hour"], 1.1 * 5.0)
+        self.assertGreater(max_tier["aimd_per_hour"], 2.0 * pro["aimd_per_hour"])
+        self.assertLessEqual(max_tier["aimd_per_hour"], 1.1 * 18.0)
+        self.assertGreater(max_tier["accepted_per_hour"], 2.0 * pro["accepted_per_hour"])
+
+    def test_a_life_wires_the_quota_the_turn_duration_and_429_aimd(self):
         import os
         from unittest.mock import patch
         from harness_agent.memory import state as agent_state
@@ -732,5 +773,24 @@ class KKTPhysicalCapacityTests(TestCase):
                     now_box[0] += 45.0
                     life._record_capacity_turn_metrics(started)
                     self.assertAlmostEqual(life.tree.dynamics._cap.mean_turn_seconds, 45.0, places=6)
+
+                    # A real 429 error with retry-after triggers AIMD congestion backoff & persists
+                    life.tree.dynamics.record_wake(now_box[0], woke=True, persist=True)
+                    life._record_capacity_congestion(
+                        RuntimeError("Provider HTTP 429: rate limit exceeded; retry-after: 120"),
+                        now=now_box[0],
+                    )
+                    eq_429 = life.tree.dynamics.equilibrium_state(now_box[0])
+                    self.assertEqual(eq_429["binding_source"], "aimd")
+                    expected_cap = DEFAULT_AIMD_BETA * min(
+                        1.0 / 45.0,
+                        life.tree.dynamics._eq.wake_rate,
+                        1.0 / (45.0 + 120.0),
+                    )
+                    self.assertAlmostEqual(eq_429["lambda_cap"], expected_cap, places=9)
+                    # Survives reload from disk
+                    reloaded = CognitiveDynamics(path=life.tree.dynamics_path)
+                    self.assertEqual(reloaded.equilibrium_state(now_box[0])["binding_source"], "aimd")
+                    self.assertAlmostEqual(reloaded.equilibrium_state(now_box[0])["lambda_cap"], expected_cap, places=9)
                 finally:
                     life.close()

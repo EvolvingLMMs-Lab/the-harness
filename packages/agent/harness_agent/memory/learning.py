@@ -1448,7 +1448,6 @@ class Learning:
                         self._bg_stopping = False
                 try:
                     self.life.chats.notify()
-                    self.life._external_look()  # what waited for it to be over
                 except Exception:
                     pass
 
@@ -1493,7 +1492,6 @@ class Learning:
                         self._bg_stopping = False
                 try:
                     self.life.chats.notify()
-                    self.life._external_look()  # what waited for it to be over
                 except Exception:
                     pass
 

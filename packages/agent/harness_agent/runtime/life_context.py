@@ -24,6 +24,7 @@ from harness_agent.runtime.session import (
 )
 from harness_agent.runtime.worker import WORKER_ALLOWED_LIFE_TOOLS
 from harness_agent.tree.reactions import PRIVATE_CONTEXT_PROVIDERS, extract_matched_condition
+from harness_agent.world.model import MOST
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Job
@@ -552,6 +553,10 @@ class _LifeContextMixin:
             )
         if provider == "budget":
             left = self.world_model.remaining()
+            if left.executions >= MOST:     # no limit: there is nothing to go by but what was spent
+                if not self.identity.budget_available():
+                    return "Daily dollar budget tracking is unavailable (ACP)."
+                return f"No daily budget limit is set (${self.identity.account().day()['cost_usd']:.2f} spent today)."
             return (
                 f"Quota of the model: {left.left}% left, about {left.executions} executions; "
                 f"about {left.per_hour:g} come back an hour."

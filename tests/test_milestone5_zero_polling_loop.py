@@ -322,6 +322,15 @@ class ZeroPollingLoopTests(unittest.TestCase):
         self.assertLess(life.looks[n] - t0, 0.3)
         self.assertEqual(life.loop_idle_wakeups, 0)
 
+    def test_spending_charge_elsewhere_gets_one_look(self):
+        life = self._life(name="charge-look")
+        self._settle_asleep(life, beyond=6.0)
+        n = len(life.looks)
+        t0 = life.clock()
+        threading.Thread(target=lambda: self._charge(Identity(life.identity.id))).start()
+        self.assertTrue(_wait(lambda: len(life.looks) > n, timeout=2), "a charge went unheard")
+        self.assertLess(life.looks[n] - t0, 0.3)
+
     def test_another_identitys_writes_are_not_heard(self):
         life = self._life(name="hears-only-itself")
         self._settle_asleep(life, beyond=6.0)

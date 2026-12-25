@@ -3835,6 +3835,8 @@ class Life(
                             elif not res_dict.get("error") and not res_dict.get("interrupted") and not res_dict.get("out_of_quota"):
                                 self._clear_fault_backoff(chat, force=(job.kind == "owner"))
                                 self._record_capacity_turn_metrics(started)
+                            elif res_dict.get("error") and classify_error(res_dict.get("error"))[0] == "rate_limit":
+                                self._record_capacity_congestion(res_dict.get("error"))
                             if not res_dict.get("out_of_quota") and job.kind != "compact":
                                 if not res_dict.get("review_only"):
                                     self._logged(chat, job, started, job.result)
@@ -3878,6 +3880,8 @@ class Life(
                         "error_kind": err_kind,
                         "error_recoverable": err_recoverable,
                     }
+                    if err_kind == "rate_limit":
+                        self._record_capacity_congestion(error)
                     if job.kind == "wake":
                         now_ts = self.clock()
                         self._fault_backoff_chat = chat

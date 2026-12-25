@@ -143,6 +143,7 @@ class TestInitialOrientationIsolation(unittest.TestCase):
                 commons_space=commons,
             )
         )
+        life.world_model.change(limit=3)
         life.calendar.add("Kickoff", "2026-12-07T11:00", until="2026-12-07T12:00", kind="task", by="owner")
         life.intend(MAIN, {"what": "check project notes", "kind": "idea", "status": "incubating"})
 
@@ -216,6 +217,7 @@ class TestInitialOrientationIsolation(unittest.TestCase):
                 commons_space=commons,
             )
         )
+        life.world_model.change(limit=3)
 
         # (a) event=None, intention.due, turn.settled all match `wake_spaces_context`
         for label, ev in (
