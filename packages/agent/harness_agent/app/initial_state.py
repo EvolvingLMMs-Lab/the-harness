@@ -7,7 +7,7 @@ from typing import Any
 
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT
-from harness_agent.app.component import NOBODY, Component, having
+from harness_agent.app.component import NOBODY, Component, InitialAgent, having
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.app.group_chat import GROUP_CHAT
 from harness_agent.app.moments import MOMENTS
@@ -18,8 +18,9 @@ from harness_agent.world.backends import Native, NoSuchObject
 from harness_agent.world.objects import World
 
 APP = "App"
-AGENT = "Agent"
+AGENT = InitialAgent.name
 STORAGE = "app"  # what the storage of the components is attached to a world as
+AGENT_STORAGE = "agent"  # the storage of the top level that holds an `InitialAgent`
 
 # The components of the App, in the order they are created. One is added by its file and a line here.
 COMPONENTS: tuple[Component, ...] = (
@@ -50,8 +51,8 @@ def run(me, arguments):
 """
 
 
-def natives(components: Iterable[Component] = COMPONENTS) -> dict[str, Native]:
-    """The functions behind the native programs of the components, by name, for `ObjectStore`."""
+def natives(components: Iterable[Component | InitialAgent] = COMPONENTS) -> dict[str, Native]:
+    """The functions behind the native programs of the components, or of the Agent, by name, for `ObjectStore`."""
     found: dict[str, Native] = {}
     for component in components:
         for name, function in component.natives.items():
@@ -61,10 +62,13 @@ def natives(components: Iterable[Component] = COMPONENTS) -> dict[str, Native]:
     return found
 
 
-def create_initial_objects(world: World, components: Iterable[Component] = COMPONENTS) -> None:
+def create_initial_objects(world: World, components: Iterable[Component] = COMPONENTS,
+                           agent: InitialAgent | None = None) -> None:
     """Give a world that has not begun its initial objects: the App, at which external events enter, with its
     components, and the Agent. An `ObjectStore` with the `natives` of the components is attached to the world as
-    `STORAGE`. In a world that has them already this does nothing."""
+    `STORAGE`. With an `agent` a second one, with `natives([agent])`, is given to the world as `AGENT_STORAGE` in
+    `top_level`, and holds the Agent and what is created in it; without, the Agent is an object with no content.
+    A world is opened with the same storages every time. In a world that has these objects already this does nothing."""
     if world.begun() or _has_app(world):
         return
     components = tuple(components)
@@ -74,7 +78,10 @@ def create_initial_objects(world: World, components: Iterable[Component] = COMPO
         state.external_events_enter_at(app)
         for component in components:
             state.create(app, component.name, component.content(app.id))
-        state.create(None, AGENT)
+        if agent is None:
+            state.create(None, AGENT)
+        else:
+            state.create(None, AGENT, agent.content(app.id), stored_in=AGENT_STORAGE)
 
 
 def _app_content(components: tuple[Component, ...]) -> dict[str, Any]:

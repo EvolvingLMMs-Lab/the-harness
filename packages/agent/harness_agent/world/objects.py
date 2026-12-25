@@ -115,7 +115,8 @@ class World:
     stays unfinished. That one, and one that a crash kept from being noted as taken, is handed over again when a
     world opened with `go_on` begins, so an execution can be handed over twice: its number tells that it is
     the same. One that was taken and has not ended when the world is closed is not handed over again: `unfinished`
-    gives it, the same as before, and the code outside goes on with it or ends it. Only one opening of a world at a time may have it.
+    gives it, the same as before, and the code outside goes on with it or ends it. Only one opening of a world at a
+    time may have `go_on`.
 
     What begins with an underscore changes the world or serves an execution. It is for this package alone.
     """
@@ -458,7 +459,8 @@ class World:
             except Exception:  # the next change begins with undoing it
                 _LOG.exception("%r is not yet as it was", name)
 
-    def _create(self, container: WorldObject | None, name: str, content: Mapping[str, Any]) -> WorldObject:
+    def _create(self, container: WorldObject | None, name: str, content: Mapping[str, Any],
+                stored_in: str | None = None) -> WorldObject:
         _check_name(name)
         if not isinstance(content, Mapping):
             raise Refused("the content of an object is named fields")
@@ -477,6 +479,8 @@ class World:
             raise Refused(f"the name {name!r} is not valid text")
         reasons = []
         for backend, storage in self._top_level_storages():  # it is stored by the first that can hold it
+            if stored_in not in (None, backend):
+                continue
             try:
                 return WorldObject(self._id, backend, storage.create(storage.top, name, content))
             except Refused as err:
@@ -898,9 +902,14 @@ class InitialState:
             raise Refused("the initial state is complete")
         return self._world
 
-    def create(self, container: WorldObject | None, name: str, content: Mapping[str, Any] | None = None) -> WorldObject:
-        """Create an object."""
-        return self._changing()._create(container, name, {} if content is None else content)
+    def create(self, container: WorldObject | None, name: str, content: Mapping[str, Any] | None = None, *,
+               stored_in: str | None = None) -> WorldObject:
+        """Create an object. One of the top level can be `stored_in` a backend of `top_level`, by its name, and with
+        it all that is ever created in the object."""
+        world = self._changing()
+        if stored_in is not None and (container is not None or stored_in not in world._top_level):
+            raise Refused(f"no storage of the top level is named {stored_in!r}")
+        return world._create(container, name, {} if content is None else content, stored_in)
 
     def attach(self, obj: WorldObject, backend: str) -> None:
         """From now on the components of an object are those that a backend gives, one of `attached` by its name:

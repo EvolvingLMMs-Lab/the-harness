@@ -202,8 +202,8 @@ class WorldStore:
                     self._db.execute("CREATE TABLE unfinished (number INTEGER PRIMARY KEY REFERENCES executions (number), "
                                      "value TEXT NOT NULL, handed_over INTEGER NOT NULL DEFAULT 0)")
                     # What they changed after their program returned: each object once for each way.
-                    self._db.execute("CREATE TABLE changed_later (execution INTEGER NOT NULL, how TEXT NOT NULL, object TEXT NOT NULL, "
-                                     "path TEXT NOT NULL, UNIQUE (execution, object, how))")
+                    self._db.execute("CREATE TABLE changed_later (execution INTEGER NOT NULL, how TEXT NOT NULL, "
+                                     "object TEXT NOT NULL, path TEXT NOT NULL, UNIQUE (execution, object, how))")
                     # A number is never given twice, so it tells one value from every other.
                     self._db.execute("CREATE TABLE outgoing (number INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)")
                     self._db.execute(f"PRAGMA user_version={self.FORMAT}")
@@ -321,12 +321,14 @@ class WorldStore:
         self._db.execute("UPDATE executions SET record = ? WHERE number = ?", (text, number))
 
     def record_changed(self, number: int, how: str, object: str, path: str) -> None:
-        self._db.execute("INSERT OR IGNORE INTO changed_later VALUES (?, ?, ?, ?)", (number, how, json.dumps(object), json.dumps(path)))
+        self._db.execute("INSERT OR IGNORE INTO changed_later VALUES (?, ?, ?, ?)",
+                         (number, how, json.dumps(object), json.dumps(path)))
 
     def changed_later(self, number: int) -> list[tuple[str, str, str]]:
         """What an execution changed after its program returned: how, the id of the object and its path."""
         with self._lock:
-            rows = self._db.execute("SELECT how, object, path FROM changed_later WHERE execution = ? ORDER BY rowid", (number,)).fetchall()
+            rows = self._db.execute("SELECT how, object, path FROM changed_later WHERE execution = ? ORDER BY rowid",
+                                    (number,)).fetchall()
         return [(how, json.loads(id), json.loads(path)) for how, id, path in rows]
 
     def keep_unfinished(self, number: int, value: str) -> None:

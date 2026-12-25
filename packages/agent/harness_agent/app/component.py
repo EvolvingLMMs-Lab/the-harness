@@ -1,10 +1,11 @@
-"""How a component of the App is written: a file with one `Component`, listed in `initial_state.COMPONENTS`."""
+"""How the objects a world begins with are written: a component of the App is a file with one `Component`, listed in
+`initial_state.COMPONENTS`; the Agent is one `InitialAgent`."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from harness_agent.world.backends import Native
 
@@ -49,3 +50,16 @@ class Component:
     content: Callable[[str], dict[str, Any]]
     receive: str
     natives: Mapping[str, Native] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class InitialAgent:
+    """The Agent when a world begins.
+
+    `content` and `natives` are as for a `Component`, the names of the natives beginning with `Agent.`. A startup can
+    have the object wait for external events, which it is told of as `Component.receive` says, and for the clock.
+    """
+
+    content: Callable[[str], dict[str, Any]]
+    natives: Mapping[str, Native] = field(default_factory=dict)
+    name: ClassVar[str] = "Agent"
