@@ -100,8 +100,14 @@ class AgentCase(TalkCase):
 class SaidTests(AgentCase):
     def test_a_message_is_answered_by_the_agent(self):
         mind, before = self.ada.given_ask, self.old_side(self.ada)
-        mind.answer = answers("hello back")
-        handler = Handler()
+        answer, handler = answers("hello back"), Handler()
+
+        def shown_first(context, *given):
+            # The frontend is given how it is and not each change: the wake goes on until it was shown that it does.
+            until(lambda: any(payload["busy"] for payload in handler.payloads))
+            return answer(context, *given)
+
+        mind.answer = shown_first
         thread = threading.Thread(target=host.api["stream"](self.server, {"identity": "ada"}), args=(handler,), daemon=True)
         thread.start()
         self.assertTrue(until(lambda: handler.payloads))
