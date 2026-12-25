@@ -203,6 +203,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_agent_app_calendar",
     "test_agent_app_showcase",
     "test_agent_app_tasks",
+    "test_life_world",
     "test_world_sandbox",
 )
 
