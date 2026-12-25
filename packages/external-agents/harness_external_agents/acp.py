@@ -222,6 +222,9 @@ class Peer:
                 result.set_exception(RuntimeError(problem))
             self.process.stdout.close()
             self.lost(problem)
+            # A process that ended by itself is still to be waited for, or it stays as one that has ended and is kept.
+            with suppress(subprocess.TimeoutExpired, OSError):
+                self.process.wait(5)
 
     def close(self):
         with self.lock:
