@@ -33,6 +33,11 @@ def calls_in(given):
     return [entry for entry in given if entry["from"] == "call"]
 
 
+def cause_in(given):
+    """What a node wrote of what caused the wake. It is the last that is written before the model is woken."""
+    return [entry["text"] for entry in given if entry["from"] == "node"][-1]
+
+
 def one_after_another(*calls):
     """The model asks for these, each when it has what came of the one before, and then for no more."""
     def answer(given, _stopped):
@@ -69,9 +74,10 @@ class ContextTests(WakeCase):
         self.assertEqual(len(self.stand_in.asked), 1)
         [given] = self.stand_in.asked
         written = [one for one in self.w.executions(tick.number) if one.program.startswith("write") and one.object == self.agent]
-        self.assertEqual([(one.cause.number, one.program) for one in written], [(tick.number, "write_facts"), (tick.number, "write_cause")])
-        self.assertEqual(given, [{"from": "node", "text": one.result} for one in written])
-        for fact in ("Agent", "/Agent", self.FAR, "path", "program", "arguments"):
+        self.assertEqual([(one.cause.number, one.program) for one in written], [(tick.number, "write_facts"), (tick.number, "write_wakes"), (tick.number, "write_cause")])
+        self.assertEqual(given, [{"from": "node", "text": one.result} for one in written if one.result])
+        for fact in ("Agent", "/Agent", self.FAR, "path", "program", "arguments", "reached only by programs that are called with `call`",
+                     "reaches no participant", "As this is written the clock of the world shows 1000000 seconds since the epoch, 1970-01-1"):
             self.assertIn(fact, given[0]["text"])
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", given[1]["text"])
         self.assertEqual(self.contexts(), {})
@@ -123,7 +129,7 @@ class ContextTests(WakeCase):
         self.assertEqual(self.contexts(), {})
 
     def test_the_facts_say_nothing_of_what_is_to_be_done(self):
-        for text in (context.FACTS, context.CAUSED):
+        for text in (context.FACTS, context.CAUSED, context.GO_ON, context.GOES_ON):
             self.assertIsNone(re.search(r"\b(should|must|please|remember|don't|do not|never|always|try|have to|need to|make sure|you|your|owner|master|user)\b", text, re.I))
             self.assertIsNone(re.search("应该|请|必须|记得|不要|务必|需要|主人|用户", text))
 
@@ -153,7 +159,7 @@ class CallTests(WakeCase):
         self.assertEqual(self.steps(last), [
             ("/App", "receive"), ("/App/probe", "receive"), ("/Agent", "tick"), ("/Agent", "measure"), ("/Agent/blackboard", "write"),
             ("/Agent", "trigger"), ("/Agent/blackboard", "read"), ("/Agent/memory", "record"), (FIRST + "/1", "trigger"),
-            ("/Agent", "write_facts"), ("/App/chat", "accounts"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "wake"),
+            ("/Agent", "write_facts"), ("/App/chat", "accounts"), ("/Agent", "write_wakes"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "wake"),
             ("/Agent", "conclude"), ("/Agent/behavior_tree", "grow"), (FIRST, "read"), (FIRST + "/1", "read"), (FIRST, "insert"),
             (FIRST + "/1", "settle"), ("/Agent/memory/1", "complete")])
         self.assertEqual(self.sent, [])
@@ -234,7 +240,7 @@ class TopLevelTests(WakeCase):
         seen = []
 
         def answer(given, _stopped):
-            if "external event probe/a" not in given[1]["text"]:
+            if "external event probe/a" not in cause_in(given):
                 return Reply()
             seen.append(calls_in(given))
             return Reply([call("/Agent", "move", step="App"), call("chat", "send", participant=ADA, content={"text": "from here"}),
@@ -279,9 +285,38 @@ class TogetherTests(WakeCase):
         one, two, again = self.stand_in.asked
         self.assertIn("test:ada", str(one))
         self.assertNotIn("test:bob", str(one) + str(again))
-        self.assertNotIn("test:ada", str(two))
+        self.assertNotIn("test:ada", cause_in(two))
+        self.assertNotIn("of the first", str(two))
+        self.assertNotIn("in progress", str(one))
+        begun = "- begun at 1000000 seconds since the epoch, 1970-01-1"
+        self.assertEqual([entry["text"].splitlines()[0] for entry in two], [
+            "This is a wake of the object Agent, whose path is /Agent, in a world of objects. Its current location is /a/b/c/d/e/f/g/h/i/j/k.",
+            "Other wakes of /Agent that are still in progress as this is written:", cause_in(two)])
+        [_, goes_on] = two[1]["text"].splitlines()
+        self.assertTrue(goes_on.startswith(begun) and goes_on.endswith(", caused by: external event chat/message, about /App/chat/test:ada/1"), goes_on)
+        self.assertNotIn("in progress", str(self.blackboard()))
         self.assertEqual((again[:2], self.content(again[2]["result"])["text"]), (one, "of the first"))
         self.assertEqual((self.ended[-1], self.ended[-1].ended, self.contexts()), (first, "done", {}))
+        self.message("three")
+        self.settled()
+        self.assertNotIn("in progress", str(self.stand_in.asked[-1]))
+
+    def test_every_wake_that_goes_on_is_named_whatever_caused_it(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.stand_in.answer = lambda given, stopped: release.wait(20) and Reply()
+        self.message("one")
+        self.world_clock.now += 60
+        self.happen("a")
+        self.world_clock.now += initial.CLOCK_INTERVAL
+        self.w.event_occurred(CLOCK_EVENT)
+        third = self.stand_in.asked[-1]
+        self.assertEqual([line.partition(", caused by: ")[::2] for line in third[1]["text"].splitlines()[1:]], [
+            (f"- begun at {context._clock(1_000_000.0)}", "external event chat/message, about /App/chat/test:ada/1"),
+            (f"- begun at {context._clock(1_000_060.0)}", "external event probe/a")])
+        release.set()
+        self.settled()
+        self.assertEqual(self.contexts(), {})
 
     def test_events_occur_during_a_wake(self):
         self.add(leaf("ok", "event", happens("b")))

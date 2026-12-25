@@ -146,7 +146,8 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _determine(me: Any, arguments: dict[str, Any]) -> None:
-    """The `condition` of a `node` is determined anew."""
+    """The `condition` of a `node` is determined anew. Or it is of a world that began with an earlier version, and gets the calls `before` it wakes
+    the model that it has now; this Agent gets the programs that these call."""
     only_in(me, me.id(), TICK, WAKE)
     me.call(arguments["node"], "determine", {"condition": arguments["condition"]})
 
@@ -158,6 +159,14 @@ def _split(me: Any, arguments: dict[str, Any]) -> None:
 
 
 def _wake(me: Any, arguments: dict[str, Any]) -> None:
+    if "before" in arguments:
+        own = me.content()
+        new = {call["program"] for call in arguments["before"]} & set(context.PROGRAMS) - set(own["programs"])
+        if new:
+            me.change(own | {"programs": own["programs"] | {name: native(f"Agent.{name}") for name in new},
+                             "permissions": own["permissions"] | {name: only(me.id()) for name in new}})
+        me.call(arguments["node"], "determine", {"before": arguments["before"]})
+        return
     """Begin a wake, with the context that the node has written."""
     tick = only_in(me, me.id(), TICK)
     me.change(context.take(me.content(), tick, me.execution()["number"]))

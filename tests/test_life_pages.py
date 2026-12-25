@@ -55,7 +55,7 @@ class PagesTests(AgentCase):
 
     def test_it_grows_and_changes_with_a_message(self):
         before = self.ask("behavior_tree")
-        self.ada.given_ask.answer = lambda context, _call, _stopped: Reply([asked("/Agent/memory", "create", text="they said hello")] if len(context) == 2 else [])
+        self.ada.given_ask.answer = lambda context, _call, _stopped: Reply([asked("/Agent/memory", "create", text="they said hello")] if all(entry["from"] == "node" for entry in context) else [])
         self.say("hello")
         self.settled(self.ada)
         after = self.ask("behavior_tree")
@@ -75,7 +75,7 @@ class PagesTests(AgentCase):
         self.assertEqual(self.everything(self.ada), still)
 
     def test_the_memory(self):
-        self.ada.given_ask.answer = lambda context, _call, _stopped: Reply([asked("/Agent/memory", "create", text="The Red umbrella")] if len(context) == 2 else [])
+        self.ada.given_ask.answer = lambda context, _call, _stopped: Reply([asked("/Agent/memory", "create", text="The Red umbrella")] if all(entry["from"] == "node" for entry in context) else [])
         self.say("hello")
         self.settled(self.ada)
         still, ticks = self.everything(self.ada), len(self.records(self.ada, program="tick"))
@@ -169,7 +169,7 @@ class BeginningTests(AgentCase):
     def test_without_a_text_there_is_nothing_more(self):
         life = self.begun_as("cy")
         self.assertEqual([row for row in self.ask("memory", identity="cy", limit=100)["records"] if "text" in row], [])
-        self.assertEqual([call["program"] for call in self.ask("behavior_tree", identity="cy")["nodes"][-1]["action"]["before"]], ["write_facts", "write_cause"])
+        self.assertEqual([call["program"] for call in self.ask("behavior_tree", identity="cy")["nodes"][-1]["action"]["before"]], ["write_facts", "write_wakes", "write_cause"])
         self.assertEqual(len(self.said_to(life)), 2)
 
     def test_a_record_that_is_not_there_keeps_nobody_from_waking(self):
@@ -265,7 +265,7 @@ class LeftOverTests(AgentCase):
         life = self.service.life("cy")
         self.settled(life)
         life.given_ask.answer = lambda context, _call, _stopped: Reply(
-            [asked(CHAT, "read", participant=ON_HOST), asked("/Agent/memory", "find")] if len(context) == 2 else [])
+            [asked(CHAT, "read", participant=ON_HOST), asked("/Agent/memory", "find")] if all(entry["from"] == "node" for entry in context) else [])
         self.ask("say", identity="cy", text="hello")
         self.settled(life)
         for route in ("life", "chats", "chat", "behavior_tree", "blackboard", "memory", "settings", "usage", "calendar", "tasks", "showcase", "places", "pulse"):

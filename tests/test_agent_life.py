@@ -104,10 +104,12 @@ class QQTests(TestCase):
 
         def answer(context, _call, _stopped):
             """To the message that is what the wake is about, once."""
+            if any(entry["from"] == "call" for entry in context):
+                return Reply()
             about = context[-1]["text"]
             for path, component, who in (("/App/group_chat/qq:group%3A123/", "group_chat", {"group": {"platform": "qq", "group": "group:123"}}),
                                          ("/App/chat/qq:777/", "chat", {"participant": {"platform": "qq", "account": "777"}})):
-                if len(context) == 2 and "chat/message, " in about and path in about:
+                if "chat/message, " in about and path in about:
                     return Reply([asked(f"/App/{component}", "send", **who, content={"text": f"about {about.split(path)[1].split(',')[0]}"})])
             return Reply()
 

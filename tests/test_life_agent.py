@@ -23,6 +23,7 @@ from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life_world import NO_MODEL, UNFIT_MODEL
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.world import Model
+from test_world_agent_wake import calls_in, cause_in
 from world_entries import add, asked
 
 CHAT = "/App/chat"
@@ -33,7 +34,7 @@ def answers(text, participant=None):
     who = participant or on_host(USER)
 
     def answer(context, _call, _stopped):
-        if "external event chat/message" not in context[1]["text"]:
+        if "external event chat/message" not in cause_in(context):
             return Reply()
         done = [entry["program"] for entry in context if entry["from"] == "call"]
         return Reply([asked(CHAT, "read", participant=who)] if not done else
@@ -139,8 +140,8 @@ class SaidTests(AgentCase):
         self.addCleanup(go.set)
 
         def answer(context, call, stopped):
-            text = context[1]["text"]
-            if f"/App/{PERSON}/" in text and "external event" in text and len(context) == 2:
+            text = cause_in(context)
+            if f"/App/{PERSON}/" in text and "external event" in text and not calls_in(context):
                 number = text.split(f"/App/{PERSON}/")[1].split(",")[0]
                 return Reply([asked(f"/App/{PERSON}/{number}", "read")])
             go.wait(20)
@@ -150,9 +151,9 @@ class SaidTests(AgentCase):
         mind.answer = answer
         self.say("the first")
         self.say("the second")
-        self.assertTrue(until(lambda: sum(len(context) == 3 for context in mind.asked) == 2))
+        self.assertTrue(until(lambda: sum(len(calls_in(context)) == 1 for context in mind.asked) == 2))
         self.assertEqual(self.ask("chat")["busy"], True)
-        first, second = sorted((json.dumps(context) for context in mind.asked if len(context) == 3), key=lambda text: "the first" not in text)
+        first, second = sorted((json.dumps(context) for context in mind.asked if len(calls_in(context)) == 1), key=lambda text: "the first" not in text)
         self.assertTrue("the first" in first and "the second" not in first)
         self.assertTrue("the second" in second and "the first" not in second)
         go.set()
@@ -175,7 +176,7 @@ class SaidTests(AgentCase):
                 ("group:g", "group_chat/echo:group%3Ag", "group_chat", {"group": {"platform": "echo", "group": "group:g"}})):
             with self.subTest(thing):
                 self.ada.given_ask.answer = lambda context, _call, _stopped: Reply(
-                    [asked(f"/App/{component}", "send", **who, content={"text": f"hello {thing}"})] if len(context) == 2 and f"/App/{name}/1" in context[1]["text"] else [])
+                    [asked(f"/App/{component}", "send", **who, content={"text": f"hello {thing}"})] if not calls_in(context) and f"/App/{name}/1" in cause_in(context) else [])
                 self.ada.tell("echo", self.entry(thing, message=thing))
                 self.assertTrue(until(lambda: ("echo.send", {"text": f"hello {thing}"}, thing) in echo.did))
                 self.assertTrue(until(lambda: [state for *_, state in self.talk(self.ada, name)] == ["received", "sent"]))
@@ -312,7 +313,7 @@ class StoppedTests(AgentCase):
         for why in (NO_MODEL, UNFIT_MODEL):
             with self.subTest(why):
                 state = [why]
-                self.ada.given_ask.answer = lambda context, *_: Reply([asked("/Agent", "adjacent_objects")] if len(context) == 2 else [])
+                self.ada.given_ask.answer = lambda context, *_: Reply([asked("/Agent", "adjacent_objects")] if not calls_in(context) else [])
                 self.ada._model_state = lambda _name: state[0]
                 self.ada.identity.set_setting("model", "chosen-by-the-user")
                 own = self.ada.identity.own()

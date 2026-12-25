@@ -45,6 +45,7 @@ class AgentExecutions:
         self._lock = threading.Lock()
         self._changing = threading.RLock()  # held while thresholds change and conditions are determined anew at the end of a wake or a tick
         self._records: Records | None = None  # read when they are needed for the first time
+        self._brought = False  # whether the nodes have all the steps there are now (`_bring`)
         self._reviewed: set[str] = set()  # the leaves that were looked at in this opening of the world
         self._ahead: deque[UnfinishedExecution] = deque()  # ticks that are not walked yet
         self._walking = False
@@ -135,6 +136,7 @@ class AgentExecutions:
                 self._interrupt(execution)
                 return
             with self._changing:
+                self._bring(execution)
                 root = self._tree(execution)
             tick.situation = execution.call(".", MEASURE, {"came": execution.value, "signals": signals_asked_for(root)})
             tick.result = walk(root, tick.situation, lambda node, inside: self._triggered(tick, node, inside))
@@ -147,6 +149,29 @@ class AgentExecutions:
     @staticmethod
     def _tree(execution: UnfinishedExecution) -> Node:
         return read_tree(execution.world, execution.world.resolve(behavior_tree.NAME, execution.object))
+
+    def _bring(self, execution: UnfinishedExecution) -> None:
+        """In a world that began with an earlier version, have the first node, and those that grew and wake the model, write also which other wakes are
+        in progress. One that the model added stays as it is. That is looked at once after the world was opened."""
+        if self._brought:
+            return
+        root = self._tree(execution)
+        without = {node.path: before for node in root.each() if nodes.wakes({"kind": node.kind, "action": node.action})
+                   and (before := behavior_tree.with_wakes(node.action["before"])) is not None}
+        if without:
+            for path in ({root.children[-1].path} | self._grown(execution)) & set(without):
+                execution.call(".", DETERMINE, {"node": path, "before": without[path]})
+        self._brought = True
+
+    @staticmethod
+    def _grown(execution: UnfinishedExecution) -> set[str]:
+        """The paths of all nodes that grew, and of the parts that these were split into."""
+        world = execution.world
+        paths = {one.result for one in world.executions(object=world.resolve(behavior_tree.NAME, execution.object), program="grow") if one.result}
+        for one in world.executions(program=SPLIT):  # in their order: a part can be split again
+            if one.path in paths:
+                paths |= {change.path for change in one.changed if change.how == "created"}
+        return paths
 
     @staticmethod
     def _was_walked(execution: UnfinishedExecution) -> bool:
