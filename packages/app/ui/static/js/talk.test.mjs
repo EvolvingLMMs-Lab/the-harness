@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-    directMessages, directPage, directRoute, directStream, dispatch, groupMessages, mentionAtEnd,
+    directMessages, directPage, directRoute, directStream, seenAmong, dispatch, groupMessages, mentionAtEnd,
     newGroupPosts, plain, threadKey, unreadTotal, visibleThreads,
 } from './talk_logic.js'
 
@@ -104,6 +104,12 @@ describe('Talk conversations', () => {
         const rewound = directPage(t,{ records:[a], newest_seq:2 },7)
         assert.deepEqual(rewound.messages.map(m=>m.id),['a'])
         assert.equal(rewound.cursor,2)
+    })
+    it('keeps what was seen when messages were put before the others', () => {
+        assert.equal(seenAmong({ seen:12, earlier:0 },40),52)
+        assert.equal(seenAmong({ seen:52, earlier:40 },40),52)
+        assert.equal(seenAmong({ seen:900 },40),null)
+        assert.equal(seenAmong({ seen:null, earlier:0 },0),null)
     })
     it('subscribes once, delivers one frame at a time, and ignores the previous identity after switching', () => {
         const sources = [], seen = []

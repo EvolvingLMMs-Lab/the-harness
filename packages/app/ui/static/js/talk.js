@@ -19,7 +19,7 @@ import { modelLabel } from './models.js'
 import { roomAccess, roomPeople, roomWorkspaces, newRoomDialog, addMembersDialog, updateRoom, canAdd, removable } from './room_access.js'
 import { historyDialog } from './talk_history.js'
 import { lifeState } from './chat-state.js'
-import { plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey } from './talk_logic.js'
+import { plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, seenAmong, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey } from './talk_logic.js'
 
 const btn = (command, glyph, title) => `<button type="button" class="tk-icon" data-tk="${command}" title="${esc(title)}" aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
 const report = r => toast(r.error || r.data?.error || tt('请求失败', 'Request failed'), { error: true, fix: r.fix })
@@ -84,9 +84,9 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         return t
     }
     const save = t => {
-        const { pinned, muted, hidden, flagged, draft, seen } = t
+        const { pinned, muted, hidden, flagged, draft, seen, earlier } = t
         const reference = !t.group && draft ? t.reference : null
-        prefs.set('talk.' + t.key, { pinned, muted, hidden, flagged, draft, seen, reference })
+        prefs.set('talk.' + t.key, { pinned, muted, hidden, flagged, draft, seen, earlier, reference })
     }
     host.innerHTML = `
         <aside class="msg-side">
@@ -272,6 +272,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     const stream = directStream((id,chat,after) => agent.chatStream(id,chat,after),(t,data) => {
         if (t !== current || !visible()) return stream.pause()
+        if ((data.meta?.earlier || 0) !== t.earlier) { stream.pause(); load(t); return } // messages were put before those shown
         if (!data.records.length && !!data.live === t.live && !!data.busy === t.busy && data.state === t.state
             && data.problem?.error === t.problem?.error && (data.waiting || []).length === t.waits) return
         const page = directPage(t,data)
@@ -325,6 +326,11 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const tail = last(messages)
         t.time = tail?.time || data.room?.created || 0
         t.preview = !tail ? '' : t.group ? (tail.mine || isWave(tail) ? '' : nameOf(tail) + tt('：',': ')) + named(snippet(tail)) : snippet(tail)
+        if (!t.group) {
+            const earlier = data.meta?.earlier || 0
+            t.seen = seenAmong(t,earlier)
+            t.earlier = earlier
+        }
         if (t.seen == null) {
             const n = data.meta?.unread || 0
             const firstReply = messages.filter(m => !m.mine).slice(-n)[0]

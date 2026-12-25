@@ -284,7 +284,8 @@ class LifeChat:
             return (self._content(self.path(chat)) or {}).get("messages", 0)
 
     def meta(self, chat: str) -> dict[str, Any]:
-        """What the frontends know of a conversation besides its messages."""
+        """What the frontends know of a conversation besides its messages. `earlier` is how many of these were said before the world
+        had the conversation: when it is another number than before, each `seq` is another too."""
         with self._reading():
             path = self.path(chat)
             unread = self._unread(path)
@@ -292,7 +293,8 @@ class LifeChat:
                 about = {"kind": "main", "title": "Main conversation"} | self._life.chats.meta()
             else:
                 about = {"kind": "place", **self._called_there(path)}
-        return about | {"unread": len(unread), "last_unread_seq": unread[-1] if unread else None}
+            earlier = (self._content(path) or {}).get("earlier", 0)
+        return about | {"unread": len(unread), "last_unread_seq": unread[-1] if unread else None, "earlier": earlier}
 
     def _called_there(self, path: str) -> dict[str, Any]:
         """The platform and the name of a participant or a group."""

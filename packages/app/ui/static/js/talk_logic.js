@@ -134,6 +134,12 @@ export function unreadTotal(threads) {
     return threads.reduce((sum, t) => sum + (t.hidden || t.muted ? 0 : unread(t)), 0)
 }
 
+// Each seq is another once messages were put before those there were (`earlier`: how many), so what was seen last has another one too. One that
+// was kept without that number is of a version that counted otherwise: null, as if nothing was kept.
+export function seenAmong(thread, earlier) {
+    return thread.seen == null || thread.earlier == null ? null : thread.seen + earlier - thread.earlier
+}
+
 export function newGroupPosts(messages, seen) {
     return messages.filter(m => !m.mine && m.seq > seen)
 }

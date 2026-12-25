@@ -196,6 +196,10 @@ class AgentChat:
     def _apply(self, payload: dict, cursor: list):
         """What an answer of `chat` or `stream` says, as records: the new messages, one that was
         not sent after all, and what goes on."""
+        meta = payload.get("meta")
+        if cursor[0] and isinstance(meta, dict):  # messages that were put before those on the screen are not said now
+            cursor[0] += int(meta.get("earlier") or 0) - int(self.meta.get("earlier") or 0)
+            self.meta["earlier"] = meta.get("earlier")
         before = cursor[0]
         for row in payload.get("records") or ():
             seq = int(row.get("seq") or 0)

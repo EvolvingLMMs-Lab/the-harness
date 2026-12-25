@@ -106,6 +106,19 @@ class MainConversationTests(TalkCase):
         self.ada.resume()
         self.assertTrue(until(lambda: self.said(following) == [("user", "later")] and conversation.waiting == []))
 
+    def test_what_was_said_before_the_world_had_it_does_not_come_after_what_is_on_the_screen(self):
+        host_ = {"platform": "harness", "account": "@user"}
+        conversation, following = self.follow()
+        conversation.send("one")
+        self.assertTrue(until(lambda: self.said(following) == [("user", "one")]))
+        then = [{"sender": host_, "content": {"text": text}, "time": 1.0, "state": "received"} for text in ("long ago", "too")]
+        self.ada.in_turn(lambda: self.ada.world_chat._keep([{"participant": host_, "messages": then}]))
+        self.assertTrue(until(lambda: self.ada.world_chat.last("main") == 3))
+        conversation.send("two")
+        self.assertTrue(until(lambda: len(self.said(following)) == 2))
+        self.settled(self.ada)
+        self.assertEqual(self.said(following), [("user", "one"), ("user", "two")])
+
     def test_why_its_model_does_not_execute_is_in_the_status_line(self):
         conversation, _ = self.follow()
         self.ada.problem = {"error": "no connection", "state": "failed"}

@@ -4,6 +4,7 @@ A conversation is `/App/chat/<participant>` (`exchange.participant_name`), a mes
 numbered from 1 in the order they were created. That is the order in which they were said, but for those that were said before the App
 had them (`KEPT`). A conversation that has such before or between others says in `order` how its messages follow each other: the first and
 the last number of messages that do so by their numbers, `[first, last]`, and then those that follow these. `place_of` and `number_at` read it.
+How many such messages there are is in `earlier`.
 
 The program `send` of the chat sends a message and `read` reads messages; both are for every object. The other programs are steps of these and
 of what the App hands in, and only the object that needs a step may call it.
@@ -203,7 +204,7 @@ def _keep(me: Any, arguments: dict[str, Any]) -> None:
         later.append((time, number))
         left -= 1
     order = _in_runs((number for _, number in merge(later[::-1], found, key=lambda one: one[0])), _first(own, left))
-    own |= {"messages": before + len(messages)} | ({} if order == [[1, before + len(messages)]] else {"order": order})
+    own |= {"messages": before + len(messages), "earlier": own.get("earlier", 0) + len(messages)} | ({} if order == [[1, before + len(messages)]] else {"order": order})
     me.change(own | ({"events": [*events, *own.get("events", ())][-exchange.EVENTS_KEPT:]} if events else {}))
 
 

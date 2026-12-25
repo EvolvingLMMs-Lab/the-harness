@@ -1,5 +1,7 @@
 ---
 agent: minor
+app: patch
+core: patch
 ---
 What an agent had before the update comes into its world once, when it goes on for the first time: what the two of you said in the main conversation, with the attachments, and what it said and was told in private chats on connected platforms, each message with its time and in the order it was said; the text of `SOUL.md`, which the model is given in each wake unless the agent has such a text already; and `USER.md` and each entry of its memory, as records that it can find. An agent that is paused or has no model gets the messages when it goes on. Other chats with an agent, groups, tool calls, thoughts, archived and proposed entries of the memory are not brought. The files stay as they are. A long conversation also opens faster.
 <!-- zh -->

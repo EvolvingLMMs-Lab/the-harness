@@ -278,6 +278,7 @@ class OnceTests(EarlierFilesCase):
         (self.folder / "world" / "world.db").write_bytes(b"this is no database" * 100)
         self.told()
         life = self.opened()
+        self.assertEqual(self.ask("chat", identity="cy")["meta"]["earlier"], 5)
         self.assertEqual([row[2] for row in self.main()], [row[2] for row in self.TEXTS] + ["now"])
         self.assertEqual([text for text, _ in self.remembered(life)][-1], "Dry humour.")
 

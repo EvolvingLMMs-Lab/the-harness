@@ -304,6 +304,14 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
     delete app.problems[chat]
     app.loaded[chat] = true
     if (got.meta) {
+        const known = app.meta[chat]
+        if (known && (got.meta.earlier || 0) !== (known.earlier || 0)) { // messages were put before those shown: read it anew
+            app.meta[chat] = got.meta
+            delete app.records[chat]; delete app.last[chat]
+            closeChatStream()
+            read({ epoch }).finally(() => { if (epoch === identityEpoch && app.chat === chat) ensureChatStream() })
+            return
+        }
         const prevTitle = (app.meta[chat] || {}).title
         app.meta[chat] = got.meta
         const hit = app.chats.find((c) => c.chat === chat)
