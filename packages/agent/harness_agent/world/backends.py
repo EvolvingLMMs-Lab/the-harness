@@ -54,7 +54,7 @@ class Backend(Protocol):
     """Storage of a tree of objects.
 
     `top` is the key of the outermost container. A container may contain very many objects, so
-    `part` finds one by name without reading the others, and `parts` yields them as they are asked
+    `component` finds one by name without reading the others, and `components` yields them as they are asked
     for.
 
     `create`, `change` and `remove` are called only between `begin` and `commit` or `rollback`. What they
@@ -67,10 +67,10 @@ class Backend(Protocol):
         """The key of the container of an object and the object's name in it; None if the object is gone.
         Never asked about `top`."""
 
-    def part(self, key: str, name: str) -> str | None:
+    def component(self, key: str, name: str) -> str | None:
         """The key of the object with this name in a container; None if there is none."""
 
-    def parts(self, key: str) -> Iterator[tuple[str, str]]:
+    def components(self, key: str) -> Iterator[tuple[str, str]]:
         """The name and key of each object a container contains, in an order that stays the same."""
 
     def content(self, key: str) -> dict[str, Any]:
@@ -88,13 +88,13 @@ class Backend(Protocol):
         """Remove an object together with everything it contains."""
 
     def programs(self, key: str) -> Mapping[str, Any]:
-        """The parts of the object's content that are there to be executed, by name: source or `Native`."""
+        """What the content holds to be executed, by name: source or `Native`."""
 
-    def access(self, key: str) -> Any:
+    def permissions(self, key: str) -> Any:
         """What the content says about who may call its programs (`programs.allows`); None if nothing."""
 
-    def position(self, key: str) -> str | None:
-        """What the content says about the object's current position: `World.TOP` or an id; None if nothing."""
+    def location(self, key: str) -> str | None:
+        """What the content says about the object's current location: `World.TOP_LEVEL` or an id; None if nothing."""
 
     def link(self, key: str) -> Any:
         """What the content of a link points to, an id; None if the object is not a link."""
@@ -118,7 +118,7 @@ class WorldStore:
     """The world's own storage: one SQLite file with the objects and the record of executions.
 
     Content is JSON. The field `programs` holds the object's programs by name, each the text of its source;
-    the field `access` says who may call them. The field `position` holds the object's current position, only
+    the field `permissions` says who may call them. The field `location` holds the object's current location, only
     while that is not its container; an object with a field `link` is a link to the object with that id.
 
     A change is one SQLite transaction. Reading writes nothing to the disk, and neither does a transaction
@@ -129,7 +129,7 @@ class WorldStore:
     """
 
     top = "0"
-    FORMAT = 3
+    FORMAT = 4
     PAGE = 256
 
     def __init__(self, file: Path | str) -> None:
@@ -230,13 +230,13 @@ class WorldStore:
         row = self._row("SELECT container, name FROM objects WHERE id = ?", int(key))
         return (str(row[0]), row[1]) if row else None
 
-    def part(self, key: str, name: str) -> str | None:
+    def component(self, key: str, name: str) -> str | None:
         if not _is_text(name):
             return None
         row = self._row("SELECT id FROM objects WHERE container = ? AND name = ?", int(key), name)
         return str(row[0]) if row else None
 
-    def parts(self, key: str) -> Iterator[tuple[str, str]]:
+    def components(self, key: str) -> Iterator[tuple[str, str]]:
         last = 0
         while True:
             with self._lock:
@@ -260,11 +260,11 @@ class WorldStore:
         found = self.content(key).get("programs")
         return found if isinstance(found, dict) else {}
 
-    def access(self, key: str) -> Any:
-        return self.content(key).get("access")
+    def permissions(self, key: str) -> Any:
+        return self.content(key).get("permissions")
 
-    def position(self, key: str) -> str | None:
-        return self.content(key).get("position")
+    def location(self, key: str) -> str | None:
+        return self.content(key).get("location")
 
     def link(self, key: str) -> Any:
         return self.content(key).get("link")
@@ -408,7 +408,7 @@ class WorkDirectory:
 
     A file has the programs `read()` and `write(data)`, a directory `create(name, data)`, which makes a
     directory when there is no data, and `remove(name)`. Files have no place for a word on who may call them,
-    for a current position other than their container, or for what a link of the world points to.
+    for a current location other than their container, or for what a link of the world points to.
 
     What a change removes waits in the directory `HELD` until the change is committed. `HELD` is no object.
     """
@@ -469,7 +469,7 @@ class WorkDirectory:
         container, _, name = key.rpartition("/")
         return container, name
 
-    def part(self, key: str, name: str) -> str | None:
+    def component(self, key: str, name: str) -> str | None:
         if not self._can_name(name) or not self._is_directory(key):
             return None
         if sys.platform == "darwin" and name not in os.listdir(self._file(key)):
@@ -477,7 +477,7 @@ class WorkDirectory:
         found = self._join(key, name)
         return found if self._found(found) is not None else None
 
-    def parts(self, key: str) -> Iterator[tuple[str, str]]:
+    def components(self, key: str) -> Iterator[tuple[str, str]]:
         if not self._is_directory(key):
             return
         with os.scandir(self._file(key)) as listing:
@@ -501,10 +501,10 @@ class WorkDirectory:
     def programs(self, key: str) -> Mapping[str, Any]:
         return self.DIRECTORY_PROGRAMS if self._is_directory(key) else self.FILE_PROGRAMS
 
-    def access(self, key: str) -> Any:
+    def permissions(self, key: str) -> Any:
         return None
 
-    def position(self, key: str) -> str | None:
+    def location(self, key: str) -> str | None:
         return None
 
     def link(self, key: str) -> Any:

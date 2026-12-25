@@ -1,15 +1,15 @@
-"""Objects, containment, paths, current positions, links, and the execution of programs.
+"""Objects, containment, paths, current locations, links, and the execution of programs.
 
 An object is a stretch of storage. An object can contain objects; each object is contained in exactly
 one object or stands at the top level, so a world is a tree. A path names an object by going from the
 top level (`/chats/ada`) or from a given object (`../notes`) through one containment after another,
 spelled as in a file system.
 
-Every object has a current position: an object or the top level, at first the one that contains it. It is
+Every object has a current location: an object or the top level, at first the one that contains it. It is
 to the object what a working directory is to a process: the object records it in its own content and is not
-contained there. Its adjacent objects are those its current position contains. A link is an object whose
+contained there. Its adjacent objects are those its current location contains. A link is an object whose
 content points to another object. One step of a move leads to an adjacent object, or from a link among them
-to what it points to, or to the container of the current position. The distance between two positions is the
+to what it points to, or to the container of the current location. The distance between two locations is the
 least number of steps from the one to the other.
 
 A world belongs to one agent and one folder on disk. Two worlds share nothing: there is no list of
@@ -35,7 +35,7 @@ from typing import Any
 
 from harness_agent.world.backends import (Backend, NoSuchObject, NoSuchProgram, Refused, WorkDirectory, WorldError,
                                           WorldStore)
-from harness_agent.world.programs import PARAMETERS, Execution, Run, Stopped
+from harness_agent.world.programs import PARAMETERS, Execution, ExecutionTree, Stopped
 from harness_agent.world.sandbox import source_error
 
 _LOG = logging.getLogger(__name__)
@@ -66,7 +66,7 @@ class World:
     What begins with an underscore changes the world or serves an execution. It is for `programs.Own`.
     """
 
-    TOP = "/"  # the top level as a current position written in a content; an object is written as its id
+    TOP_LEVEL = "/"  # the top level as a current location written in a content; an object is written as its id
 
     def __init__(self, root: Path | str, *, attached: Mapping[str, Backend] | None = None) -> None:
         folder = Path(os.path.realpath(root))
@@ -81,7 +81,7 @@ class World:
         self._own = WorldStore(folder / "world.db")
         try:
             for name in self._attached:
-                if self._own.part(self._own.top, name) is not None:
+                if self._own.component(self._own.top, name) is not None:
                     raise Refused(f"the world already has an object named {name!r} at the top level")
             with self._own.transaction():  # undoes what a crash cut short
                 self._begin()
@@ -104,24 +104,24 @@ class World:
     def execute(self, obj: WorldObject, program: str, arguments: Mapping[str, Any] | None = None) -> Any:
         """Execute a program of an object, from outside the world, and return its result.
 
-        `access` is about objects that call, so it does not apply here; it does to every call this causes.
+        `permissions` is about objects that call, so it does not apply here; it does to every call this causes.
         Raises `WorldError` when a program on the way fails or something is refused. Whatever is raised, the
         world is as it was and nothing is recorded.
         """
-        run = Run(self, 0)
+        tree = ExecutionTree(self, 0)
         try:
             with self._changing():
-                run = Run(self, self._own.last_execution() + 1)
-                result = run.execute(None, obj, program, {} if arguments is None else arguments)
-                self._own.record([(execution.number, execution.text()) for execution in run.executions])
+                tree = ExecutionTree(self, self._own.last_execution() + 1)
+                result = tree.execute(None, obj, program, {} if arguments is None else arguments)
+                self._own.record([(execution.number, execution.text()) for execution in tree.executions])
         except Stopped as stopped:
-            _LOG.info("no effect: %s", run.failure)
-            raise run.failure from stopped.__cause__
+            _LOG.info("no effect: %s", tree.failure)
+            raise tree.failure from stopped.__cause__
         except WorldError as err:
             _LOG.info("no effect: %s", err)
             raise
         finally:
-            run.stop(Refused("the execution is over"))
+            tree.stop(Refused("the execution is over"))
         return result
 
     @contextmanager
@@ -174,9 +174,9 @@ class World:
         _check_name(name)
         if not isinstance(content, Mapping):
             raise Refused("the content of an object is named fields")
-        if content.get("position") is not None:
-            raise Refused("the current position of a new object is its container")
-        backend, key = self._place(container)
+        if content.get("location") is not None:
+            raise Refused("the current location of a new object is its container")
+        backend, key = self._container_key(container)
         if container is None and name in self._attached:
             raise Refused(f"the name {name!r} is taken")
         return WorldObject(self._id, backend, self._backend(backend).create(key, name, content))
@@ -186,28 +186,27 @@ class World:
             raise Refused("the content of an object is named fields")
         self._entry(obj)
         backend = self._backend(obj.backend)
-        if content.get("position") != backend.position(obj.key):
-            raise Refused("the current position changes only by a move; keep the field 'position' as it is")
+        if content.get("location") != backend.location(obj.key):
+            raise Refused("the current location changes only by a move; keep the field 'location' as it is")
         backend.change(obj.key, content)
 
     def _move(self, obj: WorldObject, step: str) -> bool:
         """Move an object by one step: `..` or the name of an adjacent object. False if it is at the top level
         and stays there."""
-        here = self.position(obj)
+        here = self.location(obj)
         if step == "..":
             if here is None:
                 return False
             there = self.container(here)
         else:
-            _check_name(step)
-            found = self._part(here, step)
+            found = self._component(here, step)
             if found is None:
                 raise NoSuchObject(f"{self.path(here)!r} contains no {step!r}")
             there = self._followed(found)
         content = self.content(obj)
-        content.pop("position", None)
+        content.pop("location", None)
         if there != self.container(obj):
-            content["position"] = self.TOP if there is None else there.id
+            content["location"] = self.TOP_LEVEL if there is None else there.id
         self._backend(obj.backend).change(obj.key, content)
         return True
 
@@ -224,12 +223,12 @@ class World:
         """The object that contains this one."""
         return self._entry(obj)[0]
 
-    def parts(self, container: WorldObject | None = None) -> Iterator[tuple[str, WorldObject]]:
+    def components(self, container: WorldObject | None = None) -> Iterator[tuple[str, WorldObject]]:
         """The name of each object a container contains, and the object, read as they are asked for."""
-        backend, key = self._place(container)
+        backend, key = self._container_key(container)
 
         def listing() -> Iterator[tuple[str, WorldObject]]:
-            for name, found in self._backend(backend).parts(key):
+            for name, found in self._backend(backend).components(key):
                 yield name, WorldObject(self._id, backend, found)
             if container is None:
                 for name, attached in self._attached.items():
@@ -237,25 +236,25 @@ class World:
 
         return listing()
 
-    def position(self, obj: WorldObject) -> WorldObject | None:
-        """The current position of an object. One that is gone counts as not written: it is the container."""
+    def location(self, obj: WorldObject) -> WorldObject | None:
+        """The current location of an object. One that is gone counts as not written: it is the container."""
         container = self.container(obj)
-        written = self._backend(obj.backend).position(obj.key)
+        written = self._backend(obj.backend).location(obj.key)
         if written is None:
             return container
-        if written == self.TOP:
+        if written == self.TOP_LEVEL:
             return None
         try:
             return self._pointed(written)
         except NoSuchObject:
             return container
 
-    def adjacent(self, obj: WorldObject) -> Iterator[tuple[str, WorldObject]]:
-        """The objects that the current position of an object contains, as `parts` gives them."""
-        return self.parts(self.position(obj))
+    def adjacent_objects(self, obj: WorldObject) -> Iterator[tuple[str, WorldObject]]:
+        """The objects that the current location of an object contains, as `components` gives them."""
+        return self.components(self.location(obj))
 
     def distance(self, start: WorldObject | None, goal: WorldObject | None) -> int | None:
-        """The least number of steps from one position to another; None if no steps lead there.
+        """The least number of steps from one location to another; None if no steps lead there.
 
         A shortest way goes along the tree between the start, the goal and the two ends of links, so it is
         searched among these and what contains them. No other object is read.
@@ -269,14 +268,14 @@ class World:
         ways: defaultdict[WorldObject | None, list[WorldObject | None]] = defaultdict(list)
         known: set[WorldObject | None] = {None}
 
-        def include(place: WorldObject | None) -> None:
-            while place not in known:
-                container = self.container(place)
-                known.add(place)
-                ways[place].append(container)
-                if place not in links:  # a step to a link leads to what it points to
-                    ways[container].append(place)
-                place = container
+        def include(obj: WorldObject | None) -> None:
+            while obj not in known:
+                container = self.container(obj)
+                known.add(obj)
+                ways[obj].append(container)
+                if obj not in links:  # a step to a link leads to what it points to
+                    ways[container].append(obj)
+                obj = container
 
         include(start)
         include(goal)
@@ -329,7 +328,7 @@ class World:
             if step == "..":
                 here = None if here is None else self.container(here)
                 continue
-            found = self._part(here, step)
+            found = self._component(here, step)
             if found is None:
                 raise NoSuchObject(f"no object {path!r}: {self.path(here)!r} contains no {step!r}")
             here = found
@@ -359,9 +358,9 @@ class World:
             raise NoSuchProgram(f"{name!r} of {self.path(obj)!r} is not a program: {reason}")
         return found[name]
 
-    def _access(self, obj: WorldObject) -> Any:
+    def _permissions(self, obj: WorldObject) -> Any:
         self._entry(obj)
-        return self._backend(obj.backend).access(obj.key)
+        return self._backend(obj.backend).permissions(obj.key)
 
     def _named(self, id: str) -> WorldObject:
         backend, attached, key = id.partition("/")
@@ -398,18 +397,19 @@ class World:
             raise NoSuchObject(f"nothing is attached as {name!r}")
         return self._attached[name]
 
-    def _place(self, container: WorldObject | None) -> tuple[str, str]:
+    def _container_key(self, container: WorldObject | None) -> tuple[str, str]:
         """The backend and key of a container that exists."""
         if container is None:
             return "", self._own.top
         self._entry(container)
         return container.backend, container.key
 
-    def _part(self, container: WorldObject | None, name: str) -> WorldObject | None:
+    def _component(self, container: WorldObject | None, name: str) -> WorldObject | None:
+        _check_name(name)
         if container is None and name in self._attached:
             return WorldObject(self._id, name, self._attached[name].top)
-        backend, key = self._place(container)
-        found = self._backend(backend).part(key, name)
+        backend, key = self._container_key(container)
+        found = self._backend(backend).component(key, name)
         return None if found is None else WorldObject(self._id, backend, found)
 
     def _entry(self, obj: WorldObject) -> tuple[WorldObject | None, str]:

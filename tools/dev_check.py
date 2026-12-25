@@ -200,7 +200,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_browser_shield_local_pages",
     "test_world_objects",
     "test_world_programs",
-    "test_world_positions",
+    "test_world_locations",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (

@@ -36,8 +36,8 @@ def source(body):
     return "def run(me, a):\n" + textwrap.indent(textwrap.dedent(body).strip(), "    ")
 
 
-def having(access=None, fields=None, **sources):
-    return dict(fields or {}) | {"programs": sources} | ({} if access is None else {"access": access})
+def having(permissions=None, fields=None, **sources):
+    return dict(fields or {}) | {"programs": sources} | ({} if permissions is None else {"permissions": permissions})
 
 
 class ProgramCase(WorldCase):
@@ -88,7 +88,7 @@ class ExecutionTests(ProgramCase):
     def test_every_change_has_a_record_and_nothing_else_writes(self):
         a, b = self.begin(a=having(call=CALL), b=having(
             fields={"x": 1}, put=PUT, add=source("return me.create(a['name'], {'text': 'new'})"),
-            top=source("me.create_at_top('t')"), drop=source("me.remove(a['name'])"), leave=source("me.remove()")))
+            top=source("me.create_at_top_level('t')"), drop=source("me.remove(a['name'])"), leave=source("me.remove()")))
         self.assertEqual(self.records(), [])
 
         still = self.disk()
@@ -164,15 +164,15 @@ class OwnContentOnlyTests(ProgramCase):
             "me.remove('../b')",
             "me.remove('/b')",
             "me.remove('b')",
-            "me.create_at_top('b')",
-            "me.create_at_top('b/n')",
+            "me.create_at_top_level('b')",
+            "me.create_at_top_level('b/n')",
             "me.object('/b').change({})",
             "me.id('/b').change({})",
             "me.call('/b', 'change', {'x': 2})",
             "me.call('/b', 'content')",
             "me.world.apply(1)",
             "me._world._change(1, {})",
-            "me._run._world._own.change('2', {})",
+            "me._tree._world._own.change('2', {})",
             "me._execution.changed.append(1)",
             "me.executions()",
             "me.change.__self__._world",
@@ -227,13 +227,13 @@ class OwnContentOnlyTests(ProgramCase):
         self.assertEqual(self.w.content(self.w.resolve("/box/n")), {"text": "hi"})
         self.refused(Refused, a, "force", {"path": "/box"})
         self.w.execute(a, "own")
-        self.assertEqual([name for name, _ in self.w.parts(box)], ["n"])  # its own object went into itself
-        self.assertEqual([name for name, _ in self.w.parts(a)], ["n"])
+        self.assertEqual([name for name, _ in self.w.components(box)], ["n"])  # its own object went into itself
+        self.assertEqual([name for name, _ in self.w.components(a)], ["n"])
 
     def test_what_a_program_can_read_of_others(self):
         a, b = self.begin(a=having(look=source("""
             return [me.path(), me.path('../b'), me.path('/none'), me.path('/'), me.id('/b'), me.id('/none'),
-                    me.parts('/'), me.parts('/work'), me.parts(), me.programs('/b'), me.programs('/work/notes.txt')]
+                    me.components('/'), me.components('/work'), me.components(), me.programs('/b'), me.programs('/work/notes.txt')]
         """)), b=having(fields={"x": 1}, put=PUT, bad="x"))
         self.assertEqual(self.w.execute(a, "look"), [
             "/a", "/b", None, "/", b.id, None, ["a", "b", "work"], ["notes.txt", "src"], [], ["put"], ["read", "write"]])
@@ -256,12 +256,12 @@ class SandboxTests(unittest.TestCase):
                 self.assertTrue(source_error(source(text), ("me", "a")))
 
 
-class AccessTests(ProgramCase):
-    def three(self, access=None):
+class PermissionTests(ProgramCase):
+    def three(self, permissions=None):
         return self.begin(a=having(call=CALL), c=having(call=CALL),
-                          b=having(access, {"x": 1}, get=GET, put=PUT, forbid=source("""
+                          b=having(permissions, {"x": 1}, get=GET, put=PUT, forbid=source("""
                               content = me.content()
-                              rules = content.setdefault('access', {}).setdefault(a['program'], {})
+                              rules = content.setdefault('permissions', {}).setdefault(a['program'], {})
                               rules[me.id(a['who'])] = False
                               me.change(content)
                           """)))
@@ -294,15 +294,15 @@ class AccessTests(ProgramCase):
 
     def test_only_its_own_programs_change_what_an_object_allows(self):
         a, c, b = self.three({"get": {"*": False}, "put": {"*": False}, "forbid": {"*": False}})
-        opened = {"field": "access", "value": {}}
+        opened = {"field": "permissions", "value": {}}
         for program, arguments in (("put", opened), ("forbid", {"program": "get", "who": "/c"})):
             self.refused(Refused, a, "call", {"path": "/b", "program": program, "with": arguments})
-        self.w.execute(b, "put", {"field": "access", "value": {"get": {"*": False}, "put": {a.id: True, "*": False}}})
+        self.w.execute(b, "put", {"field": "permissions", "value": {"get": {"*": False}, "put": {a.id: True, "*": False}}})
         self.refused(Refused, c, "call", {"path": "/b", "program": "put", "with": opened})
         self.w.execute(a, "call", {"path": "/b", "program": "put", "with": opened})
         self.assertEqual(self.w.execute(c, "call", {"path": "/b"} | self.GET_X), 1)
 
-    def test_whoever_creates_an_object_gives_its_first_access_and_has_no_other_part_in_it(self):
+    def test_whoever_creates_an_object_gives_its_first_permissions_and_has_no_other_part_in_it(self):
         [a] = self.begin(a=having(call=CALL, make=source("me.create('n', a)")))
         self.w.execute(a, "make", having({"get": {"*": False}}, {"x": 1}, get=GET))
         self.refused(Refused, a, "call", {"path": "n"} | self.GET_X)
@@ -311,18 +311,18 @@ class AccessTests(ProgramCase):
         with self.w.initial_state() as create:
             old = create(None, "old", having(call=CALL, leave=source("me.remove()")))
             create(None, "b", having({"get": {"*": False, old.id: True}}, {"x": 1}, get=GET))
-            maker = create(None, "maker", having(make=source("me.create_at_top('old', a)")))
+            maker = create(None, "maker", having(make=source("me.create_at_top_level('old', a)")))
         self.assertEqual(self.w.execute(old, "call", {"path": "/b"} | self.GET_X), 1)
         self.w.execute(old, "leave")
         self.w.execute(maker, "make", having(call=CALL))
         self.refused(Refused, self.w.resolve("/old"), "call", {"path": "/b"} | self.GET_X)
 
-    def test_access_that_cannot_be_read_allows_nothing(self):
-        for number, access in enumerate(("junk", ["get"], {"get": "all"}, {"get": True}, {"get": {"*": 1}})):
-            with self.subTest(access), World(self.base / f"w{number}") as world:
+    def test_permissions_that_cannot_be_read_allows_nothing(self):
+        for number, permissions in enumerate(("junk", ["get"], {"get": "all"}, {"get": True}, {"get": {"*": 1}})):
+            with self.subTest(permissions), World(self.base / f"w{number}") as world:
                 with world.initial_state() as create:
                     a = create(None, "a", having(call=CALL))
-                    create(None, "b", having(access, {"x": 1}, get=GET))
+                    create(None, "b", having(permissions, {"x": 1}, get=GET))
                 with self.assertRaises(Refused):
                     world.execute(a, "call", {"path": "/b"} | self.GET_X)
 
@@ -344,7 +344,7 @@ class AllOrNothingTests(ProgramCase):
         step = source("""
             me.change(me.content() | {'x': 2})
             me.create('n')
-            me.create_at_top('from ' + a['to'][0].replace('/', ''))
+            me.create_at_top_level('from ' + a['to'][0].replace('/', ''))
             me.call('/work/notes.txt', 'write', {'data': 'changed'.encode()})
             me.call('/work', 'remove', {'name': 'src'})
             me.call('/work', 'create', {'name': 'src', 'data': 'a file now'.encode()})
@@ -375,7 +375,7 @@ class AllOrNothingTests(ProgramCase):
         """)))
         self.refused(Failed, a, "fill", {"fail": True})
         self.w.execute(a, "fill", {"fail": False})
-        self.assertEqual(len(list(self.w.parts(a))), 400)
+        self.assertEqual(len(list(self.w.components(a))), 400)
 
     def test_calls_go_only_so_deep(self):
         down = source("""

@@ -27,7 +27,7 @@ MESSAGES = 5000
 # Programs that let whoever calls them do to an object what its own programs can do.
 KIT = {"programs": {
     "create": "def run(me, a):\n    me.create(a['name'], a.get('content'))",
-    "create_at_top": "def run(me, a):\n    me.create_at_top(a['name'], a.get('content'))",
+    "create_at_top_level": "def run(me, a):\n    me.create_at_top_level(a['name'], a.get('content'))",
     "remove": "def run(me, a):\n    me.remove(a.get('name'))",
 }}
 
@@ -35,7 +35,7 @@ KIT = {"programs": {
 def everything(world, container=None):
     """Every object of the world as {path: object}, reached by containment alone."""
     found = {}
-    for name, obj in world.parts(container):
+    for name, obj in world.components(container):
         path = ("" if container is None else world.path(container)) + "/" + name
         assert path not in found, path
         found[path] = obj
@@ -66,18 +66,18 @@ class Records:
         group, _, number = key.partition("#")
         return (group, number) if number else ("all", group)
 
-    def part(self, key, name):
+    def component(self, key, name):
         if key == "all":
             return name if name in self.counts else None
         return f"{key}#{name}" if name.isdigit() and 0 < int(name) <= self.counts.get(key, 0) else None
 
-    def parts(self, key):
+    def components(self, key):
         if not self.listable:
             raise AssertionError("read every object of a container")
         names = self.counts if key == "all" else map(str, range(1, self.counts.get(key, 0) + 1))
         for name in names:
             self.read += 1
-            yield name, self.part(key, name)
+            yield name, self.component(key, name)
 
     def content(self, key):
         return {"text": key}
@@ -85,10 +85,10 @@ class Records:
     def programs(self, key):
         return {}
 
-    def access(self, key):
+    def permissions(self, key):
         return None
 
-    position = link = access
+    location = link = permissions
 
     def links(self):
         return iter(())
@@ -121,7 +121,7 @@ class WorldCase(unittest.TestCase):
 
     def made(self, world, container, name, content=None):
         """Has a container create an object in itself; `None` as the container: an object `hand` does it on top."""
-        by, program = (world.resolve("/hand"), "create_at_top") if container is None else (container, "create")
+        by, program = (world.resolve("/hand"), "create_at_top_level") if container is None else (container, "create")
         world.execute(by, program, {"name": name} | ({} if content is None else {"content": content}))
         return world.resolve(name, container)
 
@@ -251,8 +251,8 @@ class ContainmentTests(WorldCase):
             ada, bob = create(chats, "ada"), create(chats, "bob")
             messages = [create(ada, str(n), {"text": f"message {n}"}) for n in range(20)]
             kept = create(bob, "0")
-        self.assertEqual([name for name, _ in world.parts(chats)], ["ada", "bob"])
-        self.assertEqual([obj for _, obj in world.parts(ada)], messages)
+        self.assertEqual([name for name, _ in world.components(chats)], ["ada", "bob"])
+        self.assertEqual([obj for _, obj in world.components(ada)], messages)
         self.assertEqual(world.content(world.resolve("/chats/ada/7")), {"text": "message 7"})
         self.assertEqual(world.path(messages[3]), "/chats/ada/3")
         world.execute(chats, "remove", {"name": "ada"})
@@ -271,7 +271,7 @@ class ContainmentTests(WorldCase):
         self.assertEqual(world.path(here), "/d" * 1501)
         self.assertEqual(world.resolve("/d" * 1501), here)
         world.execute(first, "remove")
-        self.assertEqual(list(world.parts()), [])
+        self.assertEqual(list(world.components()), [])
 
 
 class SeparateWorldsTests(WorldCase):
@@ -288,7 +288,7 @@ class SeparateWorldsTests(WorldCase):
             for start in (None, mine):
                 with self.subTest(path=path), self.assertRaises(NoSuchObject):
                     one.resolve(path, start)
-        for use in (one.path, one.content, one.container, one.programs, lambda obj: list(one.parts(obj)),
+        for use in (one.path, one.content, one.container, one.programs, lambda obj: list(one.components(obj)),
                     lambda obj: one.execute(obj, "remove"), lambda obj: one.resolve(".", obj)):
             with self.assertRaises(Refused):
                 use(hidden)
@@ -342,6 +342,18 @@ class WorkDirectoryTests(WorldCase):
         self.assertEqual(read("/work/src"), {})
         (self.dir / "later").mkdir()  # made by the agent's own programs, not through the world
         self.assertEqual(self.w.path(self.w.resolve("/work/later")), "/work/later")
+
+    def test_a_removal_takes_only_the_name_of_a_component(self):
+        with self.w.initial_state() as create:
+            box = create(None, "box", KIT)
+            create(create(box, "in"), "deep")
+        before = self.check_tree(self.w)
+        for path, names in {"/work": ("src/main.py", "src/deep", "src/", "/src", "./src", "src/../notes.txt"),
+                            "/work/src": ("deep/empty", "../notes.txt"), "/box": ("in/deep", "in/")}.items():
+            for name in (*names, "", ".", "..", "/"):
+                with self.subTest(path=path, name=name), self.assertRaisesRegex(WorldError, "cannot name an object"):
+                    self.w.execute(self.w.resolve(path), "remove", {"name": name})
+        self.assertEqual(self.check_tree(self.w), before)
 
     def test_changes_reach_the_disk(self):
         work = self.w.resolve("/work")
@@ -415,8 +427,8 @@ class WorkDirectoryTests(WorldCase):
 class OutsideThingsTests(WorldCase):
     def test_an_open_world_has_no_operation_that_brings_in_what_others_change(self):
         operations = {name for name, _ in inspect.getmembers(World, callable) if not name.startswith("_")}
-        self.assertEqual(operations, {"adjacent", "close", "container", "content", "distance", "execute",
-                                      "executions", "initial_state", "parts", "path", "position", "programs",
+        self.assertEqual(operations, {"adjacent_objects", "close", "container", "content", "distance", "execute",
+                                      "executions", "initial_state", "components", "path", "location", "programs",
                                       "resolve"})
         outside = self.work()
         world = self.world()
@@ -424,7 +436,7 @@ class OutsideThingsTests(WorldCase):
             create(None, "hand", KIT)
             for number, reference in enumerate((str(outside), outside.as_uri(), "https://example.org")):
                 made = create(None, f"n{number}", {"text": reference})
-                self.assertEqual(list(world.parts(made)), [])  # text that names a folder does not contain its files
+                self.assertEqual(list(world.components(made)), [])  # text that names a folder does not contain its files
             for wrong in (WorkDirectory(outside), outside, str(outside)):
                 with self.assertRaises((TypeError, WorldError)):
                     create(None, "folder", wrong)
@@ -448,7 +460,7 @@ class OutsideThingsTests(WorldCase):
         self.assertTrue((ada.directory / "world" / "world.db").is_file())
 
 
-class ManyPartsTests(WorldCase):
+class ManyComponentsTests(WorldCase):
     def test_one_object_of_thousands_is_found_without_listing_them(self):
         world = self.world(attached={"chats": Records({"ada": MESSAGES}, listable=False)})
         found = world.resolve("/chats/ada/4321")
@@ -459,7 +471,7 @@ class ManyPartsTests(WorldCase):
     def test_listing_reads_only_as_far_as_asked(self):
         records = Records({"ada": MESSAGES, "bob": 2})
         world = self.world(attached={"chats": records})
-        first = list(itertools.islice(world.parts(world.resolve("/chats/ada")), 10))
+        first = list(itertools.islice(world.components(world.resolve("/chats/ada")), 10))
         self.assertEqual([name for name, _ in first], [str(n) for n in range(1, 11)])
         self.assertEqual(records.read, 10)
 
@@ -468,7 +480,7 @@ class ManyPartsTests(WorldCase):
         with world.initial_state() as create:
             box = create(None, "box")
             made = [create(box, f"m{n}") for n in range(MESSAGES)]
-        with mock.patch.object(WorldStore, "parts", side_effect=AssertionError("read every object of a container")):
+        with mock.patch.object(WorldStore, "components", side_effect=AssertionError("read every object of a container")):
             self.assertEqual(world.resolve("/box/m4321"), made[4321])
             self.assertEqual(world.path(made[4321]), "/box/m4321")
         store = world._own
@@ -476,10 +488,10 @@ class ManyPartsTests(WorldCase):
         self.assertIn("SEARCH", str(plan.fetchall()))
         asked = []
         store._db.set_trace_callback(asked.append)
-        list(itertools.islice(world.parts(box), 10))
+        list(itertools.islice(world.components(box), 10))
         store._db.set_trace_callback(None)
         self.assertEqual(len([query for query in asked if "LIMIT" in query]), 1)  # one page, not all of them
-        self.assertEqual([obj for _, obj in world.parts(box)], made)
+        self.assertEqual([obj for _, obj in world.components(box)], made)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Programs of objects: who may call them, what one can do while it is executed, and what is recorded.
 
-A program is a part of the content of an object that can be executed. An execution changes only the
+A program is what the content of an object holds that can be executed. An execution changes only the
 content of the object the program belongs to; to change another object it calls a program of that object.
 """
 
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 PARAMETERS = ("me", "arguments")  # of `run` in a program that is source
 CALL_DEPTH = 32  # executions inside one another, the first included
 STEPS = 200_000  # of source, in one execution from outside the world and all it calls
-VALUE_PARTS = 200_000  # in one value handed from one program to another
+VALUE_SIZE = 200_000  # in one value handed from one program to another
 ANYONE = "*"
 
 
@@ -52,20 +52,20 @@ def allows(written: Any, caller: WorldObject, called: WorldObject, program: str)
 
 def copied(value: Any) -> Any:
     """A value as it passes from one program to another: JSON or bytes, sharing nothing with the original."""
-    left = VALUE_PARTS
+    left = VALUE_SIZE
 
-    def copy(part: Any) -> Any:
+    def copy(item: Any) -> Any:
         nonlocal left
         left -= 1
         if left < 0:
-            raise Refused(f"a value has more than {VALUE_PARTS} parts")
-        kind = type(part)
-        if part is None or kind in (bool, int, str, bytes) or kind is float and math.isfinite(part):
-            return part
+            raise Refused(f"a value holds more than {VALUE_SIZE} values")
+        kind = type(item)
+        if item is None or kind in (bool, int, str, bytes) or kind is float and math.isfinite(item):
+            return item
         if kind is list:
-            return [copy(item) for item in part]
-        if kind is dict and all(type(name) is str for name in part):
-            return {name: copy(item) for name, item in part.items()}
+            return [copy(inner) for inner in item]
+        if kind is dict and all(type(name) is str for name in item):
+            return {name: copy(inner) for name, inner in item.items()}
         raise Refused(f"a value is JSON or bytes, not {kind.__name__}")
 
     try:
@@ -159,10 +159,10 @@ class Execution:
 
 class Stopped(BaseException):
     """Ends every execution up to the first. Not an `Exception`: all of it takes effect or none of it, so
-    no program on the way can go on without the part that failed."""
+    no program on the way can go on without what failed."""
 
 
-class Run:
+class ExecutionTree:
     """One execution begun from outside the world, with every execution it causes."""
 
     def __init__(self, world: World, first: int) -> None:
@@ -174,7 +174,7 @@ class Run:
         self.failure: WorldError | None = None
 
     def stop(self, error: BaseException) -> Stopped:
-        """Nothing of this run takes effect any more, whatever a program does with the exception."""
+        """Nothing of this tree takes effect any more, whatever a program does with the exception."""
         if self.failure is None:
             self.failure = error if isinstance(error, WorldError) else Failed(f"{type(error).__name__}: {error}")
         return Stopped()
@@ -189,7 +189,7 @@ class Run:
         path = world.path(obj)
         if self._depth >= CALL_DEPTH:
             raise Refused(f"more than {CALL_DEPTH} executions inside one another")
-        if cause is not None and not allows(world._access(obj), cause.object, obj, name):
+        if cause is not None and not allows(world._permissions(obj), cause.object, obj, name):
             raise Refused(f"{path!r} does not let {cause.path!r} call {name!r}")
         program = world._program(obj, name)
         execution = Execution(
@@ -216,12 +216,12 @@ class Run:
 def _operation(what: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(what)
     def asked(self: Own, *values: Any, **named: Any) -> Any:
-        if self._run.failure is not None:
+        if self._tree.failure is not None:
             raise Stopped
         try:
             return what(self, *values, **named)
         except Exception as err:
-            raise self._run.stop(err) from err
+            raise self._tree.stop(err) from err
 
     return asked
 
@@ -229,18 +229,18 @@ def _operation(what: Callable[..., Any]) -> Callable[..., Any]:
 class Own:
     """What a program is given as `me`: the object it belongs to, and calls to other objects.
 
-    A path is relative to this object. Whatever fails here ends the whole run.
+    A path is relative to this object. Whatever fails here ends the whole tree of executions.
     """
 
-    __slots__ = ("_run", "_execution")
+    __slots__ = ("_tree", "_execution")
 
-    def __init__(self, run: Run, execution: Execution) -> None:
-        self._run = run
+    def __init__(self, tree: ExecutionTree, execution: Execution) -> None:
+        self._tree = tree
         self._execution = execution
 
     @property
     def _world(self) -> World:
-        return self._run._world
+        return self._tree._world
 
     def _did(self, how: str, obj: WorldObject, path: str) -> None:
         self._execution.changed.append(Changed(how, obj, path))
@@ -273,7 +273,7 @@ class Own:
         return self._create(self._execution.object, name, content)
 
     @_operation
-    def create_at_top(self, name: str, content: dict[str, Any] | None = None) -> str:
+    def create_at_top_level(self, name: str, content: dict[str, Any] | None = None) -> str:
         """Create an object at the top level and return its id."""
         return self._create(None, name, content)
 
@@ -282,7 +282,7 @@ class Own:
         """Remove the object with this name in this one; without a name, this object itself."""
         obj = self._execution.object
         if name is not None:
-            container, obj = obj, self._world._part(obj, name)
+            container, obj = obj, self._world._component(obj, name)
             if obj is None:
                 raise NoSuchObject(f"{self._world.path(container)!r} contains no {name!r}")
         path = self._world.path(obj)
@@ -292,7 +292,7 @@ class Own:
     @_operation
     def call(self, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
         """Execute a program of the object at a path and return its result."""
-        return self._run.execute(self._execution, self._at(path), program, {} if arguments is None else arguments)
+        return self._tree.execute(self._execution, self._at(path), program, {} if arguments is None else arguments)
 
     @_operation
     def path(self, path: str = ".") -> str | None:
@@ -304,35 +304,35 @@ class Own:
 
     @_operation
     def id(self, path: str = ".") -> str | None:
-        """The id of the object at a path, by which `access` names it; None if there is none."""
+        """The id of the object at a path, by which `permissions` names it; None if there is none."""
         try:
             return self._at(path).id
         except NoSuchObject:
             return None
 
     @_operation
-    def parts(self, path: str = ".") -> list[str]:
+    def components(self, path: str = ".") -> list[str]:
         """The names of the objects in the object at a path, or at the top level."""
-        return [name for name, _ in self._world.parts(self._world.resolve(path, self._execution.object))]
+        return [name for name, _ in self._world.components(self._world.resolve(path, self._execution.object))]
 
     @_operation
-    def position(self) -> str:
-        """The path from the top level of the current position of this object."""
-        return self._world.path(self._world.position(self._execution.object))
+    def location(self) -> str:
+        """The path from the top level of the current location of this object."""
+        return self._world.path(self._world.location(self._execution.object))
 
     @_operation
-    def adjacent(self) -> list[str]:
-        """The names of the objects that the current position of this object contains."""
-        return [name for name, _ in self._world.adjacent(self._execution.object)]
+    def adjacent_objects(self) -> list[str]:
+        """The names of the objects that the current location of this object contains."""
+        return [name for name, _ in self._world.adjacent_objects(self._execution.object)]
 
     @_operation
     def move(self, step: str) -> str:
-        """Move this object by one step and return its current position. The step is the name of an adjacent
-        object, where a link leads to what it points to, or `..` for the container of the current position;
+        """Move this object by one step and return its current location. The step is the name of an adjacent
+        object, where a link leads to what it points to, or `..` for the container of the current location;
         at the top level `..` stays there."""
         if self._world._move(self._execution.object, step):
             self._did("changed", self._execution.object, self._execution.path)
-        return self._world.path(self._world.position(self._execution.object))
+        return self._world.path(self._world.location(self._execution.object))
 
     @_operation
     def programs(self, path: str = ".") -> list[str]:
