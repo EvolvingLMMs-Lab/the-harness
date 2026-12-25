@@ -251,7 +251,7 @@ class RouteTests(ExchangeCase):
             creator = self.content(self.ada, PATH)["creator"]
             does("unsubscribe", id=PATH)
             return creator, [(one.path, one.program, [(change.how, change.path) for change in one.changed]) for one in self.records(self.ada, after=last)
-                             if one.path == BROWSER and one.program != "receive"]
+                             if one.path == BROWSER and one.program not in ("receive", "read")]  # a wake has what it holds read
 
         made = []
         by_person = programs(lambda action, **given: made.append(self.ask(action=action, **given)))

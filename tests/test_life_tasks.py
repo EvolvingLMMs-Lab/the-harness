@@ -17,6 +17,7 @@ from harness_agent.app.tasks import defaults
 from harness_agent.runtime import life_tasks
 from harness_agent.runtime.life_tasks import TASKS
 from harness_agent.runtime.world_exchange import USER
+from world_entries import not_by_the_agent
 
 
 class TasksTests(ExchangeCase):
@@ -60,7 +61,7 @@ class TasksTests(ExchangeCase):
             self.assertGreater(last, before)
             return [(one.path.replace(path, "CLAIMED").replace(made, "MADE"), one.program,
                      [(change.how, change.path.replace(path, "CLAIMED").replace(made, "MADE")) for change in one.changed])
-                    for one in self.records(self.ada, after=last) if one.path.startswith("/App") and one.program != "accounts"]
+                    for one in not_by_the_agent(self.records(self.ada, after=last)) if one.path.startswith("/App")]
 
         by_person = programs(USER)
         self.assertGreater(len(by_person), 5)

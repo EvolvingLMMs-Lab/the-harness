@@ -59,6 +59,17 @@ def as_agent(life, path, program, **arguments):
         return result
 
 
+def not_by_the_agent(records):
+    """The executions but those the Agent called, as a wake has what is there read, with all that these called."""
+    left_out, found = set(), []
+    for one in records:
+        if isinstance(one.cause, Call) and (one.cause.path == "/Agent" or one.cause.number in left_out):
+            left_out.add(one.number)
+        else:
+            found.append(one)
+    return found
+
+
 def opened(life):
     """A life that is not started has no world until this."""
     if life.world is None:
