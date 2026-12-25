@@ -159,7 +159,7 @@ class ReceivingTests(ChatCase):
     def test_another_object_that_waits_finds_the_message_there(self):
         other = self.add("other", {"startup": "go", "programs": {
             "go": source("me.wait('external event', 'look')"),
-            "look": source("me.change(me.content() | {'found': me.call('/App/chat/mail:ada/1', 'read')['content']})")}})
+            "look": source("me.change(me.content() | {'found': me.call(a['value']['object'], 'read')['content']})")}})
         self.begin()
         before = self.last()
         self.comes(ADA, "hi")
@@ -339,13 +339,14 @@ class ReadingTests(ChatCase):
         self.assertEqual(self.texts(limit=2), (["new", "once"], 5001))
         self.assertIsNone(self.w._component(conversation, "5003"))
 
-    def test_messages_before_the_first_clock_event_have_no_time(self):
+    def test_a_message_has_the_time_the_clock_showed_when_it_came(self):
         self.w.begin()
+        self.world_clock.now = 3
         self.comes(ADA, "early")
-        self.w.event_occurred(CLOCK_EVENT, 5)
+        self.world_clock.now = 5
         self.comes(ADA, "late")
-        self.assertEqual((self.texts(), self.texts(since=0)), ((["early", "late"], None), (["late"], None)))
-        self.assertIsNone(self.content("/App/chat/mail:ada/1")["time"])
+        self.assertEqual((self.texts(), self.texts(since=4)), ((["early", "late"], None), (["late"], None)))
+        self.assertEqual(self.content("/App/chat/mail:ada/1")["time"], 3)
 
 
 if __name__ == "__main__":

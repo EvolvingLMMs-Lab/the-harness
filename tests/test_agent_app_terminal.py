@@ -231,7 +231,7 @@ class FileTests(TerminalCase):
         self.directory = identity.workspace_dir()
         self.store = ObjectStore(identity.directory / "world" / "app.db", natives())
         self.addCleanup(self.store.close)
-        self.w = open_world(identity, attached={STORAGE: self.store}, send=self.outside)
+        self.w = open_world(identity, clock=self.world_clock, attached={STORAGE: self.store}, send=self.outside)
         self.addCleanup(self.w.close)
 
     def outside(self, number, value):
